@@ -1,5 +1,6 @@
 //! ProUpRegTx (provider update registrar) orchestration.
 
+use crate::WalletResult;
 use dashcore::blockdata::script::ScriptBuf;
 use dashcore::blockdata::transaction::special_transaction::provider_update_registrar::ProviderUpdateRegistrarPayload;
 use dashcore::blockdata::transaction::special_transaction::{
@@ -63,7 +64,7 @@ pub async fn execute_masternode_update_registrar<S: TransactionSigner + ?Sized +
     params: MasternodeUpdateRegistrarParams,
     owner: OwnerSecret,
     signer: &S,
-) -> Result<Txid, PlatformWalletError> {
+) -> WalletResult<Txid> {
     let signed = prepare_masternode_update_registrar(wallet, spv, params, owner, signer).await?;
     broadcast_special_transaction_guarded(wallet.core(), &signed).await
 }
@@ -76,7 +77,7 @@ pub async fn prepare_masternode_update_registrar<S: TransactionSigner + ?Sized +
     params: MasternodeUpdateRegistrarParams,
     owner: OwnerSecret,
     signer: &S,
-) -> Result<SignedCoreTransaction, PlatformWalletError> {
+) -> WalletResult<SignedCoreTransaction> {
     let summaries = spv
         .current_masternode_list_summaries()
         .await
@@ -112,7 +113,7 @@ async fn assemble_update_registrar_placeholder_from_async(
     collateral_script: ScriptBuf,
     params: MasternodeUpdateRegistrarParams,
     owner: OwnerSecret,
-) -> Result<(ProviderUpdateRegistrarPayload, OwnerSecret), PlatformWalletError> {
+) -> WalletResult<(ProviderUpdateRegistrarPayload, OwnerSecret)> {
     tokio::task::spawn_blocking(move || {
         let placeholder = assemble_update_registrar_placeholder(
             &wallet,
@@ -139,7 +140,7 @@ pub(crate) fn assemble_update_registrar_placeholder(
     collateral_script: &ScriptBuf,
     params: &MasternodeUpdateRegistrarParams,
     owner: &OwnerSecret,
-) -> Result<ProviderUpdateRegistrarPayload, PlatformWalletError> {
+) -> WalletResult<ProviderUpdateRegistrarPayload> {
     if params.new_operator_key_index.is_none() && params.new_voting_key_index.is_none() {
         return Err(PlatformWalletError::InvalidParameter(
             "nothing to rotate: neither a new operator key nor a new voting key was chosen"
@@ -264,7 +265,7 @@ async fn resolve_collateral_script(
     wallet: &PlatformWallet,
     registration_tx: &dashcore::Transaction,
     registration: &ProviderRegistrationPayload,
-) -> Result<ScriptBuf, PlatformWalletError> {
+) -> WalletResult<ScriptBuf> {
     let outpoint = registration.collateral_outpoint;
     if outpoint.txid == Txid::all_zeros() {
         collateral_output_script(registration_tx, outpoint.vout)
@@ -282,7 +283,7 @@ async fn resolve_collateral_script(
 pub(crate) fn collateral_output_script(
     transaction: &dashcore::Transaction,
     vout: u32,
-) -> Result<ScriptBuf, PlatformWalletError> {
+) -> WalletResult<ScriptBuf> {
     transaction
         .output
         .get(vout as usize)
@@ -300,7 +301,7 @@ pub(crate) fn ensure_collateral_not_reused(
     final_voting_key_hash: &[u8; 20],
     script_payout: &ScriptBuf,
     entry_is_v3: bool,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let collateral_key = p2pkh_script_hash(collateral_script.as_bytes()).or_else(|| {
         collateral_script
             .p2pk_public_key()
@@ -338,7 +339,7 @@ pub(crate) fn ensure_collateral_not_reused(
 pub(crate) fn verify_owner_secret(
     expected_owner_key_hash: &PubkeyHash,
     owner: &OwnerSecret,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let key_id = ecdsa_key_id(&owner.secret, owner.compressed).ok_or_else(invalid_owner_secret)?;
     if key_id != expected_owner_key_hash.to_byte_array() {
         return Err(PlatformWalletError::InvalidParameter(
@@ -348,10 +349,7 @@ pub(crate) fn verify_owner_secret(
     Ok(())
 }
 
-/// The owner's secret as a key, refusing bytes that are not a secp256k1
-/// scalar. The key erases itself when dropped; the `Zeroizing` on
-/// [`OwnerSecret::secret`] covers only the caller's bytes.
-fn owner_secret_key(owner: &OwnerSecret) -> Result<EcdsaSecretKey, PlatformWalletError> {
+fn owner_secret_key(owner: &OwnerSecret) -> WalletResult<EcdsaSecretKey> {
     EcdsaSecretKey::from_bytes(&owner.secret).map_err(|_| invalid_owner_secret())
 }
 
@@ -366,7 +364,7 @@ fn invalid_owner_secret() -> PlatformWalletError {
 pub(crate) fn resolve_owner_payout_script(
     payout_address: &str,
     network: Network,
-) -> Result<ScriptBuf, PlatformWalletError> {
+) -> WalletResult<ScriptBuf> {
     let trimmed = payout_address.trim();
     if trimmed.is_empty() {
         return Err(PlatformWalletError::InvalidParameter(
@@ -383,7 +381,7 @@ pub(crate) fn ensure_operator_key_unused(
     target: &[u8; 32],
     candidate: &[u8; 48],
     candidate_legacy: Option<&[u8; 48]>,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     if let Some(entry) = other_operator_key_holder(summaries, target, candidate, candidate_legacy) {
         return Err(PlatformWalletError::InvalidParameter(format!(
             "the chosen operator key is already used by masternode {} — operator keys must \
@@ -399,7 +397,7 @@ pub(crate) fn ensure_kept_legacy_operator_key_unused(
     target: &[u8; 32],
     kept_basic: &[u8; 48],
     kept_legacy: &[u8; 48],
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     if let Some(entry) = other_operator_key_holder(summaries, target, kept_basic, Some(kept_legacy))
     {
         return Err(PlatformWalletError::InvalidParameter(format!(
@@ -431,7 +429,7 @@ pub(crate) fn ensure_payout_not_reusing_keys(
     script_payout: &ScriptBuf,
     owner_key_hash: &PubkeyHash,
     final_voting_key_hash: &[u8; 20],
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let Some(payee) = p2pkh_script_hash(script_payout.as_bytes()) else {
         return Ok(());
     };
@@ -455,7 +453,7 @@ pub(crate) fn ensure_payout_not_reusing_keys(
 pub(crate) fn normalize_operator_key_to_basic(
     bytes: &[u8; 48],
     is_legacy: bool,
-) -> Result<[u8; 48], PlatformWalletError> {
+) -> WalletResult<[u8; 48]> {
     let scheme = if is_legacy {
         BlsScheme::Legacy
     } else {
@@ -477,7 +475,7 @@ pub(crate) fn normalize_operator_key_to_basic(
 pub(crate) fn owner_compact_signature(
     payload: &ProviderUpdateRegistrarPayload,
     owner: &OwnerSecret,
-) -> Result<Vec<u8>, PlatformWalletError> {
+) -> WalletResult<Vec<u8>> {
     let digest = payload.base_payload_hash().to_byte_array();
     let signature = owner_secret_key(owner)?.sign_recoverable(&digest);
     let signature = if owner.compressed {
@@ -499,7 +497,7 @@ pub(crate) fn owner_compact_signature(
 pub(crate) fn update_registrar_builder(
     placeholder: ProviderUpdateRegistrarPayload,
     owner: OwnerSecret,
-) -> Result<TransactionBuilder, PlatformWalletError> {
+) -> WalletResult<TransactionBuilder> {
     Ok(core_transaction_builder()
         .add_op_return(&[])
         .map_err(|e| PlatformWalletError::TransactionBuild(e.to_string()))?
@@ -539,7 +537,7 @@ pub(crate) async fn build_sign_update_registrar<B, S>(
     placeholder: ProviderUpdateRegistrarPayload,
     owner: OwnerSecret,
     signer: &S,
-) -> Result<SignedCoreTransaction, PlatformWalletError>
+) -> WalletResult<SignedCoreTransaction>
 where
     B: TransactionBroadcaster + ?Sized,
     S: TransactionSigner + ?Sized + Sync,

@@ -14,7 +14,6 @@ use dash_sdk::{
     SdkBuilder,
 };
 use dpp::shielded::OrchardBundleParams;
-use dpp::version::mocks::v9_test::TEST_PLATFORM_V9;
 use dpp::{
     block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo},
     consensus::{basic::BasicError, ConsensusError},
@@ -310,14 +309,15 @@ async fn should_refuse_duplicate_key_ids_and_mismatched_pairs_before_anything_is
 }
 
 #[tokio::test]
-async fn should_cancel_archive_identity_creation_when_the_anchor_read_moves_the_version() {
+async fn should_cancel_identity_creation_at_archive_activation_when_the_anchor_read_moves_the_version(
+) {
     let mut sdk = SdkBuilder::new_mock()
-        .with_initial_version(PlatformVersion::latest())
+        .with_initial_version(PlatformVersion::get(15).unwrap())
         .build()
         .unwrap();
-    sdk.mock_verified_protocol_version(LATEST_VERSION).unwrap();
+    sdk.mock_verified_protocol_version(15).unwrap();
     sdk.mock()
-        .set_response_protocol_version(TEST_PLATFORM_V9.protocol_version);
+        .set_response_protocol_version(PlatformVersion::latest().protocol_version);
     let dir = tempfile::tempdir().unwrap();
     let mut store = fixtures::open_store(dir.path().join("shielded.sqlite"));
     let owned = super::select_recorded_spends_tests::real_note_worth(0, denomination());
@@ -333,10 +333,7 @@ async fn should_cancel_archive_identity_creation_when_the_anchor_read_moves_the_
         .unwrap();
     let sdk = Arc::new(sdk);
     let store = Arc::new(RwLock::new(store));
-    let key = master_key(
-        KeyType::ML_DSA_65,
-        ml_dsa_65::public_key_from_seed(&[3; 32]),
-    );
+    let key = master_key(KeyType::ECDSA_SECP256K1, vec![0x02; 33]);
     let in_creation = IdentityPublicKeyInCreation::from(&key);
     let error = identity_create_from_shielded_pool(
         &sdk,
@@ -348,7 +345,7 @@ async fn should_cancel_archive_identity_creation_when_the_anchor_read_moves_the_
         0,
         vec![(key, in_creation)],
         denomination(),
-        PlatformAddress::P2pqkh([3; 32]),
+        PlatformAddress::P2pkh([3; 20]),
         &SimpleSigner::default(),
         &UnreachableProver,
     )
@@ -356,7 +353,7 @@ async fn should_cancel_archive_identity_creation_when_the_anchor_read_moves_the_
     .unwrap_err();
     assert_eq!(
         sdk.protocol_version_number(),
-        TEST_PLATFORM_V9.protocol_version
+        PlatformVersion::latest().protocol_version
     );
     assert_matches!(error.dispatched_source(), PlatformWalletError::ShieldedBuildError(message) if message.contains("version moved"));
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);

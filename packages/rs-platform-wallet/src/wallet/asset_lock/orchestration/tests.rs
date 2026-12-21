@@ -1,5 +1,4 @@
 use super::*;
-
 use crate::test_support::prelude::*;
 use dashcore::Txid;
 
@@ -289,6 +288,7 @@ fn should_resume_a_top_up_fallback_only_to_the_recorded_identity() {
         identity_index: 0,
         status,
         identity_recipient,
+        minimum_recipient_credits: None,
         shielded_recipient: None,
         built_here_for_no_wallet_drain: false,
     };
@@ -358,13 +358,21 @@ fn existing_lock_role_validation_binds_identity_funding() {
         7,
     )
     .is_ok());
-    for error in [
+    // A registration lock resumed for another slot is refused as such.
+    assert_matches!(
         validate(
             AssetLockFundingType::IdentityRegistration,
             7,
             AssetLockFundingType::IdentityRegistration,
             8,
         ),
+        Err(PlatformWalletError::AssetLockRegistrationSlotMismatch {
+            recorded_identity_index: 8,
+            requested_identity_index: 7,
+            ..
+        })
+    );
+    for error in [
         validate(
             AssetLockFundingType::IdentityRegistration,
             7,
@@ -452,6 +460,7 @@ fn should_admit_a_shielded_remainder_only_on_a_row_built_here_for_no_wallet_drai
             operation_id,
             shielded_recipient,
             identity_recipient: None,
+            minimum_recipient_credits: None,
             out_point: OutPoint::null(),
             transaction: dashcore::Transaction {
                 version: 3,
@@ -645,9 +654,10 @@ impl TrackedLockContext {
             .insert(
                 out_point,
                 TrackedAssetLock {
+                    identity_recipient: None,
                     operation_id: None,
                     shielded_recipient: None,
-                    identity_recipient: None,
+                    minimum_recipient_credits: None,
                     out_point,
                     transaction,
                     account_index: 0,
@@ -902,9 +912,10 @@ async fn instant_reconciliation_context_with(
         wm.info_mut(&wallet_id).tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
+                minimum_recipient_credits: None,
                 out_point,
                 transaction: transaction.clone(),
                 account_index: 0,

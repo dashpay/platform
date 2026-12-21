@@ -51,7 +51,6 @@ use dashcore::{Network, PrivateKey, ScriptBuf};
 use dashcore_crypto::ecdsa::EcdsaSecretKey;
 use grovedb_commitment_tree::ProvingKey;
 use platform_value::{BinaryData, Bytes32};
-use platform_version::version::mocks::v11_test::TEST_PLATFORM_V11;
 use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
 use platform_version::version::PlatformVersion;
 use rand::rngs::StdRng;
@@ -1075,8 +1074,16 @@ fn should_refuse_a_bundle_with_too_many_actions_before_proving() {
     let errors = refusals_before_proving(&one_action);
     assert_eq!(errors.len(), 4);
     for (label, error) in errors {
+        // Identity creation prices the pool spend before the split bundle is assembled.
+        let expected = match label {
+            "IdentityCreateFromShieldedPool" => "too many actions for a shielded quote",
+            "Shield" | "ShieldFromAssetLock" | "ShieldFromIdentity" => {
+                "invalid shielded bundle action count: Shielded transition has 2 actions, which exceeds the maximum allowed 1"
+            }
+            _ => panic!("unexpected builder: {label}"),
+        };
         assert!(
-            error.to_string().contains("action count"),
+            matches!(&error, ProtocolError::ShieldedBuildError(message) if message == expected),
             "{label}: {error}"
         );
     }
@@ -1143,7 +1150,7 @@ fn build_pool_transitions(version: &PlatformVersion, count: usize) -> Vec<Built>
 
 #[test]
 fn should_include_the_asset_lock_key_and_key_proofs_in_archive_storage() {
-    let version = &TEST_PLATFORM_V11;
+    let version = &TEST_PLATFORM_V8;
     for n in [1, max_shielded_actions_per_transition(version) as usize] {
         for built in build_pool_transitions(version, n) {
             assert_archive_lengths(&built.raw, version);

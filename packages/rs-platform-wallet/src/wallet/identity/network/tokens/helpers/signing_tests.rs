@@ -272,9 +272,9 @@ async fn wallet_with_group_bound_key(sdk: dash_sdk::Sdk, group: Identifier) -> A
     let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
     {
         let identity_wallet = wallet.identity();
-        let mut wm = identity_wallet.wallet_manager.write().await;
+        let mut wm = identity_wallet.core.wallet_manager.write().await;
         let managed = wm
-            .info_mut(&identity_wallet.wallet_id)
+            .info_mut(&identity_wallet.core.wallet_id)
             .identity_manager
             .managed_identity_mut(&Identifier::default())
             .unwrap();
@@ -328,6 +328,45 @@ async fn should_report_a_failed_contract_groups_read_as_not_sent() {
         .await
         .unwrap_err();
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+}
+
+/// A token write reads its contract before it signs anything: a read that fails, or a contract
+/// Platform does not hold, is refused as not sent, and the signer is never asked.
+#[tokio::test]
+async fn should_refuse_a_token_write_whose_contract_cannot_be_read_as_not_sent() {
+    let token_contract_id = identifier(0x31);
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    sdk.mock()
+        .expect_fetch::<DataContract, _>(token_contract_id, None)
+        .await
+        .unwrap();
+    for (what, sdk) in [
+        ("a contract Platform does not hold", sdk),
+        ("a contract read that fails", dash_sdk::Sdk::new_mock()),
+    ] {
+        let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+        let error = wallet
+            .identity()
+            .token_update_config_with_external_signer(
+                Identifier::default(),
+                token_contract_id,
+                0,
+                TokenConfigurationChangeItem::MaxSupply(Some(1_000)),
+                None,
+                None,
+                &KeyFilter(|_: &IdentityPublicKey| panic!("{what}: must not query the signer")),
+            )
+            .await
+            .map(drop)
+            .unwrap_err();
+
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent, "{what}");
+        assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::TokenError(_) | PlatformWalletError::Sdk(_),
+            "{what}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -789,9 +828,9 @@ async fn should_choose_the_shielded_deposit_signing_key_for_the_token_being_depo
     let wallet = wallet_with_signing_keys().await;
     {
         let identity_wallet = wallet.identity();
-        let mut wm = identity_wallet.wallet_manager.write().await;
+        let mut wm = identity_wallet.core.wallet_manager.write().await;
         let managed = wm
-            .info_mut(&identity_wallet.wallet_id)
+            .info_mut(&identity_wallet.core.wallet_id)
             .identity_manager
             .managed_identity_mut(&Identifier::default())
             .unwrap();
@@ -812,7 +851,7 @@ async fn should_choose_the_shielded_deposit_signing_key_for_the_token_being_depo
     let keys = OrchardKeySet::from_seed(&[0x42; 32], Network::Testnet, SHIELDED_ACCOUNT)
         .unwrap()
         .viewing_keys();
-    *wallet.shielded_keys.write().await = Some(BTreeMap::from([(SHIELDED_ACCOUNT, keys)]));
+    *wallet.shielded().keys.write().await = Some(BTreeMap::from([(SHIELDED_ACCOUNT, keys)]));
     let only_the_bound_key = KeyFilter(|key: &IdentityPublicKey| key.id() == 3);
 
     let signing_key = wallet
@@ -1041,8 +1080,8 @@ async fn should_end_a_token_operation_on_a_failed_groups_read_after_passing_keys
     let wallet = token_wallet().await;
     {
         let identity_wallet = wallet.identity();
-        let mut wm = identity_wallet.wallet_manager.write().await;
-        wm.info_mut(&identity_wallet.wallet_id)
+        let mut wm = identity_wallet.core.wallet_manager.write().await;
+        wm.info_mut(&identity_wallet.core.wallet_id)
             .identity_manager
             .managed_identity_mut(&Identifier::default())
             .unwrap()
@@ -1090,8 +1129,8 @@ async fn should_end_with_the_signers_report_when_the_refused_key_stops_being_eli
     let wallet = token_wallet().await;
     {
         let identity_wallet = wallet.identity();
-        let mut wm = identity_wallet.wallet_manager.write().await;
-        wm.info_mut(&identity_wallet.wallet_id)
+        let mut wm = identity_wallet.core.wallet_manager.write().await;
+        wm.info_mut(&identity_wallet.core.wallet_id)
             .identity_manager
             .managed_identity_mut(&Identifier::default())
             .unwrap()

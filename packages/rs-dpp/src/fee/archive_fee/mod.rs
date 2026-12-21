@@ -15,6 +15,16 @@ pub struct ArchiveBytes {
     pub declared_witness_bytes: u64,
 }
 
+impl ArchiveBytes {
+    /// Legacy transitions carry all bytes in the transaction, with no separate witness.
+    pub const fn legacy(tx_bytes: u64) -> Self {
+        Self {
+            tx_bytes,
+            declared_witness_bytes: 0,
+        }
+    }
+}
+
 /// Calculate the non-refundable archive fee.
 ///
 /// # Parameters
@@ -44,9 +54,8 @@ mod tests {
     use super::{archive_fee, ArchiveBytes};
     use crate::ProtocolError;
     use platform_version::version::mocks::{
-        v10_test::TEST_PLATFORM_V10, v11_test::TEST_PLATFORM_V11, v2_test::TEST_PLATFORM_V2,
-        v3_test::TEST_PLATFORM_V3, v4_test::TEST_PLATFORM_V4, v6_test::TEST_PLATFORM_V6,
-        v7_test::TEST_PLATFORM_V7, v8_test::TEST_PLATFORM_V8, v9_test::TEST_PLATFORM_V9,
+        v2_test::TEST_PLATFORM_V2, v3_test::TEST_PLATFORM_V3, v4_test::TEST_PLATFORM_V4,
+        v6_test::TEST_PLATFORM_V6, v7_test::TEST_PLATFORM_V7, v8_test::TEST_PLATFORM_V8,
     };
     use platform_version::version::PlatformVersion;
 
@@ -58,25 +67,26 @@ mod tests {
         };
         for version in [
             PlatformVersion::get(15).unwrap(),
-            PlatformVersion::latest(),
             &TEST_PLATFORM_V2,
             &TEST_PLATFORM_V3,
             &TEST_PLATFORM_V4,
-            &TEST_PLATFORM_V6,
-            &TEST_PLATFORM_V7,
-            &TEST_PLATFORM_V8,
         ] {
             assert_eq!(version.dpp.methods.archive_fee, None);
             assert_eq!(archive_fee(bytes, version).unwrap(), 0);
         }
-        for version in [&TEST_PLATFORM_V9, &TEST_PLATFORM_V10, &TEST_PLATFORM_V11] {
+        for version in [
+            PlatformVersion::latest(),
+            &TEST_PLATFORM_V6,
+            &TEST_PLATFORM_V7,
+            &TEST_PLATFORM_V8,
+        ] {
             let registered = PlatformVersion::get(version.protocol_version).unwrap();
             assert_eq!(
                 archive_fee(bytes, registered).unwrap(),
                 123 * 6_750 + 456 * 844
             );
         }
-        let mut version = TEST_PLATFORM_V9;
+        let mut version = PlatformVersion::latest().clone();
         version.dpp.methods.archive_fee = None;
         assert_eq!(archive_fee(bytes, &version).unwrap(), 0);
         version.dpp.methods.archive_fee = Some(1);
@@ -96,7 +106,7 @@ mod tests {
                 declared_witness_bytes,
             };
             assert!(matches!(
-                archive_fee(bytes, &TEST_PLATFORM_V9),
+                archive_fee(bytes, PlatformVersion::latest()),
                 Err(ProtocolError::Overflow("archive fee overflow"))
             ));
         }

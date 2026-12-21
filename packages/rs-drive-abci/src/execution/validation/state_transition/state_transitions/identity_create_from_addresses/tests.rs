@@ -11853,7 +11853,6 @@ mod tests {
         use dpp::state_transition::public_key_in_creation::accessors::{
             IdentityPublicKeyInCreationV0Getters, IdentityPublicKeyInCreationV0Setters,
         };
-        use platform_version::version::mocks::v9_test::TEST_PLATFORM_V9;
         use std::sync::Arc;
 
         /// 1.1 Dash
@@ -12122,7 +12121,7 @@ mod tests {
 
         #[tokio::test]
         async fn should_charge_archive_settlement_on_a_paid_nonce_bump() {
-            let pv = &TEST_PLATFORM_V9;
+            let pv = PlatformVersion::latest();
             let mut platform = setup_platform(PlatformVersion::latest());
             let mut state = platform.state.load().as_ref().clone();
             state.set_current_protocol_version_in_consensus(pv.protocol_version);

@@ -132,15 +132,6 @@ where
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<FeeResult>, Error> {
-        if platform_version.dpp.methods.archive_fee.is_none() {
-            // While disabled even a top-up in debt retains the gross balance check.
-            return self.validate_fees_of_event_v1(
-                event,
-                block_info,
-                transaction,
-                platform_version,
-            );
-        }
         Ok(self
             .settle_fees_of_event_v2(event, block_info, transaction, platform_version)?
             .map(|settled_fees| settled_fees.estimated_fee_result))

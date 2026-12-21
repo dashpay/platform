@@ -149,6 +149,46 @@ abstract class NativePersistenceBridge {
         const val CAPABILITY_PRIVATE_CONTACT_REQUEST_SCAN_STATE: Long = 1L shl 15
 
         /**
+         * `PersistenceCapabilities::ASSET_LOCK_IDENTITY_RECIPIENTS` (bit 18,
+         * `0x40000`): the identity an unbound identity top-up was built or
+         * assigned to pay survives store and load with its row, consumed
+         * rows included, so a resume after a restart pays that identity and
+         * refuses another. Required, not reported: together with
+         * `ATOMIC_CHANGESETS` and `ASSET_LOCK_FUNDING_INDICES`, native builds
+         * no unbound top-up lock, and assigns no recipient, for a host
+         * without it. A store declaring it implements
+         * [onPersistAssetLockIdentityRecipient] and
+         * [onLoadAssetLockIdentityRecipient]. The one Kotlin home of this
+         * bit.
+         */
+        const val CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS: Long = 1L shl 18
+
+        /** Bytes of an identity id. */
+        const val ASSET_LOCK_IDENTITY_RECIPIENT_SIZE: Int = 32
+
+        /**
+         * `PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES` (bit 17,
+         * `0x20000`): the wallets' own post-quantum (P2PQKH) Platform
+         * addresses are stored and restored. Declaring it is what makes a
+         * wallet hold such addresses at all: native then derives them when a
+         * wallet is registered, looks for what they hold in every Platform
+         * address sync and counts it in the wallet's credits. A store
+         * declaring it implements [onPersistP2pqkhAddresses] and
+         * [onLoadWalletP2pqkhAddresses] and declares
+         * `ATOMIC_CHANGESETS` too. The one Kotlin home of this bit.
+         */
+        const val CAPABILITY_PLATFORM_P2PQKH_ADDRESSES: Long = 1L shl 17
+
+        /**
+         * Packed row width of [onPersistP2pqkhAddresses] and
+         * [onLoadWalletP2pqkhAddresses], little-endian: account index (u32),
+         * key class (u32), address index (u32), key type (1), used (1: 0 or
+         * 1), has funds (1: 0 or 1), nonce (u32), balance (u64), as-of height
+         * (u64), hash (32).
+         */
+        const val P2PQKH_ADDRESS_ENTRY_SIZE: Int = 4 + 4 + 4 + 1 + 1 + 1 + 4 + 8 + 8 + 32
+
+        /**
          * Packed row widths of [onPersistPrivateContactScanState] and
          * [onLoadPrivateContactScanState]: a read position is the identity
          * id (32), the position (u64, little-endian), the key fingerprint
@@ -947,6 +987,39 @@ abstract class NativePersistenceBridge {
     open fun onLoadAssetLockShieldedRecipient(walletId: ByteArray, outPoint: ByteArray): ByteArray? =
         null
 
+    /**
+     * `on_persist_asset_lock_identity_recipient_fn`: associate the 32-byte
+     * [identityId] an unbound identity top-up pays with the tracked lock at
+     * [outPoint] (36 raw bytes). Descriptor `([B[B[B)I`. Fires either after
+     * the lock's [onPersistAssetLockUpsert] in the same round, or alone in a
+     * recipient-only assignment round (no upsert before it); either way the
+     * row and its recipient commit or roll back together. A recorded
+     * recipient never changes: return non-zero for a lock with no row or
+     * whose row records another identity; the same identity again
+     * succeeds. A later upsert of the row (consumption included) keeps it.
+     *
+     * Delivered only to a bridge that overrides this,
+     * [onLoadAssetLockIdentityRecipient] and [onPersistAssetLockUpsert]. See
+     * [CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS].
+     */
+    open fun onPersistAssetLockIdentityRecipient(
+        walletId: ByteArray,
+        outPoint: ByteArray,
+        identityId: ByteArray,
+    ): Int = 0
+
+    /**
+     * `on_load_asset_lock_identity_recipient_fn`: the 32-byte identity
+     * stored for the restored lock at [outPoint], or null when that lock
+     * records none. Descriptor `([B[B)[B`. Asked once per restored lock,
+     * terminal rows included. Throw on a store that cannot be read, on a
+     * lock that is not there and on a stored value of the wrong size: a
+     * recipient read as absent would let a resume pay whatever identity its
+     * caller names, so the whole load fails instead.
+     */
+    open fun onLoadAssetLockIdentityRecipient(walletId: ByteArray, outPoint: ByteArray): ByteArray? =
+        null
+
     // ── Invitations (DIP-13) ──────────────────────────────────────────
 
     /**
@@ -1129,6 +1202,25 @@ abstract class NativePersistenceBridge {
      * be read.
      */
     open fun onLoadPrivateContactScanStateWallets(): ByteArray = ByteArray(0)
+
+    /**
+     * `on_persist_p2pqkh_addresses_fn`: a round's post-quantum (P2PQKH)
+     * Platform addresses of [walletId], [P2PQKH_ADDRESS_ENTRY_SIZE]-byte rows
+     * back to back. One stored row per (account, key class, key type, index):
+     * a new row takes the hash, an entry naming another hash for a stored
+     * slot (or a stored hash at another slot) fails the round, the proven
+     * state is replaced only by an entry that carries one, and the used
+     * marker is only ever set. Fired inside the round. Descriptor `([B[B)I`.
+     */
+    open fun onPersistP2pqkhAddresses(walletId: ByteArray, entries: ByteArray): Int = 0
+
+    /**
+     * `on_load_wallet_p2pqkh_addresses_fn`: every P2PQKH Platform address
+     * stored for [walletId], packed as [onPersistP2pqkhAddresses] takes
+     * them, as stored. Descriptor `([B)[B`. Throw on a store that cannot be
+     * read: an empty answer would restore a wallet that does not watch them.
+     */
+    open fun onLoadWalletP2pqkhAddresses(walletId: ByteArray): ByteArray = ByteArray(0)
 
     /**
      * `on_get_core_tx_record_fn`. Returns the record for `txid` or `null`

@@ -285,6 +285,72 @@ fn dpns_store_count(persister: &RecordingPersister) -> usize {
     persister.stored_changesets().len()
 }
 
+/// The owned and contested labels of the last identity snapshot stored.
+fn stored_dpns_lists(persister: &RecordingPersister) -> (Vec<String>, Vec<String>) {
+    let entry = persister
+        .stored_changesets()
+        .into_iter()
+        .rev()
+        .find_map(|changeset| changeset.identities?.identities.pop_first())
+        .expect("an identity snapshot is stored")
+        .1;
+    (
+        entry
+            .dpns_names
+            .into_iter()
+            .map(|name| name.label)
+            .collect(),
+        entry.contested_dpns_names,
+    )
+}
+
+/// A name an earlier wallet stored as owned when it registered it, while the identity only
+/// contends for it, leaves the owned list once its contest is synced (Swift restores the
+/// stored owned names into the wallet on launch, so the label would otherwise come back).
+#[test]
+fn should_drop_an_owned_name_whose_contest_the_identity_contends_in() {
+    let (mut managed, persister, p) = dpns_test_identity();
+    managed.wallet_id = Some([0xAB; 32]);
+    managed.set_dpns_names(
+        vec![dpns_name("Bob", Some(10)), dpns_name("Keeper7", Some(20))],
+        &p,
+    );
+    let before = dpns_store_count(&persister);
+
+    managed.set_contested_dpns_names(vec!["b0b".to_string()], &p);
+
+    assert_eq!(managed.dpns_names, vec![dpns_name("Keeper7", Some(20))]);
+    assert_eq!(managed.contested_dpns_names, vec!["b0b".to_string()]);
+    assert_eq!(dpns_store_count(&persister), before + 1);
+    assert_eq!(
+        stored_dpns_lists(&persister),
+        (vec!["Keeper7".to_string()], vec!["b0b".to_string()])
+    );
+}
+
+#[test]
+fn should_drop_a_stale_owned_name_when_its_contest_is_added() {
+    let (mut managed, persister, p) = dpns_test_identity();
+    managed.set_dpns_names(vec![dpns_name("Bob", Some(10))], &p);
+    managed.add_contested_dpns_name("b0b".to_string(), &p);
+    let after_first = dpns_store_count(&persister);
+    assert_eq!(
+        stored_dpns_lists(&persister),
+        (Vec::new(), vec!["b0b".to_string()])
+    );
+
+    // The label is listed already and no owned name is in its contest: nothing to store
+    managed.add_contested_dpns_name("b0b".to_string(), &p);
+    assert_eq!(dpns_store_count(&persister), after_first);
+
+    // A stale owned name restored after the contest was listed still leaves
+    managed.dpns_names.push(dpns_name("BOB", None));
+    managed.add_contested_dpns_name("b0b".to_string(), &p);
+    assert!(managed.dpns_names.is_empty());
+    assert_eq!(managed.contested_dpns_names, vec!["b0b".to_string()]);
+    assert_eq!(dpns_store_count(&persister), after_first + 1);
+}
+
 #[test]
 fn complete_dpns_fetch_replaces_the_list_in_one_store() {
     let (mut managed, persister, p) = dpns_test_identity();

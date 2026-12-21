@@ -135,6 +135,7 @@ The SDK organises its API into domain-specific facades, each accessible as a pro
 |--------|-------------|
 | [`sdk.addresses`](src/addresses/facade.ts) | Query balances and stored public keys, transfer credits, withdraw to L1 |
 | [`sdk.identities`](src/identities/facade.ts) | Fetch, create, update, and top up identities |
+| [`sdk.batch`](src/batch/facade.ts) | Sign, submit and resolve one ordered list of document and token actions |
 | [`sdk.documents`](src/documents/facade.ts) | Query, create, replace, delete, and transfer documents; aggregate `count` / `sum` / `average` over indexed fields; `ranked` top-K and `having` range queries over ranked indexes |
 | [`sdk.contracts`](src/contracts/facade.ts) | Fetch, publish, and update data contracts |
 | [`sdk.tokens`](src/tokens/facade.ts) | Mint, burn, transfer, freeze tokens and query balances |
@@ -152,6 +153,69 @@ The SDK organises its API into domain-specific facades, each accessible as a pro
 | [`sdk.decisionProposals.multipleChoice`](src/decision-proposals/multiple-choice-facade.ts) | Build, edit, list and read multiple choice proposals and their choices; read the vote among the choices and vote in it as a masternode |
 
 A `wallet` namespace is also exported with utilities for BIP39 mnemonic generation and validation, BIP44/DIP9/DIP13 key derivation (path helpers included), extended-key conversion (`xprvToXpub`, `deriveChildPublicKey`), key-pair generation and import (`generateKeyPair`, `keyPairFromWif`, `keyPairFromHex`), public-key-to-address conversion, address validation, message signing, Dashpay contact-key derivation, and post-quantum identity keys from a BIP39 seed or mnemonic (`deriveIdentityKey`, `newIdentityKeys` for the keys a new identity registers: four post-quantum keys, and its two key exchange keys where the network has the key exchange contract, and `identitySignerFromSeed`; `identities.checkCreateKeys` and `identities.findFromSeed` check those keys at the network's protocol version and find the identities a seed registered). See [`src/wallet/functions.ts`](src/wallet/functions.ts) for the full list.
+
+## Atomic batches
+
+`sdk.batch.builder(options)` returns a `BatchBuilder`. Pass each action as a tagged
+`BatchItem`, or pass the entire array to `sdk.batch.build(items, options)`.
+The active protocol limits the count. On a network capped at one, the following
+two-item example fails before submission and neither operation is sent separately.
+
+```ts
+import { VerifiedBatchFinalState } from '@dashevo/evo-sdk';
+
+const intent = await sdk.batch.builder({ ownerId, balance, identityKey, signer })
+  .add({ type: 'documentCreate', document })
+  .add({ type: 'token', transition })
+  .build();
+
+await intent.submit();
+const wait = await intent.wait();
+if (wait.result instanceof VerifiedBatchFinalState) {
+  for (const item of wait.result.items) console.log(item.itemIndex, item.kind.type, item.entries);
+  console.log(wait.result.batchEntries);
+}
+console.log(wait.metadata.height, wait.guarantee, wait.ownerBalance, wait.executionProved);
+console.log(wait.receipt?.blockHeight, wait.receipt?.code, wait.receipt?.gasUsed);
+```
+
+Use a document with its original entropy for a create. Supply a `TokenTransition`
+with nonce `0n` for automatic assignment. Rust reserves the nonce ranges and signs.
+Keep the intent across timeouts. Wait again, resubmit the same signed bytes or
+call `resolveByHash()` to look for a verified receipt. Call `reconcileNonces()` to
+settle reservations against proved state and `free()` when finished with the intent.
+
+All four full-transition waits and `BatchIntent.wait()` return a
+`StateTransitionWaitResult`. Read the payload through `wait.result`, including
+`wait.result.items` for a merged batch. The optional `wait.ownerBalance` is in
+credits at `wait.metadata.height`. Check `wait.executionProved` for evidence
+from the state proof or a verified success receipt.
+
+A merged `VerifiedBatchFinalState` gives the affected state at `metadata.height`. Each
+`BatchItemResult` has its wire index, kind and entries. Shared entries appear in
+`batchEntries`. A value may reflect a later item. Unknown kinds use `type: 'other'`
+with the original numeric tag where available. Unknown keys retain their raw path
+and key. A single item keeps its ordinary proof under `result`.
+
+The `AffectedState` guarantee remains the same with or without a receipt.
+Only a verified receipt establishes inclusion and the execution code at its
+own block height. An absent receipt leaves merged execution unresolved.
+Strict `broadcastAndWait` and `waitForResponse` accept a merged snapshot only
+with a verified receipt carrying code zero. A verified nonzero code proves a
+paid refusal. A V1 error without a receipt leaves execution unresolved and
+raises `ExecutionNotProved`. Check the original transaction before resubmitting.
+Use `waitForAffectedState` or `broadcastAndWaitForAffectedState` to accept
+a verified snapshot alone. Ordinary single-item waits still use V0. A batch
+intent requests a receipt even for one item when the network supports V1.
+
+A `BatchError` with kind `InsufficientBalance` gives `required` and `found` in
+credits. The local check covers the fee floor. The node may require a higher
+reserve at admission. Fund the difference to preserve atomicity. An app can
+give each new user the reserve once by funding their identity or transferring
+credits. Success charges actual costs and leaves unused credits available.
+For a refusal, `error.refusal` carries a `consensusError` or `missingDetail`,
+an optional `itemIndex` and an optional receipt. Treat node details and the
+index as hints. Only `provedIncludedPaid` indicates a proved paid refusal.
 
 ## Document queries that need protocol version 14
 
@@ -815,7 +879,9 @@ const { root } = documentTypeLayout(contract, 'review', new PlatformVersion(14))
 
 - `storage`: the bytes the insert writes and their fee, exact, under two scenarios: `newValues` (the first document with these index values creates their trees) and `knownValues` (a later document with the same values adds only its own entries);
 - `indexes`: per index, the bytes of the layers it shares with other indexes and of its own, so its cost on its own is `sharedBytes + ownBytes`;
-- `processing`: the signature and identity fetch (exact) and the work of the writes (estimated for `existingDocuments` stored documents);
+- `processing`: the signature and identity fetch (exact), from protocol version 16 the hash of the batch's signable bytes (`signedBytesHash`, exact), and the work of the writes (estimated for `existingDocuments` stored documents);
+- `archiveCredits`: the estimated archive fee for one signed legacy batch with one create, using the first contract nonce and key ID. Required token payments are modeled as payments from the identity's token balance. It is zero before protocol version 16 and undefined for unsupported signing key types when the fee is enabled;
+- `totalCredits`: storage, processing, any estimated archive fee, and action fees per storage scenario. Token costs and contest funds are listed separately;
 - `contractCharges`: the create's action fee, token cost and contest fund, when the type has them (a contested create is stored in the vote poll until the contest ends; that storage is not priced);
 - `refund`: what a delete refunds, in the same epoch and a year later;
 - `fields`: how the priced document was filled.

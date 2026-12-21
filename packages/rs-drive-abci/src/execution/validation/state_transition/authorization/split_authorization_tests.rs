@@ -1,5 +1,7 @@
 mod addresses;
+pub(in crate::execution::validation::state_transition) mod check_tx;
 mod mixed_shielded;
+pub(in crate::execution::validation::state_transition) mod proposals;
 
 use super::batch_shielded_bundle::{batch_bundles, batch_bundles_mut};
 use super::shielded_bundle::clear_split_bundle_witnesses;
@@ -87,7 +89,6 @@ use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use drive::util::batch::{DriveOperation, SystemOperationType};
 use grovedb_commitment_tree::Proof;
-use platform_version::version::mocks::v11_test::TEST_PLATFORM_V11;
 use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
 use rand::{rngs::StdRng, SeedableRng};
 use simple_signer::signer::SimpleSigner;
@@ -124,7 +125,7 @@ fn pair(transition: &StateTransition) -> (SplitStateTransitionV0, SplitStateTran
     (complete, pruned)
 }
 
-pub(in crate::execution::validation::state_transition) async fn sign(
+pub(in crate::execution) async fn sign(
     mut st: StateTransition,
     signer: &SimpleSigner,
     key: &IdentityPublicKey,
@@ -279,7 +280,7 @@ pub(in crate::execution::validation::state_transition) fn archive_pair(
     expect_success: bool,
     commit: bool,
 ) -> Applied {
-    let version = &TEST_PLATFORM_V11;
+    let version = &TEST_PLATFORM_V8;
     let full = execute_checked(
         platform,
         &ExecutionInput::from_split_form(complete, version).unwrap(),
@@ -962,7 +963,7 @@ async fn should_store_the_signed_part_tag_on_a_paid_identity_create_and_refuse_i
         };
         assert_eq!(
             value.initial_credit_value() - value.remaining_credit_value(),
-            charged.processing_fee
+            charged.total_base_fee()
         );
         assert_eq!(
             value.used_tags_ref(),
@@ -1016,7 +1017,7 @@ async fn should_not_charge_a_hash_key_proof_on_a_paid_identity_create() {
         };
         assert_eq!(
             value.initial_credit_value() - value.remaining_credit_value(),
-            expected
+            expected + charged.archive_fee
         );
     }
     assert_eq!(charged.processing_fee, expected);
@@ -1267,9 +1268,9 @@ async fn should_bill_the_resolved_post_quantum_key_on_a_wrong_revision() {
     let full = apply(
         &platforms[0],
         &complete,
-        &SplitStateTransitionAuthorization::new(&complete, &TEST_PLATFORM_V11),
+        &SplitStateTransitionAuthorization::new(&complete, &TEST_PLATFORM_V8),
         false,
-        &TEST_PLATFORM_V11,
+        &TEST_PLATFORM_V8,
     )
     .unwrap();
     assert_eq!(
@@ -1279,7 +1280,7 @@ async fn should_bill_the_resolved_post_quantum_key_on_a_wrong_revision() {
             &pruned,
             &WitnessOmitted,
             false,
-            &TEST_PLATFORM_V11
+            &TEST_PLATFORM_V8
         )
         .unwrap()
     );

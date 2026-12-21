@@ -19,7 +19,6 @@ use dash_sdk::{
     platform::ContextProvider,
     sdk::AddressList,
 };
-use dpp::version::mocks::v9_test::TEST_PLATFORM_V9;
 use dpp::{
     consensus::{
         state::{
@@ -712,17 +711,21 @@ async fn assert_retained_after_fee_change(
     id: SubwalletId,
     st: &StateTransition,
 ) {
-    let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_version(&TEST_PLATFORM_V9)
-        .build()
-        .unwrap();
-    sdk.mock_verified_protocol_version(TEST_PLATFORM_V9.protocol_version)
-        .unwrap();
-    let handle = Arc::new(sdk.clone());
     let store = Arc::new(RwLock::new(restarted_store(path, id)));
     let saved = store.read().await.pending_redrives(id).unwrap();
     assert_eq!(saved.len(), 1);
     let context = saved[0].spend_context.unwrap();
+    let changed = if context.operation_version == 16 {
+        15
+    } else {
+        16
+    };
+    let mut sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_version(PlatformVersion::get(changed).unwrap())
+        .build()
+        .unwrap();
+    sdk.mock_verified_protocol_version(changed).unwrap();
+    let handle = Arc::new(sdk.clone());
     let original = dash_sdk::SdkBuilder::new_mock()
         .with_version(PlatformVersion::get(context.operation_version).unwrap())
         .build()
@@ -1836,8 +1839,10 @@ impl SpendPath {
         let fee = fee_kind
             .compute(spend.notes.len().max(SPEND_MIN_ACTIONS), sdk.version())
             .unwrap();
+        let tx_len = transition.serialize_to_bytes().unwrap().len();
+        let fee = with_archive(fee, tx_len, sdk.version()).unwrap();
         let dispatch_check = DispatchCheck {
-            tx_len: transition.serialize_to_bytes().unwrap().len(),
+            tx_len,
             sdk,
             platform_version: sdk.version(),
             fee_kind,
@@ -2245,18 +2250,20 @@ async fn should_keep_a_spend_that_may_have_reached_a_node_until_it_resolves() {
             assert_eq!(saved.len(), 1, "{spend_path:?}");
             assert_eq!(
                 saved[0].spend_context.map(|context| context.planned_fee),
-                match spend_path {
-                    SpendPath::Shared => Some(
-                        ShieldedFeeKind::Base
-                            .compute(SPEND_MIN_ACTIONS, sdk_handle.version())
-                            .unwrap()
-                    ),
-                    SpendPath::IdentityCreate => Some(
-                        ShieldedFeeKind::IdentityCreate { num_keys: 0 }
-                            .compute(SPEND_MIN_ACTIONS, sdk_handle.version())
-                            .unwrap()
-                    ),
-                }
+                Some(
+                    with_archive(
+                        match spend_path {
+                            SpendPath::Shared => ShieldedFeeKind::Base,
+                            SpendPath::IdentityCreate =>
+                                ShieldedFeeKind::IdentityCreate { num_keys: 0 },
+                        }
+                        .compute(SPEND_MIN_ACTIONS, sdk_handle.version())
+                        .unwrap(),
+                        saved[0].st_bytes.len(),
+                        sdk_handle.version()
+                    )
+                    .unwrap()
+                )
             );
             assert_eq!(
                 saved[0].st_bytes,
@@ -2703,6 +2710,7 @@ async fn should_report_a_shield_unconfirmed_when_its_node_refuses_the_connection
         &entry,
         &transition,
         |e: &dash_sdk::Error| e.to_string(),
+        PlatformVersion::latest(),
     )
     .await;
     assert_matches!(
@@ -2727,6 +2735,7 @@ async fn should_report_a_shield_unconfirmed_when_its_node_refuses_the_connection
         &entry,
         &transition,
         |e: &dash_sdk::Error| e.to_string(),
+        PlatformVersion::latest(),
     )
     .await;
     assert_matches!(
@@ -3369,4 +3378,37 @@ async fn should_not_redrive_after_a_restart_a_spend_refused_right_after_its_reco
     assert_eq!(restarted_sdk.mock().request_count(&request).await, 0);
     let left = restarted.read().await.pending_redrives(id).unwrap();
     assert_eq!((left.len(), left[0].attempts), (1, 0));
+}
+
+#[tokio::test]
+async fn should_stop_an_address_shield_pinned_below_the_verified_version() {
+    let wallet_id = [0x79; 32];
+    let id = SubwalletId::new(wallet_id, 0);
+    let activity_id = [0x82; 32];
+    let (store, entry) = recorded_shield(id, activity_id).await;
+    let sdk = Arc::new(
+        dash_sdk::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::get(15).unwrap())
+            .build()
+            .unwrap(),
+    );
+    sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+        .unwrap();
+    let result = broadcast_shield(
+        &sdk,
+        &store,
+        None,
+        wallet_id,
+        id,
+        &entry,
+        &shield_transition(),
+        |e| e.to_string(),
+        sdk.version(),
+    )
+    .await;
+    assert_matches!(result, Err(PlatformWalletError::ShieldedBuildError(_)));
+    assert_eq!(
+        shield_status(&store, id, &activity_id).await,
+        ShieldedActivityStatus::Failed
+    );
 }

@@ -12,7 +12,7 @@ use super::{
 /// - Block fees include the archive pool. Epoch changes check the horizon before spreading
 ///   either pool, recycle skipped archive shares and pay proposers with wide products.
 /// - `state_transition_processing.validate_fees_of_event` (2) and `execute_event` (3)
-///   check and collect the archive fee from the gas payer when the schedule enables it.
+///   check and collect the archive fee from the gas payer.
 /// - `state_transition_processing.decode_raw_state_transitions` 2 checks contract creates and
 ///   updates against their own wire limit before decoding.
 /// - `voting.evaluate_emergency_switches`, `Some(0)` rather than `None`: once per block, before

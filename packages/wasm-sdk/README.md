@@ -294,6 +294,112 @@ await sdk.tokenTransfer('contractId', 0, '1000', 'senderIdentityId', 'recipientI
 client.free();
 ```
 
+### Atomic batches
+
+`WasmSdk.buildBatch` takes one ordered array of `BatchItem` actions.
+The example requires a network that allows two items. A lower count limit
+causes a typed refusal before submission. The SDK never splits the actions.
+
+```js
+import { VerifiedBatchFinalState } from '@dashevo/wasm-sdk';
+
+const intent = await client.buildBatch({
+  ownerId, balance, identityKey, signer,
+  items: [
+    { type: 'documentReplace', document },
+    { type: 'token', transition },
+  ],
+});
+await intent.submit();
+const wait = await intent.wait();
+if (wait.result instanceof VerifiedBatchFinalState) {
+  for (const item of wait.result.items) console.log(item.itemIndex, item.kind.type, item.entries);
+  console.log(wait.result.batchEntries);
+}
+console.log(wait.metadata.height, wait.guarantee, wait.ownerBalance, wait.executionProved);
+console.log(wait.receipt?.blockHeight, wait.receipt?.code, wait.receipt?.gasUsed);
+```
+
+Use `0n` for an automatically assigned token nonce. This binding supplies an
+identity signer and has no Orchard bundle signer or separate witness relay.
+The Rust SDK owns form selection, signing, nonce reservations and verification.
+Keep the intent for repeated waits, `submit()` retries with the same bytes,
+`resolveByHash()` and `reconcileNonces()`. Release it with `free()` when done.
+
+All four full-transition waits and `BatchIntent.wait()` return a
+`StateTransitionWaitResult`. Read the payload through `wait.result`, including
+`wait.result.items` for a merged batch. The optional `wait.ownerBalance` is in
+credits at `wait.metadata.height`. Check `wait.executionProved` for evidence
+from the state proof or a verified success receipt.
+
+A merged `VerifiedBatchFinalState` has guarantee `AffectedState` at `metadata.height`. Items stay in wire
+order. An entry can be present, absent, a commitment or an unknown variant.
+Handle `other` using its original tag or raw path, key or bytes. A singleton
+retains its ordinary proof under `result`. A `VerifiedTransactionReceipt`
+independently authenticates `blockHeight`, `code` and `gasUsed`. Merged execution is
+unresolved without it.
+Strict `broadcastAndWait` and `waitForResponse` accept a merged snapshot only
+with a verified receipt carrying code zero. A verified nonzero code proves a
+paid refusal. A V1 error without a receipt raises `ExecutionNotProved`.
+Check the original transaction before resubmitting. Use `waitForAffectedState`
+or `broadcastAndWaitForAffectedState` to accept a verified snapshot alone.
+
+Both the local floor and a higher node reserve can produce a `BatchError`
+with kind `InsufficientBalance` and `required` and `found` credits. An app can
+provide the reserve once by funding the identity or sending credits. The
+unused portion stays available after success. For `Refused` or `MissingDetail`,
+inspect `error.refusal.receipt` and `provedIncludedPaid`. A node's consensus
+detail, message and item index are unverified hints.
+
+### Transaction and witness bytes
+
+`RawStateTransition` holds a `transaction` and an optional `witness` as
+`Uint8Array` values. Its `id()` returns the Rust-computed SHA-256 of the
+transaction bytes.
+
+`broadcastRawStateTransition(raw, settings?)` sends the stored bytes.
+`waitForRawStateTransition(raw, guarantee?, settings?)` and
+`broadcastRawStateTransitionAndWait(raw, guarantee?, settings?)` return the
+same verified result as the existing full-transition waits. They default to
+`ExecutionProved` and can accept `AffectedState` explicitly. Omit the witness
+for legacy transactions. `verifiedTransitionReceipt(raw, settings?)` checks
+inclusion and the result for the exact transaction bytes and can also use a
+transaction whose witness is unavailable. It returns `undefined` when the
+SDK has no verified receipt.
+
+Use `signIdentityTransition(transition, key, signer)` for a transition
+authorized by one identity key. For a credit transfer, request an affected-state
+proof explicitly. The fourth submit argument is optional.
+
+```js
+const intent = await client.signIdentityTransition(transition, key, signer);
+await persistAttempt(intent.firstAttempt);
+const wait = await intent.submitWithBeforeFallbackSend(
+  signer, persistAttempt, 'AffectedState', { waitTimeoutMs: 10_000 },
+);
+```
+
+Use the `'AffectedState'` proof guarantee to verify the resulting balances.
+If an execution-proof wait returns `ExecutionNotProved`, reconcile the
+retained attempt with `verifiedTransitionReceipt(intent.currentAttempt)`.
+That outcome is separate from a definite witness refusal.
+
+The callback receives the legacy pair if Rust needs to switch forms. Store
+that pair alongside the original and resolve the callback only after the
+write succeeds. A throw or rejection surfaces as a persistence error. The
+intent retains the same pair as `currentAttempt` and retries the callback
+on the next submission.
+For a batch, `await intent.attempts()` returns copies of all signed pairs
+retained by Rust. Use `await intent.submitWithBeforeFallbackSend(persistAttempt)`
+to persist the legacy fallback. A persistence failure has `isRetriable === true`.
+Retry the same method to persist the same attempt before it is sent.
+
+`WasmSdkError.isWitnessesForbidden` exposes the SDK's
+classification for raw sends. To let Rust handle a legacy retry for a
+transition with one identity signature, use `signIdentityTransition` and
+`submitWithBeforeFallbackSend`. Pass `0n` for `verifiedMaxWitnessBytes` only
+when the network's verified limit is zero.
+
 ### Giving up a DPNS name
 
 From protocol version 15 the identity holding a DPNS name can throw it away, one of two ways. `name` is the label (`alice`) or the full name (`alice.dash`); `identityKey` and `signer` are the same as for `dpnsRegisterName`.

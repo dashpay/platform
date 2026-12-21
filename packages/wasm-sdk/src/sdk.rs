@@ -21,6 +21,20 @@ use std::sync::Arc;
 use std::time::Duration;
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_dpp2::DataContractWasm;
+#[cfg(feature = "mocks")]
+use {
+    crate::state_transitions::batch::{BatchIntentWasm, BatchOptionsJs},
+    dapi_grpc::{platform::v0::WaitForStateTransitionResultResponse, Message},
+    dash_sdk::dpp::state_transition::proof_result::{
+        StateTransitionProofOutcome, StateTransitionProofResult,
+    },
+    dash_sdk::platform::transition::batch::{
+        BatchItemKind, BatchItemResult, VerifiedBatchFinalState,
+    },
+    drive_proof_verifier::types::IdentityContractNonceFetcher,
+    wasm_bindgen::JsValue,
+    wasm_dpp2::StateTransitionWasm,
+};
 
 /// One contract fetch in flight, shareable by every concurrent cache miss
 /// for the same id. The output is cloned into each waiter, so it must be
@@ -44,6 +58,7 @@ fn default_local_addresses() -> Vec<Address> {
 }
 
 #[wasm_bindgen]
+#[derive(Clone)]
 pub struct WasmSdk {
     sdk: Sdk,
     context: Option<QuorumContext>,
@@ -730,6 +745,88 @@ impl WasmSdkBuilder {
     ) -> Result<Self, WasmSdkError> {
         crate::logging::set_log_level(level_or_filter)?;
         Ok(self)
+    }
+}
+
+#[cfg(feature = "mocks")]
+#[wasm_bindgen]
+impl WasmSdk {
+    /// Replay the signed note-create fixture against an actual one-item intent.
+    /// Mock nonce discovery and the wire response, retaining state proof verification.
+    #[wasm_bindgen(js_name = mockDocumentIntent)]
+    pub async fn mock_document_intent(
+        context: &WasmTrustedContext,
+        contract: &DataContractWasm,
+        options: BatchOptionsJs,
+        response: &[u8],
+    ) -> Result<BatchIntentWasm, JsValue> {
+        let mut sdk = SdkBuilder::new_mock()
+            .with_network(Network::Regtest)
+            .with_version(PlatformVersion::latest())
+            .with_context_provider(context.clone())
+            .with_time_tolerance(None)
+            .build()
+            .map_err(WasmSdkError::from)?;
+        let contract: DataContract = contract.clone().into();
+        sdk.mock()
+            .expect_fetch(
+                (Identifier::new([0x42; 32]), contract.id()),
+                Some(IdentityContractNonceFetcher(1)),
+            )
+            .await
+            .map_err(WasmSdkError::from)?;
+        sdk.mock().set_response_height(99);
+        context.add_known_contract(contract);
+        let client = Self::new(sdk.clone(), Some(context.clone().into()));
+        let intent = client.build_batch(options).await?;
+        let response = WaitForStateTransitionResultResponse::decode(response)
+            .map_err(|e| WasmSdkError::invalid_argument(e.to_string()))?;
+        sdk.mock()
+            .expect_batch_wait(&(&intent.transition()).into(), response, None)
+            .await
+            .map_err(WasmSdkError::from)?;
+        Ok(intent)
+    }
+
+    /// Isolated mock transport for the two-delete fixture. Drive rejects a
+    /// merged snapshot while the protocol limit is one. The signed receipt
+    /// still goes through the normal quorum and transaction checks.
+    #[wasm_bindgen(js_name = mockBatchWait)]
+    pub async fn mock_batch_wait(
+        context: &WasmTrustedContext,
+        batch: &StateTransitionWasm,
+        response: &[u8],
+    ) -> Result<WasmSdk, WasmSdkError> {
+        let mut sdk = SdkBuilder::new_mock()
+            .with_network(Network::Regtest)
+            .with_version(PlatformVersion::latest())
+            .with_context_provider(context.clone())
+            .build()?;
+        let response = WaitForStateTransitionResultResponse::decode(response)
+            .map_err(|e| WasmSdkError::invalid_argument(e.to_string()))?;
+        let snapshot = VerifiedBatchFinalState {
+            items: (0..2)
+                .map(|item_index| BatchItemResult {
+                    item_index,
+                    kind: BatchItemKind::DocumentDelete,
+                    entries: vec![],
+                })
+                .collect(),
+            batch_entries: vec![],
+        };
+        sdk.mock()
+            .expect_batch_wait(
+                &batch.into(),
+                response,
+                Some(
+                    StateTransitionProofOutcome::affected_state(
+                        StateTransitionProofResult::VerifiedBatchFinalState(snapshot),
+                    )
+                    .with_owner_balance(Some(456)),
+                ),
+            )
+            .await?;
+        Ok(Self::new(sdk, Some(context.clone().into())))
     }
 }
 

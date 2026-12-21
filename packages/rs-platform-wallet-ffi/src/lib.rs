@@ -12,6 +12,7 @@
 pub mod address_private_key;
 pub mod asset_lock;
 pub mod asset_lock_persistence;
+pub mod batch;
 pub mod contact;
 pub mod contact_info;
 pub mod contact_persistence;
@@ -91,6 +92,8 @@ pub mod private_documents;
 pub mod provider_key_at_index;
 mod runtime;
 pub mod secp256k1_primitives;
+#[cfg(feature = "shielded")]
+pub mod shielded_activity;
 #[cfg(feature = "shielded")]
 pub mod shielded_persistence;
 #[cfg(feature = "shielded")]
@@ -199,6 +202,8 @@ pub use private_document_create::*;
 pub use private_documents::*;
 pub use provider_key_at_index::*;
 pub use secp256k1_primitives::*;
+#[cfg(feature = "shielded")]
+pub use shielded_activity::*;
 #[cfg(feature = "shielded")]
 pub use shielded_send::*;
 #[cfg(feature = "shielded")]

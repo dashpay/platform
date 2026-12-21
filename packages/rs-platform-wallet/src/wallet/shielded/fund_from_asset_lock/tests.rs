@@ -1,14 +1,11 @@
 use dashcore::OutPoint;
-
 use dpp::{
     consensus::basic::identity::IdentityAssetLockTransactionOutPointAlreadyConsumedError,
     identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof,
 };
-
 use tokio::sync::{Notify, RwLock};
 
 use super::*;
-
 use crate::{
     error::PaymentDelivery,
     test_support::AlwaysRejectedBroadcaster,
@@ -23,7 +20,6 @@ use crate::test_support::orchard_address_fixture;
 use crate::test_support::prelude::*;
 use crate::wallet::shielded::CachedOrchardProver;
 use dpp::shielded::builder::build_shield_from_asset_lock_transition;
-use dpp::version::mocks::v9_test::TEST_PLATFORM_V9;
 
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -48,8 +44,8 @@ async fn should_reprove_after_activation_and_a_change_of_lock_proof() {
         out_point,
     });
     let value = 5_000_000_000;
-    let closed = PlatformVersion::latest();
-    let open = &TEST_PLATFORM_V9;
+    let closed = PlatformVersion::get(15).unwrap();
+    let open = PlatformVersion::latest();
     let quote = PlatformWallet::solve_lock(value, 2, &instant, None, closed).unwrap();
     let calls = AtomicUsize::new(0);
     let prove = |point, amount, pv: &'static PlatformVersion| {
@@ -93,7 +89,7 @@ async fn should_reprove_after_activation_and_a_change_of_lock_proof() {
 
 #[test]
 fn should_maximize_the_shield_across_each_wire_boundary() {
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     let flat = PlatformWallet::shield_from_asset_lock_pool_fee(2, pv).unwrap();
     let chain = PlatformWallet::fallback_proof();
     for surplus in [None, Some(PlatformAddress::P2pqkh([7; 32]))] {
@@ -120,7 +116,7 @@ fn should_maximize_the_shield_across_each_wire_boundary() {
 
 #[test]
 fn should_reserve_a_positive_shield_at_every_chain_height() {
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     let flat = PlatformWallet::shield_from_asset_lock_pool_fee(2, pv).unwrap();
     assert_eq!(flat, 164_140_000);
     let fee = PlatformWallet::lock_floor_fee(2, None, pv).unwrap();
@@ -218,20 +214,27 @@ fn should_keep_the_requested_batch_and_move_an_instant_proof_that_cannot_carry_i
     let value = 5_000_000_000;
     let instant_proof = instant(2);
     let solve = |proof, pv| PlatformWallet::solve_lock(value, 2, proof, None, pv).unwrap();
-    let old = solve(&instant_proof, PlatformVersion::latest()).amount;
-    let initial = solve(&instant_proof, &TEST_PLATFORM_V9).amount;
+    let old = solve(&instant_proof, PlatformVersion::get(15).unwrap()).amount;
+    let initial = solve(&instant_proof, PlatformVersion::latest()).amount;
     let LockQuote {
         amount: retry,
         fee: paid,
         ..
-    } = solve(&chain, &TEST_PLATFORM_V9);
+    } = solve(&chain, PlatformVersion::latest());
     assert!(initial < retry && retry < old);
     assert_eq!(value - retry, paid);
     assert_eq!(
         paid,
-        lock_quote(164_140_000, &chain, 2, retry, None, &TEST_PLATFORM_V9)
-            .unwrap()
-            .fee
+        lock_quote(
+            164_140_000,
+            &chain,
+            2,
+            retry,
+            None,
+            PlatformVersion::latest()
+        )
+        .unwrap()
+        .fee
     );
 
     let cannot = |dummy_outputs, proof: &AssetLockProof| {
@@ -517,9 +520,10 @@ async fn consumption_report_context_for(
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
+                minimum_recipient_credits: None,
                 out_point,
                 transaction,
                 account_index: 0,
@@ -1231,7 +1235,7 @@ async fn fatal_post_commit_flush_failure_keeps_durable_candidate_in_memory() {
 
 #[test]
 fn should_preserve_archive_shield_when_the_surplus_destination_changes() {
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     let proof = PlatformWallet::fallback_proof();
     let quote = |surplus| PlatformWallet::solve_lock(220_112_000, 2, &proof, surplus, pv).unwrap();
     let original = quote(None);
@@ -1245,5 +1249,104 @@ fn should_preserve_archive_shield_when_the_surplus_destination_changes() {
             (resumed.amount, resumed.fee),
             (original.amount, original.fee)
         );
+    }
+}
+
+mod paid_shield_activity {
+    use super::*;
+    use crate::changeset::PersistenceCapabilities;
+    use crate::test_support::persisters::RecordingPersister;
+    use crate::wallet::shielded::{
+        activity::{ShieldedActivityKind, ShieldedActivityStatus, ShieldedDirection},
+        store::{ShieldedStore, SubwalletId},
+        tip_payment_tests::output_with_memo,
+        viewing_key_bind_tests::{coordinator_at, platform_wallet_with, temp_dir, BIND_SEED},
+        ShieldedActivityEntry,
+    };
+
+    const SHIELDED: u64 = 9_835_860_000;
+
+    /// Bind `accounts` of one wallet, record a funding of `recipient` whose output is encrypted to
+    /// account `payer`'s outgoing viewing key, and return each account's activity.
+    async fn recorded_after_funding(
+        tag: &str,
+        accounts: &[u32],
+        payer: u32,
+        recipient: grovedb_commitment_tree::PaymentAddress,
+    ) -> BTreeMap<u32, Vec<ShieldedActivityEntry>> {
+        let persister =
+            RecordingPersister::new().attesting(PersistenceCapabilities::SHIELDED_FVK_RESTART);
+        let wallet = platform_wallet_with(Arc::new(persister)).await;
+        let coordinator = coordinator_at(&temp_dir(tag));
+        wallet
+            .bind_shielded(&BIND_SEED, accounts, &coordinator)
+            .await
+            .unwrap();
+        // The funding builder encrypts the output to the payer's outgoing viewing key whatever
+        // address it pays, so the payer can always recover it.
+        let payer = fixtures::orchard_keys(&BIND_SEED, payer);
+        let action = output_with_memo(
+            recipient,
+            Some(payer.outgoing_viewing_key.clone()),
+            SHIELDED,
+            [0; 36],
+        );
+        wallet
+            .record_shield_from_asset_lock_activity(&coordinator, &[action], SHIELDED)
+            .await;
+        let store = coordinator.store().read().await;
+        accounts
+            .iter()
+            .map(|&account| {
+                let id = SubwalletId::new(wallet.wallet_id(), account);
+                (account, store.get_activity(id, 0, usize::MAX).unwrap())
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn should_record_a_funding_paid_to_another_wallet_as_the_payers_send() {
+        let other_wallet = fixtures::orchard_keys(&[0x99; 64], 0).default_address;
+        let rows =
+            &recorded_after_funding("funding_to_another_wallet", &[0], 0, other_wallet).await[&0];
+
+        assert_eq!(rows.len(), 1, "one row, and no receipt: {rows:?}");
+        let row = &rows[0];
+        assert_eq!(row.kind, ShieldedActivityKind::Sent);
+        assert_eq!(row.direction, ShieldedDirection::Out);
+        assert_eq!(
+            row.counterparty.as_deref(),
+            Some(&other_wallet.to_raw_address_bytes()[..])
+        );
+        assert_eq!(row.amount, SHIELDED);
+        assert_eq!(row.status, ShieldedActivityStatus::Confirmed);
+    }
+
+    #[tokio::test]
+    async fn should_record_a_funding_of_the_wallets_own_address_as_coming_in() {
+        let own = fixtures::orchard_keys(&BIND_SEED, 0).default_address;
+        let rows = &recorded_after_funding("funding_to_own_address", &[0], 0, own).await[&0];
+
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let row = &rows[0];
+        assert_eq!(row.kind, ShieldedActivityKind::ShieldFromAssetLock);
+        assert_eq!(row.direction, ShieldedDirection::In);
+        assert_eq!(row.counterparty, None);
+        assert_eq!(row.amount, SHIELDED);
+    }
+
+    /// An account whose incoming viewing key sees the output owns the funding, even when another
+    /// account's outgoing viewing key recovers it and comes first.
+    #[tokio::test]
+    async fn should_record_a_funding_of_another_own_account_on_that_account_alone() {
+        let second = fixtures::orchard_keys(&BIND_SEED, 1).default_address;
+        let rows = recorded_after_funding("funding_to_second_account", &[0, 1], 0, second).await;
+
+        assert_eq!(rows[&0], vec![], "no send from the first account");
+        assert_eq!(rows[&1].len(), 1, "{:?}", rows[&1]);
+        let row = &rows[&1][0];
+        assert_eq!(row.kind, ShieldedActivityKind::ShieldFromAssetLock);
+        assert_eq!(row.direction, ShieldedDirection::In);
+        assert_eq!(row.amount, SHIELDED);
     }
 }

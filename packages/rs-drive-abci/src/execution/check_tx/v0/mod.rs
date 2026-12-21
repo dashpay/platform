@@ -1,5 +1,8 @@
+mod batch;
 use crate::error::Error;
-use crate::execution::check_tx::{CheckTxLevel, CheckTxResult};
+use crate::execution::check_tx::{inactive_batch_error, CheckTxLevel, CheckTxResult};
+use crate::execution::platform_events::state_transition_processing::process_batch::eligible;
+use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::validation::state_transition::check_tx_verification::{
     state_transition_to_execution_event_for_check_tx, CheckTxExecutionEvent,
@@ -128,6 +131,7 @@ where
 
         let mut check_tx_result = CheckTxResult {
             level: check_tx_level,
+            item_index: None,
             fee_result: None,
             gas_wanted: 0,
             unique_identifiers: vec![],
@@ -181,6 +185,26 @@ where
 
         check_tx_result.unique_identifiers = state_transition.unique_identifiers();
 
+        if let Some(error) = inactive_batch_error(&state_transition, platform_version) {
+            return Ok(ValidationResult::new_with_data_and_errors(
+                check_tx_result,
+                vec![error],
+            ));
+        }
+        if eligible(&state_transition, platform_version) {
+            let errors = self.check_legacy_batch(
+                &state_transition,
+                raw_tx,
+                &mut check_tx_result,
+                platform_ref,
+                platform_version,
+            )?;
+            return Ok(ValidationResult::new_with_data_and_errors(
+                check_tx_result,
+                errors,
+            ));
+        }
+
         let validation_result = state_transition_to_execution_event_for_check_tx(
             platform_ref,
             &state_transition,
@@ -226,6 +250,29 @@ where
                 state_transition.user_fee_increase(),
                 platform_version,
             )?;
+            // Registration prices the right to register a contract, independently of
+            // block resources. Only fee validation generations from v2 include it
+            // in the funding estimate. PV1–15 select v0 or v1 and skip this adjustment.
+            // Keep the full estimate for settlement and bill every transaction byte.
+            if let (
+                2..,
+                StateTransition::DataContractCreate(_) | StateTransition::DataContractUpdate(_),
+                ExecutionEvent::Paid {
+                    additional_fixed_fee_cost: Some(registration),
+                    ..
+                },
+            ) = (
+                platform_version
+                    .drive_abci
+                    .methods
+                    .state_transition_processing
+                    .validate_fees_of_event,
+                &state_transition,
+                &execution_event,
+            ) {
+                check_tx_result.gas_wanted =
+                    check_tx_result.gas_wanted.saturating_sub(*registration);
+            }
             check_tx_result.fee_result = Some(estimated_fee_result);
 
             // A batch that spends a token shielded pool note the pool already records can only
@@ -247,6 +294,7 @@ where
                     let result = validate_batch_token_pool_nullifiers_unspent(
                         batch,
                         platform_ref.drive,
+                        &mut vec![],
                         platform_version,
                     )?;
                     errors.extend(result.errors);
@@ -261,22 +309,8 @@ where
                 if let Some(admission_key) =
                     state_transition.shielded_proof_identity_nonce_admission_key()
                 {
-                    let committed_nonce = match admission_key {
-                        ShieldedProofAdmissionKey::Identity { identity_id, .. } => platform_ref
-                            .drive
-                            .fetch_identity_nonce(identity_id, true, None, platform_version)?,
-                        ShieldedProofAdmissionKey::IdentityContract {
-                            identity_id,
-                            contract_id,
-                            ..
-                        } => platform_ref.drive.fetch_identity_contract_nonce(
-                            identity_id,
-                            contract_id,
-                            true,
-                            None,
-                            platform_version,
-                        )?,
-                    };
+                    let committed_nonce =
+                        committed_nonce(admission_key, platform_ref, platform_version)?;
                     // CheckTx admission is node-local and not consensus, so every
                     // protocol version uses this path in place.
                     let verification = self
@@ -311,6 +345,30 @@ where
             Ok(ValidationResult::new_with_data(check_tx_result))
         }
     }
+}
+
+fn committed_nonce<C: CoreRPCLike>(
+    admission_key: ShieldedProofAdmissionKey,
+    platform_ref: &PlatformRef<C>,
+    platform_version: &PlatformVersion,
+) -> Result<Option<u64>, Error> {
+    let committed_nonce = match admission_key {
+        ShieldedProofAdmissionKey::Identity { identity_id, .. } => platform_ref
+            .drive
+            .fetch_identity_nonce(identity_id, true, None, platform_version)?,
+        ShieldedProofAdmissionKey::IdentityContract {
+            identity_id,
+            contract_id,
+            ..
+        } => platform_ref.drive.fetch_identity_contract_nonce(
+            identity_id,
+            contract_id,
+            true,
+            None,
+            platform_version,
+        )?,
+    };
+    Ok(committed_nonce)
 }
 
 /// The `gas_wanted` check tx reports for a transition whose estimate, raised by its
@@ -814,7 +872,9 @@ mod tests {
             // more for each of the contract's four types, none declaring permissions)
             // and DashPay v4 adds the private type `privateContactRequestV2`: a fifth document
             // type to register, without an index, and its definition's bytes
-            28018224000
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+380_100 in fees).
+            28018604100
         );
 
         let check_result = platform
@@ -1520,7 +1580,9 @@ mod tests {
             // more for each of the contract's four types, none declaring permissions)
             // and DashPay v4 adds the private type `privateContactRequestV2`: a fifth document
             // type to register, without an index, and its definition's bytes
-            28036448000
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+760_200 in fees).
+            28037208200
         );
 
         let check_result = platform
@@ -2283,7 +2345,9 @@ mod tests {
             // more for each of the contract's four types, none declaring permissions)
             // and DashPay v4 adds the private type `privateContactRequestV2`: a fifth document
             // type to register, without an index, and its definition's bytes
-            28018224000
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+380_100 in fees).
+            28018604100
         );
 
         platform
@@ -2400,7 +2464,9 @@ mod tests {
             // and DashPay v4 adds the private type `privateContactRequestV2`: a sixth document
             // type in the updated contract, without an index, and its definition's bytes, read
             // and stored
-            33003679570
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+415_100 in fees).
+            33004094670
         );
 
         let check_result = platform

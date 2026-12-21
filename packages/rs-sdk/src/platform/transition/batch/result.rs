@@ -1,15 +1,12 @@
-use crate::error::StateTransitionBroadcastError;
+use crate::error::WaitRefusal;
 use crate::Error;
-use dapi_grpc::platform::v0::ResponseMetadata;
+
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::fee::Credits;
 pub use dpp::state_transition::proof_result::{
-    BatchItemKind, BatchItemResult, CellState, StateCell, StateKey,
+    BatchItemKind, BatchItemResult, EntryState, StateEntry, StateKey,
     StateTransitionProofGuarantee as ProofGuarantee, StateValue, VerifiedBatchFinalState,
-};
-use dpp::state_transition::proof_result::{
-    StateTransitionProofOutcome, StateTransitionProofResult,
 };
 use dpp::ProtocolError;
 
@@ -21,6 +18,13 @@ pub struct VerifiedTransactionReceipt {
     pub gas_used: i64,
 }
 
+impl VerifiedTransactionReceipt {
+    /// Whether the verified inclusion proves a paid refusal.
+    pub fn proved_included_paid(&self) -> bool {
+        self.code != 0
+    }
+}
+
 impl From<drive_proof_verifier::VerifiedTransactionReceipt> for VerifiedTransactionReceipt {
     fn from(value: drive_proof_verifier::VerifiedTransactionReceipt) -> Self {
         Self {
@@ -29,17 +33,6 @@ impl From<drive_proof_verifier::VerifiedTransactionReceipt> for VerifiedTransact
             gas_used: value.gas_used,
         }
     }
-}
-
-/// A final snapshot at metadata.height. Only a receipt authenticates execution.
-#[derive(Debug, PartialEq)]
-pub struct BatchResult {
-    pub items: Vec<BatchItemResult>,
-    pub batch_cells: Vec<StateCell>,
-    pub guarantee: ProofGuarantee,
-    pub owner_balance: Option<Credits>,
-    pub metadata: ResponseMetadata,
-    pub receipt: Option<VerifiedTransactionReceipt>,
 }
 
 /// The node's reported consensus error and item index are hints, even when
@@ -53,7 +46,8 @@ pub struct BatchRefusal {
 
 impl BatchRefusal {
     pub fn proved_included_paid(&self) -> bool {
-        self.receipt.is_some_and(|receipt| receipt.code != 0)
+        self.receipt
+            .is_some_and(|receipt| receipt.proved_included_paid())
     }
 }
 
@@ -111,63 +105,20 @@ impl BatchError {
     }
 }
 
-/// A versioned wait also supports the existing single-transition result types.
-#[derive(Debug)]
-#[non_exhaustive]
-pub enum VerifiedWait {
-    State {
-        outcome: Box<StateTransitionProofOutcome>,
-        metadata: ResponseMetadata,
-        receipt: Option<VerifiedTransactionReceipt>,
-    },
-    Refusal {
-        error: Box<StateTransitionBroadcastError>,
-        item_index: Option<u32>,
-        receipt: Option<VerifiedTransactionReceipt>,
-    },
-}
-
-impl VerifiedWait {
-    pub fn receipt(&self) -> Option<VerifiedTransactionReceipt> {
-        match self {
-            Self::State { receipt, .. } | Self::Refusal { receipt, .. } => *receipt,
-        }
-    }
-
-    pub fn into_batch_result(self) -> Result<BatchResult, BatchError> {
-        match self {
-            Self::State {
-                outcome,
-                metadata,
-                receipt,
-            } => {
-                let (guarantee, result, owner_balance) = outcome.into_parts();
-                let StateTransitionProofResult::VerifiedBatchFinalState(state) = result else {
-                    return Err(
-                        Error::InvalidProvedResponse("expected merged batch state".into()).into(),
-                    );
-                };
-                Ok(BatchResult {
-                    items: state.items,
-                    batch_cells: state.batch_cells,
-                    guarantee,
-                    owner_balance,
-                    metadata,
-                    receipt,
-                })
-            }
-            Self::Refusal {
-                mut error,
+impl From<WaitRefusal> for BatchError {
+    fn from(refusal: WaitRefusal) -> Self {
+        let WaitRefusal {
+            error,
+            item_index,
+            receipt,
+        } = refusal;
+        match error.cause {
+            Some(cause) => Self::refusal(cause, item_index, receipt),
+            None => Self::MissingDetail {
+                code: error.code,
+                message: error.message,
                 item_index,
                 receipt,
-            } => match error.cause.take() {
-                Some(cause) => Err(BatchError::refusal(cause, item_index, receipt)),
-                None => Err(BatchError::MissingDetail {
-                    code: error.code,
-                    message: error.message,
-                    item_index,
-                    receipt,
-                }),
             },
         }
     }

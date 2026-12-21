@@ -412,7 +412,7 @@ mod tests {
             // is refused), whose proofs of possession and 1,952 byte data cost more to process.
             // Each of the two also pays for the hash it is found by, 161,000 credits.
             4298780,
-            99807592220,
+            99733274720,
         )
         .await;
     }
@@ -961,7 +961,7 @@ mod tests {
     /// asset-lock payload length prefix, and every node has always read the payload whatever
     /// length the prefix announces. Anyone relaying a pending IdentityCreate can change the
     /// prefix, so the changed transition must execute on every node exactly as the original:
-    /// the same identity, at the same fee, with the same balance.
+    /// the same identity and processing fee. Archive storage bills the actual prefix width.
     #[tokio::test]
     async fn should_create_the_same_identity_from_a_proof_with_another_payload_length_prefix() {
         let original =
@@ -975,7 +975,10 @@ mod tests {
         for (case, prefix) in prefixes {
             assert_eq!(
                 create_identity_with_proof_payload_length_prefix(prefix).await,
-                original,
+                (
+                    original.0,
+                    original.1 - (prefix(1).len() as u64 - 1) * 6_750
+                ),
                 "prefix {case}"
             );
         }
@@ -1748,7 +1751,7 @@ mod tests {
             // is refused), whose proofs of possession and 1,952 byte data cost more to process.
             // Each of the two also pays for the hash it is found by, 161,000 credits.
             4504800,
-            99802581500,
+            99653946500,
         )
         .await;
     }
@@ -2328,7 +2331,7 @@ mod tests {
 
         let asset_lock_proof = instant_asset_lock_proof_fixture(
             Some(PrivateKey::from_byte_array(&pk, Network::Testnet).unwrap()),
-            Some(220000 + keys_extra_cost),
+            Some(220000 + keys_extra_cost + 74_318),
         );
 
         let identifier = asset_lock_proof
@@ -2735,7 +2738,7 @@ mod tests {
             // is refused), whose proofs of possession and 1,952 byte data cost more to process.
             // Each of the two also pays for the hash it is found by, 161,000 credits.
             4504800,
-            99802581500,
+            99653946500,
         )
         .await;
     }
@@ -4026,7 +4029,7 @@ mod tests {
             else {
                 panic!("expected a charged key structure failure: {charged:?}");
             };
-            let charged_credits = actual_fees.processing_fee;
+            let charged_credits = actual_fees.total_base_fee();
             assert!(
                 charged_credits
                     > platform_version
@@ -4083,7 +4086,7 @@ mod tests {
                 else {
                     panic!("{size} bytes: expected a charged key structure failure: {charged:?}");
                 };
-                let charged_credits = actual_fees.processing_fee;
+                let charged_credits = actual_fees.total_base_fee();
                 assert!(
                     charged_credits
                         > platform_version
@@ -4894,7 +4897,7 @@ mod tests {
                         fault.is_reported_by(error),
                         "{fault:?} at protocol version {protocol_version}: {error:?}"
                     );
-                    let charged_credits = actual_fees.processing_fee;
+                    let charged_credits = actual_fees.total_base_fee();
                     assert!(
                         charged_credits > fault.penalty(platform_version),
                         "{fault:?} at protocol version {protocol_version}: charged {charged_credits}"
@@ -4937,7 +4940,7 @@ mod tests {
             else {
                 panic!("expected a charged failure: {charged:?}");
             };
-            let charged_credits = actual_fees.processing_fee;
+            let charged_credits = actual_fees.total_base_fee();
 
             platform
                 .drive

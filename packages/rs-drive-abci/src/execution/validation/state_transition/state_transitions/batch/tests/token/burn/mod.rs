@@ -3969,7 +3969,9 @@ mod token_burn_tests {
             // PROTOCOL_VERSION_16: +97_280: the key exchange contract joins the genesis
             // contracts tree, which reshapes it so the token contract's node is billed more
             // bytes to reach
-            4_404_840,
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+10_100 in fees).
+            4_414_940,
         )
         .await;
     }

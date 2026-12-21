@@ -370,7 +370,7 @@ async fn should_ask_for_the_seed_only_when_a_key_needs_the_check() {
         wallet_with_signing_keys_on(dash_sdk::Sdk::new_mock(), Arc::new(NoPlatformPersistence))
             .await;
     let wallet = wallet.identity();
-    let network = wallet.sdk.network;
+    let network = wallet.core.sdk.network;
 
     let asked = AtomicUsize::new(0);
     let resolve = || -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> {
@@ -626,8 +626,8 @@ fn should_not_price_the_classical_dashpay_pair_where_the_network_has_key_exchang
 /// hosts show moves with it.
 #[test]
 fn should_pin_the_funding_minimum_of_the_six_keys_at_the_latest_protocol_version() {
-    const SIX_KEYS_FUNDING_MINIMUM_CREDITS: Credits = 514_610_140;
-    const SIX_KEYS_FUNDING_MINIMUM_DUFFS: u64 = 514_611;
+    const SIX_KEYS_FUNDING_MINIMUM_CREDITS: Credits = 696_738_640;
+    const SIX_KEYS_FUNDING_MINIMUM_DUFFS: u64 = 696_739;
 
     let version = latest();
     let keys = new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, version).expect("keys");

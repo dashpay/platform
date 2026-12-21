@@ -721,6 +721,7 @@ mod creation_tests {
         assert_eq!(
             processing_result.execution_results().first().unwrap(),
             &PaidConsensusError {
+                item_index: None,
                 error: ConsensusError::BasicError(BasicError::DocumentFieldMaxSizeExceededError(
                     DocumentFieldMaxSizeExceededError::new(
                         "avatar".to_string(),
@@ -731,11 +732,13 @@ mod creation_tests {
                 actual_fees: FeeResult {
                     storage_fee: 11556000,
                     // the nonce derived id is billed 4 SHA-256 blocks instead of 2
-                    processing_fee: 536140,
+                    // From protocol version 16 an identity signature also pays for hashing
+                    // the transition's signable bytes, 99 blocks here (+495_100).
+                    processing_fee: 1031240,
                     fee_refunds: FeeRefunds::default(),
                     removed_bytes_from_system: 0,
                     lifetime_storage_fees: Default::default(),
-                    archive_fee: 0,
+                    archive_fee: 43_544_250,
                 },
                 address_balance_changes: std::collections::BTreeMap::new()
             }

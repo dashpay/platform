@@ -1,5 +1,6 @@
 //! Atomic Core transaction finalization.
 
+use crate::WalletResult;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -82,16 +83,7 @@ fn is_final(utxo: &Utxo) -> bool {
     utxo.is_confirmed || utxo.is_instantlocked
 }
 
-/// key-wallet's `FeeRate::calculate_fee`, with the multiplication checked.
-///
-/// Upstream computes `(sat_per_kb * size_bytes).div_ceil(1000)` unchecked, and
-/// the rate reaching [`CoreWallet::pooled_max_sendable`] is a `u64` the host
-/// picks and hands across the FFI. An overflow there is not a wrong number:
-/// the iOS profile builds with `panic = "abort"`, so it takes the host process
-/// down instead of surfacing as an error the caller can show — and a profile
-/// without overflow checks is worse still, wrapping silently into a fee that
-/// makes the reported maximum nonsense. Both become a typed error here.
-fn checked_fee(fee_rate: FeeRate, size_bytes: usize) -> Result<u64, PlatformWalletError> {
+fn checked_fee(fee_rate: FeeRate, size_bytes: usize) -> WalletResult<u64> {
     fee_rate
         .as_sat_per_kb()
         .checked_mul(size_bytes as u64)
@@ -231,7 +223,7 @@ pub(crate) fn resolved_funding_accounts(
     sources: &[AccountTypePreference],
     source_index: u32,
     strict: bool,
-) -> Result<Vec<AccountType>, PlatformWalletError> {
+) -> WalletResult<Vec<AccountType>> {
     let mut seen: HashSet<AccountType> = HashSet::new();
     let mut resolved: Vec<AccountType> = Vec::new();
     for &preference in sources {
@@ -313,7 +305,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         &self,
         sources: &[AccountTypePreference],
         source_index: u32,
-    ) -> Result<u64, PlatformWalletError> {
+    ) -> WalletResult<u64> {
         let manager = self.wallet_manager.read().await;
         let (wallet, info) = manager
             .get_wallet_and_info(&self.wallet_id)
@@ -353,7 +345,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         sources: &[AccountTypePreference],
         source_index: u32,
         fee_rate: Option<FeeRate>,
-    ) -> Result<u64, PlatformWalletError> {
+    ) -> WalletResult<u64> {
         let fee_rate = fee_rate.unwrap_or_else(core_fee_rate);
         let empty = estimate_tx_size(0, 1, false);
         let per_input = estimate_tx_size(1, 1, false).saturating_sub(empty);
@@ -435,7 +427,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         sources: &[AccountTypePreference],
         source_index: u32,
         signer: &S,
-    ) -> Result<SignedCoreTransaction, PlatformWalletError> {
+    ) -> WalletResult<SignedCoreTransaction> {
         self.finalize_transaction_with_options(builder, sources, source_index, signer, false)
             .await
     }
@@ -455,7 +447,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         source_index: u32,
         signer: &S,
         reservation_only: bool,
-    ) -> Result<SignedCoreTransaction, PlatformWalletError> {
+    ) -> WalletResult<SignedCoreTransaction> {
         let primary = *sources.first().ok_or_else(|| {
             PlatformWalletError::TransactionBuild("no funding sources named".into())
         })?;

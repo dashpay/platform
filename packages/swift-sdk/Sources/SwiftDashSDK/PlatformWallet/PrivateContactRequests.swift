@@ -122,7 +122,7 @@ extension ManagedIdentity {
     /// privately.
     public func privateContact(contactId: Identifier) throws -> PrivateContactInfo? {
         var ffi = PrivateContactFFI()
-        let result = contactId.withFFIBytes { idPtr in
+        let result = try contactId.withFFIBytes { idPtr in
             PlatformWalletResult(managed_identity_get_private_contact(handle, idPtr, &ffi))
         }
         if result.code == .notFound {
@@ -145,7 +145,7 @@ extension ManagedPlatformWallet {
     public func privateContactReadiness(identityId: Identifier) throws -> PrivateContactReadiness {
         var ffi = PrivateContactReadinessFFI()
         let handle = self.handle
-        let result = identityId.withFFIBytes { idPtr in
+        let result = try identityId.withFFIBytes { idPtr in
             platform_wallet_get_private_contact_readiness(handle, idPtr, &ffi)
         }
         try result.check()
@@ -167,8 +167,8 @@ extension ManagedPlatformWallet {
     public func publicContactRequestUnconfirmed(senderId: Identifier, recipientId: Identifier) throws -> Bool {
         var unconfirmed = false
         let handle = self.handle
-        let result = senderId.withFFIBytes { senderPtr in
-            recipientId.withFFIBytes { recipientPtr in
+        let result = try senderId.withFFIBytes { senderPtr in
+            try recipientId.withFFIBytes { recipientPtr in
                 platform_wallet_get_public_contact_request_unconfirmed(
                     handle, senderPtr, recipientPtr, &unconfirmed)
             }
@@ -186,7 +186,7 @@ extension ManagedPlatformWallet {
     public func privatePaymentsRestoreFailure(identityId: Identifier) throws -> String? {
         var reason: UnsafeMutablePointer<CChar>?
         let handle = self.handle
-        let result = identityId.withFFIBytes { idPtr in
+        let result = try identityId.withFFIBytes { idPtr in
             platform_wallet_get_private_payments_restore_failure(handle, idPtr, &reason)
         }
         defer { platform_wallet_string_free(reason) }
@@ -213,8 +213,8 @@ extension ManagedPlatformWallet {
     public func privatePairHeld(senderId: Identifier, recipientId: Identifier) throws -> Bool {
         var held = false
         let handle = self.handle
-        let result = senderId.withFFIBytes { senderPtr in
-            recipientId.withFFIBytes { recipientPtr in
+        let result = try senderId.withFFIBytes { senderPtr in
+            try recipientId.withFFIBytes { recipientPtr in
                 platform_wallet_get_private_pair_held(handle, senderPtr, recipientPtr, &held)
             }
         }

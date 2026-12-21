@@ -143,20 +143,20 @@ mod claimant {
     }
 
     async fn record(wallet: &IdentityWallet, identity: &Identity, identity_index: u32) {
-        let mut wm = wallet.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet.wallet_id).unwrap();
+        let mut wm = wallet.core.wallet_manager.write().await;
+        let info = wm.get_wallet_info_mut(&wallet.core.wallet_id).unwrap();
         info.identity_manager
             .add_identity(
                 identity.clone(),
                 identity_index,
-                wallet.wallet_id,
+                wallet.core.wallet_id,
                 &wallet.persister,
             )
             .unwrap();
         info.identity_manager
             .managed_identity_mut(&identity.id())
             .unwrap()
-            .wallet_id = Some(wallet.wallet_id);
+            .wallet_id = Some(wallet.core.wallet_id);
     }
 
     #[tokio::test]
@@ -224,15 +224,15 @@ mod claimant {
         let wallet = wallet().await;
         let observed = claimed_at(2);
         {
-            let mut wm = wallet.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet.wallet_id).unwrap();
+            let mut wm = wallet.core.wallet_manager.write().await;
+            let info = wm.get_wallet_info_mut(&wallet.core.wallet_id).unwrap();
             info.identity_manager
                 .add_out_of_wallet_identity(observed.clone(), &wallet.persister)
                 .unwrap();
             info.identity_manager
                 .managed_identity_mut(&observed.id())
                 .unwrap()
-                .wallet_id = Some(wallet.wallet_id);
+                .wallet_id = Some(wallet.core.wallet_id);
         }
 
         assert_eq!(
@@ -284,9 +284,9 @@ mod claimant {
     async fn should_not_read_a_replacement_wallets_identities_through_a_stale_handle() {
         let (manager, old) = wallet_in_manager().await;
         let ours = claimed_at(2);
-        manager.remove_wallet(&old.wallet_id).await.unwrap();
+        manager.remove_wallet(&old.core.wallet_id).await.unwrap();
         let replacement = recreate(&manager).await;
-        assert_eq!(replacement.wallet_id, old.wallet_id);
+        assert_eq!(replacement.core.wallet_id, old.core.wallet_id);
         record(&replacement, &ours, 2).await;
 
         std::assert_matches!(
@@ -325,8 +325,11 @@ mod durability_gate {
     };
     use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
     use crate::wallet::persister::NoPlatformPersistence;
-    use crate::{new_identity_funding_minimum, PaymentDelivery, PlatformWalletError};
-    use dash_sdk::platform::dashpay::MIN_INVITATION_DUFFS;
+    use crate::{
+        invitation_minimum_duffs, new_identity_funding_minimum, PaymentDelivery,
+        PlatformWalletError,
+    };
+    use dash_sdk::platform::dashpay::{MAX_INVITATION_DUFFS, MIN_INVITATION_DUFFS};
     use dpp::balances::credits::CREDITS_PER_DUFF;
     use dpp::version::PlatformVersion;
     use key_wallet::mnemonic::Mnemonic;
@@ -425,62 +428,98 @@ mod durability_gate {
         );
     }
 
-    /// A voucher is sized by what a claim registers: a new identity's keys at the network's
-    /// protocol version, paid from the voucher alone. Where the network has key exchanges that
-    /// is the six keys, 514,611 duffs, above the 434,954 duffs the four `ML_DSA_65` keys and the
-    /// classical pair needed; before it, the classical four keys and the pair, which the
-    /// 300,000-duff floor already covers.
+    /// A voucher is sized by what a claim registers: a new identity's keys, paid from the voucher
+    /// alone. At the latest version that is the six keys, 696,739 duffs. A network still at
+    /// version 15 asks the same, although the 300,000-duff floor covers its own keys: the invitee
+    /// may claim after it upgrades.
     #[test]
     fn should_size_the_voucher_minimum_by_the_keys_a_claim_registers() {
-        let minimum_duffs = |version| {
-            new_identity_funding_minimum(Network::Testnet, true, version)
+        for version in [15, PlatformVersion::latest().protocol_version] {
+            let minimum = invitation_minimum_duffs(Network::Testnet, version).expect("a minimum");
+            assert_eq!(minimum, 696_739, "network at version {version}");
+            assert!(minimum < MAX_INVITATION_DUFFS);
+        }
+        assert!(
+            new_identity_funding_minimum(Network::Testnet, true, 15)
                 .expect("a minimum")
                 .div_ceil(CREDITS_PER_DUFF)
-        };
-        assert_eq!(
-            minimum_duffs(PlatformVersion::latest().protocol_version),
-            514_611
-        );
-        assert!(
-            minimum_duffs(15) <= MIN_INVITATION_DUFFS,
-            "{}",
-            minimum_duffs(15)
+                <= MIN_INVITATION_DUFFS
         );
     }
 
-    /// Where the network has key exchanges, a voucher between the old four-key quote and what
-    /// the six keys need is refused before anything is funded, naming the minimum, as not sent.
-    #[tokio::test]
-    async fn should_refuse_a_voucher_a_claim_could_not_spend_before_funding_it() {
+    /// A network newer than this build registers keys it cannot price: no figure is given.
+    #[test]
+    fn should_give_no_voucher_minimum_for_a_version_this_build_does_not_know() {
         let latest = PlatformVersion::latest().protocol_version;
-        let (manager, wallet_id) = test_platform_wallet_manager_on(
-            pinned_mock_sdk_on_network_at(latest),
-            Arc::new(
-                RecordingPersister::new().attesting(PersistenceCapabilities::INVITATION_CREATION),
-            ),
-        )
-        .await;
-        let wallet = manager.get_wallet(&wallet_id).await.expect("the wallet");
-        let seed = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
-        let crypto_provider = SeedCryptoProvider::from_seed(*seed, Network::Testnet);
-
-        let error = wallet
-            .identity()
-            .create_invitation(450_000, 0, None, 1, 1, &UnreachableSigner, &crypto_provider)
-            .await
-            .expect_err("refused");
-
+        let unknown = latest + 1;
+        let error = invitation_minimum_duffs(Network::Testnet, unknown).expect_err("refused");
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
         std::assert_matches!(
             error.dispatched_source(),
-            PlatformWalletError::IdentityFundingBelowMinimum {
-                funding_duffs: 450_000,
-                minimum_duffs: 514_611,
-            }
+            PlatformWalletError::NetworkProtocolVersionUnsupported {
+                network,
+                latest_supported,
+            } if *network == unknown && *latest_supported == latest
         );
-        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     }
 
-    /// The voucher is priced at the network's protocol version alone: the invitee's wallet
+    /// Before and after the upgrade, every amount below the minimum a screen shows is refused
+    /// before anything is funded, as not sent and naming that minimum, amounts under the
+    /// 300,000-duff floor included. The minimum itself passes the check: the wallet holds no
+    /// coins, so the send then fails for another reason.
+    #[tokio::test]
+    async fn should_enforce_the_voucher_minimum_it_gives_a_screen() {
+        for version in [15, PlatformVersion::latest().protocol_version] {
+            let (manager, wallet_id) = test_platform_wallet_manager_on(
+                pinned_mock_sdk_on_network_at(version),
+                Arc::new(
+                    RecordingPersister::new()
+                        .attesting(PersistenceCapabilities::INVITATION_CREATION),
+                ),
+            )
+            .await;
+            let wallet = manager.get_wallet(&wallet_id).await.expect("the wallet");
+            let identity = wallet.identity();
+            let seed = Mnemonic::from_phrase(TEST_PLATFORM_WALLET_MNEMONIC)
+                .unwrap()
+                .to_seed("");
+            let crypto_provider = SeedCryptoProvider::from_seed(*seed, Network::Testnet);
+            let minimum = identity
+                .invitation_minimum_duffs_now()
+                .await
+                .expect("a minimum");
+            assert_eq!(minimum, 696_739);
+
+            for amount in [0, 299_999, 300_000, 450_000, minimum - 1] {
+                let error = identity
+                    .create_invitation(amount, 0, None, 1, 1, &UnreachableSigner, &crypto_provider)
+                    .await
+                    .expect_err("refused");
+                std::assert_matches!(
+                    error.dispatched_source(),
+                    PlatformWalletError::IdentityFundingBelowMinimum {
+                        funding_duffs,
+                        minimum_duffs,
+                    } if *funding_duffs == amount && *minimum_duffs == minimum
+                );
+                assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+            }
+
+            let error = identity
+                .create_invitation(minimum, 0, None, 1, 1, &UnreachableSigner, &crypto_provider)
+                .await
+                .expect_err("the wallet holds no coins");
+            assert!(
+                !matches!(
+                    error.dispatched_source(),
+                    PlatformWalletError::IdentityFundingBelowMinimum { .. }
+                ),
+                "{error}"
+            );
+        }
+    }
+
+    /// The voucher is priced whatever version this SDK is pinned to: the invitee's wallet
     /// registers the keys, so an inviter whose SDK builds at protocol version 15 still prices
     /// the six keys of a network at 16, instead of being refused for its own pin.
     #[tokio::test]
@@ -514,7 +553,7 @@ mod durability_gate {
             error.dispatched_source(),
             PlatformWalletError::IdentityFundingBelowMinimum {
                 funding_duffs: 450_000,
-                minimum_duffs: 514_611,
+                minimum_duffs: 696_739,
             }
         );
     }
@@ -554,7 +593,7 @@ mod durability_gate {
         let crypto_provider = SeedCryptoProvider::from_seed(*seed, Network::Testnet);
 
         let error = original
-            .create_invitation(600_000, 0, None, 1, 1, &UnreachableSigner, &crypto_provider)
+            .create_invitation(800_000, 0, None, 1, 1, &UnreachableSigner, &crypto_provider)
             .await
             .expect_err("refused");
 
@@ -1006,5 +1045,27 @@ mod classical_dashpay_pair {
             "{error:?}"
         );
         assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    }
+}
+
+/// A malformed invitation link is refused before a claim looks anything up or sends anything:
+/// not sent, with the parser's reason.
+#[test]
+fn should_refuse_a_malformed_invitation_link_as_not_sent() {
+    for link in ["not a link", "dashpay://invite?assetlocktx=aa"] {
+        let error = parse_invitation_link_for_claim(link).unwrap_err();
+
+        assert_eq!(
+            error.payment_delivery(),
+            crate::PaymentDelivery::NotSent,
+            "{link}: {error:?}"
+        );
+        assert!(
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::InvalidIdentityData(_)
+            ),
+            "{link}: {error:?}"
+        );
     }
 }

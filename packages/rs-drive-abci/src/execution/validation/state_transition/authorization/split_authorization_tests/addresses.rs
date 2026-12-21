@@ -202,7 +202,7 @@ async fn should_charge_the_transaction_length_for_split_address_hashing_even_aft
     commit_pair(&platforms, &complete, &pruned, true);
 }
 
-async fn sign_inputs(st: StateTransition, addresses: &Addresses) -> StateTransition {
+pub(super) async fn sign_inputs(st: StateTransition, addresses: &Addresses) -> StateTransition {
     let bytes = split_signed_part(&st, VERSION).unwrap();
     let mut witnesses = vec![];
     for address in st.inputs().unwrap().keys() {
@@ -712,7 +712,7 @@ async fn should_refuse_distinct_valid_signatures_for_a_repeated_script_key() {
 
 #[tokio::test]
 async fn should_carry_billable_declarations_for_every_executable_split_kind() {
-    let pv = &TEST_PLATFORM_V11;
+    let pv = &TEST_PLATFORM_V8;
     let mut p = platform();
     let addresses = Addresses::funded(&mut p);
     let signer = &addresses.signer;
