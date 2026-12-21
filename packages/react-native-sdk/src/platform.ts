@@ -58,7 +58,7 @@ export interface EpochsInfoArgs {
    * (not the current epoch: use {@link getCurrentEpoch}).
    */
   startEpoch?: number;
-  /** How many epochs. Omitted: the SDK's default (100 on iOS, the native default on Android). */
+  /** How many epochs. Omitted: the SDK's default page, 100 epochs on both platforms. */
   count?: number;
   /** Oldest first. Required: the Swift SDK takes no default. */
   ascending: boolean;
@@ -396,7 +396,8 @@ export function getProtocolVersionUpgradeState(managerId: ManagerId): Promise<st
 /**
  * The protocol version each evonode votes for, a page at a time, as JSON
  * text: an array, one entry per evonode. `startProTxHash` (hex) and `count`
- * may be `null` for the SDK's own start and page size.
+ * may be `null` for the SDK's own start and page size (100 entries on both
+ * platforms).
  *
  * iOS: `SDK.getProtocolVersionUpgradeVoteStatus(startProTxHash:count:)`.
  * Android: `Sdk.system.protocolVersionUpgradeVoteStatus(startProTxHash, count)`,

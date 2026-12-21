@@ -548,7 +548,10 @@ class SystemQueries internal constructor(private val sdk: Sdk) {
      * Epochs info as a JSON array. [startEpoch] (decimal string) may be null,
      * which starts from epoch 0 when [ascending] (not from the current epoch,
      * which an unbounded descending proved query cannot read: use
-     * [currentEpoch]). Returns JSON, or null.
+     * [currentEpoch]). [count] 0 (the default) asks for the SDK's default
+     * page of 100 epochs, as Swift's nil count does; the node refuses a
+     * proved read of 0, so the native layer reads 0 as no count given.
+     * Returns JSON, or null.
      */
     suspend fun epochsInfo(
         startEpoch: String? = null,
@@ -596,7 +599,9 @@ class SystemQueries internal constructor(private val sdk: Sdk) {
 
     /**
      * Protocol-version upgrade vote status by evonode. [startProTxHash] may
-     * be null. Returns JSON, or null.
+     * be null. [count] 0 (the default) asks for the SDK's default page of 100
+     * entries, as Swift's nil count does; the node refuses a count of 0, so
+     * the native layer reads 0 as no count given. Returns JSON, or null.
      */
     suspend fun protocolVersionUpgradeVoteStatus(
         startProTxHash: String? = null,
