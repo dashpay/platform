@@ -330,6 +330,45 @@ async fn should_report_a_failed_contract_groups_read_as_not_sent() {
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
 }
 
+/// A token write reads its contract before it signs anything: a read that fails, or a contract
+/// Platform does not hold, is refused as not sent, and the signer is never asked.
+#[tokio::test]
+async fn should_refuse_a_token_write_whose_contract_cannot_be_read_as_not_sent() {
+    let token_contract_id = identifier(0x31);
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    sdk.mock()
+        .expect_fetch::<DataContract, _>(token_contract_id, None)
+        .await
+        .unwrap();
+    for (what, sdk) in [
+        ("a contract Platform does not hold", sdk),
+        ("a contract read that fails", dash_sdk::Sdk::new_mock()),
+    ] {
+        let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+        let error = wallet
+            .identity()
+            .token_update_config_with_external_signer(
+                Identifier::default(),
+                token_contract_id,
+                0,
+                TokenConfigurationChangeItem::MaxSupply(Some(1_000)),
+                None,
+                None,
+                &KeyFilter(|_: &IdentityPublicKey| panic!("{what}: must not query the signer")),
+            )
+            .await
+            .map(drop)
+            .unwrap_err();
+
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent, "{what}");
+        assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::TokenError(_),
+            "{what}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn should_check_token_key_availability_outside_wallet_lock() {
     let wallet = wallet_with_signing_keys().await;

@@ -104,16 +104,16 @@ pub enum ContestWinner {
 }
 
 /// The error a DPNS registration ends with. A structured key-unavailable signer failure stays under
-/// `Sdk` so the FFI boundary can still restore code 31; other failures are stringified into
-/// `InvalidIdentityData`. A registration is two dispatches: once its preorder is placed
-/// (`preorder_placed`), a refusal of the domain (the signer had no key for it, say) is never
-/// `NotSent`; the diagnostic and code stay.
+/// `Sdk` so the FFI boundary can still restore code 31, and so does Platform's verdict, so the FFI
+/// stamps its consensus code; other failures are stringified into `InvalidIdentityData`. A
+/// registration is two dispatches: once its preorder is placed (`preorder_placed`), a refusal of
+/// the domain (the signer had no key for it, say) is never `NotSent`; the diagnostic and code stay.
 fn dpns_registration_failure(
     error: dash_sdk::Error,
     name: &str,
     preorder_placed: bool,
 ) -> PlatformWalletError {
-    let error = crate::error::preserve_signer_key_unavailable_or(error, |e| {
+    let error = crate::error::preserve_platform_verdict_or(error, |e| {
         PlatformWalletError::InvalidIdentityData(format!(
             "Failed to register DPNS name '{}': {}",
             name, e
