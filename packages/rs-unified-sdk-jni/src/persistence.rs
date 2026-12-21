@@ -6301,7 +6301,9 @@ mod tests {
             WALLET_CHANGESET_HEADER_DESCRIPTOR,
             "an overload is not the callback"
         );
-        let sweeps = names(&["[B", "[B", "int", "[B", "[B", "int", "boolean", "int"]);
+        let sweeps = names(&[
+            "[B", "[B", "int", "[B", "[B", "int", "boolean", "int", "boolean",
+        ]);
         assert_eq!(
             method_descriptor(&sweeps, "int"),
             WALLET_CHANGESET_SWEEPS_DESCRIPTOR
