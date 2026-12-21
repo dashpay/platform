@@ -173,19 +173,21 @@ The expiry is all that bounds how long an attacker has to break the key, and the
 | How long it lasts | `max_temporary_classical_key_lifetime_ms` | 14 days: `expires_at` is at most that far after the time of the block that adds the key |
 | What it can spend | `max_temporary_classical_key_budget` | 10 Dash (1,000,000,000,000 credits): the key must carry a `total_budget`, of at most that |
 
-Both bounds are inclusive. The budget rule keeps its one allowance: the metered processing fee of the last transition may take the key over its budget once ([The Budget Rule](#the-budget-rule)).
+Both bounds are inclusive. The budget rule keeps its one allowance: the metered processing fee may take the key over what is left of its budget ([The Budget Rule](#the-budget-rule)). So 10 Dash bounds the allowance, not to the credit what the key costs its identity: each time the budget runs out a processing fee can go past it, and a top-up that makes room again lets that happen once more.
 
 | Rule | Needs | Where | Error |
 |---|---|---|---|
 | A budget, of at most the limit | the key | `rs-dpp` `validate_identity_public_keys_structure` v2 | `TemporaryIdentityPublicKeyBudgetError` 10542 |
 | Expiry within the longest lifetime | the block time | `drive-abci` `validate_identity_public_keys_limits` v1 | `TemporaryIdentityPublicKeyLimitExceededError` 40223 |
-| An update keeps both bounds | the stored key, the block time | `drive-abci` key limits update `state/v1` | `TemporaryIdentityPublicKeyLimitExceededError` 40223, paid |
+| The updated key is within both bounds | the stored key, the block time | `drive-abci` key limits update `state/v1` | `TemporaryIdentityPublicKeyLimitExceededError` 40223, paid |
 
 The definition has one home, `IdentityPublicKeyInCreation::is_temporary_classical_key` in `rs-dpp`, which Drive ABCI asks of the keys a transition adds and of the stored key an update rewrites, and which a wallet can ask of a key before it registers it.
 
 A client sets the expiry from its own clock and the network judges it against the block time, so a client that asks for exactly 14 days is refused whenever its clock runs ahead of the chain. Leave a margin: ask for a little less than the limit.
 
-A key limits update may renew a temporary classical key, never take it out of its bounds: the new expiry is at most 14 days after the time of the block that runs the update, and the new total budget at most 10 Dash. The key can therefore be kept alive, 14 days at a time, only by someone who holds a MASTER key or a CRITICAL key without limits of the identity, and what it spends over its whole life stays within the one budget. A key stored before protocol version 16 keeps the limits it has, including a classical key of a type that can no longer be added at all (a `BLS12_381` key with an expiry); an update of it is held to the same two bounds, so an expiry already further away than 14 days cannot be moved.
+A key limits update may renew a temporary classical key, never leave it outside its bounds. The key as it will be stored after the update, each limit being the value the update sets or the stored one, must carry a total budget of at most 10 Dash and expire at most 14 days after the time of the block that runs the update. The key can therefore be kept alive, 14 days at a time, only by someone who holds a MASTER key or a CRITICAL key without limits of the identity, and its total budget never grows past 10 Dash.
+
+A key stored before protocol version 16 keeps the limits it has, including a classical key of a type that can no longer be added at all (a `BLS12_381` key with an expiry). It signs until it expires or its budget runs out. If it is outside a bound (no budget, a budget above 10 Dash, an expiry more than 14 days away), every update of its limits is refused, since an update cannot add a budget, lower one, or bring an expiry closer. Renewing such a key would keep alive a classical key with nothing bounding what it spends, and topping it up would give more to spend to a key that lasts for years. Register a new temporary key instead.
 
 ### The Shielded Pool Exception
 
@@ -235,7 +237,7 @@ flowchart TD
     X -->|yes| OK["key rewritten,<br/>remaining raised"]
 ```
 
-From protocol version 16 one more question follows, for a [temporary classical key](#temporary-classical-keys) only: does the update keep its budget within 10 Dash and its expiry within 14 days of the block time? If not it is refused, paid, with `TemporaryIdentityPublicKeyLimitExceededError` 40223.
+From protocol version 16 one more question follows, for a [temporary classical key](#temporary-classical-keys) only: after the update, does the key have a budget of at most 10 Dash and an expiry at most 14 days after the block time? If not it is refused, paid, with `TemporaryIdentityPublicKeyLimitExceededError` 40223.
 
 The last check of the diagram is the one with a twist. An expired key may be revived by moving its expiry past the block time, but it cannot be topped up while it stays expired: after the update the key must be usable, or the update was pointless. The mempool asks the same questions of the key when it admits the transition, against the last block's time, so a bad target key is answered with these codes at admission; a top-up that arrives just before the key's expiry can still be admitted and then refused, paid, in the block where it lands. The two structural rules run unpaid before any of this: the transition must set at least one of the two fields (`IdentityKeyLimitsUpdateEmptyError` 10539), and a budget it sets is not zero (10537). A limited signer is refused unpaid with `PublicKeyWithLimitsCannotUpdateKeyLimitsError` 20017.
 

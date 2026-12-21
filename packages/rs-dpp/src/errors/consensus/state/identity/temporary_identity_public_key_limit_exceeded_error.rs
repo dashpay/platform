@@ -10,11 +10,13 @@ use platform_serialization_derive::{
 use thiserror::Error;
 
 /// A temporary classical key, an ECDSA_SECP256K1 or ECDSA_P384 key that may be added only
-/// because it has an expiry, given a limit above what such a key may carry (protocol version
+/// because it has an expiry, with a limit outside what such a key may carry (protocol version
 /// 16): an expiry further from the block time than the longest such a key may last, when the
-/// key is added or a key limits update moves the expiry, or, in a key limits update, a total
-/// budget above the most such a key may carry. Added with too large a budget, or with none,
-/// the key is refused by its structure with `TemporaryIdentityPublicKeyBudgetError`.
+/// key is added, or, after a key limits update, an expiry that far or a total budget that is
+/// missing or above the most such a key may carry. A key stored before protocol version 16
+/// can be outside them; it keeps its limits but an update cannot raise them. Added with too
+/// large a budget, or with none, the key is refused by its structure with
+/// `TemporaryIdentityPublicKeyBudgetError`.
 #[derive(
     Error,
     Debug,
@@ -28,7 +30,7 @@ use thiserror::Error;
     PlatformDeserializeUntrusted,
     DecodeUntrusted,
 )]
-#[error("Identity public key {public_key_id} is a temporary classical key, whose {limit} may be at most {maximum} in this block, got {value}")]
+#[error("Identity public key {public_key_id} is a temporary classical key, whose {limit} must be at most {maximum} in this block, {}", match .value { Some(value) => format!("got {value}"), None => "it has none".to_string() })]
 #[platform_serialize(unversioned)]
 pub struct TemporaryIdentityPublicKeyLimitExceededError {
     /*
@@ -38,12 +40,12 @@ pub struct TemporaryIdentityPublicKeyLimitExceededError {
     */
     public_key_id: KeyID,
     limit: KeyLimit,
-    value: u64,
+    value: Option<u64>,
     maximum: u64,
 }
 
 impl TemporaryIdentityPublicKeyLimitExceededError {
-    pub fn new(public_key_id: KeyID, limit: KeyLimit, value: u64, maximum: u64) -> Self {
+    pub fn new(public_key_id: KeyID, limit: KeyLimit, value: Option<u64>, maximum: u64) -> Self {
         Self {
             public_key_id,
             limit,
@@ -60,8 +62,10 @@ impl TemporaryIdentityPublicKeyLimitExceededError {
         self.limit
     }
 
-    /// The value asked for: credits for a budget, a time in milliseconds for an expiry
-    pub fn value(&self) -> u64 {
+    /// The value the key would have: credits for a budget, a time in milliseconds for an
+    /// expiry. `None` when the key has no such limit, which only a key stored before protocol
+    /// version 16 can lack.
+    pub fn value(&self) -> Option<u64> {
         self.value
     }
 

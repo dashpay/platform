@@ -484,8 +484,10 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       (`DRIVE_ABCI_VALIDATION_VERSIONS_V12`) one that expires later than that after the
 ///       time of its block (`TemporaryIdentityPublicKeyLimitExceededError`, 40223, a new error
 ///       appended to `StateError`). The key limits update state validation and transformation
-///       1 keep both bounds, with the same state error and a fee: an update may renew such a
-///       key for at most 14 days from its block and may not raise its budget above 10 Dash.
+///       1 hold the key as it will be stored to both bounds, with the same state error and a
+///       fee: an update may renew such a key for at most 14 days from its block and may not
+///       raise its budget above 10 Dash, and a key stored before this version outside a bound
+///       (no budget, a larger one, a later expiry) cannot have its limits raised at all.
 ///       It is also allowed as an ECDSA_P384
 ///       key at the MEDIUM security level (note 14); and as an ECDSA_SECP256K1 key for
 ///       ENCRYPTION or DECRYPTION, which DashPay contact requests use for their key exchange

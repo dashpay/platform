@@ -1897,7 +1897,7 @@ mod tests {
         // 16).
         assert_eq!(
             discriminant_of(StateError::TemporaryIdentityPublicKeyLimitExceededError(
-                TemporaryIdentityPublicKeyLimitExceededError::new(1, KeyLimit::Expiry, 3, 2)
+                TemporaryIdentityPublicKeyLimitExceededError::new(1, KeyLimit::Expiry, Some(3), 2)
             )),
             194
         );

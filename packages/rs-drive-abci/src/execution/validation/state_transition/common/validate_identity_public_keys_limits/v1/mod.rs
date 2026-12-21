@@ -54,7 +54,7 @@ pub(super) fn validate_identity_public_keys_limits_v1(
                 TemporaryIdentityPublicKeyLimitExceededError::new(
                     identity_public_key.id(),
                     KeyLimit::Expiry,
-                    expires_at,
+                    Some(expires_at),
                     latest_expiry,
                 )
                 .into(),
@@ -165,7 +165,7 @@ mod tests {
             ),
             key(3, KeyType::ECDSA_P384, SecurityLevel::CRITICAL, u64::MAX),
         ]);
-        let refused: Vec<(u32, u64)> = result
+        let refused: Vec<(u32, Option<u64>)> = result
             .errors
             .iter()
             .map(|error| match error {
@@ -179,7 +179,7 @@ mod tests {
                 other => panic!("unexpected error {other:?}"),
             })
             .collect();
-        assert_eq!(refused, vec![(1, too_late), (3, u64::MAX)]);
+        assert_eq!(refused, vec![(1, Some(too_late)), (3, Some(u64::MAX))]);
         assert_eq!(result.errors[0].code(), 40223);
     }
 

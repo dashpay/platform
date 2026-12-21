@@ -93,10 +93,10 @@ use super::{
 ///   classical key, an ECDSA_SECP256K1 or ECDSA_P384 key that may be added only because it has
 ///   an expiry, is refused when that expiry is more than
 ///   `max_temporary_classical_key_lifetime_ms` after the time of the block that adds it.
-/// - the identity key limits update state validation and transformation, 1 rather than 0: an
-///   update may not raise the total budget of a temporary classical key above
-///   `max_temporary_classical_key_budget`, nor move its expiry more than
-///   `max_temporary_classical_key_lifetime_ms` past the time of its block.
+/// - the identity key limits update state validation and transformation, 1 rather than 0: a
+///   temporary classical key, as it will be stored after the update, must have a total budget
+///   of at most `max_temporary_classical_key_budget` and expire at most
+///   `max_temporary_classical_key_lifetime_ms` after the time of its block.
 /// - `validate_minimum_shielded_fee` 1 includes archive storage. The
 ///   `transform_into_action` generations for `unshield` 1, `identity_top_up_from_shielded_pool` 1,
 ///   `shielded_withdrawal` 2 and `shield_from_asset_lock` 3 reserve the same charge.

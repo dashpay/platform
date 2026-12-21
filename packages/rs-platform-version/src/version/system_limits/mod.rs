@@ -930,6 +930,47 @@ mod tests {
         );
     }
 
+    /// The checks that bound a temporary classical key read both limits, and a table that
+    /// selects one of them without the limits would fail every transition it reaches with an
+    /// internal error. They come together: the key structure check that bounds the budget, the
+    /// limits check that bounds the expiry, and the key limits update that keeps both.
+    #[test]
+    fn should_set_the_temporary_classical_key_limits_wherever_their_checks_are_selected() {
+        for platform_version in PLATFORM_VERSIONS {
+            let limits = &platform_version.system_limits;
+            let state_transitions = &platform_version
+                .drive_abci
+                .validation_and_processing
+                .state_transitions;
+            let key_limits_update = &state_transitions.identity_key_limits_update_state_transition;
+            let selected = [
+                platform_version
+                    .dpp
+                    .state_transition_method_versions
+                    .public_key_in_creation_methods
+                    .validate_identity_public_keys_structure
+                    >= 2,
+                state_transitions
+                    .common_validation_methods
+                    .validate_identity_public_keys_limits
+                    >= Some(1),
+                key_limits_update.state >= 1,
+                key_limits_update.transform_into_action >= 1,
+            ];
+            let has_limits = [
+                limits.max_temporary_classical_key_lifetime_ms.is_some(),
+                limits.max_temporary_classical_key_budget.is_some(),
+            ];
+            let bounded = selected[0];
+            assert!(
+                selected.iter().all(|check| *check == bounded)
+                    && has_limits.iter().all(|has_limit| *has_limit == bounded),
+                "protocol version {}: checks selected {selected:?}, limits set {has_limits:?}",
+                platform_version.protocol_version
+            );
+        }
+    }
+
     /// An emergency switch's pause tiers fire in the order of the table, each spending the ones
     /// before it (`EmergencySwitchStatus::advance` 0 stops at the first tier the share has not
     /// reached), so their shares must rise, and the off share must be above all of them: a tier
