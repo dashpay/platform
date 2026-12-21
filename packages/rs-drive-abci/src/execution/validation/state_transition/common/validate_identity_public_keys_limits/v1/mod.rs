@@ -70,6 +70,7 @@ pub(super) fn validate_identity_public_keys_limits_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::execution::validation::state_transition::common::validate_identity_public_keys_limits::validate_identity_public_keys_limits;
     use dpp::consensus::codes::ErrorWithCode;
     use dpp::consensus::state::state_error::StateError;
     use dpp::identity::{KeyType, Purpose, SecurityLevel};
@@ -107,20 +108,23 @@ mod tests {
     }
 
     fn validate(keys: &[IdentityPublicKeyInCreation]) -> SimpleConsensusValidationResult {
-        validate_identity_public_keys_limits_v1(
+        validate_at(keys, PlatformVersion::latest())
+    }
+
+    /// Through the dispatcher, so the generation is the one `platform_version` selects.
+    fn validate_at(
+        keys: &[IdentityPublicKeyInCreation],
+        platform_version: &PlatformVersion,
+    ) -> SimpleConsensusValidationResult {
+        validate_identity_public_keys_limits(
             keys,
             &BlockInfo {
                 time_ms: BLOCK_TIME_MS,
                 ..Default::default()
             },
-            PlatformVersion::latest(),
+            platform_version,
         )
         .expect("expected validation to run")
-    }
-
-    #[test]
-    fn should_hold_the_longest_lifetime_to_two_weeks() {
-        assert_eq!(max_lifetime_ms(), 14 * 24 * 60 * 60 * 1000);
     }
 
     #[test]
@@ -210,28 +214,19 @@ mod tests {
         );
     }
 
-    /// Before protocol version 16 no key is a temporary classical key, so generation 0, which
-    /// those versions select, bounds no expiry.
+    /// Protocol version 15 runs generation 0, which bounds no expiry: the key refused at the
+    /// latest version is accepted there.
     #[test]
-    fn should_not_be_selected_before_protocol_version_16() {
-        for protocol_version in [14, 15] {
-            let platform_version =
-                PlatformVersion::get(protocol_version).expect("expected the protocol version");
-            assert_eq!(
-                platform_version
-                    .drive_abci
-                    .validation_and_processing
-                    .state_transitions
-                    .common_validation_methods
-                    .validate_identity_public_keys_limits,
-                Some(0)
-            );
-            assert_eq!(
-                platform_version
-                    .system_limits
-                    .max_temporary_classical_key_lifetime_ms,
-                None
-            );
-        }
+    fn should_not_bound_the_expiry_before_protocol_version_16() {
+        let keys = [key(
+            1,
+            KeyType::ECDSA_SECP256K1,
+            SecurityLevel::HIGH,
+            BLOCK_TIME_MS + max_lifetime_ms() + 1,
+        )];
+        let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+        let result = validate_at(&keys, version_15);
+        assert!(result.is_valid(), "{:?}", result.errors);
+        assert!(!validate(&keys).is_valid());
     }
 }

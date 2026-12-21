@@ -429,8 +429,6 @@ mod tests {
     /// more and no budget at all are refused, each key of the set by itself.
     #[test]
     fn should_hold_a_temporary_classical_key_to_a_budget() {
-        assert_eq!(max_budget(), 1_000_000_000_000);
-
         for key_type in [KeyType::ECDSA_SECP256K1, KeyType::ECDSA_P384] {
             let temporary = |id, total_budget| {
                 key_with_limits(

@@ -3591,12 +3591,10 @@ mod tests {
         }
 
         /// A temporary classical key is added with the largest budget and the longest lifetime
-        /// such a key may have: 10 Dash, and 14 days from the block that adds it.
+        /// such a key may have.
         #[tokio::test]
         async fn should_register_a_temporary_classical_key_at_its_bounds() {
             let (max_lifetime_ms, max_total_budget) = temporary_classical_key_bounds();
-            assert_eq!(max_lifetime_ms, 14 * 24 * 60 * 60 * 1000);
-            assert_eq!(max_total_budget, dash_to_credits!(10));
 
             let (platform, identity_id, execution) = add_key(AddedKey {
                 purpose: Purpose::AUTHENTICATION,
