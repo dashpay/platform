@@ -45,8 +45,8 @@ so far:
 - **Event subscriptions** (`subscribeToEvents`) and the state transition
   watch calls: not run yet on either platform. The TypeScript layer and the
   example's screens have Jest tests, and the iOS module builds in the
-  example's Debug build for the iOS Simulator. The Android module and its JVM
-  tests have not been compiled yet.
+  example's Debug build for the iOS Simulator. The Android module compiles
+  against the Kotlin SDK and its JVM tests pass.
 - **Packaging:** the release workflow publishes this package to npm with each
   Platform release
   ([#7193](https://github.com/dashpay/platform/pull/7193)); no 5.2 prerelease
