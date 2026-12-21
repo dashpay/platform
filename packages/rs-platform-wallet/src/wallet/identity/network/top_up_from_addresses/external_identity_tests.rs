@@ -1,7 +1,9 @@
 //! Address top-up of any identity, the wallet's own or someone else's, and
 //! of the deprecated routes running on it, against mock DAPI expectations.
 
+use super::super::{batch::expect_inclusion, test_versions::split_version};
 use crate::test_support::{prelude::*, RecordingPersister};
+use drive_proof_verifier::block_proof::fixtures::TestQuorum;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dash_sdk::{
@@ -16,10 +18,10 @@ use dash_sdk::{
     },
     platform::transition::{
         asset_lock_submission::as_state_transition_max_size_exceeded,
+        batch::VerifiedTransactionReceipt,
         broadcast_request::BroadcastRequestForStateTransition,
         outcome::{CannotExecuteReason, TransitionOutcome},
         put_settings::PutSettings,
-        status_by_hash::TransitionStatusByHash,
     },
     query_types::{AddressInfo, AddressInfos, IdentityBalance},
     RequestSettings, Sdk, SdkBuilder,
@@ -27,18 +29,18 @@ use dash_sdk::{
 use dpp::{
     address_funds::{AddressFundsFeeStrategyStep, AddressWitness},
     consensus::{state::state_error::StateError, ConsensusError},
+    dashcore::signer,
     identity::{signer::Signer, IdentityV0},
-    serialization::PlatformDeserializableTrusted,
     state_transition::{
         identity_topup_from_addresses_transition::{
             methods::IdentityTopUpFromAddressesTransitionMethodsV0,
             IdentityTopUpFromAddressesTransition,
         },
+        split_form::{sign::AddressInput, RawStateTransition},
         StateTransition,
     },
     ProtocolError,
 };
-use drive_proof_verifier::types::blocks::BlockTransaction;
 use key_wallet::account::account_collection::PlatformPaymentAccountKey;
 use tokio::sync::{Notify, Semaphore};
 
@@ -53,7 +55,7 @@ use crate::{
             Attempt, CannotLandReason, DispatchState, Gate, LandedBy, NewOperation, OperationId,
             OperationState, PendingOperation,
         },
-        resolve::{OutcomeSource, ATTRIBUTION_WINDOW},
+        resolve::{OutcomeSource, ResolveError, ATTRIBUTION_WINDOW},
         store::InsertOutcome,
     },
     wallet::{
@@ -62,7 +64,12 @@ use crate::{
     },
 };
 
-const ADDRESS: PlatformAddress = PlatformAddress::P2pkh([7; 20]);
+// The hash of the compressed public key for the test signer.
+const SECRET: [u8; 32] = [1; 32];
+const ADDRESS: PlatformAddress = PlatformAddress::P2pkh([
+    0x79, 0xb0, 0x00, 0x88, 0x76, 0x26, 0xb2, 0x94, 0xa9, 0x14, 0x50, 0x1a, 0x4c, 0xd2, 0x26, 0xb5,
+    0x8b, 0x23, 0x59, 0x83,
+]);
 const AMOUNT: u64 = 100_000_000;
 const BALANCE: u64 = 123_000;
 const OWN_IDENTITY: [u8; 32] = [3; 32];
@@ -72,9 +79,9 @@ struct AddressSigner(AtomicUsize);
 
 #[async_trait::async_trait]
 impl Signer<PlatformAddress> for AddressSigner {
-    async fn sign(&self, _: &PlatformAddress, _: &[u8]) -> Result<BinaryData, ProtocolError> {
+    async fn sign(&self, _: &PlatformAddress, data: &[u8]) -> Result<BinaryData, ProtocolError> {
         self.0.fetch_add(1, Ordering::SeqCst);
-        Ok(vec![7; 65].into())
+        Ok(signer::sign(data, &SECRET)?.to_vec().into())
     }
 
     async fn sign_create_witness(
@@ -147,8 +154,16 @@ impl Fixture {
     }
 
     async fn build(on_platform: Option<bool>, address_balance: u64) -> Self {
+        Self::in_version(on_platform, address_balance, PlatformVersion::latest()).await
+    }
+
+    async fn in_version(
+        on_platform: Option<bool>,
+        address_balance: u64,
+        version: &'static PlatformVersion,
+    ) -> Self {
         let mut sdk = SdkBuilder::new_mock()
-            .with_version(PlatformVersion::latest())
+            .with_version(version)
             .with_time_tolerance(None)
             .with_settings(RequestSettings {
                 retries: Some(0),
@@ -156,6 +171,7 @@ impl Fixture {
             })
             .build()
             .unwrap();
+        sdk.set_context_provider(TestQuorum::new()).unwrap();
         let target = identity([9; 32]);
         let transition = IdentityTopUpFromAddressesTransition::try_from_inputs_with_signer(
             &target,
@@ -167,6 +183,24 @@ impl Fixture {
         )
         .await
         .unwrap();
+        let transition = if version.consensus.segregated_witness_active {
+            transition
+                .sign_address_inputs_split(
+                    &BTreeMap::from([(ADDRESS, AddressInput::P2pkh(SECRET.as_slice()))]),
+                    version,
+                )
+                .unwrap()
+                .into_raw(version)
+                .unwrap()
+        } else {
+            RawStateTransition {
+                transaction: transition
+                    .broadcast_request_for_state_transition()
+                    .unwrap()
+                    .state_transition,
+                witness: None,
+            }
+        };
         let broadcast = transition.broadcast_request_for_state_transition().unwrap();
         let wait = transition
             .wait_for_state_transition_result_request()
@@ -184,7 +218,7 @@ impl Fixture {
                 version: Some(WaitVersion::V0(WaitForStateTransitionResultResponseV0 {
                     result: Some(WaitResult::Proof(Proof::default())),
                     metadata: Some(ResponseMetadata {
-                        protocol_version: PlatformVersion::latest().protocol_version,
+                        protocol_version: version.protocol_version,
                         ..Default::default()
                     }),
                     state_before_block: None,
@@ -1104,7 +1138,7 @@ async fn should_refuse_an_oversized_top_up_as_not_sent_on_every_route() {
 /// Proved reads that answer what the test tells them to, for whatever
 /// transition they are asked about.
 struct ScriptedReads {
-    status: Result<TransitionStatusByHash, &'static str>,
+    receipt: Option<([u8; 32], VerifiedTransactionReceipt)>,
     outcome: Result<TransitionOutcome, &'static str>,
 }
 
@@ -1113,7 +1147,7 @@ impl ScriptedReads {
     /// `outcome`.
     fn inputs(outcome: TransitionOutcome) -> Self {
         Self {
-            status: Ok(TransitionStatusByHash::Unknown { node_height: None }),
+            receipt: None,
             outcome: Ok(outcome),
         }
     }
@@ -1122,31 +1156,28 @@ impl ScriptedReads {
     fn in_block(record: &PendingOperation, code: u32, height: u64) -> Self {
         let attempt = record.attempts.last().expect("an attempt");
         Self {
-            status: Ok(TransitionStatusByHash::InBlock {
-                block_height: height,
-                block_hash: [3; 32],
-                block_time_ms: 0,
-                transaction: Box::new(BlockTransaction {
-                    state_transition: StateTransition::deserialize_from_bytes_trusted(
-                        &attempt.bytes,
-                    )
-                    .expect("the stored bytes decode"),
-                    hash: attempt.hash,
+            receipt: Some((
+                attempt.hash,
+                VerifiedTransactionReceipt {
+                    block_height: height,
                     code,
-                    result_data: Vec::new(),
                     gas_used: 0,
-                }),
-            }),
+                },
+            )),
             outcome: Err("the inputs are not asked once a block decided"),
         }
     }
 }
 
 impl OutcomeSource for ScriptedReads {
-    async fn status_by_hash(&self, _: [u8; 32]) -> Result<TransitionStatusByHash, dash_sdk::Error> {
-        self.status
-            .clone()
-            .map_err(|error| dash_sdk::Error::Generic(error.to_string()))
+    async fn receipt(
+        &self,
+        raw: &RawStateTransition,
+    ) -> Result<Option<VerifiedTransactionReceipt>, dash_sdk::Error> {
+        Ok(self.receipt.map(|(id, receipt)| {
+            assert_eq!(id, raw.id());
+            receipt
+        }))
     }
 
     async fn outcome(&self, _: &StateTransition) -> Result<TransitionOutcome, dash_sdk::Error> {
@@ -1280,8 +1311,68 @@ async fn should_keep_an_unconfirmed_top_up_recorded_with_its_bytes() {
     );
     assert_eq!(record.attempts.len(), 1);
     assert_eq!(record.attempts[0].bytes, fixture.broadcast.state_transition);
+    assert_eq!(record.attempts[0].witness, None);
     assert_eq!(record.gates, vec![Gate::PlatformAddress(ADDRESS)]);
     assert!(fixture.address_is_held());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_wait_for_and_replay_the_exact_split_top_up() {
+    let mut fixture = Fixture::in_version(Some(true), AMOUNT, split_version()).await;
+    let record = fixture.unconfirmed_top_up().await;
+    let attempt = &record.attempts[0];
+    let raw = RawStateTransition {
+        transaction: fixture.broadcast.state_transition.clone(),
+        witness: Some(fixture.broadcast.witness.clone()),
+    };
+    assert!(!fixture.broadcast.witness.is_empty());
+    assert_eq!(attempt.hash, raw.id());
+    assert_eq!(attempt.bytes, raw.transaction);
+    assert_eq!(attempt.witness, raw.witness);
+    assert_eq!(attempt.protocol_version, split_version().protocol_version);
+    assert_eq!(fixture.submissions().await, (1, 1, 1));
+
+    let refused = fixture
+        .settle_before_a_second_top_up(&ScriptedReads::inputs(still_possible()))
+        .await;
+    assert!(matches!(
+        refused,
+        Err(PlatformWalletError::PendingOperationInProgress { .. })
+    ));
+    assert_eq!(fixture.submissions().await, (2, 1, 1));
+
+    expect_inclusion(&fixture.sdk, &raw, PROOF_HEIGHT, 40_000);
+    fixture.wallet.settle_pending_operations().await;
+    let settled = fixture.stored(record.id);
+    assert_eq!(
+        settled.state,
+        OperationState::FailedPaid {
+            height: PROOF_HEIGHT,
+            code: 40_000
+        }
+    );
+    assert!(settled.applied);
+    assert!(!fixture.address_is_held());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_never_rebroadcast_a_split_top_up_with_a_missing_or_changed_witness() {
+    let mut fixture = Fixture::in_version(Some(true), AMOUNT, split_version()).await;
+    let mut record = fixture.unconfirmed_top_up().await;
+    record.attempts[0].witness.as_mut().unwrap()[0] ^= 1;
+    for witness in [record.attempts[0].witness.clone(), None] {
+        record.attempts[0].witness = witness;
+        let id = fixture.recorded_ago(record.clone(), 0);
+        let result = fixture
+            .wallet
+            .outbox()
+            .rebroadcast_once(&fixture.sdk, &fixture.wallet, id)
+            .await;
+        assert!(matches!(result, Err(ResolveError::NotReplayable(bad)) if bad == id));
+        assert_eq!(fixture.stored(id).rebroadcasts, 0);
+        assert!(fixture.address_is_held());
+    }
+    assert_eq!(fixture.submissions().await, (1, 1, 1));
 }
 
 /// A top-up that was never sent leaves no record: the address is free and

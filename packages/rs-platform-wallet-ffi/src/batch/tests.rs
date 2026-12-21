@@ -55,6 +55,7 @@ const CONTRACT: Identifier = Identifier::new([3; 32]);
 
 fn record(state: PendingBatchState) -> PendingBatch {
     PendingBatch {
+        protocol_version: None,
         intent_id: [1; 32],
         wallet_id: [0; 32],
         identity_id: Identifier::new(OWNER),
@@ -936,6 +937,11 @@ fn should_keep_an_unresolved_batch_on_a_node_report_alone() {
         .unwrap();
     let mut batch = record(PendingBatchState::Unresolved);
     batch.wallet_id = wallet.wallet_id();
+    // Use real transaction IDs so settlement reaches each mocked node report.
+    for attempt in &mut batch.attempts {
+        attempt.id = attempt.raw().id();
+    }
+    batch.intent_id = batch.attempts[0].id;
     runtime()
         .block_on(store.store_pending_batch(&batch))
         .unwrap();

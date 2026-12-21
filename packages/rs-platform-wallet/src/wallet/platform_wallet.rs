@@ -716,6 +716,13 @@ impl PlatformWallet {
     /// have reached it, an address-nonce refusal included: such a refusal proves nothing, so the
     /// top-up never reports [`PlatformWalletError::AddressNonceMismatch`].
     ///
+    /// With segregated witnesses active, a top-up funded entirely by P2PKH inputs signs
+    /// the split form. Other inputs use the legacy form because the signer supplies
+    /// their script or key details only when it signs. Retries preserve both fields
+    /// of the original submission and waits use the transaction ID in either form.
+    /// The outbox holds one signed attempt per dispatched operation, so the wallet
+    /// does not automatically re-sign a split top-up in legacy form on `WitnessesForbidden`.
+    ///
     /// The wallet keeps a record of a top-up from before it is signed until its outcome is in the
     /// wallet's state: the exact bytes that were broadcast, the identity, and the input addresses
     /// with their nonces. The record is in the manager's pending operation store, so it outlives
