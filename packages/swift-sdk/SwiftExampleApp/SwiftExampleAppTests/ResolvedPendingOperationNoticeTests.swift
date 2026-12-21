@@ -46,4 +46,11 @@ final class ResolvedPendingOperationNoticeTests: XCTestCase {
             XCTAssertNil(PendingOperationsView.resolvedNotice(operation(status)), "\(status)")
         }
     }
+
+    func testShouldNotSayTheWalletKeepsLookingForAnOperationItCannotRead() {
+        let note = PendingOperationsView.openNote(operation(.unreadable))
+        XCTAssertTrue(note.contains("is not looking for its outcome"), note)
+        XCTAssertFalse(note.contains("keeps looking"), note)
+        XCTAssertTrue(PendingOperationsView.openNote(operation(.dispatched)).contains("keeps looking"))
+    }
 }

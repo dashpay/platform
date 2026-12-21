@@ -156,12 +156,7 @@ struct PendingOperationsView: View {
                 .foregroundColor(.secondary)
                 .textSelection(.enabled)
             if operation.isOpen {
-                Text(
-                    operation.isStalled
-                        ? "The wallet stopped sending it again and still looks for its outcome."
-                        : "Sent again \(operation.rebroadcasts) time(s); the wallet keeps looking "
-                            + "for its outcome."
-                )
+                Text(Self.openNote(operation))
                 .font(.caption2)
                 .foregroundColor(.secondary)
             }
@@ -204,6 +199,20 @@ struct PendingOperationsView: View {
         case .recorded, .dispatched, .abandoned, .unreadable:
             return nil
         }
+    }
+
+    /// What the wallet is doing about an open operation. One this version
+    /// cannot read is not looked at: saying the wallet keeps looking would
+    /// be false.
+    static func openNote(_ operation: PendingOperation) -> String {
+        if operation.status == .unreadable {
+            return "This version cannot read it, so the wallet is not looking for its outcome. "
+                + "It may have executed or may still execute."
+        }
+        return operation.isStalled
+            ? "The wallet stopped sending it again and still looks for its outcome."
+            : "Sent again \(operation.rebroadcasts) time(s); the wallet keeps looking "
+                + "for its outcome."
     }
 
     static func statusLabel(_ operation: PendingOperation) -> String {

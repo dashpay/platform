@@ -98,11 +98,10 @@ public enum PendingOperationStoreStatus: Sendable, Equatable {
     /// In a file Rust owns. No Swift configuration asks for one.
     case file
     /// In the model container the manager was configured with
-    /// (`PersistentPendingOperation`). While a save there fails, what needs
-    /// the store is refused (`PlatformWalletError.pendingOperationStore`):
-    /// a new address top-up is not sent. Listing or giving up on an
-    /// operation sent earlier is refused too, which says nothing of whether
-    /// that operation was sent or executed.
+    /// (`PersistentPendingOperation`). A new address top-up refused with
+    /// `PlatformWalletError.pendingOperationStore` was not sent. Listing or
+    /// giving up on an earlier operation can also fail with that error,
+    /// which says nothing about whether that operation was sent or executed.
     case modelContainer
 }
 
