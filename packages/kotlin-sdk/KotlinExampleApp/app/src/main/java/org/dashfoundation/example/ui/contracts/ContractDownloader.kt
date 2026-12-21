@@ -33,7 +33,7 @@ import java.util.Date
  *    child token / document-type / index / property rows. The Kotlin
  *    contract screens parse document types straight from the stored
  *    contract JSON; token rows ARE materialized (via
- *    [org.dashfoundation.example.services.tokens.TokenMaterializer])
+ *    [org.dashfoundation.dashsdk.persistence.tokens.TokenMaterializer])
  *    because the tokens UI reads them through `TokenDao`'s capability
  *    queries, exactly as the iOS token views read `PersistentToken` rows.
  */
@@ -125,7 +125,7 @@ object ContractDownloader {
                     binarySerialization = backfill ?: current.binarySerialization,
                 )
                 dao.upsert(touched)
-                org.dashfoundation.example.services.tokens.TokenMaterializer
+                org.dashfoundation.dashsdk.persistence.tokens.TokenMaterializer
                     .materialize(touched, database)
                 touched
             }
@@ -143,7 +143,7 @@ object ContractDownloader {
         dao.upsert(entity)
         // Materialize token child rows (← DataContractParser's
         // PersistentToken pass) so the tokens UI has rows to serve.
-        org.dashfoundation.example.services.tokens.TokenMaterializer
+        org.dashfoundation.dashsdk.persistence.tokens.TokenMaterializer
             .materialize(entity, database)
         return Result(contract = entity, alreadyExisted = false)
     }
@@ -247,7 +247,7 @@ object ContractDownloader {
             }
             val entity = stored?.let { fresh.copy(name = it.name, createdAt = it.createdAt) } ?: fresh
             dao.upsert(entity)
-            org.dashfoundation.example.services.tokens.TokenMaterializer
+            org.dashfoundation.dashsdk.persistence.tokens.TokenMaterializer
                 .materialize(entity, database)
             written = true
             entity

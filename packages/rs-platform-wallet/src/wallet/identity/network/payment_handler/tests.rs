@@ -8,6 +8,23 @@ use key_wallet::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[tokio::test]
+async fn should_keep_payment_tasks_tracked_across_concurrent_and_cancelled_drains() {
+    let tasks = PaymentTaskTracker::new();
+    let (release, blocked) = tokio::sync::oneshot::channel();
+    assert!(tasks.spawn(async move { blocked.await.unwrap() }));
+    let mut retry = Box::pin(tasks.quiesce());
+    {
+        let mut first = Box::pin(tasks.quiesce());
+        assert!(futures::poll!(first.as_mut()).is_pending());
+        assert!(futures::poll!(retry.as_mut()).is_pending());
+    }
+    assert!(futures::poll!(retry.as_mut()).is_pending());
+    assert!(!tasks.spawn(async {}));
+    release.send(()).unwrap();
+    retry.await;
+}
+
 fn record(seed: u8) -> TransactionRecord {
     let tx = fixtures::transaction(
         1,

@@ -1,3 +1,4 @@
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 
 use dpp::address_funds::{
@@ -186,7 +187,7 @@ impl PlatformAddressWallet {
         fee_strategy: AddressFundsFeeStrategy,
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
-    ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
+    ) -> WalletResult<PlatformAddressChangeSet> {
         if outputs.is_empty() {
             return Err(PlatformWalletError::AddressOperation(
                 "Transfer requires at least one output address".to_string(),
@@ -232,6 +233,7 @@ impl PlatformAddressWallet {
                         "Transfer requires at least one input address".to_string(),
                     ));
                 }
+                self.ensure_no_pending_spend(inputs.keys())?;
                 self.sdk
                     .transfer_address_funds(inputs, outputs, fee_strategy, address_signer, None)
                     .await
@@ -243,6 +245,7 @@ impl PlatformAddressWallet {
                         "Transfer requires at least one input address".to_string(),
                     ));
                 }
+                self.ensure_no_pending_spend(inputs.keys())?;
                 self.sdk
                     .transfer_address_funds_with_nonce(
                         inputs,
@@ -278,6 +281,7 @@ impl PlatformAddressWallet {
                         platform_version,
                     )
                     .await?;
+                self.ensure_no_pending_spend(inputs.keys())?;
                 self.sdk
                     .transfer_address_funds(inputs, outputs, fee_strategy, address_signer, None)
                     .await
@@ -341,7 +345,7 @@ impl PlatformAddressWallet {
         fee_strategy: FeeStrategyByAddress,
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
-    ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
+    ) -> WalletResult<PlatformAddressChangeSet> {
         if fee_strategy.0.is_empty() {
             return Err(PlatformWalletError::AddressOperation(
                 "fee_strategy must contain at least one step".to_string(),
@@ -463,7 +467,7 @@ impl PlatformAddressWallet {
         fee_strategy: &[AddressFundsFeeStrategyStep],
         address_signer: &S,
         explicit_version: Option<&PlatformVersion>,
-    ) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+    ) -> WalletResult<BTreeMap<PlatformAddress, Credits>> {
         let total_output: Credits = saturating_sum_credits(outputs.values().copied());
         let (candidates, p2pqkh_key_types, platform_version) = self
             .auto_select_candidates(account_index, outputs, address_signer, explicit_version)
@@ -494,9 +498,9 @@ impl PlatformAddressWallet {
         create_size: impl Fn(
             &BTreeMap<PlatformAddress, Credits>,
             &BTreeMap<PlatformAddress, KeyType>,
-        ) -> Result<usize, PlatformWalletError>,
+        ) -> WalletResult<usize>,
         address_signer: &S,
-    ) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError>
+    ) -> WalletResult<BTreeMap<PlatformAddress, Credits>>
     where
         S: Signer<PlatformAddress>,
         F: Fn(&AutoSelectCandidates) -> Credits,
@@ -520,13 +524,10 @@ impl PlatformAddressWallet {
         account_index: u32,
         address_signer: &S,
         explicit_version: Option<&PlatformVersion>,
-    ) -> Result<
-        (
-            BTreeSet<PlatformAddress>,
-            BTreeMap<PlatformAddress, KeyType>,
-        ),
-        PlatformWalletError,
-    > {
+    ) -> WalletResult<(
+        BTreeSet<PlatformAddress>,
+        BTreeMap<PlatformAddress, KeyType>,
+    )> {
         let p2pkh_addresses = self.candidate_address_set(account_index).await?;
         let p2pqkh_addresses = p2pqkh_addresses_of_account(&self.p2pqkh_book(), account_index);
         let (mut candidate_addresses, mut p2pqkh_key_types) =
@@ -550,14 +551,11 @@ impl PlatformAddressWallet {
         outputs: &BTreeMap<PlatformAddress, Credits>,
         address_signer: &S,
         explicit_version: Option<&'v PlatformVersion>,
-    ) -> Result<
-        (
-            AutoSelectCandidates,
-            BTreeMap<PlatformAddress, KeyType>,
-            &'v PlatformVersion,
-        ),
-        PlatformWalletError,
-    > {
+    ) -> WalletResult<(
+        AutoSelectCandidates,
+        BTreeMap<PlatformAddress, KeyType>,
+        &'v PlatformVersion,
+    )> {
         let (candidate_addresses, p2pqkh_key_types) = self
             .spendable_candidate_addresses(account_index, address_signer, explicit_version)
             .await?;
@@ -666,7 +664,7 @@ where
 fn enforce_max_address_inputs(
     selected: &BTreeMap<PlatformAddress, Credits>,
     platform_version: &PlatformVersion,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let max_address_inputs = platform_version.dpp.state_transitions.max_address_inputs as usize;
     if selected.len() > max_address_inputs {
         return Err(PlatformWalletError::AddressOperation(format!(
@@ -763,7 +761,7 @@ fn select_auto_inputs_within_limits(
     fee_strategy: &[AddressFundsFeeStrategyStep],
     p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
     platform_version: &PlatformVersion,
-) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+) -> WalletResult<BTreeMap<PlatformAddress, Credits>> {
     let size_of = |selected: &BTreeMap<PlatformAddress, Credits>| {
         selected_transfer_size(
             selected,
@@ -836,12 +834,10 @@ fn smallest_selection_that_fits(
     total_output: Credits,
     first_input_pays_the_fee: bool,
     p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
-    select: impl Fn(
-        AutoSelectCandidates,
-    ) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError>,
-    size_of: impl Fn(&BTreeMap<PlatformAddress, Credits>) -> Result<usize, PlatformWalletError>,
+    select: impl Fn(AutoSelectCandidates) -> WalletResult<BTreeMap<PlatformAddress, Credits>>,
+    size_of: impl Fn(&BTreeMap<PlatformAddress, Credits>) -> WalletResult<usize>,
     platform_version: &PlatformVersion,
-) -> Result<Option<BTreeMap<PlatformAddress, Credits>>, PlatformWalletError> {
+) -> WalletResult<Option<BTreeMap<PlatformAddress, Credits>>> {
     if saturating_sum_credits(candidates.iter().map(|(_, balance)| *balance)) < total_output {
         return Ok(None);
     }
@@ -941,7 +937,7 @@ fn transfer_size_with_full_witnesses(
     fee_strategy: &[AddressFundsFeeStrategyStep],
     p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
     platform_version: &PlatformVersion,
-) -> Result<Option<usize>, PlatformWalletError> {
+) -> WalletResult<Option<usize>> {
     let Some(input_witnesses) = inputs
         .keys()
         .map(|address| {
@@ -1056,7 +1052,7 @@ fn selected_transfer_size(
     fee_strategy: &[AddressFundsFeeStrategyStep],
     p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
     platform_version: &PlatformVersion,
-) -> Result<usize, PlatformWalletError> {
+) -> WalletResult<usize> {
     transfer_size_with_full_witnesses(
         selected,
         outputs,
@@ -1135,7 +1131,7 @@ fn select_inputs_deduct_from_input(
     fee_strategy: &[AddressFundsFeeStrategyStep],
     archive_reserve: &ArchiveReserve,
     platform_version: &PlatformVersion,
-) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+) -> WalletResult<BTreeMap<PlatformAddress, Credits>> {
     if !matches!(
         fee_strategy,
         [AddressFundsFeeStrategyStep::DeductFromInput(0)]
@@ -1171,7 +1167,7 @@ pub(crate) fn select_inputs_paying_the_fee_from_the_first_input(
     total_output: Credits,
     fee_for_inputs: impl Fn(&AutoSelectCandidates) -> Credits,
     platform_version: &PlatformVersion,
-) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+) -> WalletResult<BTreeMap<PlatformAddress, Credits>> {
     candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.1));
 
     let min_input_amount = platform_version
@@ -1335,7 +1331,7 @@ pub(crate) fn select_identity_funding_inputs(
     amount: Credits,
     fee_for_inputs: impl Fn(&AutoSelectCandidates) -> Credits,
     platform_version: &PlatformVersion,
-) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+) -> WalletResult<BTreeMap<PlatformAddress, Credits>> {
     let select = |candidates: AutoSelectCandidates| {
         select_inputs_paying_the_fee_from_the_first_input(
             candidates,
@@ -1375,7 +1371,7 @@ pub(crate) fn select_identity_funding_inputs_within_limits(
     create_size: impl Fn(&BTreeMap<PlatformAddress, Credits>) -> Result<usize, PlatformWalletError>,
     p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
     platform_version: &PlatformVersion,
-) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+) -> WalletResult<BTreeMap<PlatformAddress, Credits>> {
     let select = |candidates: AutoSelectCandidates| {
         select_inputs_paying_the_fee_from_the_first_input(
             candidates,
@@ -1441,7 +1437,7 @@ fn select_inputs_reduce_output(
     fee_strategy: &[AddressFundsFeeStrategyStep],
     archive_reserve: &ArchiveReserve,
     platform_version: &PlatformVersion,
-) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+) -> WalletResult<BTreeMap<PlatformAddress, Credits>> {
     candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.1));
     if !matches!(fee_strategy, [AddressFundsFeeStrategyStep::ReduceOutput(0)]) {
         return Err(PlatformWalletError::AddressOperation(
@@ -1603,7 +1599,7 @@ fn validate_change_address<'a, I>(
     change_addr: &PlatformAddress,
     user_outputs: &BTreeMap<PlatformAddress, Credits>,
     inputs: I,
-) -> Result<(), PlatformWalletError>
+) -> WalletResult<()>
 where
     I: IntoIterator<Item = &'a PlatformAddress>,
 {
@@ -1633,7 +1629,7 @@ fn augment_outputs_with_change(
     change_addr: PlatformAddress,
     input_sum: Credits,
     platform_version: &PlatformVersion,
-) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+) -> WalletResult<BTreeMap<PlatformAddress, Credits>> {
     if user_outputs.contains_key(&change_addr) {
         return Err(PlatformWalletError::AddressOperation(format!(
             "output_change_address {change_addr:?} already appears in user_outputs; \

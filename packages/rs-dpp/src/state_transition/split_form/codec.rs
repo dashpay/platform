@@ -10,9 +10,11 @@ use super::wire::{
     ENVELOPE_MARKER, ENVELOPE_VERSION, WITNESS_HASH_LEN,
 };
 use crate::address_funds::PlatformAddress;
+use crate::consensus::basic::state_transition::StateTransitionMaxSizeExceededError;
 use crate::consensus::ConsensusError;
 use crate::identifier::Identifier;
 use crate::identity::KeyType;
+use crate::serialization::PlatformDeserializableUntrusted;
 use crate::state_transition::identity_create_from_shielded_pool_transition::{
     derive_identity_id_from_actions, IdentityCreateFromShieldedPoolTransition,
 };
@@ -27,6 +29,45 @@ use crate::util::hash::hash_single;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
 use std::collections::BTreeMap;
+
+/// Select the tagged content for admission checks even before split activation.
+/// A truncated envelope cannot qualify for the larger contract limit.
+fn tagged_content(transaction: &[u8]) -> &[u8] {
+    if transaction.first() == Some(&ENVELOPE_MARKER) {
+        transaction.get(ENVELOPE_LEN + 1..).unwrap_or_default()
+    } else {
+        transaction
+    }
+}
+
+/// Check the combined wire budget without validating the pair or its activation.
+/// Tenderdash and Drive own those checks and their distinct refusal codes.
+pub fn validate_broadcast_size(
+    transaction: &[u8],
+    witness: &[u8],
+    platform_version: &PlatformVersion,
+) -> Result<(), StateTransitionMaxSizeExceededError> {
+    check_size(
+        transaction.len().saturating_add(witness.len()) as u64,
+        state_transition_size_limit(tagged_content(transaction), platform_version),
+    )
+}
+
+/// Read action-bearing fields for admission metering only. They all live in
+/// the transaction, so this never needs the proof bytes or activation status.
+/// This does not validate the envelope, declarations, or witness.
+pub fn decode_for_metering(
+    transaction: &[u8],
+    platform_version: &PlatformVersion,
+) -> Result<StateTransition, ProtocolError> {
+    if transaction.first() != Some(&ENVELOPE_MARKER) {
+        return StateTransition::deserialize_from_bytes_untrusted(transaction);
+    }
+    let (content, _) = decode_state_transition_content_prefix_untrusted_in_version::<
+        StateTransitionSplitContent<'static>,
+    >(tagged_content(transaction), platform_version)?;
+    Ok(content.into_unsigned_fields())
+}
 
 fn check_sizes(
     body: &[u8],

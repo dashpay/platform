@@ -11,6 +11,10 @@ use dpp::identity::{Identity, IdentityPublicKey, PartialIdentity};
 use dpp::state_transition::identity_credit_transfer_transition::methods::IdentityCreditTransferTransitionMethodsV0;
 use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
 
+use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
+
+use super::broadcast_request::witness_limit;
+use super::identity_intent::IdentityTransitionIntent;
 use super::waitable::Waitable;
 
 #[async_trait::async_trait]
@@ -87,29 +91,68 @@ impl TransferToIdentityWithMetadata for Identity {
         settings: Option<PutSettings>,
     ) -> Result<((u64, u64), ResponseMetadata), Error> {
         let user_fee_increase = settings.and_then(|settings| settings.user_fee_increase);
-        let state_transition = sdk
-            .sign_with_identity_nonce(self.id(), settings, |new_identity_nonce| async move {
-                let state_transition = IdentityCreditTransferTransition::try_from_identity(
-                    self,
-                    to_identity_id,
-                    amount,
-                    user_fee_increase.unwrap_or_default(),
-                    signer,
-                    signing_transfer_key_to_use,
-                    new_identity_nonce,
-                    sdk.version(),
-                    None,
-                )
-                .await?;
-                ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
-                Ok(state_transition)
-            })
-            .await?;
-
+        let version = sdk.version();
         let ((sender, receiver), metadata): ((PartialIdentity, PartialIdentity), _) =
-            state_transition
-                .broadcast_and_wait_for_affected_state_with_metadata(sdk, settings)
-                .await?;
+            if witness_limit(None, version) > 0 {
+                let signer = &signer;
+                let mut intent = sdk
+                    .sign_with_identity_nonce(self.id(), settings, |nonce| async move {
+                        let (unsigned, key) = IdentityCreditTransferTransition::prepare_transfer(
+                            self,
+                            to_identity_id,
+                            amount,
+                            user_fee_increase.unwrap_or_default(),
+                            signer,
+                            signing_transfer_key_to_use,
+                            nonce,
+                            version,
+                        )?;
+                        IdentityTransitionIntent::sign(unsigned, key, signer, None, version).await
+                    })
+                    .await?;
+                intent
+                    .submit_with_before_fallback_send(
+                        sdk,
+                        signer,
+                        StateTransitionProofGuarantee::AffectedState,
+                        settings,
+                        |_| async { Ok(()) },
+                    )
+                    .await?
+                    .into_result_with_metadata()
+                    .map_err(Error::into_unconfirmed)?
+            } else {
+                let state_transition = sdk
+                    .sign_with_identity_nonce(
+                        self.id(),
+                        settings,
+                        |new_identity_nonce| async move {
+                            let state_transition =
+                                IdentityCreditTransferTransition::try_from_identity(
+                                    self,
+                                    to_identity_id,
+                                    amount,
+                                    user_fee_increase.unwrap_or_default(),
+                                    signer,
+                                    signing_transfer_key_to_use,
+                                    new_identity_nonce,
+                                    sdk.version(),
+                                    None,
+                                )
+                                .await?;
+                            ensure_valid_state_transition_structure(
+                                &state_transition,
+                                sdk.version(),
+                            )?;
+                            Ok(state_transition)
+                        },
+                    )
+                    .await?;
+
+                state_transition
+                    .broadcast_and_wait_for_affected_state_with_metadata(sdk, settings)
+                    .await?
+            };
 
         let sender_balance = sender.balance.ok_or_else(|| {
             Error::Generic("expected an identity balance after transfer (sender)".to_string())

@@ -203,10 +203,10 @@ const signature = await wallet.signMessage(
 
 ## DashPay contact keys
 
-For DashPay encrypted messaging, derive contact-specific keys:
+For a DashPay contact, derive the key of one payment address:
 
 ```typescript
-const contactKey = await wallet.deriveDashpayContactKey({
+const paymentKey = await wallet.deriveDashpayContactKey({
   mnemonic,
   network: 'testnet',
   senderIdentityId: '...',
@@ -216,7 +216,10 @@ const contactKey = await wallet.deriveDashpayContactKey({
 });
 ```
 
-The returned `xpub` is the contact payment public key that can be encrypted into
-a DashPay `contactRequest.encryptedPublicKey` field. See
-[DashPay Contact Requests](dashpay-contact-requests.md) for the end-to-end
-document payload shape.
+The returned `address` and keys are payment number `addressIndex` of the
+contact, at `m/9'/coin_type'/15'/account'/(sender id)/(receiver id)/(addressIndex)`.
+The returned `xpub` is that payment key's and is not the one a
+`contactRequest.encryptedPublicKey` carries: the request carries the key one
+level up, without `addressIndex`, which
+[DashPay Contact Requests](dashpay-contact-requests.md#derive-the-contact-payment-xpub)
+derives with `wallet.deriveKeyFromSeedWithExtendedPath`.

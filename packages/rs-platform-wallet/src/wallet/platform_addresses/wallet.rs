@@ -1,5 +1,6 @@
 //! Platform address wallet for DIP-17 platform payment addresses.
 
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{
     Arc, Mutex as SyncMutex, MutexGuard, PoisonError, RwLock as SyncRwLock, RwLockReadGuard,
@@ -15,6 +16,7 @@ use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 
 use crate::broadcaster::SpvBroadcaster;
 use crate::error::PlatformWalletError;
+use crate::outbox::record::Gate;
 use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::core::WalletGeneration;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
@@ -81,6 +83,18 @@ pub struct PlatformAddressWallet {
 pub(crate) struct NotRegistered;
 
 impl PlatformAddressWallet {
+    pub(crate) fn for_locks(asset_locks: Arc<AssetLockManager<SpvBroadcaster>>) -> Self {
+        let core = &asset_locks.core;
+        Self::new(
+            Arc::clone(&core.sdk),
+            Arc::clone(&core.wallet_manager),
+            core.wallet_id,
+            Arc::clone(&asset_locks),
+            asset_locks.persister.clone(),
+            Arc::clone(core.generation()),
+        )
+    }
+
     pub(crate) fn new(
         sdk: Arc<dash_sdk::Sdk>,
         wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
@@ -156,6 +170,24 @@ impl PlatformAddressWallet {
         Ok(write(&self.persister))
     }
 
+    /// Refuse a spend from `addresses` while an operation of this wallet that was sent with an
+    /// unknown outcome holds one of them: its stored bytes may still execute, with the nonce a
+    /// new spend would sign. Called before the spend is signed.
+    pub(crate) fn ensure_no_pending_spend<'a>(
+        &self,
+        addresses: impl IntoIterator<Item = &'a PlatformAddress>,
+    ) -> Result<(), PlatformWalletError> {
+        let gates: Vec<Gate> = addresses
+            .into_iter()
+            .map(|address| Gate::PlatformAddress(*address))
+            .collect();
+        Ok(self
+            .asset_locks
+            .core
+            .outbox
+            .ensure_gates_free(self.wallet_id, &gates)?)
+    }
+
     pub(crate) fn p2pqkh_unstored(&self) -> MutexGuard<'_, BTreeSet<P2pqkhAddressHash>> {
         self.p2pqkh_unstored
             .lock()
@@ -196,7 +228,7 @@ impl PlatformAddressWallet {
     pub(crate) async fn candidate_address_set(
         &self,
         account_index: u32,
-    ) -> Result<BTreeSet<PlatformAddress>, PlatformWalletError> {
+    ) -> WalletResult<BTreeSet<PlatformAddress>> {
         let wm = self.wallet_manager.read().await;
         let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
             PlatformWalletError::WalletNotFound(format!(
@@ -252,16 +284,14 @@ impl PlatformAddressWallet {
     pub async fn initialize_from_persisted(
         &self,
         persisted: crate::PlatformAddressSyncStartState,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         self.load_stored_state(None, persisted).await
     }
 
     pub(crate) fn try_lock_for_reload(
         &self,
-    ) -> Result<
-        tokio::sync::RwLockWriteGuard<'_, Option<PlatformPaymentAddressProvider>>,
-        PlatformWalletError,
-    > {
+    ) -> WalletResult<tokio::sync::RwLockWriteGuard<'_, Option<PlatformPaymentAddressProvider>>>
+    {
         self.provider
             .try_write()
             .map_err(|_| PlatformWalletError::PlatformAddressStateBusy)
@@ -271,7 +301,7 @@ impl PlatformAddressWallet {
         &self,
         guard: tokio::sync::RwLockWriteGuard<'_, Option<PlatformPaymentAddressProvider>>,
         persisted: crate::PlatformAddressSyncStartState,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         self.load_stored_state(Some(guard), persisted).await
     }
 
@@ -279,7 +309,7 @@ impl PlatformAddressWallet {
         &self,
         held: Option<tokio::sync::RwLockWriteGuard<'_, Option<PlatformPaymentAddressProvider>>>,
         persisted: crate::PlatformAddressSyncStartState,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         // Hydrate `account.address_credit_balance` BEFORE constructing
         // the provider. `from_persisted` holds a read lock on
         // `wallet_manager` for its duration, and Tokio's `RwLock` has
@@ -385,6 +415,39 @@ impl PlatformAddressWallet {
         as_of_height: u64,
         context: &'static str,
         rewrite: &[P2pqkhAddressHash],
+    ) -> Result<(crate::PlatformAddressChangeSet, bool), NotRegistered> {
+        self.reconcile_storing(address_infos, as_of_height, context, rewrite, false)
+            .await
+    }
+
+    /// [`Self::reconcile_address_infos_with_persistence`] whose `persisted`
+    /// says more: that the write is on disk
+    /// ([`WalletPersister::store_durably`]), made under the same locks as
+    /// the plain store, so a fresher state is never written before it.
+    ///
+    /// The `P2pkh` rows the proof names are written as memory holds them,
+    /// also when the proof changes nothing in memory: an earlier write of
+    /// them may not have reached the disk.
+    pub(crate) async fn reconcile_address_infos_durably(
+        &self,
+        address_infos: &AddressInfos,
+        as_of_height: u64,
+        context: &'static str,
+    ) -> bool {
+        self.reconcile_storing(address_infos, as_of_height, context, &[], true)
+            .await
+            .is_ok_and(|(_, persisted)| persisted)
+    }
+
+    /// [`Self::try_reconcile_address_infos`], storing durably when
+    /// `durably` is set.
+    async fn reconcile_storing(
+        &self,
+        address_infos: &AddressInfos,
+        as_of_height: u64,
+        context: &'static str,
+        rewrite: &[P2pqkhAddressHash],
+        durably: bool,
     ) -> Result<(crate::PlatformAddressChangeSet, bool), NotRegistered> {
         if address_infos.is_empty() {
             return Ok((crate::PlatformAddressChangeSet::default(), true));
@@ -522,8 +585,33 @@ impl PlatformAddressWallet {
                  identical to) the committed sync seed"
             );
         }
-        let p2pqkh_entries = self.with_rows_awaiting_storage(p2pqkh.entries);
-        if outcome.entries.is_empty() && p2pqkh_entries.is_empty() {
+        let mut p2pqkh_entries = self.with_rows_awaiting_storage(p2pqkh.entries);
+        let mut entries = outcome.entries;
+        if durably {
+            // The same for the `P2pqkh` rows the proof names, as the book holds them.
+            let carried: BTreeSet<P2pqkhAddressHash> =
+                p2pqkh_entries.iter().map(|entry| entry.hash).collect();
+            let rows = self.p2pqkh_book().entries(self.wallet_id);
+            p2pqkh_entries.extend(rows.into_iter().filter(|row| {
+                row.funds.is_some()
+                    && !carried.contains(&row.hash)
+                    && address_infos.contains_key(&PlatformAddress::P2pqkh(row.hash))
+            }));
+        }
+        if durably {
+            // Memory may be ahead of the disk: an earlier write of these rows, by this proof or
+            // by a sync pass, may not have reached it, and then nothing is changed here. So the
+            // rows the proof names are written as memory holds them now, changed or not.
+            let carried: BTreeSet<PlatformP2PKHAddress> =
+                entries.iter().map(|entry| entry.address).collect();
+            entries.extend(
+                provider
+                    .rows_held(&self.wallet_id, address_infos, as_of_height)
+                    .into_iter()
+                    .filter(|row| !carried.contains(&row.address)),
+            );
+        }
+        if entries.is_empty() && p2pqkh_entries.is_empty() {
             return Ok((crate::PlatformAddressChangeSet::default(), true));
         }
 
@@ -537,12 +625,21 @@ impl PlatformAddressWallet {
         // stores already run under the wallet-manager write lock
         // elsewhere).
         let cs = crate::PlatformAddressChangeSet {
-            addresses: outcome.entries,
+            addresses: entries,
             p2pqkh_addresses: p2pqkh_entries,
             ..Default::default()
         };
-        let Ok(stored) = self.store_registered(&wm, |persister| persister.store(cs.clone().into()))
-        else {
+        let Ok(stored) = self.store_registered(&wm, |persister| {
+            if durably {
+                persister
+                    .store_durably(cs.clone().into())
+                    .map_err(|not_durable| not_durable.to_string())
+            } else {
+                persister
+                    .store(cs.clone().into())
+                    .map_err(|error| error.to_string())
+            }
+        }) else {
             return Err(not_registered());
         };
         let persisted = match stored {
@@ -608,11 +705,7 @@ impl PlatformAddressWallet {
     }
 
     /// Rebuild the provider so it covers a newly added account.
-    ///
-    /// Equivalent to [`initialize`]: the unified provider is rebuilt
-    /// from the current account set in the wallet manager. The name
-    /// is kept for API continuity with per-account-provider call sites.
-    pub async fn add_provider(&self, _account_index: u32) -> Result<(), PlatformWalletError> {
+    pub async fn add_provider(&self, _account_index: u32) -> WalletResult<()> {
         self.initialize().await;
         Ok(())
     }
@@ -650,9 +743,8 @@ impl PlatformAddressWallet {
         .await;
     }
 
-    /// Reset the platform-address sync watermark and drop every cached
-    /// balance for this wallet, forcing a full trunk/branch/compact
-    /// rescan on the next `sync_balances`.
+    /// Reset the platform-address sync watermark and drop every cached balance for this wallet,
+    /// forcing a full trunk/branch/compact rescan on the next `sync_balances`.
     ///
     /// Backs the host's "Clear" flow. Clears BOTH in-memory balance
     /// stores a resume would otherwise read from:
@@ -671,40 +763,33 @@ impl PlatformAddressWallet {
     ///
     /// The store is reset first
     /// ([`PlatformWalletPersistence::reset_platform_address_state`](crate::changeset::PlatformWalletPersistence::reset_platform_address_state)),
-    /// in one step that happens whole or not at all, and memory is cleared
-    /// only when it did. So a reset that returns `Ok` is in the store and
-    /// in memory, and a wallet opened again does not come back with what
-    /// the reset dropped; one that returns an error reset neither.
+    /// in one step that happens whole or not at all, and memory is cleared only when it did. So a
+    /// reset that returns `Ok` is in the store and in memory, and a wallet opened again does not
+    /// come back with what the reset dropped; one that returns an error reset neither.
     ///
-    /// A backend that keeps the trait's default does nothing in that step.
-    /// The FFI callbacks carry no reset, so for a host that stores through
-    /// them this clears what Rust holds and the host clears its own rows
-    /// after it returns, as the example apps do; until it has, a restart
+    /// A backend that keeps the trait's default does nothing in that step. The FFI callbacks carry
+    /// no reset, so for a host that stores through them this clears what Rust holds and the host
+    /// clears its own rows after it returns, as the example apps do; until it has, a restart
     /// reloads them.
     ///
     /// # Errors
     ///
-    /// [`PlatformWalletError::PersisterStore`] when the store refused the
-    /// reset, with the backend's own error kind: no part of the reset was
-    /// applied or kept for later, and nothing was cleared in memory, so
-    /// the call can be made again, and a transient failure says it is
-    /// worth making again. Writes that were pending in the store may have
-    /// been committed or dropped on the way, by the store's rules for a
-    /// flush.
+    /// [`PlatformWalletError::PersisterStore`] when the store refused the reset, with the backend's
+    /// own error kind: no part of the reset was applied or kept for later, and nothing was cleared
+    /// in memory, so the call can be made again, and a transient failure says it is worth making
+    /// again. Writes that were pending in the store may have been committed or dropped on the way,
+    /// by the store's rules for a flush.
     ///
-    /// Does NOT route through [`apply_sync_state`] — that helper's
-    /// all-None early-return guard is meant for persisted-state replay
-    /// and is irrelevant here. The wallet-manager write is nested
-    /// INSIDE the provider write (provider → wallet-manager, the same
-    /// order `reconcile_address_infos` uses) so the store's reset and the
-    /// two clears are atomic with respect to a concurrent sync or
-    /// reconciliation.
+    /// Does NOT route through [`apply_sync_state`] — that helper's all-None early-return guard is
+    /// meant for persisted-state replay and is irrelevant here. The wallet-manager write is nested
+    /// INSIDE the provider write (provider → wallet-manager, the same order
+    /// `reconcile_address_infos` uses) so the store's reset and the two clears are atomic with
+    /// respect to a concurrent sync or reconciliation.
     ///
-    /// [`PlatformWalletError::WalletNotFound`] when the wallet is no longer
-    /// the one registered under its id. Nothing is reset then: the store's
-    /// rows and the managed accounts under the id would be those of
-    /// another registration.
-    pub async fn reset_sync_state(&self) -> Result<(), PlatformWalletError> {
+    /// [`PlatformWalletError::WalletNotFound`] when the wallet is no longer the one registered
+    /// under its id. Nothing is reset then: the store's rows and the managed accounts under the id
+    /// would be those of another registration.
+    pub async fn reset_sync_state(&self) -> WalletResult<()> {
         // Hold the provider write lock across the store's reset, the
         // managed-account balance clear AND the provider reset, so the
         // whole reset is atomic. A sync pass holds this lock from before
@@ -764,7 +849,7 @@ impl PlatformAddressWallet {
     pub async fn next_unused_receive_address(
         &self,
         account_key: key_wallet::account::account_collection::PlatformPaymentAccountKey,
-    ) -> Result<PlatformAddress, PlatformWalletError> {
+    ) -> WalletResult<PlatformAddress> {
         let mut wm = self.wallet_manager.write().await;
         let (wallet, info) = wm
             .get_wallet_mut_and_info_mut(&self.wallet_id)
@@ -860,6 +945,7 @@ impl std::fmt::Debug for PlatformAddressWallet {
 #[cfg(test)]
 mod tests {
     use super::{merge_platform_payment_candidate_addresses, PlatformAddressWallet};
+    use crate::wallet::core::WalletGeneration;
     use key_wallet::PlatformP2PKHAddress;
 
     #[test]
@@ -888,12 +974,11 @@ mod tests {
         use crate::events::PlatformEventManager;
         use crate::spv::SpvRuntime;
         use crate::wallet::asset_lock::manager::AssetLockManager;
-        use crate::wallet::core::WalletGeneration;
         use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
         use std::sync::Arc;
         use tokio::sync::{Notify, RwLock};
 
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
         let wallet_manager = Arc::new(RwLock::new(key_wallet_manager::WalletManager::new(
             sdk.network,
         )));

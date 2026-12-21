@@ -4,6 +4,8 @@ import getMainnetConfigFactory from '../../../configs/defaults/getMainnetConfigF
 import getTestnetConfigFactory from '../../../configs/defaults/getTestnetConfigFactory.js';
 import getConfigFileMigrationsFactory from '../../../configs/getConfigFileMigrationsFactory.js';
 import migrateConfigFileFactory from '../../../src/config/configFile/migrateConfigFileFactory.js';
+import Config from '../../../src/config/Config.js';
+import InvalidOptionError from '../../../src/config/errors/InvalidOptionError.js';
 import { DEFAULT_INITIAL_PROTOCOL_VERSION } from '../../../src/constants.js';
 import renderServiceTemplatesFactory from '../../../src/templates/renderServiceTemplatesFactory.js';
 import renderTemplateFactory from '../../../src/templates/renderTemplateFactory.js';
@@ -16,6 +18,96 @@ describe('Tenderdash config template', () => {
 
   const genesisPath = 'platform/drive/tenderdash/genesis.json';
   const getBaseConfig = getBaseConfigFactory();
+  const tenderdashPath = 'platform.drive.tenderdash';
+  const anchor = {
+    height: 500,
+    hash: 'ab'.repeat(32),
+    partsTotal: 2,
+    partsHash: 'cd'.repeat(32),
+    stateId: 'ef'.repeat(32),
+  };
+
+  it('should keep the Tenderdash 2.0 image and retain all witnesses by default', () => {
+    const config = getBaseConfig();
+    expect(config.get(`${tenderdashPath}.docker.image`)).to.equal('dashpay/tenderdash:2.0');
+    expect(config.get(`${tenderdashPath}.storage`)).to.deep.equal({
+      sidecarPruning: false,
+      sidecarRetention: 0,
+    });
+    expect(config.get(`${tenderdashPath}.p2p.witnessArchivePeers`)).to.deep.equal([]);
+    expect(config.get(`${tenderdashPath}.witnessTrustAnchor`)).to.equal(null);
+
+    const toml = render(config)[configPath];
+    // Tenderdash 2.0 ignores unknown TOML keys. Tenderdash 3 reads these
+    // storage options from the root table and the archive list from [p2p].
+    const root = toml.split('\n[abci]')[0];
+    const p2p = toml.split('\n[p2p]')[1].split('\n[mempool]')[0];
+    expect(root.split('\n')).to.include.members(['sidecar-pruning = false', 'sidecar-retention = 0']);
+    expect(p2p.split('\n')).to.include('witness-archive-peers = ""');
+    expect(toml).not.to.include('[witness-trust-anchor]');
+  });
+
+  it('should accept saved configs without witness settings and render safe defaults', () => {
+    const options = getBaseConfig().getStoredOptions();
+    const { tenderdash } = options.platform.drive;
+    delete tenderdash.storage;
+    delete tenderdash.p2p.witnessArchivePeers;
+    delete tenderdash.witnessTrustAnchor;
+
+    const config = new Config('old-node', options);
+    const lines = render(config)[configPath].split('\n');
+    expect(lines).to.include.members([
+      'sidecar-pruning = false',
+      'sidecar-retention = 0',
+      'witness-archive-peers = ""',
+    ]);
+    expect(lines).not.to.include('[witness-trust-anchor]');
+    config.set(`${tenderdashPath}.storage.sidecarRetention`, 1200);
+    expect(render(config)[configPath].split('\n')).to.include('sidecar-retention = 1200');
+  });
+
+  it('should validate and render operator witness settings with a custom Tenderdash image', () => {
+    const config = getBaseConfig();
+    config.set(`${tenderdashPath}.docker.image`, 'operator/tenderdash:segwit');
+    config.set(`${tenderdashPath}.storage`, { sidecarPruning: true, sidecarRetention: 1200 });
+    config.set(`${tenderdashPath}.p2p.witnessArchivePeers`, [
+      { id: 'a'.repeat(40), host: 'archive.example.org', port: 26656 },
+      { id: 'b'.repeat(40), host: '192.0.2.1', port: 26657 },
+    ]);
+    config.set(`${tenderdashPath}.witnessTrustAnchor`, anchor);
+
+    const lines = render(config)[configPath].split('\n');
+    expect(lines).to.include.members([
+      'sidecar-pruning = true',
+      'sidecar-retention = 1200',
+      `witness-archive-peers = "${'a'.repeat(40)}@archive.example.org:26656,${'b'.repeat(40)}@192.0.2.1:26657"`,
+    ]);
+    expect(lines.slice(lines.indexOf('[witness-trust-anchor]')).filter(Boolean)).to.deep.equal([
+      '[witness-trust-anchor]',
+      'height = 500',
+      `hash = "${anchor.hash}"`,
+      'parts-total = 2',
+      `parts-hash = "${anchor.partsHash}"`,
+      `state-id = "${anchor.stateId}"`,
+    ]);
+  });
+
+  it('should reject negative or fractional retention and malformed peers and anchors', () => {
+    const config = getBaseConfig();
+    for (const [path, value] of [
+      ['storage.sidecarRetention', -1],
+      ['storage.sidecarRetention', 0.5],
+      ['storage.sidecarRetention', Number.MAX_SAFE_INTEGER + 1],
+      ['p2p.witnessArchivePeers', [{ id: 'a'.repeat(40), port: 26656 }]],
+      ['witnessTrustAnchor', { height: anchor.height }],
+      ['witnessTrustAnchor', { ...anchor, height: 0 }],
+      ['witnessTrustAnchor', { ...anchor, partsTotal: 2 ** 32 }],
+      ['witnessTrustAnchor', { ...anchor, stateId: 'invalid' }],
+    ]) {
+      expect(() => config.set(`${tenderdashPath}.${path}`, value)).to.throw(InvalidOptionError);
+    }
+  });
+
   const legacyVersions = [
     ['15', 15], ['0'], ['invalid'], ['-1'], ['1.5'], ['9007199254740992'],
   ];
@@ -126,6 +218,28 @@ describe('Tenderdash config template', () => {
       expect(genesis).not.to.have.property('app_state');
     });
   }
+
+  it('should preserve explicit consensus version 3 genesis parameters on a devnet', () => {
+    const config = getLocalConfigFactory(getBaseConfig)();
+    config.set('network', 'devnet');
+    config.set(`${tenderdashPath}.initialProtocolVersion`, 17);
+    const genesis = config.getStored(`${tenderdashPath}.genesis`);
+    genesis.chain_id = 'dashmate-devnet';
+    genesis.validator_quorum_type = 106;
+    const params = genesis.consensus_params;
+    params.version = { consensus: '3' };
+    params.block.max_witness_bytes = '2097152';
+    params.block.witness_retention = '100';
+    params.timeout.proposer_heartbeat = '1000000000';
+    params.timeout.proposer_silence = '5000000000';
+    params.validator.threshold = 0;
+    config.set(`${tenderdashPath}.genesis`, genesis);
+
+    const rendered = JSON.parse(render(config)[genesisPath]);
+    expect(rendered.consensus_params).to.deep.equal(params);
+    expect(Buffer.from(rendered.app_state, 'base64').toString('utf8'))
+      .to.equal('{"version":1,"initial_protocol_version":17}');
+  });
 
   it('should omit the first and last bootstrap peers when they match the local node ID', () => {
     const config = getBaseConfigFactory()();

@@ -172,6 +172,27 @@ impl PlatformVersion {
 mod authorization_split_tests {
     use super::*;
 
+    // Split CheckTx calls processor generation 1 directly for its pre-execution checks.
+    #[test]
+    fn should_pair_check_tx_generation_one_with_processor_generation_one() {
+        let versions = PLATFORM_VERSIONS.iter();
+        #[cfg(feature = "mock-versions")]
+        let versions = versions.chain(DEFAULT_PLATFORM_TEST_VERSIONS.iter());
+        for version in versions {
+            if version.drive_abci.methods.engine.check_tx == 1 {
+                assert_eq!(
+                    version
+                        .drive_abci
+                        .validation_and_processing
+                        .process_state_transition,
+                    1,
+                    "protocol version {}",
+                    version.protocol_version
+                );
+            }
+        }
+    }
+
     /// The processor guard below also requires the asset lock transforms and
     /// advanced structure generations that consume split authorization.
     #[test]
