@@ -776,8 +776,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             if sent_payment_status_for_record(&record) != PaymentStatus::Confirmed {
                 continue;
             }
-            confirm_sent_payment_by_txid(self.core.ledger(), &self.persister, &txid_str).await;
-            confirmed += 1;
+            if confirm_sent_payment_by_txid(self.core.ledger(), &self.persister, &txid_str).await {
+                confirmed += 1;
+            }
         }
         if let Some(e) = permanent_read_failure {
             return Err(PlatformWalletError::from_load_failure(e));
@@ -940,15 +941,16 @@ pub(crate) fn sent_payment_status_for_record(
     }
 }
 
+/// Whether a pending sent payment `txid` was confirmed and stored.
 async fn confirm_sent_payment_by_txid(
     ledger: &WalletLedger,
     persister: &crate::wallet::persister::WalletPersister,
     txid: &str,
-) {
+) -> bool {
     use crate::wallet::identity::types::dashpay::payment::{PaymentDirection, PaymentStatus};
 
     let Ok(mut info) = ledger.write().await else {
-        return;
+        return false;
     };
     let info = &mut *info;
 
@@ -968,14 +970,18 @@ async fn confirm_sent_payment_by_txid(
             _ => continue,
         };
         tracing::info!(owner = %owner, %txid, "Confirming sent DashPay payment");
-        if let Err(e) = managed.record_dashpay_payment(txid.to_string(), confirmed, persister) {
-            tracing::warn!(
-                error = %e,
-                "Failed to persist sent-payment confirmation; will retry on next detection"
-            );
-        }
-        break;
+        return match managed.record_dashpay_payment(txid.to_string(), confirmed, persister) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "Failed to persist sent-payment confirmation; will retry on next detection"
+                );
+                false
+            }
+        };
     }
+    false
 }
 
 /// How [`reserve_contact_payment_address`] claims the address it selects.

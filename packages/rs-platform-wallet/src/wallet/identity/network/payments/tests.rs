@@ -5392,6 +5392,14 @@ async fn reconcile_sent_payments_confirms_from_persisted_record() {
         );
     }
 
+    *persister.allow_stores_then_fail.lock().unwrap() = Some(0);
+    assert_eq!(
+        iw.dashpay().reconcile_sent_payments().await.unwrap(),
+        0,
+        "a confirmation the store refused is rolled back and not counted"
+    );
+    *persister.allow_stores_then_fail.lock().unwrap() = None;
+
     let n = iw.dashpay().reconcile_sent_payments().await.unwrap();
     assert_eq!(n, 1);
 
