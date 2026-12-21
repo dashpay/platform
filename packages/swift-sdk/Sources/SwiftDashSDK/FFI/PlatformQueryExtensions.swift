@@ -2309,12 +2309,15 @@ extension SDK {
     }
 
     /// Get protocol version upgrade vote status
+    ///
+    /// A nil `count` asks for the SDK's default page (100 entries); the FFI
+    /// reads a count of 0 as "not given".
     public func getProtocolVersionUpgradeVoteStatus(startProTxHash: String?, count: UInt32?) async throws -> [[String: Any]] {
         guard let handle = handle else {
             throw SDKError.invalidState("SDK not initialized")
         }
 
-        let result = dash_sdk_protocol_version_get_upgrade_vote_status(handle, startProTxHash, count ?? 100)
+        let result = dash_sdk_protocol_version_get_upgrade_vote_status(handle, startProTxHash, count ?? 0)
         return try processJSONArrayResult(result)
     }
 
@@ -2328,10 +2331,13 @@ extension SDK {
     // MARK: - Epoch & Block Queries
 
     /// Get epochs info
+    ///
+    /// A nil `count` asks for the SDK's default page (100 entries); the FFI
+    /// reads a count of 0 as "not given".
     public func getEpochsInfo(startEpoch: UInt32?, count: UInt32?, ascending: Bool) async throws -> [[String: Any]] {
         let startEpochString = startEpoch.map { String($0) }
         let json = try await performBlockingQuery { handle in
-            let result = dash_sdk_system_get_epochs_info(handle, startEpochString, count ?? 100, ascending)
+            let result = dash_sdk_system_get_epochs_info(handle, startEpochString, count ?? 0, ascending)
             if result.error == nil && result.data == nil {
                 return "[]"
             }

@@ -67,7 +67,8 @@ suspend fun Sdk.platformStatus(): String = queryGate.op {
  * `SDK.getFinalizedEpochInfos(startEpoch:count:ascending:)`, which reads the
  * epochs query (`dash_sdk_system_get_epochs_info`), as this does through
  * [SystemQueries.epochsInfo]: both SDKs return the same epochs for the same
- * arguments. [startEpoch] null starts from epoch 0 when [ascending]. Returns
+ * arguments. [startEpoch] null starts from epoch 0 when [ascending]; [count]
+ * 0 (the default) asks for the SDK's default page of 100 epochs. Returns
  * the JSON array of epochs; `[]` when the query answers none, as the Swift
  * SDK's `getEpochsInfo` does.
  */
