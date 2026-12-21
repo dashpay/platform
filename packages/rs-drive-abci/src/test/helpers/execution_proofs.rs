@@ -20,19 +20,24 @@ pub fn register_state_transition_execution_proof<C>(
         .expect("expected the registration to be taken");
 }
 
-/// The pair the node keeps for the state transition with this hash: the proof of the state the
-/// block before its block left, then the proof of the state its own block left.
+/// The pair the node keeps of a state transition's keys around its block.
+pub struct ProofsAroundBlock {
+    /// The proof of the state the block before the transition's block left.
+    pub before: ProofAtBlock,
+    /// The proof of the state the transition's own block left.
+    pub after: ProofAtBlock,
+}
+
+/// The pair the node keeps for the state transition with this hash.
 pub fn state_transition_execution_proof<C>(
     platform: &Platform<C>,
     state_transition_hash: &[u8; 32],
-) -> Option<(ProofAtBlock, ProofAtBlock)> {
+) -> Option<ProofsAroundBlock> {
     platform
         .state_transition_execution_proofs
         .get(state_transition_hash)
-        .map(|pair| {
-            (
-                (pair.before.proof.clone(), pair.before.metadata.clone()),
-                (pair.after.proof.clone(), pair.after.metadata.clone()),
-            )
+        .map(|pair| ProofsAroundBlock {
+            before: (pair.before.proof.clone(), pair.before.metadata.clone()),
+            after: (pair.after.proof.clone(), pair.after.metadata.clone()),
         })
 }

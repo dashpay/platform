@@ -1270,6 +1270,29 @@ fn should_verify_the_state_before_and_after_the_block_of_a_multi_item_batch() {
             (RECIPIENT_B, None)
         ]
     );
+
+    // The public entry point resolves the producer's version from the signed metadata, and
+    // the newest protocol version takes one item per batch, so it cannot read this pair yet:
+    // it refuses the batch at the response's own proof. When a protocol version opens the
+    // cap, this is the assertion to turn into a read of both sides through that entry point.
+    let request = BroadcastStateTransitionRequest {
+        witness: Vec::new(),
+        state_transition: pair
+            .batch
+            .serialize_to_bytes()
+            .expect("serialize the batch"),
+    };
+    let refused = verify_state_transition_result_around_block(
+        request,
+        response,
+        &pair.provider,
+        PlatformVersion::latest(),
+    )
+    .expect_err("the newest protocol version proves no batch of several items");
+    assert!(
+        matches!(&refused, Error::DriveError { error } if error.contains("merged batch proof is not active")),
+        "expected the batch to be refused as one no node proves, got {refused:?}"
+    );
 }
 
 #[test]

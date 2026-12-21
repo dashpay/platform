@@ -47,7 +47,7 @@ use drive_abci::config::{PlatformConfig, PlatformTestConfig};
 use drive_abci::platform_types::platform_state::PlatformStateV0Methods;
 use drive_abci::rpc::core::MockCoreRPCLike;
 use drive_abci::test::helpers::execution_proofs::{
-    register_state_transition_execution_proof, state_transition_execution_proof,
+    register_state_transition_execution_proof, state_transition_execution_proof, ProofsAroundBlock,
 };
 use drive_abci::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
 use rand::{rngs::StdRng, SeedableRng};
@@ -422,7 +422,7 @@ async fn should_prove_the_state_before_and_after_the_block_of_a_registered_batch
     assert_eq!(prepared.app_hash, root_after);
     assert_ne!(root_before, root_after);
 
-    let (before, after) = state_transition_execution_proof(&platform, &hash)
+    let ProofsAroundBlock { before, after } = state_transition_execution_proof(&platform, &hash)
         .expect("expected the node to keep the pair of a batch of two items");
     assert_eq!(before.1.height, 2);
     assert_eq!(after.1.height, 3);

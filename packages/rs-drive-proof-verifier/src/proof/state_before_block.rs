@@ -20,7 +20,7 @@ use super::{
     verify_wait_transaction_receipt, with_contract_lookup,
 };
 use crate::error::MapGroveDbError;
-use crate::verify::{supported_grovedb_proof_bytes, verify_tenderdash_proof};
+use crate::verify::{supported_grovedb_proof_bytes, verify_tenderdash_proof, MapProvedBudgetError};
 use crate::{ContextProvider, Error};
 use dapi_grpc::platform::v0::wait_for_state_transition_result_response::Version;
 use dapi_grpc::platform::v0::{
@@ -46,9 +46,10 @@ pub struct StateBeforeBlock {
     ///
     /// A batch has one result per item, in the order the batch was signed in, whether it
     /// holds one item or several: the shape the response's own proof of a batch of several
-    /// items is read in. Every item is given the state its keys held in that block, so two
-    /// items that name the same key report the same state, not what the first left for the
-    /// second.
+    /// items is read in. Every item is given what its keys held in that block, so two items
+    /// that name the same key are given the same proved value or absence, not what the first
+    /// left for the second. For a row that stores a commitment, the commitment is the same
+    /// for both, and whether it matches is answered for each item on its own.
     pub state: StateTransitionProofResult,
     /// The credit balance of the transition's owner in that block, for the kinds whose proof
     /// carries it beside their own keys: a batch, a contract create or update, an identity
@@ -304,7 +305,9 @@ pub(super) fn verify_state_before_block_for_query_version(
             query_platform_version,
             platform_version,
         )
-        .map_drive_error(&proof, &metadata)
+        // A genuine state too large for this client to decode is told apart from a proof the
+        // block did not sign, as for the response's own proof
+        .map_proved_budget_error(&proof, &metadata, provider)
     })?;
     let Some((root_hash, outcome)) = read else {
         return Ok(StateBeforeBlockVerification::NotReadable);

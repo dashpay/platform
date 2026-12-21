@@ -46,12 +46,11 @@ impl Drive {
         }
         Self::proof_document_history_layout(query_platform_version)?;
 
-        let items: Vec<BatchedTransitionRef> = batch.transitions_iter().collect();
         // Several items are proved by the producer's merged prover, where its version has one
         // and takes this many items. Every other batch is proved as its one item, so a batch
         // of several items the merged prover does not take is proved by no node
         let merged = merged_batch(batch, query_platform_version)?;
-        if merged.is_none() && items.len() != 1 {
+        if merged.is_none() && batch.transitions_len() != 1 {
             return Ok(None);
         }
         let max_proof_bytes = query_platform_version.system_limits.max_batch_proof_bytes as usize;
@@ -71,6 +70,7 @@ impl Drive {
                 return Ok(None);
             }
         }
+        let items: Vec<BatchedTransitionRef> = batch.transitions_iter().collect();
         // Each item's own query and the owner's balance: what the merged prover proves for
         // several items, and what `prove_state_transition` proves for a batch of one item from
         // its generation 1 on
