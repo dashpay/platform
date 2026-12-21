@@ -1,5 +1,6 @@
 //! Network-scoped shielded coordinator.
 
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
@@ -47,11 +48,12 @@ use super::token_pool::{ShieldedTokenPoolBalance, ShieldedTokenPoolWatch, TokenP
 use super::CAUGHT_UP_COOLDOWN;
 use crate::error::PlatformWalletError;
 use crate::manager::shielded_sync::{ShieldedSyncPassSummary, WalletShieldedOutcome};
-use crate::wallet::identity::network::dashpay_contract;
+use crate::wallet::identity::network::{dashpay_contract, PendingBatchStore, StoreBatchNonces};
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::WalletId;
 use dash_sdk::platform::dashpay::PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME;
 use dash_sdk::platform::private_document_scan::MAX_CONCURRENT_PRIVATE_DOCUMENT_PAGE_FETCHES;
+use dash_sdk::platform::transition::batch::PersistedBatchNonceSource;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::TokenContractPosition;
 use dpp::prelude::Identifier;
@@ -73,6 +75,10 @@ pub struct NetworkShieldedCoordinator {
     db_path: PathBuf,
 
     store: Arc<RwLock<FileBackedShieldedStore>>,
+
+    /// `store` as the SDK reads it for the batches it keeps, before it hands out an
+    /// identity-contract nonce. One per store, so registering it again changes nothing.
+    batch_nonces: Arc<dyn PersistedBatchNonceSource>,
 
     anchor_cache: RecordedAnchorCache,
 
@@ -230,10 +236,7 @@ impl Drop for ClearAdmissionMark<'_> {
 }
 
 impl ShieldedClearAdmission<'_> {
-    /// Run the Clear, on the coordinator that gave this admission, and
-    /// release the admission when it returns. See
-    /// [`NetworkShieldedCoordinator::clear`] for what it resets and returns.
-    pub(crate) async fn clear(self) -> Result<(), PlatformWalletError> {
+    pub(crate) async fn clear(self) -> WalletResult<()> {
         self.coordinator.clear_admitted().await
     }
 }
@@ -288,7 +291,7 @@ impl ShieldedInstall<'_> {
         &self,
         account_views: BTreeMap<u32, AccountViewingKeys>,
         persister: WalletPersister,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         self.coordinator
             .register_locked(self.wallet_id, account_views, persister)
             .await
@@ -298,7 +301,7 @@ impl ShieldedInstall<'_> {
     pub async fn restore(
         &self,
         snapshot: &crate::changeset::ShieldedSyncStartState,
-    ) -> Result<(), crate::error::PlatformWalletError> {
+    ) -> WalletResult<()> {
         self.coordinator
             .restore_locked(self.wallet_id, snapshot)
             .await
@@ -331,11 +334,19 @@ impl NetworkShieldedCoordinator {
         let anchor_cache = RecordedAnchorCache::new();
         let _ = anchor_cache.for_sdk(&sdk);
         let balance_change = store.balance_change_signal();
+        let store = Arc::new(RwLock::new(store));
+        let batch_store: Arc<dyn PendingBatchStore> = store.clone();
+        let batch_nonces: Arc<dyn PersistedBatchNonceSource> =
+            Arc::new(StoreBatchNonces::of(&batch_store));
+        // A batch the store kept before a restart may still execute: the SDK holds its
+        // nonces before it hands out the next one.
+        sdk.register_persisted_batch_source(Arc::clone(&batch_nonces));
         Self {
             sdk,
             network,
             db_path,
-            store: Arc::new(RwLock::new(store)),
+            store,
+            batch_nonces,
             anchor_cache,
             accounts: Arc::new(RwLock::new(BTreeMap::new())),
             persisters: Arc::new(RwLock::new(BTreeMap::new())),
@@ -353,6 +364,12 @@ impl NetworkShieldedCoordinator {
             sync_pass: tokio::sync::Mutex::new(()),
             fan_out: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// The store as the SDK reads it for the batches it keeps
+    /// ([`dash_sdk::Sdk::register_persisted_batch_source`]).
+    pub(crate) fn batch_nonce_source(&self) -> Arc<dyn PersistedBatchNonceSource> {
+        Arc::clone(&self.batch_nonces)
     }
 
     pub(crate) fn subscribe_balance_changes(&self) -> watch::Receiver<u64> {
@@ -385,18 +402,10 @@ impl NetworkShieldedCoordinator {
         self.network
     }
 
-    /// Refuse a wallet of another network. A bind derives the wallet's
-    /// viewing keys for the wallet's network: registered on this coordinator
-    /// they would be scanned for on another network's chain, so the bind
-    /// would succeed and the wallet would never see a note.
-    ///
-    /// Both the network this coordinator is labelled with and the network of
-    /// the SDK it scans through must be the wallet's. `new` takes the two
-    /// separately, so a label alone does not say which chain is scanned.
-    pub(crate) fn ensure_network(
-        &self,
-        wallet_network: dashcore::Network,
-    ) -> Result<(), PlatformWalletError> {
+    /// Refuse a wallet of another network. A bind derives the wallet's viewing keys for the
+    /// wallet's network: registered on this coordinator they would be scanned for on another
+    /// network's chain, so the bind would succeed and the wallet would never see a note.
+    pub(crate) fn ensure_network(&self, wallet_network: dashcore::Network) -> WalletResult<()> {
         if self.network != wallet_network || self.sdk.network != wallet_network {
             return Err(PlatformWalletError::InvalidParameter(format!(
                 "the shielded coordinator is for {:?} (its SDK for {:?}), this wallet for {:?}",
@@ -475,7 +484,7 @@ impl NetworkShieldedCoordinator {
         wallet_id: WalletId,
         account_views: BTreeMap<u32, AccountViewingKeys>,
         persister: WalletPersister,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         self.begin_install(wallet_id)
             .await
             .register(account_views, persister)
@@ -487,7 +496,7 @@ impl NetworkShieldedCoordinator {
     pub async fn identity_debit_recovery_records(
         &self,
         wallet_id: WalletId,
-    ) -> Result<Vec<IdentityDebitRecoveryRecord>, PlatformWalletError> {
+    ) -> WalletResult<Vec<IdentityDebitRecoveryRecord>> {
         let store = self.store.read().await;
         Ok(store
             .pending_redrives_for_wallet(wallet_id)
@@ -528,7 +537,7 @@ impl NetworkShieldedCoordinator {
         account_index: u32,
         activity_id: [u8; 32],
         acknowledge_possible_execution: bool,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         if !acknowledge_possible_execution {
             return Err(PlatformWalletError::InvalidParameter(
                 "recovery requires acknowledgement that the original payment may already have executed or could still execute".to_owned()));
@@ -583,16 +592,12 @@ impl NetworkShieldedCoordinator {
     }
 
     /// Admit a Clear, or refuse it at once with
-    /// [`PlatformWalletError::ShieldedOperationInProgress`] while a shielded
-    /// operation holds [`operation_guard`](Self::operation_guard) (or another
-    /// Clear is admitted). Never waits and changes nothing, so a caller with
-    /// work to do before the wipe (the manager stops the sync loop first) asks
-    /// here before starting it. The admission is spent by
-    /// [`ShieldedClearAdmission::clear`]; while it is held, every new
-    /// operation waits.
-    pub(crate) fn try_admit_clear(
-        &self,
-    ) -> Result<ShieldedClearAdmission<'_>, PlatformWalletError> {
+    /// [`PlatformWalletError::ShieldedOperationInProgress`] while a shielded operation holds
+    /// [`operation_guard`](Self::operation_guard) (or another Clear is admitted). Never waits and
+    /// changes nothing, so a caller with work to do before the wipe (the manager stops the sync
+    /// loop first) asks here before starting it. The admission is spent by
+    /// [`ShieldedClearAdmission::clear`]; while it is held, every new operation waits.
+    pub(crate) fn try_admit_clear(&self) -> WalletResult<ShieldedClearAdmission<'_>> {
         self.operation_admission
             .try_write()
             .map(|operations| ShieldedClearAdmission {
@@ -612,7 +617,7 @@ impl NetworkShieldedCoordinator {
         wallet_id: WalletId,
         account_views: BTreeMap<u32, AccountViewingKeys>,
         persister: WalletPersister,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let stale: Vec<(SubwalletId, AccountViewingKeys)> = {
             let accounts = self.accounts.read().await;
             accounts
@@ -670,7 +675,7 @@ impl NetworkShieldedCoordinator {
             }
             let guards = store
                 .pending_redrives_for_wallet(wallet_id)
-                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+                .map_err(PlatformWalletError::shielded_store)?;
             for (id, redrive) in guards {
                 if redrive.identity_user_abandoned {
                     continue;
@@ -906,7 +911,7 @@ impl NetworkShieldedCoordinator {
         wallet_id: WalletId,
         data_contract_id: Identifier,
         token_contract_position: TokenContractPosition,
-    ) -> Result<ShieldedTokenPoolWatch, PlatformWalletError> {
+    ) -> WalletResult<ShieldedTokenPoolWatch> {
         self.ensure_registered(wallet_id).await?;
         super::operations::ensure_token_has_shielded_pool(
             &self.sdk,
@@ -930,7 +935,7 @@ impl NetworkShieldedCoordinator {
         &self,
         wallet_id: WalletId,
         watch: ShieldedTokenPoolWatch,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let _lifecycle = self.lifecycle.lock().await;
         self.ensure_registered(wallet_id).await?;
         self.store.read().await.with_token_pool_conn(|conn| {
@@ -948,7 +953,7 @@ impl NetworkShieldedCoordinator {
         &self,
         wallet_id: WalletId,
         token_id: Identifier,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let _lifecycle = self.lifecycle.lock().await;
         self.store
             .read()
@@ -961,7 +966,7 @@ impl NetworkShieldedCoordinator {
     pub async fn token_pool_balances(
         &self,
         wallet_id: WalletId,
-    ) -> Result<Vec<ShieldedTokenPoolBalance>, PlatformWalletError> {
+    ) -> WalletResult<Vec<ShieldedTokenPoolBalance>> {
         let accounts: Vec<u32> = self
             .accounts
             .read()
@@ -1090,8 +1095,7 @@ impl NetworkShieldedCoordinator {
         }
     }
 
-    /// Refuse a wallet with no registered account.
-    async fn ensure_registered(&self, wallet_id: WalletId) -> Result<(), PlatformWalletError> {
+    async fn ensure_registered(&self, wallet_id: WalletId) -> WalletResult<()> {
         if self
             .accounts
             .read()
@@ -1115,7 +1119,7 @@ impl NetworkShieldedCoordinator {
     pub async fn local_balance_snapshot(
         &self,
         wallet_id: WalletId,
-    ) -> Result<ShieldedLocalBalanceState, PlatformWalletError> {
+    ) -> WalletResult<ShieldedLocalBalanceState> {
         loop {
             let install = self.begin_install(wallet_id).await;
             let account_ids: Vec<SubwalletId> = self
@@ -1145,7 +1149,7 @@ impl NetworkShieldedCoordinator {
             for id in account_ids {
                 let balance = store
                     .local_account_balance(id)
-                    .map_err(|error| PlatformWalletError::ShieldedStoreError(error.to_string()))?;
+                    .map_err(PlatformWalletError::shielded_store)?;
                 // A bind racing Clear deliberately skips its stale host snapshot;
                 // a failed Clear also invalidates hydration while retaining the
                 // registration. A complete scan can establish each live account's
@@ -1204,7 +1208,7 @@ impl NetworkShieldedCoordinator {
         &self,
         wallet_id: WalletId,
         snapshot: &crate::changeset::ShieldedSyncStartState,
-    ) -> Result<(), crate::error::PlatformWalletError> {
+    ) -> WalletResult<()> {
         self.begin_install(wallet_id).await.restore(snapshot).await
     }
 
@@ -1212,7 +1216,7 @@ impl NetworkShieldedCoordinator {
         &self,
         wallet_id: WalletId,
         snapshot: &crate::changeset::ShieldedSyncStartState,
-    ) -> Result<(), crate::error::PlatformWalletError> {
+    ) -> WalletResult<()> {
         if snapshot.is_empty() {
             return Ok(());
         }
@@ -1308,70 +1312,26 @@ impl NetworkShieldedCoordinator {
         Ok(())
     }
 
-    /// Drop every wallet registration, purge all per-subwallet
-    /// store state (notes, spent marks, sync watermarks,
-    /// nullifier checkpoints), empty the shared commitment tree,
-    /// and reset the cooldown stamp. The single SQLite handle stays
-    /// open — Clear semantics on the host side are "wipe my
-    /// persistence and cold-rebuild from index 0", not "blow away
-    /// the SQLite file".
+    /// Drop every wallet registration, purge all per-subwallet store state (notes, spent marks,
+    /// sync watermarks, nullifier checkpoints), empty the shared commitment tree, and reset the
+    /// cooldown stamp.
     ///
-    /// Purging the in-memory `subwallets` store is what actually
-    /// delivers the "re-sync from index 0" contract: the sync
-    /// pass derives `already_have` from each subwallet's
-    /// `last_synced_note_index`, so leaving stale watermarks
-    /// behind would make a same-session re-bind report
-    /// caught-up and never re-emit notes to the host (it would
-    /// only work after a process restart that drops the
-    /// in-memory state). Clearing it here closes that gap.
+    /// Purging the in-memory `subwallets` store is what actually delivers the "re-sync from index
+    /// 0" contract: the sync pass derives `already_have` from each subwallet's
+    /// `last_synced_note_index`, so leaving stale watermarks behind would make a same-session
+    /// re-bind report caught-up and never re-emit notes to the host (it would only work after a
+    /// process restart that drops the in-memory state). Clearing it here closes that gap.
     ///
-    /// Emptying the commitment tree is what keeps the two reset
-    /// halves coherent. The watermark rewinds to 0 but the tree's
-    /// append gate is `tree_size`, so a tree left at its full
-    /// (~1M-leaf) size would gate-skip every re-downloaded position
-    /// (`global_pos < tree_size`) — nothing new appends, the
-    /// "Checked" progress bar stays pinned at the stale leaf count
-    /// while "Downloaded" climbs from 0, and the host pointlessly
-    /// re-downloads into an already-complete tree. Resetting the
-    /// tree alongside the watermarks makes Clear+resync a true cold
-    /// rebuild: `tree_size` returns to 0 and "Checked" climbs 0→N
-    /// trailing "Downloaded".
-    ///
-    /// Used by [`platform_wallet_manager_shielded_clear`] (the
-    /// host's Clear button). The host then wipes its own
-    /// per-wallet persistence (e.g. SwiftData rows) — Rust can't
-    /// reach that layer — and the next `bind_shielded` call
-    /// repopulates the registries and resyncs from scratch.
-    ///
-    /// Resets the cooldown to `None` so the first post-clear
-    /// background sync pass runs immediately rather than honoring
-    /// a stale "caught up" stamp from before the wipe.
-    ///
-    /// [`platform_wallet_manager_shielded_clear`]:
-    ///     rs-platform-wallet-ffi's FFI entry point
-    ///
-    /// Returns an error if either store reset (subwallet purge or
-    /// commitment-tree reset) fails. The caller **must** surface this:
-    /// the host only wipes its own per-wallet persistence (e.g.
-    /// SwiftData rows) after `clear()` succeeds. If a reset fails
-    /// silently the host could drop its rows while the shared tree
-    /// stays populated, and the next cold resync would gate-skip every
+    /// Returns an error if either store reset (subwallet purge or commitment-tree reset) fails. The
+    /// caller **must** surface this: the host only wipes its own per-wallet persistence (e.g.
+    /// SwiftData rows) after `clear()` succeeds. If a reset fails silently the host could drop its
+    /// rows while the shared tree stays populated, and the next cold resync would gate-skip every
     /// re-downloaded position against the stale `tree_size`.
-    ///
-    /// Does not wait for a shielded operation in flight: while one is
-    /// admitted this returns
-    /// [`PlatformWalletError::ShieldedOperationInProgress`] at once, having
-    /// changed nothing, and the caller retries once it has finished. A Clear
-    /// that waited would hold up every operation behind it for as long as
-    /// the payment it waited for, proof and broadcast included.
-    pub async fn clear(&self) -> Result<(), crate::error::PlatformWalletError> {
+    pub async fn clear(&self) -> WalletResult<()> {
         self.try_admit_clear()?.clear().await
     }
 
-    /// [`clear`](Self::clear)'s body. Private: it runs only through
-    /// [`ShieldedClearAdmission::clear`], whose admission is this
-    /// coordinator's and is held until this returns.
-    async fn clear_admitted(&self) -> Result<(), crate::error::PlatformWalletError> {
+    async fn clear_admitted(&self) -> WalletResult<()> {
         let _lifecycle = self.lifecycle.lock().await;
         let _pass = self.sync_pass.lock().await;
         let _fan_out = self.fan_out.lock().await;
@@ -2200,7 +2160,7 @@ impl NetworkShieldedCoordinator {
         candidates: &BTreeMap<[u8; 32], Option<[u8; 32]>>,
         start: u64,
         floor: u64,
-    ) -> Result<HashSet<[u8; 32]>, PlatformWalletError> {
+    ) -> WalletResult<HashSet<[u8; 32]>> {
         let contract_id = dashpay_contract()?.id();
         let mut pages = std::pin::pin!(self.sdk.private_document_pages_with_heights(
             contract_id,
@@ -2250,7 +2210,7 @@ impl NetworkShieldedCoordinator {
         &self,
         subwallets: &[(SubwalletId, AccountViewingKeys)],
         changeset: &mut crate::changeset::ShieldedChangeSet,
-    ) -> Result<(), crate::error::PlatformWalletError> {
+    ) -> WalletResult<()> {
         use super::activity::{derive_activity_from_scan_data, ScanDeriveInput};
 
         for (id, views) in subwallets {

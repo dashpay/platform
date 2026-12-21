@@ -9,7 +9,7 @@ mod get_owner_transactions_in_block;
 mod get_recent_state_transition_status;
 mod get_status;
 mod shielded_proof_failure_budget;
-mod subscribe_to_state_transitions;
+mod subscribe_to_events;
 mod wait_for_state_transition_result;
 
 #[cfg(test)]
@@ -22,7 +22,7 @@ use dapi_grpc::platform::v0::{
     GetBlocksResponse, GetOwnerTransactionsInBlockRequest, GetOwnerTransactionsInBlockResponse,
     GetPathElementsRequest, GetPathElementsResponse, GetRecentStateTransitionStatusRequest,
     GetRecentStateTransitionStatusResponse, GetStatusRequest, GetStatusResponse,
-    SubscribeToStateTransitionsRequest, WaitForStateTransitionResultRequest,
+    SubscribeToEventsRequest, WaitForStateTransitionResultRequest,
     WaitForStateTransitionResultResponse,
 };
 use dapi_grpc::tonic::{Request, Response, Status};
@@ -39,7 +39,7 @@ use tracing::{info, trace, warn};
 
 pub use error_mapping::TenderdashStatus;
 pub use shielded_proof_failure_budget::ShieldedProofFailureBudget;
-use subscribe_to_state_transitions::{
+use subscribe_to_events::{
     BlockSource, SubscriptionLimits, SubscriptionService, TenderdashBlocks, Tip,
 };
 
@@ -317,18 +317,18 @@ impl PlatformServiceImpl {
 impl Platform for PlatformServiceImpl {
     // Manually implemented methods
 
-    type subscribeToStateTransitionsStream = subscribe_to_state_transitions::SubscriptionStream;
+    type subscribeToEventsStream = subscribe_to_events::SubscriptionStream;
 
     /// Stream committed state transitions matching the request's filters.
     ///
-    /// See [`PlatformServiceImpl::subscribe_to_state_transitions_impl`] for the details.
-    async fn subscribe_to_state_transitions(
+    /// See [`PlatformServiceImpl::subscribe_to_events_impl`] for the details.
+    async fn subscribe_to_events(
         &self,
-        request: Request<SubscribeToStateTransitionsRequest>,
-    ) -> Result<Response<Self::subscribeToStateTransitionsStream>, Status> {
+        request: Request<SubscribeToEventsRequest>,
+    ) -> Result<Response<Self::subscribeToEventsStream>, Status> {
         let method = type_name_of_val(request.get_ref());
-        trace!(method, "Received subscribe_to_state_transitions request");
-        match self.subscribe_to_state_transitions_impl(request).await {
+        trace!(method, "Received subscribe_to_events request");
+        match self.subscribe_to_events_impl(request).await {
             Ok(stream) => {
                 info!(method, "subscription started");
                 Ok(Response::new(stream))

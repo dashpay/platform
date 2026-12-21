@@ -321,7 +321,7 @@ impl ContextProvider for AdaptiveContextProvider {
     fn set_quorum_mode(&self, mode: ContextProviderMode) -> Result<(), ContextProviderError> {
         let _ = self
             .mode_and_revision
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
                 let changes = ((state >> 8) + 1).min(MAX_MODE_CHANGES);
                 (state as u8 != mode as u8).then_some((changes << 8) | mode as u64)
             });

@@ -1,6 +1,6 @@
 //! Subscriptions to committed state transitions.
 //!
-//! [`Sdk::subscribe_to_state_transitions`] opens `subscribeToStateTransitions` streams and
+//! [`Sdk::subscribe_to_events`] opens `subscribeToEvents` streams and
 //! returns a [`StateTransitionSubscription`] yielding the transitions that match any of the
 //! filters, as the nodes evaluated them, block by block, plus checkpoints. A filter selects
 //! document transitions on one data contract, transitions naming platform addresses, or
@@ -110,7 +110,7 @@
 //!         DocumentFilter::new(contract_id).with_document_type("note"),
 //!     );
 //!     let mut subscription = sdk
-//!         .subscribe_to_state_transitions(vec![filter], None, None)
+//!         .subscribe_to_events(vec![filter], None, None)
 //!         .await?;
 //!     loop {
 //!         match subscription.next().await? {
@@ -132,13 +132,13 @@ use crate::platform::types::epoch::current_epoch_probe_query;
 use crate::platform::{Fetch, ProtocolRequirement, Query, QuerySettings};
 use crate::sdk::quorum_key::{verify_fetching_quorum_keys, KeyFetchFailure};
 use crate::{Error, Sdk};
-use dapi_grpc::platform::v0::subscribe_to_state_transitions_response::subscribe_to_state_transitions_response_v0::{
+use dapi_grpc::platform::v0::subscribe_to_events_response::subscribe_to_events_response_v0::{
     Checkpoint, Responses, StateTransitionMatch,
 };
-use dapi_grpc::platform::v0::subscribe_to_state_transitions_response::Version;
+use dapi_grpc::platform::v0::subscribe_to_events_response::Version;
 use dapi_grpc::platform::v0::tenderdash_block_proof::Header;
 use dapi_grpc::platform::v0::{
-    SubscribeToStateTransitionsRequest, SubscribeToStateTransitionsResponse, TenderdashBlockProof,
+    SubscribeToEventsRequest, SubscribeToEventsResponse, TenderdashBlockProof,
 };
 use dapi_grpc::tonic::{Code, Status};
 use dash_context_provider::ContextProvider;
@@ -154,8 +154,7 @@ use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use drive_proof_verifier::block_proof::{
-    check_checkpoint, check_state_transition_match, verify_block_proof,
-    BlockProofError,
+    check_checkpoint, check_state_transition_match, verify_block_proof, BlockProofError,
 };
 use futures::{Stream, StreamExt};
 use rs_dapi_client::transport::{sleep, TransportError, TransportRequest};
@@ -285,8 +284,7 @@ pub enum SubscriptionEvent {
 }
 
 /// The messages of one stream.
-type Messages =
-    Pin<Box<dyn Stream<Item = Result<SubscribeToStateTransitionsResponse, Status>> + Send>>;
+type Messages = Pin<Box<dyn Stream<Item = Result<SubscribeToEventsResponse, Status>> + Send>>;
 
 /// The current stream, the node serving it and when it opened.
 struct OpenStream {
@@ -376,20 +374,11 @@ type Opening = Pin<
     Box<dyn Future<Output = Result<(Messages, Address), ExecutionError<DapiClientError>>> + Send>,
 >;
 /// Opens a stream for a request, for every source of a subscription.
-type Opener = Arc<dyn Fn(SubscribeToStateTransitionsRequest) -> Opening + Send + Sync>;
+type Opener = Arc<dyn Fn(SubscribeToEventsRequest) -> Opening + Send + Sync>;
 /// A message being verified, which gives the message back with the outcome, and whether its
 /// proofs were verified.
-type Verifying = Pin<
-    Box<
-        dyn Future<
-                Output = (
-                    SubscribeToStateTransitionsResponse,
-                    Result<(), Refusal>,
-                    bool,
-                ),
-            > + Send,
-    >,
->;
+type Verifying =
+    Pin<Box<dyn Future<Output = (SubscribeToEventsResponse, Result<(), Refusal>, bool)> + Send>>;
 /// What each source of a subscription reads from, by source.
 type NodesInUse = Arc<Mutex<Vec<SourceNode>>>;
 
@@ -534,7 +523,7 @@ impl Sdk {
     /// Nodes serve the stream from protocol version 16. Before the network is proven to run it,
     /// the call is refused with [`Error::ProtocolVersionNotActive`] and no stream is opened. A
     /// number of sources outside 1 to [`MAX_SOURCES`] is refused with [`Error::Config`].
-    pub async fn subscribe_to_state_transitions(
+    pub async fn subscribe_to_events(
         &self,
         filters: Vec<StateTransitionFilter>,
         from_block_height: Option<u64>,
@@ -800,7 +789,7 @@ impl Source {
         // The settings `DapiClient::execute` applies to each open.
         let ban_failed_address = sdk
             .dapi_client_settings
-            .override_by(SubscribeToStateTransitionsRequest::SETTINGS_OVERRIDES)
+            .override_by(SubscribeToEventsRequest::SETTINGS_OVERRIDES)
             .override_by(config.request_settings)
             .finalize()
             .ban_failed_address;
@@ -1195,7 +1184,7 @@ impl Source {
 
     /// Start verifying `response`. The verification owns what it needs, the message and the
     /// context provider included, so a call cancelled while it waits leaves it to go on.
-    fn start_verifying(&mut self, response: SubscribeToStateTransitionsResponse) {
+    fn start_verifying(&mut self, response: SubscribeToEventsResponse) {
         let first_message = self
             .stream
             .as_ref()
@@ -1286,7 +1275,7 @@ impl Source {
 /// that says where it starts, what a match names, and, when `provider` is given, the proofs
 /// the message carries.
 async fn verify_message(
-    response: &SubscribeToStateTransitionsResponse,
+    response: &SubscribeToEventsResponse,
     first_message: FirstMessage,
     filters: usize,
     provider: Option<&dyn ContextProvider>,
@@ -1513,8 +1502,8 @@ fn proof_refusal(error: Error) -> Refusal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dapi_grpc::platform::v0::subscribe_to_state_transitions_request::Version as RequestVersion;
-    use dapi_grpc::platform::v0::subscribe_to_state_transitions_response::SubscribeToStateTransitionsResponseV0;
+    use dapi_grpc::platform::v0::subscribe_to_events_request::Version as RequestVersion;
+    use dapi_grpc::platform::v0::subscribe_to_events_response::SubscribeToEventsResponseV0;
     use dash_context_provider::{ContextProvider, QuorumKeyFuture};
     use dash_platform_queries::subscriptions::Role;
     use dpp::data_contract::TokenConfiguration;
@@ -1591,7 +1580,7 @@ mod tests {
     /// the height each asks for. A refusal is the node at [`REFUSING_PORT`]'s, or [`node`]'s.
     fn opener(delay: Duration, opens: Vec<Open>, recorded: Opens) -> Opener {
         let opens = Mutex::new(VecDeque::from(opens));
-        Arc::new(move |request: SubscribeToStateTransitionsRequest| {
+        Arc::new(move |request: SubscribeToEventsRequest| {
             let Some(RequestVersion::V0(request)) = request.version else {
                 panic!("v0 request");
             };
@@ -1693,9 +1682,9 @@ mod tests {
         subscription
     }
 
-    fn response(message: Responses) -> SubscribeToStateTransitionsResponse {
-        SubscribeToStateTransitionsResponse {
-            version: Some(Version::V0(SubscribeToStateTransitionsResponseV0 {
+    fn response(message: Responses) -> SubscribeToEventsResponse {
+        SubscribeToEventsResponse {
+            version: Some(Version::V0(SubscribeToEventsResponseV0 {
                 responses: Some(message),
             })),
         }
@@ -1858,7 +1847,7 @@ mod tests {
     /// `accept`, run to its end: the test quorum's key is cached, so it never waits.
     fn accepted(
         subscription: &mut Source,
-        message: SubscribeToStateTransitionsResponse,
+        message: SubscribeToEventsResponse,
     ) -> Result<Option<SubscriptionEvent>, Refusal> {
         subscription.start_verifying(message);
         futures::executor::block_on(subscription.take_verified())
@@ -3143,7 +3132,7 @@ mod tests {
                 ..Default::default()
             };
             let refused = Sdk::new_mock()
-                .subscribe_to_state_transitions(filters(), Some(42), Some(config))
+                .subscribe_to_events(filters(), Some(42), Some(config))
                 .await;
             assert!(
                 matches!(refused, Err(Error::Config(_))),
@@ -3324,10 +3313,8 @@ mod tests {
     #[test]
     fn should_treat_invalid_checkpoints_filter_indexes_and_envelopes_as_node_faults() {
         let mut subscription = opened(42);
-        let response = |responses| SubscribeToStateTransitionsResponse {
-            version: Some(Version::V0(SubscribeToStateTransitionsResponseV0 {
-                responses,
-            })),
+        let response = |responses| SubscribeToEventsResponse {
+            version: Some(Version::V0(SubscribeToEventsResponseV0 { responses })),
         };
         let with_filters = |matched_filters| {
             response(Some(Responses::StateTransition(StateTransitionMatch {
@@ -3347,7 +3334,7 @@ mod tests {
             with_filters(vec![]),
             with_filters(vec![2]),
             response(None),
-            SubscribeToStateTransitionsResponse { version: None },
+            SubscribeToEventsResponse { version: None },
         ] {
             assert!(matches!(
                 accepted(&mut subscription, invalid),
@@ -3912,7 +3899,7 @@ mod tests {
     #[test]
     fn should_not_ban_a_node_that_has_no_room_for_another_stream() {
         assert_eq!(
-            SubscribeToStateTransitionsRequest::SETTINGS_OVERRIDES.ban_busy_address,
+            SubscribeToEventsRequest::SETTINGS_OVERRIDES.ban_busy_address,
             Some(false)
         );
     }

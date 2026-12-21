@@ -1,6 +1,7 @@
 //! Multiple choice proposal create and edit, and entering a choice, on
 //! `IdentityWallet` (protocol version 15).
 
+use crate::WalletResult;
 use dash_sdk::platform::decision_proposals::multiple_choice::{
     build_multiple_choice_proposal_edit, ChoiceInput, MultipleChoiceProposalEdit,
     MultipleChoiceProposalInput,
@@ -28,7 +29,7 @@ impl IdentityWallet {
         owner_identity_id: &Identifier,
         input: &MultipleChoiceProposalInput,
         signer: &S,
-    ) -> Result<Document, PlatformWalletError>
+    ) -> WalletResult<Document>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -36,6 +37,7 @@ impl IdentityWallet {
             .decision_proposals_document_type(MULTIPLE_CHOICE_PROPOSAL_DOCUMENT_TYPE_NAME)
             .await?;
         let DecisionProposalDocument { document, entropy } = self
+            .core
             .sdk
             .build_multiple_choice_proposal(*owner_identity_id, input)
             .await?;
@@ -76,7 +78,7 @@ impl IdentityWallet {
         proposal_id: &Identifier,
         edit: &MultipleChoiceProposalEdit,
         signer: &S,
-    ) -> Result<Document, PlatformWalletError>
+    ) -> WalletResult<Document>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -84,6 +86,7 @@ impl IdentityWallet {
             .decision_proposals_document_type(MULTIPLE_CHOICE_PROPOSAL_DOCUMENT_TYPE_NAME)
             .await?;
         let read = self
+            .core
             .sdk
             .fetch_multiple_choice_proposal(*proposal_id)
             .await?;
@@ -108,15 +111,18 @@ impl IdentityWallet {
         owner_identity_id: &Identifier,
         input: &ChoiceInput,
         signer: &S,
-    ) -> Result<Document, PlatformWalletError>
+    ) -> WalletResult<Document>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
         let document_type = self
             .decision_proposals_document_type(CHOICE_DOCUMENT_TYPE_NAME)
             .await?;
-        let DecisionProposalDocument { document, entropy } =
-            self.sdk.build_choice(*owner_identity_id, input).await?;
+        let DecisionProposalDocument { document, entropy } = self
+            .core
+            .sdk
+            .build_choice(*owner_identity_id, input)
+            .await?;
         self.put_document_with_chosen_key(
             &document,
             &document_type,
@@ -135,7 +141,7 @@ fn multiple_choice_proposal_replacement(
     proposal_id: &Identifier,
     read: Option<Document>,
     edit: &MultipleChoiceProposalEdit,
-) -> Result<Document, PlatformWalletError> {
+) -> WalletResult<Document> {
     let proposal = read.ok_or(PlatformWalletError::DecisionProposalNotFound {
         proposal_id: *proposal_id,
     })?;

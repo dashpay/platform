@@ -368,7 +368,7 @@ async fn wallet_on_backend<P: PlatformWalletPersistence + 'static>(
     let wallet = manager.seeded_wallet(Network::Testnet, &seed(phrase)).await;
     {
         let iw = wallet.identity();
-        let mut wm = iw.wallet_manager.write().await;
+        let mut wm = iw.core.wallet_manager.write().await;
         let info = wm.info_mut(&wallet.wallet_id());
         info.identity_manager
             .add_identity(own.clone(), 0, wallet.wallet_id(), &iw.persister)
@@ -383,7 +383,7 @@ pub(crate) async fn serve_page(
     entries: Vec<Vec<u8>>,
     total: u64,
 ) {
-    let mut sdk = (*wallet.identity().sdk).clone();
+    let mut sdk = (*wallet.identity().core.sdk).clone();
     let page = PrivateDocumentEntries {
         chunk_power: Some(1),
         entries: entries
@@ -981,7 +981,7 @@ async fn should_read_only_for_the_identities_of_the_wallet_read() {
     let bob = identity(BOB_PHRASE, DAVE, true);
     {
         let iw = wallet.identity();
-        let mut wm = iw.wallet_manager.write().await;
+        let mut wm = iw.core.wallet_manager.write().await;
         let info = wm.info_mut(&wallet.wallet_id());
         info.identity_manager
             .add_identity(bob.clone(), 0, [0xBB; 32], &iw.persister)
@@ -1073,7 +1073,7 @@ async fn should_restart_a_returned_cursor_once_the_wallet_derives_another_key() 
 
     {
         let iw = wallet.identity();
-        let mut wm = iw.wallet_manager.write().await;
+        let mut wm = iw.core.wallet_manager.write().await;
         wm.info_mut(&wallet.wallet_id())
             .identity_manager
             .managed_identity_mut(&Identifier::from(ALICE))
