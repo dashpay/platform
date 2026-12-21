@@ -4,6 +4,7 @@ use crate::test_support::prelude::*;
 use crate::test_support::{
     test_platform_wallet_manager_on, NoopTestEventHandler, NoopTestPersister,
 };
+use crate::PaymentDelivery;
 use dpp::identity::core_script::CoreScript;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
 
@@ -663,8 +664,9 @@ async fn should_refuse_a_tracked_owner_withdrawal_without_a_registered_payout() 
     }
 }
 
-/// An owner key the owner identity lacks is refused as such once that identity has been read; a
-/// refresh is asked for only while it has not been. The payout refusal stays a parameter error.
+/// An owner key the owner identity lacks is refused as such, before any request, once that
+/// identity has been read; a refresh is asked for only while it has not been. The payout refusal
+/// stays a parameter error.
 #[tokio::test]
 async fn should_refuse_an_owner_key_the_read_owner_identity_lacks_without_asking_for_a_refresh() {
     let secret = [0x42; 32];
@@ -697,7 +699,10 @@ async fn should_refuse_an_owner_key_the_read_owner_identity_lacks_without_asking
         .write()
         .unwrap()
         .insert([7u8; 32], read);
-    assert_matches!(withdraw(MasternodeKeyRole::Owner).await, Err(PlatformWalletError::InvalidIdentityData(message))
+    let refused = withdraw(MasternodeKeyRole::Owner).await.unwrap_err();
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(!refused.is_retryable());
+    assert_matches!(refused.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
         if message.contains("owner key") && !message.contains("refresh"));
     // The payout refusal keeps its parameter error (FFI `ErrorInvalidParameter`) and wording.
     assert_matches!(withdraw(MasternodeKeyRole::OwnerPayout).await, Err(PlatformWalletError::InvalidParameter(message))

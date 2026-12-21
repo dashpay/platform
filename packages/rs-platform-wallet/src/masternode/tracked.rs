@@ -935,7 +935,7 @@ impl TrackedMasternodes {
                 }
                 let expected = reference.owner_key_hash.ok_or_else(|| {
                     // Once the owner identity has been read, a missing owner key is Platform's
-                    // answer: a refresh cannot supply it.
+                    // answer: a refresh cannot supply it. Nothing was sent.
                     let owner_fetched = tracked
                         .snapshot
                         .platform
@@ -946,6 +946,7 @@ impl TrackedMasternodes {
                             "the masternode's owner identity has no enabled owner key on Platform"
                                 .to_string(),
                         )
+                        .before_dispatch()
                     } else {
                         PlatformWalletError::InvalidParameter(
                             "the masternode's owner key isn't known yet — refresh the node first"
