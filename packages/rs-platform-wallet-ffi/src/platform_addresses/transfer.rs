@@ -382,8 +382,8 @@ mod tests {
     use super::*;
     use crate::runtime::runtime;
     use crate::test_fixtures::{
-        expect_balances, message, noop_persister, p2pqkh_storing_persister, wallet_over,
-        CountingResolver, HostSigner,
+        expect_balances, message, mock_manager_over, mock_sdk as unseeded_mock_sdk, noop_persister,
+        p2pqkh_storing_persister, wallet_over, CountingResolver, HostSigner,
     };
     use dpp::version::PlatformVersion;
     use platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC;
@@ -393,7 +393,7 @@ mod tests {
     /// which version the network runs before it pays to an address, and a
     /// mock SDK answers that only with a version a test gave it.
     fn mock_sdk_on_network_at(network: u32) -> dash_sdk::Sdk {
-        let sdk = crate::test_fixtures::mock_sdk();
+        let sdk = unseeded_mock_sdk();
         sdk.mock_verified_protocol_version(network)
             .expect("a mock SDK takes a verified version");
         sdk
@@ -411,10 +411,7 @@ mod tests {
         network: u32,
         outputs: &[PlatformAddressDestinationCreditFFI],
     ) -> PlatformWalletFFIResult {
-        let manager = crate::test_fixtures::mock_manager_over(
-            mock_sdk_on_network_at(network),
-            crate::test_fixtures::noop_persister(),
-        );
+        let manager = mock_manager_over(mock_sdk_on_network_at(network), noop_persister());
         let wallet = runtime().block_on(async {
             manager
                 .create_wallet_from_seed_bytes(
