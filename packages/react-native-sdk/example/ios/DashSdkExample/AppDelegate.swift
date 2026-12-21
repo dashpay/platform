@@ -9,6 +9,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
   var reactNativeDelegate: ReactNativeDelegate?
   var reactNativeFactory: RCTReactNativeFactory?
+  var launchOptions: [UIApplication.LaunchOptionsKey: Any]?
 
   func application(
     _ application: UIApplication,
@@ -20,8 +21,33 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
     reactNativeDelegate = delegate
     reactNativeFactory = factory
+    self.launchOptions = launchOptions
 
-    window = UIWindow(frame: UIScreen.main.bounds)
+    // SceneDelegate makes the window and starts React Native in it: since the
+    // iOS 27 SDK, UIKit stops an app at launch when it does not adopt the
+    // scene lifecycle.
+    return true
+  }
+}
+
+class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+  var window: UIWindow?
+
+  func scene(
+    _ scene: UIScene,
+    willConnectTo session: UISceneSession,
+    options connectionOptions: UIScene.ConnectionOptions
+  ) {
+    guard let windowScene = scene as? UIWindowScene,
+          let appDelegate = UIApplication.shared.delegate as? AppDelegate,
+          let factory = appDelegate.reactNativeFactory
+    else { return }
+
+    let window = UIWindow(windowScene: windowScene)
+    self.window = window
+    // React Native 0.86's LogBox makes the app delegate's window key again
+    // when it hides, so that window must be this one.
+    appDelegate.window = window
 
     // The app's Documents folder, for the paths the JavaScript side suggests
     // (the shielded store of configureShielded). The JavaScript side has no
@@ -32,10 +58,36 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
       withModuleName: "DashSdkExample",
       in: window,
       initialProperties: ["filesDirectory": documents],
-      launchOptions: launchOptions
+      launchOptions: Self.reactLaunchOptions(
+        appLaunchOptions: appDelegate.launchOptions,
+        connectionOptions: connectionOptions
+      )
     )
+  }
 
-    return true
+  /// The launch options React Native reads, for example in
+  /// Linking.getInitialURL. Under the scene lifecycle UIKit gives the launch
+  /// URL and user activity to the scene's connection options, not to the app
+  /// delegate's launch options, so this adds them to those under the keys
+  /// React Native looks for, as React Native 0.88's
+  /// RCTConvertConnectionOptionsToLaunchOptions does.
+  private static func reactLaunchOptions(
+    appLaunchOptions: [UIApplication.LaunchOptionsKey: Any]?,
+    connectionOptions: UIScene.ConnectionOptions
+  ) -> [UIApplication.LaunchOptionsKey: Any] {
+    var launchOptions = appLaunchOptions ?? [:]
+    if let urlContext = connectionOptions.urlContexts.first {
+      launchOptions[.url] = urlContext.url
+    }
+    if let userActivity = connectionOptions.userActivities.first {
+      let userActivityDictionary: [String: Any] = [
+        UIApplication.LaunchOptionsKey.userActivityType.rawValue: userActivity.activityType,
+        // UIKit exports no constant for this key; React Native spells it out too.
+        "UIApplicationLaunchOptionsUserActivityKey": userActivity,
+      ]
+      launchOptions[.userActivityDictionary] = userActivityDictionary
+    }
+    return launchOptions
   }
 }
 
