@@ -127,7 +127,7 @@ A signature is checked over a hash of the transition, and that hash is charged
 beside the verification, at the SHA-256 rate:
 
 - A transition funded by an asset lock pays for the blocks of its signable
-  bytes.
+  bytes, or of its whole transaction in the split form.
 - From protocol version 16 a transition signed with an identity key pays the
   same: 100 credits, and 5,000 for each block of its signable bytes, whatever
   the type of the key. A transition in the split form is charged by the length
@@ -139,7 +139,8 @@ beside the verification, at the SHA-256 rate:
 
 Like every charge of the signature check, it is paid only by a transition whose
 signature verifies: a refused signature costs the identity nothing. A masternode
-vote pays a fixed amount from the poll's fund, which this does not change.
+vote on a poll pays a fixed amount from the poll's fund, and a vote on an
+emergency switch is free; this changes neither.
 
 ## Minimum Fees
 
