@@ -2990,11 +2990,14 @@ class PlatformWalletManager(
 
     /**
      * Resolve [username] for the user to confirm a shielded tip from
-     * [walletId]: whom it pays now (the identity the DPNS name resolves to
-     * and the shielded address its DashPay profile publishes, both fetched
-     * with proof), how that compares with the recipient this wallet last
-     * confirmed for the name, and whether an earlier shielded payment to
-     * that recipient is still unresolved. Port of Swift's
+     * [walletId], paid from [source]: whom it pays now (the identity the DPNS
+     * name resolves to and the shielded address its DashPay profile
+     * publishes, both fetched with proof), how that compares with the
+     * recipient [source] last confirmed for the name or may have paid
+     * ([ShieldedTipRecipientChange.MaybePaid]), and whether an earlier
+     * shielded payment to that recipient is still unresolved. Pass the
+     * [source] the send will pay from: the review only reads what is on file
+     * for it. Port of Swift's
      * `PlatformWalletManager.reviewShieldedTip`. Changes nothing and moves
      * no funds. Accepts `alice` and `alice.dash`.
      *
@@ -3022,14 +3025,18 @@ class PlatformWalletManager(
      */
     suspend fun reviewShieldedTip(
         walletId: ByteArray,
+        source: ShieldedTipSource,
         username: String,
         contactIdentityId: ByteArray? = null,
     ): ShieldedTipReview = teardownGate.op {
+        val (sourceIdentityId, sourceAccount) = source.nativeArguments()
         decodeShieldedTipReview(
             mapNativeErrors {
                 FundingNative.reviewShieldedTip(
                     managerHandle,
                     walletId,
+                    sourceIdentityId,
+                    sourceAccount,
                     username,
                     contactIdentityId,
                 )
@@ -3103,20 +3110,7 @@ class PlatformWalletManager(
         memo: String? = null,
         contactIdentityId: ByteArray? = null,
     ): Unit = teardownGate.opReturningCompletedResult {
-        // The C call takes the source as a nullable identity id beside an
-        // account number that it ignores when the id is present.
-        val sourceIdentityId: ByteArray?
-        val sourceAccount: Int
-        when (source) {
-            is ShieldedTipSource.Identity -> {
-                sourceIdentityId = source.identityId
-                sourceAccount = 0
-            }
-            is ShieldedTipSource.Account -> {
-                sourceIdentityId = null
-                sourceAccount = source.account
-            }
-        }
+        val (sourceIdentityId, sourceAccount) = source.nativeArguments()
         mapNativeErrors {
             FundingNative.sendShieldedTip(
                 managerHandle,

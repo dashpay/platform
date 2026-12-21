@@ -49,15 +49,18 @@ class ShieldedTipRecipient(
 }
 
 /**
- * How a tip recipient compares with the one this wallet last confirmed for
- * the same name. Rust makes the comparison; nothing here compares recipients.
+ * How a tip recipient compares with the one the paying identity (or account)
+ * last confirmed for the same name. Rust makes the comparison; nothing here
+ * compares recipients.
  *
- * A recipient is confirmed once a send to it may have left the wallet; a
- * send that sent nothing leaves the recipient on file as it was. None of
- * these says a tip was paid.
+ * A recipient is confirmed once a tip to it executed; a tip proven unable to
+ * execute leaves the recipient on file as it was.
  */
 sealed interface ShieldedTipRecipientChange {
-    /** No recipient was confirmed for the name from this wallet before. */
+    /**
+     * No recipient was confirmed for the name from this payer before, and no
+     * earlier tip to it may have been paid.
+     */
     data object New : ShieldedTipRecipientChange
 
     /** The same identity and address as last confirmed. */
@@ -70,6 +73,16 @@ sealed interface ShieldedTipRecipientChange {
      * @param previous the recipient last confirmed for the name.
      */
     data class Changed(val previous: ShieldedTipRecipient) : ShieldedTipRecipientChange
+
+    /**
+     * An earlier tip to the name from this payer may have been paid, and the
+     * wallet can no longer tell whether it was (its saved transfer is gone
+     * without its outcome being known). Show that the earlier tip may have
+     * gone, and send again only on the user's confirmation.
+     *
+     * @param recipient the recipient the earlier tip paid.
+     */
+    data class MaybePaid(val recipient: ShieldedTipRecipient) : ShieldedTipRecipientChange
 }
 
 /**
@@ -80,8 +93,9 @@ sealed interface ShieldedTipRecipientChange {
  * @param change how it compares with the recipient last confirmed for the
  *   name.
  * @param unresolved an earlier shielded payment from this wallet to the
- *   recipient (its current address, or an address confirmed for the name or
- *   staged by a send that did not finish) may still execute, so a send to it is refused
+ *   recipient (its current address, or an address confirmed or staged for the
+ *   name by this payer), or an earlier tip from this payer to the name, may
+ *   still execute, so a send to it is refused
  *   ([DashSdkError.PlatformWallet.ShieldedTipPending]) until a shielded sync
  *   resolves that payment.
  */
@@ -113,6 +127,16 @@ sealed interface ShieldedTipSource {
      */
     data class Account(val account: Int) : ShieldedTipSource
 }
+
+/**
+ * The source as the C exports take it: a nullable identity id beside an
+ * account number they ignore when the id is present.
+ */
+internal fun ShieldedTipSource.nativeArguments(): Pair<ByteArray?, Int> =
+    when (this) {
+        is ShieldedTipSource.Identity -> identityId to 0
+        is ShieldedTipSource.Account -> null to account
+    }
 
 /**
  * The shielded balance of a wallet identity's own account, as far as the
@@ -154,7 +178,8 @@ private const val SHIELDED_ADDRESS_BYTES = 43
  * Decode the BLOB `FundingNative.reviewShieldedTip` returns (layout in
  * `rs-unified-sdk-jni/src/funding.rs`): the fields of the C
  * `ShieldedTipReviewFFI` in its order. The previous recipient is read only
- * for a changed one; the C struct zeroes it otherwise. A change kind or a
+ * for a changed one or one an earlier tip may have paid; the C struct zeroes
+ * it otherwise. A change kind or a
  * flag this build does not know fails the review instead of reading as
  * another one.
  */
@@ -171,6 +196,7 @@ internal fun decodeShieldedTipReview(blob: ByteArray): ShieldedTipReview {
             0 -> ShieldedTipRecipientChange.New
             1 -> ShieldedTipRecipientChange.Unchanged
             2 -> ShieldedTipRecipientChange.Changed(previous)
+            3 -> ShieldedTipRecipientChange.MaybePaid(previous)
             else -> throw DashSdkError.SerializationError("Unknown shielded tip recipient change $change")
         },
         unresolved = when (unresolved) {

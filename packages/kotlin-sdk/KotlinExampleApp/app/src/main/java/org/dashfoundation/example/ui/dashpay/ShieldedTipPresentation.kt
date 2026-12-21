@@ -179,10 +179,9 @@ internal object ShieldedTipMessages {
             "to this recipient, and the refusal ending does not mean the tip failed."
 
     /**
-     * The review line for how the recipient compares with the one this
-     * wallet last confirmed for the name. A recipient is confirmed once a
-     * send to it may have left the wallet; a send that sent nothing leaves
-     * the recipient on file as it was, so none of these says a tip was paid.
+     * The review line for how the recipient compares with the one the paying
+     * identity last confirmed for the name, or one an earlier tip may have
+     * paid. A recipient is confirmed once a tip to it executed.
      */
     fun changeText(change: ShieldedTipRecipientChange): String = when (change) {
         ShieldedTipRecipientChange.New ->
@@ -192,6 +191,16 @@ internal object ShieldedTipMessages {
         is ShieldedTipRecipientChange.Changed ->
             "Differs from the recipient last confirmed for this username. Previously: " +
                 "identity ${change.previous.identityId.toBase58Short()}."
+        is ShieldedTipRecipientChange.MaybePaid ->
+            "An earlier tip to this username may already have been paid, to identity " +
+                "${change.recipient.identityId.toBase58Short()}, and the wallet can no longer " +
+                "tell whether it was. Check shielded activity before sending again."
+    }
+
+    /** Whether the review line is shown as a warning. */
+    fun changeIsWarning(change: ShieldedTipRecipientChange): Boolean = when (change) {
+        ShieldedTipRecipientChange.New, ShieldedTipRecipientChange.Unchanged -> false
+        is ShieldedTipRecipientChange.Changed, is ShieldedTipRecipientChange.MaybePaid -> true
     }
 
     /**

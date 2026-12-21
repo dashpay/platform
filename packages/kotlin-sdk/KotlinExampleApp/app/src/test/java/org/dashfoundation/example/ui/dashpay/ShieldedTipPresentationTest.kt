@@ -166,6 +166,16 @@ class ShieldedTipPresentationTest {
         assertTrue(ShieldedTipMessages.RECIPIENT_CHANGED.contains("last confirmed"))
     }
 
+    @Test
+    fun `should warn of a tip that may have been paid and of a changed recipient only`() {
+        val maybePaid = ShieldedTipRecipientChange.MaybePaid(recipient)
+        assertTrue(ShieldedTipMessages.changeText(maybePaid).contains("may already have been paid"))
+        assertTrue(ShieldedTipMessages.changeIsWarning(maybePaid))
+        assertTrue(ShieldedTipMessages.changeIsWarning(ShieldedTipRecipientChange.Changed(recipient)))
+        assertFalse(ShieldedTipMessages.changeIsWarning(ShieldedTipRecipientChange.New))
+        assertFalse(ShieldedTipMessages.changeIsWarning(ShieldedTipRecipientChange.Unchanged))
+    }
+
     private fun reviewed(unresolved: Boolean, change: ShieldedTipRecipientChange = ShieldedTipRecipientChange.Unchanged) =
         ReviewedShieldedTip("alice", 5, ShieldedTipReview(recipient, change, unresolved))
 
