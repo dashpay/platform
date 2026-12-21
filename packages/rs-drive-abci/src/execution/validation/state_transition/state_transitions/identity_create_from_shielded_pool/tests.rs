@@ -1132,25 +1132,52 @@ fn executed_transition_result_proof_roundtrips() {
 
     // From protocol version 16 the proof holds the keys the create names, returned as those
     // rather than as the whole identity
-    let (identity_id, key_count, statuses) = match result {
-        StateTransitionProofResult::VerifiedCreatedIdentityWithShieldedNullifiers(
-            identity,
-            statuses,
-        ) => (identity.id, identity.loaded_public_keys.len(), statuses),
-        StateTransitionProofResult::VerifiedIdentityWithShieldedNullifiers(identity, statuses) => {
-            (identity.id(), identity.public_keys().len(), statuses)
-        }
-        result => panic!("expected the created identity with its nullifiers, got {result:?}"),
+    let StateTransitionProofResult::VerifiedCreatedIdentityWithShieldedNullifiers(
+        created,
+        statuses,
+    ) = result
+    else {
+        panic!("expected the created identity's keys with its nullifiers, got {result:?}");
     };
 
     assert_eq!(
-        identity_id, expected_identity_id,
+        created.id, expected_identity_id,
         "the proven identity must be the one derived from the published nullifiers"
     );
     assert_eq!(
-        key_count, 1,
+        created.loaded_public_keys.len(),
+        1,
         "the proven identity must hold exactly the transition's declared key"
     );
+
+    // A producer before protocol version 16 proves every key the identity holds, and its
+    // proof of the same create is still read as the whole identity
+    let before = PlatformVersion::get(15).expect("expected protocol version 15");
+    let whole_proof = platform
+        .drive
+        .prove_state_transition(&transition, None, before)
+        .expect("expected to generate the result proof")
+        .into_data()
+        .expect("expected proof data, not an error");
+    let (_, whole) = Drive::verify_state_transition_was_executed_with_proof_for_query_version(
+        &transition,
+        &block_info,
+        &whole_proof,
+        &|_| Ok(None),
+        before,
+        platform_version,
+    )
+    .expect("the older producer's proof must verify");
+    let StateTransitionProofResult::VerifiedIdentityWithShieldedNullifiers(
+        identity,
+        whole_statuses,
+    ) = whole.into_result()
+    else {
+        panic!("expected the whole identity from the older producer");
+    };
+    assert_eq!(identity.id(), expected_identity_id);
+    assert_eq!(identity.public_keys(), &created.loaded_public_keys);
+    assert_eq!(whole_statuses, statuses);
 
     assert_eq!(
         statuses.len(),
