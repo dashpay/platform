@@ -15,6 +15,9 @@
  *   rows, the data statistics and, on Android, clearing stored data.
  * - The wallets in memory: what the Rust wallet manager holds now, as the
  *   reference apps' wallet memory explorer shows it.
+ * - Event subscriptions (`subscribeToEvents`, protocol version 16): committed
+ *   state transitions that match a filter, as they happen. Their types
+ *   follow the web SDKs' names, with this package's encodings.
  *
  * Every call here reads, except `setQuorumMode`, `clearDataCategory` and
  * `clearAllData`. None signs or broadcasts.
@@ -28,7 +31,9 @@
  * the JSON holds; it is each SDK's own, so the two can differ.
  */
 import NativePlatform from './NativeDashSdkPlatform';
+import type { DashSdkError } from './errors';
 import { call } from './internal/call';
+import { openEventSubscription } from './internal/event-subscription';
 import type { Hex, IdentityId, ManagerId, Txid, UInt64String, WalletId } from './types';
 
 // ---------------------------------------------------------------------------
@@ -953,4 +958,243 @@ export function identityManagerWalletIdentities(
   walletId: WalletId,
 ): Promise<WalletIdentityRow[]> {
   return call(() => NativePlatform.identityManagerWalletIdentities(managerId, walletId));
+}
+
+// ---------------------------------------------------------------------------
+// Event subscriptions
+// ---------------------------------------------------------------------------
+
+/** A document transition's action, as a document filter names it. */
+export type DocumentActionName =
+  | 'create'
+  | 'replace'
+  | 'delete'
+  | 'transfer'
+  | 'updatePrice'
+  | 'purchase';
+
+/**
+ * One action a document filter matches, narrowed by every constraint it
+ * carries (all of them must hold). The names are the web SDKs' own; the
+ * clauses are JSON text, as {@link queryDocuments} takes its `where`, not
+ * the web SDKs' `[field, operator, value]` arrays, so a 64-bit number in a
+ * clause keeps its exact value.
+ */
+export interface DocumentActionMatch {
+  action: DocumentActionName;
+  /**
+   * `create` and `replace`: clauses on the document data the transition
+   * carries, as JSON text: an array of
+   * `{"field": <name>, "operator": <op>, "value": <value>}` objects, the
+   * form of {@link QueryDocumentsArgs.where}.
+   */
+  newDocumentWhere?: string;
+  /** Clauses on the document as it was before the transition, in the same form. */
+  originalDocumentWhere?: string;
+  /** `transfer`: the recipient, `purchase`: the buyer, must be one of these identities (base58). */
+  ownerIds?: string[];
+  /**
+   * `updatePrice`: a clause on the new price, as JSON text: one clause
+   * without its field, `{"operator": "<=", "value": 100000}`.
+   */
+  price?: string;
+}
+
+/** Document transitions, in batch transitions, on one data contract. */
+export interface DocumentEventsFilter {
+  /** The data contract, base58. */
+  dataContractId: string;
+  /** Absent: every document type of the contract. */
+  documentTypeName?: string;
+  /** Only batches owned (signed) by this identity, base58. */
+  batchOwnerId?: string;
+  /**
+   * Absent: every document transition on the contract, an erase included.
+   * A filter that lists actions never delivers an erase.
+   */
+  actions?: DocumentActionMatch[];
+}
+
+/** Which side of a transition a watched address must be on. */
+export type AddressRole = 'any' | 'sender' | 'recipient';
+
+/** Transitions that name one of these Platform addresses on the `role` side. */
+export interface AddressEventsFilter {
+  /** Bech32m Platform addresses (DIP-18): `dash1…`, or `tdash1…` on testnet. */
+  addresses: string[];
+  /** Absent: the SDK's default, any side. */
+  role?: AddressRole;
+}
+
+/**
+ * One filter of a subscription, told apart by `type`, as the web SDKs have
+ * it. A transition is delivered when it matches any filter of the
+ * subscription.
+ */
+export type StateTransitionFilter =
+  | ({ type: 'documents' } & DocumentEventsFilter)
+  | ({ type: 'addresses' } & AddressEventsFilter);
+
+/**
+ * The settings of a subscription. Every field left out keeps the Rust SDK's
+ * default for it; this package has no defaults of its own. The names are the
+ * web SDKs'; 64-bit values are decimal strings here, as everywhere in this
+ * package, where the web SDKs take a `bigint`.
+ */
+export interface SubscribeToEventsOptions {
+  /**
+   * The first block height to scan (inclusive): to continue after a restart,
+   * the {@link EventSubscription.resumeHeight} saved from the last
+   * subscription. Absent: a live start, after the newest block a proved read
+   * of the network shows.
+   */
+  fromBlockHeight?: UInt64String;
+  /** Streams read at once, each from its own node as far as the nodes allow. */
+  sources?: number;
+  /** A stream that sends nothing for this many milliseconds is resumed. */
+  idleTimeoutMs?: UInt64String;
+  /** The longest wait between reconnects, in milliseconds. */
+  maxBackoffMs?: UInt64String;
+  /** Failed attempts in a row, on every source, before an `interrupted` event. */
+  interruptedAfterFailures?: number;
+}
+
+/**
+ * A committed state transition that matched. Only transitions that executed
+ * are delivered: a failed one never is, even one that was charged a fee
+ * (which can still change the balance of an address it names).
+ * `matchedFilters` and `matchedBatchPositions` are the node's word and are
+ * not proved. Delivery is at least once, so key what is done with a
+ * transition by `blockHeight` and `stateTransitionHash`.
+ */
+export interface StateTransitionSubscriptionEvent {
+  type: 'stateTransition';
+  /** Height of the block the transition executed in. */
+  blockHeight: UInt64String;
+  /** The block's time, in milliseconds since the Unix epoch. */
+  blockTimeMs: UInt64String;
+  /** The protocol version the block executed under. */
+  protocolVersion: number;
+  /** SHA-256 of `stateTransitionBytes` (its Tenderdash hash), 32 bytes, computed by the SDK. */
+  stateTransitionHash: Hex;
+  /** The serialized transition as the block holds it. */
+  stateTransitionBytes: Hex;
+  /** Indexes, in the subscription's filters, of the filters the node matched. Not proved. */
+  matchedFilters: number[];
+  /** For a batch: positions of the document transitions the node matched. Not proved. */
+  matchedBatchPositions: number[];
+}
+
+/**
+ * Every match through `blockHeight` was delivered. Checkpoints only rise. The
+ * subscription's {@link EventSubscription.resumeHeight} is then
+ * `blockHeight + 1`: save it to continue after a restart.
+ */
+export interface CheckpointSubscriptionEvent {
+  type: 'checkpoint';
+  /** The highest fully scanned height. */
+  blockHeight: UInt64String;
+}
+
+/**
+ * No source can stream. Nothing comes until a `resumed` event: read what the
+ * subscription watches another way meanwhile, for example with proved
+ * queries on a timer. The SDK keeps reconnecting.
+ */
+export interface InterruptedSubscriptionEvent {
+  type: 'interrupted';
+}
+
+/** A source streams again after an `interrupted` event; what was committed in between follows. */
+export interface ResumedSubscriptionEvent {
+  type: 'resumed';
+}
+
+/** One event of a subscription, told apart by `type`, as the web SDKs have it. */
+export type SubscriptionEvent =
+  | StateTransitionSubscriptionEvent
+  | CheckpointSubscriptionEvent
+  | InterruptedSubscriptionEvent
+  | ResumedSubscriptionEvent;
+
+/**
+ * How a subscription ended, with its final resume height: save that height
+ * and pass it as {@link SubscribeToEventsOptions.fromBlockHeight} to go on.
+ *
+ * - `removed`: {@link EventSubscription.remove} ended it.
+ * - `managerClosed`: its manager closed ({@link closeManager}).
+ * - `failed`: an SDK error ended it, `error` as every call of this package
+ *   rejects with. The SDK's errors are terminal: open a new subscription
+ *   from `resumeHeight`.
+ */
+export type EventSubscriptionEnd =
+  | { kind: 'removed'; resumeHeight: UInt64String }
+  | { kind: 'managerClosed'; resumeHeight: UInt64String }
+  | { kind: 'failed'; error: DashSdkError; resumeHeight: UInt64String };
+
+/** An open subscription, from {@link subscribeToEvents}. */
+export interface EventSubscription {
+  /**
+   * The height to open the next subscription from: the highest checkpoint
+   * + 1, at first the height the subscription started at. It never goes
+   * down. While the subscription runs it is the SDK's value as of the last
+   * event the listener received; once {@link EventSubscription.ended} has
+   * resolved, the final one.
+   */
+  readonly resumeHeight: UInt64String;
+  /**
+   * Resolves once the subscription has ended, with how and its final resume
+   * height. It never rejects: an SDK error that ended the subscription is
+   * the `failed` outcome.
+   */
+  readonly ended: Promise<EventSubscriptionEnd>;
+  /**
+   * Cancels the subscription natively and stops delivery at once: the
+   * listener is called no more. {@link EventSubscription.ended} then
+   * resolves `removed`, or with the end that came first. Calling it again,
+   * or after the end, does nothing.
+   */
+  remove(): void;
+}
+
+/**
+ * Subscribes to committed state transitions that match any of `filters`
+ * (protocol version 16), and calls `listener` with each event, in the order
+ * the SDK gives them. Resolves once the subscription is open; rejects, as
+ * every call of this package does, when the SDK refuses it: below protocol
+ * version 16 the Rust SDK refuses it (`ProtocolVersionNotActive`), and it
+ * refuses filters or settings it does not take (how many filters,
+ * addresses, actions or clauses, and which combinations, are the Rust SDK's
+ * to decide; this package checks none of them).
+ *
+ * What the events mean is the Rust SDK's: a `checkpoint` at height h says
+ * every match through h was delivered; delivery is at least once; a failed
+ * transition is never delivered; `interrupted` means no source can stream
+ * until `resumed`.
+ *
+ * Delivery is one event at a time: native reads the next event from the SDK
+ * only after `listener` has returned for the one before, so a slow listener
+ * slows the read, and at most one event waits in between. So
+ * {@link EventSubscription.resumeHeight} never passes an event the listener
+ * did not receive. The listener is never called before this call resolves,
+ * and never after {@link EventSubscription.remove}; a listener that throws
+ * still gets the next event. The end reaches
+ * {@link EventSubscription.ended}, never the listener.
+ *
+ * A subscription ends when it is removed, when its manager closes, on an SDK
+ * error, and when React Native tears the module down (a JavaScript reload),
+ * which cancels it natively with nothing reported.
+ *
+ * iOS: `SDK.subscribeToEvents(filters:fromBlockHeight:config:)`, then the
+ * `PlatformEventSubscription` read with `for try await`.
+ * Android: `Sdk.subscribeToEvents(filters, fromBlockHeight, config)`, then
+ * `EventSubscription.events` collected.
+ */
+export function subscribeToEvents(
+  managerId: ManagerId,
+  filters: StateTransitionFilter[],
+  options: SubscribeToEventsOptions,
+  listener: (event: SubscriptionEvent) => void,
+): Promise<EventSubscription> {
+  return openEventSubscription(managerId, filters, options, listener);
 }

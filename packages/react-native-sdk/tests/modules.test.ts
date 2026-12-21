@@ -7,7 +7,7 @@
 import { existsSync, readdirSync, readFileSync } from 'fs';
 import path from 'path';
 import * as api from '../src/index';
-import { readSpecs } from './helpers/specs';
+import { readSpecs, SUBSCRIPTION_METHODS } from './helpers/specs';
 
 const ROOT = path.join(__dirname, '..');
 const KOTLIN = path.join(ROOT, 'android', 'src', 'main', 'java', 'org', 'dashfoundation', 'dashsdk', 'reactnative');
@@ -40,6 +40,7 @@ describe('modules', () => {
   it('should export a function of the same name for every spec method', () => {
     const missing = specs
       .flatMap((spec) => spec.methods)
+      .filter((method) => !SUBSCRIPTION_METHODS.includes(method))
       .filter((method) => typeof (api as Record<string, unknown>)[method] !== 'function');
 
     expect(missing).toStrictEqual([]);

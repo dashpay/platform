@@ -500,7 +500,9 @@ names its manager. The events are `shieldedBalance`, `shieldedSyncProgress`,
 that sends events (see [Package layout](#package-layout)): an area module's
 events arrive on the same listener, and `remove()` ends them all. Events emitted while no listener is attached
 are not kept: after attaching, read the current state with `shieldedBalance`.
-`remove()` on the returned subscription stops delivery.
+`remove()` on the returned subscription stops delivery. The events of an
+event subscription (`subscribeToEvents`) do not come here: each goes to its
+own subscription's listener (see [Event subscriptions](#event-subscriptions)).
 
 A `shieldedBalance` event carries the latest state, and a revision can be
 skipped. `dashPaySyncing` mirrors a flag both SDKs read about once a second,
@@ -556,6 +558,97 @@ broadcasts the lock through the manager's SPV client: start it with
 The post-quantum (P2PQKH) address calls of `addresses.ts` need a manager
 opened with `storesPostQuantumAddresses: true`; without it neither SDK
 stores such addresses.
+
+## Event subscriptions
+
+`subscribeToEvents(manager, filters, options, listener)` (`src/platform.ts`)
+streams the committed state transitions that match any of `filters`, from
+protocol version 16. It wraps the Swift SDK's `SDK.subscribeToEvents` and its
+`PlatformEventSubscription`, and the Kotlin SDK's `Sdk.subscribeToEvents` and
+its `EventSubscription`, over the Rust SDK's `subscribe_to_events`, which
+decides everything: the sources, reconnects, proofs, what a checkpoint means
+and when the subscription is interrupted.
+
+```typescript
+import { subscribeToEvents, isDashSdkError } from '@dashevo/react-native-sdk';
+
+const subscription = await subscribeToEvents(
+  manager,
+  [{ type: 'documents', dataContractId: contractId, documentTypeName: 'note' }],
+  { fromBlockHeight: saved }, // a decimal string; leave it out for a live start
+  (event) => {
+    if (event.type === 'stateTransition') show(event.blockHeight, event.stateTransitionHash);
+    if (event.type === 'checkpoint') save(subscription.resumeHeight);
+    if (event.type === 'interrupted') pollAnotherWay();
+  },
+);
+
+const end = await subscription.ended; // after subscription.remove(), its manager's close, or an SDK error
+save(end.resumeHeight);
+if (end.kind === 'failed') report(end.error); // a DashSdkError, as every call rejects with
+```
+
+- **Types.** The filters, options and events have the web SDKs' names and
+  tags (`StateTransitionFilter`, `SubscribeToEventsOptions`,
+  `SubscriptionEvent`), with this package's encodings: heights, times and
+  durations are decimal strings, hashes and the transition bytes hex, and
+  where and price clauses JSON text in the form `queryDocuments` takes its
+  `where` (`[{"field": …, "operator": …, "value": …}]`; a price clause is one
+  clause without its field). An option left out keeps the Rust SDK's
+  default; this package has no defaults of its own and checks no count,
+  size or combination: the Rust SDK refuses what it does not take.
+- **Opening.** The promise resolves once the subscription is open, with
+  its first resume height in `subscription.resumeHeight`. A refused open
+  rejects it, as every call rejects: below protocol version 16 the Rust SDK
+  refuses with `ProtocolVersionNotActive`.
+- **The end.** `subscription.ended` resolves, and never rejects, with
+  `{ kind: 'removed' }` after `remove()`, `{ kind: 'managerClosed' }` when
+  the manager closes, or `{ kind: 'failed', error }` when an SDK error ended
+  it, `error` a `DashSdkError` with the same fields as a rejection. Each
+  carries the final `resumeHeight`: save it and pass it as `fromBlockHeight`
+  to continue. The SDK's errors are terminal: open a new subscription.
+- **One event at a time.** The native module reads the next event from the
+  SDK only after the listener has returned for the one before (JavaScript
+  acknowledges each event), so a slow listener slows the read and at most
+  one event waits between the SDK and the listener. The resume height
+  therefore never passes an event the listener did not receive. The listener
+  is never called before `subscribeToEvents` resolves, nor after `remove()`;
+  one that throws still gets the next event.
+- **Lifecycle.** `remove()` cancels the subscription natively and stops
+  delivery at once; calling it again does nothing. Closing its manager ends
+  it (`managerClosed`), and so does a JavaScript reload, which cancels every
+  subscription of the torn-down module and reports nothing. No native
+  subscription outlives the JavaScript instance that opened it.
+- **What the events mean** is the Rust SDK's: a `checkpoint` at height h
+  says every match through h was delivered, and the resume height is h + 1;
+  delivery is at least once; a transition that failed is never delivered;
+  `matchedFilters` and `matchedBatchPositions` are the node's word, not
+  proved; `interrupted` means no source can stream until `resumed`.
+
+Where the platforms differ:
+
+- A price clause that is not a JSON object of exactly a string `operator`
+  and a `value` is a `bridge` error on Android, where the Kotlin SDK takes
+  the two apart (`PriceClause`), and the Rust SDK's `sdk` error on iOS,
+  where the Swift SDK passes the text whole.
+- A manager that closes while a subscription opens: the open rejects with a
+  `bridge` error, or, when the open had already been reported, the
+  subscription ends `managerClosed` at once. On Android which of the two
+  happens depends on timing; on iOS the second only when the close comes
+  after the open returned.
+- The resume height `subscribeToEvents` resolves with is the one the SDK
+  reports at the open on iOS. On Android it can already be one checkpoint
+  later, when that checkpoint was read before the open was reported; the
+  checkpoint is then the first event delivered.
+
+The manager's own subscription, the state transition watch, which wakes the
+Platform address and DashPay syncs on a match, is read and set with
+`isStateTransitionWatchRunning`, `isStateTransitionWatchStreaming`,
+`setStreamPlatformAddresses` and `streamsPlatformAddresses` (`src/sync.ts`).
+`setStreamPlatformAddresses` is off on every new manager, and turning it on
+tells the nodes streamed from which addresses belong together (see its doc
+comment): a host that keeps the choice sets it again on each manager it
+opens.
 
 ## Errors
 
@@ -779,7 +872,7 @@ the public API is the same whichever file a call lives in.
 | Shielded pool | `src/shielded.ts` | `DashSdkShielded` |
 | Contracts, documents, moderation | `src/contracts.ts` | `DashSdkContracts` |
 | Tokens | `src/tokens.ts` | `DashSdkTokens` |
-| Platform queries, blocks, state transitions, diagnostics, settings | `src/platform.ts` | `DashSdkPlatform` |
+| Platform queries, blocks, state transitions, event subscriptions, diagnostics, settings | `src/platform.ts` | `DashSdkPlatform` |
 
 An area's module is added with its first call; until then its
 `src/<area>.ts` is an empty stub, except voting's, which that first call

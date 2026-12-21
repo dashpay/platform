@@ -1,7 +1,8 @@
 /**
  * Sync: Core SPV sync and Platform sync status: starting and stopping the
  * sync loops, their progress and its events (the Sync tab of the reference
- * apps), the DAPI address ban list, and the masternodes a wallet owns.
+ * apps), the state transition watch that wakes them, the DAPI address ban
+ * list, and the masternodes a wallet owns.
  *
  * The calls go over the native module `DashSdkSync`
  * (`NativeDashSdkSync.ts`). The calls that start, stop and run the shielded
@@ -489,6 +490,66 @@ export function lastPlatformAddressSyncUnixSeconds(managerId: ManagerId): Promis
  */
 export function lastPlatformAddressSyncEvent(managerId: ManagerId): Promise<PlatformAddressSyncEvent | null> {
   return call(() => NativeDashSdkSync.lastPlatformAddressSyncEvent(managerId));
+}
+
+// ---------------------------------------------------------------------------
+// State transition watch
+// ---------------------------------------------------------------------------
+//
+// The manager's own event subscription (protocol version 16), which Rust
+// runs to wake the Platform address and DashPay syncs on a matching
+// transition, so their timers are only a backstop while it streams. Rust
+// decides what it subscribes to and when it runs; these read and set it.
+
+/**
+ * Whether the state transition watch's thread runs. The Platform address
+ * and DashPay syncs start it when their loops start.
+ * `isStateTransitionWatchRunning()` in both SDKs.
+ */
+export function isStateTransitionWatchRunning(managerId: ManagerId): Promise<boolean> {
+  return call(() => NativeDashSdkSync.isStateTransitionWatchRunning(managerId));
+}
+
+/**
+ * Whether a working stream covers at least one running sync, whose timer is
+ * then only a backstop. `isStateTransitionWatchStreaming()` in both SDKs.
+ */
+export function isStateTransitionWatchStreaming(managerId: ManagerId): Promise<boolean> {
+  return call(() => NativeDashSdkSync.isStateTransitionWatchStreaming(managerId));
+}
+
+/**
+ * Streams the wallets' Platform addresses too, so the Platform address sync
+ * runs on a match and polls only as a backstop; `false` stops it. Off by
+ * default on every new manager, so a host that keeps the choice sets it
+ * again on each manager it opens.
+ *
+ * **What it reveals:** the subscription names every address a wallet has
+ * derived, used or not, in one request to each node it streams from, for as
+ * long as it runs, so those nodes learn which addresses belong together.
+ * The Platform address sync on its own reads balances in chunks of the
+ * address tree that hide each address among others, and names an address
+ * only when it spends from it. Turn this on only where faster balance
+ * updates are worth that.
+ *
+ * A transition that failed is never streamed, though it can still change an
+ * address's balance (a failed spend still pays its fee); the backstop pass
+ * shows it.
+ *
+ * iOS: `PlatformWalletManager.setStreamPlatformAddresses(_:)`.
+ * Android: `PlatformWalletManager.setStreamPlatformAddresses(enabled)`.
+ */
+export function setStreamPlatformAddresses(managerId: ManagerId, enabled: boolean): Promise<void> {
+  return call(() => NativeDashSdkSync.setStreamPlatformAddresses(managerId, enabled));
+}
+
+/**
+ * Whether the wallets' Platform addresses are streamed; see
+ * {@link setStreamPlatformAddresses}. `streamsPlatformAddresses()` in both
+ * SDKs.
+ */
+export function streamsPlatformAddresses(managerId: ManagerId): Promise<boolean> {
+  return call(() => NativeDashSdkSync.streamsPlatformAddresses(managerId));
 }
 
 // ---------------------------------------------------------------------------
