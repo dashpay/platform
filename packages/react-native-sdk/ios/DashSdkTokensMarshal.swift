@@ -96,16 +96,6 @@ struct DashSdkTokensArgs {
         return number.boolValue
     }
 
-    /// A start-inclusion flag the Swift SDK call takes and does not pass on
-    /// to Rust, which always includes the start. `true` (what happens) is
-    /// read; `false` is refused as not available on iOS, `sdkGap` saying why,
-    /// so a page is never silently different from the one asked for.
-    func startAlwaysIncluded(_ key: String, call: String, sdkGap: String) throws {
-        guard try bool(key) else {
-            throw DashSdkCalls.unavailableOnIOS("\(call) with \(path(key)) false", sdkGap)
-        }
-    }
-
     /// An unsigned 64-bit integer as a decimal string.
     func uint64(_ key: String) throws -> UInt64 {
         try DashSdkArguments.uint64(try string(key), path(key))

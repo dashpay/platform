@@ -380,7 +380,7 @@ test('should list the transactions of the txids that created or spent the output
   expect(nativeCalls().storedTransactions).toStrictEqual([['m', ['t1', 't2']]]);
 });
 
-test('should check each key on iOS by deriving it at its slot, with no repair', async () => {
+test('should check each key with the SDK probe, and repair one that is not usable', async () => {
   const key = (keyId: number) => ({
     identityId: 'bb'.repeat(32),
     identityIndex: 2,
@@ -394,36 +394,30 @@ test('should check each key on iOS by deriving it at its slot, with no repair', 
     hasPrivateKeyIdentifier: true,
   });
   nativeModule.walletIdentityKeys.mockResolvedValue([key(1), key(2)]);
-  nativeModule.deriveIdentityKeyAtSlot
-    .mockResolvedValueOnce({})
-    .mockRejectedValueOnce(new Error('derived key differs'));
+  nativeModule.probeIdentityKeyRecoverability
+    .mockResolvedValueOnce(true)
+    .mockResolvedValueOnce(false);
+  nativeModule.repairIdentityKey.mockResolvedValue('identity_privkey.x');
   await open('walletKeyHealth');
 
   await press('walletIdentityKeys-button');
   await press('walletKeyHealth-check-button');
 
   const name = 'bb'.repeat(32);
-  expect(nativeCalls().deriveIdentityKeyAtSlot).toStrictEqual([
-    [
-      'm',
-      WALLET,
-      { identityIndex: 2, keyId: 1, keyType: 0, expectedPublicKeyData: '01' },
-    ],
-    [
-      'm',
-      WALLET,
-      { identityIndex: 2, keyId: 2, keyType: 0, expectedPublicKeyData: '02' },
-    ],
+  expect(nativeCalls().probeIdentityKeyRecoverability).toStrictEqual([
+    ['m', '01', 0],
+    ['m', '02', 0],
   ]);
   expect(output('walletKeyHealth-check')).toStrictEqual({
     call: 1,
     ok: true,
     value: {
       [`${name}-1`]: 'healthy',
-      [`${name}-2`]: 'error: derived key differs',
+      [`${name}-2`]: 'unrecoverable',
     },
   });
-  expect(allByTestId(`walletKeyHealth-repair-${name}-2-button`)).toHaveLength(
-    0,
-  );
+  expect(allByTestId(`walletKeyHealth-repair-${name}-1-button`)).toHaveLength(0);
+
+  await press(`walletKeyHealth-repair-${name}-2-button`);
+  expect(nativeCalls().repairIdentityKey).toStrictEqual([['m', WALLET, name, 2]]);
 });

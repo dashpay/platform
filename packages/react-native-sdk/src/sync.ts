@@ -142,6 +142,8 @@ export interface PlatformAddressWalletSyncResult {
 export interface PlatformAddressSyncEvent {
   /** When the pass ended, in seconds since the Unix epoch. */
   syncUnixSeconds: UInt64String;
+  /** The pass's id, as its events carry it (see {@link SyncEvent}). */
+  passId: UInt64String;
   walletResults: PlatformAddressWalletSyncResult[];
 }
 
@@ -266,12 +268,30 @@ export interface MasternodeWithdrawArgs {
  *   {@link stopPlatformAddressSync} or {@link resetPlatformAddressSyncState}
  *   returned sends neither event, as the Swift SDK drops it; on Android it
  *   does.
+ *
+ * Both Platform address events carry `passId`, the id of the pass they
+ * belong to. Rust numbers a manager's passes from 1 in the order they start
+ * (the recurring sync's and {@link syncPlatformAddressNow}'s alike) and
+ * never reuses one, a reset included. After
+ * {@link resetPlatformAddressSyncState}, an event whose id is below the one
+ * {@link syncPlatformAddressNow} resolved comes from a pass that began
+ * before the reset: drop it.
  */
 export type SyncEvent =
   | ({ type: 'spvProgress'; managerId: ManagerId } & SpvSyncProgress)
   | { type: 'spvTip'; managerId: ManagerId; unixSeconds: UInt64String | null }
-  | ({ type: 'platformAddressSyncWalletResult'; managerId: ManagerId } & PlatformAddressWalletSyncResult)
-  | { type: 'platformAddressSyncCompleted'; managerId: ManagerId; syncUnixSeconds: UInt64String; walletCount: number };
+  | ({
+      type: 'platformAddressSyncWalletResult';
+      managerId: ManagerId;
+      passId: UInt64String;
+    } & PlatformAddressWalletSyncResult)
+  | {
+      type: 'platformAddressSyncCompleted';
+      managerId: ManagerId;
+      passId: UInt64String;
+      syncUnixSeconds: UInt64String;
+      walletCount: number;
+    };
 
 declare module './types' {
   interface DashSdkAreaEvents {
@@ -424,12 +444,13 @@ export function isPlatformAddressSyncing(managerId: ManagerId): Promise<boolean>
 
 /**
  * Runs one Platform address sync pass over every wallet now and resolves
- * when it ends. It neither starts nor stops the recurring sync. When a pass
- * is already running it returns without running another. A wallet whose pass
- * failed does not reject the call: its result event says so.
+ * with its id when it ends: the `passId` its events carry. It neither starts
+ * nor stops the recurring sync. When a pass is already running it returns
+ * without running another and resolves `"0"`. A wallet whose pass failed
+ * does not reject the call: its result event says so.
  * `syncPlatformAddressNow()` in both SDKs.
  */
-export function syncPlatformAddressNow(managerId: ManagerId): Promise<void> {
+export function syncPlatformAddressNow(managerId: ManagerId): Promise<UInt64String> {
   return call(() => NativeDashSdkSync.syncPlatformAddressNow(managerId));
 }
 
@@ -460,10 +481,8 @@ export function lastPlatformAddressSyncUnixSeconds(managerId: ManagerId): Promis
 /**
  * The last Platform address sync pass with each wallet's result, or `null`
  * before the first one (and after {@link resetPlatformAddressSyncState}).
- *
- * iOS: `PlatformWalletManager.lastPlatformAddressSyncEvent`. Android: not
- * available, as the Kotlin SDK keeps no last pass: it rejects with a `bridge`
- * error. Use the `platformAddressSyncWalletResult` events there.
+ * `lastPlatformAddressSyncEvent` in both SDKs (a `StateFlow` on Android,
+ * read for its current value).
  */
 export function lastPlatformAddressSyncEvent(managerId: ManagerId): Promise<PlatformAddressSyncEvent | null> {
   return call(() => NativeDashSdkSync.lastPlatformAddressSyncEvent(managerId));
@@ -520,10 +539,7 @@ export function isShieldedSyncing(managerId: ManagerId): Promise<boolean> {
 /**
  * When the last shielded sync pass ended, in seconds since the Unix epoch;
  * `"0"` when none has.
- *
- * iOS: `PlatformWalletManager.lastShieldedSyncUnixSeconds()`. Android: not
- * available, as the Kotlin SDK has no such read: it rejects with a `bridge`
- * error. The `shieldedSyncCompleted` event carries the same time on both.
+ * `lastShieldedSyncUnixSeconds()` in both SDKs.
  */
 export function lastShieldedSyncUnixSeconds(managerId: ManagerId): Promise<UInt64String> {
   return call(() => NativeDashSdkSync.lastShieldedSyncUnixSeconds(managerId));
@@ -560,10 +576,11 @@ export function clearShielded(managerId: ManagerId): Promise<void> {
  * The wallet's masternodes, as Rust aggregates them from its provider
  * transactions, in the SDK's order. Empty when the wallet has none, and also
  * when the wallet's provider records are not loaded yet (for example before
- * SPV has run): the Swift SDK does not tell the two apart.
+ * SPV has run): neither SDK tells the two apart. A failed read: iOS returns
+ * an empty list, Android rejects.
  *
- * iOS: `PlatformWalletManager.masternodes(for:)`. Android: not available, as
- * the Kotlin SDK has no masternode calls: it rejects with a `bridge` error.
+ * iOS: `PlatformWalletManager.masternodes(for:)`.
+ * Android: `PlatformWalletManager.masternodes(walletId)`.
  */
 export function masternodes(managerId: ManagerId, walletId: WalletId): Promise<Masternode[]> {
   return call(() => NativeDashSdkSync.masternodes(managerId, walletId) as Promise<Masternode[]>);
@@ -579,8 +596,7 @@ export function masternodes(managerId: ManagerId, walletId: WalletId): Promise<M
  * omitted when not known.
  *
  * iOS: `PlatformWalletManager.masternodeWithdrawalKeys(walletId:proTxHash:ownerKeyIndexHint:)`.
- * Android: not available, as the Kotlin SDK has no masternode calls: it
- * rejects with a `bridge` error.
+ * Android: `PlatformWalletManager.masternodeWithdrawalKeys(walletId, proTxHash, ownerKeyIndexHint)`.
  */
 export function masternodeWithdrawalKeys(
   managerId: ManagerId,
@@ -604,8 +620,9 @@ export function masternodeWithdrawalKeys(
  * again until the identity's balance has been read again.
  *
  * iOS: `PlatformWalletManager.masternodeWithdraw(walletId:proTxHash:amountCredits:signingKey:destinationAddress:ownerKeyIndexHint:)`,
- * with the Keychain-backed mnemonic resolver. Android: not available, as
- * the Kotlin SDK has no masternode calls: it rejects with a `bridge` error.
+ * with the Keychain-backed mnemonic resolver.
+ * Android: `PlatformWalletManager.masternodeWithdraw(walletId, proTxHash, amountCredits, signingKey, destinationAddress, ownerKeyIndexHint)`,
+ * with the manager's mnemonic resolver.
  */
 export function masternodeWithdraw(
   managerId: ManagerId,
@@ -624,8 +641,7 @@ export function masternodeWithdraw(
  * Local; no network.
  *
  * iOS: `PlatformWalletManager.masternodeProTxHashes(votingKeyId:)`.
- * Android: not available, as the Kotlin SDK has no masternode calls: it
- * rejects with a `bridge` error.
+ * Android: `PlatformWalletManager.masternodeProTxHashes(votingKeyId)`.
  */
 export function masternodeProTxHashes(managerId: ManagerId, votingKeyId: Hex): Promise<Hex[]> {
   return call(() => NativeDashSdkSync.masternodeProTxHashes(managerId, votingKeyId));

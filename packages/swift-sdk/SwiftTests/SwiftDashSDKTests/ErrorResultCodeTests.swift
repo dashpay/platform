@@ -30,6 +30,10 @@ final class ErrorResultCodeTests: XCTestCase {
             return "{\"keyIds\":[2,3],\"networkVersion\":16}"
         case .errorIdentityUpdateKeysAlreadyHeld:
             return "{\"identityId\":\"id\",\"keyIds\":[1]}"
+        case .errorAssetLockRegistrationSlotMismatch:
+            return "{\"outPoint\":\"ab:0\",\"recordedIdentityIndex\":1,\"requestedIdentityIndex\":2}"
+        case .errorIdentityKeysNotDerivedAtSlot:
+            return "{\"outPoint\":\"ab:0\",\"identityIndex\":1,\"keyIds\":[0]}"
         default:
             return "detail"
         }
@@ -50,7 +54,7 @@ final class ErrorResultCodeTests: XCTestCase {
         }
         // The mirror's codes other than `success`. A code added to or removed
         // from the mirror changes this number, so this test is read again.
-        XCTAssertEqual(checked, 95, "the mirror's codes were not all visited")
+        XCTAssertEqual(checked, 97, "the mirror's codes were not all visited")
     }
 
     /// The catch-all builds two cases, and a detail that does not decode

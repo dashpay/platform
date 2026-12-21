@@ -217,10 +217,10 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
     }
 
     /// `keySet.identityIndex` is the call's one slot, passed as the Swift
-    /// call's `identityIndex` with `keySet.keys`. The Swift SDK does not
-    /// check that the keys were really derived for that slot; that check
-    /// belongs in the wallet (https://github.com/dashpay/platform/issues/7236),
-    /// not in this module.
+    /// call's `identityIndex` with `keySet.keys`. This module checks
+    /// nothing: the wallet refuses a slot that is not the tracked lock's
+    /// (code 114) and keys not derived at it (code 115) before the lock is
+    /// used, for every host.
     @objc(resumeIdentityWithAssetLock:walletId:args:resolve:reject:)
     public func resumeIdentityWithAssetLock(
         _ managerId: Any?, walletId: Any?, args: Any?,

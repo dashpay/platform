@@ -75,7 +75,7 @@ export function WithdrawScreen({ params }: ScreenProps) {
         />
         <TextField
           testID="withdrawPlatform-amount-input"
-          label="amount in credits (for the amount calls; iOS only)"
+          label="amount in credits (for the amount calls)"
           value={amount}
           onChangeText={setAmount}
         />
@@ -118,7 +118,7 @@ export function WithdrawScreen({ params }: ScreenProps) {
 
       <Action
         call="preflightPlatformWithdrawalAmount"
-        note="Exactly amount, at coreFeePerByte. iOS only."
+        note="Exactly amount, at coreFeePerByte."
         run={() => preflightPlatformWithdrawalAmount(managerId, walletId, account(), amount, fee())}
         onSuccess={setPreflight}
       />
@@ -137,7 +137,7 @@ export function WithdrawScreen({ params }: ScreenProps) {
 
       <Action
         call="withdrawPlatformCreditsAmount"
-        note="Withdraws exactly amount to coreAddress at coreFeePerByte. iOS only."
+        note="Withdraws exactly amount to coreAddress at coreFeePerByte."
         run={() =>
           withdrawPlatformCreditsAmount(managerId, walletId, {
             accountIndex: account(),

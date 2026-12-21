@@ -8,7 +8,17 @@ import kotlinx.coroutines.flow.first
 import org.dashfoundation.dashsdk.queries.PlatformAddressText
 import org.dashfoundation.dashsdk.queries.addressSync
 import org.dashfoundation.dashsdk.wallet.WithdrawalFees
+import org.dashfoundation.dashsdk.wallet.deriveP2pqkhAddresses
+import org.dashfoundation.dashsdk.wallet.p2pqkhAddresses
+import org.dashfoundation.dashsdk.wallet.p2pqkhAddressesAwaitingStorage
+import org.dashfoundation.dashsdk.wallet.p2pqkhAddressesToDerive
+import org.dashfoundation.dashsdk.wallet.p2pqkhBalance
+import org.dashfoundation.dashsdk.wallet.p2pqkhReceiveAddress
 import org.dashfoundation.dashsdk.wallet.platformAddressBalanceHistory
+import org.dashfoundation.dashsdk.wallet.preflightWithdrawal
+import org.dashfoundation.dashsdk.wallet.refreshP2pqkhAddresses
+import org.dashfoundation.dashsdk.wallet.totalCredits
+import org.dashfoundation.dashsdk.wallet.withdrawCredits
 
 /**
  * The Platform address area's module, `DashSdkAddresses`: the codegen spec of
@@ -18,9 +28,8 @@ import org.dashfoundation.dashsdk.wallet.platformAddressBalanceHistory
  * [Marshal]), then makes one Kotlin SDK call and converts its result
  * ([AddressesResults]). The Platform address calls are on the wallet's
  * `ManagedPlatformWallet`, signing with the manager's `signerHandle` (and
- * `mnemonicResolverHandle` for an asset lock). A call whose feature only the
- * Swift SDK has still reads its arguments, then rejects with a `bridge`
- * error ([Unavailable]).
+ * `mnemonicResolverHandle` for an asset lock and for the post-quantum
+ * addresses' mnemonic).
  */
 class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDashSdkAddressesSpec(reactContext) {
 
@@ -31,9 +40,6 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
         calls.close()
         super.invalidate()
     }
-
-    private fun unavailable(call: String, sdkCall: String): Nothing =
-        throw BridgeException(Unavailable.onAndroid(call, sdkCall))
 
     // ── The wallet's Platform addresses ────────────────────────────────
 
@@ -49,11 +55,9 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
         array(wallet(managerId, walletId).addressesWithBalances().map(AddressesResults::addressBalance))
     }
 
-    /** Not available: the Kotlin SDK has no total of the wallet's Platform credits. */
+    /** `ManagedPlatformWallet.totalCredits()`, its P2PQKH addresses included. */
     override fun platformAddressTotalCredits(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
-        walletIdBytes(walletId)
-        unavailable("platformAddressTotalCredits", "ManagedPlatformWallet.totalCredits")
+        Marshal.decimal(wallet(managerId, walletId).totalCredits())
     }
 
     /** `ManagedPlatformWallet.minAmounts()`. */
@@ -139,7 +143,7 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
         map(AddressesResults.preflight(wallet(managerId, walletId).preflightWithdrawal(account, fee)))
     }
 
-    /** Not available: the Kotlin SDK has no amount preflight. */
+    /** `ManagedPlatformWallet.preflightWithdrawal(accountIndex, amountCredits, coreFeePerByte)`. */
     override fun preflightPlatformWithdrawalAmount(
         managerId: String?,
         walletId: String?,
@@ -148,12 +152,15 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
         coreFeePerByte: Double?,
         promise: Promise,
     ) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
-        walletIdBytes(walletId)
-        Marshal.count(accountIndex, "accountIndex")
-        Marshal.long(Marshal.present(amount, "amount"), "amount")
-        Marshal.count(coreFeePerByte, "coreFeePerByte")
-        unavailable("preflightPlatformWithdrawalAmount", "preflightWithdrawal(amountCredits)")
+        val account = Marshal.count(accountIndex, "accountIndex")
+        val credits = Marshal.long(Marshal.present(amount, "amount"), "amount")
+        val fee = Marshal.count(coreFeePerByte, "coreFeePerByte")
+        val preflight = wallet(managerId, walletId).preflightWithdrawal(
+            accountIndex = account,
+            amountCredits = credits,
+            coreFeePerByte = fee,
+        )
+        map(AddressesResults.amountPreflight(preflight))
     }
 
     /** `ManagedPlatformWallet.preflightWithdrawalReason(accountIndex, coreFeePerByte)`. */
@@ -186,29 +193,36 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
         array(AddressesResults.updatedBalances(wallet.withdrawCredits(address, fee, entry.manager.signerHandle, account)))
     }
 
-    /** Not available: the Kotlin SDK has no amount withdrawal. */
+    /** `ManagedPlatformWallet.withdrawCredits(coreAddress, amountCredits, coreFeePerByte, signerHandle, accountIndex)`. */
     override fun withdrawPlatformCreditsAmount(
         managerId: String?,
         walletId: String?,
         args: ReadableMap?,
         promise: Promise,
     ) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
-        walletIdBytes(walletId)
         val given = Args.of(args, "args")
-        given.count("accountIndex")
-        given.string("coreAddress")
-        given.decimal("amount")
-        given.count("coreFeePerByte")
-        unavailable("withdrawPlatformCreditsAmount", "withdrawCredits(amountCredits)")
+        val account = given.count("accountIndex")
+        val address = given.string("coreAddress")
+        val amount = given.decimal("amount")
+        val fee = given.count("coreFeePerByte")
+        val entry = entry(managerId)
+        val wallet = entry.wallet(walletIdBytes(walletId))
+        val updated = wallet.withdrawCredits(
+            coreAddress = address,
+            amountCredits = amount,
+            coreFeePerByte = fee,
+            signerHandle = entry.manager.signerHandle,
+            accountIndex = account,
+        )
+        array(AddressesResults.updatedBalances(updated))
     }
 
     // ── Funding from a Core asset lock ─────────────────────────────────
 
     /**
      * `ManagedPlatformWallet.fundFromAssetLock(amountDuffs, fundingAccountIndex,
-     * platformAccountIndex, recipients, signerHandle, coreSignerHandle)`. The
-     * Kotlin SDK takes no fee ceiling: a `maxFeeDuffs` given is refused.
+     * platformAccountIndex, recipients, signerHandle, coreSignerHandle,
+     * maxFeeDuffs)`; an omitted `maxFeeDuffs` is no ceiling.
      */
     override fun fundPlatformAddressesFromAssetLock(
         managerId: String?,
@@ -221,7 +235,7 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
         val funding = given.count("fundingAccountIndex")
         val platform = given.count("platformAccountIndex")
         val recipients = AddressesArgs.fundingRecipients(args, "args", "recipients")
-        refuseMaxFee(given)
+        val maxFee = maxFeeDuffs(given)
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
         val updated = wallet.fundFromAssetLock(
@@ -231,11 +245,12 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
             recipients = recipients,
             signerHandle = entry.manager.signerHandle,
             coreSignerHandle = entry.manager.mnemonicResolverHandle,
+            maxFeeDuffs = maxFee,
         )
         array(AddressesResults.updatedBalances(updated))
     }
 
-    /** `ManagedPlatformWallet.fundFromAssetLockToDestinations(...)`; no fee ceiling, as above. */
+    /** `ManagedPlatformWallet.fundFromAssetLockToDestinations(...)`, with `maxFeeDuffs` as above. */
     override fun fundPlatformAddressesFromAssetLockToDestinations(
         managerId: String?,
         walletId: String?,
@@ -247,7 +262,7 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
         val funding = given.count("fundingAccountIndex")
         val platform = given.count("platformAccountIndex")
         val destinations = AddressesArgs.destinationFundings(args, "args", "destinations")
-        refuseMaxFee(given)
+        val maxFee = maxFeeDuffs(given)
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
         val updated = wallet.fundFromAssetLockToDestinations(
@@ -257,16 +272,14 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
             destinations = destinations,
             signerHandle = entry.manager.signerHandle,
             coreSignerHandle = entry.manager.mnemonicResolverHandle,
+            maxFeeDuffs = maxFee,
         )
         array(AddressesResults.updatedBalances(updated))
     }
 
-    /** A `maxFeeDuffs` is read for its type, then refused: the Kotlin SDK's funding calls take no fee ceiling. */
-    private fun refuseMaxFee(given: Args) {
-        if (given.optString("maxFeeDuffs")?.let { Marshal.long(it, "args.maxFeeDuffs") } != null) {
-            unavailable("args.maxFeeDuffs", "fee ceiling on fundFromAssetLock")
-        }
-    }
+    /** The optional `maxFeeDuffs`, a decimal string; omitted is no ceiling (`null`). */
+    private fun maxFeeDuffs(given: Args): Long? =
+        given.optString("maxFeeDuffs")?.let { Marshal.long(it, "args.maxFeeDuffs") }
 
     /** `ManagedPlatformWallet.resumeFundFromAssetLock(outPointTxid, outPointVout, platformAccountIndex, recipients, signerHandle, coreSignerHandle)`. */
     override fun resumeFundPlatformAddressesFromAssetLock(
@@ -325,84 +338,88 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
         array(rows.map(AddressesResults::assetLockRow))
     }
 
-    // ── Post-quantum (P2PQKH) addresses: not in the Kotlin SDK ─────────
+    // ── Post-quantum (P2PQKH) addresses ────────────────────────────────
+    //
+    // An omitted option is left out of the Kotlin SDK call, so the SDK's own
+    // default parameter applies; the glue names no default.
 
-    private fun managerAndWallet(managerId: String?, walletId: String?) {
-        Marshal.present(managerId, "managerId")
-        calls.walletIdBytes(walletId)
-    }
-
-    /** Not available: the Kotlin SDK has no P2PQKH address API. */
+    /** `ManagedPlatformWallet.p2pqkhAddresses()`. */
     override fun postQuantumAddresses(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
-        managerAndWallet(managerId, walletId)
-        unavailable("postQuantumAddresses", "p2pqkhAddresses")
+        array(wallet(managerId, walletId).p2pqkhAddresses().map(AddressesResults::postQuantumRecord))
     }
 
-    /** Not available: the Kotlin SDK has no P2PQKH address API. */
+    /** `ManagedPlatformWallet.p2pqkhBalance()`. */
     override fun postQuantumBalance(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
-        managerAndWallet(managerId, walletId)
-        unavailable("postQuantumBalance", "p2pqkhBalance")
+        map(AddressesResults.postQuantumBalance(wallet(managerId, walletId).p2pqkhBalance()))
     }
 
-    /** Not available: the Kotlin SDK has no P2PQKH address API. */
+    /** `ManagedPlatformWallet.p2pqkhAddressesAwaitingStorage()`. */
     override fun postQuantumAddressesAwaitingStorage(managerId: String?, walletId: String?, promise: Promise) =
         calls.run(promise) {
-            managerAndWallet(managerId, walletId)
-            unavailable("postQuantumAddressesAwaitingStorage", "p2pqkhAddressesAwaitingStorage")
+            array(wallet(managerId, walletId).p2pqkhAddressesAwaitingStorage().map(AddressesResults::postQuantumAddress))
         }
 
-    /** Not available: the Kotlin SDK has no P2PQKH address API. */
+    /** `ManagedPlatformWallet.p2pqkhReceiveAddress(accountIndex, keyType)`. */
     override fun postQuantumReceiveAddress(
         managerId: String?,
         walletId: String?,
         options: ReadableMap?,
         promise: Promise,
     ) = calls.run(promise) {
-        managerAndWallet(managerId, walletId)
         val given = Args.of(options, "options")
-        given.optCount("accountIndex")
-        given.optNumber("keyType")?.let { AddressesArgs.byte(it, "options.keyType") }
-        unavailable("postQuantumReceiveAddress", "p2pqkhReceiveAddress")
+        val account = given.optCount("accountIndex")
+        val keyType = given.optNumber("keyType")?.let { AddressesArgs.byte(it, "options.keyType") }
+        val wallet = wallet(managerId, walletId)
+        val address = when {
+            account != null && keyType != null -> wallet.p2pqkhReceiveAddress(accountIndex = account, keyType = keyType)
+            account != null -> wallet.p2pqkhReceiveAddress(accountIndex = account)
+            keyType != null -> wallet.p2pqkhReceiveAddress(keyType = keyType)
+            else -> wallet.p2pqkhReceiveAddress()
+        }
+        map(AddressesResults.postQuantumAddress(address))
     }
 
-    /** Not available: the Kotlin SDK has no P2PQKH address API. */
+    /** `ManagedPlatformWallet.p2pqkhAddressesToDerive(keyType)`. */
     override fun postQuantumAddressesToDerive(
         managerId: String?,
         walletId: String?,
         options: ReadableMap?,
         promise: Promise,
     ) = calls.run(promise) {
-        managerAndWallet(managerId, walletId)
-        Args.of(options, "options").optNumber("keyType")?.let { AddressesArgs.byte(it, "options.keyType") }
-        unavailable("postQuantumAddressesToDerive", "p2pqkhAddressesToDerive")
+        val keyType = Args.of(options, "options").optNumber("keyType")?.let { AddressesArgs.byte(it, "options.keyType") }
+        val wallet = wallet(managerId, walletId)
+        val count = if (keyType != null) wallet.p2pqkhAddressesToDerive(keyType) else wallet.p2pqkhAddressesToDerive()
+        Marshal.decimal(count)
     }
 
-    /** Not available: the Kotlin SDK has no P2PQKH address API. */
+    /** `ManagedPlatformWallet.deriveP2pqkhAddresses(mnemonicResolverHandle, keyType)`. */
     override fun derivePostQuantumAddresses(
         managerId: String?,
         walletId: String?,
         options: ReadableMap?,
         promise: Promise,
     ) = calls.run(promise) {
-        managerAndWallet(managerId, walletId)
-        Args.of(options, "options").optNumber("keyType")?.let { AddressesArgs.byte(it, "options.keyType") }
-        unavailable("derivePostQuantumAddresses", "deriveP2pqkhAddresses")
+        val keyType = Args.of(options, "options").optNumber("keyType")?.let { AddressesArgs.byte(it, "options.keyType") }
+        val entry = entry(managerId)
+        val wallet = entry.wallet(walletIdBytes(walletId))
+        val resolver = entry.manager.mnemonicResolverHandle
+        val records = if (keyType != null) {
+            wallet.deriveP2pqkhAddresses(resolver, keyType)
+        } else {
+            wallet.deriveP2pqkhAddresses(resolver)
+        }
+        array(records.map(AddressesResults::postQuantumRecord))
     }
 
-    /** Not available: the Kotlin SDK has no P2PQKH address API. */
+    /** `ManagedPlatformWallet.refreshP2pqkhAddresses(addresses)`. */
     override fun refreshPostQuantumAddresses(
         managerId: String?,
         walletId: String?,
         addresses: ReadableArray?,
         promise: Promise,
     ) = calls.run(promise) {
-        managerAndWallet(managerId, walletId)
-        AddressesArgs.rows(addresses, "addresses").forEach { row ->
-            row.hash("hash", 32)
-            row.bytes("destination")
-            row.args.string("bech32m")
-        }
-        unavailable("refreshPostQuantumAddresses", "refreshP2pqkhAddresses")
+        val list = AddressesArgs.postQuantumAddresses(addresses, "addresses")
+        array(wallet(managerId, walletId).refreshP2pqkhAddresses(list).map(AddressesResults::postQuantumRecord))
     }
 
     // ── Address queries ────────────────────────────────────────────────

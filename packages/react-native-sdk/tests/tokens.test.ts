@@ -74,20 +74,19 @@ describe('the DashSdkTokens spec', () => {
   });
 });
 
-describe('the start time of getTokenPreProgrammedDistributions', () => {
+describe('a group position the SDK refuses', () => {
   beforeEach(() => {
     resetNativeModule();
   });
 
-  it("should reject with Android's bridge error naming the 2^63 - 1 limit, unchanged", async () => {
-    const message =
-      'args.startTimeMs must be at most 9223372036854775807 on Android: the Kotlin SDK takes it as a signed 64-bit Long';
-    nativeModuleOf('DashSdkTokens').getTokenPreProgrammedDistributions.mockRejectedValueOnce({
+  it("should reject with the SDK's own refusal, unchanged", async () => {
+    const message = 'groupContractPosition must be in 0..=65535, got 70000';
+    nativeModuleOf('DashSdkTokens').getGroupInfo.mockRejectedValueOnce({
       code: api.NATIVE_ERROR_CODE,
       message,
       userInfo: {
-        domain: 'bridge',
-        code: null,
+        domain: 'sdk',
+        code: 1,
         consensusCode: null,
         consensusKind: null,
         delivery: null,
@@ -96,11 +95,9 @@ describe('the start time of getTokenPreProgrammedDistributions', () => {
       },
     });
 
-    const error = await api
-      .getTokenPreProgrammedDistributions('manager-1', { tokenId: 'ee'.repeat(32), startTimeMs: '9223372036854775808' })
-      .catch((reason: unknown) => reason);
+    const error = await api.getGroupInfo('manager-1', 'ee'.repeat(32), 70000).catch((reason: unknown) => reason);
 
     expect(error).toBeInstanceOf(api.DashSdkError);
-    expect(error).toMatchObject({ domain: 'bridge', code: null, retryable: false, message });
+    expect(error).toMatchObject({ domain: 'sdk', code: 1, retryable: false, message });
   });
 });

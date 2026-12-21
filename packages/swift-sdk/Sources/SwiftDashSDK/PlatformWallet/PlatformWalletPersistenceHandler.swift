@@ -4279,7 +4279,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// is extended to carry the parent domain, this site's defaults
     /// become the fallback path.
     ///
-    /// The carried list is canonical for current ownership. Missing
+    /// The carried list is canonical for current ownership on the identity
+    /// row's network; rows of other networks are not touched. Missing
     /// cache-only rows are pruned. Missing marketplace-tracked rows survive as
     /// history but are marked `isOwned == false` so owned-name queries and UI
     /// selection cannot surface them. If the name moved to another identity in
@@ -4300,11 +4301,17 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         let normalizedParentDomainName = PersistentDPNSName.normalize(parentDomainName)
         let canonicalLabels = Set(names.map { PersistentDPNSName.normalize($0.label) })
         let identityId = identityRow.identityId
+        // The snapshot carries this network's names only, so the sweep reads
+        // only this network's rows: a row another network stored for the same
+        // identity row is not described by it and is left alone.
         let ownedRowsDescriptor = FetchDescriptor<PersistentDPNSName>(
-            predicate: #Predicate { $0.identity.identityId == identityId }
+            predicate: #Predicate {
+                $0.identity.identityId == identityId && $0.networkRaw == networkRaw
+            }
         )
         let previouslyAssociatedRows =
-            (try? backgroundContext.fetch(ownedRowsDescriptor)) ?? Array(identityRow.dpnsNames)
+            (try? backgroundContext.fetch(ownedRowsDescriptor))
+            ?? identityRow.dpnsNames.filter { $0.networkRaw == networkRaw }
 
         let pickedLabel = identityRow.mainDpnsName.map(PersistentDPNSName.normalize)
         for row in previouslyAssociatedRows
@@ -8708,15 +8715,19 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 }
                 return $0.identityId.lexicographicallyPrecedes($1.identityId)
             }
+            // The network Rust restores this wallet on, which also scopes
+            // the identity names restored with it.
+            let walletNetwork = w.network ?? .testnet
             let identitiesBuffer = buildIdentityRestoreBuffer(
                 identities: sortedIdentities,
+                network: walletNetwork,
                 addressesByOwner: addressesByOwner,
                 allocation: allocation
             )
 
             var entry = WalletRestoreEntryFFI()
             copyBytes(w.walletId, into: &entry.wallet_id)
-            entry.network = (w.network ?? .testnet).ffiValue
+            entry.network = walletNetwork.ffiValue
             entry.accounts = accountsBuffer.map { UnsafePointer($0) }
             entry.accounts_count = UInt(accountsWritten)
             entry.platform_address_balances = addressBalancesBuffer.map { UnsafePointer($0) }
@@ -9721,12 +9732,14 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
 
     private func buildIdentityRestoreBuffer(
         identities: [PersistentIdentity],
+        network: Network,
         addressesByOwner: [Data: [PersistentDashpayPaymentAddresses]],
         allocation: LoadAllocation
     ) -> UnsafeMutablePointer<IdentityRestoreEntryFFI>? {
         if identities.isEmpty {
             return nil
         }
+        let networkRaw = network.rawValue
         let buf = UnsafeMutablePointer<IdentityRestoreEntryFFI>.allocate(
             capacity: identities.count
         )
@@ -9752,10 +9765,13 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             // the next complete fetch carries a truncated owned set that
             // `upsertDPNSNames` would read as departures. Rows retained as
             // not owned (departed names, a picked name the last snapshot
-            // omitted) are not restored. Order: oldest acquisition first,
-            // then label, so the restored list is deterministic.
+            // omitted) are not restored. Only the restoring wallet's network
+            // is read, as in `upsertDPNSNames`: an identity row can be shared
+            // across networks, and the names another network stored for it
+            // are not this wallet's. Order: oldest acquisition first, then
+            // label, so the restored list is deterministic.
             let ownedLabels = identity.dpnsNames
-                .filter { $0.isOwned }
+                .filter { $0.isOwned && $0.networkRaw == networkRaw }
                 .sorted { ($0.acquiredAt, $0.label) < ($1.acquiredAt, $1.label) }
                 .map(\.label)
             if ownedLabels.isEmpty {

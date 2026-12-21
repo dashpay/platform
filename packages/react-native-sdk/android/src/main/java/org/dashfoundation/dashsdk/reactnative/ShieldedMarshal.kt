@@ -9,6 +9,7 @@ import org.dashfoundation.dashsdk.identity.KeyPurpose
 import org.dashfoundation.dashsdk.identity.KeyType
 import org.dashfoundation.dashsdk.identity.SecurityLevel
 import org.dashfoundation.dashsdk.persistence.entities.AssetLockEntity
+import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
 import org.dashfoundation.dashsdk.wallet.ShieldedIdentityDebitRecoveryRecord
 import org.dashfoundation.dashsdk.wallet.ShieldedIdentityDebitRecoveryStatus
 import org.dashfoundation.dashsdk.wallet.ShieldedTokenPoolBalance
@@ -295,6 +296,22 @@ internal object ShieldedMarshal {
     }
 
     // ── Events ─────────────────────────────────────────────────────────
+
+    /** `shieldedAssetLockBuilt`: the lock a funding built, reported before it is stored or sent. */
+    fun assetLockBuiltEvent(
+        managerId: String,
+        walletId: ByteArray,
+        operationId: String?,
+        outPoint: AssetLockBuiltOutPoint,
+    ): Map<String, Any?> = mapOf(
+        "type" to "shieldedAssetLockBuilt",
+        "managerId" to managerId,
+        "walletId" to Marshal.hex(walletId),
+        "operationId" to operationId,
+        "txid" to Marshal.hex(outPoint.txid),
+        "vout" to Integer.toUnsignedLong(outPoint.vout).toDouble(),
+        "outPoint" to outPoint.outPointHex,
+    )
 
     /** `shieldedSeedProgress`; the Kotlin SDK hands the counters over as `Long`s holding Rust's `u64`. */
     fun seedProgressEvent(

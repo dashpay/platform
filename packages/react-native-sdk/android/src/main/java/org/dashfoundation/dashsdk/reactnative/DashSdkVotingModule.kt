@@ -12,6 +12,8 @@ import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyAddress
 import org.dashfoundation.dashsdk.voting.MultipleChoiceProposalEdit
 import org.dashfoundation.dashsdk.voting.MultipleChoiceProposalParams
 import org.dashfoundation.dashsdk.voting.ProposalChoiceParams
+import org.dashfoundation.dashsdk.wallet.castMasternodeContestedResourceVote
+import org.dashfoundation.dashsdk.wallet.fetchContestVoteState
 
 /**
  * The voting area's module, `DashSdkVoting`: the codegen spec of
@@ -391,7 +393,7 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         ContestedIndexValue.text(Marshal.present(value, "value"))
     }
 
-    /** Not available: the Kotlin SDK has no wallet contest read. The arguments are still read first, as on iOS. */
+    /** `ManagedPlatformWallet.fetchContestVoteState(identityId, label)`; `null` when there is no such contest. */
     override fun fetchContestVoteState(
         managerId: String?,
         walletId: String?,
@@ -399,13 +401,10 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         label: String?,
         promise: Promise,
     ) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
-        walletIdBytes(walletId)
-        identityIdBytes(identityId, "identityId")
-        Marshal.present(label, "label")
-        throw BridgeException(
-            Unavailable.onAndroid("fetchContestVoteState", "ManagedPlatformWallet.fetchContestVoteState"),
-        )
+        val identity = identityIdBytes(identityId, "identityId")
+        val text = Marshal.present(label, "label")
+        val wallet = entry(managerId).wallet(walletIdBytes(walletId))
+        wallet.fetchContestVoteState(identity, text)?.let { map(VotingMarshal.contestVoteState(it)) }
     }
 
     /** Inside `withStoredMasternodeVotingKey(identifier)`, `PlatformWalletManager.voteCasting.castVote(sdk, ..., voter)`. */
@@ -432,26 +431,34 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
             null
         }
 
-    /** Not available: the Kotlin SDK has no wallet masternode vote. The arguments are still read first, as on iOS. */
+    /**
+     * `PlatformWalletManager.castMasternodeContestedResourceVote(walletId, proTxHash, ..., votingKeyIndexHint)`:
+     * the `ProviderVotingKeys` index of the key that signed.
+     */
     override fun castMasternodeContestedResourceVote(
         managerId: String?,
         walletId: String?,
         args: ReadableMap?,
         promise: Promise,
     ) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
-        walletIdBytes(walletId)
+        val wallet = walletIdBytes(walletId)
         val given = VotingArgs.of(args, "args")
-        VotingMarshal.poll(given)
-        given.hex("proTxHash", VotingMarshal.PRO_TX_HASH_LENGTH)
-        VotingMarshal.contestedChoice(given.obj("choice"))
-        given.optCount("votingKeyIndexHint")
-        throw BridgeException(
-            Unavailable.onAndroid(
-                "castMasternodeContestedResourceVote",
-                "PlatformWalletManager.castMasternodeContestedResourceVote",
-            ),
+        val poll = VotingMarshal.poll(given)
+        val proTxHash = given.hex("proTxHash", VotingMarshal.PRO_TX_HASH_LENGTH)
+        val choice = VotingMarshal.contestedChoice(given.obj("choice"))
+        val hint = given.optCount("votingKeyIndexHint")
+        val keyIndex = entry(managerId).manager.castMasternodeContestedResourceVote(
+            walletId = wallet,
+            proTxHash = proTxHash,
+            dataContractId = poll.dataContractId,
+            documentTypeName = poll.documentTypeName,
+            indexName = poll.indexName,
+            indexValues = poll.indexValues,
+            choice = choice,
+            votingKeyIndexHint = hint?.toLong(),
         )
+        // A u32, which a JavaScript number carries exactly.
+        keyIndex.toDouble()
     }
 
     // ── Masternode voting keys ─────────────────────────────────────────
@@ -513,17 +520,15 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         }
 
     /**
-     * Not available: the Kotlin SDK stores a voting key only on an identity
-     * row the host wrote (`MasternodeVotingKeyStore.assignToIdentity`) and has
-     * no owner or payout key slot. The arguments are still read first, as on
-     * iOS.
+     * A voting key: `MasternodeVotingKeyStore.privateKeyBytesFromText(text)`,
+     * then `storeIfAbsent(database, identityId, network, key)` (the port of
+     * `KeychainManager.storeSpecialKeyIfAbsent` with `.voting`); the key is
+     * zeroed. The identity's row must be stored on the manager's network:
+     * the Kotlin SDK records a voting key on it, and otherwise rejects
+     * (`MasternodeIdentityNotStoredException`).
      *
-     * No Kotlin SDK call writes the `identities` row of a loaded masternode
-     * identity (KotlinExampleApp writes it in its own code), and this module
-     * never writes the SDK's stores. So the stored-key votes of this module
-     * sign only for rows the host app wrote natively: a host using only React
-     * Native cannot make one on Android. A Kotlin SDK call that stores a
-     * loaded masternode identity with its voting key would close this.
+     * Owner and payout keys are not available: the Kotlin SDK has no slot
+     * for them. The arguments are still read first, as on iOS.
      */
     override fun storeMasternodeKey(
         managerId: String?,
@@ -532,14 +537,25 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         privateKey: String?,
         promise: Promise,
     ) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
-        identityIdBytes(identityId, "identityId")
+        val identity = identityIdBytes(identityId, "identityId")
         val type = Marshal.present(keyType, "keyType")
         if (type !in listOf("voting", "owner", "payout")) {
             throw BridgeException("keyType must be \"voting\", \"owner\" or \"payout\"")
         }
-        Marshal.present(privateKey, "privateKey")
-        throw BridgeException(Unavailable.onAndroid("storeMasternodeKey", "KeychainManager.storeSpecialKeyIfAbsent"))
+        val text = Marshal.present(privateKey, "privateKey")
+        val entry = entry(managerId)
+        if (type != "voting") {
+            throw BridgeException(
+                Unavailable.onAndroid("storeMasternodeKey", "owner or payout key slot"),
+            )
+        }
+        val store = MasternodeVotingKeyStore(entry.walletStorage)
+        val key = store.privateKeyBytesFromText(text)
+        try {
+            map(VotingMarshal.keyStoreOutcome(store.storeIfAbsent(entry.database, identity, entry.network.ffiValue, key)))
+        } finally {
+            key.fill(0)
+        }
     }
 
     // ── Voting queries ─────────────────────────────────────────────────

@@ -7,20 +7,29 @@ import DashSDKFFI
 /// and lock-free balance reads.
 ///
 /// `@unchecked Sendable`: the only instance state is an immutable
-/// `Handle` (UInt64) and an immutable 32-byte `walletId`. All mutable
-/// state lives behind the Rust-side `Arc<RwLock<WalletManager<...>>>`,
-/// which is already thread-safe. Making the class Sendable lets call
-/// sites `await` async FFI methods from `@MainActor` contexts without
-/// having to juggle `Task.detached { ... }` wrappers.
+/// `Handle` (UInt64), an immutable 32-byte `walletId` and a weak
+/// `manager` reference written once at `init` (weak loads are atomic).
+/// All mutable state lives behind the Rust-side
+/// `Arc<RwLock<WalletManager<...>>>`, which is already thread-safe. Making
+/// the class Sendable lets call sites `await` async FFI methods from
+/// `@MainActor` contexts without having to juggle `Task.detached { ... }`
+/// wrappers.
 public final class ManagedPlatformWallet: @unchecked Sendable {
     let handle: Handle
 
     /// The 32-byte wallet identifier.
     public let walletId: Data
 
-    init(handle: Handle, walletId: Data) {
+    /// The manager that made this wallet, `nil` for one made outside a
+    /// manager. Weak, so a wallet does not keep its manager alive. Handed to
+    /// `platformAddressWallet()`, whose async calls hold this manager's
+    /// native-operation admission so its `shutdown()` waits for them.
+    weak var manager: PlatformWalletManager?
+
+    init(handle: Handle, walletId: Data, manager: PlatformWalletManager? = nil) {
         self.handle = handle
         self.walletId = walletId
+        self.manager = manager
     }
 
     deinit {
@@ -169,7 +178,9 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
     /// Get the platform address wallet for BLAST sync, transfers, and withdrawals.
     ///
     /// Each call returns a new handle (cheap clone — all Arc internals).
-    /// The caller is responsible for the returned object's lifetime.
+    /// The caller is responsible for the returned object's lifetime. The
+    /// address wallet's async calls are counted against this wallet's
+    /// manager's `shutdown()` (see `ManagedPlatformAddressWallet`).
     public func platformAddressWallet() throws -> ManagedPlatformAddressWallet {
         var platformHandle: Handle = NULL_HANDLE
 
@@ -177,7 +188,7 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
 
         try result.check()
 
-        return ManagedPlatformAddressWallet(handle: platformHandle)
+        return ManagedPlatformAddressWallet(handle: platformHandle, manager: manager)
     }
 
     /// Get the core wallet for UTXO management, addresses, and transactions.
@@ -6710,6 +6721,26 @@ extension ManagedPlatformWallet {
     /// shared in the invitation link). Defaults to `false`: generic resume
     /// surfaces are refused invitation locks by the Rust funding resolver.
     /// Only the invitation reclaim flow passes `true`.
+    ///
+    /// A lock pays the registration of the identity slot it was built for,
+    /// with the keys the wallet derives at that slot. Rust refuses, before
+    /// the lock is relayed or anything is signed:
+    /// - an `identityIndex` other than the tracked registration lock's
+    ///   recorded registration index
+    ///   (`PlatformWalletError.assetLockRegistrationSlotMismatch`, code 114,
+    ///   not sent, the lock still tracked): resume it with the recorded slot.
+    ///   An invitation lock reclaimed with `consumeInvitationVoucher: true`
+    ///   registers at any slot.
+    /// - `identityPubkeys` that are not all the keys the wallet derives at
+    ///   that slot for their key ids and types
+    ///   (`PlatformWalletError.identityKeysNotDerivedAtSlot`, code 115, the
+    ///   lock named as held while a resume can still take it on): derive the
+    ///   keys at the lock's slot again and resume with them.
+    ///
+    /// Neither is retryable as it is. The rule lives in Rust; this wrapper
+    /// checks neither. For the key check Rust asks the mnemonic resolver for
+    /// the seed once, before submitting (not only after Platform accepted, as
+    /// `registerIdentityWithFunding` does).
     public func resumeIdentityWithAssetLock(
         outPointTxid: Data,
         outPointVout: UInt32,
@@ -6733,8 +6764,8 @@ extension ManagedPlatformWallet {
         // `registerIdentityWithFunding` — the credit-output private key
         // is fetched per-call from Keychain, signed, zeroed; no priv
         // key ever lives in Rust memory across operations. Rust also
-        // reads the seed through it after Platform accepted, inside the
-        // same synchronous call, to check the registered keys against it.
+        // reads the seed through it before submitting, inside the same
+        // synchronous call, to check the keys against the lock's slot.
         let coreSigner = MnemonicResolver()
         return try await Task.detached(priority: .userInitiated) {
             () -> (Identifier, ManagedIdentity) in

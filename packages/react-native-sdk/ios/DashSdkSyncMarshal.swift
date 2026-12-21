@@ -155,6 +155,7 @@ enum DashSdkSyncMarshal {
     static func platformAddressSyncEvent(_ event: PlatformAddressSyncEvent) -> [String: Any] {
         [
             "syncUnixSeconds": DashSdkMarshal.decimal(event.syncUnixSeconds),
+            "passId": DashSdkMarshal.decimal(event.passId),
             "walletResults": event.walletResults.map(walletSyncResult),
         ]
     }

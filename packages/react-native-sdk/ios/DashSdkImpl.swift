@@ -54,7 +54,7 @@ public final class DashSdkImpl: NSObject, Sendable {
                 provider: try DashSdkMarshal.contextProvider(
                     try given.optionalString("contextProvider"), "options.contextProvider"),
                 storePath: try given.optionalString("iosStorePath"),
-                storesPostQuantumAddresses: try given.optionalBoolean("iosStoresPostQuantumAddresses"))
+                storesPostQuantumAddresses: try given.optionalBoolean("storesPostQuantumAddresses"))
         }) else { return }
         run(resolve, reject) { registry in
             try await registry.open(

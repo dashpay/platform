@@ -18,10 +18,10 @@ import type { Hex, IdentityId, ManagerId, Network, PaymentDelivery, UInt64String
 // ---------------------------------------------------------------------------
 
 /**
- * The wallet metadata the Swift SDK keeps in the Keychain beside a wallet's
- * mnemonic (`WalletKeychainMetadata`), so a wallet recovered after a
- * reinstall gets its name, networks and birth height back. iOS only: the
- * Kotlin SDK keeps no such record.
+ * The wallet metadata the SDKs keep beside a wallet's mnemonic, so a wallet
+ * recovered after a reinstall gets its name, networks and birth height back:
+ * in the Keychain on iOS (`WalletKeychainMetadata`), in the Kotlin SDK's
+ * wallet storage on Android (`WalletMetadata`).
  */
 export interface WalletKeychainMetadata {
   /** The name the user gave the wallet. */
@@ -264,7 +264,7 @@ export interface ProviderKey {
   privateKeyWif: string | null;
 }
 
-/** The funding account types of a Core payment. `coinJoin` is iOS only. */
+/** The funding account types of a Core payment. */
 export type CoreAccountType = 'bip44' | 'bip32' | 'coinJoin' | 'allSpendable';
 
 /** One output of a Core payment. */
@@ -350,9 +350,7 @@ export function generateMnemonic(wordCount: number): Promise<string> {
  * Whether `phrase` is a valid BIP-39 mnemonic in any language the SDK
  * supports. The phrase is the wallet's secret: never log it.
  *
- * iOS: `Mnemonic.validate(_:)`. Android: not available, as the Kotlin SDK
- * has no mnemonic validation: once the argument has been read, the call
- * rejects with a `bridge` error and checks nothing.
+ * iOS: `Mnemonic.validate(_:)`. Android: `Mnemonic.validate(phrase)`.
  */
 export function validateMnemonic(phrase: string): Promise<boolean> {
   return call(() => NativeDashSdkWallet.validateMnemonic(phrase));
@@ -419,11 +417,11 @@ export function deleteWalletMnemonic(managerId: ManagerId, walletId: WalletId): 
 }
 
 /**
- * The wallet's Keychain metadata (name, description, networks, birth
+ * The wallet's stored metadata (name, description, networks, birth
  * height), or `null` when none is stored.
  *
- * iOS: `WalletStorage().metadata(for:)`. Android: not available, the Kotlin
- * SDK has no wallet metadata store: the call rejects with a `bridge` error.
+ * iOS: `WalletStorage().metadata(for:)`. Android:
+ * `WalletStorage.metadata(walletId)` of the manager's storage.
  */
 export function walletKeychainMetadata(
   managerId: ManagerId,
@@ -438,9 +436,8 @@ export function walletKeychainMetadata(
  * orphan recovery restores the name and network. It does not rename the
  * stored wallet row ({@link storedWallets}).
  *
- * iOS: `WalletStorage().setMetadata(_:for:)`. Android: not available, the
- * Kotlin SDK has no wallet metadata store: the call rejects with a `bridge`
- * error.
+ * iOS: `WalletStorage().setMetadata(_:for:)`. Android:
+ * `WalletStorage.setMetadata(metadata, walletId)` of the manager's storage.
  */
 export function setWalletKeychainMetadata(
   managerId: ManagerId,
@@ -451,11 +448,10 @@ export function setWalletKeychainMetadata(
 }
 
 /**
- * Deletes the wallet's Keychain metadata. Deleting absent metadata succeeds.
+ * Deletes the wallet's stored metadata. Deleting absent metadata succeeds.
  *
- * iOS: `WalletStorage().deleteMetadata(for:)`. Android: not available, the
- * Kotlin SDK has no wallet metadata store: the call rejects with a `bridge`
- * error.
+ * iOS: `WalletStorage().deleteMetadata(for:)`. Android:
+ * `WalletStorage.deleteMetadata(walletId)` of the manager's storage.
  */
 export function deleteWalletKeychainMetadata(managerId: ManagerId, walletId: WalletId): Promise<void> {
   return call(() => NativeDashSdkWallet.deleteWalletKeychainMetadata(managerId, walletId));
@@ -600,8 +596,7 @@ export function walletUnlockStatus(managerId: ManagerId, walletId: WalletId): Pr
  * decode.
  *
  * iOS: `PlatformWalletManager.accountExtendedPubKeyString(bytes:)`. Android:
- * not available, the Kotlin SDK has no such conversion: the call rejects
- * with a `bridge` error.
+ * `AccountExtendedPublicKey.toText(bytes)`.
  */
 export function accountExtendedPublicKey(extendedPublicKeyBytes: Hex): Promise<string | null> {
   return call(() => NativeDashSdkWallet.accountExtendedPublicKey(extendedPublicKeyBytes));
@@ -613,8 +608,7 @@ export function accountExtendedPublicKey(extendedPublicKeyBytes: Hex): Promise<s
  * reveal the host gates behind authentication; never log it.
  *
  * iOS: `ManagedPlatformWallet.providerKeyAtIndex(kind:index:includePrivate:)`.
- * Android: not available, the Kotlin SDK has no provider key derivation: the
- * call rejects with a `bridge` error.
+ * Android: `PlatformWalletManager.providerKeyAtIndex(walletId, kind, index, includePrivate)`.
  */
 export function providerKey(managerId: ManagerId, walletId: WalletId, args: ProviderKeyArgs): Promise<ProviderKey> {
   return call(() => NativeDashSdkWallet.providerKey(managerId, walletId, args));
@@ -660,8 +654,7 @@ export function coreAddressPrivateKey(
  * `unknown` one automatically: the network may have taken it.
  * Android: `ManagedPlatformWallet.sendToAddresses(recipients, network,
  * coreSignerHandle, accountType, accountIndex)`, which rejects for a refused
- * broadcast, so only `accepted` resolves; `coinJoin` is not one of its
- * account types and is refused with a `bridge` error.
+ * broadcast, so only `accepted` resolves.
  */
 export function sendCoreTransaction(
   managerId: ManagerId,
@@ -676,9 +669,7 @@ export function sendCoreTransaction(
 /**
  * Whether `address` is a valid Core address on `network`.
  *
- * iOS: `Address.validate(_:network:)`. Android: not available, the Kotlin
- * SDK has no address validation (its send call validates the addresses
- * itself): the call rejects with a `bridge` error.
+ * iOS: `Address.validate(_:network:)`. Android: `Address.validate(address, network)`.
  */
 export function validateCoreAddress(address: string, network: Network): Promise<boolean> {
   return call(() => NativeDashSdkWallet.validateCoreAddress(address, network));
@@ -690,9 +681,8 @@ export function validateCoreAddress(address: string, network: Network): Promise<
  * device and never throws for a refusal, which comes back as `rateLimited`
  * or `failed`.
  *
- * iOS: `TestnetFaucet().requestCoreDash(address:)`. Android: not available,
- * the Kotlin SDK has no faucet client (KotlinExampleApp has its own): the
- * call rejects with a `bridge` error.
+ * iOS: `TestnetFaucet().requestCoreDash(address:)`. Android:
+ * `TestnetFaucet().requestCoreDash(address)`.
  */
 export function requestTestnetFaucet(address: string): Promise<TestnetFaucetOutcome> {
   return call(() => NativeDashSdkWallet.requestTestnetFaucet(address) as Promise<TestnetFaucetOutcome>);
@@ -710,9 +700,9 @@ export function requestTestnetFaucet(address: string): Promise<TestnetFaucetOutc
  * The private key the SDK derives is not returned.
  *
  * iOS: `ManagedPlatformWallet.deriveIdentityAuthKeyAtSlot(identityIndex:keyId:keyType:expectedPublicKeyData:network:)`
- * with the manager's network. Android: not available, the Kotlin SDK has no
- * such derivation (it repairs with {@link repairIdentityKey}): the call
- * rejects with a `bridge` error.
+ * with the manager's network. Android:
+ * `PlatformWalletManager.deriveIdentityAuthKeyAtSlot(walletId, identityIndex, keyId[, keyType], expectedPublicKeyData)`,
+ * on the manager's network.
  */
 export function deriveIdentityKeyAtSlot(
   managerId: ManagerId,
@@ -724,12 +714,16 @@ export function deriveIdentityKeyAtSlot(
 
 /**
  * Whether the stored private key of the identity key with this public key
- * data opens on this device (a real decrypt, no prompt). With `keyType`,
- * only a refusal recorded for that key type counts.
+ * data can be used on this device now. With `keyType`, it is checked as that
+ * key type's private key (Android: only a refusal recorded for that key type
+ * counts).
  *
- * iOS: not available, the Swift SDK has no such probe: the call rejects with
- * a `bridge` error. Android:
- * `WalletStorage.probeIdentityKeyRecoverability(pubkeyHex[, keyType])`.
+ * iOS: `PlatformWalletManager.probeIdentityKeyRecoverability(publicKeyData:keyType:)`:
+ * the Keychain item the signer reads for this data, checked by Rust as the
+ * key's private key (without `keyType`, as the type its metadata records);
+ * a Keychain that cannot be read (a locked device) rejects. Android:
+ * `WalletStorage.probeIdentityKeyRecoverability(pubkeyHex[, keyType])`
+ * (a real decrypt, no prompt).
  */
 export function probeIdentityKeyRecoverability(
   managerId: ManagerId,
@@ -744,9 +738,9 @@ export function probeIdentityKeyRecoverability(
  * private key, after Rust checked that it is the key the stored row holds.
  * Resolves the storage identifier the SDK recorded.
  *
- * iOS: not available, the Swift SDK has no repair call (SwiftExampleApp
- * repairs in its own code): the call rejects with a `bridge` error.
- * Android: `PlatformWalletManager.repairIdentityKey(walletId, identityId, keyId)`.
+ * iOS: `PlatformWalletManager.repairIdentityKey(walletId:identityId:keyId:)`,
+ * which never resolves `null`. Android:
+ * `PlatformWalletManager.repairIdentityKey(walletId, identityId, keyId)`.
  */
 export function repairIdentityKey(
   managerId: ManagerId,

@@ -475,14 +475,18 @@ public final class DashSdkWalletImpl: NSObject, Sendable {
         _ managerId: Any?, publicKeyData: Any?, keyType: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard DashSdkCalls.read(reject, { () throws -> Void in
-            _ = try DashSdkArguments.string(managerId, "managerId")
-            _ = try DashSdkArguments.bytes(try DashSdkArguments.string(publicKeyData, "publicKeyData"), "publicKeyData")
-            _ = try DashSdkArguments.optionalNumber(keyType, "keyType")
-        }) != nil else { return }
+        guard let input = DashSdkCalls.read(reject, {
+            (manager: try DashSdkArguments.string(managerId, "managerId"),
+             publicKeyData: try DashSdkArguments.bytes(
+                try DashSdkArguments.string(publicKeyData, "publicKeyData"), "publicKeyData"),
+             keyType: try DashSdkArguments.optionalNumber(keyType, "keyType").map {
+                try DashSdkWalletMarshal.keyType($0, "keyType")
+             })
+        }) else { return }
         DashSdkCalls.run(resolve, reject) {
-            throw DashSdkCalls.unavailableOnIOS(
-                "probeIdentityKeyRecoverability", "WalletStorage.probeIdentityKeyRecoverability")
+            let entry = try DashSdkCalls.entry(input.manager)
+            return try entry.manager.probeIdentityKeyRecoverability(
+                publicKeyData: input.publicKeyData, keyType: input.keyType)
         }
     }
 
@@ -491,13 +495,17 @@ public final class DashSdkWalletImpl: NSObject, Sendable {
         _ managerId: Any?, walletId: Any?, identityId: Any?, keyId: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard DashSdkCalls.read(reject, { () throws -> Void in
-            _ = try DashSdkCalls.managerAndWallet(managerId, walletId)
-            _ = try DashSdkCalls.id(identityId, "identityId")
-            _ = try DashSdkArguments.number(keyId, "keyId")
-        }) != nil else { return }
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+            return (
+                manager: ids.manager, wallet: ids.wallet,
+                identityId: try DashSdkCalls.id(identityId, "identityId"),
+                keyId: try DashSdkArguments.number(keyId, "keyId"))
+        }) else { return }
         DashSdkCalls.run(resolve, reject) {
-            throw DashSdkCalls.unavailableOnIOS("repairIdentityKey", "PlatformWalletManager.repairIdentityKey")
+            let entry = try DashSdkCalls.entry(input.manager)
+            return try await entry.manager.repairIdentityKey(
+                walletId: input.wallet, identityId: input.identityId, keyId: input.keyId)
         }
     }
 }

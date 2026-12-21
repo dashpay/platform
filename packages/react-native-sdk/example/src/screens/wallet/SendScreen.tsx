@@ -129,7 +129,7 @@ export function SendScreen({ params }: ScreenProps) {
 
       <Action
         call="validateCoreAddress"
-        note="iOS: whether an address is valid on a network. Android rejects: the Kotlin SDK checks addresses only when it sends."
+        note="Whether an address is valid on a network."
         run={() =>
           validateCoreAddress(
             checkAddress ?? recipients[0]?.address ?? '',

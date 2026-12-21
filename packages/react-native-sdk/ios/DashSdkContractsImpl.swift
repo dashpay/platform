@@ -119,16 +119,22 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
         }
     }
 
+    /// `SDK.dataContractGetWithSerialization(id:)`, as
+    /// `{"json": <JSON text>, "serialization": <hex> | null}`. A contract
+    /// Platform does not hold rejects (`SDKError.notFound`), as on Android.
     @objc(fetchDataContractWithSerialization:contractId:resolve:reject:)
     public func fetchDataContractWithSerialization(
         _ managerId: Any?, contractId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard DashSdkCalls.read(reject, {
-            (try Self.manager(managerId), try DashSdkArguments.string(contractId, "contractId"))
-        }) != nil else { return }
+        guard let input = DashSdkCalls.read(reject, {
+            (manager: try Self.manager(managerId), contract: try DashSdkArguments.string(contractId, "contractId"))
+        }) else { return }
         DashSdkCalls.run(resolve, reject) {
-            throw DashSdkCalls.unavailableOnIOS(
-                "fetchDataContractWithSerialization", "Contracts.fetchWithSerialization")
+            let fetched = try await Self.sdk(input.manager).dataContractGetWithSerialization(id: input.contract)
+            return [
+                "json": fetched.json,
+                "serialization": DashSdkMarshal.orNull(fetched.binarySerialization.map(DashSdkMarshal.hex)),
+            ] as [String: Any]
         }
     }
 
@@ -350,12 +356,13 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
                 type: try given.string("documentType"),
                 whereJSON: try given.optionalString("where"),
                 orderBy: try given.optionalString("orderBy"),
-                limit: try given.optionalNumber("limit"))
+                limit: try given.optionalNumber("limit"),
+                startAfter: try given.optionalString("startAfter"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let page = try await Self.sdk(input.manager).documentList(
                 dataContractId: input.contract, documentType: input.type, whereClause: input.whereJSON,
-                orderByClause: input.orderBy, limit: input.limit)
+                orderByClause: input.orderBy, limit: input.limit, startAfter: input.startAfter)
             return try DashSdkContractsMarshal.jsonText(page)
         }
     }

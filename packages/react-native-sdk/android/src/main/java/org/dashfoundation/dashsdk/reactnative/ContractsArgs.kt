@@ -3,8 +3,11 @@ package org.dashfoundation.dashsdk.reactnative
 import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.bridge.ReadableType
+import org.dashfoundation.dashsdk.moderation.ContractFeePot
 import org.dashfoundation.dashsdk.moderation.ContractModerationList
+import org.dashfoundation.dashsdk.moderation.ContractModerationReasonInput
 import org.dashfoundation.dashsdk.moderation.ContractTeamActionStatus
+import org.dashfoundation.dashsdk.moderation.ContractUserModerationAction
 import org.dashfoundation.dashsdk.queries.DocumentHistoryFilter
 import org.dashfoundation.dashsdk.wallet.PrivateDocumentSenderAuth
 
@@ -31,6 +34,9 @@ internal class ContractArgs(private val map: ReadableMap, private val path: Stri
     fun uint(key: String): UInt = Marshal.uint(args.number(key), name(key))
 
     fun optUInt(key: String): UInt? = args.optNumber(key)?.let { Marshal.uint(it, name(key)) }
+
+    /** An optional unsigned 64-bit decimal string. */
+    fun optULong(key: String): ULong? = optString(key)?.let { ShieldedMarshal.ulong(it, name(key)) }
 
     /**
      * A contract version to check, which the Kotlin SDK takes as a `Long`
@@ -123,6 +129,23 @@ internal object ContractsArgs {
     fun teamActionStatus(text: String, name: String): ContractTeamActionStatus =
         ContractTeamActionStatus.entries.firstOrNull { it.jsonName == text }
             ?: throw BridgeException("$name must be \"active\" or \"closed\"")
+
+    /** `ContractFeePot`, by its JSON name. */
+    fun feePot(text: String, name: String): ContractFeePot =
+        ContractFeePot.entries.firstOrNull { it.jsonName == text }
+            ?: throw BridgeException("$name must be \"owner\" or \"moderators\"")
+
+    /** `ContractUserModerationAction`, by its JSON name (the Swift SDK's raw name). */
+    fun userModerationAction(text: String, name: String): ContractUserModerationAction =
+        ContractUserModerationAction.entries.firstOrNull { it.jsonName == text }
+            ?: throw BridgeException(
+                "$name must be one of " +
+                    ContractUserModerationAction.entries.joinToString(", ") { "\"${it.jsonName}\"" },
+            )
+
+    /** `ContractModerationReasonInput`. */
+    fun reason(reason: ContractArgs): ContractModerationReasonInput =
+        ContractModerationReasonInput(text = reason.string("text"), reasonDocumentId = reason.optId("reasonDocumentId"))
 
     /** `PrivateDocumentSenderAuth`. */
     fun senderAuth(text: String, name: String): PrivateDocumentSenderAuth = when (text) {

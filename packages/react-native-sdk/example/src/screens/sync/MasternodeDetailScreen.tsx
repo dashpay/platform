@@ -2,7 +2,7 @@
  * One masternode, as SwiftExampleApp's masternode detail shows it: its
  * fields, the withdrawal keys the wallet holds for it, the masternodes that
  * vote with its voting key, and the claim (withdrawal) of its Platform
- * credits. iOS only: on Android every call here rejects.
+ * credits.
  *
  * Opened from the masternode list with the masternode as JSON
  * (`params.masternode`); every field stays editable without it.

@@ -145,6 +145,44 @@ describe('identities', () => {
     expect(args.keySet).toBe(set);
     expect(args.keySet.identityIndex).toBe(2);
   });
+
+  it("should reject a resume with the wallet's refusal of keys not derived at the lock's slot unchanged", async () => {
+    const native = nativeModuleOf('DashSdkIdentities');
+    const heldAssetLock = { txid: 'ee'.repeat(32), vout: 0, outPointHex: `${'ee'.repeat(32)}:0` };
+    const message = `{"outPoint":"${'ee'.repeat(32)}:0","identityIndex":2,"keyIds":[0]}`;
+    native.resumeIdentityWithAssetLock.mockRejectedValueOnce({
+      code: api.NATIVE_ERROR_CODE,
+      message,
+      userInfo: {
+        domain: 'wallet',
+        code: 115,
+        consensusCode: null,
+        consensusKind: null,
+        delivery: 'lockHeld',
+        heldAssetLock,
+        retryable: false,
+        message,
+      },
+    });
+
+    const error = await api
+      .resumeIdentityWithAssetLock('m', 'aa'.repeat(32), {
+        outPointTxid: 'ee'.repeat(32),
+        outPointVout: 0,
+        keySet: preparedKeySet(2),
+      })
+      .catch((reason: unknown) => reason);
+
+    // Rust's refusal and class, unchanged: this package checks nothing itself.
+    expect(error).toBeInstanceOf(api.DashSdkError);
+    expect(error).toMatchObject({
+      domain: 'wallet',
+      code: 115,
+      delivery: 'lockHeld',
+      heldAssetLock,
+      retryable: false,
+    });
+  });
 });
 
 /** A key set as `prepareNewIdentityKeys` returns it for `identityIndex`. */

@@ -33,7 +33,7 @@ export function MemoryExplorerScreen() {
     <>
       <Section
         title="Manager"
-        note="The wallet manager's own state. iOS only."
+        note="The wallet manager's own state."
       />
       <Action
         call="listWalletIdsAtomic"
@@ -73,37 +73,37 @@ export function MemoryExplorerScreen() {
       />
       <Action
         call="coreWalletState"
-        note="iOS only."
+        note="The session's wallet, in the Rust manager."
         run={() => coreWalletState(managerId, walletId)}
       />
       <Action
         call="identityWalletState"
-        note="iOS only."
+        note="The session's wallet, in the Rust manager."
         run={() => identityWalletState(managerId, walletId)}
       />
       <Action
         call="platformAddressProviderState"
-        note="iOS only."
+        note="The session's wallet, in the Rust manager."
         run={() => platformAddressProviderState(managerId, walletId)}
       />
       <Action
         call="trackedAssetLocksInMemory"
-        note="The asset locks the wallet holds in memory now. iOS only."
+        note="The asset locks the wallet holds in memory now."
         run={() => trackedAssetLocksInMemory(managerId, walletId)}
       />
       <Action
         call="instantSendLockTxids"
-        note="iOS only."
+        note="The session's wallet, in the Rust manager."
         run={() => instantSendLockTxids(managerId, walletId)}
       />
       <Action
         call="identityManagerOutOfWalletIds"
-        note="iOS only."
+        note="The session's wallet, in the Rust manager."
         run={() => identityManagerOutOfWalletIds(managerId, walletId)}
       />
       <Action
         call="identityManagerWalletIdentities"
-        note="iOS only."
+        note="The session's wallet, in the Rust manager."
         run={() => identityManagerWalletIdentities(managerId, walletId)}
       />
     </>

@@ -343,8 +343,7 @@ export interface TokenNameLocalization {
 
 /**
  * One change of a token's configuration (Swift `TokenConfigChange`, Kotlin
- * `TokenConfigChange`). The Kotlin SDK has only `maxSupply`: on Android
- * every other kind rejects with a `bridge` error.
+ * `TokenConfigChange`).
  *
  * - `maxSupply`: the new cap in raw units; `null` removes it.
  * - `marketplaceTradeMode`: `Tradeable` or `NotTradeable`.
@@ -623,9 +622,16 @@ export interface TokenHistoryKindIndexes {
 /** Arguments of {@link getIdentityTokenInfos}. */
 export interface GetIdentityTokenInfosArgs {
   identityId: IdentityId;
-  /** Omitted or `null`: every token. */
+  /**
+   * The tokens to read. Platform's query names the tokens it reads, so
+   * omitted or `null` is refused by the native layer under both SDKs.
+   */
   tokenIds?: Hex[] | null;
-  /** Passed to the Swift SDK, which does not use them today. */
+  /**
+   * Platform's query takes no page, so both platforms refuse either one
+   * given: iOS with the Swift SDK's `sdk` error (`invalidParameter`), Android
+   * with a `bridge` error, as the Kotlin call has neither.
+   */
   limit?: number | null;
   offset?: number | null;
 }
@@ -634,10 +640,8 @@ export interface GetIdentityTokenInfosArgs {
 export interface GetTokenPreProgrammedDistributionsArgs {
   tokenId: Hex;
   /**
-   * Unix milliseconds the page starts at. Omitted: the SDKs' default, `"0"`
-   * (no start). iOS takes the full unsigned 64-bit range. Android takes at
-   * most `"9223372036854775807"` (2^63 - 1), as the Kotlin SDK takes a signed
-   * `Long`, and rejects a larger value with a `bridge` error naming that limit.
+   * Unix milliseconds the page starts at, over the full unsigned 64-bit
+   * range. Omitted: the SDKs' default, `"0"` (no start).
    */
   startTimeMs?: UInt64String;
   /** The recipient within `startTimeMs` the page starts at. */
@@ -651,32 +655,32 @@ export interface GetTokenPreProgrammedDistributionsArgs {
 /** Arguments of {@link getGroupInfos}. */
 export interface GetGroupInfosArgs {
   contractId: Hex;
-  /** A whole number from 0 to 65535 (a `bridge` error otherwise). */
-  startAtGroupContractPosition?: number | null;
   /**
-   * Must be `true`; `false` is a `bridge` error. The Swift SDK takes the flag
-   * and does not pass it on, so it cannot leave the start group out.
+   * The group position the page starts at; omitted: the contract's first
+   * group. The SDK rejects one above 65535.
    */
+  startAtGroupContractPosition?: number | null;
+  /** Whether the start group belongs to the page; `false` reads the page after it. */
   startGroupContractPositionIncluded: boolean;
+  /**
+   * The most groups; the SDK rejects one above 65535. Omitted: each SDK's
+   * own default (100 in Swift, 0 in Kotlin, which is Platform's own).
+   */
   count?: number | null;
 }
 
 /** Arguments of {@link getGroupActions}. */
 export interface GetGroupActionsArgs {
   contractId: Hex;
-  /** A whole number from 0 to 65535 (a `bridge` error otherwise). */
+  /** The SDK rejects a position above 65535. */
   groupContractPosition: number;
   status: TokenGroupActionStatus;
   startActionId?: Hex | null;
-  /**
-   * Must be `true`; `false` is a `bridge` error. Both SDKs always include
-   * `startActionId` in the page: the Swift SDK takes the flag and does not
-   * pass it on, and the Kotlin call has none.
-   */
+  /** Whether `startActionId` belongs to the page; `false` reads the page after it. */
   startActionIdIncluded: boolean;
   /**
-   * A whole number from 0 to 65535 (a `bridge` error otherwise). Omitted:
-   * each SDK's own default (100 in Swift, 0 in Kotlin, which is Rust's own).
+   * The most actions; the SDK rejects one above 65535. Omitted: each SDK's
+   * own default (100 in Swift, 0 in Kotlin, which is Platform's own).
    */
   count?: number | null;
 }
@@ -684,7 +688,7 @@ export interface GetGroupActionsArgs {
 /** Arguments of {@link getGroupActionSigners}. */
 export interface GetGroupActionSignersArgs {
   contractId: Hex;
-  /** A whole number from 0 to 65535 (a `bridge` error otherwise). */
+  /** The SDK rejects a position above 65535. */
   groupContractPosition: number;
   status: TokenGroupActionStatus;
   actionId: Hex;
@@ -736,8 +740,7 @@ export function isIdentityTokenSyncRunning(managerId: ManagerId): Promise<boolea
 /**
  * Whether a sync pass is in flight.
  *
- * iOS: `isIdentityTokenSyncing()`. Android: not available, as the Kotlin SDK
- * has none.
+ * iOS: `isIdentityTokenSyncing()`. Android: `isIdentityTokenSyncing()`.
  */
 export function isIdentityTokenSyncing(managerId: ManagerId): Promise<boolean> {
   return call(() => NativeDashSdkTokens.isIdentityTokenSyncing(managerId));
@@ -746,8 +749,8 @@ export function isIdentityTokenSyncing(managerId: ManagerId): Promise<boolean> {
 /**
  * Sets the loop's interval; Rust clamps it to at least one second.
  *
- * iOS: `setIdentityTokenSyncInterval(seconds:)`. Android: not available, as
- * the Kotlin SDK has none.
+ * iOS: `setIdentityTokenSyncInterval(seconds:)`. Android:
+ * `setIdentityTokenSyncInterval(seconds)`.
  */
 export function setIdentityTokenSyncInterval(managerId: ManagerId, seconds: UInt64String): Promise<void> {
   return call(() => NativeDashSdkTokens.setIdentityTokenSyncInterval(managerId, seconds));
@@ -756,8 +759,8 @@ export function setIdentityTokenSyncInterval(managerId: ManagerId, seconds: UInt
 /**
  * Unix seconds of the identity's last completed pass; `"0"` before the first.
  *
- * iOS: `lastIdentityTokenSyncUnixSeconds(for:)`. Android: not available, as
- * the Kotlin SDK has none.
+ * iOS: `lastIdentityTokenSyncUnixSeconds(for:)`. Android:
+ * `lastIdentityTokenSyncUnixSeconds(identityId)`.
  */
 export function lastIdentityTokenSyncUnixSeconds(managerId: ManagerId, identityId: IdentityId): Promise<UInt64String> {
   return call(() => NativeDashSdkTokens.lastIdentityTokenSyncUnixSeconds(managerId, identityId));
@@ -793,8 +796,8 @@ export function registerIdentityForTokenSync(
 /**
  * Removes the identity from the sync registry.
  *
- * iOS: `unregisterIdentityForTokenSync(identityId:)`. Android: not
- * available, as the Kotlin SDK has none (register it with no tokens).
+ * iOS: `unregisterIdentityForTokenSync(identityId:)`. Android:
+ * `unregisterIdentityForTokenSync(identityId)`.
  */
 export function unregisterIdentityForTokenSync(managerId: ManagerId, identityId: IdentityId): Promise<void> {
   return call(() => NativeDashSdkTokens.unregisterIdentityForTokenSync(managerId, identityId));
@@ -805,7 +808,7 @@ export function unregisterIdentityForTokenSync(managerId: ManagerId, identityId:
  * nothing for one that is not.
  *
  * iOS: `updateWatchedTokensForTokenSync(identityId:tokenIds:)`. Android:
- * not available, as the Kotlin SDK has none.
+ * `updateWatchedTokensForTokenSync(identityId, tokenIds)`.
  */
 export function updateWatchedTokensForTokenSync(
   managerId: ManagerId,
@@ -818,8 +821,8 @@ export function updateWatchedTokensForTokenSync(
 /**
  * The sync's cached rows of one identity, or `null` when it has none.
  *
- * iOS: `identityTokenSyncState(for:)`. Android: not available, as the
- * Kotlin SDK has none.
+ * iOS: `identityTokenSyncState(for:)`. Android:
+ * `identityTokenSyncState(identityId)`.
  */
 export function identityTokenSyncState(
   managerId: ManagerId,
@@ -831,8 +834,7 @@ export function identityTokenSyncState(
 /**
  * The sync's cached rows of every identity.
  *
- * iOS: `allIdentityTokenSyncRows()`. Android: not available, as the Kotlin
- * SDK has none.
+ * iOS: `allIdentityTokenSyncRows()`. Android: `allIdentityTokenSyncRows()`.
  */
 export function allIdentityTokenSyncRows(managerId: ManagerId): Promise<IdentityTokenSyncRow[]> {
   return call(() => NativeDashSdkTokens.allIdentityTokenSyncRows(managerId));
@@ -869,16 +871,14 @@ export function storedTokenBalances(managerId: ManagerId, identityId: IdentityId
  * The token history rows the SDK stores for one token row
  * ({@link StoredToken.rowId}) on the manager's network, read only.
  *
- * Neither SDK's stored-history query is scoped to a network (history rows
- * carry none), so native returns the rows only when the token row's contract
- * is on the manager's network, the network {@link storedTokens} selects by;
- * a token row of another network gives no rows.
+ * Each SDK's network-scoped stored-history query returns the rows only
+ * when the token row's contract is on the manager's network, the network
+ * {@link storedTokens} selects by; a token row of another network gives no
+ * rows.
  *
- * iOS: the `PersistentTokenHistoryEvent` rows of the token whose
- * `token.dataContract.networkRaw` is the network. Android:
- * `TokenDao.observeHistoryByToken(tokenId)`, first value, when the token row
- * (`TokenDao.getTokenById`) has its contract (`DataContractDao.getById`) on
- * the network.
+ * iOS: `PersistentTokenHistoryEvent.historyFetchDescriptor(tokenRowId:network:)`.
+ * Android: `TokenDao.observeHistoryByTokenOnNetwork(tokenId, networkRaw)`,
+ * first value.
  */
 export function storedTokenHistoryEvents(managerId: ManagerId, tokenRowId: Hex): Promise<StoredTokenHistoryEvent[]> {
   return call(() => NativeDashSdkTokens.storedTokenHistoryEvents(managerId, tokenRowId));
@@ -1022,8 +1022,7 @@ export function tokenSetPrice(managerId: ManagerId, walletId: WalletId, args: To
 /**
  * Sets a tiered direct-purchase price.
  *
- * iOS: `tokenSetPriceTiers(...)`. Android: not available, as the Kotlin SDK
- * has no price tiers.
+ * iOS: `tokenSetPriceTiers(...)`. Android: `tokens.setPriceTiers(...)`.
  */
 export function tokenSetPriceTiers(
   managerId: ManagerId,
@@ -1045,9 +1044,7 @@ export function tokenPurchase(managerId: ManagerId, walletId: WalletId, args: To
 
 /**
  * Changes one item of the token's configuration and resolves with what the
- * update did. On Android only `maxSupply` changes: every other kind rejects
- * with a `bridge` error, as the Kotlin SDK's `TokenConfigChange` has only
- * `MaxSupply`.
+ * update did.
  *
  * iOS: `tokenUpdateConfig(identityId:contractId:tokenPosition:change:publicNote:groupAction:signer:)`.
  * Android: `tokens.updateConfig(...)`.
@@ -1067,8 +1064,7 @@ export function tokenUpdateConfig(
  * who did not propose it.
  *
  * iOS: `tokenUpdateConfig(identityId:contractId:tokenPosition:proposedChange:publicNote:groupPosition:actionId:signer:)`.
- * Android: not available, as the Kotlin SDK cannot send a proposed change
- * back.
+ * Android: `tokens.updateConfig(..., proposedChange, ..., groupPosition, actionId, ...)`.
  */
 export function tokenCoSignConfigUpdate(
   managerId: ManagerId,
@@ -1086,8 +1082,9 @@ export function tokenCoSignConfigUpdate(
  * empty map stores nothing.
  *
  * iOS: `SDK.persistProvenTokenBalances(contractId:tokenPosition:tokenRelationshipKey:balances:in:)`
- * with the manager's main model context. Android: not available, as the
- * Kotlin SDK has none (the identity token sync stores balances there).
+ * with the manager's main model context. Android:
+ * `Sdk.persistProvenTokenBalances(database, contractId, tokenPosition, tokenRowId, balances)`
+ * with the manager's database.
  */
 export function persistProvenTokenBalances(managerId: ManagerId, args: PersistProvenTokenBalancesArgs): Promise<void> {
   return call(() => NativeDashSdkTokens.persistProvenTokenBalances(managerId, args));
@@ -1135,7 +1132,7 @@ export function tokenGroupActionSigners(
  * One page of the token's events of one kind, newest first.
  *
  * iOS: `ManagedPlatformWallet.tokenHistory(tokenId:kind:startAfter:limit:)`.
- * Android: not available, as the Kotlin SDK has no token history.
+ * Android: `ManagedPlatformWallet.tokens.history(tokenId, kind, startAfter, limit)`.
  */
 export function tokenHistory(
   managerId: ManagerId,
@@ -1150,7 +1147,7 @@ export function tokenHistory(
  * (`actor`) or that name it (`subject`), newest first.
  *
  * iOS: `tokenHistory(tokenId:kind:role:identityId:startAfter:limit:)`.
- * Android: not available, as the Kotlin SDK has no token history.
+ * Android: `tokens.history(tokenId, kind, role, identityId, startAfter, limit)`.
  */
 export function tokenHistoryByIdentity(
   managerId: ManagerId,
@@ -1163,8 +1160,8 @@ export function tokenHistoryByIdentity(
 /**
  * One page of the token's pauses or resumptions, newest first.
  *
- * iOS: `tokenEmergencyActionHistory(...)`. Android: not available, as the
- * Kotlin SDK has no token history.
+ * iOS: `tokenEmergencyActionHistory(...)`. Android:
+ * `tokens.emergencyActionHistory(...)`.
  */
 export function tokenEmergencyActionHistory(
   managerId: ManagerId,
@@ -1179,8 +1176,8 @@ export function tokenEmergencyActionHistory(
 /**
  * One page of the updates of one configuration item, newest first.
  *
- * iOS: `tokenConfigUpdateHistory(...)`. Android: not available, as the
- * Kotlin SDK has no token history.
+ * iOS: `tokenConfigUpdateHistory(...)`. Android:
+ * `tokens.configUpdateHistory(...)`.
  */
 export function tokenConfigUpdateHistory(
   managerId: ManagerId,
@@ -1196,7 +1193,7 @@ export function tokenConfigUpdateHistory(
  * Which history reads have an index for `kind`: Rust's answer.
  *
  * iOS: `TokenHistoryKind.isIndexedByDate()` and `isIndexed(byIdentityAs:)`.
- * Android: not available, as the Kotlin SDK has no token history.
+ * Android: `TokenHistoryKind.isIndexedByDate()` and `isIndexedByIdentity(role)`.
  */
 export function tokenHistoryKindIndexes(kind: TokenHistoryKind): Promise<TokenHistoryKindIndexes> {
   return call(() => NativeDashSdkTokens.tokenHistoryKindIndexes(kind));
@@ -1226,8 +1223,10 @@ export function getIdentityTokenBalances(
  * Several identities' balances of one token, as JSON text: an object of
  * base58 identity id to balance.
  *
- * iOS: `SDK.getIdentitiesTokenBalances(identityIds:tokenId:)`. Android: not
- * available, as the Kotlin SDK has none.
+ * iOS: `SDK.getIdentitiesTokenBalances(identityIds:tokenId:)`, which leaves out
+ * identities that never held the token. Android:
+ * `tokenQueries.identitiesTokenBalances(identityIds, tokenId)`, Rust's text,
+ * with `null` for them.
  */
 export function getIdentitiesTokenBalances(
   managerId: ManagerId,
@@ -1241,7 +1240,8 @@ export function getIdentitiesTokenBalances(
  * The identity's token infos (frozen or not), as JSON text.
  *
  * iOS: `SDK.getIdentityTokenInfos(identityId:tokenIds:limit:offset:)`.
- * Android: not available, as the Kotlin SDK has none.
+ * Android: `tokenQueries.identityTokenInfos(identityId, tokenIds)`. Both
+ * refuse a `limit` or `offset` (see {@link GetIdentityTokenInfosArgs.limit}).
  */
 export function getIdentityTokenInfos(managerId: ManagerId, args: GetIdentityTokenInfosArgs): Promise<string | null> {
   return call(() => NativeDashSdkTokens.getIdentityTokenInfos(managerId, args));
@@ -1250,8 +1250,8 @@ export function getIdentityTokenInfos(managerId: ManagerId, args: GetIdentityTok
 /**
  * Several identities' infos of one token, as JSON text.
  *
- * iOS: `SDK.getIdentitiesTokenInfos(identityIds:tokenId:)`. Android: not
- * available, as the Kotlin SDK has none.
+ * iOS: `SDK.getIdentitiesTokenInfos(identityIds:tokenId:)`. Android:
+ * `tokenQueries.identitiesTokenInfos(identityIds, tokenId)`.
  */
 export function getIdentitiesTokenInfos(
   managerId: ManagerId,
@@ -1310,10 +1310,7 @@ export function getTokenTotalSupply(managerId: ManagerId, tokenId: Hex): Promise
  * array of `{ timestamp, distributions: [{ recipient_id, amount }] }`.
  *
  * iOS: `SDK.getTokenPreProgrammedDistributions(...)`. Android:
- * `tokenQueries.preProgrammedDistributions(...)`, whose `startTimeMs` is a
- * signed `Long`: a `startTimeMs` above `"9223372036854775807"` (2^63 - 1)
- * rejects with a `bridge` error on Android, while iOS takes the full
- * unsigned 64-bit range.
+ * `tokenQueries.preProgrammedDistributions(...)`.
  */
 export function getTokenPreProgrammedDistributions(
   managerId: ManagerId,
@@ -1324,8 +1321,8 @@ export function getTokenPreProgrammedDistributions(
 
 /**
  * The group at `groupContractPosition` of the contract (required power and
- * members), as JSON text. `groupContractPosition` is a whole number from 0
- * to 65535 (a `bridge` error otherwise).
+ * members), as JSON text. The SDK rejects a `groupContractPosition` above
+ * 65535.
  *
  * iOS: `SDK.getGroupInfo(contractId:groupContractPosition:)`. Android:
  * `Sdk.groups.info(contractId, groupContractPosition)`.
@@ -1339,11 +1336,13 @@ export function getGroupInfo(
 }
 
 /**
- * The contract's groups, as JSON text.
+ * One page of the contract's groups, as JSON text: an array of
+ * `{ group_contract_position, required_power, members: [{ id, power }] }`
+ * in ascending position.
  *
- * iOS: `SDK.getGroupInfos(...)`, which today always answers `[]`: its FFI
- * call `dash_sdk_group_get_infos` takes no contract id and returns no
- * groups. Android: not available, as the Kotlin SDK has none.
+ * `[]` when the page holds no group.
+ *
+ * iOS: `SDK.getGroupInfos(...)`. Android: `Sdk.groups.infos(...)`.
  */
 export function getGroupInfos(managerId: ManagerId, args: GetGroupInfosArgs): Promise<string | null> {
   return call(() => NativeDashSdkTokens.getGroupInfos(managerId, args));

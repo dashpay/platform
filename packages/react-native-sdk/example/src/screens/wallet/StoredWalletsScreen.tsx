@@ -4,7 +4,8 @@
  * which the reference apps offer to recover (create the wallet again from
  * it) or delete after a reinstall. Finding orphans and the recover and
  * delete steps are app logic (`walletLogic.ts`); on iOS they also read and
- * delete the Swift SDK's Keychain metadata, which Android does not have.
+ * delete the wallet metadata, as SwiftExampleApp does (KotlinExampleApp
+ * keeps none).
  *
  * Deleting a mnemonic cannot be undone, so the orphan list is shown only
  * from two reads that succeeded for the session's current manager (a list

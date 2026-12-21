@@ -156,6 +156,7 @@ export const cases: ForwardCase[] = [
     '{"balance":18446744073709551615}',
     'the Kotlin SDK JSON text',
   ),
+  forward('getPrefundedSpecializedBalance', [M, ownerId], 'getPrefundedSpecializedBalance', [M, ownerId], null, 'none'),
   forward(
     'getRecentStateTransitionStatus',
     [M, transitionHash],

@@ -148,6 +148,14 @@ export const cases: ForwardCase[] = [
     [M, { contractId: B58, documentType: 'domain', where: '[["normalizedLabel","startsWith","al"]]', limit: 5 }],
     DOCUMENTS_JSON,
   ),
+  forward(
+    'queryDocuments',
+    [M, { contractId: B58, documentType: 'domain', orderBy: '[["$createdAt","asc"]]', limit: 5, startAfter: DOC }],
+    'queryDocuments',
+    [M, { contractId: B58, documentType: 'domain', orderBy: '[["$createdAt","asc"]]', limit: 5, startAfter: DOC }],
+    DOCUMENTS_JSON,
+    'the next page, ordered with no where',
+  ),
   forward('fetchDocument', [M, B58, 'domain', DOC], 'fetchDocument', [M, B58, 'domain', DOC], '{"$id":"x"}'),
   forward(
     'fetchDocumentHistory',

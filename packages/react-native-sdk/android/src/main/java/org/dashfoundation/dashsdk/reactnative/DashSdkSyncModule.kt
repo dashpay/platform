@@ -3,6 +3,11 @@ package org.dashfoundation.dashsdk.reactnative
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReadableMap
+import org.dashfoundation.dashsdk.wallet.lastShieldedSyncUnixSeconds
+import org.dashfoundation.dashsdk.wallet.masternodeProTxHashes
+import org.dashfoundation.dashsdk.wallet.masternodeWithdraw
+import org.dashfoundation.dashsdk.wallet.masternodeWithdrawalKeys
+import org.dashfoundation.dashsdk.wallet.masternodes
 
 /**
  * The sync area's module, `DashSdkSync`: the codegen spec of
@@ -11,9 +16,7 @@ import com.facebook.react.bridge.ReadableMap
  * Every call reads its arguments, makes one Kotlin SDK call in
  * [ModuleCalls.run] and converts the result ([SyncResults]). A call that
  * names a manager also starts forwarding that manager's sync events, once
- * ([SyncObservers]). The masternode calls and two status reads have no
- * Kotlin SDK method: they read their arguments, then reject with a `bridge`
- * error ([Unavailable]).
+ * ([SyncObservers]).
  */
 class DashSdkSyncModule(reactContext: ReactApplicationContext) : NativeDashSdkSyncSpec(reactContext) {
 
@@ -128,10 +131,9 @@ class DashSdkSyncModule(reactContext: ReactApplicationContext) : NativeDashSdkSy
         syncManager(managerId).isPlatformAddressSyncing()
     }
 
-    /** `PlatformWalletManager.syncPlatformAddressNow()`. */
+    /** `PlatformWalletManager.syncPlatformAddressNow()`: the pass's id, `"0"` when none ran. */
     override fun syncPlatformAddressNow(managerId: String?, promise: Promise) = calls.run(promise) {
-        syncManager(managerId).syncPlatformAddressNow()
-        null
+        Marshal.decimal(syncManager(managerId).syncPlatformAddressNow())
     }
 
     /** `PlatformWalletManager.resetPlatformAddressSyncState()`; no stored row is changed. */
@@ -145,12 +147,9 @@ class DashSdkSyncModule(reactContext: ReactApplicationContext) : NativeDashSdkSy
         Marshal.decimal(syncManager(managerId).lastPlatformAddressSyncUnixSeconds())
     }
 
-    /** Not available: the Kotlin SDK keeps no last pass. The argument is still read first, as on iOS. */
+    /** `PlatformWalletManager.lastPlatformAddressSyncEvent`'s current value; `null` before a pass. */
     override fun lastPlatformAddressSyncEvent(managerId: String?, promise: Promise) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
-        throw BridgeException(
-            Unavailable.onAndroid("lastPlatformAddressSyncEvent", "PlatformWalletManager.lastPlatformAddressSyncEvent"),
-        )
+        syncManager(managerId).lastPlatformAddressSyncEvent.value?.let { map(SyncResults.platformAddressSyncEvent(it)) }
     }
 
     // ── DashPay sync status ────────────────────────────────────────────
@@ -182,12 +181,9 @@ class DashSdkSyncModule(reactContext: ReactApplicationContext) : NativeDashSdkSy
         syncManager(managerId).isShieldedSyncing()
     }
 
-    /** Not available: the Kotlin SDK has no last shielded sync read. The argument is still read first, as on iOS. */
+    /** `PlatformWalletManager.lastShieldedSyncUnixSeconds()`. */
     override fun lastShieldedSyncUnixSeconds(managerId: String?, promise: Promise) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
-        throw BridgeException(
-            Unavailable.onAndroid("lastShieldedSyncUnixSeconds", "PlatformWalletManager.lastShieldedSyncUnixSeconds"),
-        )
+        Marshal.decimal(syncManager(managerId).lastShieldedSyncUnixSeconds())
     }
 
     /** `PlatformWalletManager.clearShieldedStorage()`; the Kotlin SDK deletes the stored shielded rows. */
@@ -196,14 +192,15 @@ class DashSdkSyncModule(reactContext: ReactApplicationContext) : NativeDashSdkSy
         null
     }
 
-    // ── Masternodes (not available: the Kotlin SDK has no masternode calls) ──
+    // ── Masternodes ────────────────────────────────────────────────────
 
+    /** `PlatformWalletManager.masternodes(walletId)`. */
     override fun masternodes(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
-        walletIdBytes(walletId)
-        throw BridgeException(Unavailable.onAndroid("masternodes", "PlatformWalletManager.masternodes"))
+        val wallet = walletIdBytes(walletId)
+        array(syncManager(managerId).masternodes(wallet).map(SyncResults::masternode))
     }
 
+    /** `PlatformWalletManager.masternodeWithdrawalKeys(walletId, proTxHash, ownerKeyIndexHint)`. */
     override fun masternodeWithdrawalKeys(
         managerId: String?,
         walletId: String?,
@@ -211,15 +208,17 @@ class DashSdkSyncModule(reactContext: ReactApplicationContext) : NativeDashSdkSy
         ownerKeyIndexHint: Double?,
         promise: Promise,
     ) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
-        walletIdBytes(walletId)
-        proTxHashBytes(proTxHash)
-        ownerKeyIndexHint?.let { Marshal.count(it, "ownerKeyIndexHint") }
-        throw BridgeException(
-            Unavailable.onAndroid("masternodeWithdrawalKeys", "PlatformWalletManager.masternodeWithdrawalKeys"),
-        )
+        val wallet = walletIdBytes(walletId)
+        val proTx = proTxHashBytes(proTxHash)
+        val hint = ownerKeyIndexHint?.let { Marshal.uint(it, "ownerKeyIndexHint").toLong() }
+        map(SyncResults.withdrawalKeys(syncManager(managerId).masternodeWithdrawalKeys(wallet, proTx, hint)))
     }
 
+    /**
+     * `PlatformWalletManager.masternodeWithdraw(walletId, proTxHash, amountCredits,
+     * signingKey, destinationAddress, ownerKeyIndexHint)`, signed through the
+     * manager's mnemonic resolver; the identity's remaining balance.
+     */
     override fun masternodeWithdraw(
         managerId: String?,
         walletId: String?,
@@ -227,24 +226,31 @@ class DashSdkSyncModule(reactContext: ReactApplicationContext) : NativeDashSdkSy
         args: ReadableMap?,
         promise: Promise,
     ) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
-        walletIdBytes(walletId)
-        proTxHashBytes(proTxHash)
+        val wallet = walletIdBytes(walletId)
+        val proTx = proTxHashBytes(proTxHash)
         val withdraw = Args.of(args, "args")
-        withdraw.decimal("amount")
-        SyncArgs.signingKey(withdraw.string("signingKey"), "args.signingKey")
-        withdraw.optString("destinationAddress")
-        withdraw.optCount("ownerKeyIndexHint")
-        throw BridgeException(Unavailable.onAndroid("masternodeWithdraw", "PlatformWalletManager.masternodeWithdraw"))
+        val amount = withdraw.decimal("amount")
+        val signingKey = SyncArgs.signingKey(withdraw.string("signingKey"), "args.signingKey")
+        val destination = withdraw.optString("destinationAddress")
+        val hint = withdraw.optNumber("ownerKeyIndexHint")?.let {
+            Marshal.uint(it, "args.ownerKeyIndexHint").toLong()
+        }
+        val remaining = syncManager(managerId).masternodeWithdraw(
+            walletId = wallet,
+            proTxHash = proTx,
+            amountCredits = amount,
+            signingKey = signingKey,
+            destinationAddress = destination,
+            ownerKeyIndexHint = hint,
+        )
+        Marshal.decimal(remaining)
     }
 
+    /** `PlatformWalletManager.masternodeProTxHashes(votingKeyId)`. */
     override fun masternodeProTxHashes(managerId: String?, votingKeyId: String?, promise: Promise) =
         calls.run(promise) {
-            Marshal.present(managerId, "managerId")
-            Marshal.bytes(Marshal.present(votingKeyId, "votingKeyId"), "votingKeyId", VOTING_KEY_ID_LENGTH)
-            throw BridgeException(
-                Unavailable.onAndroid("masternodeProTxHashes", "PlatformWalletManager.masternodeProTxHashes"),
-            )
+            val key = Marshal.bytes(Marshal.present(votingKeyId, "votingKeyId"), "votingKeyId", VOTING_KEY_ID_LENGTH)
+            array(syncManager(managerId).masternodeProTxHashes(key).map(Marshal::hex))
         }
 
     private fun proTxHashBytes(hex: String?) =

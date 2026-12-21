@@ -8,6 +8,12 @@ import org.dashfoundation.dashsdk.funding.ShieldedProver
 import org.dashfoundation.dashsdk.wallet.WalletDrainRules
 import org.dashfoundation.dashsdk.wallet.WithdrawalFees
 import org.dashfoundation.dashsdk.wallet.shieldedFundFromWalletDrain
+import org.dashfoundation.dashsdk.wallet.shieldedTokenBurnFromPoolFromIdentity
+import org.dashfoundation.dashsdk.wallet.shieldedTokenMintToPoolFromIdentity
+import org.dashfoundation.dashsdk.wallet.shieldedTokenPurchaseToPoolFromIdentity
+import org.dashfoundation.dashsdk.wallet.shieldedTokenShieldFromIdentity
+import org.dashfoundation.dashsdk.wallet.shieldedTokenTransferFromIdentity
+import org.dashfoundation.dashsdk.wallet.shieldedTokenUnshieldFromIdentity
 import org.dashfoundation.dashsdk.wallet.shieldedWalletDrainPreview
 import org.dashfoundation.dashsdk.wallet.shieldedWalletDrainStatus
 
@@ -17,10 +23,8 @@ import org.dashfoundation.dashsdk.wallet.shieldedWalletDrainStatus
  *
  * Each call reads every argument first ([ShieldedArgs] for an object
  * argument), then makes one call on the manager's `PlatformWalletManager`
- * (the drain calls are its extension functions), which holds its own
- * signers and mnemonic resolver. The calls only the Swift SDK has read their
- * arguments as iOS does and then reject with a `bridge` error
- * ([Unavailable.onAndroid]).
+ * (the drain and identity-funded token pool calls are its extension
+ * functions), which holds its own signers and mnemonic resolver.
  */
 class DashSdkShieldedModule(reactContext: ReactApplicationContext) : NativeDashSdkShieldedSpec(reactContext) {
 
@@ -161,9 +165,9 @@ class DashSdkShieldedModule(reactContext: ReactApplicationContext) : NativeDashS
     // ── Funding the pool from Core ─────────────────────────────────────
 
     /**
-     * `PlatformWalletManager.shieldedFundFromAssetLock(walletId, recipientRaw43, amountDuffs, fundingAccountIndex, surplusOutput)`.
-     * The Kotlin SDK reports no built lock, so no `shieldedAssetLockBuilt`
-     * event is sent; `operationId` is read for its type only.
+     * `PlatformWalletManager.shieldedFundFromAssetLock(walletId, recipientRaw43, amountDuffs, fundingAccountIndex, surplusOutput, onAssetLockBuilt)`.
+     * The built lock's outpoint is sent as a `shieldedAssetLockBuilt` event,
+     * from the SDK's worker thread before the lock is stored or sent.
      */
     override fun shieldedFundFromAssetLock(managerId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
@@ -173,13 +177,17 @@ class DashSdkShieldedModule(reactContext: ReactApplicationContext) : NativeDashS
             val amountDuffs = given.decimal("amountDuffs")
             val recipient = given.hex("recipient", ByteLength.SHIELDED_ADDRESS)
             val surplus = given.optBytes("surplusOutput")
-            given.optString("operationId")
+            val operationId = given.optString("operationId")
+            val id = Marshal.present(managerId, "managerId")
             manager(managerId).shieldedFundFromAssetLock(
                 walletId = walletId,
                 recipientRaw43 = recipient,
                 amountDuffs = amountDuffs,
                 fundingAccountIndex = fundingAccount,
                 surplusOutput = surplus,
+                onAssetLockBuilt = { outPoint ->
+                    events.emit(ShieldedMarshal.assetLockBuiltEvent(id, walletId, operationId, outPoint))
+                },
             )
             null
         }
@@ -437,107 +445,138 @@ class DashSdkShieldedModule(reactContext: ReactApplicationContext) : NativeDashS
             null
         }
 
-    /** Not available: the Kotlin SDK has no `shieldedTokenTransferFromIdentity`. The arguments are read first, as on iOS. */
+    /** `PlatformWalletManager.shieldedTokenTransferFromIdentity(walletId, identityId, contractId, tokenPosition, recipientRaw43, amount, account)`. */
     override fun shieldedTokenTransferFromIdentity(managerId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
-            Marshal.present(managerId, "managerId")
             val given = argsOf(args)
-            given.hex("walletId", ByteLength.WALLET_ID)
-            given.count("account")
-            given.hex("identityId", ByteLength.IDENTITY_ID)
-            given.hex("contractId", ByteLength.IDENTITY_ID)
-            given.count("tokenPosition")
-            given.hex("recipient", ByteLength.SHIELDED_ADDRESS)
-            given.ulong("amount")
-            throw BridgeException(
-                Unavailable.onAndroid("shieldedTokenTransferFromIdentity", "shieldedTokenTransferFromIdentity"),
+            val walletId = given.hex("walletId", ByteLength.WALLET_ID)
+            val account = given.count("account")
+            val identity = given.hex("identityId", ByteLength.IDENTITY_ID)
+            val contract = given.hex("contractId", ByteLength.IDENTITY_ID)
+            val position = given.count("tokenPosition")
+            val recipient = given.hex("recipient", ByteLength.SHIELDED_ADDRESS)
+            val amount = given.ulong("amount")
+            manager(managerId).shieldedTokenTransferFromIdentity(
+                walletId = walletId,
+                identityId = identity,
+                contractId = contract,
+                tokenPosition = position,
+                recipientRaw43 = recipient,
+                amount = amount,
+                account = account,
             )
+            null
         }
 
-    /** Not available: the Kotlin SDK has no `shieldedTokenUnshieldFromIdentity`. The arguments are read first, as on iOS. */
+    /** `PlatformWalletManager.shieldedTokenUnshieldFromIdentity(walletId, identityId, contractId, tokenPosition, recipientIdentityId, amount, account)`. */
     override fun shieldedTokenUnshieldFromIdentity(managerId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
-            Marshal.present(managerId, "managerId")
             val given = argsOf(args)
-            given.hex("walletId", ByteLength.WALLET_ID)
-            given.count("account")
-            given.hex("identityId", ByteLength.IDENTITY_ID)
-            given.hex("contractId", ByteLength.IDENTITY_ID)
-            given.count("tokenPosition")
-            given.hex("recipientIdentityId", ByteLength.IDENTITY_ID)
-            given.ulong("amount")
-            throw BridgeException(
-                Unavailable.onAndroid("shieldedTokenUnshieldFromIdentity", "shieldedTokenUnshieldFromIdentity"),
+            val walletId = given.hex("walletId", ByteLength.WALLET_ID)
+            val account = given.count("account")
+            val identity = given.hex("identityId", ByteLength.IDENTITY_ID)
+            val contract = given.hex("contractId", ByteLength.IDENTITY_ID)
+            val position = given.count("tokenPosition")
+            val recipient = given.hex("recipientIdentityId", ByteLength.IDENTITY_ID)
+            val amount = given.ulong("amount")
+            manager(managerId).shieldedTokenUnshieldFromIdentity(
+                walletId = walletId,
+                identityId = identity,
+                contractId = contract,
+                tokenPosition = position,
+                recipientIdentityId = recipient,
+                amount = amount,
+                account = account,
             )
+            null
         }
 
-    /** Not available: the Kotlin SDK has no `shieldedTokenBurnFromPoolFromIdentity`. The arguments are read first, as on iOS. */
+    /** `PlatformWalletManager.shieldedTokenBurnFromPoolFromIdentity(walletId, identityId, contractId, tokenPosition, amount, account)`. */
     override fun shieldedTokenBurnFromPoolFromIdentity(managerId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
-            Marshal.present(managerId, "managerId")
             val given = argsOf(args)
-            given.hex("walletId", ByteLength.WALLET_ID)
-            given.count("account")
-            given.hex("identityId", ByteLength.IDENTITY_ID)
-            given.hex("contractId", ByteLength.IDENTITY_ID)
-            given.count("tokenPosition")
-            given.ulong("amount")
-            throw BridgeException(
-                Unavailable.onAndroid("shieldedTokenBurnFromPoolFromIdentity", "shieldedTokenBurnFromPoolFromIdentity"),
+            val walletId = given.hex("walletId", ByteLength.WALLET_ID)
+            val account = given.count("account")
+            val identity = given.hex("identityId", ByteLength.IDENTITY_ID)
+            val contract = given.hex("contractId", ByteLength.IDENTITY_ID)
+            val position = given.count("tokenPosition")
+            val amount = given.ulong("amount")
+            manager(managerId).shieldedTokenBurnFromPoolFromIdentity(
+                walletId = walletId,
+                identityId = identity,
+                contractId = contract,
+                tokenPosition = position,
+                amount = amount,
+                account = account,
             )
+            null
         }
 
-    /** Not available: the Kotlin SDK has no `shieldedTokenShieldFromIdentity`. The arguments are read first, as on iOS. */
+    /** `PlatformWalletManager.shieldedTokenShieldFromIdentity(walletId, identityId, contractId, tokenPosition, amount, shieldedAccount)`: the identity's proved token balance. */
     override fun shieldedTokenShieldFromIdentity(managerId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
-            Marshal.present(managerId, "managerId")
             val given = argsOf(args)
-            given.hex("walletId", ByteLength.WALLET_ID)
-            given.count("shieldedAccount")
-            given.hex("identityId", ByteLength.IDENTITY_ID)
-            given.hex("contractId", ByteLength.IDENTITY_ID)
-            given.count("tokenPosition")
-            given.ulong("amount")
-            throw BridgeException(
-                Unavailable.onAndroid("shieldedTokenShieldFromIdentity", "shieldedTokenShieldFromIdentity"),
+            val walletId = given.hex("walletId", ByteLength.WALLET_ID)
+            val shieldedAccount = given.count("shieldedAccount")
+            val identity = given.hex("identityId", ByteLength.IDENTITY_ID)
+            val contract = given.hex("contractId", ByteLength.IDENTITY_ID)
+            val position = given.count("tokenPosition")
+            val amount = given.ulong("amount")
+            val balance = manager(managerId).shieldedTokenShieldFromIdentity(
+                walletId = walletId,
+                identityId = identity,
+                contractId = contract,
+                tokenPosition = position,
+                amount = amount,
+                shieldedAccount = shieldedAccount,
             )
+            balance.toString()
         }
 
-    /** Not available: the Kotlin SDK has no `shieldedTokenPurchaseToPoolFromIdentity`. The arguments are read first, as on iOS. */
+    /** `PlatformWalletManager.shieldedTokenPurchaseToPoolFromIdentity(walletId, identityId, contractId, tokenPosition, tokenCount, totalAgreedPrice, shieldedAccount)`. */
     override fun shieldedTokenPurchaseToPoolFromIdentity(managerId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
-            Marshal.present(managerId, "managerId")
             val given = argsOf(args)
-            given.hex("walletId", ByteLength.WALLET_ID)
-            given.count("shieldedAccount")
-            given.hex("identityId", ByteLength.IDENTITY_ID)
-            given.hex("contractId", ByteLength.IDENTITY_ID)
-            given.count("tokenPosition")
-            given.ulong("tokenCount")
-            given.ulong("totalAgreedPrice")
-            throw BridgeException(
-                Unavailable.onAndroid(
-                    "shieldedTokenPurchaseToPoolFromIdentity",
-                    "shieldedTokenPurchaseToPoolFromIdentity",
-                ),
+            val walletId = given.hex("walletId", ByteLength.WALLET_ID)
+            val shieldedAccount = given.count("shieldedAccount")
+            val identity = given.hex("identityId", ByteLength.IDENTITY_ID)
+            val contract = given.hex("contractId", ByteLength.IDENTITY_ID)
+            val position = given.count("tokenPosition")
+            val count = given.ulong("tokenCount")
+            val price = given.ulong("totalAgreedPrice")
+            manager(managerId).shieldedTokenPurchaseToPoolFromIdentity(
+                walletId = walletId,
+                identityId = identity,
+                contractId = contract,
+                tokenPosition = position,
+                tokenCount = count,
+                totalAgreedPrice = price,
+                shieldedAccount = shieldedAccount,
             )
+            null
         }
 
-    /** Not available: the Kotlin SDK has no `shieldedTokenMintToPoolFromIdentity`. The arguments are read first, as on iOS. */
+    /** `PlatformWalletManager.shieldedTokenMintToPoolFromIdentity(walletId, identityId, contractId, tokenPosition, amount, publicNote, shieldedAccount)`. */
     override fun shieldedTokenMintToPoolFromIdentity(managerId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
-            Marshal.present(managerId, "managerId")
             val given = argsOf(args)
-            given.hex("walletId", ByteLength.WALLET_ID)
-            given.count("shieldedAccount")
-            given.hex("identityId", ByteLength.IDENTITY_ID)
-            given.hex("contractId", ByteLength.IDENTITY_ID)
-            given.count("tokenPosition")
-            given.ulong("amount")
-            given.optString("publicNote")
-            throw BridgeException(
-                Unavailable.onAndroid("shieldedTokenMintToPoolFromIdentity", "shieldedTokenMintToPoolFromIdentity"),
+            val walletId = given.hex("walletId", ByteLength.WALLET_ID)
+            val shieldedAccount = given.count("shieldedAccount")
+            val identity = given.hex("identityId", ByteLength.IDENTITY_ID)
+            val contract = given.hex("contractId", ByteLength.IDENTITY_ID)
+            val position = given.count("tokenPosition")
+            val amount = given.ulong("amount")
+            val note = given.optString("publicNote")
+            manager(managerId).shieldedTokenMintToPoolFromIdentity(
+                walletId = walletId,
+                identityId = identity,
+                contractId = contract,
+                tokenPosition = position,
+                amount = amount,
+                publicNote = note,
+                shieldedAccount = shieldedAccount,
             )
+            null
         }
 
     companion object {

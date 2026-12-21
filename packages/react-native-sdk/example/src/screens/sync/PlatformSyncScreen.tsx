@@ -7,9 +7,9 @@
  * `platformAddressSyncCompleted` events and by the results of the reads
  * below, for the session's manager only (it starts over when that manager
  * changes or is closed here). It lists the wallets of the last pass that
- * ended: a pass's wallet results are collected while it runs and replace the
- * list when it completes, so a wallet missing from a later pass (removed
- * meanwhile) and its error are no longer shown. The Platform balance and
+ * ended: a pass's wallet results are collected by its pass id while it runs
+ * and replace the list when it completes, so a wallet missing from a later
+ * pass (removed meanwhile) and its error are no longer shown. The Platform balance and
  * active address count the reference apps show here come from the Platform
  * address calls, which are not part of the sync area.
  */
@@ -25,6 +25,7 @@ import {
   syncPlatformAddressNow,
 } from '@dashevo/react-native-sdk';
 import type {
+  DashSdkEvent,
   PlatformAddressSyncEvent,
   PlatformAddressWalletSyncResult,
 } from '@dashevo/react-native-sdk';
@@ -41,11 +42,17 @@ import {
 
 type WalletResults = Readonly<Record<string, PlatformAddressWalletSyncResult>>;
 
-/** The wallets of the last pass that ended (`shown`) and of the one running (`pending`). */
+/** The wallets of the last pass that ended (`shown`) and of each pass running, by pass id (`pending`). */
 interface Passes {
   shown: WalletResults;
-  pending: WalletResults;
+  pending: Readonly<Record<string, WalletResults>>;
 }
+
+/** The Platform address events this screen reads. */
+type PlatformEvent = Extract<
+  DashSdkEvent,
+  { type: 'platformAddressSyncWalletResult' | 'platformAddressSyncCompleted' }
+>;
 
 const NO_PASSES: Passes = { shown: {}, pending: {} };
 
@@ -83,62 +90,84 @@ export function PlatformSyncScreen() {
     undefined,
   );
   const [passes, setPasses] = useManagerState<Passes>(NO_PASSES);
-  // Set by Clear, which stops the recurring sync: a pass that ends after it
-  // started before it, so its wallet results and completion describe the
-  // state before the reset and are dropped, with its completion time.
-  // - `untilCompletion`: a pass was known to run at Clear (a Sync now of
-  //   this screen in flight, or results of it already in): dropped up to its
-  //   completion, even when a new pass is asked for before it ends.
-  // - `untilNewPass`: none was known (a recurring pass that sent nothing yet
-  //   may still run): dropped until a new pass is asked for here.
-  // Events carry no pass id, so a recurring pass that had sent nothing at
-  // Clear and ends after an immediate Sync now is not told apart.
-  const dropRunningPass = useRef<'none' | 'untilCompletion' | 'untilNewPass'>(
-    'none',
-  );
+  // Clear (the reset) stops the recurring sync, and every event of a pass that
+  // began before it describes the state before the reset. The events carry
+  // their pass's id, which Rust numbers from 1 in the order the passes start
+  // and never reuses, and Sync now resolves its pass's id. So after Clear the
+  // events are held until a Sync now asked for after it resolves its id N:
+  // the held passes from N on are shown, the earlier ones dropped, as is
+  // every later event below N. Starting the recurring sync instead ends the
+  // wait at the highest id seen when it is pressed: an event already in
+  // describes a pass that began before it.
+  const dropBelow = useRef(0n);
+  const held = useRef<PlatformEvent[] | null>(null);
+  const highestSeen = useRef(0n);
+  // Counts the Clears, so a Sync now pressed before one does not end the wait.
+  const clears = useRef(0);
   useEffect(() => {
-    dropRunningPass.current = 'none';
+    dropBelow.current = 0n;
+    held.current = null;
+    highestSeen.current = 0n;
+    clears.current += 1;
   }, [managerId]);
-  const newPassAsked = () => {
-    if (dropRunningPass.current === 'untilNewPass') {
-      dropRunningPass.current = 'none';
-    }
-  };
 
-  useManagerEvents(managerId, event => {
+  const apply = (event: PlatformEvent) => {
+    const { passId } = event;
     if (event.type === 'platformAddressSyncWalletResult') {
-      if (dropRunningPass.current !== 'none') {
-        return;
-      }
       const { walletId } = event;
       setPasses(current => ({
         shown: current.shown,
         pending: {
           ...current.pending,
-          [walletId]: {
-            walletId,
-            success: event.success,
-            foundCount: event.foundCount,
-            absentCount: event.absentCount,
-            checkpointHeight: event.checkpointHeight,
-            newSyncHeight: event.newSyncHeight,
-            newSyncTimestamp: event.newSyncTimestamp,
-            lastKnownRecentBlock: event.lastKnownRecentBlock,
-            errorMessage: event.errorMessage,
+          [passId]: {
+            ...current.pending[passId],
+            [walletId]: {
+              walletId,
+              success: event.success,
+              foundCount: event.foundCount,
+              absentCount: event.absentCount,
+              checkpointHeight: event.checkpointHeight,
+              newSyncHeight: event.newSyncHeight,
+              newSyncTimestamp: event.newSyncTimestamp,
+              lastKnownRecentBlock: event.lastKnownRecentBlock,
+              errorMessage: event.errorMessage,
+            },
           },
         },
       }));
-    } else if (event.type === 'platformAddressSyncCompleted') {
-      if (dropRunningPass.current !== 'none') {
-        if (dropRunningPass.current === 'untilCompletion') {
-          dropRunningPass.current = 'none';
-        }
-        setPasses(current => ({ shown: current.shown, pending: {} }));
-        return;
-      }
-      setPasses(current => ({ shown: current.pending, pending: {} }));
+    } else {
+      setPasses(current => {
+        const { [passId]: done = {}, ...rest } = current.pending;
+        return { shown: done, pending: rest };
+      });
       setLastSeconds(event.syncUnixSeconds);
       setSyncing(false);
+    }
+  };
+
+  /** From now on, show the passes from [boundary] on: the held ones and later ones. */
+  const endWait = (boundary: bigint) => {
+    dropBelow.current = boundary;
+    const events = held.current ?? [];
+    held.current = null;
+    events.filter(event => BigInt(event.passId) >= boundary).forEach(apply);
+  };
+
+  useManagerEvents(managerId, event => {
+    if (
+      event.type !== 'platformAddressSyncWalletResult' &&
+      event.type !== 'platformAddressSyncCompleted'
+    ) {
+      return;
+    }
+    const passId = BigInt(event.passId);
+    if (passId > highestSeen.current) {
+      highestSeen.current = passId;
+    }
+    if (held.current !== null) {
+      held.current.push(event);
+    } else if (passId >= dropBelow.current) {
+      apply(event);
     }
   });
 
@@ -193,13 +222,23 @@ export function PlatformSyncScreen() {
 
       <Action
         call="syncPlatformAddressNow"
-        note="Uses managerId. One pass over every wallet; resolves when it ends."
+        note="Uses managerId. One pass over every wallet; resolves its pass id when it ends."
         run={() => {
-          newPassAsked();
+          const clearsAtPress = clears.current;
           setSyncing(true);
-          return syncPlatformAddressNow(managerId).finally(() =>
-            setSyncing(false),
-          );
+          return syncPlatformAddressNow(managerId)
+            .then(passId => {
+              // "0": no pass ran (one was already in flight), so no boundary.
+              if (
+                passId !== '0' &&
+                held.current !== null &&
+                clearsAtPress === clears.current
+              ) {
+                endWait(BigInt(passId));
+              }
+              return passId;
+            })
+            .finally(() => setSyncing(false));
         }}
       />
 
@@ -208,10 +247,8 @@ export function PlatformSyncScreen() {
         note="Uses managerId. The reference apps' Clear: stops the recurring sync and drops what it holds in memory, so the next pass starts over. Stored balance rows are not changed."
         run={() => resetPlatformAddressSyncState(managerId)}
         onSuccess={() => {
-          dropRunningPass.current =
-            syncing === true || Object.keys(passes.pending).length > 0
-              ? 'untilCompletion'
-              : 'untilNewPass';
+          clears.current += 1;
+          held.current = [];
           setSyncing(false);
           setPasses(NO_PASSES);
           setLastSeconds('0');
@@ -223,7 +260,9 @@ export function PlatformSyncScreen() {
         call="startPlatformAddressSync"
         note="Uses managerId. The recurring sync, with the SDK's interval; the reference apps start it at launch."
         run={() => {
-          newPassAsked();
+          if (held.current !== null) {
+            endWait(highestSeen.current + 1n);
+          }
           return startPlatformAddressSync(managerId);
         }}
         onSuccess={() => setRunning(true)}
@@ -259,7 +298,7 @@ export function PlatformSyncScreen() {
 
       <Action
         call="lastPlatformAddressSyncEvent"
-        note="Uses managerId. iOS only: Android rejects it, as the Kotlin SDK keeps no last pass."
+        note="Uses managerId."
         run={() => lastPlatformAddressSyncEvent(managerId)}
         onSuccess={showPass}
       />

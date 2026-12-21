@@ -1,4 +1,4 @@
-package org.dashfoundation.example.services.tokens
+package org.dashfoundation.dashsdk.persistence.tokens
 
 import androidx.room.withTransaction
 import kotlinx.serialization.json.JsonObject
@@ -8,19 +8,19 @@ import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.dao.TokenDao
 import org.dashfoundation.dashsdk.persistence.entities.DataContractEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenEntity
-import org.dashfoundation.example.util.Base58
-import org.dashfoundation.example.util.LenientJson
+import org.dashfoundation.dashsdk.tokens.base58Identifier
 import java.nio.ByteBuffer
 import java.util.Date
 
 /**
- * Materializes [TokenEntity] rows from a stored contract's JSON — the
- * Kotlin port of the token slice of `DataContractParser.swift`
+ * Materializes [TokenEntity] rows from a stored contract's JSON: the Kotlin
+ * port of the token slice of the Swift SDK's `DataContractParser.swift`
  * (`parseTokenConfiguration` + `parseChangeControlRule` +
- * `extractTokenSupply`). iOS persists `PersistentToken` children at
- * contract-parse time; the Android downloader previously stored only the
- * contract row, leaving the `tokens` table empty — this closes that gap
- * so `TokenDao`'s capability queries have rows to serve.
+ * `extractTokenSupply`). As an iOS host calls
+ * `DataContractParser.parseDataContract` after storing a contract, an Android
+ * host calls [materialize] after storing a [DataContractEntity] row, and the
+ * `tokens` table then holds the contract's tokens for
+ * `TokenDao.getTokensByNetwork` and the capability queries to serve.
  *
  * Rule columns persist in the canonical [ChangeControlRules.toJson]
  * shape; each capability flag column is kept `== (rules column != null)`
@@ -28,7 +28,7 @@ import java.util.Date
  */
 object TokenMaterializer {
 
-    /** `contractId (32B) || position (big-endian Int)` — the Swift synthetic unique id. */
+    /** `contractId (32B) || position (big-endian Int)`: the Swift synthetic unique id. */
     fun tokenId(contractId: ByteArray, position: Int): ByteArray =
         ByteBuffer.allocate(36).put(contractId).putInt(position).array()
 
@@ -129,7 +129,7 @@ object TokenMaterializer {
     /** Pure parse of [contract]'s tokens map into entity rows. */
     fun parse(contract: DataContractEntity): List<TokenEntity> {
         val root = try {
-            LenientJson.parseToJsonElement(contract.serializedContract.decodeToString()).jsonObject
+            TokenRulesJson.parseToJsonElement(contract.serializedContract.decodeToString()).jsonObject
         } catch (_: Exception) {
             return emptyList()
         }
@@ -170,7 +170,7 @@ object TokenMaterializer {
         // through TokenOncePerIdentityDistribution.parse.
         val oncePerIdentity = distributionRules?.obj("oncePerIdentityDistribution")
         val newTokensDestination = distributionRules?.str("newTokensDestinationIdentity")
-            ?.let { Base58.decodeIdentifier(it) }
+            ?.let(::decodeIdentifier)
         val mintingAllowChoosing = distributionRules
             ?.boolean("mintingAllowChoosingDestination") ?: true
         val distributionChange = TokenDistributionChangeRules(
@@ -240,7 +240,7 @@ object TokenMaterializer {
             tokenDescription = dict.str("description"),
             createdAt = now,
             lastUpdatedAt = now,
-            // Capability columns — MUST stay == (rules column != null),
+            // Capability columns: MUST stay == (rules column != null),
             // and hasDistribution == (perpetual || preProgrammed || oncePerIdentity).
             canManuallyMint = manualMinting != null,
             canManuallyBurn = manualBurning != null,
@@ -257,6 +257,15 @@ object TokenMaterializer {
 
     // ── JSON helpers ──────────────────────────────────────────────────
 
+    /** A 32-byte identifier written as base58, or as 64 hex digits. */
+    private fun decodeIdentifier(input: String): ByteArray? {
+        val trimmed = input.trim()
+        if (trimmed.length == 64 && trimmed.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' }) {
+            return ByteArray(32) { i -> trimmed.substring(2 * i, 2 * i + 2).toInt(16).toByte() }
+        }
+        return base58Identifier(trimmed)
+    }
+
     private fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
 
     private fun JsonObject.str(key: String): String? =
@@ -272,7 +281,7 @@ object TokenMaterializer {
         (this[key] as? JsonObject)?.let(ChangeControlRules::parse)
 
     /**
-     * u64-safe supply extraction — port of `extractTokenSupply`
+     * u64-safe supply extraction: port of `extractTokenSupply`
      * (numbers or strings; decimal string out).
      */
     private fun JsonObject.supply(key: String): String? {

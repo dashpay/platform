@@ -199,8 +199,7 @@ public final class DashSdkSyncImpl: NSObject, Sendable {
     ) {
         guard let manager = managerOnly(managerId, reject) else { return }
         DashSdkCalls.run(resolve, reject) {
-            try await self.entry(manager).manager.syncPlatformAddressNow()
-            return nil
+            DashSdkMarshal.decimal(try await self.entry(manager).manager.syncPlatformAddressNow())
         }
     }
 

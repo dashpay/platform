@@ -358,13 +358,21 @@ fn existing_lock_role_validation_binds_identity_funding() {
         7,
     )
     .is_ok());
-    for error in [
+    // A registration lock resumed for another slot is refused as such.
+    assert_matches!(
         validate(
             AssetLockFundingType::IdentityRegistration,
             7,
             AssetLockFundingType::IdentityRegistration,
             8,
         ),
+        Err(PlatformWalletError::AssetLockRegistrationSlotMismatch {
+            recorded_identity_index: 8,
+            requested_identity_index: 7,
+            ..
+        })
+    );
+    for error in [
         validate(
             AssetLockFundingType::IdentityRegistration,
             7,

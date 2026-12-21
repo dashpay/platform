@@ -140,6 +140,9 @@ private suspend fun removeWalletLocked(
     //    Propagates on failure — the orphan-mnemonic recovery flow can
     //    still surface the leftover phrase, but the caller must not be
     //    told the wallet was fully wiped when the seed is still stored.
+    //    The wallet's metadata goes first, as in Swift `deleteWallet`, so a
+    //    failed delete leaves the mnemonic for a retry.
+    walletStorage.deleteMetadata(walletId)
     walletStorage.deleteMnemonic(walletId)
 }
 

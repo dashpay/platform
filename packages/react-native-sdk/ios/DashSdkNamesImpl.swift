@@ -156,11 +156,9 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
     // MARK: - An identity's names
 
     /// The identity's `PersistentDPNSName` rows the SDK's own predicate
-    /// selects (names it still owns), read from the manager's SwiftData
-    /// container through the model's public members, in the order the
-    /// store gives them. The container is shared by the managers of every
-    /// network, so only the rows of this manager's network (`networkRaw`)
-    /// are returned.
+    /// selects (the names it still owns on the manager's network), read
+    /// from the manager's SwiftData container through the model's public
+    /// members, in the order the store gives them.
     @objc(identityDpnsNames:identityId:resolve:reject:)
     public func identityDpnsNames(
         _ managerId: Any?, identityId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
@@ -172,10 +170,8 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
             let entry = try DashSdkCalls.entry(input.manager)
             let context = ModelContext(entry.modelContainer)
             let rows = try context.fetch(FetchDescriptor<PersistentDPNSName>(
-                predicate: PersistentDPNSName.predicate(identityId: input.identity)))
-            return rows
-                .filter { $0.networkRaw == entry.network.rawValue }
-                .map(DashSdkNamesMarshal.storedName)
+                predicate: PersistentDPNSName.predicate(identityId: input.identity, network: entry.network)))
+            return rows.map(DashSdkNamesMarshal.storedName)
         }
     }
 
@@ -262,21 +258,24 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
         }
     }
 
-    /// Not available: the Swift SDK has no rule for it. The arguments are
-    /// still read first, as on Android.
+    /// `ManagedPlatformWallet.giveUpClearsMainName(mainName:givenUpName:)`:
+    /// whether giving up `givenUpName` clears the main-name pick `mainName`
+    /// (`null` for none), by Rust's rule. The call needs no wallet; the
+    /// manager id must still name an open manager, as on Android.
     @objc(dpnsGiveUpClearsMainName:mainName:givenUpName:resolve:reject:)
     public func dpnsGiveUpClearsMainName(
         _ managerId: Any?, mainName: Any?, givenUpName: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard DashSdkCalls.read(reject, { () throws -> Bool in
-            _ = try Self.manager(managerId)
-            _ = try DashSdkArguments.optionalString(mainName, "mainName")
-            _ = try DashSdkArguments.string(givenUpName, "givenUpName")
-            return true
-        }) != nil else { return }
+        guard let input = DashSdkCalls.read(reject, {
+            (manager: try Self.manager(managerId),
+             mainName: try DashSdkArguments.optionalString(mainName, "mainName"),
+             givenUpName: try DashSdkArguments.string(givenUpName, "givenUpName"))
+        }) else { return }
         DashSdkCalls.run(resolve, reject) {
-            throw DashSdkCalls.unavailableOnIOS("dpnsGiveUpClearsMainName", "giveUpClearsMainName")
+            _ = try DashSdkCalls.entry(input.manager)
+            return try ManagedPlatformWallet.giveUpClearsMainName(
+                mainName: input.mainName, givenUpName: input.givenUpName)
         }
     }
 
