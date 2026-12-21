@@ -29,9 +29,13 @@ impl Drive {
     /// - `proof`: The cryptographic proof.
     /// - `token_id`: The ID of the token (32-byte array).
     /// - `start_at`: Where the page starts, as the prover was asked.
-    /// - `limit`: The page's limit, as the prover was asked. The last-claim items sort after
-    ///   every release time before `0xC0` followed by 7 zero bytes, so they never take a release
-    ///   time's place in a page that ends before them.
+    /// - `limit`: The page's limit, as the prover was asked. The last-claim items count toward
+    ///   it, in the proof as on the node. They sort after every release time before `0xC0`
+    ///   followed by 7 zero bytes (about 438 million years in milliseconds), so they never take
+    ///   a release time's place in a page that ends before them. Release times are not bounded,
+    ///   so a token may hold one at or after that point; it sorts after the last-claim items,
+    ///   and a page that reaches it can then hold fewer release entries than its limit while
+    ///   later ones remain.
     /// - `verify_subset_of_proof`: Whether to verify only a subset of the proof.
     /// - `platform_version`: The current platform version.
     ///

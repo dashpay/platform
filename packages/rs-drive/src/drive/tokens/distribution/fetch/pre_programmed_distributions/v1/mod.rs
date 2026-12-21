@@ -32,7 +32,9 @@ impl Drive {
     /// - `start_at`: Where the page starts.
     /// - `limit`: The page's limit. The last-claim items count toward it, as they do in the
     ///   proof of the same query; they sort after every release time before `0xC0` followed by
-    ///   7 zero bytes.
+    ///   7 zero bytes (about 438 million years in milliseconds). Release times are not bounded,
+    ///   so a release at or after that point sorts after the last-claim items, and a page that
+    ///   reaches it can hold fewer release entries than its limit while later ones remain.
     /// - `drive_operations`: A mutable vector to accumulate low-level drive operations.
     /// - `transaction`: The current GroveDB transaction.
     /// - `platform_version`: The platform version to use.
