@@ -323,7 +323,7 @@ enum BundleFixture {
     RepeatedNullifier,
 }
 
-fn signed_bad_proof(transition: StateTransition) -> StateTransition {
+pub(super) fn signed_bad_proof(transition: StateTransition) -> StateTransition {
     with_bundle(transition, BundleFixture::DamagedProof)
 }
 

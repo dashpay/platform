@@ -407,13 +407,13 @@ class PlatformPromiseClient {
    * Committed state transitions matching the request's filters, block by block, with
    * checkpoints to resume from. The node asserts what it sends and does not prove it.
    *
-   * @param {!SubscribeToStateTransitionsRequest} subscribeToStateTransitionsRequest
+   * @param {!SubscribeToEventsRequest} subscribeToEventsRequest
    * @param {?Object<string, string>} metadata
-   * @return {!grpc.web.ClientReadableStream<!SubscribeToStateTransitionsResponse>|undefined}
+   * @return {!grpc.web.ClientReadableStream<!SubscribeToEventsResponse>|undefined}
    */
-  subscribeToStateTransitions(subscribeToStateTransitionsRequest, metadata = {}) {
-    const stream = this.client.subscribeToStateTransitions(
-      subscribeToStateTransitionsRequest,
+  subscribeToEvents(subscribeToEventsRequest, metadata = {}) {
+    const stream = this.client.subscribeToEvents(
+      subscribeToEventsRequest,
       metadata,
     );
 

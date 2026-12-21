@@ -12,6 +12,7 @@
 pub mod address_private_key;
 pub mod asset_lock;
 pub mod asset_lock_persistence;
+pub mod batch;
 pub mod contact;
 pub mod contact_info;
 pub mod contact_persistence;

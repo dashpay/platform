@@ -2557,35 +2557,35 @@ public final class PlatformGrpc {
     return getGetBlocksMethod;
   }
 
-  private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsRequest,
-      org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsResponse> getSubscribeToStateTransitionsMethod;
+  private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse> getSubscribeToEventsMethod;
 
   @io.grpc.stub.annotations.RpcMethod(
-      fullMethodName = SERVICE_NAME + '/' + "subscribeToStateTransitions",
-      requestType = org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsRequest.class,
-      responseType = org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsResponse.class,
+      fullMethodName = SERVICE_NAME + '/' + "subscribeToEvents",
+      requestType = org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest.class,
+      responseType = org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse.class,
       methodType = io.grpc.MethodDescriptor.MethodType.SERVER_STREAMING)
-  public static io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsRequest,
-      org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsResponse> getSubscribeToStateTransitionsMethod() {
-    io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsRequest, org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsResponse> getSubscribeToStateTransitionsMethod;
-    if ((getSubscribeToStateTransitionsMethod = PlatformGrpc.getSubscribeToStateTransitionsMethod) == null) {
+  public static io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse> getSubscribeToEventsMethod() {
+    io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest, org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse> getSubscribeToEventsMethod;
+    if ((getSubscribeToEventsMethod = PlatformGrpc.getSubscribeToEventsMethod) == null) {
       synchronized (PlatformGrpc.class) {
-        if ((getSubscribeToStateTransitionsMethod = PlatformGrpc.getSubscribeToStateTransitionsMethod) == null) {
-          PlatformGrpc.getSubscribeToStateTransitionsMethod = getSubscribeToStateTransitionsMethod =
-              io.grpc.MethodDescriptor.<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsRequest, org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsResponse>newBuilder()
+        if ((getSubscribeToEventsMethod = PlatformGrpc.getSubscribeToEventsMethod) == null) {
+          PlatformGrpc.getSubscribeToEventsMethod = getSubscribeToEventsMethod =
+              io.grpc.MethodDescriptor.<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest, org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse>newBuilder()
               .setType(io.grpc.MethodDescriptor.MethodType.SERVER_STREAMING)
-              .setFullMethodName(generateFullMethodName(SERVICE_NAME, "subscribeToStateTransitions"))
+              .setFullMethodName(generateFullMethodName(SERVICE_NAME, "subscribeToEvents"))
               .setSampledToLocalTracing(true)
               .setRequestMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
-                  org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsRequest.getDefaultInstance()))
+                  org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest.getDefaultInstance()))
               .setResponseMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
-                  org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsResponse.getDefaultInstance()))
-              .setSchemaDescriptor(new PlatformMethodDescriptorSupplier("subscribeToStateTransitions"))
+                  org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse.getDefaultInstance()))
+              .setSchemaDescriptor(new PlatformMethodDescriptorSupplier("subscribeToEvents"))
               .build();
         }
       }
     }
-    return getSubscribeToStateTransitionsMethod;
+    return getSubscribeToEventsMethod;
   }
 
   /**
@@ -3271,12 +3271,12 @@ public final class PlatformGrpc {
      * Streams every committed, successfully executed state transition that matches
      * one of the request's filters, block by block, from a chosen height onward.
      * Served by DAPI from the Tenderdash block store; see
-     * `SubscribeToStateTransitionsResponse` for the stream contract.
+     * `SubscribeToEventsResponse` for the stream contract.
      * </pre>
      */
-    public void subscribeToStateTransitions(org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsRequest request,
-        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsResponse> responseObserver) {
-      io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getSubscribeToStateTransitionsMethod(), responseObserver);
+    public void subscribeToEvents(org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse> responseObserver) {
+      io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getSubscribeToEventsMethod(), responseObserver);
     }
 
     @java.lang.Override public final io.grpc.ServerServiceDefinition bindService() {
@@ -3856,12 +3856,12 @@ public final class PlatformGrpc {
                 org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksResponse>(
                   this, METHODID_GET_BLOCKS)))
           .addMethod(
-            getSubscribeToStateTransitionsMethod(),
+            getSubscribeToEventsMethod(),
             io.grpc.stub.ServerCalls.asyncServerStreamingCall(
               new MethodHandlers<
-                org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsRequest,
-                org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsResponse>(
-                  this, METHODID_SUBSCRIBE_TO_STATE_TRANSITIONS)))
+                org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest,
+                org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse>(
+                  this, METHODID_SUBSCRIBE_TO_EVENTS)))
           .build();
     }
   }
@@ -4597,13 +4597,13 @@ public final class PlatformGrpc {
      * Streams every committed, successfully executed state transition that matches
      * one of the request's filters, block by block, from a chosen height onward.
      * Served by DAPI from the Tenderdash block store; see
-     * `SubscribeToStateTransitionsResponse` for the stream contract.
+     * `SubscribeToEventsResponse` for the stream contract.
      * </pre>
      */
-    public void subscribeToStateTransitions(org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsRequest request,
-        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsResponse> responseObserver) {
+    public void subscribeToEvents(org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse> responseObserver) {
       io.grpc.stub.ClientCalls.asyncServerStreamingCall(
-          getChannel().newCall(getSubscribeToStateTransitionsMethod(), getCallOptions()), request, responseObserver);
+          getChannel().newCall(getSubscribeToEventsMethod(), getCallOptions()), request, responseObserver);
     }
   }
 
@@ -5256,13 +5256,13 @@ public final class PlatformGrpc {
      * Streams every committed, successfully executed state transition that matches
      * one of the request's filters, block by block, from a chosen height onward.
      * Served by DAPI from the Tenderdash block store; see
-     * `SubscribeToStateTransitionsResponse` for the stream contract.
+     * `SubscribeToEventsResponse` for the stream contract.
      * </pre>
      */
-    public java.util.Iterator<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsResponse> subscribeToStateTransitions(
-        org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsRequest request) {
+    public java.util.Iterator<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse> subscribeToEvents(
+        org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest request) {
       return io.grpc.stub.ClientCalls.blockingServerStreamingCall(
-          getChannel(), getSubscribeToStateTransitionsMethod(), getCallOptions(), request);
+          getChannel(), getSubscribeToEventsMethod(), getCallOptions(), request);
     }
   }
 
@@ -6075,7 +6075,7 @@ public final class PlatformGrpc {
   private static final int METHODID_GET_PRIVATE_DOCUMENT_ENTRIES = 79;
   private static final int METHODID_GET_OWNER_TRANSACTIONS_IN_BLOCK = 80;
   private static final int METHODID_GET_BLOCKS = 81;
-  private static final int METHODID_SUBSCRIBE_TO_STATE_TRANSITIONS = 82;
+  private static final int METHODID_SUBSCRIBE_TO_EVENTS = 82;
 
   private static final class MethodHandlers<Req, Resp> implements
       io.grpc.stub.ServerCalls.UnaryMethod<Req, Resp>,
@@ -6422,9 +6422,9 @@ public final class PlatformGrpc {
           serviceImpl.getBlocks((org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksRequest) request,
               (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksResponse>) responseObserver);
           break;
-        case METHODID_SUBSCRIBE_TO_STATE_TRANSITIONS:
-          serviceImpl.subscribeToStateTransitions((org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsRequest) request,
-              (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsResponse>) responseObserver);
+        case METHODID_SUBSCRIBE_TO_EVENTS:
+          serviceImpl.subscribeToEvents((org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest) request,
+              (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse>) responseObserver);
           break;
         default:
           throw new AssertionError();
@@ -6569,7 +6569,7 @@ public final class PlatformGrpc {
               .addMethod(getGetPrivateDocumentEntriesMethod())
               .addMethod(getGetOwnerTransactionsInBlockMethod())
               .addMethod(getGetBlocksMethod())
-              .addMethod(getSubscribeToStateTransitionsMethod())
+              .addMethod(getSubscribeToEventsMethod())
               .build();
         }
       }

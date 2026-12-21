@@ -42,7 +42,7 @@ Any `meta_*` row whose parent object does not exist — because it was never cre
 
 A future garbage-collection pass is expected to reap orphan metadata — rows with no live parent object older than approximately one week — but no such GC is implemented yet. Callers should not rely on orphan metadata persisting forever, nor assume it will be cleaned up promptly. `meta_global` is intentionally parentless and always survives.
 
-The tables are split into five domain diagrams below. `WALLETS` is the root anchor and appears in each diagram. The diagrams cover 21 of V001's 23 tables; `pending_contact_crypto` and `ignored_senders` appear in the [Tables](#tables) section but are not diagrammed. They show the V001 tables as amended in place by every later migration that changes one of them (the current `core_utxos`, `core_transactions`, `platform_addresses`, and `asset_locks` shapes). Thirteen tables added by later migrations are not yet diagrammed here: `core_address_pool`, `meta_data_versions`, and `meta_store_generation` (V009, plus its V010–V011 `core_address_pool` columns), `invitations` (V003), `shielded_viewing_keys` (V013), `dpns_name_states` (V005), `tracked_masternodes` (V006), the `identity_scan_states` / `identity_scan_failed_indices` pair (V017), `core_transaction_inputs` / `core_transaction_record_originals` (V022), `core_locked_outpoints` (V023), and `platform_p2pqkh_addresses` (V025) — see the [Migrations](#migrations) log for what each adds in the meantime.
+The tables are split into five domain diagrams below. `WALLETS` is the root anchor and appears in each diagram. The diagrams cover 21 of V001's 23 tables; `pending_contact_crypto` and `ignored_senders` appear in the [Tables](#tables) section but are not diagrammed. They show the V001 tables as amended in place by every later migration that changes one of them (the current `core_utxos`, `core_transactions`, `platform_addresses`, and `asset_locks` shapes). Sixteen tables added by later migrations are not yet diagrammed here: `core_address_pool`, `meta_data_versions`, and `meta_store_generation` (V009, plus its V010–V011 `core_address_pool` columns), `invitations` (V003), `shielded_viewing_keys` (V013), `dpns_name_states` (V005), `tracked_masternodes` (V006), the `identity_scan_states` / `identity_scan_failed_indices` pair (V017), `core_transaction_inputs` / `core_transaction_record_originals` (V022), `core_locked_outpoints` (V023), `platform_p2pqkh_addresses` (V025), and the `outbox_operations` / `outbox_attempts` / `outbox_gates` trio (V029) — see the [Migrations](#migrations) log for what each adds in the meantime.
 
 ## Diagram 1 — Core / L1 (Bitcoin/Dash layer)
 
@@ -734,6 +734,52 @@ in use.
 - A slot's address never changes: a write naming another address for a
   stored slot is refused (`WalletStorageError::P2pqkhAddressConflict`).
 
+### `outbox_operations`, `outbox_attempts`, `outbox_gates`
+
+The pending operation store (V029): the operations a wallet sent, or is
+about to send, and does not know the outcome of. Written only by
+`SqliteOutboxStore`, the `platform_wallet::outbox::store::OutboxStore` a
+wallet manager built over this database is given
+(`SqlitePersister::pending_operation_store`). They are not part of
+`load()`: the wallet reads them through that store.
+
+`outbox_operations` has one row per operation. `kind` / `payload` and
+`state` / `state_height` / `state_detail` are the stored forms
+`platform-wallet` defines (`OperationKind::tag` / `payload`,
+`OperationState::encode`); `payload` is the kind's own fields after a
+version byte, and `state_height` / `state_detail` are NULL for a state that
+has none. A row whose kind or state this build does not know is kept and
+still holds its intent key and its gates, which is why those are plain
+columns. `open` is 1 until the operation's outcome is in the wallet's state;
+`closed_at` is set then, and a closed row is dropped 30 days later, when the
+store is next opened. A row whose state is still "recorded" when the store
+is opened is dropped too: its dispatch was never claimed, so nothing of it
+left the wallet.
+
+`outbox_attempts` holds the signed transitions of an operation, byte for
+byte as they are broadcast (`bytes` and optional `witness`). The network ID
+(`st_hash`) is SHA-256 of `bytes` alone. They are signed bytes; no key material is stored.
+
+`outbox_gates` holds the resources an open operation holds (a Platform
+address, say), so that no second spend from one is signed while the first
+may still execute. A closed operation has no rows here.
+
+Every write to these tables is committed at `synchronous=EXTRA` with
+`fullfsync` on, whatever the persister is configured with: the wallet
+sends a transition right after its dispatch is recorded. Connections that
+can write also set `checkpoint_fullfsync`, so a later WAL checkpoint keeps
+that guarantee.
+
+- PK: `outbox_operations(op_id)`, `outbox_attempts(op_id, seq)`,
+  `outbox_gates(wallet_id, gate_kind, resource)`.
+- UNIQUE: `outbox_operations(wallet_id, intent_key) WHERE open = 1`.
+- FK: `outbox_attempts.op_id` and `outbox_gates.op_id` →
+  `outbox_operations(op_id)`, ON DELETE CASCADE.
+- No FK to `wallets`: an operation is recorded before it is signed, and
+  under `FlushMode::Manual` its wallet's row can still be in the buffer
+  then. The `cascade_outbox_on_wallet_delete` trigger removes a deleted
+  wallet's operations.
+
 ### `platform_address_sync`
 
 Per-wallet watermark for platform address sync. All three height/timestamp
@@ -1038,3 +1084,5 @@ table-rebuild migration, as V004 does.
 | V025 | `V025__platform_p2pqkh_addresses.rs` | Adds `platform_p2pqkh_addresses`, one row per `P2pqkh` platform address a wallet derived, keyed by `(wallet_id, account_index, key_class, key_type, address_index)` with the 32-byte address hash and the address's proven `balance` / `nonce` / `as_of_height` (all NULL until a proof has spoken for it), and a `used` marker that is only ever set. A table of its own rather than rows of `platform_addresses`, whose address is a 20-byte HASH160 and whose index is one of the account's BIP32 pool. Purely additive; an upgraded database starts with no such address. |
 | V027 | `V027__asset_lock_identity_recipient.rs` | Adds the nullable `asset_locks.identity_recipient BLOB` column (CHECK: NULL or exactly 32 bytes, the identity id) recording the identity an unbound identity top-up (`IdentityTopUpNotBound`) was built, or later assigned, to pay, so a resume after restart pays that identity and refuses another; the lifecycle blob is untouched. Adds the `asset_locks_identity_recipient_immutable` BEFORE UPDATE trigger, which aborts any change to a non-NULL `identity_recipient`. Purely additive; existing rows read back NULL, and an unbound top-up row without a recipient is unassigned until one is assigned. |
 | V028 | `V028__asset_lock_minimum_recipient_credits.rs` | Adds the nullable `asset_locks.minimum_recipient_credits INTEGER` column. Existing rows have no known minimum. |
+| V029 | `V029__pending_operations.rs` | Adds the pending operation store: `outbox_operations` (one row per operation a wallet sent, or is about to send, and does not know the outcome of), `outbox_attempts` (its signed transitions, byte for byte) and `outbox_gates` (the resources it holds while open), with a partial unique index that allows one open operation per `(wallet_id, intent_key)` and a trigger that removes a deleted wallet's operations. Attempts and gates are deleted with their operation, by foreign key. No foreign key to `wallets`, because an operation can be recorded before its wallet's row is flushed. Purely additive; an upgraded database starts with no pending operation. |
+| V030 | `V030__outbox_witness.rs` | Adds nullable `outbox_attempts.witness`. Legacy attempts keep NULL. The transition ID still hashes only `bytes`. |

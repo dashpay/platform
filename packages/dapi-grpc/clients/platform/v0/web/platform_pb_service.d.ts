@@ -742,13 +742,13 @@ type PlatformgetBlocks = {
   readonly responseType: typeof platform_pb.GetBlocksResponse;
 };
 
-type PlatformsubscribeToStateTransitions = {
+type PlatformsubscribeToEvents = {
   readonly methodName: string;
   readonly service: typeof Platform;
   readonly requestStream: false;
   readonly responseStream: true;
-  readonly requestType: typeof platform_pb.SubscribeToStateTransitionsRequest;
-  readonly responseType: typeof platform_pb.SubscribeToStateTransitionsResponse;
+  readonly requestType: typeof platform_pb.SubscribeToEventsRequest;
+  readonly responseType: typeof platform_pb.SubscribeToEventsResponse;
 };
 
 export class Platform {
@@ -835,7 +835,7 @@ export class Platform {
   static readonly getPrivateDocumentEntries: PlatformgetPrivateDocumentEntries;
   static readonly getOwnerTransactionsInBlock: PlatformgetOwnerTransactionsInBlock;
   static readonly getBlocks: PlatformgetBlocks;
-  static readonly subscribeToStateTransitions: PlatformsubscribeToStateTransitions;
+  static readonly subscribeToEvents: PlatformsubscribeToEvents;
 }
 
 export type ServiceError = { message: string, code: number; metadata: grpc.Metadata }
@@ -1608,6 +1608,6 @@ export class PlatformClient {
     requestMessage: platform_pb.GetBlocksRequest,
     callback: (error: ServiceError|null, responseMessage: platform_pb.GetBlocksResponse|null) => void
   ): UnaryResponse;
-  subscribeToStateTransitions(requestMessage: platform_pb.SubscribeToStateTransitionsRequest, metadata?: grpc.Metadata): ResponseStream<platform_pb.SubscribeToStateTransitionsResponse>;
+  subscribeToEvents(requestMessage: platform_pb.SubscribeToEventsRequest, metadata?: grpc.Metadata): ResponseStream<platform_pb.SubscribeToEventsResponse>;
 }
 

@@ -93,7 +93,7 @@ struct DataContractDetailsView: View {
                 )
             }
             .navigationDestination(for: OwnerRoute.self) { route in
-                IdentityDetailView(identityId: route.identityId)
+                IdentityDetailView(identityId: route.identityId, network: appState.currentNetwork)
             }
             .navigationDestination(for: ModerationRoute.self) { route in
                 moderationHub(for: route)

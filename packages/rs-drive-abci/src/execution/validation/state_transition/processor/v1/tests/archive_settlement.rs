@@ -1,3 +1,4 @@
+mod pv16_address;
 pub(in crate::execution::validation::state_transition) mod split;
 
 use super::super::shielded_tests::{notes, notes_of_value, shield_from_asset_lock};
@@ -27,7 +28,7 @@ use dpp::block::extended_block_info::v0::ExtendedBlockInfoV0;
 use dpp::dashcore::ScriptBuf;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::document::Document;
-use dpp::fee::archive_fee::ArchiveBytes;
+use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
 use dpp::fee::fee_result::FeeResult;
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::identity::state_transition::{OptionallyAssetLockProved, asset_lock_proof::InstantAssetLockProof};
@@ -70,6 +71,25 @@ use tenderdash_abci::proto::abci::ExecTxResult;
 const LOCK: Credits = 100_000_000_000;
 type TestPlatform = TempPlatform<MockCoreRPCLike>;
 type Outcome = StateTransitionExecutionResult;
+
+/// What the identity-signed check charges, from protocol version 16, for hashing the signable
+/// bytes of `raw`, a transition in the legacy form, and nothing before it.
+fn signed_bytes_hash_fee(raw: &[u8], pv: &PlatformVersion) -> Credits {
+    if pv
+        .drive_abci
+        .validation_and_processing
+        .state_transitions
+        .common_validation_methods
+        .validate_state_transition_identity_signed
+        < 3
+    {
+        return 0;
+    }
+    let transition = StateTransition::deserialize_from_bytes_untrusted(raw).unwrap();
+    let blocks = transition.signable_bytes().unwrap().len() as u64 / 64;
+    let rates = &pv.fee_version.hashing;
+    rates.single_sha256_base + blocks * rates.sha256_per_block
+}
 
 // Keep the PV16 wire format (including the longer Unshield address) while
 // comparing against the settlement generations that predate archive fees.
@@ -202,6 +222,7 @@ async fn should_charge_bytes_once_independently_of_the_processing_bid() {
             0
         };
         let first = check(&p, &raw, CheckTxLevel::FirstTimeCheck, pv).unwrap();
+        let hash = signed_bytes_hash_fee(&raw, pv);
         let fee = successful(execute(&p, raw, pv), pv);
         assert_eq!(fee.archive_fee, archive);
         assert_eq!(first.fee_result.unwrap().archive_fee, archive);
@@ -209,9 +230,19 @@ async fn should_charge_bytes_once_independently_of_the_processing_bid() {
             balance(&p, id),
             LOCK - 1_000_000 - fee.storage_fee - fee.processing_fee - archive
         );
-        measurements.push((first.gas_wanted, fee));
+        measurements.push((first.gas_wanted, fee, hash));
     }
-    assert_eq!(measurements[0].1, measurements[1].1);
+    // Protocol version 16 without the archive fee charges what 15 does and the hash of the
+    // signable bytes, which 15 does not charge.
+    assert_eq!(measurements[0].2, 0);
+    assert!(measurements[1].2 > 0);
+    assert_eq!(
+        measurements[1].1,
+        FeeResult {
+            processing_fee: measurements[0].1.processing_fee + measurements[1].2,
+            ..measurements[0].1.clone()
+        }
+    );
     let (closed, open) = (&measurements[1], &measurements[2]);
     assert_eq!(open.0 - closed.0, open.1.archive_fee);
     assert_eq!(
@@ -278,6 +309,9 @@ async fn should_charge_a_large_wrong_contract_id_even_on_paid_refusal() {
             0
         };
         assert!(check(&p, &raw, CheckTxLevel::FirstTimeCheck, pv).is_err());
+        // A refusal with a fee pays the hash of the signable bytes too, from protocol
+        // version 16: 1,562 blocks of the padded contract.
+        let processing = 343_020 + signed_bytes_hash_fee(&raw, pv);
         let result = execute(&p, raw, pv);
         let Outcome::PaidConsensusError {
             error: ConsensusError::BasicError(BasicError::InvalidDataContractIdError(_)),
@@ -287,9 +321,12 @@ async fn should_charge_a_large_wrong_contract_id_even_on_paid_refusal() {
         else {
             panic!("{result:?}")
         };
-        assert_eq!(actual_fees.processing_fee, 343_020);
+        assert_eq!(actual_fees.processing_fee, processing);
         assert_eq!(actual_fees.archive_fee, archive);
-        assert_eq!(balance(&p, who.identity.id()), 2 * LOCK - 343_020 - archive);
+        assert_eq!(
+            balance(&p, who.identity.id()),
+            2 * LOCK - processing - archive
+        );
     }
 }
 
@@ -656,7 +693,11 @@ async fn should_charge_the_identity_funded_by_the_lock_and_advertise_the_same_ar
     }
 }
 
-fn padded_lock(seed: u64, duffs: u64, padding: usize) -> (AssetLockProof, Vec<u8>) {
+pub(in crate::execution::validation::state_transition) fn padded_lock(
+    seed: u64,
+    duffs: u64,
+    padding: usize,
+) -> (AssetLockProof, Vec<u8>) {
     let (_, key) = asset_lock(seed);
     let mut tx = instant_asset_lock_proof_transaction_fixture(
         Some(
@@ -677,7 +718,12 @@ fn proof_of(st: &StateTransition) -> &AssetLockProof {
     }
 }
 
-fn record_lock(p: &TestPlatform, st: &StateTransition, remaining: Credits, attempts: u8) {
+pub(in crate::execution::validation::state_transition) fn record_lock(
+    p: &TestPlatform,
+    st: &StateTransition,
+    remaining: Credits,
+    attempts: u8,
+) {
     let pv = PlatformVersion::latest();
     let proof = proof_of(st);
     let AssetLockProof::Instant(instant) = proof else {
@@ -1015,23 +1061,59 @@ async fn should_recheck_address_inputs_even_when_the_chain_lock_value_is_unknown
 }
 
 #[tokio::test]
+async fn should_recheck_funding_penalty_against_the_lock_alone() {
+    let pv = PlatformVersion::latest();
+    let spend = LOCK / 10;
+    let (st, input) = funding_with_input(
+        spend,
+        LOCK + spend + 1,
+        create_p2pqkh_address(2),
+        10_000,
+        vec![ReduceOutput(0), DeductFromInput(0)],
+    )
+    .await;
+    let raw = st.serialize_to_bytes().unwrap();
+    let archive = archive_fee(ArchiveBytes::legacy(raw.len() as u64), pv).unwrap();
+    assert!(
+        archive
+            > st.required_asset_lock_balance_for_processing_start(pv)
+                .unwrap()
+    );
+    let mut p = platform();
+    setup_address_with_balance_and_system_credits(&mut p, input, 0, LOCK);
+    check(&p, &raw, CheckTxLevel::FirstTimeCheck, pv).unwrap();
+    check(&p, &raw, CheckTxLevel::Recheck, pv).unwrap();
+    record_lock(&p, &st, archive, 1);
+    check(&p, &raw, CheckTxLevel::FirstTimeCheck, pv).unwrap();
+    check(&p, &raw, CheckTxLevel::Recheck, pv).unwrap();
+    record_lock(&p, &st, archive - 1, 2);
+    let errors = check(&p, &raw, CheckTxLevel::Recheck, pv).unwrap_err();
+    assert_matches!(
+        &errors[0],
+        ConsensusError::BasicError(BasicError::IdentityAssetLockTransactionOutPointNotEnoughBalanceError(e))
+            if e.credits_left() == archive - 1 && e.credits_required() == archive
+    );
+
+    let mut spent = platform();
+    setup_address_with_balance_and_system_credits(&mut spent, input, 1, LOCK);
+    let errors = check(&spent, &raw, CheckTxLevel::Recheck, pv).unwrap_err();
+    assert_matches!(
+        &errors[0],
+        ConsensusError::StateError(StateError::AddressInvalidNonceError(_))
+    );
+}
+
+#[tokio::test]
 async fn should_recheck_funding_principal_and_only_the_archive_part_of_the_fee() {
     let pv = PlatformVersion::latest();
     let spend = LOCK / 10;
-    for (step, extra, excess, keep) in [
-        (ReduceOutput(0), 0, 0, true),
-        (DeductFromInput(0), 40_000_000, 0, true),
-        (DeductFromInput(0), 1, 0, false),
-        (ReduceOutput(0), 0, 1, false),
+    for (step, extra, keep) in [
+        (ReduceOutput(0), 0, true),
+        (DeductFromInput(0), 40_000_000, true),
+        (DeductFromInput(0), 1, false),
     ] {
-        let (st, input) = funding_with_input(
-            spend,
-            LOCK + spend + excess,
-            create_p2pqkh_address(2),
-            0,
-            vec![step],
-        )
-        .await;
+        let (st, input) =
+            funding_with_input(spend, LOCK + spend, create_p2pqkh_address(2), 0, vec![step]).await;
         let raw = st.serialize_to_bytes().unwrap();
         let mut p = platform();
         setup_address_with_balance_and_system_credits(&mut p, input, 0, spend + extra);

@@ -81,6 +81,7 @@ use crate::consensus::basic::identity::ContractGroupBoundKeyNotAllowedInShielded
 use crate::consensus::basic::identity::IdentityKeyLimitsUpdateEmptyError;
 use crate::consensus::basic::identity::IdentityPublicKeyLimitsNotAllowedInShieldedIdentityCreationError;
 use crate::consensus::basic::identity::IdentityPublicKeyTypeNotAllowedForPurposeError;
+use crate::consensus::basic::identity::TemporaryIdentityPublicKeyBudgetError;
 use crate::consensus::basic::identity::{
     DataContractBoundsNotPresentError, DisablingKeyIdAlsoBeingAddedInSameTransitionError,
     DuplicatedIdentityPublicKeyBasicError, DuplicatedIdentityPublicKeyIdBasicError,
@@ -952,6 +953,11 @@ pub enum BasicError {
 
     #[error(transparent)]
     BatchMintMissingRecipientError(BatchMintMissingRecipientError),
+
+    // A temporary classical key added without a total budget, or with one above the most such
+    // a key may carry (protocol version 16).
+    #[error(transparent)]
+    TemporaryIdentityPublicKeyBudgetError(TemporaryIdentityPublicKeyBudgetError),
 }
 
 impl From<BasicError> for ConsensusError {
@@ -1303,6 +1309,14 @@ mod tests {
                 BatchMintMissingRecipientError::new(1)
             )),
             223
+        );
+        // A temporary classical key without a budget such a key may carry (protocol version
+        // 16).
+        assert_eq!(
+            discriminant_of(BasicError::TemporaryIdentityPublicKeyBudgetError(
+                TemporaryIdentityPublicKeyBudgetError::new(1, None, 2)
+            )),
+            224
         );
     }
 

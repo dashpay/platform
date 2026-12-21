@@ -203,9 +203,7 @@ pub(crate) fn validate_recipient_key(
     match recipient_identity.get_public_key_by_id(recipient_key_index) {
         Some(key) => {
             match key.key_type() {
-                KeyType::ECDSA_SECP256K1 => {
-                    // Ideal type for contact requests.
-                }
+                KeyType::ECDSA_SECP256K1 => {}
                 KeyType::ECDSA_HASH160 => {
                     validation.add_warning(format!(
                         "{} key {} is ECDSA_HASH160; full public key is needed for ECDH — \
@@ -306,7 +304,7 @@ mod pubkey_binding_tests {
         use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey as SecretKey;
         let mut scalar = [0u8; 32];
         scalar[31] = 7;
-        let sk = SecretKey::from_bytes(&scalar).expect("in-range scalar");
+        let sk = SecretKey::from_bytes(&scalar).unwrap();
         let pubkey = sk.public_key().to_compressed();
         (scalar, pubkey)
     }
@@ -389,7 +387,7 @@ mod pubkey_binding_tests {
                 "pubkey-binding diverged from validate_private_key_bytes for {:?}",
                 key.key_type()
             );
-            assert!(pubkey_decision, "the correct key must bind");
+            assert!(pubkey_decision);
         }
     }
 }

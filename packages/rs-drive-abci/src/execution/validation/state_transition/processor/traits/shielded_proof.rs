@@ -1,11 +1,12 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::execution::validation::state_transition::batch::validate_token_pool_anchor_exists;
 use crate::execution::validation::state_transition::authorization::{
-    ExecutionInput, StateTransitionAuthorization,
+    ExecutionInput, SplitAuthorizationOutcome, StateTransitionAuthorization, TransitionForm,
 };
 use crate::execution::validation::state_transition::state_transitions::shielded_common::{
     reconstruct_and_verify_bundle, reconstruct_bundle, verify_bundle, FLAGS_OUTPUTS_ONLY,
-    FLAGS_SPENDS_AND_OUTPUTS,
+    FLAGS_SPENDS_AND_OUTPUTS, ShieldedBundleVerificationFailure,
 };
 use dpp::consensus::state::shielded::invalid_shielded_proof_error::InvalidShieldedProofError;
 use dpp::consensus::basic::identity::{
@@ -64,6 +65,8 @@ use dpp::util::hash::hash_single;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
 use drive::drive::Drive;
+use drive::fees::op::LowLevelDriveOperation;
+use dpp::state_transition::split_form::split_batch_bundle;
 
 /// The (identity, nonce) pair CheckTx's `CheckTxProofVerifier` admits Orchard proof work under
 /// for identity-signed shielded transitions, so an identity cannot start unbounded verification
@@ -1062,6 +1065,65 @@ fn key_not_allowed_in_shielded_creation(
         })
 }
 
+fn token_pool_id(member: BatchedTransitionRef<'_>) -> Result<[u8; 32], Error> {
+    match member {
+        BatchedTransitionRef::Token(token) => Ok(token.token_id().to_buffer()),
+        BatchedTransitionRef::Document(document) => {
+            let base = document.base();
+            let info = base.token_payment_info_ref().as_ref().ok_or(
+                ExecutionError::CorruptedCodeExecution(
+                    "missing token payment for shielded document",
+                ),
+            )?;
+            Ok(info.token_id(base.data_contract_id()).to_buffer())
+        }
+    }
+}
+
+/// Use the same public inputs as block state validation. Only spends require a live
+/// anchor. An output-only bundle with valid public inputs may use the empty tree.
+pub(crate) fn check_batch_anchors(
+    batch: &BatchTransition,
+    form: TransitionForm,
+    drive: &Drive,
+    drive_operations: &mut Vec<LowLevelDriveOperation>,
+    platform_version: &PlatformVersion,
+) -> Result<SimpleConsensusValidationResult, Error> {
+    for member in batch.transitions_iter() {
+        // A legacy V0 claim is output-only and takes its amount from state. It has
+        // no signed balance to convert and cannot occur in the split form.
+        if form == TransitionForm::Legacy
+            && matches!(member, BatchedTransitionRef::Token(TokenTransition::ClaimToPool(claim)) if claim.amount().is_none())
+        {
+            continue;
+        }
+        let Some(bundle) = split_batch_bundle(member) else {
+            if member.shielded_actions().is_some() {
+                return Ok(SplitAuthorizationOutcome::InvalidBundle(
+                    ShieldedBundleVerificationFailure::SignatureInvalid,
+                )
+                .validation_result());
+            }
+            continue;
+        };
+        if bundle.flags != FLAGS_SPENDS_AND_OUTPUTS {
+            continue;
+        }
+        let result = validate_token_pool_anchor_exists(
+            drive,
+            &token_pool_id(member)?,
+            bundle.anchor,
+            None,
+            drive_operations,
+            platform_version,
+        )?;
+        if !result.is_valid() {
+            return Ok(result);
+        }
+    }
+    Ok(SimpleConsensusValidationResult::new())
+}
+
 /// Refuses a batch that names a token shielded pool nullifier the pool has already recorded.
 ///
 /// CheckTx only. A batch's pool bundles are checked against the pool in block validation, inside
@@ -1078,43 +1140,20 @@ fn key_not_allowed_in_shielded_creation(
 pub(crate) fn validate_batch_token_pool_nullifiers_unspent(
     batch: &BatchTransition,
     drive: &Drive,
+    drive_operations: &mut Vec<LowLevelDriveOperation>,
     platform_version: &PlatformVersion,
 ) -> Result<SimpleConsensusValidationResult, Error> {
-    let mut drive_operations = vec![];
-
     for transition in batch.transitions_iter() {
-        let (token_id, actions) = match transition {
-            BatchedTransitionRef::Token(token_transition) => {
-                match token_transition.shielded_pool_actions() {
-                    Some(actions) => (token_transition.token_id().to_buffer(), actions),
-                    None => continue,
-                }
-            }
-            // A document whose token cost is paid out of the token's shielded pool spends pool
-            // notes exactly as an unshield does.
-            BatchedTransitionRef::Document(document_transition) => {
-                let base = document_transition.base();
-                let Some(token_payment_info) = base.token_payment_info_ref().as_ref() else {
-                    continue;
-                };
-                let Some(payment) = token_payment_info.shielded_payment() else {
-                    continue;
-                };
-                (
-                    token_payment_info
-                        .token_id(base.data_contract_id())
-                        .to_buffer(),
-                    payment.actions.as_slice(),
-                )
-            }
+        let Some(actions) = transition.shielded_actions() else {
+            continue;
         };
-
+        let token_id = token_pool_id(transition)?;
         for action in actions {
             if drive.has_token_pool_nullifier(
                 &token_id,
                 &action.nullifier,
                 None,
-                &mut drive_operations,
+                drive_operations,
                 platform_version,
             )? {
                 return Ok(SimpleConsensusValidationResult::new_with_error(
@@ -3076,6 +3115,7 @@ mod tests {
             let result = validate_batch_token_pool_nullifiers_unspent(
                 &pool_bearing_batch([9u8; 32]),
                 &platform.drive,
+                &mut vec![],
                 platform_version,
             )
             .expect("must answer rather than fail inside GroveDB");
@@ -3092,6 +3132,7 @@ mod tests {
             let result = validate_batch_token_pool_nullifiers_unspent(
                 &pool_bearing_batch([9u8; 32]),
                 &platform.drive,
+                &mut vec![],
                 PlatformVersion::latest(),
             )
             .expect("must answer rather than fail inside GroveDB");

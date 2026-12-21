@@ -296,8 +296,8 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
 
     // MARK: Storage
 
-    private let modelContainer: ModelContainer
-    private let keychain: KeychainManager
+    let modelContainer: ModelContainer
+    let keychain: KeychainManager
     /// The network this signer signs identity-key breadcrumbs for, passed to
     /// the Rust sign calls (the stored-key check and the mnemonic resolver's
     /// derivation).
@@ -307,7 +307,7 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     /// `ModelContext` instances are cheap and let us stay off the
     /// `@MainActor` even though the parent `ModelContainer` was
     /// constructed there.
-    private let queue: DispatchQueue
+    let queue: DispatchQueue
 
     /// Resolver handle the platform-address signing path uses to
     /// fetch the wallet's mnemonic out of Keychain. The mnemonic
