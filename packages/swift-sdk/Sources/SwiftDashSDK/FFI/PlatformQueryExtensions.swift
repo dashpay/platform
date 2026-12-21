@@ -738,12 +738,19 @@ extension SDK {
     }
 
     /// Get data contract history
+    ///
+    /// The stored versions of the keep-history contract `id` (base58), oldest
+    /// first, each `["time_ms": ..., "version": ..., "contract": ["id": ..., "owner_id": ...]]`:
+    /// `time_ms` is when that version was stored (milliseconds since the Unix
+    /// epoch) and `version` is the contract's version. A nil `limit` leaves
+    /// the count to Platform (10, also the most it accepts); a nil `offset` or
+    /// `startAtMs` is 0. Only versions stored after `startAtMs` are returned.
     public func dataContractGetHistory(id: String, limit: UInt32?, offset: UInt32?, startAtMs: UInt64? = nil) async throws -> [[String: Any]] {
         guard let handle = handle else {
             throw SDKError.invalidState("SDK not initialized")
         }
 
-        let result = dash_sdk_data_contract_fetch_history(handle, id, limit ?? 100, offset ?? 0, startAtMs ?? 0)
+        let result = dash_sdk_data_contract_fetch_history(handle, id, limit ?? 0, offset ?? 0, startAtMs ?? 0)
 
         // The result is a JSON object with an "entries" field containing the array
         let jsonObject = try processJSONResult(result)
