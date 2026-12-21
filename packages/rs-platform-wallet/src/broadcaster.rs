@@ -251,18 +251,11 @@ mod tests {
             _timeout: Option<Duration>,
         ) -> Result<BroadcastResult, BroadcastError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            self.verdict
-                .lock()
-                .expect("verdict mutex")
-                .take()
-                .expect("one acceptance check")
+            self.verdict.lock().unwrap().take().unwrap()
         }
 
         async fn wait_until_ready(&self, timeout: Duration) -> bool {
-            self.readiness_budgets
-                .lock()
-                .expect("readiness budget mutex")
-                .push(timeout);
+            self.readiness_budgets.lock().unwrap().push(timeout);
             true
         }
     }
@@ -305,12 +298,14 @@ mod tests {
             assert_eq!(spv.calls.load(Ordering::SeqCst), 1, "{label}");
             match label {
                 "accepted" => assert!(result.is_ok(), "{label}: got {result:?}"),
-                "never-sent" => assert!(
-                    matches!(result, Err(BroadcastError::Rejected { .. })),
+                "never-sent" => std::assert_matches!(
+                    result,
+                    Err(BroadcastError::Rejected { .. }),
                     "{label}: never-sent must release the reservation, got {result:?}"
                 ),
-                _ => assert!(
-                    matches!(result, Err(BroadcastError::MaybeSent { .. })),
+                _ => std::assert_matches!(
+                    result,
+                    Err(BroadcastError::MaybeSent { .. }),
                     "{label}: got {result:?}"
                 ),
             }
@@ -330,8 +325,7 @@ mod tests {
             *spv.readiness_budgets
                 .lock()
                 .expect("readiness budget mutex"),
-            vec![Duration::from_secs(7)],
-            "readiness must reach the SPV channel with the caller's budget"
+            vec![Duration::from_secs(7)]
         );
     }
 }

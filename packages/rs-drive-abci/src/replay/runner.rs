@@ -1,4 +1,5 @@
 use crate::abci::app::FullAbciApplication;
+use crate::platform_types::block_proposal::BlockTransactions;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use dpp::block::extended_block_info::v0::ExtendedBlockInfoV0Getters;
@@ -121,6 +122,7 @@ pub(super) fn ensure_db_directory(path: &Path) -> Result<bool, Box<dyn Error>> {
 pub(super) fn execute_request<C>(
     app: &FullAbciApplication<C>,
     item: ReplayItem,
+    omit_witnesses: bool,
     progress: Option<&mut ProgressReporter>,
 ) -> Result<Option<u64>, Box<dyn Error>>
 where
@@ -187,7 +189,14 @@ where
                 response.tx_records.len()
             );
         }
-        LoadedRequest::Process(request) => {
+        LoadedRequest::Process(mut request) => {
+            if omit_witnesses
+                && request.witness_part_set_header.is_some()
+                && BlockTransactions::from(&request.txs).has_envelope()
+            {
+                request.witnesses.clear();
+                request.witnesses_omitted = true;
+            }
             let height = request.height;
             let context = format_height_round(Some(height), Some(request.round));
             tracing::debug!(
@@ -250,8 +259,7 @@ where
                         .drive
                         .grove_version,
                 )
-                .unwrap()
-                .unwrap_or_default();
+                .value?;
             let actual_hex = actual_hash
                 .as_ref()
                 .map(hex::encode)
@@ -489,7 +497,7 @@ fn logged_error(message: String) -> Box<dyn Error> {
     message.into()
 }
 
-pub(super) fn log_last_committed_block<C>(platform: &Platform<C>)
+pub(super) fn log_last_committed_block<C>(platform: &Platform<C>) -> Result<(), Box<dyn Error>>
 where
     C: crate::rpc::core::CoreRPCLike,
 {
@@ -499,12 +507,7 @@ where
         .unwrap_or(PlatformVersion::latest())
         .drive
         .grove_version;
-    let grove_hash = platform
-        .drive
-        .grove
-        .root_hash(None, grove_version)
-        .unwrap()
-        .unwrap_or_default();
+    let grove_hash = platform.drive.grove.root_hash(None, grove_version).value?;
 
     if let Some(info) = platform_state.last_committed_block_info() {
         let app_hash = info.app_hash();
@@ -521,6 +524,7 @@ where
     } else {
         tracing::info!("last_committed_block: None");
     }
+    Ok(())
 }
 
 pub(super) fn stop_height_reached(limit: Option<u64>, known_height: Option<u64>) -> bool {

@@ -71,9 +71,12 @@ internal object FundingNative {
      * [recipientRaw43] is the 43-byte raw Orchard address; [surplusOutput]
      * is the optional remainder platform address as its storage bytes (21 or
      * 33, decoded by Rust; null = none);
-     * [coreSignerHandle] is the manager's `MnemonicResolverHandle`. Blocks
-     * for the ~30s Halo 2 proof; the note arrives on the next shielded sync.
+     * [coreSignerHandle] is the manager's `MnemonicResolverHandle`;
+     * [onAssetLockBuilt] (or null) receives the new lock's outpoint once, as
+     * [AssetLockBuiltBridge] describes. Blocks for the ~30s Halo 2 proof;
+     * the note arrives on the next shielded sync.
      */
+    @Suppress("LongParameterList")
     external fun shieldedFundFromAssetLock(
         managerHandle: Long,
         walletId: ByteArray,
@@ -82,6 +85,7 @@ internal object FundingNative {
         recipientRaw43: ByteArray,
         surplusOutput: ByteArray?,
         coreSignerHandle: Long,
+        onAssetLockBuilt: AssetLockBuiltBridge?,
     )
 
     /**

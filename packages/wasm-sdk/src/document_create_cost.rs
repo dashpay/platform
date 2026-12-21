@@ -5,7 +5,9 @@ use crate::error::WasmSdkError;
 use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dash_sdk::dpp::identity::KeyType;
 use dash_sdk::dpp::version::PlatformVersion;
-use drive::drive::document::cost::{document_type_create_cost, CostAssumptions, FieldChoice};
+use drive::drive::document::cost::{
+    document_type_create_cost_with_archive, CostAssumptions, FieldChoice,
+};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -97,9 +99,19 @@ export interface DocumentCreateCost {
     /** The type whose tree the element is in, when it is a preallocated index's. */
     referringType?: string;
   }>;
-  /** The processing fee, part by part; `exact: false` parts are estimated from the assumptions. */
+  /**
+   * The processing fee, part by part; `exact: false` parts are estimated from the assumptions.
+   * From protocol version 16 `signedBytesHash` is the exact charge for hashing the batch's
+   * signable bytes, which the node adds where it checks the identity signature.
+   */
   processing: Array<{ code: string; text: string; credits: DocumentCostScenarios; exact: boolean }>;
   processingCredits: DocumentCostScenarios;
+  /**
+   * Estimated archive fee for one signed legacy batch with one create, using the first
+   * contract nonce and key ID. It assumes required token payments use the identity balance.
+   * Zero when archive fees are disabled; undefined if the key type cannot sign.
+   */
+  archiveCredits?: number;
   contractCharges: Array<
     | { kind: 'actionFee'; pricing: 'feeMultiplier' | 'fixed'; declared: { owner: number; moderators: number }; charged: { owner: number; moderators: number } }
     | { kind: 'tokenCost'; tokenPosition: number; amount: number; effect: 'transferToContractOwner' | 'burn'; gasFeesPaidBy: string; optional: boolean; tokenContractId?: string }
@@ -108,7 +120,7 @@ export interface DocumentCreateCost {
   >;
   /** The storage fee a delete refunds, in the same epoch and a year later (nothing for a ttl type). */
   refund: { sameEpoch: DocumentCostScenarios; afterOneYear: DocumentCostScenarios };
-  /** Storage, processing and action fees; not a token cost or a contest fund. */
+  /** Storage, processing, any estimated archive fee, and action fees. */
   totalCredits: DocumentCostScenarios;
   /** How each field of the priced document was filled; a length only for a variable-size field. */
   fields: Array<{
@@ -193,9 +205,10 @@ fn key_type(name: &str) -> Result<KeyType, WasmSdkError> {
 /// What creating a document of the type `documentTypeName` of `contract`
 /// costs: the storage every element it writes adds (exact, split by index
 /// into the layers an index shares with others and its own), the processing
-/// (the fixed charges of a signed batch, exact, and the writes' work,
-/// estimated), what the contract adds (action fees, a token cost, a
-/// contest's vote fund) and what a delete refunds.
+/// (the fixed charges of a signed batch, exact, including from protocol
+/// version 16 the hash of its signable bytes, and the writes' work,
+/// estimated), the signed batch's archive fee, what the contract adds (action
+/// fees, a token cost, a contest's vote fund) and what a delete refunds.
 ///
 /// The document is built from sizes, not values: each variable-size field
 /// at its middle size and each optional field present, unless `options`
@@ -278,7 +291,7 @@ pub fn document_create_cost(
         })
         .collect();
 
-    let cost = document_type_create_cost(
+    let cost = document_type_create_cost_with_archive(
         contract,
         document_type,
         &choices,

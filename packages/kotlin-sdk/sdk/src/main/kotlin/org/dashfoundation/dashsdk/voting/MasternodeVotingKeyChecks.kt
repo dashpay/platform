@@ -247,12 +247,16 @@ interface MasternodeVotingKeyRules {
  * @property identityJson the identity as JSON, the shape `Identities.fetch` returns.
  * @property votingKeyCheck the voting key's verdict when one was given; always
  *   [MasternodeVotingKeyCheck.Valid] for [Role.VOTER].
+ * @property checkedVotingAddress the voting address [votingKeyCheck] is a verdict on, the one
+ *   the load was asked with; null when the load checked no key. A store of the identity takes
+ *   the verdict only for a key with this address.
  */
 class MasternodeVotingLoadedIdentity(
     val role: Role,
     identityId: ByteArray,
     val identityJson: String,
     val votingKeyCheck: MasternodeVotingKeyCheck?,
+    val checkedVotingAddress: MasternodeVotingKeyAddress? = null,
 ) {
     private val id = identityId.copyOf()
 
@@ -380,7 +384,7 @@ internal object MasternodeVotingKeyCheckCodec {
      * `{"kind":0|1|2,"identityId":hex|null,"identityJson":string|null,
      * "votingKeyVerdict":0|1|2|null,"message":string|null}` from `loadForVoting`.
      */
-    fun decodeLoad(text: String?): MasternodeVotingLoad {
+    fun decodeLoad(text: String?, votingAddress: MasternodeVotingKeyAddress? = null): MasternodeVotingLoad {
         val function = "dash_sdk_masternode_load_for_voting"
         val root = parse(function, text)
         val message = root["message"]?.jsonPrimitive?.contentOrNull
@@ -404,7 +408,7 @@ internal object MasternodeVotingKeyCheckCodec {
             else -> throw DashSdkError.SerializationError("$function returned an unknown verdict $verdict")
         }
         return MasternodeVotingLoad.Loaded(
-            MasternodeVotingLoadedIdentity(role, identityId, identityJson, check),
+            MasternodeVotingLoadedIdentity(role, identityId, identityJson, check, votingAddress.takeIf { check != null }),
         )
     }
 

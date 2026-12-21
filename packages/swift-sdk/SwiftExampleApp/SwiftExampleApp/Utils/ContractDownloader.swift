@@ -81,9 +81,10 @@ public struct ContractPreviewState: Identifiable {
 /// search bar in `ContractsTabView` route through here so the steps
 /// stay in one place:
 ///
-/// 1. Fetch the contract via `dash_sdk_data_contract_fetch_with_serialization`
-///    (JSON + binary in one round trip).
-/// 2. Free the FFI error / contract handle on every exit path.
+/// 1. Fetch the contract via `SDK.dataContractGetWithSerialization(id:)`
+///    (JSON + binary in one round trip, off the main actor).
+/// 2. Map the SDK's typed not-found error to `.notFound`, any other
+///    failure to `.fetchFailed`.
 /// 3. Parse the JSON dictionary.
 /// 4. Capture the binary serialization and register it with the
 ///    SDK's trusted-context provider via `sdk.addContractToContext`,
@@ -145,7 +146,7 @@ public enum ContractDownloader {
             throw ContractDownloadError.invalidContractId
         }
 
-        let fetched = try fetchContract(contractId: trimmedId, sdk: sdk)
+        let fetched = try await fetchContract(contractId: trimmedId, sdk: sdk)
         let jsonData = fetched.jsonData
         let contractData = fetched.contractData
         let binaryData = fetched.binaryData
@@ -306,7 +307,7 @@ public enum ContractDownloader {
             throw ContractDownloadError.invalidContractId
         }
 
-        let fetched = try fetchContract(contractId: trimmedId, sdk: sdk)
+        let fetched = try await fetchContract(contractId: trimmedId, sdk: sdk)
         let jsonData = fetched.jsonData
         let contractData = fetched.contractData
         let binaryData = fetched.binaryData
@@ -431,7 +432,7 @@ public enum ContractDownloader {
         minimumVersion: Int? = nil
     ) async throws {
         let requestedId = contract.idBase58
-        let fetched = try fetchContract(contractId: requestedId, sdk: sdk)
+        let fetched = try await fetchContract(contractId: requestedId, sdk: sdk)
         try apply(
             fetched: fetched,
             toContractWithId: contract.id,
@@ -666,61 +667,26 @@ public enum ContractDownloader {
     }
 
     /// Fetch the contract `contractId` (base58), JSON and binary in one
-    /// round trip.
+    /// round trip, through `SDK.dataContractGetWithSerialization(id:)` (off
+    /// the main actor).
     ///
-    /// The `dash_sdk_data_contract_fetch_with_serialization` FFI returns
-    /// the result struct by value with heap-allocated inner pointers
-    /// (`json_string` via `CString::into_raw`, `serialized_data` via
-    /// `Box::into_raw(boxed_slice)`, `contract_handle` via `Box::into_raw`,
-    /// `error` via `Box::into_raw`). Everything needed is copied into
-    /// Swift-owned `Data` / `String` values, then
-    /// `dash_sdk_data_contract_fetch_result_free` is called exactly once on
-    /// the way out to reclaim every owned pointer.
-    private static func fetchContract(contractId: String, sdk: SDK) throws -> FetchedContract {
-        guard let handle = sdk.handle else {
-            throw ContractDownloadError.fetchFailed("SDK not initialized")
-        }
-
-        var result = contractId.withCString { idCStr in
-            dash_sdk_data_contract_fetch_with_serialization(handle, idCStr, true, true)
-        }
-        defer {
-            withUnsafeMutablePointer(to: &result) { ptr in
-                dash_sdk_data_contract_fetch_result_free(ptr)
-            }
-        }
-
-        if let error = result.error {
-            let message = error.pointee.message != nil
-                ? String(cString: error.pointee.message!)
-                : "Unknown error"
-            // The FFI doesn't expose a structured "not found" code, so
-            // we have to substring-match on the message.
-            if message.contains("Data contract not found")
-                || message.contains("not found") {
-                throw ContractDownloadError.notFound(message)
-            }
+    /// The SDK's typed not-found error (the FFI's NotFound code) becomes
+    /// `.notFound` with its message; every other failure is `.fetchFailed`.
+    private static func fetchContract(contractId: String, sdk: SDK) async throws -> FetchedContract {
+        let fetched: DataContractWithSerialization
+        do {
+            fetched = try await sdk.dataContractGetWithSerialization(id: contractId)
+        } catch SDKError.notFound(let message) {
+            throw ContractDownloadError.notFound(message)
+        } catch {
             throw ContractDownloadError.fetchFailed(
-                "Failed to fetch data contract: \(message)"
+                "Failed to fetch data contract: \(error.localizedDescription)"
             )
         }
 
-        // The deferred free above takes ownership of the underlying
-        // buffers, so copy everything out before returning.
-        guard let jsonPtr = result.json_string else {
-            throw ContractDownloadError.fetchFailed(
-                "No JSON data returned from contract fetch"
-            )
-        }
-        let jsonString = String(cString: jsonPtr)
-
-        var binaryData: Data? = nil
-        if result.serialized_data != nil && result.serialized_data_len > 0 {
-            binaryData = Data(
-                bytes: result.serialized_data,
-                count: Int(result.serialized_data_len)
-            )
-        }
+        let jsonString = fetched.json
+        // An empty serialization is none, as before.
+        let binaryData = fetched.binarySerialization.flatMap { $0.isEmpty ? nil : $0 }
 
         guard let jsonData = jsonString.data(using: .utf8),
               let contractData = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] else {

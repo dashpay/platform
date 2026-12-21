@@ -1,9 +1,9 @@
-use super::broadcast::{wait_after_broadcast, BroadcastStateTransition};
+use super::broadcast::BroadcastStateTransition;
 use super::broadcast_request::TransitionSubmission;
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::{
     wait_for_document_and_owner_balance, wait_for_document_and_owner_balance_with_metadata,
-    DocumentProofRequirement, Waitable,
+    Waitable,
 };
 use crate::platform::documents::contest_fund::with_contest_fund_to_join;
 use crate::platform::transition::put_settings::PutSettings;
@@ -22,6 +22,7 @@ use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::batch_transition::methods::DocumentWriteKind;
 use dpp::state_transition::batch_transition::BatchTransition;
+use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::state_transition::StateTransition;
 use dpp::tokens::token_payment_info::TokenPaymentInfo;
 
@@ -191,11 +192,18 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
 
         let (submission, broadcast) =
             TransitionSubmission::submit(&state_transition, sdk, settings).await?;
-        wait_after_broadcast(
-            broadcast,
-            submission.wait_for_document(sdk, settings, DocumentProofRequirement::AsVerified),
-        )
-        .await
+        submission
+            .wait_after_broadcast(
+                sdk,
+                settings,
+                broadcast,
+                submission.wait_for_document(
+                    sdk,
+                    settings,
+                    StateTransitionProofGuarantee::AffectedState,
+                ),
+            )
+            .await
     }
 
     async fn put_to_platform_and_wait_for_response_with_owner_balance(
@@ -222,16 +230,19 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
 
         let (submission, broadcast) =
             TransitionSubmission::submit(&state_transition, sdk, settings).await?;
-        wait_after_broadcast(
-            broadcast,
-            submission.wait_for_document_with_metadata(
+        submission
+            .wait_after_broadcast(
                 sdk,
                 settings,
-                DocumentProofRequirement::AsVerified,
-            ),
-        )
-        .await
-        .map(|(document, owner_balance, _)| (document, owner_balance))
+                broadcast,
+                submission.wait_for_document_with_metadata(
+                    sdk,
+                    settings,
+                    StateTransitionProofGuarantee::AffectedState,
+                ),
+            )
+            .await
+            .map(|(document, owner_balance, _)| (document, owner_balance))
     }
 
     async fn put_to_platform_and_wait_for_response_with_owner_balance_and_metadata(
@@ -258,15 +269,18 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
 
         let (submission, broadcast) =
             TransitionSubmission::submit(&state_transition, sdk, settings).await?;
-        wait_after_broadcast(
-            broadcast,
-            submission.wait_for_document_with_metadata(
+        submission
+            .wait_after_broadcast(
                 sdk,
                 settings,
-                DocumentProofRequirement::AsVerified,
-            ),
-        )
-        .await
+                broadcast,
+                submission.wait_for_document_with_metadata(
+                    sdk,
+                    settings,
+                    StateTransitionProofGuarantee::AffectedState,
+                ),
+            )
+            .await
     }
 }
 

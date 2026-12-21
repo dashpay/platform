@@ -3722,10 +3722,10 @@ extension PlatformWalletManager {
                     }
                     // Pin the fallback `PlatformAddress` storage bytes for the whole FFI call so
                     // the pointer handed to Rust stays valid; Rust reads them with their length.
-                    return PlatformAddressDestinationMarshalling.withBytes(
+                    return try PlatformAddressDestinationMarshalling.withBytes(
                         PlatformAddressDestination(storageBytes: fallbackAddressBytes)
                     ) { fallbackPtr, fallbackLen -> PlatformWalletFFIResult in
-                        return ManagedPlatformWallet.withPubkeyFFIArray(
+                        return try ManagedPlatformWallet.withPubkeyFFIArray(
                             identityPubkeys,
                             buffers: pubkeyBuffers
                         ) { ffiRowsPtr, ffiRowsCount in

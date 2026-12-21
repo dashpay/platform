@@ -1,0 +1,839 @@
+/**
+ * DashPay: DashPay profiles, contacts and payments beyond the calls
+ * `core.ts` already has.
+ *
+ * This area's calls go here, over the native module `DashSdkDashPay`
+ * (`NativeDashSdkDashPay.ts`), with its public types; `index.ts` re-exports this
+ * file. See "Package layout" in the README for the checklist of a new call.
+ *
+ * On iOS a wallet is a `ManagedPlatformWallet`; on Android the DashPay calls
+ * are on `ManagedPlatformWallet.dashpay` (class `Dashpay`). Both SDKs sign a
+ * document with the manager's identity signer (iOS `KeychainSigner`, Android
+ * `signerHandle`) and derive DashPay's contact keys through the manager's
+ * mnemonic resolver, which reads the stored mnemonic.
+ */
+import NativeDashSdkDashPay from './NativeDashSdkDashPay';
+import { call } from './internal/call';
+import type { IdentityKey } from './identities';
+import type {
+  Credits,
+  DashPayProfile,
+  Hex,
+  IdentityId,
+  ManagerId,
+  Network,
+  PaymentAddressKind,
+  Txid,
+  UInt64String,
+  WalletId,
+} from './types';
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+/**
+ * What a profile write does with one payment address: keep the published
+ * value, set it to stored bytes ({@link paymentAddressBytes} gives them), or
+ * remove it. Swift `DashPayPaymentAddressUpdate`, Kotlin
+ * `DashPayPaymentAddressUpdate`.
+ */
+export type PaymentAddressUpdate =
+  | { action: 'keep' }
+  | { action: 'set'; bytes: Hex }
+  | { action: 'remove' };
+
+/** Arguments of {@link createProfile} and {@link updateProfile}. */
+export interface ProfileUpdateArgs {
+  /** One of the wallet's identities. */
+  identityId: IdentityId;
+  /** Omitted: left out of the document. */
+  displayName?: string;
+  /** Omitted: left out of the document. */
+  publicMessage?: string;
+  /** Omitted: left out of the document. */
+  avatarUrl?: string;
+  /**
+   * The avatar image the host downloaded from `avatarUrl`. The wallet hashes
+   * it (SHA-256 and dHash), publishes only the hashes and drops the bytes.
+   * Omitted: no hashes are published.
+   */
+  avatarBytes?: Hex;
+  /** Omitted: `keep`, the default of both SDKs. */
+  corePaymentAddress?: PaymentAddressUpdate;
+  /** Omitted: `keep`, the default of both SDKs. */
+  platformPaymentAddress?: PaymentAddressUpdate;
+  /** Omitted: `keep`, the default of both SDKs. */
+  shieldedAddress?: PaymentAddressUpdate;
+}
+
+/**
+ * Which payment addresses a profile write may set on the network the wallet
+ * is connected to, as the wallet reports it. Removing an address needs no
+ * support.
+ */
+export interface DashPayPaymentAddressSupport {
+  core: boolean;
+  platform: boolean;
+  shielded: boolean;
+}
+
+/**
+ * One stored DashPay contact request row: one per owner identity, contact
+ * and direction. A pair is established when both directions are stored.
+ * The alias, note, hidden flag and payment-channel state are the
+ * relationship's, written on both rows of an established pair and empty on
+ * a pending one; the contact's account label is on the incoming row only.
+ * The encrypted payloads are not included.
+ */
+export interface StoredContactRequest {
+  ownerIdentityId: IdentityId;
+  /** The recipient for an outgoing row, the sender for an incoming one. */
+  contactIdentityId: IdentityId;
+  /** `true`: the owner sent it; `false`: the contact sent it to the owner. */
+  isOutgoing: boolean;
+  senderKeyIndex: number;
+  recipientKeyIndex: number;
+  accountReference: number;
+  /** The Core block height the request landed at. */
+  coreHeightCreatedAt: number;
+  /** When the request document was created, in milliseconds since the Unix epoch. */
+  createdAtMillis: UInt64String;
+  /** The request's auto-accept proof, when it carries one. */
+  autoAcceptProof: Hex | null;
+  /** The established relationship's payment channel is broken for good: ask the contact for a new request. */
+  paymentChannelBroken: boolean;
+  /** The owner's private alias for the contact (`contactInfo`). */
+  contactAlias: string | null;
+  /** The owner's private note (`contactInfo`). */
+  contactNote: string | null;
+  /** The owner hid the contact (`contactInfo.displayHidden`). */
+  contactHidden: boolean;
+  /** The label the contact gave the account they shared, decrypted; incoming rows only. */
+  contactAccountLabel: string | null;
+}
+
+/** One stored ignored sender of an owner identity. */
+export interface StoredIgnoredSender {
+  ownerIdentityId: IdentityId;
+  ignoredSenderId: IdentityId;
+  /** When it was ignored on this device, in milliseconds since the Unix epoch. */
+  ignoredAtMs: UInt64String;
+}
+
+/** Arguments of {@link setContactInfo}. */
+export interface SetContactInfoArgs {
+  /** One of the wallet's identities. */
+  identityId: IdentityId;
+  /** An established contact of it. */
+  contactId: IdentityId;
+  /** Omitted: no alias. */
+  alias?: string;
+  /** Omitted: no note. */
+  note?: string;
+  hidden: boolean;
+}
+
+/**
+ * What became of the `contactInfo` document {@link setContactInfo} wrote.
+ * Local state is updated in each case.
+ *
+ * - `published`: published on Platform, so other devices see it.
+ * - `deferredUntilTwoContacts`: kept local until the identity has two
+ *   established contacts (DIP-15).
+ * - `skippedWatchOnly`: kept local; a watch-only identity cannot publish.
+ */
+export type ContactInfoPublishOutcome = 'published' | 'deferredUntilTwoContacts' | 'skippedWatchOnly';
+
+/**
+ * What a contact request from one of the wallet's identities waits for, as
+ * the wallet decides it. Swift `PrivateContactReadiness`, Kotlin
+ * `Dashpay.PrivateContactReadiness`.
+ */
+export interface PrivateContactReadiness {
+  /** While false, contact requests and acceptances are refused (wallet code 72). */
+  privatePaymentsRestored: boolean;
+  /** Whether a private sync read the private request store to its end (refusals while not: wallet code 74). */
+  privateStoreRead: boolean;
+  /** A private contact request the identity paid for may still be unresolved. */
+  unresolvedPrivatePayment: boolean;
+  /** The last restoration failed; {@link privatePaymentsRestoreFailure} says why. */
+  privatePaymentsRestoreFailed: boolean;
+}
+
+/** Arguments of {@link sendDashPayPayment}. */
+export interface SendDashPayPaymentArgs {
+  /** One of the wallet's identities. */
+  fromIdentityId: IdentityId;
+  /** An established contact of it. */
+  toContactIdentityId: IdentityId;
+  /** In duffs (10^8 per DASH), not credits. */
+  amountDuffs: UInt64String;
+  /** Omitted: no memo. */
+  memo?: string;
+}
+
+/** A broadcast DashPay payment. */
+export interface DashPayPaymentSent {
+  /**
+   * The transaction id in display order (see {@link Txid}): the `txid` of
+   * its {@link DashPayPayment} row and the id block explorers show.
+   */
+  txid: Txid;
+  /** The exact network fee of the broadcast transaction, in duffs. */
+  feeDuffs: UInt64String;
+}
+
+/**
+ * One DashPay payment of an identity, as the wallet holds it. The numbers are
+ * the SDKs' own: `direction` 0 sent, 1 received; `status` 0 pending,
+ * 1 confirmed, 2 failed.
+ */
+export interface DashPayPayment {
+  counterpartyIdentityId: IdentityId;
+  amountDuffs: UInt64String;
+  direction: number;
+  status: number;
+  /** The transaction id in display order (see {@link Txid}), as the SDK stores it. */
+  txid: Txid;
+  memo: string | null;
+}
+
+/** One stored DashPay payment row of an owner identity. */
+export interface StoredDashPayPayment extends DashPayPayment {
+  ownerIdentityId: IdentityId;
+  /** When the row was first stored on this device, in milliseconds since the Unix epoch. */
+  createdAtMs: UInt64String;
+}
+
+/** The fixed bounds of an invitation voucher, in duffs. */
+export interface InvitationDuffsLimits {
+  /** The fixed floor under every voucher; not the minimum a new one needs ({@link invitationMinimumDuffs}). */
+  minDuffs: UInt64String;
+  /** The cap `createInvitation` refuses above. */
+  maxDuffs: UInt64String;
+}
+
+/** Arguments of {@link createInvitation}. */
+export interface CreateInvitationArgs {
+  /** In duffs. */
+  amountDuffs: UInt64String;
+  /**
+   * The Core account funding the voucher's asset lock. A u32 on iOS; Android
+   * refuses 2^31 or more as a `bridge` error, as the Kotlin SDK takes a
+   * non-negative `Int`.
+   */
+  fundingAccount: number;
+  /** Pass with `inviterUsername` to let the invitee send a contact request back. */
+  inviterIdentityId?: IdentityId;
+  inviterUsername?: string;
+  /** The current time in seconds since the Unix epoch; the advisory expiry is derived from it. */
+  nowUnix: UInt64String;
+}
+
+/**
+ * A `dashpay://invite` link decoded without claiming it. When
+ * `structurallyValid` is false every other field is unset.
+ */
+export interface InvitationPreview {
+  structurallyValid: boolean;
+  /** The link carried an InstantSend lock; `false` is a ChainLock invitation. */
+  isInstant: boolean;
+  /** The link carried inviter metadata; gate the contact request back on `inviterUsername`, not on this. */
+  hasInviter: boolean;
+  /** The inviter's DPNS username, when the link carried it. */
+  inviterUsername: string | null;
+  /** Always `"0"`: the link does not carry the amount. */
+  amountDuffs: UInt64String;
+  /** Always `"0"`: the link carries no expiry. */
+  expiryUnix: UInt64String;
+  /** iOS only (always `null` on Android, whose preview has no such field): the inviter's display name. */
+  inviterDisplayName: string | null;
+  /** iOS only (always `null` on Android): the inviter's avatar URL, untrusted. */
+  inviterAvatarUrl: string | null;
+}
+
+/** One stored invitation this device created. Holds no secret. */
+export interface StoredInvitation {
+  /** `<txid display hex>:<vout>`. */
+  outPointHex: string;
+  /** The voucher's txid in display order (see {@link Txid}), as {@link reclaimInvitationAsTopUp} takes it. */
+  outPointTxid: Txid;
+  /** The voucher's output index. */
+  outPointVout: number;
+  walletId: WalletId;
+  /** The DIP-13 invitation funding index. */
+  fundingIndex: number;
+  amountDuffs: UInt64String;
+  /** Advisory expiry, in seconds since the Unix epoch. */
+  expiryUnix: UInt64String;
+  /** Creation time, in seconds since the Unix epoch. */
+  createdAtSecs: UInt64String;
+  hasInviter: boolean;
+  /**
+   * 0 created, 1 claimed, 2 reclaimed, as the SDK stored it. Neither SDK
+   * updates it when this device claims or reclaims the voucher, and the
+   * reclaim calls of this module write no row: after a reclaim it still
+   * reads 0. Do not read it as the voucher's state; keep your own record of
+   * reclaims you submitted, as the reference apps do in app code.
+   */
+  status: number;
+  /**
+   * The SDK's stored marker of a reclaim in flight. The reclaim calls of this
+   * module do not set it (the reference apps set it in app code), so it is
+   * `false` unless something else wrote it.
+   */
+  reclaimInFlight: boolean;
+}
+
+/** Arguments of {@link claimInvitation}. */
+export interface ClaimInvitationArgs {
+  /** The `dashpay://invite` link. A bearer credential: never log it. */
+  uri: string;
+  /**
+   * The wallet's identity slot the new identity takes, the slot `keys` were
+   * derived at; pass an unused one. A hardened derivation index: Rust refuses
+   * 2^31 or more, and Android refuses it first as a `bridge` error (the
+   * Kotlin SDK takes a non-negative `Int`).
+   */
+  identityIndex: number;
+  /**
+   * Every key the new identity registers, in key id order, each private key
+   * already stored (see {@link claimInvitation}): the identities calls' key
+   * rows. Passed to the SDK as given.
+   */
+  keys: IdentityKey[];
+  /** The current time in seconds since the Unix epoch. */
+  nowUnix: UInt64String;
+}
+
+/** Arguments of {@link reclaimInvitationAsTopUp}. */
+export interface ReclaimInvitationAsTopUpArgs {
+  /** The identity credited. */
+  identityId: IdentityId;
+  /** The invitation's `outPointTxid`, in display order (see {@link Txid}). */
+  outPointTxid: Txid;
+  /**
+   * The invitation's `outPointVout`. A u32 on iOS; Android
+   * refuses 2^31 or more as a `bridge` error, as the Kotlin SDK takes a
+   * non-negative `Int` (no Core transaction has that many outputs).
+   */
+  outPointVout: number;
+}
+
+/** Arguments of {@link reclaimInvitationAsNewIdentity}. */
+export interface ReclaimInvitationAsNewIdentityArgs {
+  /** As {@link ReclaimInvitationAsTopUpArgs.outPointTxid}. */
+  outPointTxid: Txid;
+  /** As {@link ReclaimInvitationAsTopUpArgs.outPointVout}, Android's range included. */
+  outPointVout: number;
+  /** As {@link ClaimInvitationArgs.identityIndex}. */
+  identityIndex: number;
+  /**
+   * Every key the new identity registers, each private key already stored,
+   * as {@link ClaimInvitationArgs.keys}. Both reference apps register the
+   * identity's own keys only here, without the classical DashPay pair: a
+   * reclaim recovers funds and sends no contact request.
+   */
+  keys: IdentityKey[];
+}
+
+// ---------------------------------------------------------------------------
+// Profiles
+// ---------------------------------------------------------------------------
+
+/**
+ * Publishes a new DashPay profile for one of the wallet's identities and
+ * returns it as the wallet now holds it.
+ * iOS: `ManagedPlatformWallet.createDashPayProfile(identityId:update:signer:)`.
+ * Android: `dashpay.createOrUpdateProfile(..., doCreate = true, signerHandle, ...)`.
+ */
+export function createProfile(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: ProfileUpdateArgs,
+): Promise<DashPayProfile> {
+  return call(() => NativeDashSdkDashPay.createProfile(managerId, walletId, args) as Promise<DashPayProfile>);
+}
+
+/**
+ * Replaces the identity's published DashPay profile and returns it as the
+ * wallet now holds it.
+ * iOS: `ManagedPlatformWallet.updateDashPayProfile(identityId:update:signer:)`.
+ * Android: `dashpay.createOrUpdateProfile(..., doCreate = false, signerHandle, ...)`.
+ */
+export function updateProfile(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: ProfileUpdateArgs,
+): Promise<DashPayProfile> {
+  return call(() => NativeDashSdkDashPay.updateProfile(managerId, walletId, args) as Promise<DashPayProfile>);
+}
+
+/**
+ * Refreshes the cached profile of every identity of the wallet from the
+ * network and returns how many have a profile there, whether or not a cached
+ * profile changed. Rejects when the profiles cannot be fetched, leaving every
+ * cached profile as it was.
+ * iOS: `ManagedPlatformWallet.syncDashPayProfiles()`.
+ * Android: `dashpay.syncProfiles()`.
+ */
+export function syncProfiles(managerId: ManagerId, walletId: WalletId): Promise<number> {
+  return call(() => NativeDashSdkDashPay.syncProfiles(managerId, walletId));
+}
+
+/**
+ * Which payment addresses a profile write may set on the network. Fetches
+ * the network's DashPay contract.
+ * iOS: `ManagedPlatformWallet.dashPayPaymentAddressSupport()`.
+ * Android: `dashpay.paymentAddressSupport()`.
+ */
+export function paymentAddressSupport(
+  managerId: ManagerId,
+  walletId: WalletId,
+): Promise<DashPayPaymentAddressSupport> {
+  return call(() => NativeDashSdkDashPay.paymentAddressSupport(managerId, walletId));
+}
+
+/**
+ * The bytes a profile stores for the address `text` of `kind` on `network`,
+ * for {@link PaymentAddressUpdate}. The wallet parses and checks the address
+ * and refuses one of another network or kind. Needs no manager.
+ * iOS: `DashPayProfile.paymentAddressBytes(kind:from:network:)`.
+ * Android: `DashPayPaymentAddresses.bytes(kind, text, network)`.
+ */
+export function paymentAddressBytes(kind: PaymentAddressKind, text: string, network: Network): Promise<Hex> {
+  return call(() => NativeDashSdkDashPay.paymentAddressBytes(kind, text, network));
+}
+
+/**
+ * The identity's DIP-15 auto-accept link (`dash:?du=<username>&dapk=<key>`),
+ * valid for an hour, to show as a QR code: a contact request sent from it is
+ * accepted automatically. Pass the identity's DPNS label, or `""` to have the
+ * wallet resolve it on the network. Derives keys from the stored mnemonic;
+ * sends nothing.
+ * iOS: `ManagedPlatformWallet.buildAutoAcceptQR(ownerIdentityId:username:)`.
+ * Android: `dashpay.buildAutoAcceptQr(identityId, username, mnemonicResolverHandle)`.
+ */
+export function buildAutoAcceptQr(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+  username: string,
+): Promise<string> {
+  return call(() => NativeDashSdkDashPay.buildAutoAcceptQr(managerId, walletId, identityId, username));
+}
+
+/**
+ * Sends a public contact request from `senderIdentityId` to the owner of a
+ * scanned or pasted auto-accept link, who accepts it automatically.
+ * iOS: `ManagedPlatformWallet.sendContactRequestFromQR(senderIdentityId:uri:signer:)`.
+ * Android: `dashpay.sendContactRequestFromQr(senderIdentityId, uri, signerHandle, mnemonicResolverHandle)`.
+ */
+export function sendContactRequestFromQr(
+  managerId: ManagerId,
+  walletId: WalletId,
+  senderIdentityId: IdentityId,
+  uri: string,
+): Promise<void> {
+  return call(() => NativeDashSdkDashPay.sendContactRequestFromQr(managerId, walletId, senderIdentityId, uri));
+}
+
+// ---------------------------------------------------------------------------
+// Contacts and requests
+// ---------------------------------------------------------------------------
+
+/**
+ * Every contact request row the SDK has stored for `ownerIdentityId`, both
+ * directions, in the store's order. A local read of the SDK's own store,
+ * which the DashPay sync fills; no network request.
+ * iOS: the `PersistentDashpayContactRequest` rows whose `ownerIdentityId` it is.
+ * Android: `DashDatabase.dashpayDao().observeContactRequests(ownerIdentityId)`, its current value.
+ */
+export function dashPayContactRequests(
+  managerId: ManagerId,
+  ownerIdentityId: IdentityId,
+): Promise<StoredContactRequest[]> {
+  return call(() => NativeDashSdkDashPay.dashPayContactRequests(managerId, ownerIdentityId));
+}
+
+/**
+ * Sets the owner's private alias, note and hidden flag for an established
+ * contact, and publishes them encrypted as a `contactInfo` document when
+ * DIP-15 allows it. Unhiding is the same call with `hidden: false`.
+ * iOS: `ManagedPlatformWallet.setDashPayContactInfo(identityId:contactId:alias:note:hidden:signer:)`.
+ * Android: `dashpay.setContactInfo(identityId, contactId, alias, note, displayHidden, signerHandle, mnemonicResolverHandle)`.
+ */
+export function setContactInfo(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: SetContactInfoArgs,
+): Promise<ContactInfoPublishOutcome> {
+  return call(
+    () => NativeDashSdkDashPay.setContactInfo(managerId, walletId, args) as Promise<ContactInfoPublishOutcome>,
+  );
+}
+
+/**
+ * Ignores a contact sender: drops their pending request and hides all their
+ * requests from later syncs. Local only, nothing is published; reversed by
+ * {@link unignoreContactSender}.
+ * iOS: `ManagedPlatformWallet.ignoreContactSender(ourIdentityId:contactIdentityId:)`.
+ * Android: `dashpay.ignoreContactSender(ourIdentityId, contactIdentityId)`.
+ */
+export function ignoreContactSender(
+  managerId: ManagerId,
+  walletId: WalletId,
+  ourIdentityId: IdentityId,
+  contactIdentityId: IdentityId,
+): Promise<void> {
+  return call(() => NativeDashSdkDashPay.ignoreContactSender(managerId, walletId, ourIdentityId, contactIdentityId));
+}
+
+/**
+ * Stops ignoring a contact sender; the next sync reads their requests again.
+ * A sender not ignored is a no-op.
+ * iOS: `ManagedPlatformWallet.unignoreContactSender(ourIdentityId:contactIdentityId:)`.
+ * Android: `dashpay.unignoreContactSender(ourIdentityId, contactIdentityId)`.
+ */
+export function unignoreContactSender(
+  managerId: ManagerId,
+  walletId: WalletId,
+  ourIdentityId: IdentityId,
+  contactIdentityId: IdentityId,
+): Promise<void> {
+  return call(
+    () => NativeDashSdkDashPay.unignoreContactSender(managerId, walletId, ourIdentityId, contactIdentityId),
+  );
+}
+
+/**
+ * The senders `ownerIdentityId` ignores, as the SDK stored them. A local read.
+ * iOS: the `PersistentDashpayIgnoredSender` rows whose `ownerIdentityId` it is.
+ * Android: `DashDatabase.dashpayDao().observeIgnoredSenders(ownerIdentityId)`, its current value.
+ */
+export function dashPayIgnoredSenders(
+  managerId: ManagerId,
+  ownerIdentityId: IdentityId,
+): Promise<StoredIgnoredSender[]> {
+  return call(() => NativeDashSdkDashPay.dashPayIgnoredSenders(managerId, ownerIdentityId));
+}
+
+/**
+ * Accepts a contact request that came privately, replying privately and
+ * paying for the reply from the shielded account `account`.
+ * `acceptContactRequest` replies the way the request came and is the accept
+ * a host normally calls; this one always replies privately. When the wallet
+ * holds no incoming request from that sender, the module rejects with a
+ * `bridge` error without calling accept (as `acceptContactRequest` does).
+ * iOS: `managedIdentity(identityId:).getIncomingContactRequest(senderId:)`, then
+ * `PlatformWalletManager.acceptPrivateContactRequest(walletId:resolver:account:request:signer:)`.
+ * Android: `dashpay.incomingContactRequest(ourIdentityId, senderId)`, then
+ * `PlatformWalletManager.acceptPrivateContactRequest(walletId, request, account)`.
+ */
+export function acceptPrivateContactRequest(
+  managerId: ManagerId,
+  walletId: WalletId,
+  ourIdentityId: IdentityId,
+  senderIdentityId: IdentityId,
+  account: number,
+): Promise<void> {
+  return call(
+    () => NativeDashSdkDashPay.acceptPrivateContactRequest(
+      managerId,
+      walletId,
+      ourIdentityId,
+      senderIdentityId,
+      account,
+    ),
+  );
+}
+
+/**
+ * What a contact request from `identityId` waits for, as the wallet decides
+ * it. Not a pure read: a journal record discharged since is applied first.
+ * Rejects for an identity the wallet does not hold.
+ * iOS: `ManagedPlatformWallet.privateContactReadiness(identityId:)`.
+ * Android: `dashpay.privateContactReadiness(ourIdentityId)`.
+ */
+export function privateContactReadiness(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+): Promise<PrivateContactReadiness> {
+  return call(() => NativeDashSdkDashPay.privateContactReadiness(managerId, walletId, identityId));
+}
+
+/**
+ * Why the last restoration of the wallet's private payments failed, or
+ * `null` when none failed. Rejects for an identity the wallet does not hold.
+ * iOS: `ManagedPlatformWallet.privatePaymentsRestoreFailure(identityId:)`.
+ * Android: `dashpay.privatePaymentsRestoreFailure(ourIdentityId)`.
+ */
+export function privatePaymentsRestoreFailure(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+): Promise<string | null> {
+  return call(() => NativeDashSdkDashPay.privatePaymentsRestoreFailure(managerId, walletId, identityId));
+}
+
+/**
+ * Whether a contact request from `senderIdentityId` (one of the wallet's
+ * identities) to `recipientIdentityId` is held for a private one: while it
+ * is, the wallet refuses another private send or reply to the recipient and
+ * holds a public one, so offer neither. Not a pure read.
+ * iOS: `ManagedPlatformWallet.privatePairHeld(senderId:recipientId:)`, which
+ * rejects for a sender the wallet does not hold.
+ * Android: `dashpay.privateRepliesPending(senderId, [recipientId])` is not
+ * empty; `false` for a sender the wallet does not hold.
+ */
+export function privatePairHeld(
+  managerId: ManagerId,
+  walletId: WalletId,
+  senderIdentityId: IdentityId,
+  recipientIdentityId: IdentityId,
+): Promise<boolean> {
+  return call(
+    () => NativeDashSdkDashPay.privatePairHeld(managerId, walletId, senderIdentityId, recipientIdentityId),
+  );
+}
+
+/**
+ * Whether a public contact request from `senderIdentityId` to
+ * `recipientIdentityId` was broadcast with no proof of its outcome yet: while
+ * it is, the wallet refuses every request or acceptance to the recipient
+ * (wallet code 76). The DashPay sync settles it.
+ * iOS: `ManagedPlatformWallet.publicContactRequestUnconfirmed(senderId:recipientId:)`,
+ * which rejects for a sender the wallet does not hold.
+ * Android: `dashpay.publicContactRequestsUnconfirmed(senderId, [recipientId])`
+ * is not empty; `false` for a sender the wallet does not hold.
+ */
+export function publicContactRequestUnconfirmed(
+  managerId: ManagerId,
+  walletId: WalletId,
+  senderIdentityId: IdentityId,
+  recipientIdentityId: IdentityId,
+): Promise<boolean> {
+  return call(
+    () => NativeDashSdkDashPay.publicContactRequestUnconfirmed(
+      managerId,
+      walletId,
+      senderIdentityId,
+      recipientIdentityId,
+    ),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Payments
+// ---------------------------------------------------------------------------
+
+/**
+ * Sends Dash on Core to an established contact, from the wallet's Core funds,
+ * and returns the transaction id and its exact fee. A rejection with
+ * `delivery: 'maybeSent'` means it may have been sent: never send it again.
+ * Reads the stored mnemonic.
+ *
+ * Resolving `null` (Android only) also means the payment may have been sent:
+ * the Kotlin SDK returned no result after the call, which can be after the
+ * broadcast. Do not send it again (KotlinExampleApp records it as sent);
+ * refresh the history ({@link refreshDashPayPayments}) or the wallet's
+ * transactions to see whether it went out. iOS never resolves `null`.
+ *
+ * ```ts
+ * const sent = await sendDashPayPayment(managerId, walletId, args);
+ * if (sent === null) {
+ *   // May have been sent: do not retry; check the payment history.
+ * } else {
+ *   show(sent.txid, sent.feeDuffs);
+ * }
+ * ```
+ *
+ * iOS: `ManagedPlatformWallet.sendDashPayPayment(fromIdentityId:toContactIdentityId:amountDuffs:memo:)`.
+ * Android: `dashpay.sendPayment(fromIdentityId, toContactIdentityId, amountDuffs, mnemonicResolverHandle, memo)`,
+ * which can return no result: `null` then.
+ */
+export function sendDashPayPayment(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: SendDashPayPaymentArgs,
+): Promise<DashPayPaymentSent | null> {
+  return call(() => NativeDashSdkDashPay.sendDashPayPayment(managerId, walletId, args));
+}
+
+/**
+ * What a payment to a contact can be funded from, in duffs: the wallet's
+ * final Core coins of every spendable account, before the fee. Show it as
+ * the available amount; a payment needs the amount plus its fee.
+ * iOS: `ManagedPlatformWallet.coreWallet().pooledSpendableBalance()`.
+ * Android: `coreWallet().pooledSpendableBalance()`. The SDKs' defaults
+ * (every spendable account, account 0), as both reference apps' send sheets
+ * use them.
+ */
+export function contactPaymentSpendableBalance(managerId: ManagerId, walletId: WalletId): Promise<UInt64String> {
+  return call(() => NativeDashSdkDashPay.contactPaymentSpendableBalance(managerId, walletId));
+}
+
+/**
+ * Stores the identity's DashPay payment history from the wallet's state, so
+ * {@link dashPayPayments} reads it, and returns it. The recurring DashPay sync
+ * does not store payments: call this after a send and when showing a
+ * contact's history.
+ * iOS: `PlatformWalletManager.refreshDashPayPayments(walletId:identityId:)`,
+ * which rejects for an identity no loaded wallet holds.
+ * Android: `PlatformWalletManager.refreshDashPayPayments(walletId, identityId)`,
+ * its JSON as rows; `null` for an identity the wallet does not hold.
+ */
+export function refreshDashPayPayments(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+): Promise<DashPayPayment[] | null> {
+  return call(() => NativeDashSdkDashPay.refreshDashPayPayments(managerId, walletId, identityId));
+}
+
+/**
+ * The DashPay payments the SDK has stored for `ownerIdentityId`, in the
+ * store's order. A local read; {@link refreshDashPayPayments} fills it.
+ * iOS: the `PersistentDashpayPayment` rows whose `ownerIdentityId` it is.
+ * Android: `DashDatabase.dashpayDao().observePayments(ownerIdentityId)`, its current value.
+ */
+export function dashPayPayments(managerId: ManagerId, ownerIdentityId: IdentityId): Promise<StoredDashPayPayment[]> {
+  return call(() => NativeDashSdkDashPay.dashPayPayments(managerId, ownerIdentityId));
+}
+
+// ---------------------------------------------------------------------------
+// Invitations
+// ---------------------------------------------------------------------------
+
+/**
+ * The fixed bounds of an invitation voucher. Needs no manager.
+ * iOS: `ManagedPlatformWallet.minInvitationDuffs` and `maxInvitationDuffs`.
+ * Android: `Dashpay.minInvitationDuffs` and `Dashpay.maxInvitationDuffs`.
+ */
+export function invitationDuffsLimits(): Promise<InvitationDuffsLimits> {
+  return call(() => NativeDashSdkDashPay.invitationDuffsLimits());
+}
+
+/**
+ * The smallest amount, in duffs, {@link createInvitation} funds a voucher
+ * with on this network now. Reads the network's protocol version.
+ * iOS: `ManagedPlatformWallet.invitationMinimumDuffs()`.
+ * Android: `dashpay.invitationMinimumDuffs()`.
+ */
+export function invitationMinimumDuffs(managerId: ManagerId, walletId: WalletId): Promise<UInt64String> {
+  return call(() => NativeDashSdkDashPay.invitationMinimumDuffs(managerId, walletId));
+}
+
+/**
+ * Funds an invitation voucher with a Core asset lock and returns its
+ * `dashpay://invite` link. The link holds the voucher's private key: it is a
+ * bearer credential. The host must show it only to the user who shares it,
+ * never log it and never store it. A long call: it builds and broadcasts the
+ * asset lock. The voucher is then listed by {@link invitations}.
+ * iOS: `ManagedPlatformWallet.createInvitation(amountDuffs:fundingAccount:inviterIdentityId:inviterUsername:nowUnix:)`.
+ * Android: `dashpay.createInvitation(amountDuffs, fundingAccountIndex, inviterIdentityId, inviterUsername, mnemonicResolverHandle, nowUnix)`.
+ */
+export function createInvitation(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: CreateInvitationArgs,
+): Promise<string> {
+  return call(() => NativeDashSdkDashPay.createInvitation(managerId, walletId, args));
+}
+
+/**
+ * Decodes a `dashpay://invite` link without claiming it: no network, no side
+ * effect. A malformed link resolves with `structurallyValid: false`.
+ * iOS: `ManagedPlatformWallet.parseInvitation(uri:)`.
+ * Android: `dashpay.parseInvitation(uri)`.
+ */
+export function parseInvitation(managerId: ManagerId, walletId: WalletId, uri: string): Promise<InvitationPreview> {
+  return call(() => NativeDashSdkDashPay.parseInvitation(managerId, walletId, uri));
+}
+
+/**
+ * The invitations the wallet created on this device, as the SDK stored them,
+ * in the store's order. A local read. Rust stores each voucher as created and
+ * nothing here changes the row afterwards: a reclaim through this module
+ * leaves `status` at 0 and `reclaimInFlight` unset (see
+ * {@link StoredInvitation.status}), so track your own reclaims.
+ * iOS: the `PersistentInvitation` rows whose `walletId` it is.
+ * Android: the rows of `DashDatabase.invitationDao().observeAll()` whose
+ * `walletId` it is, its current value.
+ */
+export function invitations(managerId: ManagerId, walletId: WalletId): Promise<StoredInvitation[]> {
+  return call(() => NativeDashSdkDashPay.invitations(managerId, walletId));
+}
+
+/**
+ * Claims an invitation: registers a new identity of the wallet at
+ * `identityIndex` with exactly `keys`, funded by the link's voucher, and
+ * returns its id. Sending a contact request back to the inviter is a separate
+ * `sendContactRequest`.
+ *
+ * This call neither derives nor stores keys; preparing them is the caller's
+ * step, as both SDKs' claim calls require, with the identities calls:
+ * - The new identity's own keys, as Rust decides them for the network's
+ *   protocol version, each private key stored where the manager's signer
+ *   reads it: `prepareNewIdentityKeys(managerId, walletId, identityIndex)`,
+ *   whose `keys` are passed unchanged.
+ * - After them, only where that key set's `takesClassicalDashPayKeys` is
+ *   `true` (before protocol version 16), the classical DashPay encryption and
+ *   decryption pair, as both reference apps add it to a claim: without it an
+ *   identity on such a network can neither send nor receive contact requests.
+ *   Its layout is app logic in both reference apps (SwiftExampleApp's
+ *   `IdentityRegistrationKeys.makeDashpayKeyPair`, the Kotlin SDK's
+ *   `RegistrationKeys.buildRegistrationRows`): secp256k1, MEDIUM, bound to
+ *   DashPay's `contactRequest`, at the two key ids after the own keys. Each
+ *   pair key is derived and stored at its slot with
+ *   `deriveAndStoreIdentityKey`, and its row built from the result. From
+ *   protocol version 16 Rust refuses a registration carrying the pair.
+ *
+ * iOS: `ManagedPlatformWallet.claimInvitation(uri:identityIndex:identityPubkeys:signer:nowUnix:)`.
+ * Android: `identityRegistration.claimInvitation(walletHandle, uri, identityIndex,
+ * RegistrationKeySet(identityIndex, keys), signerHandle, nowUnix)`.
+ */
+export function claimInvitation(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: ClaimInvitationArgs,
+): Promise<IdentityId> {
+  return call(() => NativeDashSdkDashPay.claimInvitation(managerId, walletId, args));
+}
+
+/**
+ * Reclaims an unclaimed invitation this wallet created as credits on an
+ * existing identity, and returns the identity's new balance. The invitee can
+ * no longer claim it. Reads the stored mnemonic. The stored invitation row is
+ * not changed ({@link StoredInvitation.status}).
+ * iOS: `ManagedPlatformWallet.resumeTopUpWithAssetLock(identityId:outPointTxid:outPointVout:consumeInvitationVoucher: true)`.
+ * Android: `identityCredits.reclaimInvitationAsTopUp(walletHandle, identityId, outPointTxid, outPointVout, mnemonicResolverHandle)`.
+ */
+export function reclaimInvitationAsTopUp(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: ReclaimInvitationAsTopUpArgs,
+): Promise<Credits> {
+  return call(() => NativeDashSdkDashPay.reclaimInvitationAsTopUp(managerId, walletId, args));
+}
+
+/**
+ * Reclaims an unclaimed invitation this wallet created by registering a new
+ * identity of the wallet at `identityIndex` with exactly `keys`, funded by
+ * it, and returns its id. Reads the stored mnemonic. Each key's private key
+ * must already be stored, as for {@link claimInvitation}; this call stores
+ * none. The stored invitation row is not changed
+ * ({@link StoredInvitation.status}).
+ * iOS: `ManagedPlatformWallet.resumeIdentityWithAssetLock(outPointTxid:outPointVout:identityIndex:identityPubkeys:signer:consumeInvitationVoucher: true)`.
+ * Android: `identityRegistration.reclaimInvitationAsNewIdentity(walletHandle, outPointTxid, outPointVout,
+ * identityIndex, RegistrationKeySet(identityIndex, keys), signerHandle, mnemonicResolverHandle)`.
+ */
+export function reclaimInvitationAsNewIdentity(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: ReclaimInvitationAsNewIdentityArgs,
+): Promise<IdentityId> {
+  return call(() => NativeDashSdkDashPay.reclaimInvitationAsNewIdentity(managerId, walletId, args));
+}

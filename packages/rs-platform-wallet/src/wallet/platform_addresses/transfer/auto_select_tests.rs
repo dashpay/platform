@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_support::fixtures;
+use crate::wallet::core::WalletGeneration;
 use dpp::{
     address_funds::AddressWitness,
     state_transition::{
@@ -658,7 +659,6 @@ fn build_short_circuit_wallet() -> crate::wallet::platform_addresses::PlatformAd
     use crate::events::PlatformEventManager;
     use crate::spv::SpvRuntime;
     use crate::wallet::asset_lock::manager::AssetLockManager;
-    use crate::wallet::core::WalletGeneration;
     use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
     use crate::wallet::platform_addresses::PlatformAddressWallet;
     use std::sync::Arc;

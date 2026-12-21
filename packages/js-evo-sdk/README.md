@@ -162,19 +162,21 @@ The active protocol limits the count. On a network capped at one, the following
 two-item example fails before submission and neither operation is sent separately.
 
 ```ts
+import { VerifiedBatchFinalState } from '@dashevo/evo-sdk';
+
 const intent = await sdk.batch.builder({ ownerId, balance, identityKey, signer })
   .add({ type: 'documentCreate', document })
   .add({ type: 'token', transition })
   .build();
 
 await intent.submit();
-const outcome = await intent.wait();
-if ('items' in outcome) {
-  const { items, batchCells, guarantee, ownerBalance, metadata } = outcome;
-  console.log(metadata.height, guarantee, ownerBalance, items, batchCells);
+const wait = await intent.wait();
+if (wait.result instanceof VerifiedBatchFinalState) {
+  for (const item of wait.result.items) console.log(item.itemIndex, item.kind.type, item.entries);
+  console.log(wait.result.batchEntries);
 }
-const receipt = outcome.receipt;
-if (receipt) console.log(receipt.blockHeight, receipt.code, receipt.gasUsed);
+console.log(wait.metadata.height, wait.guarantee, wait.ownerBalance, wait.executionProved);
+console.log(wait.receipt?.blockHeight, wait.receipt?.code, wait.receipt?.gasUsed);
 ```
 
 Use a document with its original entropy for a create. Supply a `TokenTransition`
@@ -183,18 +185,28 @@ Keep the intent across timeouts. Wait again, resubmit the same signed bytes or
 call `resolveByHash()` to look for a verified receipt. Call `reconcileNonces()` to
 settle reservations against proved state and `free()` when finished with the intent.
 
-A merged `BatchResult` gives the affected state at `metadata.height`. Each
-`BatchItemResult` has its wire index, kind and cells. Shared cells appear in
-`batchCells`. A value may reflect a later item. Unknown kinds use `type: 'other'`
+All four full-transition waits and `BatchIntent.wait()` return a
+`StateTransitionWaitResult`. Read the payload through `wait.result`, including
+`wait.result.items` for a merged batch. The optional `wait.ownerBalance` is in
+credits at `wait.metadata.height`. Check `wait.executionProved` for evidence
+from the state proof or a verified success receipt.
+
+A merged `VerifiedBatchFinalState` gives the affected state at `metadata.height`. Each
+`BatchItemResult` has its wire index, kind and entries. Shared entries appear in
+`batchEntries`. A value may reflect a later item. Unknown kinds use `type: 'other'`
 with the original numeric tag where available. Unknown keys retain their raw path
 and key. A single item keeps its ordinary proof under `result`.
 
 The `AffectedState` guarantee remains the same with or without a receipt.
 Only a verified receipt establishes inclusion and the execution code at its
-own block height. An absent receipt leaves execution unresolved.
-`sdk.stateTransitions.waitForAffectedState` and `broadcastAndWaitForAffectedState`
-preserve both parts for merged batches. Strict `broadcastAndWait` and
-`waitForResponse` reject them with `ExecutionNotProved` before network access.
+own block height. An absent receipt leaves merged execution unresolved.
+Strict `broadcastAndWait` and `waitForResponse` accept a merged snapshot only
+with a verified receipt carrying code zero. A verified nonzero code proves a
+paid refusal. A V1 error without a receipt leaves execution unresolved and
+raises `ExecutionNotProved`. Check the original transaction before resubmitting.
+Use `waitForAffectedState` or `broadcastAndWaitForAffectedState` to accept
+a verified snapshot alone. Ordinary single-item waits still use V0. A batch
+intent requests a receipt even for one item when the network supports V1.
 
 A `BatchError` with kind `InsufficientBalance` gives `required` and `found` in
 credits. The local check covers the fee floor. The node may require a higher
@@ -867,7 +879,9 @@ const { root } = documentTypeLayout(contract, 'review', new PlatformVersion(14))
 
 - `storage`: the bytes the insert writes and their fee, exact, under two scenarios: `newValues` (the first document with these index values creates their trees) and `knownValues` (a later document with the same values adds only its own entries);
 - `indexes`: per index, the bytes of the layers it shares with other indexes and of its own, so its cost on its own is `sharedBytes + ownBytes`;
-- `processing`: the signature and identity fetch (exact) and the work of the writes (estimated for `existingDocuments` stored documents);
+- `processing`: the signature and identity fetch (exact), from protocol version 16 the hash of the batch's signable bytes (`signedBytesHash`, exact), and the work of the writes (estimated for `existingDocuments` stored documents);
+- `archiveCredits`: the estimated archive fee for one signed legacy batch with one create, using the first contract nonce and key ID. Required token payments are modeled as payments from the identity's token balance. It is zero before protocol version 16 and undefined for unsupported signing key types when the fee is enabled;
+- `totalCredits`: storage, processing, any estimated archive fee, and action fees per storage scenario. Token costs and contest funds are listed separately;
 - `contractCharges`: the create's action fee, token cost and contest fund, when the type has them (a contested create is stored in the vote poll until the contest ends; that storage is not priced);
 - `refund`: what a delete refunds, in the same epoch and a year later;
 - `fields`: how the priced document was filled.

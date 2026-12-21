@@ -109,6 +109,27 @@ impl<'a> SplitStateTransitionAuthorization<'a> {
         )
     }
 
+    pub(super) fn binds_asset_lock(
+        &self,
+        executed: &AssetLockTransitionRef<'_>,
+        signable_bytes_hash: &[u8],
+        platform_version: &PlatformVersion,
+    ) -> Result<bool, Error> {
+        let input = self.try_bound_input(platform_version)?;
+        if let Some(bound) = &input {
+            if AssetLockTransitionRef::from_transition(bound.state_transition()).as_ref()
+                != Some(executed)
+            {
+                return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                    "executed transition does not match the split asset lock input",
+                )));
+            }
+        }
+        Ok(input
+            .and_then(|input| input.signable_bytes_hash())
+            .is_some_and(|hash| hash.as_slice() == signable_bytes_hash))
+    }
+
     pub(super) fn invalid_possession(&self) -> Option<&IdentityPublicKeyInCreation> {
         let split = self.split;
         split
@@ -172,19 +193,7 @@ impl AssetLockSignatureAuthorization for SplitStateTransitionAuthorization<'_> {
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
         let split = self.split;
-        let input = self.try_bound_input(platform_version)?;
-        if let Some(bound) = &input {
-            if AssetLockTransitionRef::from_transition(bound.state_transition()).as_ref()
-                != Some(&executed)
-            {
-                return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
-                    "executed transition does not match the split asset lock input",
-                )));
-            }
-        }
-        let bound = input
-            .and_then(|input| input.signable_bytes_hash())
-            .is_some_and(|hash| hash.as_slice() == signable_bytes_hash);
+        let bound = self.binds_asset_lock(&executed, signable_bytes_hash, platform_version)?;
         if let (true, Ok(hash), Some(signature)) = (
             bound,
             public_key_hash.try_into(),

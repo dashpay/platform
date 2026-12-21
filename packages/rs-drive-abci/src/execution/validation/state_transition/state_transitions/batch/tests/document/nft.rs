@@ -174,7 +174,9 @@ mod nft_tests {
     async fn test_document_set_price() {
         run_document_set_price_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            2486340, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+5_100 in fees).
+            2491440, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
         )
         .await;
     }
@@ -415,9 +417,15 @@ mod nft_tests {
     async fn test_document_set_price_and_purchase() {
         run_document_set_price_and_purchase_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            128435400, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
-            2486340, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
-            4093100, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+15_100 in fees).
+            128450500, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+5_100 in fees).
+            2491440, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+5_100 in fees).
+            4098200, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
         )
         .await;
     }
@@ -847,10 +855,15 @@ mod nft_tests {
     async fn test_document_set_price_and_purchase_different_epoch_documents_mutable() {
         run_document_set_price_and_purchase_different_epoch_documents_mutable_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            143234200, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
-            2729860, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
-            2733900, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
-            4358180, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+15_100 in fees).
+            143249300, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+15_100 in fees).
+            2744960, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            // The second set-price and the purchase are one block each (+5_100 each).
+            2739000, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            4363280, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
         )
         .await;
     }
@@ -1440,9 +1453,15 @@ mod nft_tests {
     async fn test_document_set_price_and_purchase_different_epoch() {
         run_document_set_price_and_purchase_different_epoch_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            128435400, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
-            2486340, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
-            4093100, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+15_100 in fees).
+            128450500, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+5_100 in fees).
+            2491440, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+5_100 in fees).
+            4098200, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
         )
         .await;
     }
@@ -2667,7 +2686,9 @@ mod nft_tests {
     ) {
         run_document_set_price_and_purchase_with_enough_credits_to_buy_but_not_enough_to_pay_for_processing_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            2486340, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+5_100 in fees).
+            2491440, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
         )
         .await;
     }
@@ -3191,7 +3212,9 @@ mod nft_tests {
     async fn test_document_set_price_on_not_owned_document() {
         run_document_set_price_on_not_owned_document_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            582960,
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+5_100 in fees).
+            588060,
         )
         .await;
     }
