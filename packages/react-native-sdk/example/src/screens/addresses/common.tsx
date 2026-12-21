@@ -9,6 +9,7 @@ import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { AssetLockRow } from '@dashevo/react-native-sdk';
 import { monospace, usePalette } from '../../theme';
+import { IdText, IdView } from '../../components/identified';
 
 /** One row of a result list. A row with `onPress` pushes a detail screen. */
 export interface ListRow {
@@ -30,24 +31,24 @@ export function Rows({ testID, rows }: { testID: string; rows: readonly ListRow[
       {rows.map((row, index) => {
         const content = (
           <>
-            <Text testID={`${testID}-${index}-title`} style={[styles.title, { color: palette.text }]}>
+            <IdText testID={`${testID}-${index}-title`} style={[styles.title, { color: palette.text }]}>
               {row.title}
-            </Text>
+            </IdText>
             {row.detail === undefined ? null : (
-              <Text testID={`${testID}-${index}-detail`} style={[styles.detail, { color: palette.muted }]}>
+              <IdText testID={`${testID}-${index}-detail`} style={[styles.detail, { color: palette.muted }]}>
                 {row.detail}
-              </Text>
+              </IdText>
             )}
           </>
         );
         return row.onPress === undefined ? (
-          <View
+          <IdView
             key={row.key}
             testID={`${testID}-${index}`}
             style={[styles.row, { borderColor: palette.border }]}
           >
             {content}
-          </View>
+          </IdView>
         ) : (
           <Pressable
             key={row.key}
@@ -70,9 +71,9 @@ export function Field({ label, value, testID }: { label: string; value: string; 
   return (
     <View style={styles.field}>
       <Text style={[styles.label, { color: palette.muted }]}>{label}</Text>
-      <Text testID={testID} selectable style={[styles.value, { color: palette.text }]}>
+      <IdText testID={testID} selectable style={[styles.value, { color: palette.text }]}>
         {value}
-      </Text>
+      </IdText>
     </View>
   );
 }

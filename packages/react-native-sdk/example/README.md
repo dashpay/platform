@@ -238,6 +238,17 @@ Every element a test drives has a stable `testID`, the same on iOS
 a screen is an `Action` (`src/components/Action.tsx`), which gives it these
 testIDs.
 
+On iOS a testID is an accessibility identifier only on an accessibility
+element, and a `Text` is not one: React Native gives the accessibility tree
+its own element for the text, without the identifier. A text a test reads is
+therefore an `IdText` and a list row or other leaf view an `IdView`
+(`src/components/identified.tsx`): on iOS the testID goes on an accessible
+view whose label is the text, on Android nothing changes.
+`__tests__/IdentifiedElements.test.tsx` fails when a screen renders a `Text`
+with a testID. iOS shows no element inside another, so a testID inside a
+button or a list row is part of that row's label there, and a screen, section
+or list is no element of its own: read its rows.
+
 ## Requirements
 
 The package's own (see its README): iOS 18 and an Apple silicon Mac for the

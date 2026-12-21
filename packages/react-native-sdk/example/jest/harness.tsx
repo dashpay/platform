@@ -19,6 +19,7 @@ import ReactTestRenderer, {
 } from 'react-test-renderer';
 import App from '../src/App';
 import { navigationRef } from '../src/navigation/Navigator';
+import { textContent } from './textContent';
 
 export const FILES = '/data/user/0/org.dashfoundation.dashsdk.example/files';
 
@@ -29,6 +30,11 @@ function root(): ReactTestInstance {
     throw new Error('renderApp() first');
   }
   return renderer.root;
+}
+
+/** The rendered app, to search it in ways the helpers below do not. */
+export function appRoot(): ReactTestInstance {
+  return root();
 }
 
 export async function renderApp(filesDirectory = FILES): Promise<void> {
@@ -151,7 +157,11 @@ export function inputValue(testID: string): string {
   return input(testID).props.value;
 }
 
-/** The text a host element of `testID` shows (the shown one when several are mounted). */
+/**
+ * The text a host element of `testID` shows (the shown one when several are
+ * mounted). On iOS the id of a text is on a view around it
+ * (`src/components/identified.tsx`), so this reads the text inside it.
+ */
 export function text(testID: string): string {
   const hosts = allByTestId(testID).filter(
     candidate => typeof candidate.type === 'string',
@@ -160,8 +170,7 @@ export function text(testID: string): string {
   if (node === undefined) {
     throw new Error(`no host element ${testID}`);
   }
-  const { children } = node.props;
-  return Array.isArray(children) ? children.join('') : String(children ?? '');
+  return textContent(node);
 }
 
 /** The parsed JSON of a call's output box. */
