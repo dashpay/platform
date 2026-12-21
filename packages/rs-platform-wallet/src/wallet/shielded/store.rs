@@ -898,9 +898,9 @@ pub trait ShieldedStore: Send + Sync + 'static {
     ) -> Result<(), Self::Error>;
 
     /// Drop the redrive record keyed by `activity_id` of a spend proven unable to execute (another
-    /// transition spent one of its notes). A tip recipient staged with it is dropped even when the
-    /// record was already gone. A tip recipient staged with it is dropped in the same
-    /// write, leaving the confirmed one as it was ([`Self::arm_tip_redrive`]).
+    /// transition spent one of its notes). A tip recipient staged with it is dropped in the same
+    /// write, even when the record was already gone, leaving the confirmed one as it was
+    /// ([`Self::arm_tip_redrive`]).
     fn clear_unexecuted_redrive(
         &mut self,
         id: SubwalletId,

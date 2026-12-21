@@ -4181,29 +4181,16 @@ where
                 None,
             )
             .await;
-            // Its own transition executed: a tip's recipient is confirmed in
-            // the write that deletes its record. The notes' spend below
-            // would delete it without deciding the tip. A failure is logged;
-            // the tip's settle confirms it again.
-            if let (Some(_), Some(entry)) = (tip, &pending_entry) {
-                if let Err(e) = store.write().await.clear_redrive(id, &entry.id) {
-                    warn!(
-                        account,
-                        error = %e,
-                        "a sent tip's record was not settled with its recipient"
-                    );
-                }
-            }
-            // Best-effort post-broadcast bookkeeping (see unshield).
-            if let Err(e) = finalize_pending(store, persister, wallet_id, id, &selected_notes).await
-            {
-                warn!(
-                    account,
-                    error = %e,
-                    "Shielded transfer broadcast succeeded but local spent-state update \
-                     failed; will heal on next sync"
-                );
-            }
+            mark_transfer_executed(
+                store,
+                persister,
+                wallet_id,
+                id,
+                &pending_entry,
+                &selected_notes,
+                tip,
+            )
+            .await;
             info!(
                 account,
                 credits = amount,
@@ -6179,6 +6166,42 @@ pub(super) async fn settle_affected_state_spend<S: ShieldedStore>(
         return Err(PlatformWalletError::ShieldedSpendNotExecuted { operation });
     }
     Ok(())
+}
+
+/// The bookkeeping of a shielded transfer whose own transition executed (its
+/// result was proved): a tip's recipient is confirmed in the write that
+/// deletes the transfer's record ([`ShieldedStore::clear_redrive`]), before
+/// the notes are marked spent, which would delete the record without deciding
+/// the tip; then the notes are marked spent ([`finalize_pending`]). Each
+/// failure is logged: the tip's settle confirms its recipient again, and the
+/// next sync marks the notes.
+pub(super) async fn mark_transfer_executed<S: ShieldedStore>(
+    store: &Arc<RwLock<S>>,
+    persister: Option<&WalletPersister>,
+    wallet_id: WalletId,
+    id: SubwalletId,
+    pending_entry: &Option<super::activity::ShieldedActivityEntry>,
+    selected_notes: &[ShieldedNote],
+    tip: Option<&TipStage>,
+) {
+    if let (Some(_), Some(entry)) = (tip, pending_entry) {
+        if let Err(e) = store.write().await.clear_redrive(id, &entry.id) {
+            warn!(
+                account = id.account_index,
+                activity_id = %hex::encode(entry.id),
+                error = %e,
+                "a sent tip's record was not settled with its recipient"
+            );
+        }
+    }
+    if let Err(e) = finalize_pending(store, persister, wallet_id, id, selected_notes).await {
+        warn!(
+            account = id.account_index,
+            error = %e,
+            "Shielded transfer broadcast succeeded but local spent-state update failed; will \
+             heal on next sync"
+        );
+    }
 }
 
 /// Promote a successful broadcast: mark the notes spent (which
