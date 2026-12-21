@@ -406,8 +406,8 @@ From protocol version 16, `subscribeToEvents(filters, options?)` streams the com
 
 ```js
 const subscription = await client.subscribeToEvents([
-  { documents: { dataContractId, documentTypeName: 'note', actions: [{ action: 'create' }] } },
-  { addresses: { addresses: [platformAddress], role: 'sender' } },
+  { type: 'documents', dataContractId, documentTypeName: 'note', actions: [{ action: 'create' }] },
+  { type: 'addresses', addresses: [platformAddress], role: 'sender' },
 ], { fromBlockHeight: savedResumeHeight }); // a bigint, or leave it out for a live start
 
 try {

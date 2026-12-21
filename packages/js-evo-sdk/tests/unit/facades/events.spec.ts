@@ -59,7 +59,7 @@ describe('EventsFacade', () => {
   let client: EvoSDK;
 
   const filters: wasmSDKPackage.StateTransitionFilter[] = [
-    { documents: { dataContractId: 'GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec' } },
+    { type: 'documents', dataContractId: 'GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec' },
   ];
   const events: Event[] = [
     { type: 'checkpoint', blockHeight: 2n ** 53n + 1n },

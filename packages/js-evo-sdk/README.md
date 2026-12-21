@@ -1016,13 +1016,12 @@ Before protocol version 15 both calls are refused, and no name is tombstoned: `i
 const saved = loadResumeHeight(); // a bigint, or undefined for a live start
 const subscription = sdk.events.subscribe([
   {
-    documents: {
-      dataContractId: dashpayContractId,
-      documentTypeName: 'contactRequest',
-      actions: [{ action: 'create', newDocumentWhere: [['toUserId', '==', myIdentityId]] }],
-    },
+    type: 'documents',
+    dataContractId: dashpayContractId,
+    documentTypeName: 'contactRequest',
+    actions: [{ action: 'create', newDocumentWhere: [['toUserId', '==', myIdentityId]] }],
   },
-  { addresses: { addresses: [myPlatformAddress], role: 'recipient' } },
+  { type: 'addresses', addresses: [myPlatformAddress], role: 'recipient' },
 ], { fromBlockHeight: saved });
 
 try {
@@ -1049,7 +1048,7 @@ try {
 }
 ```
 
-- A filter is exactly one of `{ documents: { dataContractId, documentTypeName?, batchOwnerId?, actions? } }` or `{ addresses: { addresses, role? } }`. An action is `create`, `replace`, `delete`, `transfer`, `updatePrice` or `purchase`, optionally narrowed by `newDocumentWhere` and `originalDocumentWhere` (where clauses in the format `sdk.documents.query` takes), `ownerIds` (the transfer recipient or buyer) and `price` (`[operator, value]`). `role` is `any` (default), `sender` or `recipient`. Unknown keys and values are refused.
+- A filter is told apart by `type`: `{ type: 'documents', dataContractId, documentTypeName?, batchOwnerId?, actions? }` or `{ type: 'addresses', addresses, role? }`. An action is `create`, `replace`, `delete`, `transfer`, `updatePrice` or `purchase`, optionally narrowed by `newDocumentWhere` and `originalDocumentWhere` (where clauses in the format `sdk.documents.query` takes), `ownerIds` (the transfer recipient or buyer) and `price` (`[operator, value]`). `role` is `any` (default), `sender` or `recipient`. Unknown keys and values are refused.
 - `options` are `fromBlockHeight`, `sources` (streams read at once, 1 to 4), `idleTimeoutMs`, `maxBackoffMs` and `interruptedAfterFailures`. Each one left out keeps the Rust SDK's default; without `fromBlockHeight` the subscription starts after the newest block a proved read shows.
 - Only transitions that executed successfully are delivered. With proofs on (the default) each one executed in the block the quorum signed at `blockHeight`. `matchedFilters` and `matchedBatchPositions` are the node's word and not proved. `stateTransitionBytes` are the bytes `stateTransitionHash` is the hash of.
 - Leaving the loop, or `subscription.close()`, releases the streams; a `close()` while a read waits ends the loop without an error. An error that ends the subscription (a refused request, such as a network not yet proven at protocol version 16) is thrown by the loop.

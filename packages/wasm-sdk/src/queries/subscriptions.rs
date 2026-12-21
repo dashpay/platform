@@ -109,12 +109,12 @@ export interface AddressEventsFilter {
 }
 
 /**
- * One filter of a subscription: exactly one of `documents` or `addresses`. A transition is
- * delivered when it matches any filter of the subscription.
+ * One filter of a subscription, told apart by `type`: `documents` or `addresses`. A
+ * transition is delivered when it matches any filter of the subscription.
  */
 export type StateTransitionFilter =
-  | { documents: DocumentEventsFilter }
-  | { addresses: AddressEventsFilter };
+  | ({ type: 'documents' } & DocumentEventsFilter)
+  | ({ type: 'addresses' } & AddressEventsFilter);
 
 /** Settings of a subscription. Every field left out takes the Rust SDK's default. */
 export interface SubscribeToEventsOptions {
@@ -226,8 +226,8 @@ extern "C" {
     pub type SubscribeToEventsOptionsJs;
 }
 
-const FILTER_KEYS: &[&str] = &["documents", "addresses"];
 const DOCUMENT_FILTER_KEYS: &[&str] = &[
+    "type",
     "dataContractId",
     "documentTypeName",
     "batchOwnerId",
@@ -240,7 +240,7 @@ const ACTION_MATCH_KEYS: &[&str] = &[
     "ownerIds",
     "price",
 ];
-const ADDRESS_FILTER_KEYS: &[&str] = &["addresses", "role"];
+const ADDRESS_FILTER_KEYS: &[&str] = &["type", "addresses", "role"];
 const OPTION_KEYS: &[&str] = &[
     "fromBlockHeight",
     "sources",
@@ -300,18 +300,15 @@ pub(crate) fn parse_filters(filters: &JsValue) -> Result<Vec<StateTransitionFilt
 
 fn parse_filter(filter: &JsValue) -> Result<StateTransitionFilter, WasmSdkError> {
     require_object(filter, "a filter")?;
-    refuse_unknown_keys(filter, FILTER_KEYS, "filter key")?;
-    match (
-        optional(filter, "documents")?,
-        optional(filter, "addresses")?,
-    ) {
-        (Some(documents), None) => Ok(StateTransitionFilter::Documents(parse_document_filter(
-            &documents,
+    let kind = try_from_options_with(filter, "type", |value| try_to_string(value, "type"))?;
+    match kind.as_str() {
+        "documents" => Ok(StateTransitionFilter::Documents(parse_document_filter(
+            filter,
         )?)),
-        (None, Some(addresses)) => parse_address_filter(&addresses),
-        _ => Err(WasmSdkError::invalid_argument(
-            "a filter is exactly one of { documents } or { addresses }",
-        )),
+        "addresses" => parse_address_filter(filter),
+        other => Err(WasmSdkError::invalid_argument(format!(
+            "unknown filter type {other:?}; expected \"documents\" or \"addresses\""
+        ))),
     }
 }
 
@@ -1037,7 +1034,7 @@ mod wasm_tests {
     fn should_read_a_document_filter_with_every_field() {
         let owner = IdentifierWasm::from([3; 32]);
         let filters = js(
-            "[{ documents: {
+            "[{ type: 'documents',
                 dataContractId: '0101010101010101010101010101010101010101010101010101010101010101',
                 documentTypeName: 'note',
                 batchOwnerId: a,
@@ -1049,7 +1046,7 @@ mod wasm_tests {
                   { action: 'updatePrice', price: ['>=', 100] },
                   { action: 'purchase', ownerIds: [b] },
                 ],
-            } }]",
+            }]",
             &[owner.into(), JsValue::from_str(&"2".repeat(64))],
         );
         let parsed = parse_filters(&filters).expect("valid filters");
@@ -1102,8 +1099,8 @@ mod wasm_tests {
     #[wasm_bindgen_test]
     fn should_read_a_document_filter_without_its_optional_fields() {
         let filters = js(
-            "[{ documents: { dataContractId: a } }, \
-              { documents: { dataContractId: a, actions: [{ action: 'create' }] } }]",
+            "[{ type: 'documents', dataContractId: a }, \
+              { type: 'documents', dataContractId: a, actions: [{ action: 'create' }] }]",
             &[js("new Uint8Array(32).fill(9)", &[])],
         );
         let parsed = parse_filters(&filters).expect("valid filters");
@@ -1125,10 +1122,10 @@ mod wasm_tests {
         let p2sh = PlatformAddress::P2sh([2; 20]);
         let address_object = PlatformAddressWasm::from(PlatformAddress::P2pkh([5; 20]));
         let filters = js(
-            "[{ addresses: { addresses: [a, b] } },
-              { addresses: { addresses: [a], role: 'any' } },
-              { addresses: { addresses: [b], role: 'sender' } },
-              { addresses: { addresses: [c], role: 'recipient' } }]",
+            "[{ type: 'addresses', addresses: [a, b] },
+              { type: 'addresses', addresses: [a], role: 'any' },
+              { type: 'addresses', addresses: [b], role: 'sender' },
+              { type: 'addresses', addresses: [c], role: 'recipient' }]",
             &[
                 Uint8Array::from(p2pkh.to_bytes().as_slice()).into(),
                 JsValue::from_str(&p2sh.to_bech32m_string(Network::Testnet)),
@@ -1156,62 +1153,66 @@ mod wasm_tests {
         let cases: &[(String, &str)] = &[
             ("'not an array'".to_string(), "'filters' must be an array"),
             ("[[]]".to_string(), "filters[0]: a filter must be an object"),
-            ("[{}]".to_string(), "exactly one of"),
+            ("[{}]".to_string(), "'type' is required"),
+            ("[{ type: 5 }]".to_string(), "'type' must be a string"),
             (
-                format!("[{{ documents: {{ dataContractId: {id} }}, addresses: {{ addresses: [] }} }}]"),
-                "exactly one of",
+                "[{ type: 'events' }]".to_string(),
+                "unknown filter type \"events\"",
             ),
-            ("[{ events: {} }]".to_string(), "unknown filter key \"events\""),
-            ("[{ documents: {} }]".to_string(), "dataContractId"),
-            ("[{ documents: { dataContractId: 'nope' } }]".to_string(), "filters[0]"),
             (
-                format!("[{{ documents: {{ dataContractId: {id}, documentType: 'note' }} }}]"),
+                format!("[{{ type: 'documents', dataContractId: {id}, addresses: [] }}]"),
+                "unknown documents key \"addresses\"",
+            ),
+            ("[{ type: 'documents' }]".to_string(), "dataContractId"),
+            ("[{ type: 'documents', dataContractId: 'nope' }]".to_string(), "filters[0]"),
+            (
+                format!("[{{ type: 'documents', dataContractId: {id}, documentType: 'note' }}]"),
                 "unknown documents key \"documentType\"",
             ),
             (
-                format!("[{{ documents: {{ dataContractId: {id}, actions: {{}} }} }}]"),
+                format!("[{{ type: 'documents', dataContractId: {id}, actions: {{}} }}]"),
                 "'actions' must be an array",
             ),
             (
-                format!("[{{ documents: {{ dataContractId: {id}, actions: [{{}}] }} }}]"),
+                format!("[{{ type: 'documents', dataContractId: {id}, actions: [{{}}] }}]"),
                 "actions[0]",
             ),
             (
-                format!("[{{ documents: {{ dataContractId: {id}, actions: [{{ action: 'erase' }}] }} }}]"),
+                format!("[{{ type: 'documents', dataContractId: {id}, actions: [{{ action: 'erase' }}] }}]"),
                 "unknown action \"erase\"",
             ),
             (
-                format!("[{{ documents: {{ dataContractId: {id}, actions: [{{ action: 'create', where: [] }}] }} }}]"),
+                format!("[{{ type: 'documents', dataContractId: {id}, actions: [{{ action: 'create', where: [] }}] }}]"),
                 "unknown action match key \"where\"",
             ),
             (
-                format!("[{{ documents: {{ dataContractId: {id}, actions: [{{ action: 'create', newDocumentWhere: [['a', '~', 1]] }}] }} }}]"),
+                format!("[{{ type: 'documents', dataContractId: {id}, actions: [{{ action: 'create', newDocumentWhere: [['a', '~', 1]] }}] }}]"),
                 "Unknown operator",
             ),
             (
-                format!("[{{ documents: {{ dataContractId: {id}, actions: [{{ action: 'create', newDocumentWhere: [['a', '==']] }}] }} }}]"),
+                format!("[{{ type: 'documents', dataContractId: {id}, actions: [{{ action: 'create', newDocumentWhere: [['a', '==']] }}] }}]"),
                 "exactly 3 elements",
             ),
             (
-                format!("[{{ documents: {{ dataContractId: {id}, actions: [{{ action: 'updatePrice', price: 5 }}] }} }}]"),
+                format!("[{{ type: 'documents', dataContractId: {id}, actions: [{{ action: 'updatePrice', price: 5 }}] }}]"),
                 "price must be an array",
             ),
             (
-                format!("[{{ documents: {{ dataContractId: {id}, actions: [{{ action: 'updatePrice', price: ['>', 1, 2] }}] }} }}]"),
+                format!("[{{ type: 'documents', dataContractId: {id}, actions: [{{ action: 'updatePrice', price: ['>', 1, 2] }}] }}]"),
                 "exactly 2 elements",
             ),
             (
-                format!("[{{ documents: {{ dataContractId: {id}, actions: [{{ action: 'transfer', ownerIds: ['x'] }}] }} }}]"),
+                format!("[{{ type: 'documents', dataContractId: {id}, actions: [{{ action: 'transfer', ownerIds: ['x'] }}] }}]"),
                 "actions[0]",
             ),
-            ("[{ addresses: {} }]".to_string(), "addresses"),
-            ("[{ addresses: { addresses: ['x'] } }]".to_string(), "filters[0]"),
+            ("[{ type: 'addresses' }]".to_string(), "addresses"),
+            ("[{ type: 'addresses', addresses: ['x'] }]".to_string(), "filters[0]"),
             (
-                "[{ addresses: { addresses: [], role: 'both' } }]".to_string(),
+                "[{ type: 'addresses', addresses: [], role: 'both' }]".to_string(),
                 "unknown role \"both\"",
             ),
             (
-                "[{ addresses: { addresses: [], side: 'any' } }]".to_string(),
+                "[{ type: 'addresses', addresses: [], side: 'any' }]".to_string(),
                 "unknown addresses key \"side\"",
             ),
         ];

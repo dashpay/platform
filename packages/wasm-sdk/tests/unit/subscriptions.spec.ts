@@ -92,26 +92,25 @@ describe('WasmSdk.subscribeToEvents()', () => {
 
   it('should read every filter kind, action and role, and send nothing until protocol version 16 is proven', async () => {
     const filters: sdk.StateTransitionFilter[] = [
-      { documents: { dataContractId: CONTRACT_ID } },
+      { type: 'documents', dataContractId: CONTRACT_ID },
       {
-        documents: {
-          dataContractId: new sdk.Identifier(CONTRACT_ID),
-          documentTypeName: 'domain',
-          batchOwnerId: OWNER_ID,
-          actions: [
-            { action: 'create', newDocumentWhere: [['normalizedParentDomainName', '==', 'dash']] },
-            { action: 'replace', newDocumentWhere: [['records.identity', '==', CONTRACT_ID]] },
-            { action: 'delete', originalDocumentWhere: [['$id', 'in', [CONTRACT_ID]]] },
-            { action: 'transfer', ownerIds: [OWNER_ID, CONTRACT_ID] },
-            { action: 'updatePrice', price: ['<=', 100000n] },
-            { action: 'purchase' },
-          ],
-        },
+        type: 'documents',
+        dataContractId: new sdk.Identifier(CONTRACT_ID),
+        documentTypeName: 'domain',
+        batchOwnerId: OWNER_ID,
+        actions: [
+          { action: 'create', newDocumentWhere: [['normalizedParentDomainName', '==', 'dash']] },
+          { action: 'replace', newDocumentWhere: [['records.identity', '==', CONTRACT_ID]] },
+          { action: 'delete', originalDocumentWhere: [['$id', 'in', [CONTRACT_ID]]] },
+          { action: 'transfer', ownerIds: [OWNER_ID, CONTRACT_ID] },
+          { action: 'updatePrice', price: ['<=', 100000n] },
+          { action: 'purchase' },
+        ],
       },
-      { addresses: { addresses: [ADDRESS] } },
-      { addresses: { addresses: [ADDRESS], role: 'any' } },
-      { addresses: { addresses: [ADDRESS], role: 'sender' } },
-      { addresses: { addresses: [ADDRESS], role: 'recipient' } },
+      { type: 'addresses', addresses: [ADDRESS] },
+      { type: 'addresses', addresses: [ADDRESS], role: 'any' },
+      { type: 'addresses', addresses: [ADDRESS], role: 'sender' },
+      { type: 'addresses', addresses: [ADDRESS], role: 'recipient' },
     ];
     const error = await refusal(filters, {
       fromBlockHeight: 2n ** 53n + 1n,
@@ -124,7 +123,7 @@ describe('WasmSdk.subscribeToEvents()', () => {
   });
 
   it('should take every option as optional', async () => {
-    const filters: sdk.StateTransitionFilter[] = [{ documents: { dataContractId: CONTRACT_ID } }];
+    const filters: sdk.StateTransitionFilter[] = [{ type: 'documents', dataContractId: CONTRACT_ID }];
     for (const options of [undefined, null, {}, { fromBlockHeight: 42 }]) {
       const error = await refusal(filters, options);
       expect(error.kind).to.equal(sdk.WasmSdkErrorKind.ProtocolVersionNotActive);
@@ -132,20 +131,20 @@ describe('WasmSdk.subscribeToEvents()', () => {
   });
 
   it('should refuse malformed filters before sending', async () => {
-    const documents = (fields: object) => [{ documents: { dataContractId: CONTRACT_ID, ...fields } }];
+    const documents = (fields: object) => [{ type: 'documents', dataContractId: CONTRACT_ID, ...fields }];
     const cases: Array<[unknown, string]> = [
       ['not a list', "'filters' must be an array"],
-      [[{}], 'exactly one of'],
-      [[{ documents: { dataContractId: CONTRACT_ID }, addresses: { addresses: [ADDRESS] } }], 'exactly one of'],
-      [[{ events: {} }], 'unknown filter key "events"'],
-      [[{ documents: {} }], 'dataContractId'],
+      [[{}], "'type' is required"],
+      [[{ type: 'events' }], 'unknown filter type "events"'],
+      [[{ type: 'documents', dataContractId: CONTRACT_ID, addresses: [ADDRESS] }], 'unknown documents key "addresses"'],
+      [[{ type: 'documents' }], 'dataContractId'],
       [documents({ documentType: 'domain' }), 'unknown documents key "documentType"'],
       [documents({ actions: [{ action: 'erase' }] }), 'unknown action "erase"'],
       [documents({ actions: [{ action: 'create', where: [] }] }), 'unknown action match key "where"'],
       [documents({ actions: [{ action: 'create', newDocumentWhere: [['label', '~', 1]] }] }), 'Unknown operator'],
       [documents({ actions: [{ action: 'updatePrice', price: 5 }] }), 'price must be an array'],
-      [[{ addresses: { addresses: ['not an address'] } }], 'filters[0]'],
-      [[{ addresses: { addresses: [ADDRESS], role: 'both' } }], 'unknown role "both"'],
+      [[{ type: 'addresses', addresses: ['not an address'] }], 'filters[0]'],
+      [[{ type: 'addresses', addresses: [ADDRESS], role: 'both' }], 'unknown role "both"'],
     ];
     for (const [filters, expected] of cases) {
       const error = await refusalBeforeSending(filters);
@@ -155,7 +154,7 @@ describe('WasmSdk.subscribeToEvents()', () => {
   });
 
   it('should refuse malformed options before sending', async () => {
-    const filters = [{ documents: { dataContractId: CONTRACT_ID } }];
+    const filters = [{ type: 'documents', dataContractId: CONTRACT_ID }];
     const cases: Array<[unknown, string]> = [
       // Past Number.MAX_SAFE_INTEGER a number is no longer exact.
       [{ fromBlockHeight: 2 ** 53 + 2 }, 'MAX_SAFE_INTEGER'],
@@ -171,7 +170,7 @@ describe('WasmSdk.subscribeToEvents()', () => {
   });
 
   it("should surface the SDK's own checks of counts and sources", async () => {
-    const filter = { documents: { dataContractId: CONTRACT_ID } };
+    const filter = { type: 'documents', dataContractId: CONTRACT_ID };
     for (const [filters, options] of [
       [[], undefined],
       [Array.from({ length: 17 }, () => filter), undefined],
