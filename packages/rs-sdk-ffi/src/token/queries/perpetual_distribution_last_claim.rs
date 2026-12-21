@@ -18,9 +18,11 @@ use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult, FFIError};
 /// - `identity_id`: Base58-encoded identity ID
 ///
 /// # Returns
-/// JSON string containing the last claim information, or no data (a null `data` pointer and
-/// no error) when the identity has not claimed. The token's contract need not be loaded
-/// first: the SDK gives it to its context provider when the provider does not hold it.
+/// JSON string containing the last claim information, or no data and no
+/// error (a null string) when Platform proves the identity has made no claim
+/// of the token. The token's contract need not be loaded first: the SDK gives
+/// it to its context provider when the provider does not hold it.
+///
 /// # Safety
 /// - `sdk_handle` must be a valid pointer to an initialized SDKHandle.
 /// - `token_id` and `identity_id` must be valid pointers to NUL-terminated C strings and readable during the call.
@@ -101,7 +103,6 @@ pub unsafe extern "C" fn dash_sdk_token_get_perpetual_distribution_last_claim(
     });
 
     match result {
-        Ok(None) => DashSDKResult::success_string(std::ptr::null_mut()),
         Ok(Some(json_str)) => {
             let c_str = match CString::new(json_str) {
                 Ok(s) => s,
@@ -113,6 +114,8 @@ pub unsafe extern "C" fn dash_sdk_token_get_perpetual_distribution_last_claim(
             };
             DashSDKResult::success_string(c_str.into_raw())
         }
+        // A proved absence is an answer, not an error.
+        Ok(None) => DashSDKResult::success_string(std::ptr::null_mut()),
         Err(e) => DashSDKResult::error(e.into()),
     }
 }
@@ -121,7 +124,7 @@ pub unsafe extern "C" fn dash_sdk_token_get_perpetual_distribution_last_claim(
 mod tests {
     use super::*;
     use crate::test_utils::test_utils::destroy_mock_sdk_handle;
-    use crate::DashSDKResultDataType;
+    use crate::{dash_sdk_error_free, dash_sdk_string_free, DashSDKResultDataType};
     use dash_context_provider::{ContractSource, SpvContextProvider};
     use dash_sdk::dpp::dashcore::Network;
     use dash_sdk::dpp::data_contract::associated_token::token_configuration::accessors::v0::TokenConfigurationV0Getters;
@@ -132,23 +135,36 @@ mod tests {
     use dash_sdk::dpp::data_contract::associated_token::token_perpetual_distribution::reward_distribution_type::RewardDistributionType;
     use dash_sdk::dpp::data_contract::associated_token::token_perpetual_distribution::v0::TokenPerpetualDistributionV0;
     use dash_sdk::dpp::data_contract::associated_token::token_perpetual_distribution::TokenPerpetualDistribution;
-    use dash_sdk::dpp::tokens::contract_info::TokenContractInfo;
-    use crate::DashSDKErrorCode;
     use dash_sdk::dpp::data_contract::TokenConfiguration;
+    use dash_sdk::dpp::tokens::contract_info::TokenContractInfo;
     use dash_sdk::platform::query::TokenLastClaimQuery;
     use rs_sdk_trusted_context_provider::LocalContextResolver;
     use std::sync::Arc;
 
-    const TOKEN_ID: [u8; 32] = [0x61; 32];
-    const IDENTITY_ID: [u8; 32] = [0x62; 32];
+    const TOKEN: [u8; 32] = [4u8; 32];
+    const IDENTITY: [u8; 32] = [6u8; 32];
 
-    fn base58(bytes: [u8; 32]) -> CString {
-        CString::new(bs58::encode(bytes).into_string()).expect("base58 id")
+    /// A mock SDK whose context provider, the strict SPV one the mobile SDKs build, holds
+    /// `configuration` under `TOKEN` when it is given one.
+    fn mock_wrapper_holding(configuration: Option<TokenConfiguration>) -> Box<SDKWrapper> {
+        let wrapper = Box::new(SDKWrapper::new_mock());
+        let resolver = Arc::new(LocalContextResolver::new());
+        if let Some(configuration) = configuration {
+            resolver.add_known_token_configuration(Identifier::new(TOKEN), configuration);
+        }
+        wrapper
+            .sdk
+            .set_context_provider(SpvContextProvider::new(
+                resolver as Arc<dyn ContractSource>,
+                Network::Mainnet,
+            ))
+            .expect("the provider states no requirements");
+        wrapper
     }
 
-    /// A mock SDK handle whose provider serves the token's configuration, as one holding its
-    /// contract does, and that answers the last claim with `claim`.
-    fn handle_answering(claim: Option<RewardDistributionMoment>) -> *mut SDKHandle {
+    /// A configuration with a block-based perpetual distribution, which the last claim's
+    /// proof is read with.
+    fn perpetual_configuration() -> TokenConfiguration {
         let mut configuration =
             TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive());
         configuration
@@ -162,39 +178,34 @@ mod tests {
                     distribution_recipient: TokenDistributionRecipient::ContractOwner,
                 },
             )));
-        let mut wrapper = Box::new(SDKWrapper::new_mock());
-        let resolver = Arc::new(LocalContextResolver::new());
-        resolver.add_known_token_configuration(Identifier::new(TOKEN_ID), configuration);
-        let provider =
-            SpvContextProvider::new(resolver as Arc<dyn ContractSource>, Network::Mainnet);
-        wrapper
-            .sdk
-            .set_context_provider(provider)
-            .expect("the provider states no requirements");
-        // Registering expectations is async, and the FFI entry point below blocks on its own
-        // runtime, so this runtime must be gone by the time it runs.
+        configuration
+    }
+
+    /// A mock SDK handle that answers the last claim of `IDENTITY` on `TOKEN` with `claim`,
+    /// whose provider holds the token's configuration, as one holding its contract does.
+    fn mock_handle_answering(claim: Option<RewardDistributionMoment>) -> *mut SDKHandle {
+        let mut wrapper = mock_wrapper_holding(Some(perpetual_configuration()));
+        let query = TokenLastClaimQuery {
+            token_id: Identifier::new(TOKEN),
+            identity_id: Identifier::new(IDENTITY),
+        };
+        // The FFI entry point blocks on its own runtime, so this one must be gone first.
         let setup_runtime = tokio::runtime::Runtime::new().expect("create setup runtime");
         setup_runtime.block_on(async {
             wrapper
                 .sdk
                 .mock()
-                .expect_fetch::<RewardDistributionMoment, _>(
-                    TokenLastClaimQuery {
-                        token_id: Identifier::new(TOKEN_ID),
-                        identity_id: Identifier::new(IDENTITY_ID),
-                    },
-                    claim,
-                )
+                .expect_fetch::<RewardDistributionMoment, _>(query, claim)
                 .await
-                .expect("register the last claim expectation");
+                .expect("register the last claim answer");
         });
         drop(setup_runtime);
         Box::into_raw(wrapper) as *mut SDKHandle
     }
 
-    unsafe fn last_claim(handle: *mut SDKHandle) -> DashSDKResult {
-        let token = base58(TOKEN_ID);
-        let identity = base58(IDENTITY_ID);
+    unsafe fn fetch(handle: *mut SDKHandle) -> DashSDKResult {
+        let token = CString::new(Identifier::new(TOKEN).to_string(Encoding::Base58)).unwrap();
+        let identity = CString::new(Identifier::new(IDENTITY).to_string(Encoding::Base58)).unwrap();
         dash_sdk_token_get_perpetual_distribution_last_claim(
             handle,
             token.as_ptr(),
@@ -202,34 +213,40 @@ mod tests {
         )
     }
 
-    /// No claim yet is an answer with no data, not a "not found" error: the Swift SDK reads
-    /// it as an empty dictionary and the Kotlin SDK as null.
     #[test]
-    fn should_answer_no_claim_with_no_data() {
-        let handle = handle_answering(None);
-        unsafe {
-            let result = last_claim(handle);
-            assert!(result.error.is_null(), "no claim is not an error");
-            assert!(result.data.is_null(), "no claim has no data");
-            assert_eq!(result.data_type, DashSDKResultDataType::String);
+    fn should_return_no_data_and_no_error_when_the_identity_made_no_claim() {
+        let handle = mock_handle_answering(None);
+
+        let result = unsafe { fetch(handle) };
+
+        if !result.error.is_null() {
+            let message = unsafe { CStr::from_ptr((*result.error).message) }
+                .to_string_lossy()
+                .into_owned();
+            unsafe { dash_sdk_error_free(result.error) };
+            panic!("no claim must not be an error, got: {message}");
         }
+        assert!(result.data.is_null(), "no claim has no data");
         destroy_mock_sdk_handle(handle);
     }
 
     #[test]
-    fn should_answer_a_block_based_claim_as_json() {
-        let handle = handle_answering(Some(RewardDistributionMoment::BlockBasedMoment(815_010)));
-        unsafe {
-            let result = last_claim(handle);
-            assert!(result.error.is_null(), "the claim is read");
-            let json = CString::from_raw(result.data as *mut c_char)
-                .into_string()
-                .expect("utf-8 json");
-            assert_eq!(
-                json,
-                r#"{"type":"block_based","timestamp_ms":0,"block_height":815010}"#
-            );
-        }
+    fn should_return_the_last_claim_as_json() {
+        let handle = mock_handle_answering(Some(RewardDistributionMoment::BlockBasedMoment(1200)));
+
+        let result = unsafe { fetch(handle) };
+
+        assert!(result.error.is_null(), "the call must succeed");
+        assert_eq!(result.data_type, DashSDKResultDataType::String);
+        assert!(!result.data.is_null(), "a present claim has data");
+        let json = unsafe { CStr::from_ptr(result.data as *const c_char) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { dash_sdk_string_free(result.data as *mut c_char) };
+        assert_eq!(
+            json,
+            r#"{"type":"block_based","timestamp_ms":0,"block_height":1200}"#
+        );
         destroy_mock_sdk_handle(handle);
     }
 
@@ -237,33 +254,25 @@ mod tests {
     /// gets, not as an internal error.
     #[test]
     fn should_report_a_missing_token_as_not_found() {
-        let mut wrapper = Box::new(SDKWrapper::new_mock());
-        let provider = SpvContextProvider::new(
-            Arc::new(LocalContextResolver::new()) as Arc<dyn ContractSource>,
-            Network::Mainnet,
-        );
-        wrapper
-            .sdk
-            .set_context_provider(provider)
-            .expect("the provider states no requirements");
+        let mut wrapper = mock_wrapper_holding(None);
         let setup_runtime = tokio::runtime::Runtime::new().expect("create setup runtime");
         setup_runtime.block_on(async {
             wrapper
                 .sdk
                 .mock()
-                .expect_fetch::<TokenContractInfo, _>(Identifier::new(TOKEN_ID), None)
+                .expect_fetch::<TokenContractInfo, _>(Identifier::new(TOKEN), None)
                 .await
-                .expect("register the contract info expectation");
+                .expect("register the contract info answer");
         });
         drop(setup_runtime);
         let handle = Box::into_raw(wrapper) as *mut SDKHandle;
-        unsafe {
-            let result = last_claim(handle);
-            assert!(result.data.is_null());
-            assert!(!result.error.is_null(), "a missing token is refused");
-            assert_eq!((*result.error).code, DashSDKErrorCode::NotFound);
-            crate::dash_sdk_error_free(result.error);
-        }
+
+        let result = unsafe { fetch(handle) };
+
+        assert!(result.data.is_null());
+        assert!(!result.error.is_null(), "a missing token is refused");
+        assert_eq!(unsafe { (*result.error).code }, DashSDKErrorCode::NotFound);
+        unsafe { dash_sdk_error_free(result.error) };
         destroy_mock_sdk_handle(handle);
     }
 }

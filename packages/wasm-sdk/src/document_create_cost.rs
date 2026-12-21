@@ -99,7 +99,11 @@ export interface DocumentCreateCost {
     /** The type whose tree the element is in, when it is a preallocated index's. */
     referringType?: string;
   }>;
-  /** The processing fee, part by part; `exact: false` parts are estimated from the assumptions. */
+  /**
+   * The processing fee, part by part; `exact: false` parts are estimated from the assumptions.
+   * From protocol version 16 `signedBytesHash` is the exact charge for hashing the batch's
+   * signable bytes, which the node adds where it checks the identity signature.
+   */
   processing: Array<{ code: string; text: string; credits: DocumentCostScenarios; exact: boolean }>;
   processingCredits: DocumentCostScenarios;
   /**
@@ -201,7 +205,8 @@ fn key_type(name: &str) -> Result<KeyType, WasmSdkError> {
 /// What creating a document of the type `documentTypeName` of `contract`
 /// costs: the storage every element it writes adds (exact, split by index
 /// into the layers an index shares with others and its own), the processing
-/// (the fixed charges of a signed batch, exact, and the writes' work,
+/// (the fixed charges of a signed batch, exact, including from protocol
+/// version 16 the hash of its signable bytes, and the writes' work,
 /// estimated), the signed batch's archive fee, what the contract adds (action
 /// fees, a token cost, a contest's vote fund) and what a delete refunds.
 ///

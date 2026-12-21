@@ -9,7 +9,7 @@
  * `events-output` (the newest entries as JSON, newest first).
  */
 import React, { useEffect, useRef, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import {
   addListener,
   DashSdkEvent,
@@ -18,6 +18,7 @@ import {
 import { failureText, toJsonText } from '../format';
 import { monospace, usePalette } from '../theme';
 import { Button, Section } from './fields';
+import { IdText } from './identified';
 
 /** How many entries the output shows. Display only: `events-count` counts every one. */
 const SHOWN = 50;
@@ -107,20 +108,20 @@ export function EventLog() {
         <Button testID="events-clear-button" title="clear" onPress={clear} />
       </View>
       <View style={styles.row}>
-        <Text
+        <IdText
           testID="events-status"
           style={[styles.counter, { color: palette.text }]}
         >
           {`subscriptions: ${subscriptionCount}`}
-        </Text>
-        <Text
+        </IdText>
+        <IdText
           testID="events-count"
           style={[styles.counter, { color: palette.text }]}
         >
           {`received: ${receivedCount}`}
-        </Text>
+        </IdText>
       </View>
-      <Text
+      <IdText
         testID="events-output"
         selectable
         style={[
@@ -129,7 +130,7 @@ export function EventLog() {
         ]}
       >
         {failure ?? (entries.length === 0 ? '' : toJsonText(entries))}
-      </Text>
+      </IdText>
     </Section>
   );
 }

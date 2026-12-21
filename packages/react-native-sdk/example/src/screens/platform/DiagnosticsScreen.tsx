@@ -11,7 +11,7 @@
  * `runAllQueries-result-<name>`.
  */
 import React, { useRef, useState } from 'react';
-import { Platform, StyleSheet, Text, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import {
   getCurrentEpoch,
   getCurrentQuorumsInfo,
@@ -34,6 +34,7 @@ import { errorToJson, toJsonText } from '../../format';
 import { monospace, usePalette } from '../../theme';
 import { useSession } from '../../session';
 import { Rows } from './parts';
+import { IdText } from '../../components/identified';
 
 /** The testnet inputs of `DiagnosticsView.swift`'s `TestData`. */
 export const TEST_DATA = {
@@ -210,12 +211,12 @@ export function DiagnosticsScreen() {
               runAll().catch(() => undefined);
             }}
           />
-          <Text
+          <IdText
             testID="runAllQueries-status"
             style={[styles.status, { color: palette.muted }]}
           >
             {status}
-          </Text>
+          </IdText>
         </View>
       </Section>
       <Rows

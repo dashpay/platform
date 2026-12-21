@@ -10,11 +10,12 @@
  * and `sync-indicator-percent`.
  */
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import type { SpvSyncState } from '@dashevo/react-native-sdk';
 import { useSession } from '../../session';
 import { usePalette } from '../../theme';
 import { percent, useManagerEvents, useManagerState } from './syncShared';
+import { IdText } from '../../components/identified';
 
 /** The phase title SwiftExampleApp shows. */
 export function phaseTitle(state: SpvSyncState): string {
@@ -56,12 +57,12 @@ export function SyncIndicator() {
   return (
     <View testID="sync-indicator" style={[styles.bar, { backgroundColor: palette.surface, borderColor: palette.border }]}>
       <View style={styles.row}>
-        <Text testID="sync-indicator-title" style={[styles.title, { color: palette.text }]}>
+        <IdText testID="sync-indicator-title" style={[styles.title, { color: palette.text }]}>
           {phaseTitle(state)}
-        </Text>
-        <Text testID="sync-indicator-percent" style={{ color: palette.muted }}>
+        </IdText>
+        <IdText testID="sync-indicator-percent" style={{ color: palette.muted }}>
           {percent(fraction)}
-        </Text>
+        </IdText>
       </View>
       <View style={[styles.track, { backgroundColor: palette.code }]}>
         <View style={[styles.fill, { width, backgroundColor: palette.accent }]} />

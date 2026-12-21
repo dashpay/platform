@@ -10,7 +10,9 @@ mod transfer_tests {
     ) {
         run_document_transfer_on_document_type_that_is_transferable_that_has_no_owner_indices_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            1997860, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+10_100 in fees).
+            2007960, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
         )
         .await;
     }
@@ -216,7 +218,9 @@ mod transfer_tests {
     async fn test_document_transfer_on_document_type_that_is_transferable_before_creator_id() {
         run_document_transfer_on_document_type_that_is_transferable_before_creator_id_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            3381700, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+10_100 in fees).
+            3391800, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
         )
         .await;
     }
@@ -505,7 +509,9 @@ mod transfer_tests {
         run_document_transfer_on_document_type_that_is_transferable_at_protocol_version(
             PlatformVersion::latest().protocol_version,
             // v14: transferred documents carry the contract-version stamp
-            3644600, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+10_100 in fees).
+            3654700, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
         )
         .await;
     }
@@ -806,7 +812,9 @@ mod transfer_tests {
     async fn test_document_transfer_on_document_type_that_is_transferable_contract_v0() {
         run_document_transfer_on_document_type_that_is_transferable_contract_v0_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            3381700, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+10_100 in fees).
+            3391800, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
         )
         .await;
     }
@@ -1094,7 +1102,9 @@ mod transfer_tests {
     async fn test_document_transfer_on_document_type_that_is_not_transferable() {
         run_document_transfer_on_document_type_that_is_not_transferable_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            457000,
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+10_100 in fees).
+            467100,
         )
         .await;
     }
@@ -1490,7 +1500,9 @@ mod transfer_tests {
     async fn test_document_transfer_that_does_not_yet_exist() {
         run_document_transfer_that_does_not_yet_exist_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            521700,
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+10_100 in fees).
+            531800,
         )
         .await;
     }
@@ -1506,7 +1518,9 @@ mod transfer_tests {
     async fn test_document_delete_after_transfer() {
         run_document_delete_after_transfer_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            4005460, // v14: stamped documents (see transferable baseline note)
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+10_100 in fees).
+            4015560, // v14: stamped documents (see transferable baseline note)
         )
         .await;
     }
@@ -1789,7 +1803,13 @@ mod transfer_tests {
 
         assert_eq!(processing_result.valid_count(), 0);
 
-        assert_eq!(processing_result.aggregated_fees().processing_fee, 571240);
+        // From protocol version 16 an identity signature also pays for hashing the
+        // transition's signable bytes, one block of this delete's.
+        let signed_bytes_hash_fee = if protocol_version >= 16 { 5_100 } else { 0 };
+        assert_eq!(
+            processing_result.aggregated_fees().processing_fee,
+            571240 + signed_bytes_hash_fee
+        );
 
         let issues = platform
             .drive

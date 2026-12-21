@@ -57,6 +57,7 @@
  */
 import NativeDashSdkTokens from './NativeDashSdkTokens';
 import { call } from './internal/call';
+import { withNullFieldsIn, withNullFieldsInEach } from './internal/null-fields';
 import type {
   BatchIntent,
   BatchOtherValue,
@@ -1054,9 +1055,11 @@ export function tokenUpdateConfig(
   walletId: WalletId,
   args: TokenUpdateConfigArgs,
 ): Promise<TokenConfigUpdateOutcome> {
-  return call(() => NativeDashSdkTokens.tokenUpdateConfig(managerId, walletId, args)) as Promise<
-    TokenConfigUpdateOutcome
-  >;
+  return call(() => {
+    // A `null` in the change removes a setting: name it so iOS sees it.
+    const sent = withNullFieldsIn(args, 'change');
+    return NativeDashSdkTokens.tokenUpdateConfig(managerId, walletId, sent);
+  }) as Promise<TokenConfigUpdateOutcome>;
 }
 
 /**
@@ -1725,7 +1728,11 @@ export interface BatchResult {
  * `PlatformWalletManager.executeBatch(walletId, identityId, items, userFeeIncrease)`.
  */
 export function executeBatch(managerId: ManagerId, walletId: WalletId, args: ExecuteBatchArgs): Promise<BatchResult> {
-  return call(() => NativeDashSdkTokens.executeBatch(managerId, walletId, args)) as Promise<BatchResult>;
+  return call(() => {
+    // An item's `null` pricing stops direct purchases: name it so iOS sees it.
+    const sent = withNullFieldsInEach(args, 'items');
+    return NativeDashSdkTokens.executeBatch(managerId, walletId, sent);
+  }) as Promise<BatchResult>;
 }
 
 /**

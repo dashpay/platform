@@ -92,7 +92,8 @@ const payment = {
 
 const invitation = {
   outPointHex: `${'cd'.repeat(32)}:1`,
-  rawOutPoint: `${'dc'.repeat(32)}01000000`,
+  outPointTxid: 'cd'.repeat(32),
+  outPointVout: 1,
   walletId: W,
   fundingIndex: 3,
   amountDuffs: '120000',
@@ -271,16 +272,16 @@ export const cases: ForwardCase[] = [
   ),
   forward(
     'reclaimInvitationAsTopUp',
-    [M, W, { identityId: I, outPointTxid: 'dc'.repeat(32), outPointVout: 1 }],
+    [M, W, { identityId: I, outPointTxid: 'cd'.repeat(32), outPointVout: 1 }],
     'reclaimInvitationAsTopUp',
-    [M, W, { identityId: I, outPointTxid: 'dc'.repeat(32), outPointVout: 1 }],
+    [M, W, { identityId: I, outPointTxid: 'cd'.repeat(32), outPointVout: 1 }],
     '12000000000',
   ),
   forward(
     'reclaimInvitationAsNewIdentity',
-    [M, W, { outPointTxid: 'dc'.repeat(32), outPointVout: 1, identityIndex: 3, keys: [claimKeys[0]] }],
+    [M, W, { outPointTxid: 'cd'.repeat(32), outPointVout: 1, identityIndex: 3, keys: [claimKeys[0]] }],
     'reclaimInvitationAsNewIdentity',
-    [M, W, { outPointTxid: 'dc'.repeat(32), outPointVout: 1, identityIndex: 3, keys: [claimKeys[0]] }],
+    [M, W, { outPointTxid: 'cd'.repeat(32), outPointVout: 1, identityIndex: 3, keys: [claimKeys[0]] }],
     C,
   ),
 ];

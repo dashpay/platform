@@ -96,25 +96,6 @@ export function matchesSearch(contact: ContactRow, search: string): boolean {
   );
 }
 
-/**
- * The reclaim arguments of a stored invitation's 36-byte `rawOutPoint`: the
- * txid in wire order (its first 32 bytes, as hex) and the vout (its last 4
- * bytes, little-endian). `null` when the hex is not 36 bytes.
- */
-export function splitOutPoint(
-  rawOutPoint: string,
-): { outPointTxid: string; outPointVout: number } | null {
-  if (!/^[0-9a-fA-F]{72}$/.test(rawOutPoint)) {
-    return null;
-  }
-  const vout = rawOutPoint.slice(64);
-  let value = 0;
-  for (let index = 3; index >= 0; index -= 1) {
-    value = value * 256 + parseInt(vout.slice(index * 2, index * 2 + 2), 16);
-  }
-  return { outPointTxid: rawOutPoint.slice(0, 64).toLowerCase(), outPointVout: value };
-}
-
 /** Invitations newest first, as both reference apps list them. */
 export function newestFirst(
   rows: readonly StoredInvitation[],

@@ -12,7 +12,6 @@ import { Line } from './parts';
 import {
   contextName,
   directionName,
-  displayTxid,
   duffsToDash,
 } from './walletLogic';
 
@@ -38,7 +37,7 @@ export function TransactionDetailScreen({ params }: ScreenProps) {
     );
   }
   const fields: [string, string, string][] = [
-    ['txid', 'txid (as explorers show it)', displayTxid(row.txid)],
+    ['txid', 'txid (as explorers show it)', row.txid],
     ['direction', 'direction', directionName(row.direction)],
     ['amount', 'net amount (DASH)', duffsToDash(row.netAmount)],
     ['fee', 'fee (DASH)', row.fee === null ? 'unknown' : duffsToDash(row.fee)],

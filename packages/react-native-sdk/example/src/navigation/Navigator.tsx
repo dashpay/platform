@@ -27,6 +27,7 @@ import { usePalette } from '../theme';
 import { homeOf, screenOf } from './registry';
 import { TABS } from './tabs';
 import type { ScreenParams, TabKey } from './types';
+import { IdText } from '../components/identified';
 
 export interface Navigation {
   /** The tab shown. */
@@ -219,12 +220,12 @@ export function Navigator({
             <Text style={{ color: palette.accent }}>{'< Back'}</Text>
           </Pressable>
         )}
-        <Text
+        <IdText
           testID="header-title"
           style={[styles.headerTitle, { color: palette.text }]}
         >
           {top === undefined ? tabTitle : entryOf(top.key).title}
-        </Text>
+        </IdText>
       </View>
       {TABS.map(({ key: tab }) => {
         const stack = state.stacks[tab];

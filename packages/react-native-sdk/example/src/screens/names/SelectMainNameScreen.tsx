@@ -6,12 +6,12 @@
  * `identityDpnsNames` result).
  */
 import React from 'react';
-import { Text } from 'react-native';
 import { Section } from '../../components/fields';
 import type { ScreenProps } from '../../navigation/types';
 import { usePalette } from '../../theme';
 import { Rows } from './Rows';
 import { isMainName, setMainName, useMainName } from './state';
+import { IdText } from '../../components/identified';
 
 /** The labels the pushing screen passed; none when absent or not a JSON list of strings. */
 function labelsOf(text: string | undefined): string[] {
@@ -34,9 +34,9 @@ export function SelectMainNameScreen({ params }: ScreenProps) {
       title="Main name"
       note="Kept by this app only, in memory: the SDKs do not store it. List the names with identityDpnsNames first."
     >
-      <Text testID="selectMainName-current" style={{ color: palette.text }}>
+      <IdText testID="selectMainName-current" style={{ color: palette.text }}>
         Main name: {mainName === undefined ? 'none' : `${mainName}.dash`}
-      </Text>
+      </IdText>
       <Rows
         testID="selectMainName"
         empty="No names to choose from: register one first."

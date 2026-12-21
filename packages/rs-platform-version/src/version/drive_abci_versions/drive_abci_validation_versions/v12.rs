@@ -42,6 +42,12 @@ use super::{
 ///   same for every length up to 65,535 bytes. Past it version 0 counted a fraction of the
 ///   blocks, or none: a transition is held within 16 bits, but a stored document a moderator's
 ///   deletion or restore hashes is not.
+/// - `validate_state_transition_identity_signed`, 3 rather than 2: generation 2's fetch, key
+///   checks, refusals and charges, with the signature verified through the authorization
+///   argument, which is the transition itself in the legacy form. It also charges for hashing
+///   the bytes the signature is checked over, as a double SHA-256 of their whole blocks
+///   (`sha256_block_count`): the signable bytes of a transition in the legacy form, the whole
+///   transaction of one in the split form. A refusal of the check stays without a fee.
 /// - `data_contract_reference_validation`, 1 rather than 0: contract create and update also
 ///   check the leaves of the contract's shared roles (`config.roles`) against state, as they
 ///   check the `refersTo` declarations of its document types.
@@ -140,6 +146,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                 },
             common_validation_methods: DriveAbciStateTransitionCommonValidationVersions {
                 validate_identity_public_keys_limits: Some(1), // a temporary classical key expires at most 14 days after the block that adds it
+                validate_state_transition_identity_signed: 3, // charges the hash of the signed bytes
                 ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
                     .state_transitions
                     .common_validation_methods

@@ -361,7 +361,7 @@ public final class DashSdkAddressesImpl: NSObject, Sendable {
             let given = try DashSdkArguments.object(args, "args")
             return (
                 manager: ids.manager, wallet: ids.wallet,
-                txid: try Args.hash(given, "outPointTxid", length: Args.hash32Length),
+                txid: try given.txid("outPointTxid"),
                 vout: try given.number("outPointVout"),
                 platform: try given.number("platformAccountIndex"),
                 recipients: try Args.fundingRecipients(args, "args", "recipients"))
@@ -385,7 +385,7 @@ public final class DashSdkAddressesImpl: NSObject, Sendable {
             let given = try DashSdkArguments.object(args, "args")
             return (
                 manager: ids.manager, wallet: ids.wallet,
-                txid: try Args.hash(given, "outPointTxid", length: Args.hash32Length),
+                txid: try given.txid("outPointTxid"),
                 vout: try given.number("outPointVout"),
                 platform: try given.number("platformAccountIndex"),
                 destinations: try Args.destinationFundings(args, "args", "destinations"))
