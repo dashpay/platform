@@ -318,6 +318,17 @@ final class ShieldedTipFlowTests: XCTestCase {
             "Same recipient as the one last confirmed for this name from this wallet.")
     }
 
+    func testShouldWarnOfATipThatMayHaveBeenPaidAndShowItsRecipient() {
+        let change = ShieldedTipRecipientChange.maybePaid(recipient: previous)
+        XCTAssertTrue(ShieldedTipPresentation.changeIsWarning(change))
+        XCTAssertEqual(ShieldedTipPresentation.previousRecipient(change), previous)
+        XCTAssertEqual(
+            ShieldedTipPresentation.changeText(change),
+            "An earlier tip to this name from this identity may already have been paid, and the "
+                + "wallet can no longer tell whether it was. Check shielded activity before "
+                + "sending again.")
+    }
+
     func testShouldWarnOfAChangedRecipientAndShowThePreviousOne() async {
         let change = ShieldedTipRecipientChange.changed(previous: previous)
         XCTAssertTrue(ShieldedTipPresentation.changeIsWarning(change))
