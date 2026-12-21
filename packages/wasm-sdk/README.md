@@ -400,6 +400,38 @@ transition with one identity signature, use `signIdentityTransition` and
 `submitWithBeforeFallbackSend`. Pass `0n` for `verifiedMaxWitnessBytes` only
 when the network's verified limit is zero.
 
+### Subscribing to state transitions
+
+From protocol version 16, `subscribeToEvents(filters, options?)` streams the committed state transitions that match any of 1 to 16 filters, block by block. It resolves once the first stream is open, to a `StateTransitionSubscription`:
+
+```js
+const subscription = await client.subscribeToEvents([
+  { documents: { dataContractId, documentTypeName: 'note', actions: [{ action: 'create' }] } },
+  { addresses: { addresses: [platformAddress], role: 'sender' } },
+], { fromBlockHeight: savedResumeHeight }); // a bigint, or leave it out for a live start
+
+try {
+  for (;;) {
+    const event = await subscription.next();
+    if (event === undefined) break; // closed
+    if (event.type === 'stateTransition') {
+      handle(event.blockHeight, event.stateTransitionHash, event.stateTransition, event.stateTransitionBytes);
+    } else if (event.type === 'checkpoint') {
+      save(subscription.resumeHeight); // event.blockHeight + 1
+    } // 'interrupted': read what you watch another way until 'resumed'
+  }
+} finally {
+  save(subscription.resumeHeight);
+  subscription.free();
+}
+```
+
+- `next()` resolves `undefined` once the subscription is closed, by `close()` or by freeing it, including a `next()` that was waiting. It rejects with a `WasmSdkError` when the subscription cannot continue, and every later call rejects too. Calls made while one waits settle in the order they were made.
+- `resumeHeight` (a bigint) is the height to pass as `fromBlockHeight` after a restart. It never goes down and stays readable after a close or an error, until the object is freed.
+- Filters and options are plain objects and are checked before anything is sent; their full TypeScript types are `StateTransitionFilter` and `SubscribeToEventsOptions`. Where clauses take the format `getDocuments` takes. Options left out keep the Rust SDK's defaults.
+- Only transitions that executed successfully are delivered. With proofs on (the default) each executed in the block the quorum signed at `blockHeight`; `matchedFilters` and `matchedBatchPositions` are the node's word, not proved. Delivery is at least once: key what you do by `blockHeight` and `stateTransitionHash`.
+- Until the network is proven to run protocol version 16, `subscribeToEvents` rejects with a `ProtocolVersionNotActive` error and opens no stream.
+
 ### Giving up a DPNS name
 
 From protocol version 15 the identity holding a DPNS name can throw it away, one of two ways. `name` is the label (`alice`) or the full name (`alice.dash`); `identityKey` and `signer` are the same as for `dpnsRegisterName`.
