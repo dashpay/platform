@@ -2,7 +2,7 @@ use crate::version::drive_versions::drive_verify_method_versions::v4::DRIVE_VERI
 use crate::version::drive_versions::drive_verify_method_versions::{
     DriveVerifyAddressFundsMethodVersions, DriveVerifyIdentityMethodVersions,
     DriveVerifyMethodVersions, DriveVerifyStateTransitionMethodVersions,
-    DriveVerifySystemMethodVersions, DriveVerifyVoteMethodVersions,
+    DriveVerifySystemMethodVersions, DriveVerifyTokenMethodVersions, DriveVerifyVoteMethodVersions,
 };
 
 /// Version 5 of the Drive verify method versions, introduced in protocol version 16 with the
@@ -28,6 +28,9 @@ use crate::version::drive_versions::drive_verify_method_versions::{
 /// owner when the proof carries it. A batch of several items is read from a producer whose
 /// merged prover (`prove_batch_state_transition`) takes it. A node proves the state before its
 /// block for the kinds its own generation reads, so only from this table on.
+/// `token.verify_token_pre_programmed_distributions` is 1: it verifies the proof of a token's
+/// schedule against the same query as generation 0 and leaves out the token's last claims,
+/// which that proof carries once a recipient has claimed and generation 0 refused.
 /// Everything else matches `DRIVE_VERIFY_METHOD_VERSIONS_V4`.
 pub const DRIVE_VERIFY_METHOD_VERSIONS_V5: DriveVerifyMethodVersions = DriveVerifyMethodVersions {
     system: DriveVerifySystemMethodVersions {
@@ -52,6 +55,10 @@ pub const DRIVE_VERIFY_METHOD_VERSIONS_V5: DriveVerifyMethodVersions = DriveVeri
     state_transition: DriveVerifyStateTransitionMethodVersions {
         verify_state_transition_was_executed_with_proof: 2,
         verify_state_transition_prior_state_with_proof: Some(0),
+    },
+    token: DriveVerifyTokenMethodVersions {
+        verify_token_pre_programmed_distributions: 1,
+        ..DRIVE_VERIFY_METHOD_VERSIONS_V4.token
     },
     ..DRIVE_VERIFY_METHOD_VERSIONS_V4
 };
