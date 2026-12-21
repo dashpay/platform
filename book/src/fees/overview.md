@@ -121,6 +121,26 @@ Hashing costs scale with the number of blocks processed:
 | Blake3 | 100 | 300 |
 | SHA-256 + RIPEMD-160 | 6,000 | 5,000 |
 
+A block is 64 bytes, and only whole blocks are counted.
+
+A signature is checked over a hash of the transition, and that hash is charged
+beside the verification, at the SHA-256 rate:
+
+- A transition funded by an asset lock pays for the blocks of its signable
+  bytes.
+- From protocol version 16 a transition signed with an identity key pays the
+  same: 100 credits, and 5,000 for each block of its signable bytes, whatever
+  the type of the key. A transition in the split form is charged by the length
+  of its whole transaction instead. That is 15,100 credits for a transition of
+  250 bytes, at most 5,115,100 for the largest transition (65,535 bytes) and at
+  most 8,750,100 for the largest contract create or update (112,000 bytes).
+  Earlier protocol versions charge an identity signature its verification
+  alone.
+
+Like every charge of the signature check, it is paid only by a transition whose
+signature verifies: a refused signature costs the identity nothing. A masternode
+vote pays a fixed amount from the poll's fund, which this does not change.
+
 ## Minimum Fees
 
 Every state transition type has a minimum fee that must be met regardless of the

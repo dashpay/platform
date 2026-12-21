@@ -72,6 +72,25 @@ const LOCK: Credits = 100_000_000_000;
 type TestPlatform = TempPlatform<MockCoreRPCLike>;
 type Outcome = StateTransitionExecutionResult;
 
+/// What the identity-signed check charges, from protocol version 16, for hashing the signable
+/// bytes of `raw`, a transition in the legacy form, and nothing before it.
+fn signed_bytes_hash_fee(raw: &[u8], pv: &PlatformVersion) -> Credits {
+    if pv
+        .drive_abci
+        .validation_and_processing
+        .state_transitions
+        .common_validation_methods
+        .validate_state_transition_identity_signed
+        < 3
+    {
+        return 0;
+    }
+    let transition = StateTransition::deserialize_from_bytes_untrusted(raw).unwrap();
+    let blocks = transition.signable_bytes().unwrap().len() as u64 / 64;
+    let rates = &pv.fee_version.hashing;
+    rates.single_sha256_base + blocks * rates.sha256_per_block
+}
+
 // Keep the PV16 wire format (including the longer Unshield address) while
 // comparing against the settlement generations that predate archive fees.
 fn without_archive_fee(version: &PlatformVersion) -> PlatformVersion {
@@ -203,6 +222,7 @@ async fn should_charge_bytes_once_independently_of_the_processing_bid() {
             0
         };
         let first = check(&p, &raw, CheckTxLevel::FirstTimeCheck, pv).unwrap();
+        let hash = signed_bytes_hash_fee(&raw, pv);
         let fee = successful(execute(&p, raw, pv), pv);
         assert_eq!(fee.archive_fee, archive);
         assert_eq!(first.fee_result.unwrap().archive_fee, archive);
@@ -210,9 +230,19 @@ async fn should_charge_bytes_once_independently_of_the_processing_bid() {
             balance(&p, id),
             LOCK - 1_000_000 - fee.storage_fee - fee.processing_fee - archive
         );
-        measurements.push((first.gas_wanted, fee));
+        measurements.push((first.gas_wanted, fee, hash));
     }
-    assert_eq!(measurements[0].1, measurements[1].1);
+    // Protocol version 16 without the archive fee charges what 15 does and the hash of the
+    // signable bytes, which 15 does not charge.
+    assert_eq!(measurements[0].2, 0);
+    assert!(measurements[1].2 > 0);
+    assert_eq!(
+        measurements[1].1,
+        FeeResult {
+            processing_fee: measurements[0].1.processing_fee + measurements[1].2,
+            ..measurements[0].1.clone()
+        }
+    );
     let (closed, open) = (&measurements[1], &measurements[2]);
     assert_eq!(open.0 - closed.0, open.1.archive_fee);
     assert_eq!(
@@ -279,6 +309,9 @@ async fn should_charge_a_large_wrong_contract_id_even_on_paid_refusal() {
             0
         };
         assert!(check(&p, &raw, CheckTxLevel::FirstTimeCheck, pv).is_err());
+        // A refusal with a fee pays the hash of the signable bytes too, from protocol
+        // version 16: 1,562 blocks of the padded contract.
+        let processing = 343_020 + signed_bytes_hash_fee(&raw, pv);
         let result = execute(&p, raw, pv);
         let Outcome::PaidConsensusError {
             error: ConsensusError::BasicError(BasicError::InvalidDataContractIdError(_)),
@@ -288,9 +321,12 @@ async fn should_charge_a_large_wrong_contract_id_even_on_paid_refusal() {
         else {
             panic!("{result:?}")
         };
-        assert_eq!(actual_fees.processing_fee, 343_020);
+        assert_eq!(actual_fees.processing_fee, processing);
         assert_eq!(actual_fees.archive_fee, archive);
-        assert_eq!(balance(&p, who.identity.id()), 2 * LOCK - 343_020 - archive);
+        assert_eq!(
+            balance(&p, who.identity.id()),
+            2 * LOCK - processing - archive
+        );
     }
 }
 

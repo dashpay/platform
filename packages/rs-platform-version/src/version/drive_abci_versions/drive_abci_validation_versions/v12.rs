@@ -44,7 +44,10 @@ use super::{
 ///   deletion or restore hashes is not.
 /// - `validate_state_transition_identity_signed`, 3 rather than 2: generation 2's fetch, key
 ///   checks, refusals and charges, with the signature verified through the authorization
-///   argument, which is the transition itself in the legacy form.
+///   argument, which is the transition itself in the legacy form. It also charges for hashing
+///   the bytes the signature is checked over, as a double SHA-256 of their whole blocks
+///   (`sha256_block_count`): the signable bytes of a transition in the legacy form, the whole
+///   transaction of one in the split form. A refusal of the check stays without a fee.
 /// - `data_contract_reference_validation`, 1 rather than 0: contract create and update also
 ///   check the leaves of the contract's shared roles (`config.roles`) against state, as they
 ///   check the `refersTo` declarations of its document types.
@@ -168,7 +171,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
             },
             data_contract_reference_validation: 1, // also checks the leaves of shared roles
             common_validation_methods: DriveAbciStateTransitionCommonValidationVersions {
-                validate_state_transition_identity_signed: 3,
+                validate_state_transition_identity_signed: 3, // charges the hash of the signed bytes
                 ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
                     .state_transitions
                     .common_validation_methods

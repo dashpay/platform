@@ -26,6 +26,7 @@ use crate::execution::validation::state_transition::test_helpers::get_proving_ke
 use crate::execution::validation::state_transition::shielded_common::ShieldedBundleVerificationFailure::{ProofInvalid, SignatureInvalid};
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::execution_operation::ValidationOperation;
+use dpp::serialization::Signable;
 use dpp::tokens::calculate_token_id;
 use crate::rpc::core::MockCoreRPCLike;
 use crate::test::helpers::setup::TempPlatform;
@@ -677,7 +678,8 @@ async fn should_charge_a_split_batch_document_payment_once_when_moderation_refus
             panic!("{result:?}")
         };
         assert_eq!(error.code(), 41107);
-        processing.push(actual_fees.processing_fee);
+        // Leave out the hash of the signed bytes: the payment makes the transaction longer.
+        processing.push(actual_fees.processing_fee - signed_bytes_hash_fee(tx.transaction.len()));
     }
     assert_eq!(
         processing[0] - processing[1],
@@ -1096,6 +1098,18 @@ async fn should_refuse_a_split_batch_confirmation_of_a_legacy_proposal() {
     let [_, new] = replacement_mints(100, info.action_id);
     commit(&platforms, confirm(new).await.unwrap(), Some(40804));
     assert_eq!(pool_balance(&platforms[0], id), 0);
+}
+
+/// What the identity-signed check charges for hashing `len` bytes: the signable bytes of a
+/// transition in the legacy form, the whole transaction of one in the split form.
+fn signed_bytes_hash_fee(len: usize) -> u64 {
+    let rates = &VERSION.fee_version.hashing;
+    rates.single_sha256_base + rates.sha256_per_block * (len as u64 / 64)
+}
+
+/// [`signed_bytes_hash_fee`] of a transition in the legacy form.
+fn legacy_signed_bytes_hash_fee(transition: &StateTransition) -> u64 {
+    signed_bytes_hash_fee(transition.signable_bytes().unwrap().len())
 }
 
 fn batch_version() -> PlatformVersion {
@@ -1664,10 +1678,9 @@ async fn should_charge_a_split_form_refusal_before_the_bundles_item_its_compute_
                     batch.user_fee_increase = increase;
                     st
                 });
-                let legacy = signed_with(legacy, &a.signer, &a.key)
-                    .await
-                    .serialize_to_bytes()
-                    .unwrap();
+                let legacy = signed_with(legacy, &a.signer, &a.key).await;
+                let legacy_hash = legacy_signed_bytes_hash_fee(&legacy);
+                let legacy = legacy.serialize_to_bytes().unwrap();
                 let (result, _) = run_batch(&platform, &legacy, false.into());
                 let [PaidConsensusError {
                     actual_fees: base,
@@ -1725,9 +1738,16 @@ async fn should_charge_a_split_form_refusal_before_the_bundles_item_its_compute_
                     };
                     assert_eq!(*i, index);
                     assert_eq!(BUNDLE_CHECKS.get(), usize::from(phase.authorizes()));
+                    // The legacy form signs the bundle and pays for hashing it. The
+                    // split form signs its transaction, which holds the proof's hash.
+                    let bid = |fee: u64| fee + fee * u64::from(increase) / 100;
+                    let split_hash = signed_bytes_hash_fee(raw.transaction.len());
+                    assert!(split_hash < legacy_hash);
                     assert_eq!(
-                        actual_fees.processing_fee - base.processing_fee,
-                        compute + compute * u64::from(increase) / 100
+                        actual_fees.processing_fee + bid(legacy_hash)
+                            - bid(split_hash)
+                            - base.processing_fee,
+                        bid(compute)
                     );
                     assert_eq!(actual_fees.archive_fee, expected_archive);
                     let left = initial - actual_fees.checked_total_fee().unwrap();
@@ -1877,6 +1897,7 @@ async fn should_never_charge_the_bundles_compute_fee_twice() {
         panic!("{complete:?}")
     };
     let legacy = signed_with(append_member(legacy, invalid), &a.signer, &a.key).await;
+    let legacy_hash = legacy_signed_bytes_hash_fee(&legacy);
     let legacy = legacy.serialize_to_bytes().unwrap();
     let (control, _) = run_batch(&platform, &legacy, false.into());
     let [PaidConsensusError {
@@ -1887,13 +1908,17 @@ async fn should_never_charge_the_bundles_compute_fee_twice() {
     else {
         panic!("{control:?}")
     };
-    // The wire forms differ only in how their transaction and witness bytes are priced.
+    // The wire forms differ only in how their transaction and witness bytes are priced, and
+    // in the bytes the identity signature is checked over, whose hash each pays for: the
+    // legacy form signs the bundle, the split form a transaction that holds its proof's hash.
     assert_eq!(
         legacy_fees.archive_fee,
         archive_fee(ArchiveBytes::legacy(legacy.len() as u64), &v).unwrap()
     );
     let mut expected = legacy_fees.clone();
     expected.archive_fee = archive_fee(split_bytes, &v).unwrap();
+    expected.processing_fee = expected.processing_fee - legacy_hash
+        + signed_bytes_hash_fee(split_bytes.tx_bytes as usize);
     assert_eq!(actual_fees, &expected);
     assert!((62_000_000..124_000_000).contains(&actual_fees.processing_fee));
 }
@@ -1916,6 +1941,7 @@ async fn should_charge_the_bundles_compute_fee_only_once_its_item_is_built() {
         .shielded_bundle_compute_fee(&batch_version())
         .unwrap();
     let legacy = signed_with(append_member(prefix.clone(), legacy), &a.signer, &a.key).await;
+    let legacy_hash = legacy_signed_bytes_hash_fee(&legacy);
     let signed = sign(
         append_member(prefix, decode(&split).transition),
         &a.signer,
@@ -1942,7 +1968,12 @@ async fn should_charge_the_bundles_compute_fee_only_once_its_item_is_built() {
     let witnesses = [raw.witness.unwrap()];
     let complete = refuse(&raw.transaction, BatchPhase::ProcessProposal(&witnesses));
     assert_eq!(BUNDLE_CHECKS.get(), 1);
-    assert_eq!(complete.0, base + 2 * compute);
+    // Each form pays for hashing what its identity signature covers, at the 100% bid too.
+    let split_hash = signed_bytes_hash_fee(raw.transaction.len());
+    assert_eq!(
+        complete.0 + 2 * legacy_hash,
+        base + 2 * compute + 2 * split_hash
+    );
     assert_eq!(
         complete,
         refuse(&raw.transaction, BatchPhase::FinalizeBlock(&[]))
