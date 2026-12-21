@@ -14,6 +14,8 @@ use dpp::state_transition::identity_topup_transition::methods::IdentityTopUpTran
 use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
 use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::state_transition::StateTransition;
+use rs_dapi_client::transport::TransportError;
+use rs_dapi_client::TenderdashErrorCode;
 
 #[async_trait::async_trait]
 pub trait TopUpIdentity: Waitable {
@@ -220,7 +222,13 @@ async fn submit_top_up(
         .map(|balance| (balance, wait.metadata))
 }
 
+/// A committed hint is the same duplicate as a cached one: both mean the lock is consumed.
 fn top_up_submission_error(error: Error) -> Error {
+    if let Some(TransportError::Grpc(status)) = error.transport_error() {
+        if error.tenderdash_code() == Some(TenderdashErrorCode::TxAlreadyCommitted) {
+            return Error::AlreadyExists(status.message().to_string());
+        }
+    }
     if !error.is_already_exists() {
         return error.into_unconfirmed();
     }

@@ -331,6 +331,26 @@ async fn should_reject_duplicate_top_up_despite_valid_unchanged_balance_snapshot
     assert_eq!(dapi.lock().await.request_count(&request), 2);
 }
 
+/// Tenderdash `TxAlreadyCommitted` (-32006) is the same duplicate as a cached transition.
+#[test_case::test_case(Api::PrivateKey; "private_key")]
+#[test_case::test_case(Api::Signer; "signer")]
+#[test_case::test_case(Api::SignerWithMetadata; "signer_with_metadata")]
+#[tokio::test]
+async fn should_reject_a_top_up_the_node_reports_already_committed(api: Api) {
+    let fixture = Fixture::new();
+    fixture.snapshot().await;
+    let mut committed = Status::already_exists("state transition already committed");
+    committed
+        .metadata_mut()
+        .insert("code", "-32006".parse().unwrap());
+    fixture.broadcast_error(0, committed, true).await;
+    let result = fixture.submit(api, settings()).await;
+    assert!(
+        matches!(result, Err(Error::AlreadyExists(_))),
+        "{api:?}: {result:?}"
+    );
+}
+
 #[test_case::test_case(Api::PrivateKey; "private_key")]
 #[test_case::test_case(Api::Signer; "signer")]
 #[test_case::test_case(Api::SignerWithMetadata; "signer_with_metadata")]
