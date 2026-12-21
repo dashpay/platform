@@ -501,8 +501,10 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// executed. Nothing new was signed or sent. The message is JSON
     /// (`operationId`); the typed case decodes it.
     case errorEarlierOperationExecuted = 102
-    /// The store of pending operations could not be read or written.
-    /// Nothing of the request was sent; it may have been signed first.
+    /// The store of pending operations could not be read or written. A new
+    /// request refused with it was not sent; it may have been signed first.
+    /// Listing or giving up on an operation sent earlier can fail with it
+    /// too, which says nothing of whether that operation executed.
     case errorPendingOperationStore = 103
     /// A pending operation was not given up on; nothing was changed.
     case errorPendingOperationNotAbandoned = 104
@@ -1100,10 +1102,12 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// result. The same request made again is a new operation.
     case earlierOperationExecuted(operationId: Data, payment: PlatformPaymentClass? = nil)
     /// The store of pending operations could not be read or written (code
-    /// 103); the message carries the reason. Nothing of the request was
-    /// sent; it may have been signed first, when the store failed while its
-    /// signed bytes were recorded. The same request works again once the
-    /// store does.
+    /// 103); the message carries the reason. A new request refused with it
+    /// was not sent; it may have been signed first, when the store failed
+    /// while its signed bytes were recorded, and the same request works
+    /// again once the store does. Listing or giving up on an operation sent
+    /// earlier can fail with it too: that says nothing of whether the
+    /// earlier operation executed.
     case pendingOperationStore(String, payment: PlatformPaymentClass? = nil)
     /// A pending operation was not given up on (code 104): the wallet holds
     /// no such open operation, it is not one that can be given up on, or
