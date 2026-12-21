@@ -116,6 +116,10 @@ Requirements, all set by the SDKs underneath:
 Then install the package and run `pod install`. Autolinking adds the pod
 `react-native-sdk` and the Android library.
 
+An iOS app built with the iOS 27 SDK or later must also adopt the UIScene
+lifecycle, which React Native 0.86's template does not, or it stops at
+launch: see [iOS: adopt the UIScene lifecycle](#ios-adopt-the-uiscene-lifecycle).
+
 ### Android: exclude the wallet secrets from backup
 
 The Kotlin SDK stores the mnemonic and identity keys encrypted under Android
@@ -262,6 +266,47 @@ Then, in the host app:
 Without `dashSdkAndroidVersion`, the module depends on
 `org.dashj:dash-sdk-android` at this package's version, as a release will.
 
+### iOS: adopt the UIScene lifecycle
+
+Since the iOS 27 SDK, UIKit stops an app built with it at launch, before any
+screen shows, when the app does not adopt the UIScene lifecycle (an
+`EXC_BREAKPOINT` in `_UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption`).
+React Native 0.86's template does not adopt it: it makes its window in
+`application(_:didFinishLaunchingWithOptions:)` and has no scene delegate.
+This module uses no window and no launch options, so it works under either
+lifecycle; the host app adopts scenes itself. The example app does it with
+React Native 0.86, in `example/ios/DashSdkExample/AppDelegate.swift` and
+`Info.plist`:
+
+- `Info.plist` has a `UIApplicationSceneManifest` with one
+  `UIWindowSceneSessionRoleApplication` configuration, whose
+  `UISceneDelegateClassName` is `$(PRODUCT_MODULE_NAME).SceneDelegate`, no
+  storyboard, and `UIApplicationSupportsMultipleScenes` `false`: React Native
+  runs one scene.
+- The app delegate makes the `RCTReactNativeFactory` and keeps it and its
+  launch options. It makes no window and starts nothing.
+- The scene delegate's `scene(_:willConnectTo:options:)` makes the window
+  with `UIWindow(windowScene:)` and calls
+  `startReactNative(withModuleName:in:initialProperties:launchOptions:)` in
+  it. It also sets that window as the app delegate's `window`: React Native
+  0.86's LogBox makes the app delegate's window key again when it closes.
+- UIKit gives the URL or user activity the app was opened with to the
+  scene's connection options, not to the app delegate, while React Native
+  reads them from its launch options (`Linking.getInitialURL()`). The scene
+  delegate adds the first URL context's `url` under `.url` and the first user
+  activity under `.userActivityDictionary`, as the example's
+  `reactLaunchOptions` does.
+- A link that arrives while the app runs reaches the scene delegate's
+  `scene(_:openURLContexts:)` and `scene(_:continue:)`, not the app
+  delegate's `application(_:open:options:)` or
+  `application(_:continue:restorationHandler:)`. An app that handles links
+  forwards those two to `RCTLinkingManager`. The example registers no URL
+  scheme, so it has neither.
+
+From React Native 0.88 the template has a scene delegate, and
+`startReactNative(withModuleName:in:connectionOptions:)` passes the URL and
+user activity itself.
+
 ### iOS: `use_frameworks!`
 
 The pod builds with static libraries (React Native's default) and under
@@ -348,12 +393,33 @@ await unlockWalletWithMnemonic(manager, walletId, mnemonic); // the host reads i
 - **Bytes** (ids, addresses, hashes) are hex strings without `0x`. Results are
   always lowercase; arguments may use either letter case. A value of the wrong
   length for its type is refused before any SDK call.
+- **Core transaction ids** (`Txid`) are in display order: the order block
+  explorers, Dash Core and the DashPay payments list show, the reverse of the
+  bytes on the wire. This holds for every txid a call returns (a sent
+  payment, stored transactions and outputs, asset locks, drains, events,
+  `heldAssetLock`) and for every txid a call takes (the resume and reclaim
+  calls, `storedTransactions`), on both platforms; the native modules
+  reverse the SDKs' wire-order bytes in both directions. An outpoint is a
+  txid in that order with its output index (`vout`), or the text
+  `<txid>:<vout>` (`outPointHex`, `outPoint`), the key the SDKs store asset
+  locks by. A Core block hash (`StoredTransaction.blockHash`) is written the
+  same way. A masternode's `proTxHash` is not a txid here: it is its key on
+  Platform and keeps the wire order the voting and withdrawal calls take.
 - **Every 64-bit quantity** is a decimal string: credits, revisions, block
   heights, note counts, store positions, the sync interval and timestamps. A
   JavaScript number is exact only up to 2^53 - 1, about 90,072 DASH in
   credits. 1,000 credits are one duff; 10^11 credits are one DASH.
 - Account numbers, indexes, limits and page counts are numbers.
 - A tagged union carries its tag in `kind` (results) or `type` (events).
+- **Document JSON** (`queryDocuments`, `fetchDocumentHistory`, and
+  `fetchDocument` on Android) is the SDKs' JSON text, passed on unchanged, so
+  the hex rule above does not apply to it. Every identifier is a base58
+  string, the form an id argument takes: `$id`, `$ownerId` and the other `$`
+  ids, and each property the document type declares as an identifier (a byte
+  array with `contentMediaType` `application/x.dash.dpp.identifier`, such as
+  the Keyword Search contract's `contractId`), inside objects and arrays too.
+  Other byte arrays are base64 strings. iOS `fetchDocument` returns a flat
+  object of its own instead (see `fetchDocument`).
 
 ## Handles
 
@@ -492,7 +558,7 @@ Every function rejects with a `DashSdkError` for an error the SDK reported:
 | `consensusCode` | The consensus error code when Platform refused a state transition (rs-dpp numbering); `null` otherwise |
 | `consensusKind` | Its family: `basic`, `signature`, `fee`, `state` or `unknown`; `null` when `consensusCode` is |
 | `delivery` | `notSent`, `maybeSent` or `lockHeld`, forwarded from the SDK error. A wallet error Rust classified carries one, so it can be set on a call that does not pay; it means something only for a call that pays. `null` when the error carries none (see below) |
-| `heldAssetLock` | When `delivery` is `lockHeld`: the asset lock the failed payment holds, as the SDK error names it (`txid` in wire order, `vout`, and `outPointHex`, the key of its stored row). Resume the funding from it instead of paying again. `null` otherwise |
+| `heldAssetLock` | When `delivery` is `lockHeld`: the asset lock the failed payment holds, as the SDK error names it (`txid` in display order, `vout`, and `outPointHex`, the key of its stored row). Resume the funding from it instead of paying again. `null` otherwise |
 | `retryable` | Whether the SDK says the same call may be made again; always `false` for `keystore` and `bridge` |
 | `message` | For people, not for branching |
 | `batchIntent` | For a failed batch call (`executeBatch`, `resolvePendingBatch` of `tokens.ts`): the signed batch the SDK error names (iOS `BatchError.intent`, Android `BatchException.error.intent`); `null` for every other error and for a batch error that names none |

@@ -8,7 +8,7 @@
  */
 
 import { DashSdkError, NATIVE_ERROR_CODE } from '@dashevo/react-native-sdk';
-import type { PaymentDelivery } from '@dashevo/react-native-sdk';
+import type { PaymentDelivery, StoredInvitation } from '@dashevo/react-native-sdk';
 import {
   allByTestId,
   inputValue,
@@ -32,7 +32,6 @@ import { RESULTS, storedRequest } from '../jest/results/dashpay';
 import {
   groupContactRequests,
   newestFirst,
-  splitOutPoint,
 } from '../src/screens/dashpay/dashpayRows';
 import {
   dashPayPairRow,
@@ -168,15 +167,6 @@ describe('dashpayRows', () => {
     expect(groups.hidden.map(contact => contact.contactIdentityId)).toEqual([DAVE]);
     expect(groups.incoming.map(contact => contact.contactIdentityId)).toEqual([CAROL]);
     expect(groups.outgoing.map(contact => contact.contactIdentityId)).toEqual(['55'.repeat(32)]);
-  });
-
-  test('should split a raw outpoint into its wire-order txid and little-endian vout', () => {
-    expect(splitOutPoint(`${'AB'.repeat(32)}01020000`)).toEqual({
-      outPointTxid: 'ab'.repeat(32),
-      outPointVout: 513,
-    });
-    expect(splitOutPoint(`${'ab'.repeat(32)}ffffffff`)?.outPointVout).toBe(4294967295);
-    expect(splitOutPoint('abcd')).toBeNull();
   });
 
   test('should list invitations newest first', () => {
@@ -631,13 +621,10 @@ test('should offer accept and ignore for an incoming request and not for an outg
 });
 
 describe('reclaims', () => {
-  test('should join a reclaim outpoint back into the stored raw outpoint', () => {
-    const raw = `${'dc'.repeat(32)}01020000`;
-    const split = splitOutPoint(raw);
-
-    expect(split).not.toBeNull();
-    expect(joinOutPoint(split!.outPointTxid, split!.outPointVout)).toBe(raw);
-    expect(joinOutPoint('AB'.repeat(32), 4294967295)).toBe(`${'ab'.repeat(32)}ffffffff`);
+  test("should join a reclaim's arguments back into the invitation's outPointHex", () => {
+    const [row] = RESULTS.invitations as StoredInvitation[];
+    expect(joinOutPoint(row.outPointTxid, row.outPointVout)).toBe(row.outPointHex);
+    expect(joinOutPoint('AB'.repeat(32), 4294967295)).toBe(`${'ab'.repeat(32)}:4294967295`);
   });
 
   test('should mark a reclaim in flight, then reclaimed when it resolves', async () => {

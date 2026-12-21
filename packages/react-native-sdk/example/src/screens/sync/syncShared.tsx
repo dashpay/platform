@@ -118,9 +118,9 @@ export function ago(
 }
 
 /**
- * The bytes of `hex` in the other order: a txid or proTxHash in its stored
- * wire order becomes the display (explorer) order, which is also a
- * masternode's identity id.
+ * The bytes of `hex` in the other order: a proTxHash in the wire order the
+ * package gives it becomes the display (explorer) order, which is also a
+ * masternode's identity id. Txids already come in display order.
  */
 export function reversedHex(hex: string): string {
   return (hex.match(/../g) ?? []).reverse().join('');

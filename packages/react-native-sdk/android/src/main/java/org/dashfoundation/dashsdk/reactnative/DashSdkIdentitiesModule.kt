@@ -181,7 +181,7 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
     override fun resumeIdentityWithAssetLock(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
             val given = IdentityArgs.of(args, "args")
-            val txid = given.args.hex("outPointTxid", TXID_LENGTH)
+            val txid = given.args.txid("outPointTxid")
             val vout = given.args.count("outPointVout")
             val keySet = IdentitiesMarshal.registrationKeySet(given.obj("keySet"))
             val entry = entry(managerId)
@@ -334,7 +334,7 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
     ) = calls.run(promise) {
         val id = identityIdBytes(identityId, "identityId")
         val point = Args.of(outPoint, "outPoint")
-        val txid = point.hex("txid", TXID_LENGTH)
+        val txid = point.txid("txid")
         val vout = point.count("vout")
         val entry = entry(managerId)
         val walletBytes = walletIdBytes(walletId)
@@ -358,7 +358,7 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         promise: Promise,
     ) = calls.run(promise) {
         val point = Args.of(outPoint, "outPoint")
-        val txid = point.hex("txid", TXID_LENGTH)
+        val txid = point.txid("txid")
         val vout = point.count("vout")
         val entry = entry(managerId)
         val walletBytes = walletIdBytes(walletId)
@@ -376,7 +376,7 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
     override fun assignTopUpRecipient(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
             val given = IdentityArgs.of(args, "args")
-            val txid = given.args.hex("outPointTxid", TXID_LENGTH)
+            val txid = given.args.txid("outPointTxid")
             val vout = given.args.count("outPointVout")
             val id = given.args.hex("identityId", ByteLength.IDENTITY_ID)
             val acknowledge = given.bool("acknowledgeUnknownConsumption")
@@ -602,8 +602,5 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
 
     companion object {
         const val NAME = NativeDashSdkIdentitiesSpec.NAME
-
-        /** A Core transaction id. */
-        private const val TXID_LENGTH = 32
     }
 }

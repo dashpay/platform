@@ -10,7 +10,8 @@ enum DashSdkMnemonicStorage: Equatable {
 
 /// Converts checked argument values into the Swift SDK's types, and the SDK's
 /// results back into the shapes of `src/types.ts`: bytes as lowercase hex
-/// without `0x`, every 64-bit quantity as a decimal string, account numbers,
+/// without `0x` (a Core txid or block hash in display order, `displayHex`),
+/// every 64-bit quantity as a decimal string, account numbers,
 /// indexes, limits and page counts as numbers. The arguments' JavaScript
 /// types, hex and decimal strings are checked first, by `DashSdkArguments`.
 ///
@@ -90,6 +91,49 @@ enum DashSdkMarshal {
 
     static func hexList(_ ids: [Data]) -> [String] {
         ids.map(hex)
+    }
+
+    /// A Core outpoint as the SDKs store it: the txid in wire order, then the
+    /// output index as 4 little-endian bytes.
+    static let rawOutPointLength = 36
+
+    /// A Core hash the Swift SDK holds in wire order (a txid, a block hash)
+    /// as the hex block explorers, Dash Core and the DashPay payments list
+    /// show: its bytes reversed. Every Core txid and block hash the module
+    /// returns is written with this, so they all read in that one order.
+    static func displayHex(_ wire: Data) -> String {
+        hex(Data(wire.reversed()))
+    }
+
+    /// `displayHex` of `wire`, or `null` when there is none or it is empty
+    /// (a row that records no hash).
+    static func displayHexOrNull(_ wire: Data?) -> Any {
+        guard let wire, !wire.isEmpty else { return NSNull() }
+        return displayHex(wire)
+    }
+
+    /// A stored 36-byte outpoint (`rawOutPointLength`) as its txid in display
+    /// order and its output index. `name` names the value in the `bridge`
+    /// error a row of another length gets.
+    static func outPoint(_ raw: Data, _ name: String) throws -> (txid: String, vout: UInt32) {
+        guard raw.count == rawOutPointLength else {
+            throw DashSdkBridgeError("\(name) must be \(rawOutPointLength) bytes, got \(raw.count)")
+        }
+        // An array indexes from 0; a `Data` slice keeps its parent's indices.
+        let bytes = [UInt8](raw)
+        let at = DashSdkArguments.txidLength
+        let vout: UInt32 = UInt32(bytes[at])
+            | UInt32(bytes[at + 1]) << 8
+            | UInt32(bytes[at + 2]) << 16
+            | UInt32(bytes[at + 3]) << 24
+        return (txid: displayHex(Data(bytes[0..<at])), vout: vout)
+    }
+
+    /// A stored 36-byte outpoint as `<display-order txid>:<vout>`, the text
+    /// the SDKs key asset-lock rows by.
+    static func outPointHex(_ raw: Data, _ name: String) throws -> String {
+        let split = try outPoint(raw, name)
+        return "\(split.txid):\(split.vout)"
     }
 
     static func decimal(_ value: UInt64) -> String {
