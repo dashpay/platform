@@ -341,8 +341,17 @@ export interface ShieldedActivityEntry {
    * data contract for 13, the recipient identity for 14).
    */
   counterparty: Hex | null;
-  /** The 36-byte memo, or `null`. */
+  /**
+   * The 36-byte memo as stored, or `null` when the entry has none. Show
+   * `memoText` instead when it is not `null`.
+   */
   memo: Hex | null;
+  /**
+   * The memo's text, read by the wallet: the text of a text memo, or of a
+   * payment reference that is text; `null` when there is none, and `memo`
+   * then holds its bytes.
+   */
+  memoText: string | null;
 }
 
 /**

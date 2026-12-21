@@ -25,9 +25,12 @@ use crate::{
     events::{EventHandler, PlatformEventManager},
     masternode::live_provider_key_candidates_blocking,
     test_support::{sync_test_platform_wallet, test_platform_wallet_manager},
-    wallet::provider_key_at_index::ProviderKeyKind,
+    wallet::{asset_lock::sync::locate::HeaderLookup, provider_key_at_index::ProviderKeyKind},
 };
-use dash_spv::{BlockHeadersProgress, ClientConfig, MasternodesProgress, SyncProgress, SyncState};
+use dash_spv::{
+    BlockHeadersProgress, ClientConfig, MasternodesProgress, ProgressPercentage, SyncProgress,
+    SyncState,
+};
 
 fn unstarted_runtime() -> SpvRuntime {
     let wallet_manager = Arc::new(RwLock::new(WalletManager::<PlatformWalletInfo>::new(
@@ -770,8 +773,6 @@ async fn should_leave_spv_stopped_and_restartable_after_clearing_a_running_clien
 
 #[tokio::test]
 async fn should_drop_the_persisted_chain_when_clearing_a_running_client() {
-    use crate::wallet::asset_lock::sync::locate::HeaderLookup;
-
     let storage = tempfile::tempdir().unwrap();
     let starting_at = |height| {
         let mut config = offline_config(&storage);
@@ -805,6 +806,41 @@ async fn should_drop_the_persisted_chain_when_clearing_a_running_client() {
         runtime.header_hash_at(0).await,
         HeaderLookup::Found(genesis.block_hash())
     );
+    assert_eq!(runtime.header_hash_at(1).await, HeaderLookup::Absent);
+    runtime.stop().await.unwrap();
+}
+
+/// The order the hosts use: stop SPV, clear the stopped client's store, start
+/// again with no start height (the FFI start's `0`). The new chain is anchored
+/// at the lowest birth height of the manager's wallets, genesis here as there
+/// are none, and the header progress a host reads starts there, not at the
+/// height the cleared store had reached.
+#[tokio::test]
+async fn should_restart_the_header_progress_after_clearing_a_stopped_client() {
+    let storage = tempfile::tempdir().unwrap();
+    let mut at_checkpoint = offline_config(&storage);
+    at_checkpoint.start_from_height = Some(u32::MAX);
+    let genesis = dashcore::blockdata::constants::genesis_block(Network::Testnet).header;
+    let header_height = |progress: Option<SyncProgress>| {
+        progress.and_then(|progress| progress.headers().ok().map(|h| h.current_height()))
+    };
+
+    let runtime = Arc::new(unstarted_runtime());
+    runtime.start(at_checkpoint).await.unwrap();
+    run_offline(&runtime).await;
+    let reached = header_height(runtime.sync_progress().await);
+    assert!(
+        reached.is_some_and(|height| height > 0),
+        "the first run must anchor at a checkpoint, got header height {reached:?}"
+    );
+    runtime.stop().await.unwrap();
+
+    runtime.clear_storage().await.unwrap();
+    assert!(!runtime.is_started());
+
+    runtime.start(offline_config(&storage)).await.unwrap();
+    assert_eq!(header_height(runtime.sync_progress().await), Some(0));
+    assert_eq!(runtime.tip_block_time().await, Some(genesis.time));
     assert_eq!(runtime.header_hash_at(1).await, HeaderLookup::Absent);
     runtime.stop().await.unwrap();
 }

@@ -333,7 +333,10 @@ internal object TokensNative {
         coreSignerHandle: Long,
     ): ByteArray?
 
-    /** Sync DashPay profiles for every managed identity. Returns the synced count. */
+    /**
+     * Sync DashPay profiles for every managed identity. Returns how many of the
+     * wallet's identities have a profile on Platform; a failed fetch throws.
+     */
     external fun syncDashPayProfiles(walletHandle: Long): Int
 
     /**
