@@ -108,7 +108,7 @@ export function AccountDetailScreen({ params }: ScreenProps) {
       >
         {unspent.map((txo, index) => (
           <Row
-            key={txo.outpoint}
+            key={txo.outPointHex}
             testID={`walletAccountDetail-utxo-${index}`}
             title={`${duffsToDash(txo.amount)} DASH`}
             detail={`${txo.address}, height ${txo.height}${
@@ -120,7 +120,7 @@ export function AccountDetailScreen({ params }: ScreenProps) {
 
       <Action
         call="accountExtendedPublicKey"
-        note="iOS: the account's xpub or tpub. Android rejects: the Kotlin SDK has no such conversion."
+        note="The account's xpub or tpub."
         run={() => accountExtendedPublicKey(xpubBytes)}
       >
         <TextField

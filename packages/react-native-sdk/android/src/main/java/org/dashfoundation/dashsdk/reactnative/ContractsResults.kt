@@ -5,18 +5,26 @@ import org.dashfoundation.dashsdk.documents.DocumentEraseNotSubmittedReason
 import org.dashfoundation.dashsdk.documents.DocumentEraseOutcome
 import org.dashfoundation.dashsdk.identity.DataContractUpdatePreview
 import org.dashfoundation.dashsdk.identity.DataContractUpdateSource
+import org.dashfoundation.dashsdk.moderation.ClaimedContractFees
+import org.dashfoundation.dashsdk.moderation.ContractDocumentDeletion
+import org.dashfoundation.dashsdk.moderation.ContractDocumentFieldsChange
 import org.dashfoundation.dashsdk.moderation.ContractDocumentRemovalEntry
+import org.dashfoundation.dashsdk.moderation.ContractDocumentRestore
+import org.dashfoundation.dashsdk.moderation.ContractFeeClaimEligibility
 import org.dashfoundation.dashsdk.moderation.ContractDocumentRemovalsPage
 import org.dashfoundation.dashsdk.moderation.ContractFeePotState
 import org.dashfoundation.dashsdk.moderation.ContractFeePots
 import org.dashfoundation.dashsdk.moderation.ContractKeptFieldValue
 import org.dashfoundation.dashsdk.moderation.ContractModerationActionCounts
 import org.dashfoundation.dashsdk.moderation.ContractModerationEntriesPage
+import org.dashfoundation.dashsdk.moderation.ContractModerationOffer
 import org.dashfoundation.dashsdk.moderation.ContractModerationReason
 import org.dashfoundation.dashsdk.moderation.ContractModerationStatus
 import org.dashfoundation.dashsdk.moderation.ContractTeamActionEvent
+import org.dashfoundation.dashsdk.moderation.ContractTeamActionSignature
 import org.dashfoundation.dashsdk.moderation.ContractTeamActionsPage
 import org.dashfoundation.dashsdk.moderation.ContractWarning
+import org.dashfoundation.dashsdk.moderation.ModeratedContractUser
 import org.dashfoundation.dashsdk.queries.ContractWithSerialization
 import org.dashfoundation.dashsdk.queries.DocumentLifecycle
 import org.dashfoundation.dashsdk.queries.DocumentLifecycleState
@@ -255,6 +263,97 @@ internal object ContractsResults {
         "owner" to potState(pots.owner),
         "moderators" to potState(pots.moderators),
     )
+
+    // ── Moderation: the wallet's claims and writes ─────────────────────
+
+    fun eligibility(eligibility: ContractFeeClaimEligibility): Map<String, Any?> = mapOf(
+        "contractId" to eligibility.contractId,
+        "ownerPotClaimants" to eligibility.ownerPotClaimants,
+        "moderatorsPotClaimants" to eligibility.moderatorsPotClaimants,
+        "moderatorsPotTeam" to eligibility.moderatorsPotTeam.jsonName,
+    )
+
+    fun claimedFees(claimed: ClaimedContractFees): Map<String, Any?> = mapOf(
+        "contractId" to claimed.contractId,
+        "pot" to claimed.pot.jsonName,
+        "potAfterClaim" to potState(claimed.potAfterClaim),
+        "balances" to claimed.balances.map {
+            mapOf("identityId" to it.identityId, "balance" to it.balance.toString())
+        },
+    )
+
+    fun moderationOffer(offer: ContractModerationOffer): Map<String, Any?> = mapOf(
+        "contractId" to offer.contractId,
+        "moderatorsTeam" to offer.moderatorsTeam.jsonName,
+        "identities" to offer.identities.map { identity ->
+            mapOf(
+                "identityId" to identity.identityId,
+                "role" to identity.role.jsonName,
+                "userActions" to identity.userActions.map { it.jsonName },
+                "documentTypes" to identity.documentTypes.map { type ->
+                    mapOf(
+                        "documentTypeName" to type.documentTypeName,
+                        "delete" to type.delete,
+                        "deleteWithinSeconds" to type.deleteWithinSeconds?.toDouble(),
+                        "restore" to type.restore,
+                        "changeableFields" to type.changeableFields,
+                        "settledDeletion" to type.settledDeletion?.let { rule ->
+                            mapOf(
+                                "approvals" to rule.approvals.toDouble(),
+                                "leader" to rule.leader,
+                                "approversPredateDocument" to rule.approversPredateDocument,
+                            )
+                        },
+                    )
+                },
+                "approveTeamActions" to identity.approveTeamActions,
+            )
+        },
+    )
+
+    fun moderatedUser(user: ModeratedContractUser): Map<String, Any?> = mapOf(
+        "contractId" to user.contractId,
+        "identityId" to user.identityId,
+        "status" to status(user.status),
+    )
+
+    /** The SDK carries the document bytes as base64; they cross as hex. */
+    fun documentDeletion(deletion: ContractDocumentDeletion): Map<String, Any?> = mapOf(
+        "contractId" to deletion.contractId,
+        "documentTypeName" to deletion.documentTypeName,
+        "documentId" to deletion.documentId,
+        "removal" to deletion.removal?.let(::removal),
+        "documentBytes" to deletion.documentData?.let(Marshal::hex),
+    )
+
+    fun documentRestore(restore: ContractDocumentRestore): Map<String, Any?> = mapOf(
+        "contractId" to restore.contractId,
+        "documentTypeName" to restore.documentTypeName,
+        "documentId" to restore.documentId,
+        "removal" to removal(restore.removal),
+    )
+
+    fun fieldsChange(change: ContractDocumentFieldsChange): Map<String, Any?> = mapOf(
+        "contractId" to change.contractId,
+        "documentTypeName" to change.documentTypeName,
+        "documentId" to change.documentId,
+        "revision" to change.revision?.toString(),
+        "documentJson" to change.documentJson,
+    )
+
+    fun teamActionSignature(signature: ContractTeamActionSignature): Map<String, Any?> = mapOf(
+        "contractId" to signature.contractId,
+        "actionId" to signature.actionId,
+        "status" to signature.status.jsonName,
+    )
+
+    /**
+     * `Sdk.contracts.fetchMany`'s contracts as the JSON text of an array, in the order of
+     * [ids]; an id the answer maps to no contract is left out, as the Swift SDK leaves out a
+     * contract Platform proves absent. Each contract crosses as the JSON text the SDK handed over.
+     */
+    fun contractsArray(ids: List<String>, contracts: Map<String, String?>): String =
+        ids.mapNotNull { contracts[it] }.joinToString(separator = ",", prefix = "[", postfix = "]")
 
     // ── Private documents ─────────────────────────────────────────────
 

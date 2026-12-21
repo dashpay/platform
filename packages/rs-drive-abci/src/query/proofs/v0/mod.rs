@@ -4,11 +4,6 @@ use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::query::QueryValidationResult;
 use dapi_grpc::drive::v0::{GetProofsRequest, GetProofsResponse};
-use dpp::serialization::PlatformDeserializableUntrusted;
-
-use dpp::state_transition::split_form::{
-    DecodedStateTransition, RawStateTransition, SplitStateTransition, ENVELOPE_MARKER,
-};
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use drive::util::grove_operations::GroveDBToUse;
@@ -22,23 +17,12 @@ impl<C> Platform<C> {
         platform_state: &PlatformState,
         platform_version: &PlatformVersion,
     ) -> Result<QueryValidationResult<GetProofsResponse>, Error> {
-        // Shipped versions retain the original legacy decoder. A proof query names an
-        // already committed transaction, even when its witness has since been pruned.
-        let decoded = if platform_version.consensus.segregated_witness_active
-            && state_transition_bytes.first() == Some(&ENVELOPE_MARKER)
-        {
-            RawStateTransition {
-                transaction: state_transition_bytes,
-                witness: None,
-            }
-            .decode(None, platform_version)
-            .map(|decoded| match decoded {
-                DecodedStateTransition::Split(SplitStateTransition::V0(split)) => split.transition,
-                DecodedStateTransition::Legacy(transition) => transition,
-            })
-        } else {
-            StateTransition::deserialize_from_bytes_untrusted(&state_transition_bytes)
-        };
+        // The shared decoder retains the legacy proof query's unversioned
+        // decoding on every shipped version. Split witnesses may be pruned.
+        let decoded = StateTransition::deserialize_committed_for_proof(
+            &state_transition_bytes,
+            platform_version,
+        );
         let state_transition = match decoded {
             Ok(state_transition) => state_transition,
             Err(e) => {
@@ -88,6 +72,7 @@ mod tests {
     use dpp::state_transition::identity_credit_transfer_transition::{
         v0::IdentityCreditTransferTransitionV0, IdentityCreditTransferTransition,
     };
+    use dpp::state_transition::split_form::RawStateTransition;
     use dpp::version::mocks::{v7_test::TEST_PLATFORM_V7, v8_test::TEST_PLATFORM_V8};
 
     #[test]

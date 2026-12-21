@@ -2,9 +2,9 @@
  * Contract moderation: the moderation hub's reads (fee pots, an identity's
  * status, the ban, suspension and warning lists, document removals, team
  * actions and their signers, action counts), as both reference apps show
- * them, and the wallet's moderation actions only SwiftExampleApp has (fee
+ * them, and the wallet's moderation actions only SwiftExampleApp shows (fee
  * claims, the moderation offer, moderating a user or a document, restoring a
- * removed document, approving a team action), which reject on Android.
+ * removed document, approving a team action), which both SDKs have.
  */
 import React, { useState } from 'react';
 import {
@@ -303,7 +303,7 @@ export function ModerationActionsScreen({ params }: ScreenProps) {
     <>
       <Section
         title="Moderator"
-        note="iOS only: the Kotlin SDK has none of these, so each rejects on Android. Ids in base58 or hex."
+        note="Ids in base58 or hex."
       >
         <TextField
           testID="contracts-moderation-actions-contractId-input"

@@ -84,7 +84,7 @@ export function LoadContractScreen({ params }: ScreenProps) {
 
       <Action
         call="fetchDataContractWithSerialization"
-        note="Uses the contract id above. Android only: the Swift SDK has no public fetch with serialization."
+        note="Uses the contract id above. Fills the serialization below."
         run={() =>
           fetchDataContractWithSerialization(managerId, idAsBase58(contractId))
         }
@@ -102,7 +102,7 @@ export function LoadContractScreen({ params }: ScreenProps) {
 
       <Action
         call="loadKnownContracts"
-        note="Puts the contract above in the SDK's context with the serialization below, which a fetch with serialization fills (Android only). The Kotlin SDK skips an entry with empty bytes, so an empty field loads nothing."
+        note="Puts the contract above in the SDK's context with the serialization below, which a fetch with serialization fills. The Kotlin SDK skips an entry with empty bytes, so an empty field loads nothing."
         run={() =>
           loadKnownContracts(managerId, [
             { contractId: idAsBase58(contractId), serialization },
@@ -154,6 +154,8 @@ export function LoadContractScreen({ params }: ScreenProps) {
         onSuccess={json => {
           const byContract = new Map<string, string[]>();
           for (const { document } of readDocuments(json)) {
+            // `contractId` is typed as an identifier, so the SDKs write it in
+            // base58, the form the contract id field takes.
             const id =
               typeof document.contractId === 'string'
                 ? document.contractId

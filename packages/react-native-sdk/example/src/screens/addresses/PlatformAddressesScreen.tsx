@@ -79,7 +79,7 @@ export function PlatformAddressesScreen() {
 
       <Action
         call="platformAddressTotalCredits"
-        note="Uses managerId and walletId. iOS only: Android rejects, the Kotlin SDK has no total."
+        note="Uses managerId and walletId. Post-quantum addresses included."
         run={() => platformAddressTotalCredits(managerId, walletId)}
       />
     </>

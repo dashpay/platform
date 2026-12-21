@@ -8,8 +8,27 @@ import kotlinx.coroutines.flow.first
 import org.dashfoundation.dashsdk.batch.executeBatch
 import org.dashfoundation.dashsdk.batch.listPendingBatches
 import org.dashfoundation.dashsdk.batch.resolvePendingBatch
+import org.dashfoundation.dashsdk.persistence.persistProvenTokenBalances
+import org.dashfoundation.dashsdk.queries.identitiesTokenBalances
+import org.dashfoundation.dashsdk.queries.identitiesTokenInfos
+import org.dashfoundation.dashsdk.queries.identityTokenInfos
+import org.dashfoundation.dashsdk.queries.infos
 import org.dashfoundation.dashsdk.tokens.Groups
-import org.dashfoundation.dashsdk.tokens.TokenConfigChange
+import org.dashfoundation.dashsdk.tokens.TokenHistoryRole
+import org.dashfoundation.dashsdk.tokens.TokenPriceTier
+import org.dashfoundation.dashsdk.tokens.TokenProposedConfigChange
+import org.dashfoundation.dashsdk.tokens.configUpdateHistory
+import org.dashfoundation.dashsdk.tokens.emergencyActionHistory
+import org.dashfoundation.dashsdk.tokens.history
+import org.dashfoundation.dashsdk.tokens.setPriceTiers
+import org.dashfoundation.dashsdk.tokens.updateConfig
+import org.dashfoundation.dashsdk.wallet.allIdentityTokenSyncRows
+import org.dashfoundation.dashsdk.wallet.identityTokenSyncState
+import org.dashfoundation.dashsdk.wallet.isIdentityTokenSyncing
+import org.dashfoundation.dashsdk.wallet.lastIdentityTokenSyncUnixSeconds
+import org.dashfoundation.dashsdk.wallet.setIdentityTokenSyncInterval
+import org.dashfoundation.dashsdk.wallet.unregisterIdentityForTokenSync
+import org.dashfoundation.dashsdk.wallet.updateWatchedTokensForTokenSync
 
 /**
  * The tokens area's module, `DashSdkTokens`: the codegen spec of
@@ -19,9 +38,10 @@ import org.dashfoundation.dashsdk.tokens.TokenConfigChange
  * converted. Token actions sign with the manager's `signerHandle`, on the
  * loaded wallet the call names.
  *
- * A call the Kotlin SDK has no method for still reads its arguments, then
- * rejects with a `bridge` error saying so ([Unavailable]): the React Native
- * app on Android then matches KotlinExampleApp, which lacks it too.
+ * An argument the Kotlin SDK has no parameter for is refused with a
+ * `bridge` error saying so ([Unavailable]). Positions and page counts are
+ * read as the `Int` the Kotlin SDK takes ([Marshal.count]); the SDK refuses
+ * one Platform cannot hold.
  */
 class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdkTokensSpec(reactContext) {
 
@@ -40,7 +60,7 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
     private class Target(args: TokensArgs) {
         val identityId = args.id("identityId")
         val contractId = args.id("contractId")
-        val tokenPosition = args.uint16("tokenPosition")
+        val tokenPosition = args.count("tokenPosition")
     }
 
     // ── Identity token sync ────────────────────────────────────────────
@@ -62,23 +82,24 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
         manager(managerId).isIdentitySyncRunning()
     }
 
+    /** `PlatformWalletManager.isIdentityTokenSyncing()`. */
     override fun isIdentityTokenSyncing(managerId: String?, promise: Promise) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
-        unavailable("isIdentityTokenSyncing", "isIdentityTokenSyncing")
+        manager(managerId).isIdentityTokenSyncing()
     }
 
+    /** `PlatformWalletManager.setIdentityTokenSyncInterval(seconds)`. */
     override fun setIdentityTokenSyncInterval(managerId: String?, seconds: String?, promise: Promise) =
         calls.run(promise) {
-            Marshal.present(managerId, "managerId")
-            TokensMarshal.ulong(Marshal.present(seconds, "seconds"), "seconds")
-            unavailable("setIdentityTokenSyncInterval", "setIdentityTokenSyncInterval")
+            val interval = TokensMarshal.ulong(Marshal.present(seconds, "seconds"), "seconds")
+            manager(managerId).setIdentityTokenSyncInterval(interval)
+            null
         }
 
+    /** `PlatformWalletManager.lastIdentityTokenSyncUnixSeconds(identityId)`, in decimal. */
     override fun lastIdentityTokenSyncUnixSeconds(managerId: String?, identityId: String?, promise: Promise) =
         calls.run(promise) {
-            Marshal.present(managerId, "managerId")
-            identityIdBytes(identityId, "identityId")
-            unavailable("lastIdentityTokenSyncUnixSeconds", "lastIdentityTokenSyncUnixSeconds")
+            val identity = identityIdBytes(identityId, "identityId")
+            manager(managerId).lastIdentityTokenSyncUnixSeconds(identity).toString()
         }
 
     /** `PlatformWalletManager.syncIdentityTokensNow()`. */
@@ -100,35 +121,37 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
         null
     }
 
+    /** `PlatformWalletManager.unregisterIdentityForTokenSync(identityId)`. */
     override fun unregisterIdentityForTokenSync(managerId: String?, identityId: String?, promise: Promise) =
         calls.run(promise) {
-            Marshal.present(managerId, "managerId")
-            identityIdBytes(identityId, "identityId")
-            unavailable("unregisterIdentityForTokenSync", "unregisterIdentityForTokenSync")
+            val identity = identityIdBytes(identityId, "identityId")
+            manager(managerId).unregisterIdentityForTokenSync(identity)
+            null
         }
 
+    /** `PlatformWalletManager.updateWatchedTokensForTokenSync(identityId, tokenIds)`. */
     override fun updateWatchedTokensForTokenSync(
         managerId: String?,
         identityId: String?,
         tokenIds: ReadableArray?,
         promise: Promise,
     ) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
-        identityIdBytes(identityId, "identityId")
-        tokensIdList(tokenIds, "tokenIds")
-        unavailable("updateWatchedTokensForTokenSync", "updateWatchedTokensForTokenSync")
+        val identity = identityIdBytes(identityId, "identityId")
+        val tokens = tokensIdList(tokenIds, "tokenIds")
+        manager(managerId).updateWatchedTokensForTokenSync(identity, tokens)
+        null
     }
 
+    /** `PlatformWalletManager.identityTokenSyncState(identityId)`; `null` where the SDK has none. */
     override fun identityTokenSyncState(managerId: String?, identityId: String?, promise: Promise) =
         calls.run(promise) {
-            Marshal.present(managerId, "managerId")
-            identityIdBytes(identityId, "identityId")
-            unavailable("identityTokenSyncState", "identityTokenSyncState")
+            val identity = identityIdBytes(identityId, "identityId")
+            manager(managerId).identityTokenSyncState(identity)?.let { map(TokensMarshal.syncSnapshot(it)) }
         }
 
+    /** `PlatformWalletManager.allIdentityTokenSyncRows()`. */
     override fun allIdentityTokenSyncRows(managerId: String?, promise: Promise) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
-        unavailable("allIdentityTokenSyncRows", "allIdentityTokenSyncRows")
+        array(manager(managerId).allIdentityTokenSyncRows().map(TokensMarshal::syncRow))
     }
 
     // ── Stored rows ────────────────────────────────────────────────────
@@ -147,24 +170,12 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
         array(rows.filter { it.networkRaw == entry.network.ffiValue }.map(TokensMarshal::storedBalance))
     }
 
-    /**
-     * `TokenDao.observeHistoryByToken(tokenId)`, its first value, when the
-     * token row is on the manager's network ([TokensMarshal.storedTokenOnNetwork]
-     * over `TokenDao.getTokenById` and `DataContractDao.getById`); no rows
-     * otherwise. The Kotlin SDK's history query is not scoped to a network.
-     */
+    /** `TokenDao.observeHistoryByTokenOnNetwork(tokenId, networkRaw)` of the manager's network, its first value. */
     override fun storedTokenHistoryEvents(managerId: String?, tokenRowId: String?, promise: Promise) =
         calls.run(promise) {
             val row = Marshal.bytes(Marshal.present(tokenRowId, "tokenRowId"), "tokenRowId")
             val entry = entry(managerId)
-            val tokens = entry.database.tokenDao()
-            val token = tokens.getTokenById(row)
-            val contract = token?.let { entry.database.dataContractDao().getById(it.contractId) }
-            val rows = if (TokensMarshal.storedTokenOnNetwork(token, contract, entry.network.ffiValue)) {
-                tokens.observeHistoryByToken(row).first()
-            } else {
-                emptyList()
-            }
+            val rows = entry.database.tokenDao().observeHistoryByTokenOnNetwork(row, entry.network.ffiValue).first()
             array(rows.map(TokensMarshal::storedHistoryEvent))
         }
 
@@ -174,7 +185,7 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
     override fun calculateTokenId(managerId: String?, contractId: String?, position: Double?, promise: Promise) =
         calls.run(promise) {
             val contract = Marshal.bytes(Marshal.present(contractId, "contractId"), "contractId", TokensMarshal.ID_LENGTH)
-            val tokenPosition = TokensMarshal.uint16(position, "position")
+            val tokenPosition = Marshal.count(position, "position")
             entry(managerId).sdk.tokenQueries.calculateTokenId(TokensMarshal.base58(contract), tokenPosition)
                 ?.let { TokensMarshal.hexOfBase58(it, "the token id") }
         }
@@ -369,20 +380,24 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
             null
         }
 
-    /** Not available: the Kotlin SDK has no price tiers. The arguments are read first, as on iOS. */
+    /** `tokens.setPriceTiers(...)`: the tiers in the order given. */
     override fun tokenSetPriceTiers(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
-            Marshal.present(managerId, "managerId")
-            walletIdBytes(walletId)
+            val walletBytes = walletIdBytes(walletId)
             val given = TokensArgs.of(args, "args")
-            Target(given)
-            given.objList("tiers").forEach { tier ->
-                tier.ulong("minimumAmount")
-                tier.ulong("pricePerToken")
+            val target = Target(given)
+            val tiers = given.objList("tiers").map { tier ->
+                TokenPriceTier(minimumAmount = tier.ulong("minimumAmount"), pricePerToken = tier.ulong("pricePerToken"))
             }
-            given.optString("publicNote")
-            TokensMarshal.optionalGroupAction(given)
-            unavailable("tokenSetPriceTiers", "price tiers (Tokens.setPrice takes one price)")
+            val note = given.optString("publicNote")
+            val group = TokensMarshal.optionalGroupAction(given)
+            val entry = entry(managerId)
+            entry.wallet(walletBytes).tokens.setPriceTiers(
+                identityId = target.identityId, tokenContractId = target.contractId,
+                tokenPosition = target.tokenPosition, tiers = tiers, publicNote = note, groupAction = group,
+                signerHandle = entry.manager.signerHandle,
+            )
+            null
         }
 
     /** `tokens.purchase(...)`. */
@@ -403,63 +418,59 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
             null
         }
 
-    /**
-     * `tokens.updateConfig(...)` with `TokenConfigChange.MaxSupply`, the only
-     * change the Kotlin SDK has. Every other kind is read as on iOS and then
-     * refused.
-     */
+    /** `tokens.updateConfig(...)` with the [TokensMarshal.configChange] the arguments name. */
     override fun tokenUpdateConfig(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
             val walletBytes = walletIdBytes(walletId)
             val given = TokensArgs.of(args, "args")
             val target = Target(given)
-            val (kind, maxSupply) = TokensMarshal.configChange(given.obj("change"))
+            val change = TokensMarshal.configChange(given.obj("change"))
             val note = given.optString("publicNote")
             val group = TokensMarshal.optionalGroupAction(given)
             val keyId = given.count("signingKeyId")
-            if (kind != "maxSupply") {
-                Marshal.present(managerId, "managerId")
-                unavailable("tokenUpdateConfig of a $kind change", "TokenConfigChange for it (only MaxSupply)")
-            }
             val entry = entry(managerId)
             val outcome = entry.wallet(walletBytes).tokens.updateConfig(
                 identityId = target.identityId, tokenContractId = target.contractId,
-                tokenPosition = target.tokenPosition, change = TokenConfigChange.MaxSupply(maxSupply),
+                tokenPosition = target.tokenPosition, change = change,
                 publicNote = note, groupAction = group, signingKeyId = keyId,
                 signerHandle = entry.manager.signerHandle,
             )
             map(TokensMarshal.configOutcome(outcome))
         }
 
-    /** Not available: the Kotlin SDK cannot send a proposed change back. The arguments are read first, as on iOS. */
+    /** `tokens.updateConfig(...)` in its co-sign form, the proposed change sent back as Rust gave it. */
     override fun tokenCoSignConfigUpdate(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
-            Marshal.present(managerId, "managerId")
-            walletIdBytes(walletId)
+            val walletBytes = walletIdBytes(walletId)
             val given = TokensArgs.of(args, "args")
-            Target(given)
+            val target = Target(given)
             val proposed = given.obj("proposedChange")
-            proposed.uint8("ffiTag")
-            proposed.string("payloadJson")
-            given.optString("publicNote")
-            given.uint16("groupPosition")
-            given.id("actionId")
-            unavailable("tokenCoSignConfigUpdate", "co-signing of a proposed TokenConfigChange")
+            val change = TokenProposedConfigChange(ffiTag = proposed.uint8("ffiTag"), payloadJson = proposed.string("payloadJson"))
+            val note = given.optString("publicNote")
+            val groupPosition = given.count("groupPosition")
+            val actionId = given.id("actionId")
+            val entry = entry(managerId)
+            val outcome = entry.wallet(walletBytes).tokens.updateConfig(
+                identityId = target.identityId, tokenContractId = target.contractId,
+                tokenPosition = target.tokenPosition, proposedChange = change, publicNote = note,
+                groupPosition = groupPosition, actionId = actionId, signerHandle = entry.manager.signerHandle,
+            )
+            map(TokensMarshal.configOutcome(outcome))
         }
 
-    /** Not available: the Kotlin SDK has no persistProvenTokenBalances. The arguments are read first, as on iOS. */
+    /** `Sdk.persistProvenTokenBalances(...)` into the manager's database, as iOS persists into its main context. */
     override fun persistProvenTokenBalances(managerId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
-            Marshal.present(managerId, "managerId")
             val given = TokensArgs.of(args, "args")
-            given.id("contractId")
-            given.uint16("tokenPosition")
-            given.bytes("tokenRowId")
-            given.entries("balances") { balances, identity ->
-                Marshal.bytes(identity, "${balances.path} key", TokensMarshal.ID_LENGTH)
-                balances.ulong(identity)
-            }
-            unavailable("persistProvenTokenBalances", "persistProvenTokenBalances")
+            val contract = given.id("contractId")
+            val position = given.count("tokenPosition")
+            val row = given.bytes("tokenRowId")
+            val balances = given.entries("balances") { balances, identity ->
+                Marshal.bytes(identity, "${balances.path} key", TokensMarshal.ID_LENGTH) to balances.ulong(identity)
+            }.map { it.second }
+            val entry = entry(managerId)
+            entry.sdk.persistProvenTokenBalances(entry.database, contract, position, row, balances)
+            null
         }
 
     // ── Group actions ──────────────────────────────────────────────────
@@ -470,10 +481,10 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
             val walletBytes = walletIdBytes(walletId)
             val given = TokensArgs.of(args, "args")
             val contract = given.id("contractId")
-            val position = given.uint16("groupContractPosition")
+            val position = given.count("groupContractPosition")
             val status = walletStatus(given.string("status"))
             val start = given.optId("startAtActionId")
-            val limit = given.optUInt16("limit") ?: 0
+            val limit = given.optCount("limit") ?: 0
             val json = entry(managerId).wallet(walletBytes).groups.pendingActions(
                 tokenContractId = contract, groupContractPosition = position, status = status,
                 startAtActionId = start, limit = limit,
@@ -487,7 +498,7 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
             val walletBytes = walletIdBytes(walletId)
             val given = TokensArgs.of(args, "args")
             val contract = given.id("contractId")
-            val position = given.uint16("groupContractPosition")
+            val position = given.count("groupContractPosition")
             val status = walletStatus(given.string("status"))
             val action = given.id("actionId")
             val json = entry(managerId).wallet(walletBytes).groups.actionSigners(
@@ -499,53 +510,83 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
     private fun walletStatus(text: String): Groups.Status =
         if (TokensMarshal.groupStatus(text, "args.status") == 0) Groups.Status.ACTIVE else Groups.Status.CLOSED
 
-    // ── Token history: not in the Kotlin SDK ───────────────────────────
+    // ── Token history ──────────────────────────────────────────────────
 
-    private fun historyArgs(managerId: String?, walletId: String?, args: ReadableMap?): TokensArgs {
-        Marshal.present(managerId, "managerId")
-        calls.walletIdBytes(walletId)
-        val given = TokensArgs.of(args, "args")
-        given.id("tokenId")
-        given.optId("startAfter")
-        given.optCount("limit")
-        return given
+    /** The paging fields of a history read. An omitted limit is the Kotlin SDK's own default, 0. */
+    private class Paging(given: TokensArgs) {
+        val startAfter = given.optId("startAfter")
+        val limit = given.optCount("limit") ?: 0
     }
 
-    /** The history kind, checked against the names iOS knows, as iOS checks it. */
-    private fun historyKind(given: TokensArgs) =
-        TokensMarshal.namedCase(given.string("kind"), "args.kind", TokensMarshal.HISTORY_KINDS)
-
+    /** `ManagedPlatformWallet.tokens.history(tokenId, kind, startAfter, limit)`. */
     override fun tokenHistory(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
-            historyKind(historyArgs(managerId, walletId, args))
-            unavailable("tokenHistory", "token history")
+            val walletBytes = walletIdBytes(walletId)
+            val given = TokensArgs.of(args, "args")
+            val token = given.id("tokenId")
+            val kind = TokensMarshal.historyKind(given.string("kind"), "args.kind")
+            val paging = Paging(given)
+            val page = entry(managerId).wallet(walletBytes).tokens.history(
+                tokenId = token, kind = kind, startAfter = paging.startAfter, limit = paging.limit,
+            )
+            map(TokensMarshal.historyPage(page))
         }
 
+    /** `tokens.history(tokenId, kind, role, identityId, startAfter, limit)`. */
     override fun tokenHistoryByIdentity(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
-            val given = historyArgs(managerId, walletId, args)
-            historyKind(given)
-            TokensMarshal.namedCase(given.string("role"), "args.role", TokensMarshal.HISTORY_ROLES)
-            given.id("identityId")
-            unavailable("tokenHistoryByIdentity", "token history")
+            val walletBytes = walletIdBytes(walletId)
+            val given = TokensArgs.of(args, "args")
+            val token = given.id("tokenId")
+            val kind = TokensMarshal.historyKind(given.string("kind"), "args.kind")
+            val role = TokensMarshal.historyRole(given.string("role"), "args.role")
+            val identity = given.id("identityId")
+            val paging = Paging(given)
+            val page = entry(managerId).wallet(walletBytes).tokens.history(
+                tokenId = token, kind = kind, role = role, identityId = identity,
+                startAfter = paging.startAfter, limit = paging.limit,
+            )
+            map(TokensMarshal.historyPage(page))
         }
 
+    /** `tokens.emergencyActionHistory(tokenId, action, startAfter, limit)`. */
     override fun tokenEmergencyActionHistory(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
-            val given = historyArgs(managerId, walletId, args)
-            TokensMarshal.namedCase(given.string("action"), "args.action", TokensMarshal.HISTORY_EMERGENCY_ACTIONS)
-            unavailable("tokenEmergencyActionHistory", "token history")
+            val walletBytes = walletIdBytes(walletId)
+            val given = TokensArgs.of(args, "args")
+            val token = given.id("tokenId")
+            val action = TokensMarshal.emergencyAction(given.string("action"), "args.action")
+            val paging = Paging(given)
+            val page = entry(managerId).wallet(walletBytes).tokens.emergencyActionHistory(
+                tokenId = token, action = action, startAfter = paging.startAfter, limit = paging.limit,
+            )
+            map(TokensMarshal.historyPage(page))
         }
 
+    /** `tokens.configUpdateHistory(tokenId, changeItemType, startAfter, limit)`. */
     override fun tokenConfigUpdateHistory(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
-            historyArgs(managerId, walletId, args).uint8("changeItemType")
-            unavailable("tokenConfigUpdateHistory", "token history")
+            val walletBytes = walletIdBytes(walletId)
+            val given = TokensArgs.of(args, "args")
+            val token = given.id("tokenId")
+            val item = given.uint8("changeItemType")
+            val paging = Paging(given)
+            val page = entry(managerId).wallet(walletBytes).tokens.configUpdateHistory(
+                tokenId = token, changeItemType = item, startAfter = paging.startAfter, limit = paging.limit,
+            )
+            map(TokensMarshal.historyPage(page))
         }
 
+    /** `TokenHistoryKind.isIndexedByDate()` and `isIndexedByIdentity(role)`, the Rust wallet's answers. */
     override fun tokenHistoryKindIndexes(kind: String?, promise: Promise) = calls.run(promise) {
-        TokensMarshal.namedCase(Marshal.present(kind, "kind"), "kind", TokensMarshal.HISTORY_KINDS)
-        unavailable("tokenHistoryKindIndexes", "token history")
+        val historyKind = TokensMarshal.historyKind(Marshal.present(kind, "kind"), "kind")
+        map(
+            mapOf(
+                "byDate" to historyKind.isIndexedByDate(),
+                "byActor" to historyKind.isIndexedByIdentity(TokenHistoryRole.ACTOR),
+                "bySubject" to historyKind.isIndexedByIdentity(TokenHistoryRole.SUBJECT),
+            ),
+        )
     }
 
     // ── Token and group queries ────────────────────────────────────────
@@ -560,30 +601,41 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
             entry(managerId).sdk.tokenQueries.identityTokenBalances(TokensMarshal.base58(identity), base58List(tokens))
         }
 
+    /** `tokenQueries.identitiesTokenBalances(identityIds, tokenId)`, its JSON text unchanged. */
     override fun getIdentitiesTokenBalances(managerId: String?, identityIds: ReadableArray?, tokenId: String?, promise: Promise) =
         calls.run(promise) {
-            Marshal.present(managerId, "managerId")
-            tokensIdList(identityIds, "identityIds")
-            Marshal.bytes(Marshal.present(tokenId, "tokenId"), "tokenId", TokensMarshal.ID_LENGTH)
-            unavailable("getIdentitiesTokenBalances", "identities token balances query")
+            val identities = tokensIdList(identityIds, "identityIds")
+            val token = Marshal.bytes(Marshal.present(tokenId, "tokenId"), "tokenId", TokensMarshal.ID_LENGTH)
+            entry(managerId).sdk.tokenQueries.identitiesTokenBalances(base58List(identities), TokensMarshal.base58(token))
         }
 
+    /**
+     * `tokenQueries.identityTokenInfos(identityId, tokenIds)`, its JSON text
+     * unchanged. Platform's query takes no page and the Kotlin call has no
+     * `limit` or `offset`, so either one given is refused as not available
+     * on Android (the Swift SDK refuses them too).
+     */
     override fun getIdentityTokenInfos(managerId: String?, args: ReadableMap?, promise: Promise) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
         val given = TokensArgs.of(args, "args")
-        given.id("identityId")
-        given.optIdList("tokenIds")
-        given.optCount("limit")
-        given.optCount("offset")
-        unavailable("getIdentityTokenInfos", "identity token infos query")
+        val identity = given.id("identityId")
+        val tokens = given.optIdList("tokenIds")
+        for (key in listOf("limit", "offset")) {
+            if (given.optCount(key) != null) {
+                unavailable(
+                    "getIdentityTokenInfos with args.$key",
+                    "$key for identityTokenInfos (Platform's identity token infos query takes no page)",
+                )
+            }
+        }
+        entry(managerId).sdk.tokenQueries.identityTokenInfos(TokensMarshal.base58(identity), tokens?.let(::base58List))
     }
 
+    /** `tokenQueries.identitiesTokenInfos(identityIds, tokenId)`, its JSON text unchanged. */
     override fun getIdentitiesTokenInfos(managerId: String?, identityIds: ReadableArray?, tokenId: String?, promise: Promise) =
         calls.run(promise) {
-            Marshal.present(managerId, "managerId")
-            tokensIdList(identityIds, "identityIds")
-            Marshal.bytes(Marshal.present(tokenId, "tokenId"), "tokenId", TokensMarshal.ID_LENGTH)
-            unavailable("getIdentitiesTokenInfos", "identities token infos query")
+            val identities = tokensIdList(identityIds, "identityIds")
+            val token = Marshal.bytes(Marshal.present(tokenId, "tokenId"), "tokenId", TokensMarshal.ID_LENGTH)
+            entry(managerId).sdk.tokenQueries.identitiesTokenInfos(base58List(identities), TokensMarshal.base58(token))
         }
 
     /** `tokenQueries.statuses(tokenIds)`, its JSON text unchanged. */
@@ -623,16 +675,14 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
     /**
      * `tokenQueries.preProgrammedDistributions(...)`, its JSON text unchanged.
      * Omitted paging fields are the Kotlin SDK's own defaults for them (0, no
-     * recipient, `true`, 0), the same as the Swift SDK's. The Kotlin SDK
-     * takes `startTimeMs` as a signed `Long`, so a value above 2^63 - 1 is
-     * refused with a `bridge` error naming that limit
-     * ([TokensMarshal.signedLong]); the Swift SDK takes the full `UInt64`.
+     * recipient, `true`, 0), the same as the Swift SDK's. `startTimeMs` is an
+     * unsigned 64-bit value, as both SDKs take it.
      */
     override fun getTokenPreProgrammedDistributions(managerId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
             val given = TokensArgs.of(args, "args")
             val token = given.id("tokenId")
-            val startTimeMs = given.optLong("startTimeMs") ?: 0L
+            val startTimeMs = given.optULong("startTimeMs") ?: 0uL
             val startRecipient = given.optId("startRecipient")
             val included = given.optBool("startRecipientIncluded") ?: true
             val limit = given.optCount("limit") ?: 0
@@ -645,52 +695,49 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
             )
         }
 
-    // Group positions and the group action page size are read as whole
-    // numbers from 0 to 65535: the Kotlin SDK takes them as `Int` and its
-    // JNI layer narrows them to `u16`, so a larger number would silently ask
-    // for a different group or page.
-
     /** `Sdk.groups.info(contractId, groupContractPosition)`, its JSON text unchanged. */
     override fun getGroupInfo(managerId: String?, contractId: String?, groupContractPosition: Double?, promise: Promise) =
         calls.run(promise) {
             val contract = Marshal.bytes(Marshal.present(contractId, "contractId"), "contractId", TokensMarshal.ID_LENGTH)
-            val position = TokensMarshal.uint16(groupContractPosition, "groupContractPosition")
+            val position = Marshal.count(groupContractPosition, "groupContractPosition")
             entry(managerId).sdk.groups.info(TokensMarshal.base58(contract), position)
         }
 
+    /**
+     * `groups.infos(...)`, its JSON text unchanged. An omitted start position
+     * starts at the contract's first group; an omitted count is the SDK's own
+     * default, 0 (Platform's).
+     */
     override fun getGroupInfos(managerId: String?, args: ReadableMap?, promise: Promise) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
         val given = TokensArgs.of(args, "args")
-        given.id("contractId")
-        given.optUInt16("startAtGroupContractPosition")
-        given.bool("startGroupContractPositionIncluded")
-        given.optCount("count")
-        unavailable("getGroupInfos", "group infos query")
+        val contract = given.id("contractId")
+        val start = given.optCount("startAtGroupContractPosition")
+        val included = given.bool("startGroupContractPositionIncluded")
+        val count = given.optCount("count") ?: 0
+        entry(managerId).sdk.groups.infos(
+            contractId = TokensMarshal.base58(contract),
+            startAtGroupContractPosition = start,
+            startGroupContractPositionIncluded = included,
+            limit = count,
+        )
     }
 
-    /**
-     * `groups.actions(...)`, its JSON text unchanged. `startActionIdIncluded`
-     * must be `true`: the Kotlin call has no such parameter and always
-     * includes the start action, so `false` is refused. An omitted count is
-     * the SDK's own default, 0.
-     */
+    /** `groups.actions(...)`, its JSON text unchanged. An omitted count is the SDK's own default, 0. */
     override fun getGroupActions(managerId: String?, args: ReadableMap?, promise: Promise) = calls.run(promise) {
         val given = TokensArgs.of(args, "args")
         val contract = given.id("contractId")
-        val position = given.uint16("groupContractPosition")
+        val position = given.count("groupContractPosition")
         val status = TokensMarshal.groupStatus(given.string("status"), "args.status")
         val start = given.optId("startActionId")
-        val count = given.optUInt16("count") ?: 0
-        TokensMarshal.startAlwaysIncluded(
-            given, "startActionIdIncluded", "getGroupActions",
-            "paging that leaves the start action out (groups.actions always includes startAtActionId)",
-        )
+        val included = given.bool("startActionIdIncluded")
+        val count = given.optCount("count") ?: 0
         entry(managerId).sdk.groups.actions(
             contractId = TokensMarshal.base58(contract),
             groupContractPosition = position,
             status = status,
             startAtActionId = start?.let(TokensMarshal::base58),
             limit = count,
+            startAtActionIdIncluded = included,
         )
     }
 
@@ -698,7 +745,7 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
     override fun getGroupActionSigners(managerId: String?, args: ReadableMap?, promise: Promise) = calls.run(promise) {
         val given = TokensArgs.of(args, "args")
         val contract = given.id("contractId")
-        val position = given.uint16("groupContractPosition")
+        val position = given.count("groupContractPosition")
         val status = TokensMarshal.groupStatus(given.string("status"), "args.status")
         val action = given.id("actionId")
         entry(managerId).sdk.groups.actionSigners(

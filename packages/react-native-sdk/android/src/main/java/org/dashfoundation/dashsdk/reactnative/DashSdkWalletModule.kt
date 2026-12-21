@@ -5,7 +5,12 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.ReadableMap
 import kotlinx.coroutines.flow.first
+import org.dashfoundation.dashsdk.faucet.TestnetFaucet
+import org.dashfoundation.dashsdk.keywallet.AccountExtendedPublicKey
+import org.dashfoundation.dashsdk.keywallet.Address
 import org.dashfoundation.dashsdk.keywallet.Mnemonic
+import org.dashfoundation.dashsdk.wallet.deriveIdentityAuthKeyAtSlot
+import org.dashfoundation.dashsdk.wallet.providerKeyAtIndex
 
 /**
  * The wallet area's module, `DashSdkWallet`: the codegen spec of
@@ -41,10 +46,9 @@ class DashSdkWalletModule(reactContext: ReactApplicationContext) : NativeDashSdk
         Mnemonic.generate(Marshal.count(wordCount, "wordCount"))
     }
 
-    /** Not available: the Kotlin SDK has no mnemonic validation. The argument is still read first, as on iOS. */
+    /** `Mnemonic.validate(phrase)`. */
     override fun validateMnemonic(phrase: String?, promise: Promise) = calls.run(promise) {
-        Marshal.present(phrase, "phrase")
-        throw BridgeException(Unavailable.onAndroid("validateMnemonic", "Mnemonic.validate"))
+        Mnemonic.validate(Marshal.present(phrase, "phrase"))
     }
 
     // ── Secure storage ─────────────────────────────────────────────────
@@ -67,33 +71,32 @@ class DashSdkWalletModule(reactContext: ReactApplicationContext) : NativeDashSdk
         null
     }
 
-    /** Not available: the Kotlin SDK keeps no wallet metadata. The arguments are still read first, as on iOS. */
+    /** `WalletStorage.metadata(walletId)` of the manager's storage; `null` when none is stored. */
     override fun walletKeychainMetadata(managerId: String?, walletId: String?, promise: Promise) =
         calls.run(promise) {
-            Marshal.present(managerId, "managerId")
-            walletIdBytes(walletId)
-            throw BridgeException(Unavailable.onAndroid("walletKeychainMetadata", "WalletStorage.metadata"))
+            val entry = entry(managerId)
+            entry.walletStorage.metadata(walletIdBytes(walletId))?.let { map(WalletResults.keychainMetadata(it)) }
         }
 
-    /** Not available: the Kotlin SDK keeps no wallet metadata. */
+    /** `WalletStorage.setMetadata(metadata, walletId)` of the manager's storage. */
     override fun setWalletKeychainMetadata(
         managerId: String?,
         walletId: String?,
         metadata: ReadableMap?,
         promise: Promise,
     ) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
-        walletIdBytes(walletId)
-        WalletArgs.keychainMetadata(metadata)
-        throw BridgeException(Unavailable.onAndroid("setWalletKeychainMetadata", "WalletStorage.setMetadata"))
+        val entry = entry(managerId)
+        val id = walletIdBytes(walletId)
+        entry.walletStorage.setMetadata(WalletArgs.keychainMetadata(metadata), id)
+        null
     }
 
-    /** Not available: the Kotlin SDK keeps no wallet metadata. */
+    /** `WalletStorage.deleteMetadata(walletId)` of the manager's storage. */
     override fun deleteWalletKeychainMetadata(managerId: String?, walletId: String?, promise: Promise) =
         calls.run(promise) {
-            Marshal.present(managerId, "managerId")
-            walletIdBytes(walletId)
-            throw BridgeException(Unavailable.onAndroid("deleteWalletKeychainMetadata", "WalletStorage.deleteMetadata"))
+            val entry = entry(managerId)
+            entry.walletStorage.deleteMetadata(walletIdBytes(walletId))
+            null
         }
 
     // ── Stored rows ────────────────────────────────────────────────────
@@ -129,14 +132,15 @@ class DashSdkWalletModule(reactContext: ReactApplicationContext) : NativeDashSdk
     }
 
     /**
-     * `transactionDao().getByTxids(txids)`, one read per batch of
+     * `transactionDao().getByTxids(txids)` of the display-order txids, each
+     * reversed to the wire order the rows are keyed by, one read per batch of
      * [WalletArgs.ID_CHUNK] distinct txids (the DAO's callers chunk it: the
      * framework SQLite of API 29 binds at most 999 variables).
      */
     override fun storedTransactions(managerId: String?, txids: ReadableArray?, promise: Promise) =
         calls.run(promise) {
             val database = entry(managerId).database
-            val ids = WalletArgs.hexList(txids, "txids")
+            val ids = WalletArgs.txidList(txids, "txids")
             val rows = WalletArgs.distinctChunks(ids).flatMap { database.transactionDao().getByTxids(it) }
             array(rows.map(WalletResults::storedTransaction))
         }
@@ -181,21 +185,20 @@ class DashSdkWalletModule(reactContext: ReactApplicationContext) : NativeDashSdk
 
     // ── Keys ───────────────────────────────────────────────────────────
 
-    /** Not available: the Kotlin SDK has no extended public key conversion. */
+    /** `AccountExtendedPublicKey.toText(bytes)`; `null` for bytes Rust cannot read, as on iOS. */
     override fun accountExtendedPublicKey(extendedPublicKeyBytes: String?, promise: Promise) = calls.run(promise) {
-        Marshal.bytes(Marshal.present(extendedPublicKeyBytes, "extendedPublicKeyBytes"), "extendedPublicKeyBytes")
-        throw BridgeException(
-            Unavailable.onAndroid("accountExtendedPublicKey", "PlatformWalletManager.accountExtendedPubKeyString"),
+        AccountExtendedPublicKey.toText(
+            Marshal.bytes(Marshal.present(extendedPublicKeyBytes, "extendedPublicKeyBytes"), "extendedPublicKeyBytes"),
         )
     }
 
-    /** Not available: the Kotlin SDK has no provider key derivation. */
+    /** `PlatformWalletManager.providerKeyAtIndex(walletId, kind, index, includePrivate)`. */
     override fun providerKey(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
-            Marshal.present(managerId, "managerId")
-            walletIdBytes(walletId)
-            WalletArgs.providerKey(args)
-            throw BridgeException(Unavailable.onAndroid("providerKey", "ManagedPlatformWallet.providerKeyAtIndex"))
+            val manager = manager(managerId)
+            val id = walletIdBytes(walletId)
+            val key = WalletArgs.providerKey(args)
+            map(WalletResults.providerKey(manager.providerKeyAtIndex(id, key.kind, key.index, key.includePrivate)))
         }
 
     /** `PlatformWalletManager.coreAddressPrivateKey(walletId, address)`; the key is cleared once copied. */
@@ -239,30 +242,44 @@ class DashSdkWalletModule(reactContext: ReactApplicationContext) : NativeDashSdk
             map(mapOf("kind" to "accepted", "txid" to txid))
         }
 
-    /** Not available: the Kotlin SDK has no address validation. */
+    /** `Address.validate(address, network)`. */
     override fun validateCoreAddress(address: String?, network: String?, promise: Promise) = calls.run(promise) {
-        Marshal.present(address, "address")
-        OpenOptions.network(Marshal.present(network, "network"), "network")
-        throw BridgeException(Unavailable.onAndroid("validateCoreAddress", "Address.validate"))
+        val text = Marshal.present(address, "address")
+        Address.validate(text, OpenOptions.network(Marshal.present(network, "network"), "network"))
     }
 
-    /** Not available: the Kotlin SDK has no faucet client. */
+    /** `TestnetFaucet().requestCoreDash(address)`. */
     override fun requestTestnetFaucet(address: String?, promise: Promise) = calls.run(promise) {
-        Marshal.present(address, "address")
-        throw BridgeException(Unavailable.onAndroid("requestTestnetFaucet", "TestnetFaucet"))
+        val text = Marshal.present(address, "address")
+        map(WalletResults.faucetOutcome(TestnetFaucet().requestCoreDash(text)))
     }
 
     // ── Key health ─────────────────────────────────────────────────────
 
-    /** Not available: the Kotlin SDK has no identity key derivation at a slot. */
+    /**
+     * `PlatformWalletManager.deriveIdentityAuthKeyAtSlot(walletId, identityIndex, keyId[, keyType],
+     * expectedPublicKeyData)`, on the manager's network. The private key is cleared once the
+     * public half is copied.
+     */
     override fun deriveIdentityKeyAtSlot(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
-            Marshal.present(managerId, "managerId")
-            walletIdBytes(walletId)
-            WalletArgs.deriveAtSlot(args)
-            throw BridgeException(
-                Unavailable.onAndroid("deriveIdentityKeyAtSlot", "ManagedPlatformWallet.deriveIdentityAuthKeyAtSlot"),
-            )
+            val manager = manager(managerId)
+            val id = walletIdBytes(walletId)
+            val slot = WalletArgs.deriveAtSlot(args)
+            val key = if (slot.keyType == null) {
+                manager.deriveIdentityAuthKeyAtSlot(
+                    id, slot.identityIndex, slot.keyId, expectedPublicKeyData = slot.expectedPublicKeyData,
+                )
+            } else {
+                manager.deriveIdentityAuthKeyAtSlot(
+                    id, slot.identityIndex, slot.keyId, slot.keyType, slot.expectedPublicKeyData,
+                )
+            }
+            try {
+                map(WalletResults.identityKeyAtSlot(key))
+            } finally {
+                key.clear()
+            }
         }
 
     /** `WalletStorage.probeIdentityKeyRecoverability(pubkeyHex[, keyType])` of the manager's storage. */

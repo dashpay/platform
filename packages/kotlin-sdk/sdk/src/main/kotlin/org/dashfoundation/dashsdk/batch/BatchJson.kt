@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import org.dashfoundation.dashsdk.persistence.hexToByteArray
 
 /** The SDK returns an outcome directly. The wallet pairs it with its pending record. */
 internal object BatchJson {
@@ -29,6 +30,15 @@ internal object BatchJson {
     // Both discriminators must be known. A future tag reusing a familiar
     // name (or the converse) still reaches the app with its full payload.
     private val JsonObject.kind get() = field<Int>("tag") to field<String>("type")
+
+    fun transition(text: String): TransitionPair = with(json.parseToJsonElement(text).jsonObject) {
+        TransitionPair(
+            transaction = field<String>("transaction").hexToByteArray(),
+            witness = optional<String>("witness")?.hexToByteArray(),
+            id = field<String>("id").hexToByteArray(),
+            receipt = optional("receipt"),
+        )
+    }
 
     fun outcome(text: String): BatchResult {
         val root = json.parseToJsonElement(text).jsonObject

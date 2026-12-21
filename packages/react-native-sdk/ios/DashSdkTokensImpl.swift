@@ -233,11 +233,8 @@ public final class DashSdkTokensImpl: NSObject, Sendable {
         }
     }
 
-    /// The `PersistentTokenHistoryEvent` rows of the token row `tokenRowId`
-    /// whose contract is on the manager's network, the network `storedTokens`
-    /// selects by: history rows carry no network of their own and the Swift
-    /// SDK's stored history is not scoped to one, so another network's token
-    /// row gives no rows.
+    /// `PersistentTokenHistoryEvent.historyFetchDescriptor(tokenRowId:network:)`
+    /// of the manager's network, from the manager's model container.
     @objc(storedTokenHistoryEvents:tokenRowId:resolve:reject:)
     public func storedTokenHistoryEvents(
         _ managerId: Any?, tokenRowId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
@@ -248,11 +245,9 @@ public final class DashSdkTokensImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
-            let key = input.row
-            let network = entry.network.rawValue
             let context = ModelContext(entry.modelContainer)
-            let rows = try context.fetch(FetchDescriptor<PersistentTokenHistoryEvent>(
-                predicate: #Predicate { $0.token?.id == key && $0.token?.dataContract?.networkRaw == network }))
+            let rows = try context.fetch(PersistentTokenHistoryEvent.historyFetchDescriptor(
+                tokenRowId: input.row, network: entry.network))
             return rows.map(DashSdkTokensMarshal.storedHistoryEvent)
         }
     }
@@ -783,6 +778,10 @@ public final class DashSdkTokensImpl: NSObject, Sendable {
         }
     }
 
+    /// `SDK.getIdentityTokenInfos(identityId:tokenIds:limit:offset:)`, its
+    /// JSON text unchanged. Platform's query takes no page, so the Swift SDK
+    /// refuses `args.limit` or `args.offset` given (`SDKError.invalidParameter`),
+    /// as Android refuses them.
     @objc(getIdentityTokenInfos:args:resolve:reject:)
     public func getIdentityTokenInfos(
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
@@ -898,10 +897,8 @@ public final class DashSdkTokensImpl: NSObject, Sendable {
         }
     }
 
-    // Group positions and the group action page size are read as `UInt16`:
-    // the Swift SDK takes them as `UInt32` and narrows them with a trapping
-    // `UInt16(...)`, so a larger number would end the app instead of
-    // rejecting.
+    // Group positions and page counts are read as the `UInt32` the Swift SDK
+    // takes; the Swift SDK refuses one Platform cannot hold.
 
     @objc(getGroupInfo:contractId:groupContractPosition:resolve:reject:)
     public func getGroupInfo(
@@ -910,68 +907,55 @@ public final class DashSdkTokensImpl: NSObject, Sendable {
     ) {
         guard let input = DashSdkCalls.read(reject, {
             (manager: try Self.manager(managerId), contract: try DashSdkCalls.id(contractId, "contractId"),
-             position: try DashSdkTokensMarshal.uint16(
-                try DashSdkArguments.number(groupContractPosition, "groupContractPosition"), "groupContractPosition"))
+             position: try DashSdkArguments.number(groupContractPosition, "groupContractPosition"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let info = try await DashSdkCalls.entry(input.manager).sdk.getGroupInfo(
                 contractId: DashSdkTokensMarshal.base58(input.contract),
-                groupContractPosition: UInt32(input.position))
+                groupContractPosition: input.position)
             return try DashSdkTokensMarshal.jsonText(info)
         }
     }
 
-    /// `startGroupContractPositionIncluded` must be `true`: the Swift SDK
-    /// takes it and does not pass it on (`dash_sdk_group_get_infos` has no
-    /// such parameter).
     @objc(getGroupInfos:args:resolve:reject:)
     public func getGroupInfos(
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
             let given = try DashSdkTokensArgs.of(args, "args")
-            let values = (manager: try Self.manager(managerId), contract: try given.id("contractId"),
-                          start: try given.optionalUInt16("startAtGroupContractPosition"),
-                          count: try given.optionalNumber("count"))
-            try given.startAlwaysIncluded(
-                "startGroupContractPositionIncluded", call: "getGroupInfos",
-                sdkGap: "paging that leaves the start group out (getGroupInfos drops startGroupContractPositionIncluded)")
-            return values
+            return (manager: try Self.manager(managerId), contract: try given.id("contractId"),
+                    start: try given.optionalNumber("startAtGroupContractPosition"),
+                    included: try given.bool("startGroupContractPositionIncluded"),
+                    count: try given.optionalNumber("count"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let infos = try await DashSdkCalls.entry(input.manager).sdk.getGroupInfos(
                 contractId: DashSdkTokensMarshal.base58(input.contract),
-                startAtGroupContractPosition: input.start.map { UInt32($0) },
-                startGroupContractPositionIncluded: true, count: input.count)
+                startAtGroupContractPosition: input.start,
+                startGroupContractPositionIncluded: input.included, count: input.count)
             return try DashSdkTokensMarshal.jsonText(infos)
         }
     }
 
-    /// `startActionIdIncluded` must be `true`: the Swift SDK takes it and
-    /// does not pass it on, and `dash_sdk_group_get_actions` always includes
-    /// the start action.
     @objc(getGroupActions:args:resolve:reject:)
     public func getGroupActions(
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
             let given = try DashSdkTokensArgs.of(args, "args")
-            let values = (manager: try Self.manager(managerId), contract: try given.id("contractId"),
-                          position: try given.uint16("groupContractPosition"),
-                          status: try DashSdkTokensMarshal.queryGroupStatus(try given.string("status"), "args.status"),
-                          start: try given.optionalId("startActionId"),
-                          count: try given.optionalUInt16("count"))
-            try given.startAlwaysIncluded(
-                "startActionIdIncluded", call: "getGroupActions",
-                sdkGap: "paging that leaves the start action out (getGroupActions always includes startActionId)")
-            return values
+            return (manager: try Self.manager(managerId), contract: try given.id("contractId"),
+                    position: try given.number("groupContractPosition"),
+                    status: try DashSdkTokensMarshal.queryGroupStatus(try given.string("status"), "args.status"),
+                    start: try given.optionalId("startActionId"),
+                    included: try given.bool("startActionIdIncluded"),
+                    count: try given.optionalNumber("count"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let actions = try await DashSdkCalls.entry(input.manager).sdk.getGroupActions(
                 contractId: DashSdkTokensMarshal.base58(input.contract),
-                groupContractPosition: UInt32(input.position),
+                groupContractPosition: input.position,
                 status: input.status, startActionId: input.start.map(DashSdkTokensMarshal.base58),
-                startActionIdIncluded: true, count: input.count.map { UInt32($0) })
+                startActionIdIncluded: input.included, count: input.count)
             return try DashSdkTokensMarshal.jsonText(actions)
         }
     }
@@ -983,14 +967,14 @@ public final class DashSdkTokensImpl: NSObject, Sendable {
         guard let input = DashSdkCalls.read(reject, {
             let given = try DashSdkTokensArgs.of(args, "args")
             return (manager: try Self.manager(managerId), contract: try given.id("contractId"),
-                    position: try given.uint16("groupContractPosition"),
+                    position: try given.number("groupContractPosition"),
                     status: try DashSdkTokensMarshal.queryGroupStatus(try given.string("status"), "args.status"),
                     action: try given.id("actionId"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let signers = try await DashSdkCalls.entry(input.manager).sdk.getGroupActionSigners(
                 contractId: DashSdkTokensMarshal.base58(input.contract),
-                groupContractPosition: UInt32(input.position),
+                groupContractPosition: input.position,
                 status: input.status, actionId: DashSdkTokensMarshal.base58(input.action))
             return try DashSdkTokensMarshal.jsonText(signers)
         }

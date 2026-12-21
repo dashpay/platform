@@ -52,13 +52,14 @@ export function DocumentsScreen({ params }: ScreenProps) {
   const [where, setWhere] = useState('');
   const [orderBy, setOrderBy] = useState('');
   const [limit, setLimit] = useState('');
+  const [startAfter, setStartAfter] = useState('');
   const [rows, setRows] = useState<ReturnType<typeof readDocuments>>([]);
 
   return (
     <>
       <Action
         call="queryDocuments"
-        note="Uses managerId. where and orderBy are JSON arrays of clause objects; left empty, they are left out."
+        note="Uses managerId. where and orderBy are JSON arrays of clause objects; left empty, they are left out. For the next page, put the last document's id in startAfter."
         run={() =>
           queryDocuments(
             managerId,
@@ -68,6 +69,7 @@ export function DocumentsScreen({ params }: ScreenProps) {
               where: optionalText(where),
               orderBy: optionalText(orderBy),
               limit: numberArg(limit),
+              startAfter: optionalText(startAfter),
             }),
           )
         }
@@ -102,6 +104,12 @@ export function DocumentsScreen({ params }: ScreenProps) {
           label="limit (empty: the SDK's)"
           value={limit}
           onChangeText={setLimit}
+        />
+        <TextField
+          testID="queryDocuments-startAfter-input"
+          label="startAfter (the last document id of the previous page; empty: the first page)"
+          value={startAfter}
+          onChangeText={setStartAfter}
         />
       </Action>
       <Rows

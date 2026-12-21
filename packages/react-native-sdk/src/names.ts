@@ -348,9 +348,7 @@ export function dpnsCheckAvailability(managerId: ManagerId, name: string): Promi
  * as `maxContestFund` to pay no more than the figure shown; the contest can
  * grow before the registration is signed.
  *
- * iOS: `SDK.dpnsContestFundToJoin(name:)`. Android: not available, as the
- * Kotlin SDK has no contest fund read: once the arguments are read, the call
- * rejects with a `bridge` error.
+ * iOS: `SDK.dpnsContestFundToJoin(name:)`. Android: `Sdk.dpns.contestFundToJoin(name)`.
  */
 export function dpnsContestFundToJoin(managerId: ManagerId, name: string): Promise<Credits | null> {
   return call(() => NativeDashSdkNames.dpnsContestFundToJoin(managerId, name));
@@ -391,12 +389,14 @@ export function registerDpnsName(
 /**
  * The DPNS names the SDK has stored for an identity that still owns them, in
  * no particular order; empty when none are stored. A local read: the SDK
- * stores names when it registers one, refreshes the identity or syncs the
- * marketplace, and on iOS with {@link syncDpnsNames}. Both stores are shared
- * by the managers of every network, so only the rows of the manager's
- * network are returned.
- * iOS: the identity's `PersistentDPNSName` rows (`PersistentDPNSName.predicate(identityId:)`).
- * Android: `DashDatabase.dpnsNameDao().observeByIdentity(identityId)`, its current value.
+ * stores names when it registers one that joins no contest, refreshes the
+ * identity or syncs the marketplace, and with {@link syncDpnsNames}. A
+ * contested name is listed once the identity has won it and its names are
+ * synced; until then {@link contestedDpnsNames} lists it. Both stores are
+ * shared by the managers of every network; each SDK's query returns only the
+ * rows of the manager's network.
+ * iOS: the identity's `PersistentDPNSName` rows (`PersistentDPNSName.predicate(identityId:network:)`).
+ * Android: `DashDatabase.dpnsNameDao().observeByIdentity(identityId, networkRaw)`, its current value.
  */
 export function identityDpnsNames(managerId: ManagerId, identityId: IdentityId): Promise<StoredDpnsName[]> {
   return call(() => NativeDashSdkNames.identityDpnsNames(managerId, identityId) as Promise<StoredDpnsName[]>);
@@ -407,10 +407,8 @@ export function identityDpnsNames(managerId: ManagerId, identityId: IdentityId):
  * wallet's state and its store, and returns how many were new. Read them
  * with {@link identityDpnsNames}.
  *
- * iOS: `ManagedPlatformWallet.syncDpnsNames(identityId:)`. Android: not
- * available, as the Kotlin SDK has no name sync for one identity (its
- * stored names come from the identity refresh and the marketplace sync):
- * once the arguments are read, the call rejects with a `bridge` error.
+ * iOS: `ManagedPlatformWallet.syncDpnsNames(identityId:)`.
+ * Android: `ManagedPlatformWallet.syncDpnsNames(identityId)`.
  */
 export function syncDpnsNames(managerId: ManagerId, walletId: WalletId, identityId: IdentityId): Promise<number> {
   return call(() => NativeDashSdkNames.syncDpnsNames(managerId, walletId, identityId));
@@ -476,11 +474,11 @@ export function giveUpDpnsName(
  * does. The main name is the host's own setting; neither SDK stores it for
  * the host.
  *
- * iOS: not available, as the Swift SDK has no such rule (SwiftExampleApp
- * compares the homograph-safe forms itself): once the arguments are read,
- * the call rejects with a `bridge` error. Android:
- * `dpnsMarketplace.giveUpClearsMainName(mainName, givenUpName)`; the manager
- * id names the manager whose marketplace object is used.
+ * iOS: `ManagedPlatformWallet.giveUpClearsMainName(mainName:givenUpName:)`,
+ * which needs no wallet; the manager id must still name an open manager.
+ * Android: `dpnsMarketplace.giveUpClearsMainName(mainName, givenUpName)`; the
+ * manager id names the manager whose marketplace object is used. Both call
+ * Rust's `give_up_clears_main_dpns_name`.
  */
 export function dpnsGiveUpClearsMainName(
   managerId: ManagerId,
@@ -687,9 +685,8 @@ export function dpnsSearch(managerId: ManagerId, prefix: string, limit?: number)
  * The normalized labels that have a contest on record, in ascending order,
  * at most `limit` (`0`: all), after the label `startAfter` when given.
  *
- * iOS: `SDK.dpnsGetAllContestedUsernames(limit:startAfter:)`. Android: not
- * available, as the Kotlin SDK has no contested-name query: once the
- * arguments are read, the call rejects with a `bridge` error.
+ * iOS: `SDK.dpnsGetAllContestedUsernames(limit:startAfter:)`.
+ * Android: `Sdk.dpns.allContestedUsernames(limit, startAfter)`.
  */
 export function dpnsGetAllContestedUsernames(
   managerId: ManagerId,
@@ -704,10 +701,8 @@ export function dpnsGetAllContestedUsernames(
  * `limit` is the most contenders returned, `0` all; omitted, the SDK's
  * default (100).
  *
- * iOS: `SDK.dpnsGetContestedVoteState(name:limit:)`. Android: not available,
- * as the Kotlin SDK has no DPNS contest query (the voting area's contested
- * resource calls read any contest): once the arguments are read, the call
- * rejects with a `bridge` error.
+ * iOS: `SDK.dpnsGetContestedVoteState(name:limit:)`.
+ * Android: `Sdk.dpns.contestedVoteState(name, limit)`, its JSON.
  */
 export function dpnsGetContestedVoteState(
   managerId: ManagerId,
@@ -723,8 +718,7 @@ export function dpnsGetContestedVoteState(
  * ended is refused (its live votes are gone).
  *
  * iOS: `SDK.dpnsGetContestedVotersForIdentity(name:contestantId:limit:)`.
- * Android: not available, as the Kotlin SDK has no DPNS contest query: once
- * the arguments are read, the call rejects with a `bridge` error.
+ * Android: `Sdk.dpns.contestedVotersForIdentity(name, contestantId, limit)`, its JSON.
  */
 export function dpnsGetContestedVotersForIdentity(
   managerId: ManagerId,

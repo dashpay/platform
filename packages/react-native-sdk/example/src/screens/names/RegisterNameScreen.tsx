@@ -1,19 +1,20 @@
 /**
  * Register a DPNS name for one of the wallet's identities, as the reference
  * apps' Register Name screens do: check the name, read the fund a contested
- * name pays to join its contest (iOS only: the Kotlin SDK has no such read),
- * then register it, paying at most that fund.
+ * name pays to join its contest, then register it, paying at most that fund.
  *
  * Register is guarded as in the reference apps (`registration.ts`): it
  * refuses, without calling the SDK, until the last check of the name now
- * entered found it available and, on iOS, its fund to join is read. The
+ * entered found it available and, on iOS, its fund to join is read
+ * (KotlinExampleApp registers without reading it, so Android does not wait
+ * for it). The
  * reference apps check while the user types; here each check is a press, so
  * every press is one SDK call. The unguarded `registerDpnsName` call, which
  * submits whatever is typed, is on Settings > State transitions > DPNS
  * transitions.
  */
 import React, { useState } from 'react';
-import { Platform, Text } from 'react-native';
+import { Platform } from 'react-native';
 import {
   dpnsCheckAvailability,
   dpnsContestFundToJoin,
@@ -29,6 +30,7 @@ import { Flow } from './Flow';
 import { creditsAsDash } from './Rows';
 import { registerCap, registerRefusal } from './registration';
 import type { ReadFor } from './registration';
+import { IdText } from '../../components/identified';
 
 /** What the last check said about the name, in the reference apps' words. */
 function availabilityText(result: DpnsAvailability): string {
@@ -77,17 +79,17 @@ export function RegisterNameScreen({ params }: ScreenProps) {
           }}
         />
         {availability === undefined ? null : (
-          <Text testID="registerName-availability" style={{ color: palette.text }}>
+          <IdText testID="registerName-availability" style={{ color: palette.text }}>
             {availabilityText(availability)}
             {availability.normalizedLabel === null ? '' : ` (stored as ${availability.normalizedLabel}.dash)`}
-          </Text>
+          </IdText>
         )}
         {contested === undefined ? null : (
-          <Text testID="registerName-contest-status" style={{ color: palette.muted }}>
+          <IdText testID="registerName-contest-status" style={{ color: palette.muted }}>
             {contested
               ? 'Contested: this name needs a masternode vote contest to register.'
               : 'Regular name: no contest.'}
-          </Text>
+          </IdText>
         )}
       </Section>
 
@@ -107,7 +109,7 @@ export function RegisterNameScreen({ params }: ScreenProps) {
 
       <Action
         call="dpnsContestFundToJoin"
-        note="Uses managerId. The most Register pays into the contest. iOS only: Android rejects."
+        note="Uses managerId. The most Register pays into the contest."
         run={() => {
           const reading = name;
           return dpnsContestFundToJoin(managerId, reading).then(credits => {
@@ -117,9 +119,9 @@ export function RegisterNameScreen({ params }: ScreenProps) {
         }}
       >
         {fundNow === undefined ? null : (
-          <Text testID="registerName-fund" style={{ color: palette.text }}>
+          <IdText testID="registerName-fund" style={{ color: palette.text }}>
             Fund to join: {fundNow === null ? 'none (no contest)' : `${fundNow} credits (${creditsAsDash(fundNow)})`}
-          </Text>
+          </IdText>
         )}
       </Action>
 
@@ -136,16 +138,16 @@ export function RegisterNameScreen({ params }: ScreenProps) {
         onSuccess={fullName => setRegistered(typeof fullName === 'string' ? fullName : undefined)}
       >
         {refusal === undefined ? null : (
-          <Text testID="registerName-refusal" style={{ color: palette.muted }}>
+          <IdText testID="registerName-refusal" style={{ color: palette.muted }}>
             {`Not yet: ${refusal}.`}
-          </Text>
+          </IdText>
         )}
         {registered === undefined ? null : (
-          <Text testID="registerName-success" style={{ color: palette.ok }}>
+          <IdText testID="registerName-success" style={{ color: palette.ok }}>
             {contested
               ? `Started or joined the contest for ${name}. It is not owned until the masternode vote ends.`
               : `Registered ${registered}`}
-          </Text>
+          </IdText>
         )}
       </Flow>
     </>

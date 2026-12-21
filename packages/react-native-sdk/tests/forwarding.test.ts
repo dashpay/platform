@@ -1,7 +1,9 @@
 /**
  * Every call of every module forwards its arguments unchanged to its native
  * method and returns what native returns, and every rejection becomes a
- * `DashSdkError` with the native fields intact.
+ * `DashSdkError` with the native fields intact. The one change is the
+ * `$nullFields` list `tokenUpdateConfig` and `executeBatch` add for iOS
+ * (`src/internal/null-fields.ts`), which their cases list.
  *
  * The cases live per area in `tests/cases/<area>.ts`. This file fails when an
  * exported function has no case, or when a method of any spec

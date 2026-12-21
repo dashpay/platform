@@ -7,8 +7,8 @@
  * within the pool and an unshield into an identity's balance.
  *
  * The identity-funded variants (transfer, unshield and burn with the fee
- * paid by `identityId` in credits) exist only in the Swift SDK; on Android
- * they reject with a `bridge` error, as KotlinExampleApp lacks them.
+ * paid by `identityId` in credits) are in both SDKs, though KotlinExampleApp
+ * has no screen for them.
  */
 import React, { useState } from 'react';
 import {
@@ -179,8 +179,8 @@ export function ShieldedTokenPoolsScreen() {
       </Action>
 
       <Section
-        title="Fee paid by an identity (iOS only)"
-        note="The session's identityId signs and pays the fee in credits. On Android these reject: the Kotlin SDK has no such calls."
+        title="Fee paid by an identity"
+        note="The session's identityId signs and pays the fee in credits."
       />
       <Action
         call="shieldedTokenTransferFromIdentity"

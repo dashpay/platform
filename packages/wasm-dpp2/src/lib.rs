@@ -81,7 +81,9 @@ pub use shielded::{
     TokenShieldedTransferWithShieldedFeeTransitionWasm, TokenUnshieldWithShieldedFeeTransitionWasm,
     UnshieldTransitionWasm,
 };
-pub use state_transitions::base::{GroupStateTransitionInfoWasm, StateTransitionWasm};
+pub use state_transitions::base::{
+    GroupStateTransitionInfoWasm, RawStateTransitionWasm, StateTransitionWasm,
+};
 pub use state_transitions::proof_result::{StateTransitionProofResultTypeJs, convert_proof_result};
 pub use tokens::*;
 pub use version::{PlatformVersionLikeJs, PlatformVersionWasm};

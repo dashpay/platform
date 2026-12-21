@@ -2,10 +2,9 @@
  * The wallet's post-quantum (P2PQKH) Platform addresses, as SwiftExampleApp's
  * `PostQuantumAddressesView` shows them: the stored records, their proven
  * balance, the next receive address, how many are missing and their
- * derivation, and asking Platform what they hold. iOS only: Android rejects
- * every call (the Kotlin SDK has no P2PQKH API). On iOS the manager stores
- * these addresses only when `openManager` was given
- * `iosStoresPostQuantumAddresses: true`, so the screen says so.
+ * derivation, and asking Platform what they hold. The manager stores these
+ * addresses only when `openManager` was given
+ * `storesPostQuantumAddresses: true`, so the screen says so.
  */
 import React, { useState } from 'react';
 import {
@@ -39,7 +38,7 @@ export function PostQuantumAddressesScreen() {
     <>
       <Section
         title="Options"
-        note="iOS only. Open the manager with iosStoresPostQuantumAddresses true first (Wallets > Manager and wallets > openManager); otherwise the lists are empty and deriving rejects."
+        note="Open the manager with storesPostQuantumAddresses true first (Wallets > Manager and wallets > openManager); otherwise the lists are empty and deriving rejects."
         testID="postQuantum-form"
       >
         <TextField

@@ -73,8 +73,10 @@ enum DashSdkWalletMarshal {
         }
     }
 
-    /// The array argument `value`, each element hex of any length.
-    static func hexList(_ value: Any?, _ name: String) throws -> [Data] {
+    /// The array argument `value`, each element a txid in display order, as
+    /// the wire-order bytes the stored rows are keyed by
+    /// (`DashSdkArguments.txid`).
+    static func txidList(_ value: Any?, _ name: String) throws -> [Data] {
         guard let given = DashSdkArguments.given(value) else {
             throw DashSdkBridgeError("\(name) is required")
         }
@@ -83,7 +85,7 @@ enum DashSdkWalletMarshal {
         }
         return try elements.enumerated().map { index, element in
             let path = "\(name)[\(index)]"
-            return try DashSdkArguments.bytes(try DashSdkArguments.string(element, path), path)
+            return try DashSdkArguments.txid(try DashSdkArguments.string(element, path), path)
         }
     }
 
@@ -182,10 +184,14 @@ enum DashSdkWalletMarshal {
         ]
     }
 
-    static func storedTxo(_ row: PersistentTxo) -> [String: Any] {
+    /// `StoredTxo` from a `PersistentTxo` row. The row stores its txids and
+    /// its 36-byte outpoint in wire order; they are written in display order
+    /// (`DashSdkMarshal.displayHex`), as explorers show them, and the
+    /// outpoint as `<txid>:<vout>` (`DashSdkMarshal.outPointHex`).
+    static func storedTxo(_ row: PersistentTxo) throws -> [String: Any] {
         [
-            "outpoint": DashSdkMarshal.hex(row.outpoint),
-            "txid": nonEmptyHex(row.txid),
+            "outPointHex": try DashSdkMarshal.outPointHex(row.outpoint, "outpoint"),
+            "txid": DashSdkMarshal.displayHexOrNull(row.txid),
             "vout": NSNumber(value: row.vout),
             "amount": DashSdkMarshal.decimal(row.amount),
             "address": row.address,
@@ -195,19 +201,22 @@ enum DashSdkWalletMarshal {
             "isInstantLocked": row.isInstantLocked,
             "isLocked": row.isLocked,
             "isSpent": row.isSpent,
-            "spendingTxid": nonEmptyHex(row.spendingTransaction?.txid),
+            "spendingTxid": DashSdkMarshal.displayHexOrNull(row.spendingTransaction?.txid),
             "createdAtMs": millis(row.createdAt),
             "lastUpdatedMs": millis(row.lastUpdated),
         ]
     }
 
+    /// `StoredTransaction` from a `PersistentTransaction` row; `netAmount` is
+    /// signed. The txid and block hash are stored in wire order and written
+    /// in display order (`DashSdkMarshal.displayHex`).
     static func storedTransaction(_ row: PersistentTransaction) -> [String: Any] {
         [
-            "txid": DashSdkMarshal.hex(row.txid),
+            "txid": DashSdkMarshal.displayHex(row.txid),
             "transactionData": DashSdkMarshal.hex(row.transactionData),
             "context": NSNumber(value: row.context),
             "blockHeight": NSNumber(value: row.blockHeight),
-            "blockHash": nonEmptyHex(row.blockHash),
+            "blockHash": DashSdkMarshal.displayHexOrNull(row.blockHash),
             "blockTimestamp": NSNumber(value: row.blockTimestamp),
             "blockPosition": row.hasBlockPosition ? NSNumber(value: row.blockPosition) : NSNull(),
             "direction": NSNumber(value: row.direction),

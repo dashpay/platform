@@ -1102,6 +1102,18 @@ sealed class DashSdkError(
             PlatformWallet(message, cause)
 
         /**
+         * `ErrorWithdrawalAmountOutOfRange` (native code 92). A withdrawal of
+         * a requested amount from Platform addresses asks for less than the
+         * protocol minimum at its Core fee rate, or for more than the
+         * account's addresses can withdraw in one transition. Raised while
+         * the withdrawal is planned, before anything is signed or broadcast:
+         * another amount fits, and the amount preflight reports the range.
+         * ← Swift `PlatformWalletError.withdrawalAmountOutOfRange`.
+         */
+        class WithdrawalAmountOutOfRange(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
          * `ErrorNetworkProtocolVersionUnsupported` (native code 81). The
          * network runs a protocol version this SDK has no tables for, so a
          * shielded transfer, unshield, withdrawal or identity top-up from the
@@ -1319,6 +1331,66 @@ sealed class DashSdkError(
          * Reconciliation failed. The signed batch may still execute. Do not sign again.
          */
         class PendingBatchResolution(message: String, cause: Throwable?) : PlatformWallet(message, cause)
+
+        /**
+         * `ErrorAssetLockRegistrationSlotMismatch` (native code 114). An
+         * identity registration resumed from the tracked asset lock at
+         * [outPoint] (`"<txid>:<vout>"`, the txid in display order) named the
+         * identity slot [requestedIdentityIndex], but the lock was built for
+         * the registration of slot [recordedIdentityIndex], its registration
+         * index. A lock pays the registration of the slot it was built for.
+         * From `IdentityRegistration.resumeWithExistingAssetLock`, refused by
+         * Rust before the lock was relayed or anything was signed: not sent,
+         * not retryable as it is, and the lock stays tracked. Resume it with
+         * [recordedIdentityIndex] and the keys the wallet derives there. An
+         * invitation lock reclaimed with `reclaimInvitationAsNewIdentity`
+         * registers at any slot and never reports it. All three values come
+         * from the native message, the stable JSON
+         * `{"outPoint":"<txid>:<vout>","recordedIdentityIndex":<u32>,"requestedIdentityIndex":<u32>}`;
+         * a message that does not decode maps to [Generic] with code 114.
+         * ← Swift `PlatformWalletError.assetLockRegistrationSlotMismatch`.
+         */
+        class AssetLockRegistrationSlotMismatch(
+            val outPoint: String,
+            val recordedIdentityIndex: Long,
+            val requestedIdentityIndex: Long,
+            cause: Throwable? = null,
+        ) : PlatformWallet(
+            "Asset lock $outPoint funds the registration of identity slot " +
+                "$recordedIdentityIndex, not $requestedIdentityIndex; nothing was sent.",
+            cause,
+        )
+
+        /**
+         * `ErrorIdentityKeysNotDerivedAtSlot` (native code 115). The keys at
+         * [keyIds] of an identity registration resumed from the tracked asset
+         * lock at [outPoint] (`"<txid>:<vout>"`, the txid in display order)
+         * are not the keys this wallet derives from its seed at
+         * [identityIndex], the lock's slot, for their key ids and types (derived
+         * at another slot or key id, of a type the wallet does not derive, or
+         * not from this wallet's seed). From
+         * `IdentityRegistration.resumeWithExistingAssetLock`: Rust reads the
+         * seed through the core signer's resolver and refuses before the lock
+         * was relayed or anything was signed, so a funded lock never
+         * registers the keys of another slot. Not retryable as it is; Rust
+         * names the lock as held ([PaymentDelivery.LOCK_HELD], with
+         * [heldAssetLock]) while a resume can still take it on: derive the
+         * keys at [identityIndex] again and resume the lock with them, never
+         * fund a new one. All three values come from the native message, the
+         * stable JSON `{"outPoint":"<txid>:<vout>","identityIndex":<u32>,"keyIds":[<u32>,...]}`;
+         * a message that does not decode maps to [Generic] with code 115.
+         * ← Swift `PlatformWalletError.identityKeysNotDerivedAtSlot`.
+         */
+        class IdentityKeysNotDerivedAtSlot(
+            val outPoint: String,
+            val identityIndex: Long,
+            val keyIds: List<Long>,
+            cause: Throwable? = null,
+        ) : PlatformWallet(
+            "The keys $keyIds are not the keys this wallet derives at identity slot " +
+                "$identityIndex, the slot asset lock $outPoint registers.",
+            cause,
+        )
 
         /**
          * Any other `PlatformWalletFFIResultCode` without a dedicated type.
@@ -1549,6 +1621,7 @@ sealed class DashSdkError(
             61 -> PlatformWallet.AssetLockRecipientMismatch(message, cause) // ErrorAssetLockRecipientMismatch
             89 -> PlatformWallet.AssetLockRecipientUnknown(message, cause) // ErrorAssetLockRecipientUnknown
             90 -> PlatformWallet.AssetLockConsumptionUnknown(message, cause) // ErrorAssetLockConsumptionUnknown
+            92 -> PlatformWallet.WithdrawalAmountOutOfRange(message, cause) // ErrorWithdrawalAmountOutOfRange
             93 -> PlatformWallet.AssetLockAbandonedBeforeSend(message, cause) // ErrorAssetLockAbandonedBeforeSend
             94 -> parseErrorDetail(message)?.let { detail ->
                 runCatching {
@@ -1707,6 +1780,28 @@ sealed class DashSdkError(
             111 -> PlatformWallet.PendingBatchNotFound(message, cause)
             112 -> PlatformWallet.PendingBatchLookup(message, cause)
             113 -> PlatformWallet.PendingBatchResolution(message, cause)
+            // ErrorAssetLockRegistrationSlotMismatch.
+            114 -> parseErrorDetail(message)?.let { detail ->
+                runCatching {
+                    PlatformWallet.AssetLockRegistrationSlotMismatch(
+                        outPoint = detail.requiredString("outPoint"),
+                        recordedIdentityIndex = detail.requiredU32("recordedIdentityIndex"),
+                        requestedIdentityIndex = detail.requiredU32("requestedIdentityIndex"),
+                        cause = cause,
+                    )
+                }.getOrNull()
+            } ?: PlatformWallet.Generic(code, message, cause)
+            // ErrorIdentityKeysNotDerivedAtSlot.
+            115 -> parseErrorDetail(message)?.let { detail ->
+                runCatching {
+                    PlatformWallet.IdentityKeysNotDerivedAtSlot(
+                        outPoint = detail.requiredString("outPoint"),
+                        identityIndex = detail.requiredU32("identityIndex"),
+                        keyIds = detail.requiredU32List("keyIds"),
+                        cause = cause,
+                    )
+                }.getOrNull()
+            } ?: PlatformWallet.Generic(code, message, cause)
             else ->
                 // @Deprecated fallback — see the code-6 arm; code 31 is the
                 // real discriminator.

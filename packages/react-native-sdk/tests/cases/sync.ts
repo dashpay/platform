@@ -33,6 +33,7 @@ const banInfo = [
 
 const platformEvent = {
   syncUnixSeconds: '1766000000',
+  passId: '12',
   walletResults: [{
     walletId: W,
     success: true,
@@ -110,7 +111,8 @@ export const cases: ForwardCase[] = [
   forward('stopPlatformAddressSync', [M], 'stopPlatformAddressSync', [M], undefined),
   forward('isPlatformAddressSyncRunning', [M], 'isPlatformAddressSyncRunning', [M], false),
   forward('isPlatformAddressSyncing', [M], 'isPlatformAddressSyncing', [M], true),
-  forward('syncPlatformAddressNow', [M], 'syncPlatformAddressNow', [M], undefined),
+  forward('syncPlatformAddressNow', [M], 'syncPlatformAddressNow', [M], '7'),
+  forward('syncPlatformAddressNow', [M], 'syncPlatformAddressNow', [M], '0', 'a pass already in flight'),
   forward('resetPlatformAddressSyncState', [M], 'resetPlatformAddressSyncState', [M], undefined),
   forward('lastPlatformAddressSyncUnixSeconds', [M], 'lastPlatformAddressSyncUnixSeconds', [M], '0'),
   forward('lastPlatformAddressSyncEvent', [M], 'lastPlatformAddressSyncEvent', [M], platformEvent),

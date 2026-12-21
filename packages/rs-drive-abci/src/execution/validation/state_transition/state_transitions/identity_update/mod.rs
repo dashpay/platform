@@ -3402,10 +3402,27 @@ mod tests {
 
         const IDENTITY_PUBLIC_KEY_LIMITS_NOT_ALLOWED: u32 = 10536;
         const INVALID_IDENTITY_PUBLIC_KEY_BUDGET: u32 = 10537;
+        const TEMPORARY_IDENTITY_PUBLIC_KEY_BUDGET: u32 = 10542;
         const IDENTITY_PUBLIC_KEY_ALREADY_EXPIRED: u32 = 40219;
+        const TEMPORARY_IDENTITY_PUBLIC_KEY_LIMIT_EXCEEDED: u32 = 40223;
 
         const BLOCK_TIME_MS: TimestampMillis = 1_000_000;
         const NEW_KEY_ID: u32 = 2;
+
+        /// The longest a temporary classical key may last and the most it may spend, at the
+        /// latest protocol version. The key [`add_key`] adds is an ECDSA_SECP256K1 key, so
+        /// with an expiry it is such a key.
+        fn temporary_classical_key_bounds() -> (TimestampMillis, u64) {
+            let limits = &PlatformVersion::latest().system_limits;
+            (
+                limits
+                    .max_temporary_classical_key_lifetime_ms
+                    .expect("expected a longest lifetime at the latest version"),
+                limits
+                    .max_temporary_classical_key_budget
+                    .expect("expected a largest budget at the latest version"),
+            )
+        }
 
         struct AddedKey {
             purpose: Purpose,
@@ -3562,12 +3579,75 @@ mod tests {
             let (platform, identity_id, execution) = add_key(AddedKey {
                 purpose: Purpose::AUTHENTICATION,
                 security_level: SecurityLevel::HIGH,
-                total_budget: None,
+                total_budget: Some(5_000_000),
                 expires_at: Some(BLOCK_TIME_MS),
             })
             .await;
             assert!(
                 matches!(&execution, StateTransitionExecutionResult::PaidConsensusError { error, .. } if error.code() == IDENTITY_PUBLIC_KEY_ALREADY_EXPIRED),
+                "{execution:?}"
+            );
+            assert_eq!(stored_key(&platform, identity_id), None);
+        }
+
+        /// A temporary classical key is added with the largest budget and the longest lifetime
+        /// such a key may have.
+        #[tokio::test]
+        async fn should_register_a_temporary_classical_key_at_its_bounds() {
+            let (max_lifetime_ms, max_total_budget) = temporary_classical_key_bounds();
+
+            let (platform, identity_id, execution) = add_key(AddedKey {
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::HIGH,
+                total_budget: Some(max_total_budget),
+                expires_at: Some(BLOCK_TIME_MS + max_lifetime_ms),
+            })
+            .await;
+            assert_matches!(
+                execution,
+                StateTransitionExecutionResult::SuccessfulExecution { .. }
+            );
+            let key = stored_key(&platform, identity_id).expect("expected the new key");
+            assert_eq!(key.total_budget(), Some(max_total_budget));
+            assert_eq!(key.expires_at(), Some(BLOCK_TIME_MS + max_lifetime_ms));
+        }
+
+        /// Without a budget, or with one above the largest, what a broken key could take is
+        /// not bounded: the key fails structure validation, unpaid, and is not stored.
+        #[tokio::test]
+        async fn should_reject_unpaid_a_temporary_classical_key_without_a_budget_within_the_bound()
+        {
+            let (_, max_total_budget) = temporary_classical_key_bounds();
+            for total_budget in [None, Some(max_total_budget + 1)] {
+                let (platform, identity_id, execution) = add_key(AddedKey {
+                    purpose: Purpose::AUTHENTICATION,
+                    security_level: SecurityLevel::HIGH,
+                    total_budget,
+                    expires_at: Some(BLOCK_TIME_MS + 1),
+                })
+                .await;
+                assert!(
+                    matches!(&execution, StateTransitionExecutionResult::UnpaidConsensusError(error) if error.code() == TEMPORARY_IDENTITY_PUBLIC_KEY_BUDGET),
+                    "{total_budget:?}: {execution:?}"
+                );
+                assert_eq!(stored_key(&platform, identity_id), None);
+            }
+        }
+
+        /// One millisecond past the longest lifetime needs the block time to see, so it is a
+        /// paid failure of state validation, like a key that is already expired.
+        #[tokio::test]
+        async fn should_reject_paid_a_temporary_classical_key_that_lasts_too_long() {
+            let (max_lifetime_ms, _) = temporary_classical_key_bounds();
+            let (platform, identity_id, execution) = add_key(AddedKey {
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::HIGH,
+                total_budget: Some(5_000_000),
+                expires_at: Some(BLOCK_TIME_MS + max_lifetime_ms + 1),
+            })
+            .await;
+            assert!(
+                matches!(&execution, StateTransitionExecutionResult::PaidConsensusError { error, .. } if error.code() == TEMPORARY_IDENTITY_PUBLIC_KEY_LIMIT_EXCEEDED),
                 "{execution:?}"
             );
             assert_eq!(stored_key(&platform, identity_id), None);
@@ -6827,7 +6907,8 @@ mod tests {
         }
 
         /// An identity update adding an ECDSA_P384 authentication key at `security_level` as a
-        /// version 1 key that expires at `expires_at`, with its proof of possession, signed by
+        /// version 1 key that expires at `expires_at` and has a budget, with its proof of
+        /// possession, signed by
         /// the owner's master key.
         async fn update_adding_a_temporary_ecdsa_p384_key(
             owner: &Owner,
@@ -6856,7 +6937,8 @@ mod tests {
                 contract_bounds: None,
                 read_only: false,
                 data: added_key_data().into(),
-                total_budget: None,
+                // A temporary classical key carries a budget.
+                total_budget: Some(5_000_000),
                 expires_at: Some(expires_at),
                 signature: Default::default(),
             };

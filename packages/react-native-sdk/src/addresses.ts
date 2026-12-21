@@ -55,7 +55,7 @@
  */
 import NativeDashSdkAddresses from './NativeDashSdkAddresses';
 import { call } from './internal/call';
-import type { Credits, Hex, ManagerId, UInt64String, WalletId } from './types';
+import type { Credits, Hex, ManagerId, Txid, UInt64String, WalletId } from './types';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -273,7 +273,11 @@ export interface FundPlatformAddressesArgs {
   platformAccountIndex: number;
   /** Exactly one has `credits: FUNDING_REMAINDER`; Rust enforces it. */
   recipients: PlatformAddressFundingRecipient[];
-  /** iOS only: the highest Core miner fee the lock may pay, in duffs. Omitted: no ceiling. Given on Android, the call rejects. */
+  /**
+   * The highest Core miner fee the lock may pay, in duffs. Omitted: no
+   * ceiling. A selection that would pay more rejects before anything is
+   * tracked or broadcast (wallet error `assetLockFeeAboveCeiling`).
+   */
   maxFeeDuffs?: UInt64String;
 }
 
@@ -284,17 +288,17 @@ export interface FundPlatformAddressesToDestinationsArgs {
   platformAccountIndex: number;
   /** Exactly one has `credits: FUNDING_REMAINDER`; Rust enforces it. */
   destinations: PlatformAddressDestinationFunding[];
-  /** iOS only, as in {@link FundPlatformAddressesArgs}. */
+  /** As in {@link FundPlatformAddressesArgs}. */
   maxFeeDuffs?: UInt64String;
 }
 
 /** Arguments of {@link resumeFundPlatformAddressesFromAssetLock}. */
 export interface ResumeFundPlatformAddressesArgs {
   /**
-   * The tracked lock's 32-byte txid in wire (little-endian) order: the
-   * reverse of the display-order txid in its {@link AssetLockRow.outPointHex}.
+   * The tracked lock's txid in display order (see {@link Txid}): the txid
+   * part of its {@link AssetLockRow.outPointHex}.
    */
-  outPointTxid: Hex;
+  outPointTxid: Txid;
   outPointVout: number;
   platformAccountIndex: number;
   recipients: PlatformAddressFundingRecipient[];
@@ -303,7 +307,7 @@ export interface ResumeFundPlatformAddressesArgs {
 /** Arguments of {@link resumeFundPlatformAddressesFromAssetLockToDestinations}. */
 export interface ResumeFundPlatformAddressesToDestinationsArgs {
   /** As in {@link ResumeFundPlatformAddressesArgs}. */
-  outPointTxid: Hex;
+  outPointTxid: Txid;
   outPointVout: number;
   platformAccountIndex: number;
   destinations: PlatformAddressDestinationFunding[];
@@ -534,9 +538,8 @@ export function platformAddressBalances(managerId: ManagerId, walletId: WalletId
 /**
  * The wallet's total Platform credits, its post-quantum addresses included,
  * as of the last Platform address sync (`syncPlatformAddressNow`, sync area).
- * iOS: `platformAddressWallet().totalCredits()`. Android: not available, as
- * the Kotlin SDK has no total on the wallet: the call rejects with a
- * `bridge` error once its arguments are read.
+ * iOS: `platformAddressWallet().totalCredits()`.
+ * Android: `ManagedPlatformWallet.totalCredits()`.
  */
 export function platformAddressTotalCredits(managerId: ManagerId, walletId: WalletId): Promise<Credits> {
   return call(() => NativeDashSdkAddresses.platformAddressTotalCredits(managerId, walletId));
@@ -678,8 +681,7 @@ export function preflightPlatformWithdrawal(
  * anything, and reports the fee, the number of inputs and the range Rust
  * computed.
  * iOS: `platformAddressWallet().preflightWithdrawal(accountIndex:amountCredits:coreFeePerByte:)`.
- * Android: not available, as the Kotlin SDK has no amount preflight: the
- * call rejects with a `bridge` error once its arguments are read.
+ * Android: `ManagedPlatformWallet.preflightWithdrawal(accountIndex, amountCredits, coreFeePerByte)`.
  */
 export function preflightPlatformWithdrawalAmount(
   managerId: ManagerId,
@@ -748,8 +750,7 @@ export function withdrawPlatformCredits(
  * choosing the inputs. An amount the account cannot meet rejects before
  * anything is signed.
  * iOS: `platformAddressWallet().withdraw(accountIndex:coreAddress:amountCredits:coreFeePerByte:signer:)`.
- * Android: not available, as the Kotlin SDK has no amount withdrawal: the
- * call rejects with a `bridge` error once its arguments are read.
+ * Android: `ManagedPlatformWallet.withdrawCredits(coreAddress, amountCredits, coreFeePerByte, signerHandle, accountIndex)`.
  */
 export function withdrawPlatformCreditsAmount(
   managerId: ManagerId,
@@ -781,9 +782,7 @@ export function withdrawPlatformCreditsAmount(
  * Core funds are what SPV has synced: start it with `startSpv` (sync area)
  * and let it sync before this call, or it rejects before anything is sent.
  * iOS: `platformAddressWallet().fundFromAssetLock(amountDuffs:fundingAccountIndex:platformAccountIndex:recipients:signer:maxFeeDuffs:)`.
- * Android: `ManagedPlatformWallet.fundFromAssetLock(amountDuffs, fundingAccountIndex, platformAccountIndex, recipients, signerHandle, coreSignerHandle)`,
- * which takes no fee ceiling: `maxFeeDuffs` given there rejects with a
- * `bridge` error.
+ * Android: `ManagedPlatformWallet.fundFromAssetLock(amountDuffs, fundingAccountIndex, platformAccountIndex, recipients, signerHandle, coreSignerHandle, maxFeeDuffs)`.
  */
 export function fundPlatformAddressesFromAssetLock(
   managerId: ManagerId,
@@ -799,7 +798,7 @@ export function fundPlatformAddressesFromAssetLock(
  * Rust's decision.
  * iOS: `platformAddressWallet().fundFromAssetLock(amountDuffs:fundingAccountIndex:platformAccountIndex:destinations:signer:maxFeeDuffs:)`.
  * Android: `ManagedPlatformWallet.fundFromAssetLockToDestinations(...)`,
- * which takes no fee ceiling, as above.
+ * with `maxFeeDuffs`.
  */
 export function fundPlatformAddressesFromAssetLockToDestinations(
   managerId: ManagerId,
@@ -862,21 +861,22 @@ export function walletAssetLocks(managerId: ManagerId, walletId: WalletId): Prom
 }
 
 // ---------------------------------------------------------------------------
-// Post-quantum (P2PQKH) addresses: iOS only
+// Post-quantum (P2PQKH) addresses
 // ---------------------------------------------------------------------------
 //
-// The Kotlin SDK has none of these calls: on Android each rejects with a
-// `bridge` error once its arguments are read. The Swift SDK stores these
-// addresses only on a manager configured to
-// (`configure(sdk:modelContainer:storesP2pqkhAddresses:)`): open the manager
-// with `openManager`'s `iosStoresPostQuantumAddresses: true`. Without it the
-// lists are empty, the balance is zero and the calls that count, derive or
-// offer an address reject with the SDK's error.
+// Both SDKs store these addresses only on a manager built to (Swift
+// `configure(sdk:modelContainer:storesP2pqkhAddresses:)`, Kotlin
+// `PlatformWalletManager(..., storesP2pqkhAddresses)`): open the manager with
+// `openManager`'s `storesPostQuantumAddresses: true`. Without it the lists
+// are empty, the balance is zero and the calls that count, derive or offer
+// an address reject with the SDK's error. Each Android call is the
+// `ManagedPlatformWallet` extension of the same name; a call that derives
+// passes the manager's `mnemonicResolverHandle`.
 
 /**
  * Every post-quantum address the wallet holds, with what Platform is proven
  * to hold for each. No network call and no mnemonic.
- * iOS: `platformAddressWallet().p2pqkhAddresses()`. Android: not available.
+ * `p2pqkhAddresses()` in both SDKs (iOS on `platformAddressWallet()`).
  */
 export function postQuantumAddresses(managerId: ManagerId, walletId: WalletId): Promise<PostQuantumAddressRecord[]> {
   return call(() => NativeDashSdkAddresses.postQuantumAddresses(managerId, walletId));
@@ -885,7 +885,7 @@ export function postQuantumAddresses(managerId: ManagerId, walletId: WalletId): 
 /**
  * The credits of the wallet's post-quantum addresses as far as proofs have
  * spoken for them. No network call and no mnemonic.
- * iOS: `platformAddressWallet().p2pqkhBalance()`. Android: not available.
+ * `p2pqkhBalance()` in both SDKs (iOS on `platformAddressWallet()`).
  */
 export function postQuantumBalance(managerId: ManagerId, walletId: WalletId): Promise<PostQuantumBalance> {
   return call(() => NativeDashSdkAddresses.postQuantumBalance(managerId, walletId));
@@ -895,7 +895,7 @@ export function postQuantumBalance(managerId: ManagerId, walletId: WalletId): Pr
  * The post-quantum addresses whose proven state the wallet holds and the
  * store does not, because a write failed; {@link refreshPostQuantumAddresses}
  * writes them again.
- * iOS: `platformAddressWallet().p2pqkhAddressesAwaitingStorage()`. Android: not available.
+ * `p2pqkhAddressesAwaitingStorage()` in both SDKs (iOS on `platformAddressWallet()`).
  */
 export function postQuantumAddressesAwaitingStorage(
   managerId: ManagerId,
@@ -908,7 +908,8 @@ export function postQuantumAddressesAwaitingStorage(
  * The post-quantum address to receive at next: the lowest derived one not
  * known to have held credits. Rejects when the wallet holds no unused one
  * (derive more, then ask again) and on a network before protocol version 16.
- * iOS: `platformAddressWallet().p2pqkhReceiveAddress(accountIndex:keyType:)`. Android: not available.
+ * iOS: `platformAddressWallet().p2pqkhReceiveAddress(accountIndex:keyType:)`.
+ * Android: `ManagedPlatformWallet.p2pqkhReceiveAddress(accountIndex, keyType)`.
  */
 export function postQuantumReceiveAddress(
   managerId: ManagerId,
@@ -921,7 +922,8 @@ export function postQuantumReceiveAddress(
 /**
  * How many post-quantum addresses the wallet should hold and does not.
  * Above zero, {@link derivePostQuantumAddresses} is due. No mnemonic.
- * iOS: `platformAddressWallet().p2pqkhAddressesToDerive(keyType:)`. Android: not available.
+ * iOS: `platformAddressWallet().p2pqkhAddressesToDerive(keyType:)`.
+ * Android: `ManagedPlatformWallet.p2pqkhAddressesToDerive(keyType)`.
  */
 export function postQuantumAddressesToDerive(
   managerId: ManagerId,
@@ -933,9 +935,11 @@ export function postQuantumAddressesToDerive(
 
 /**
  * Derives the post-quantum addresses the wallet should hold and does not,
- * stores them, and returns the new ones. Reads the mnemonic from the
- * Keychain, so call it while the device is unlocked.
- * iOS: `platformAddressWallet().deriveP2pqkhAddresses(keyType:)`. Android: not available.
+ * stores them, and returns the new ones. Reads the mnemonic (Keychain on
+ * iOS, Keystore-wrapped storage on Android), so call it while the device is
+ * unlocked.
+ * iOS: `platformAddressWallet().deriveP2pqkhAddresses(keyType:)`.
+ * Android: `ManagedPlatformWallet.deriveP2pqkhAddresses(mnemonicResolverHandle, keyType)`.
  */
 export function derivePostQuantumAddresses(
   managerId: ManagerId,
@@ -950,7 +954,8 @@ export function derivePostQuantumAddresses(
  * answer and returns the rows recorded, in no given order. Pass addresses
  * as this module returned them. The node asked learns that they belong
  * together.
- * iOS: `platformAddressWallet().refreshP2pqkhAddresses(_:)`. Android: not available.
+ * iOS: `platformAddressWallet().refreshP2pqkhAddresses(_:)`.
+ * Android: `ManagedPlatformWallet.refreshP2pqkhAddresses(addresses)`.
  */
 export function refreshPostQuantumAddresses(
   managerId: ManagerId,

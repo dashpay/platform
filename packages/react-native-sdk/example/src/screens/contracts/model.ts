@@ -286,7 +286,7 @@ export interface LoadedContract {
   /** base58, from the contract's JSON (or as typed when the JSON has none). */
   id: string;
   json: string;
-  /** Hex, when the fetch carried it (Android only). */
+  /** Hex, when the fetch carried it (a fetch with serialization). */
   serialization: string | null;
 }
 

@@ -83,11 +83,13 @@ final class DashSdkSyncObservers {
                     var event = DashSdkSyncMarshal.walletSyncResult(result)
                     event["type"] = "platformAddressSyncWalletResult"
                     event["managerId"] = managerId
+                    event["passId"] = DashSdkMarshal.decimal(pass.passId)
                     self?.send(event)
                 }
                 self?.send([
                     "type": "platformAddressSyncCompleted",
                     "managerId": managerId,
+                    "passId": DashSdkMarshal.decimal(pass.passId),
                     "syncUnixSeconds": DashSdkMarshal.decimal(pass.syncUnixSeconds),
                     "walletCount": NSNumber(value: pass.walletResults.count),
                 ])

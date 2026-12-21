@@ -130,7 +130,7 @@ export function WalletScreen() {
                 chosen<AndroidKeySecurityPolicy>(keyPolicy),
               contextProvider: chosen<ContextProvider>(contextProvider),
               iosStorePath: optionalText(iosStorePath),
-              iosStoresPostQuantumAddresses: chosenFlag(storesPostQuantum),
+              storesPostQuantumAddresses: chosenFlag(storesPostQuantum),
             }),
           ).then(id => {
             recordManagerNetwork(id, requested);
@@ -168,8 +168,8 @@ export function WalletScreen() {
           placeholder="(left out: the Swift SDK's default store)"
         />
         <ChoiceField
-          testID="openManager-iosStoresPostQuantumAddresses"
-          label="iosStoresPostQuantumAddresses (iOS only; omitted: no post-quantum addresses are stored)"
+          testID="openManager-storesPostQuantumAddresses"
+          label="storesPostQuantumAddresses (omitted: no post-quantum addresses are stored)"
           options={STORES_POST_QUANTUM}
           value={storesPostQuantum}
           onChange={setStoresPostQuantum}
@@ -232,7 +232,7 @@ export function WalletScreen() {
 
       <Action
         call="validateMnemonic"
-        note="iOS only: Android rejects it, as the Kotlin SDK has no mnemonic validation."
+        note="Whether the phrase is a valid recovery phrase."
         run={() => validateMnemonic(phrase)}
       >
         <TextField

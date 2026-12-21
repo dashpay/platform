@@ -53,7 +53,7 @@ export function ProtocolQueriesScreen() {
       </Action>
       <Action
         call="protocolVersionInfo"
-        note="The version the SDK verified and uses, from its cache. iOS only."
+        note="The version the SDK verified and uses, from its cache."
         run={() => protocolVersionInfo(managerId)}
       />
     </>

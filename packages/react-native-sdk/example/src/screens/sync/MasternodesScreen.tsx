@@ -1,8 +1,7 @@
 /**
  * The wallet's masternodes, as SwiftExampleApp's Identities tab lists them:
  * "Evonode N" or "Masternode N", in the SDK's order, retired ones hidden
- * unless shown. A row opens the masternode's detail. iOS only: the Kotlin
- * SDK has no masternode calls, so on Android `masternodes` rejects.
+ * unless shown. A row opens the masternode's detail.
  */
 import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text } from 'react-native';
@@ -13,6 +12,7 @@ import { ChoiceField, Section } from '../../components/fields';
 import { useNavigation } from '../../navigation/Navigator';
 import { useSession } from '../../session';
 import { usePalette } from '../../theme';
+import { IdText } from '../../components/identified';
 
 const RETIRED = ['hide', 'show'] as const;
 
@@ -41,7 +41,7 @@ export function MasternodesScreen() {
     <>
       <Action
         call="masternodes"
-        note="Uses managerId and walletId. iOS only. Empty also until the wallet's provider records are loaded (run SPV)."
+        note="Uses managerId and walletId. Empty also until the wallet's provider records are loaded (run SPV)."
         run={() => masternodes(managerId, walletId)}
         onSuccess={setNodes}
       />
@@ -66,9 +66,9 @@ export function MasternodesScreen() {
             onPress={() => push('masternodeDetail', { masternode: JSON.stringify(node) })}
             style={[styles.row, { borderColor: palette.border }]}
           >
-            <Text testID={`masternodes-row-${index}-title`} style={{ color: palette.text }}>
+            <IdText testID={`masternodes-row-${index}-title`} style={{ color: palette.text }}>
               {masternodeTitle(node)}
-            </Text>
+            </IdText>
             <Text style={{ color: palette.muted }}>
               {`${masternodeStatus(node.status)}${node.revoked ? ', revoked' : ''} · ${node.serviceAddress ?? 'no service address'}`}
             </Text>

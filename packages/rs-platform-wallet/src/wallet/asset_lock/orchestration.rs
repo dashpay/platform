@@ -467,6 +467,9 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         E::AssetLockNotTracked(..)
         | E::AssetLockAlreadyConsumed(..)
         | E::AssetLockFundingMismatch { .. }
+        // A registration lock resumed for another slot: the role check's
+        // refusal, as for another funding family.
+        | E::AssetLockRegistrationSlotMismatch { .. }
         | E::AssetLockInputConflict { .. }
         | E::AssetLockTooManyInputs { .. }
         // No resume pays a lock that records no recipient until one is
@@ -492,6 +495,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::IdentityKeysNeedNewerSdkVersion { .. }
         | E::NewIdentityClassicalDashPayKeys { .. }
         | E::IdentityFundingBelowMinimum { .. }
+        | E::IdentityKeysNotDerivedAtSlot { .. }
         | E::PreparedPaymentAddressTaken(..)
         | E::WalletAlreadyExists(..)
         | E::IdentityAlreadyExists(..)
@@ -701,6 +705,53 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             Some(row) if row.status.is_resumable() => Some(*out_point),
             _ => None,
         }
+    }
+
+    /// The checks [`Self::resolve_funding_with_authority`] makes first on the tracked lock at
+    /// `out_point` before it resumes it for the registration of identity slot `identity_index`,
+    /// made ahead of the registration's other checks, with the same errors: a lock the wallet
+    /// does not track, a consumed one, and one tracked for another operation or for the
+    /// registration of another slot
+    /// ([`PlatformWalletError::AssetLockRegistrationSlotMismatch`]) are refused before the
+    /// registration reads the wallet's seed or asks the network anything. An invitation lock
+    /// reclaimed with `consume_invitation_voucher` registers at any slot. The resolver checks the
+    /// row it claims again.
+    pub(crate) async fn refuse_a_lock_another_registration_holds(
+        &self,
+        out_point: &OutPoint,
+        identity_index: u32,
+        consume_invitation_voucher: bool,
+    ) -> WalletResult<()> {
+        let lock = self
+            .tracked_resume_metadata(out_point)
+            .await
+            .ok_or(PlatformWalletError::AssetLockNotTracked(*out_point))?;
+        if lock.status.is_consumed() {
+            return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
+        }
+        if authorized_invitation_reclaim(
+            lock.funding_type,
+            AssetLockFundingType::IdentityRegistration,
+            consume_invitation_voucher,
+        ) {
+            return Ok(());
+        }
+        validate_existing_asset_lock_role(
+            *out_point,
+            AssetLockFundingType::IdentityRegistration,
+            identity_index,
+            None,
+            lock.funding_type,
+            lock.identity_index,
+            lock.identity_recipient,
+        )
+        .map_err(|error| {
+            if lock.status.is_resumable() {
+                error
+            } else {
+                error.without_held_lock()
+            }
+        })
     }
 }
 
@@ -1287,7 +1338,10 @@ fn authorized_invitation_reclaim(
 
 /// Authorize a tracked one-shot output for the operation that is about to
 /// consume it. Identity registration and bound top-up paths must match their
-/// identity index. An unbound top-up may serve a top-up, but only of the
+/// identity index: a registration lock resumed for another slot is
+/// [`PlatformWalletError::AssetLockRegistrationSlotMismatch`], any other
+/// mismatch [`PlatformWalletError::AssetLockFundingMismatch`]. An unbound
+/// top-up may serve a top-up, but only of the
 /// identity its row recorded (`recorded_identity`): another identity is
 /// [`PlatformWalletError::AssetLockIdentityRecipientMismatch`], and a lock that
 /// records none (rebuilt from the chain, its credit output naming no identity)
@@ -1306,8 +1360,16 @@ fn validate_existing_asset_lock_role(
 ) -> WalletResult<()> {
     let eligible = match expected_funding_type {
         AssetLockFundingType::IdentityRegistration => {
+            if actual_funding_type == AssetLockFundingType::IdentityRegistration
+                && actual_identity_index != expected_identity_index
+            {
+                return Err(PlatformWalletError::AssetLockRegistrationSlotMismatch {
+                    out_point,
+                    recorded_identity_index: actual_identity_index,
+                    requested_identity_index: expected_identity_index,
+                });
+            }
             actual_funding_type == AssetLockFundingType::IdentityRegistration
-                && actual_identity_index == expected_identity_index
         }
         AssetLockFundingType::IdentityTopUp => {
             (actual_funding_type == AssetLockFundingType::IdentityTopUp

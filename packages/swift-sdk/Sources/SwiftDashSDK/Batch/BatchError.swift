@@ -32,7 +32,13 @@ public struct BatchIntent: Sendable, Equatable {
         public let id: Data
         public let form: Form
 
-        public init(id: Data, form: Form) {
+        /// Older records may contain only the id and form.
+        public let transaction: Data?
+        public let witness: Data?
+
+        public init(id: Data, form: Form, transaction: Data? = nil, witness: Data? = nil) {
+            self.transaction = transaction
+            self.witness = witness
             self.id = id
             self.form = form
         }
@@ -315,7 +321,10 @@ extension BatchIntent {
                 case "legacy": form = .legacy
                 case let name: form = .other(name)
                 }
-                return Attempt(id: try attempt.hex("id"), form: form)
+                return Attempt(
+                    id: try attempt.hex("id"), form: form,
+                    transaction: attempt.isNull("transaction") ? nil : try attempt.hex("transaction"),
+                    witness: attempt.isNull("witness") ? nil : try attempt.hex("witness"))
             },
             state: state,
             wallet: wallet)

@@ -1159,6 +1159,44 @@ pub enum PlatformWalletError {
         minimum_duffs: u64,
     },
 
+    /// An identity registration resumed from the tracked registration lock at `out_point` named
+    /// the identity slot `requested_identity_index`, but the lock was built for the registration
+    /// of slot `recorded_identity_index` (its registration index). A lock pays the registration
+    /// of the slot it was built for, so its identity, keys and local record go with that slot.
+    /// Refused before the lock was relayed or anything was signed, as the role check of an
+    /// existing lock refuses it: nothing was sent by this call and the lock stays tracked. The
+    /// host resumes it with the recorded slot and the keys the wallet derives there. A retry of
+    /// the same slot meets the same refusal.
+    #[error(
+        "Asset lock {out_point} funds the registration of identity slot \
+         {recorded_identity_index}, not {requested_identity_index}: resume it with the slot it \
+         was built for"
+    )]
+    AssetLockRegistrationSlotMismatch {
+        out_point: dashcore::OutPoint,
+        recorded_identity_index: u32,
+        requested_identity_index: u32,
+    },
+
+    /// The keys of an identity registration resumed from the tracked lock at `out_point` are not
+    /// all keys this wallet derives at slot `identity_index`: `key_ids` are those that are not
+    /// (derived at another slot or key id, of a type the wallet does not derive, or not from
+    /// this wallet's seed). Checked against the wallet's seed before the lock was relayed or
+    /// anything was signed, so a funded lock never registers the keys of another slot. The lock
+    /// stays tracked and is named as held while a resume can take it on: the host derives the
+    /// keys at the lock's slot again and resumes with them. A retry of the same keys meets the
+    /// same refusal.
+    #[error(
+        "The keys {key_ids:?} are not the keys this wallet derives at identity slot \
+         {identity_index}, the slot asset lock {out_point} registers; nothing was sent: resume \
+         it with the keys derived at that slot"
+    )]
+    IdentityKeysNotDerivedAtSlot {
+        out_point: dashcore::OutPoint,
+        identity_index: u32,
+        key_ids: Vec<KeyID>,
+    },
+
     /// The keys of a new identity were being stored by the host when their wallet was removed,
     /// or re-created under its id, after the handle they came through was taken.
     #[error(
@@ -2049,6 +2087,8 @@ impl PlatformWalletError {
             | Self::InputSumOverflow
             | Self::AssetLockNotTracked(_)
             | Self::AssetLockFundingMismatch { .. }
+            | Self::AssetLockRegistrationSlotMismatch { .. }
+            | Self::IdentityKeysNotDerivedAtSlot { .. }
             // An unbound top-up lock that records no recipient: no resume
             // pays it until one is assigned, and nothing was submitted.
             | Self::AssetLockRecipientUnknown(_)
@@ -2380,6 +2420,9 @@ impl PlatformWalletError {
                 | Self::InputSumOverflow
                 | Self::AssetLockNotTracked(_)
                 | Self::AssetLockFundingMismatch { .. }
+                // The same slot or keys meet the same refusal.
+                | Self::AssetLockRegistrationSlotMismatch { .. }
+                | Self::IdentityKeysNotDerivedAtSlot { .. }
                 | Self::AssetLockRecipientUnknown(_)
                 // The same assignment meets the same refusal; the one made
                 // with the acknowledgement is another request.

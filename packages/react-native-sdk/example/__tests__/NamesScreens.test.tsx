@@ -216,6 +216,7 @@ test('should open a stored name to give it up, and clear the main name it was', 
   nativeModule.identityDpnsNames.mockResolvedValue([storedName('Alice'), storedName('Bob')]);
   nativeModule.dpnsNameGiveUpChoices.mockResolvedValue({ documentId: DOC, canDelete: false, canTombstone: true });
   nativeModule.giveUpDpnsName.mockResolvedValue({ documentId: DOC, method: 'tombstone', tombstoneId: OWNER });
+  nativeModule.dpnsGiveUpClearsMainName.mockResolvedValue(true);
   await open('dpns-identity-names');
   await press('identityDpnsNames-button');
   expect(text('identityNames-main-name')).toBe('Main name: none');
@@ -231,6 +232,10 @@ test('should open a stored name to give it up, and clear the main name it was', 
   await press('identityDpnsNames-row-0');
   expect(shownTestIds().has('screen-dpns-name')).toBe(true);
   expect(inputValue('giveUpName-name-input')).toBe('Alice');
+  // The SDK says whether the pick names this name.
+  expect(shown('giveUpName-main-name-notice')).toBe(false);
+  await press('dpnsGiveUpClearsMainName-button');
+  expect(nativeCalls().dpnsGiveUpClearsMainName).toStrictEqual([['m', 'Alice', 'Alice']]);
   expect(shown('giveUpName-main-name-notice')).toBe(true);
 
   await press('dpnsNameGiveUpChoices-button');
@@ -265,8 +270,7 @@ test('should offer only the give-up methods the network allows, and refuse when 
   expect(nativeCalls().giveUpDpnsName).toBeUndefined();
 });
 
-test('should clear the main name on Android when the SDK says so after the give-up', async () => {
-  jest.replaceProperty(Platform, 'OS', 'android');
+test('should clear the main name when the SDK says so after the give-up', async () => {
   nativeModule.identityDpnsNames.mockResolvedValue([storedName('Alice')]);
   nativeModule.dpnsNameGiveUpChoices.mockResolvedValue({ documentId: DOC, canDelete: true, canTombstone: true });
   nativeModule.giveUpDpnsName.mockResolvedValue({ documentId: DOC, method: 'delete', tombstoneId: null });

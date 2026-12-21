@@ -130,6 +130,8 @@ impl DispatchState {
 pub struct Attempt {
     /// The bytes of the broadcast request, byte for byte.
     pub bytes: Vec<u8>,
+    /// Exact sidecar for a split transaction, absent for legacy.
+    pub witness: Option<Vec<u8>>,
     /// The hash of `bytes`, the id the network knows the transition by.
     pub hash: [u8; 32],
     /// The protocol version the transition was built at.

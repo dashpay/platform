@@ -793,9 +793,11 @@ public class PlatformWalletManager: ObservableObject {
 
     /// Async native entrypoints (create, load, local balance snapshots,
     /// shielded spends and shields, the resumed pool funding, wallet drains,
-    /// private documents and contact requests) between admission and the end
-    /// of their MainActor epilogue. The fresh asset-lock pool fundings and
-    /// the pool seeding are deliberately not counted (#6003).
+    /// private documents and contact requests, and the async calls of the
+    /// loaded wallets' `ManagedPlatformAddressWallet`s) between admission and
+    /// the end of their MainActor epilogue. The fresh asset-lock fundings
+    /// (pool and platform address) and the pool seeding are deliberately not
+    /// counted (#6003).
     /// [`shutdown()`] waits for this to reach zero before destroying the
     /// captured handle: an admitted op must complete its FULL transaction (FFI +
     /// publish) or fail on its own terms — never be failed retroactively
@@ -1799,7 +1801,7 @@ public class PlatformWalletManager: ObservableObject {
         if let name = name, !name.isEmpty {
             persistenceHandler?.setWalletName(walletId: idData, name: name)
         }
-        let w = ManagedPlatformWallet(handle: walletHandle, walletId: idData)
+        let w = ManagedPlatformWallet(handle: walletHandle, walletId: idData, manager: self)
         self.wallets[idData] = w
         // Same main-actor turn as the admission check above, and the wallet
         // is loaded: a later shutdown's sweep forgets it.
@@ -1894,7 +1896,8 @@ public class PlatformWalletManager: ObservableObject {
             await withCheckedContinuation { continuation in
                 Self.destroyQueue.async {
                     continuation.resume(
-                        returning: Self.performCreateWallet(h, params: params, calls: calls))
+                        returning: Self.performCreateWallet(
+                            h, params: params, calls: calls, manager: self))
                 }
             }
         let w = try created.get()
@@ -1930,11 +1933,12 @@ public class PlatformWalletManager: ObservableObject {
     /// call, maps the FFI result to Swift types on the queue (the raw
     /// result's Rust-owned message string never crosses the continuation),
     /// and logs duration + which thread it ran on — the whole point is
-    /// `offMain=true`.
+    /// `offMain=true`. `manager` becomes the new wallet's manager.
     nonisolated static func performCreateWallet(
         _ handle: Handle,
         params: PlatformWalletCreateParams,
-        calls: PlatformWalletNativeCreateCalls = .live
+        calls: PlatformWalletNativeCreateCalls = .live,
+        manager: PlatformWalletManager? = nil
     ) -> Result<ManagedPlatformWallet, PlatformWalletError> {
         let offMain = !Thread.isMainThread
         let start = CFAbsoluteTimeGetCurrent()
@@ -1978,7 +1982,8 @@ public class PlatformWalletManager: ObservableObject {
             ]
         )
         return .success(
-            ManagedPlatformWallet(handle: outcome.walletHandle, walletId: outcome.walletId))
+            ManagedPlatformWallet(
+                handle: outcome.walletHandle, walletId: outcome.walletId, manager: manager))
     }
 
     /// Create a wallet from raw 64-byte seed bytes.
@@ -2048,7 +2053,7 @@ public class PlatformWalletManager: ObservableObject {
         if let name = name, !name.isEmpty {
             persistenceHandler?.setWalletName(walletId: idData, name: name)
         }
-        let w = ManagedPlatformWallet(handle: walletHandle, walletId: idData)
+        let w = ManagedPlatformWallet(handle: walletHandle, walletId: idData, manager: self)
         self.wallets[idData] = w
         SDKLogger.event(
             "wallet_create_completed",
@@ -2150,7 +2155,8 @@ public class PlatformWalletManager: ObservableObject {
                         &walletHandle
                     ).check()
                 }
-                let managedWallet = ManagedPlatformWallet(handle: walletHandle, walletId: walletId)
+                let managedWallet = ManagedPlatformWallet(
+                    handle: walletHandle, walletId: walletId, manager: self)
                 restored.append(managedWallet)
                 self.wallets[walletId] = managedWallet
 
@@ -2345,7 +2351,8 @@ public class PlatformWalletManager: ObservableObject {
         let owned: [OwnedLookup] = outcome.lookups.map { entry in
             switch entry {
             case .restored(let walletId, let walletHandle):
-                return .wallet(ManagedPlatformWallet(handle: walletHandle, walletId: walletId))
+                return .wallet(ManagedPlatformWallet(
+                    handle: walletHandle, walletId: walletId, manager: self))
             case .skipped(let error):
                 return .skipped(error)
             }

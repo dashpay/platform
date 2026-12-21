@@ -33,7 +33,7 @@ internal class TokensArgs(private val map: ReadableMap, val path: String) {
 
     fun optCount(key: String): Int? = optNumber(key)?.let { Marshal.count(it, name(key)) }
 
-    /** A token or group position, or a page size: a whole number from 0 to 65535. */
+    /** A batch item's `UShort` position or fee increase: a whole number from 0 to 65535. */
     fun uint16(key: String): Int = TokensMarshal.uint16(optNumber(key) ?: throw missing(key), name(key))
 
     fun optUInt16(key: String): Int? = optNumber(key)?.let { TokensMarshal.uint16(it, name(key)) }
@@ -58,9 +58,6 @@ internal class TokensArgs(private val map: ReadableMap, val path: String) {
 
     fun optULong(key: String): ULong? = optString(key)?.let { TokensMarshal.ulong(it, name(key)) }
 
-    /** An unsigned decimal the Kotlin SDK takes as a signed `Long`, 0 to 2^63 - 1 ([TokensMarshal.signedLong]). */
-    fun optLong(key: String): Long? = optString(key)?.let { TokensMarshal.signedLong(it, name(key)) }
-
     /**
      * A field that must be present and may be `null`: an amount, or `null`.
      * A missing field is refused rather than read as `null`, as `null`
@@ -77,10 +74,10 @@ internal class TokensArgs(private val map: ReadableMap, val path: String) {
         return optId(key)
     }
 
-    /** A present position, or `null` for `null` (see [nullableULong]). */
-    fun nullableUInt16(key: String): Int? {
+    /** A present position as the Kotlin SDK's `Int` ([count]), or `null` for `null` (see [nullableULong]). */
+    fun nullableCount(key: String): Int? {
         if (!map.hasKey(key)) throw BridgeException("${name(key)} is missing (null to remove)")
-        return optUInt16(key)
+        return optCount(key)
     }
 
     /** A 32-byte id, as hex. */

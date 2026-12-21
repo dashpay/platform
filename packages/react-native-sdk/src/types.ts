@@ -40,6 +40,17 @@ export type WalletId = Hex;
 /** A 32-byte identity id, as hex. */
 export type IdentityId = Hex;
 
+/**
+ * A 32-byte Core transaction id as hex in display order: the order block
+ * explorers, Dash Core and the DashPay payments list show, which is the
+ * reverse of the bytes on the wire. Every txid the package returns is in
+ * this order, and every call that takes a txid expects it. A Core block
+ * hash (`StoredTransaction.blockHash`) is written the same way. A
+ * masternode's `proTxHash` is not: it is its key on Platform and keeps the
+ * wire order the voting calls take.
+ */
+export type Txid = Hex;
+
 /** A raw 43-byte Orchard address (11-byte diversifier, 32-byte transmission key), as hex. */
 export type ShieldedAddress = Hex;
 
@@ -82,15 +93,14 @@ export interface OpenManagerOptions {
    */
   iosStorePath?: string;
   /**
-   * iOS only: whether the manager stores the wallets' own post-quantum
-   * (P2PQKH) Platform addresses, passed to
-   * `PlatformWalletManager.configure(sdk:modelContainer:storesP2pqkhAddresses:)`.
-   * Omitted: `configure(sdk:modelContainer:)`, which stores none, so the
-   * post-quantum address calls of `addresses.ts` find no addresses and
-   * derive none. Android checks its type and ignores it: the Kotlin SDK has
-   * no post-quantum address API.
+   * Whether the manager stores the wallets' own post-quantum (P2PQKH)
+   * Platform addresses. iOS: passed to
+   * `PlatformWalletManager.configure(sdk:modelContainer:storesP2pqkhAddresses:)`;
+   * Android: to `PlatformWalletManager(..., storesP2pqkhAddresses)`.
+   * Omitted: the SDK's own default, which stores none, so the post-quantum
+   * address calls of `addresses.ts` find no addresses and derive none.
    */
-  iosStoresPostQuantumAddresses?: boolean;
+  storesPostQuantumAddresses?: boolean;
   /**
    * Android only, passed to `WalletStorage(context, policy)`. Omitted: the
    * Kotlin SDK's default, `authGated`. iOS ignores it. The module passes the
@@ -544,8 +554,8 @@ export type ConsensusErrorKind = 'basic' | 'signature' | 'fee' | 'state' | 'unkn
  * `DashSdkError.heldAssetLock`.
  */
 export interface HeldAssetLock {
-  /** The 32-byte txid in wire (little-endian) order, as the resume calls take it. */
-  txid: Hex;
+  /** The lock's txid in display order (see {@link Txid}), as the resume calls take it. */
+  txid: Txid;
   /** The output index of the lock's credit output. */
   vout: number;
   /** `<display-order txid hex>:<vout>`, the key of the lock's stored row. */

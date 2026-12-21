@@ -32,6 +32,7 @@ import type {
   Hex,
   IdentityId,
   ManagerId,
+  Txid,
   UInt64String,
   WalletId,
 } from './types';
@@ -135,11 +136,12 @@ export interface RegisterIdentityFromAddressesArgs {
 }
 
 /**
- * A Core asset lock the wallet tracks. `outPointTxid` is the 32-byte txid in
- * wire order (the reverse of how explorers show it).
+ * A Core asset lock the wallet tracks. `outPointTxid` is the lock's txid in
+ * display order (see {@link Txid}), as explorers show it and as the resume
+ * calls take it.
  */
 export interface TrackedAssetLock {
-  outPointTxid: Hex;
+  outPointTxid: Txid;
   outPointVout: number;
   /** 0 registration, 1 top-up, 2 top-up not bound to an identity; others on iOS (see {@link trackedAssetLocks}). */
   fundingType: number;
@@ -165,7 +167,8 @@ export interface RegistrationKeySet {
 
 /** What {@link resumeIdentityWithAssetLock} takes. */
 export interface ResumeIdentityWithAssetLockArgs {
-  outPointTxid: Hex;
+  /** The lock's txid in display order, as {@link TrackedAssetLock.outPointTxid}. */
+  outPointTxid: Txid;
   outPointVout: number;
   /**
    * The identity's own keys only, without a DashPay pair, with the slot that
@@ -175,9 +178,9 @@ export interface ResumeIdentityWithAssetLockArgs {
   keySet: RegistrationKeySet;
 }
 
-/** A Core asset lock's outpoint, the txid in wire order. */
+/** A Core asset lock's outpoint, the txid in display order (see {@link Txid}). */
 export interface OutPoint {
-  txid: Hex;
+  txid: Txid;
   vout: number;
 }
 
@@ -294,7 +297,8 @@ export interface IdentityTopUpResult {
 
 /** What {@link assignTopUpRecipient} takes. */
 export interface AssignTopUpRecipientArgs {
-  outPointTxid: Hex;
+  /** The lock's txid in display order, as {@link TrackedAssetLock.outPointTxid}. */
+  outPointTxid: Txid;
   outPointVout: number;
   identityId: IdentityId;
   /** Set only after telling the user that Platform may already have used the lock. */
@@ -542,7 +546,9 @@ export function registerIdentityFromAddresses(
  * address or shielded fundings included). Android:
  * `PlatformWalletManager.trackedIdentityRecoveryAssetLocks(walletId)`, only the
  * locks a generic identity recovery may use (funding types 0 to 2, statuses 0
- * to 3 and 5). A host filters the iOS list itself.
+ * to 3 and 5). A host filters the iOS list itself. On both platforms a read
+ * that fails rejects with the SDK's error, so an empty list means the wallet
+ * tracks no such lock.
  */
 export function trackedAssetLocks(
   managerId: ManagerId,
@@ -558,19 +564,30 @@ export function trackedAssetLocks(
  * a spent lock funds only the keys it was built for.
  *
  * The call takes one slot, `keySet.identityIndex`, and passes it to every SDK
- * parameter that takes a slot, so the lock's slot and the keys' slot cannot
- * differ here and neither native module checks one against the other.
+ * parameter that takes a slot. Neither native module checks anything itself:
+ * the wallet (Rust, beneath both SDKs) refuses, before the lock is relayed or
+ * anything is signed,
+ *
+ * - a slot that is not the tracked lock's `registrationIndex`: a `wallet`
+ *   error with `code` 114, `delivery` `notSent`, not
+ *   retryable; the lock stays tracked, so resume it with its
+ *   `registrationIndex` and the keys of that slot;
+ * - keys that are not all the keys the wallet derives at that slot for their
+ *   key ids and types: `code` 115, not retryable, `delivery` `lockHeld` with
+ *   the lock in `heldAssetLock` while a resume can still take it on; derive
+ *   the keys at the lock's slot again ({@link prepareNewIdentityKeys}) and
+ *   resume with them, never fund a new lock.
+ *
+ * For the key check the wallet reads its seed through the SDK's mnemonic
+ * resolver once, before submitting.
  *
  * iOS: `ManagedPlatformWallet.resumeIdentityWithAssetLock(outPointTxid:outPointVout:identityIndex:identityPubkeys:signer:)`
- * with `identityIndex: keySet.identityIndex` and `keySet.keys`. The Swift SDK
- * does not check that the keys were really derived for that slot; that check
- * belongs in the wallet (https://github.com/dashpay/platform/issues/7236).
- * Android: the lock of that outpoint in
- * `trackedIdentityRecoveryAssetLocks(walletId)` (a `bridge` error when there
- * is none), then `identityRegistration.resumeWithExistingAssetLock(walletHandle,
- * lock, keySet.identityIndex, RegistrationKeySet(keySet.identityIndex,
- * keySet.keys), signerHandle, mnemonicResolverHandle)`, which refuses a slot
- * that is not the lock's `registrationIndex` before the lock is used.
+ * with `identityIndex: keySet.identityIndex` and `keySet.keys`. Android: the
+ * lock of that outpoint in `trackedIdentityRecoveryAssetLocks(walletId)` (a
+ * `bridge` error when there is none), then
+ * `identityRegistration.resumeWithExistingAssetLock(walletHandle, lock,
+ * keySet.identityIndex, RegistrationKeySet(keySet.identityIndex, keySet.keys),
+ * signerHandle, mnemonicResolverHandle)`.
  */
 export function resumeIdentityWithAssetLock(
   managerId: ManagerId,
@@ -687,9 +704,10 @@ export function previewIdentityRegistrationKeys(
  * Swift SDK leaves the identity's Keychain items to the host (SwiftExampleApp
  * deletes them itself), and this call does not delete them. Android:
  * `PlatformWalletManager.removeIdentityFromDevice(identityId)`, which also
- * deletes the rows and the stored keys. The Kotlin SDK deletes those by
- * identity id in the database every manager of the process shares, also when
- * no wallet of the manager passed held the identity (`wasManaged` `false`).
+ * deletes the rows and the stored keys, also when no wallet of the manager
+ * held the identity (`wasManaged` `false`). It is tied to the manager's
+ * network: an identity stored for another network is refused (a `bridge`
+ * error, nothing removed); remove it with that network's manager.
  */
 export function removeIdentityFromDevice(
   managerId: ManagerId,
@@ -1015,8 +1033,8 @@ export function revealIdentityPrivateKey(
 // ---------------------------------------------------------------------------
 
 /**
- * The identity's public keys, as the SDK's JSON text (an object); `null` on
- * Android when there is none.
+ * The identity's public keys, as the SDK's JSON text (an object keyed by key
+ * id); `{}` on both platforms when Platform has no such identity.
  *
  * iOS: `SDK.identityGetKeys(identityId:)`. Android: `Sdk.identities.fetchPublicKeys(identityId)`.
  */
@@ -1044,7 +1062,8 @@ export function getIdentitiesContractKeys(
 }
 
 /**
- * The identity's nonce. `null` on Android when not found.
+ * The identity's nonce. `null` on Android when Platform has no such identity
+ * (iOS rejects with the SDK's not-found error).
  *
  * iOS: `SDK.identityGetNonce(identityId:)`. Android: `Sdk.identities.fetchNonce(identityId)`.
  */
@@ -1056,7 +1075,8 @@ export function getIdentityNonce(
 }
 
 /**
- * The identity's nonce for one contract. `null` on Android when not found.
+ * The identity's nonce for one contract. `null` on Android when Platform
+ * holds none for the pair (iOS rejects with the SDK's not-found error).
  *
  * iOS: `SDK.identityGetContractNonce(identityId:contractId:)`. Android:
  * `Sdk.identities.fetchContractNonce(identityId, contractId)`.
@@ -1074,7 +1094,8 @@ export function getIdentityContractNonce(
 }
 
 /**
- * The identity's balance. `null` on Android when not found.
+ * The identity's balance. `null` on Android when Platform has no such
+ * identity (iOS rejects with the SDK's not-found error).
  *
  * iOS: `SDK.identityGetBalance(identityId:)`. Android: `Sdk.identities.fetchBalance(identityId)`.
  */
@@ -1103,7 +1124,8 @@ export function getIdentitiesBalances(
 
 /**
  * The identity's balance and revision, as the SDK's JSON text (an object).
- * `null` on Android when not found.
+ * `null` on Android when Platform has no such identity (iOS rejects with the
+ * SDK's not-found error).
  *
  * iOS: `SDK.identityGetBalanceAndRevision(identityId:)`. Android:
  * `Sdk.identities.fetchBalanceAndRevision(identityId)`.

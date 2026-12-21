@@ -5,9 +5,18 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.ReadableMap
 import org.dashfoundation.dashsdk.identity.DataContractUpdateSource
+import org.dashfoundation.dashsdk.wallet.approveContractTeamAction
+import org.dashfoundation.dashsdk.wallet.changeContractDocumentFields
+import org.dashfoundation.dashsdk.wallet.claimContractFees
+import org.dashfoundation.dashsdk.wallet.contractFeeClaimEligibility
+import org.dashfoundation.dashsdk.wallet.contractModerationOffer
 import org.dashfoundation.dashsdk.wallet.createPrivateDocumentEntry
+import org.dashfoundation.dashsdk.wallet.deleteContractDocument
+import org.dashfoundation.dashsdk.wallet.moderateContractUser
 import org.dashfoundation.dashsdk.wallet.privateDocumentCreateFee
 import org.dashfoundation.dashsdk.wallet.privateDocumentRecipientKeys
+import org.dashfoundation.dashsdk.wallet.proposeSettledContractDocumentDeletion
+import org.dashfoundation.dashsdk.wallet.restoreContractDocument
 
 /**
  * The contracts area's module, `DashSdkContracts`: the codegen spec of
@@ -23,9 +32,6 @@ import org.dashfoundation.dashsdk.wallet.privateDocumentRecipientKeys
  * does. Where a Kotlin SDK parameter has a default and the argument was left
  * out, the call either leaves the parameter out or passes the SDK's own
  * default value, which is the same.
- *
- * A call whose feature only the Swift SDK has reads its arguments, then
- * rejects with the `bridge` error of [Unavailable.onAndroid].
  */
 class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDashSdkContractsSpec(reactContext) {
 
@@ -91,29 +97,31 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
             null
         }
 
-    /** Not available: the Kotlin SDK has no contract history query. */
+    /** `Sdk.contracts.fetchHistory(contractId, limit, offset, startAtMs)`: the JSON text of the entries array. */
     override fun fetchDataContractHistory(
         managerId: String?,
         contractId: String?,
         options: ReadableMap?,
         promise: Promise,
     ) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
-        Marshal.present(contractId, "contractId")
-        ContractArgs.optional(options, "options")?.let {
-            it.optCount("limit")
-            it.optCount("offset")
-            it.optDecimal("startAtMs")
-        }
-        throw BridgeException(Unavailable.onAndroid("fetchDataContractHistory", "SDK.dataContractGetHistory"))
+        val id = Marshal.present(contractId, "contractId")
+        val given = ContractArgs.optional(options, "options")
+        // Left out: the SDK's own defaults, the Swift SDK's (Platform's limit, offset 0, start 0).
+        val limit = given?.optUInt("limit")
+        val offset = given?.optUInt("offset")
+        val startAtMs = given?.optULong("startAtMs")
+        entry(managerId).sdk.contracts.fetchHistory(id, limit, offset, startAtMs)
     }
 
-    /** Not available: the Kotlin SDK has no multiple-contract query. */
+    /**
+     * `Sdk.contracts.fetchMany(contractIds)`: the contracts as the JSON text of an array in
+     * the order asked, from one proved request; an id Platform proves absent is left out
+     * ([ContractsResults.contractsArray]).
+     */
     override fun fetchDataContracts(managerId: String?, contractIds: ReadableArray?, promise: Promise) =
         calls.run(promise) {
-            Marshal.present(managerId, "managerId")
-            ContractsArgs.strings(contractIds, "contractIds")
-            throw BridgeException(Unavailable.onAndroid("fetchDataContracts", "SDK.dataContractGetMultiple"))
+            val ids = ContractsArgs.strings(contractIds, "contractIds")
+            ContractsResults.contractsArray(ids, entry(managerId).sdk.contracts.fetchMany(ids))
         }
 
     /** `Sdk.contracts.fetchByRange(limit, startAfter, startAt, idsOnly)`. */
@@ -235,7 +243,10 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
 
     // ── Documents: reads ───────────────────────────────────────────────
 
-    /** `Sdk.contracts.fetch(contractId)`, then `Sdk.documents.search(contract, documentType, whereJson, orderByJson, limit)`. */
+    /**
+     * `Sdk.contracts.fetch(contractId)`, then
+     * `Sdk.documents.search(contract, documentType, whereJson, orderByJson, limit, startAt = 0, startAfter)`.
+     */
     override fun queryDocuments(managerId: String?, args: ReadableMap?, promise: Promise) = calls.run(promise) {
         val given = ContractArgs.of(args, "args")
         val contractId = given.string("contractId")
@@ -244,9 +255,11 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
         val orderBy = given.optString("orderBy")
         // Left out: the SDK's own default, 0 (its 100).
         val limit = given.optCount("limit") ?: 0
+        // Left out: the first page.
+        val startAfter = given.optString("startAfter")
         val sdk = entry(managerId).sdk
         sdk.contracts.fetch(contractId).use { contract ->
-            sdk.documents.search(contract, type, whereJson, orderBy, limit)
+            sdk.documents.search(contract, type, whereJson, orderBy, limit, 0, startAfter)
         }
     }
 
@@ -573,143 +586,185 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
         entry(managerId).sdk.contractModeration.feePots(contract)?.let { map(ContractsResults.feePots(it)) }
     }
 
-    // ── Contract moderation: the wallet's actions (Swift SDK only) ─────
-
-    /** The arguments of a wallet call, read before it rejects as not available. */
-    private fun readWalletCall(managerId: String?, walletId: String?) {
-        Marshal.present(managerId, "managerId")
-        calls.walletIdBytes(walletId)
-    }
+    // ── Contract moderation: the wallet's actions ──────────────────────
 
     /** The arguments of the moderator calls on one document. */
-    private fun readModeratedDocument(args: ReadableMap?): ContractArgs {
-        val given = ContractArgs.of(args, "args")
-        given.id("moderatorIdentityId")
-        given.id("contractId")
-        given.string("documentTypeName")
-        given.id("documentId")
-        readReason(given.obj("reason"))
-        return given
+    private class ModeratedDocument(given: ContractArgs) {
+        val moderator = given.id("moderatorIdentityId")
+        val contract = given.id("contractId")
+        val type = given.string("documentTypeName")
+        val document = given.id("documentId")
+        val reason = ContractsArgs.reason(given.obj("reason"))
     }
 
-    private fun readReason(reason: ContractArgs) {
-        reason.string("text")
-        reason.optId("reasonDocumentId")
-    }
-
-    /** Not available: the Kotlin SDK has no contract fee claims. */
+    /** `ManagedPlatformWallet.contractFeeClaimEligibility(contractId)`. */
     override fun contractFeeClaimEligibility(
         managerId: String?,
         walletId: String?,
         contractId: String?,
         promise: Promise,
     ) = calls.run(promise) {
-        readWalletCall(managerId, walletId)
-        identityIdBytes(contractId, "contractId")
-        throw BridgeException(Unavailable.onAndroid("contractFeeClaimEligibility", "ManagedPlatformWallet.contractFeeClaimEligibility"))
+        val wallet = walletIdBytes(walletId)
+        val contract = identityIdBytes(contractId, "contractId")
+        map(ContractsResults.eligibility(entry(managerId).wallet(wallet).contractFeeClaimEligibility(contract)))
     }
 
-    /** Not available: the Kotlin SDK has no contract fee claims. */
+    /** `ManagedPlatformWallet.claimContractFees(claimantIdentityId, contractId, pot, signerHandle)`. */
     override fun claimContractFees(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
-            readWalletCall(managerId, walletId)
+            val wallet = walletIdBytes(walletId)
             val given = ContractArgs.of(args, "args")
-            given.id("claimantIdentityId")
-            given.id("contractId")
-            given.string("pot")
-            throw BridgeException(Unavailable.onAndroid("claimContractFees", "ManagedPlatformWallet.claimContractFees"))
+            val claimant = given.id("claimantIdentityId")
+            val contract = given.id("contractId")
+            val pot = ContractsArgs.feePot(given.string("pot"), given.name("pot"))
+            val entry = entry(managerId)
+            val claimed = entry.wallet(wallet).claimContractFees(
+                claimantIdentityId = claimant,
+                contractId = contract,
+                pot = pot,
+                signerHandle = entry.manager.signerHandle,
+            )
+            map(ContractsResults.claimedFees(claimed))
         }
 
-    /** Not available: the Kotlin SDK has no moderation offer. */
+    /** `ManagedPlatformWallet.contractModerationOffer(contractId)`. */
     override fun contractModerationOffer(
         managerId: String?,
         walletId: String?,
         contractId: String?,
         promise: Promise,
     ) = calls.run(promise) {
-        readWalletCall(managerId, walletId)
-        identityIdBytes(contractId, "contractId")
-        throw BridgeException(Unavailable.onAndroid("contractModerationOffer", "ManagedPlatformWallet.contractModerationOffer"))
+        val wallet = walletIdBytes(walletId)
+        val contract = identityIdBytes(contractId, "contractId")
+        map(ContractsResults.moderationOffer(entry(managerId).wallet(wallet).contractModerationOffer(contract)))
     }
 
-    /** Not available: the Kotlin SDK has no moderation writes. */
+    /** `ManagedPlatformWallet.moderateContractUser(moderatorIdentityId, contractId, targetIdentityId, action, suspendUntilMs, reason, signerHandle)`. */
     override fun moderateContractUser(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
-            readWalletCall(managerId, walletId)
+            val wallet = walletIdBytes(walletId)
             val given = ContractArgs.of(args, "args")
-            given.id("moderatorIdentityId")
-            given.id("contractId")
-            given.id("targetIdentityId")
-            given.string("action")
-            given.optDecimal("suspendUntilMs")
-            readReason(given.obj("reason"))
-            throw BridgeException(Unavailable.onAndroid("moderateContractUser", "ManagedPlatformWallet.moderateContractUser"))
+            val moderator = given.id("moderatorIdentityId")
+            val contract = given.id("contractId")
+            val target = given.id("targetIdentityId")
+            val action = ContractsArgs.userModerationAction(given.string("action"), given.name("action"))
+            val until = given.optULong("suspendUntilMs")
+            val reason = ContractsArgs.reason(given.obj("reason"))
+            val entry = entry(managerId)
+            val moderated = entry.wallet(wallet).moderateContractUser(
+                moderatorIdentityId = moderator,
+                contractId = contract,
+                targetIdentityId = target,
+                action = action,
+                suspendUntilMs = until,
+                reason = reason,
+                signerHandle = entry.manager.signerHandle,
+            )
+            map(ContractsResults.moderatedUser(moderated))
         }
 
-    /** Not available: the Kotlin SDK has no moderation writes. */
+    /** `ManagedPlatformWallet.deleteContractDocument(moderatorIdentityId, contractId, documentTypeName, documentId, reason, signerHandle)`. */
     override fun deleteContractDocument(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
-            readWalletCall(managerId, walletId)
-            readModeratedDocument(args)
-            throw BridgeException(Unavailable.onAndroid("deleteContractDocument", "ManagedPlatformWallet.deleteContractDocument"))
+            val wallet = walletIdBytes(walletId)
+            val doc = ModeratedDocument(ContractArgs.of(args, "args"))
+            val entry = entry(managerId)
+            val deletion = entry.wallet(wallet).deleteContractDocument(
+                moderatorIdentityId = doc.moderator,
+                contractId = doc.contract,
+                documentTypeName = doc.type,
+                documentId = doc.document,
+                reason = doc.reason,
+                signerHandle = entry.manager.signerHandle,
+            )
+            map(ContractsResults.documentDeletion(deletion))
         }
 
-    /** Not available: the Kotlin SDK has no moderation writes. */
+    /** `ManagedPlatformWallet.restoreContractDocument(moderatorIdentityId, contractId, documentTypeName, documentBytes, signerHandle)`. */
     override fun restoreContractDocument(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
-            readWalletCall(managerId, walletId)
+            val wallet = walletIdBytes(walletId)
             val given = ContractArgs.of(args, "args")
-            given.id("moderatorIdentityId")
-            given.id("contractId")
-            given.string("documentTypeName")
-            given.bytes("documentBytes")
-            throw BridgeException(Unavailable.onAndroid("restoreContractDocument", "ManagedPlatformWallet.restoreContractDocument"))
+            val moderator = given.id("moderatorIdentityId")
+            val contract = given.id("contractId")
+            val type = given.string("documentTypeName")
+            val bytes = given.bytes("documentBytes")
+            val entry = entry(managerId)
+            val restored = entry.wallet(wallet).restoreContractDocument(
+                moderatorIdentityId = moderator,
+                contractId = contract,
+                documentTypeName = type,
+                documentBytes = bytes,
+                signerHandle = entry.manager.signerHandle,
+            )
+            map(ContractsResults.documentRestore(restored))
         }
 
-    /** Not available: the Kotlin SDK has no moderation writes. */
+    /** `ManagedPlatformWallet.changeContractDocumentFields(moderatorIdentityId, contractId, documentTypeName, documentId, fieldsJson, reason, signerHandle)`. */
     override fun changeContractDocumentFields(
         managerId: String?,
         walletId: String?,
         args: ReadableMap?,
         promise: Promise,
     ) = calls.run(promise) {
-        readWalletCall(managerId, walletId)
-        readModeratedDocument(args).string("fieldsJson")
-        throw BridgeException(
-            Unavailable.onAndroid("changeContractDocumentFields", "ManagedPlatformWallet.changeContractDocumentFields"),
+        val wallet = walletIdBytes(walletId)
+        val given = ContractArgs.of(args, "args")
+        val doc = ModeratedDocument(given)
+        val fields = given.string("fieldsJson")
+        val entry = entry(managerId)
+        val change = entry.wallet(wallet).changeContractDocumentFields(
+            moderatorIdentityId = doc.moderator,
+            contractId = doc.contract,
+            documentTypeName = doc.type,
+            documentId = doc.document,
+            fieldsJson = fields,
+            reason = doc.reason,
+            signerHandle = entry.manager.signerHandle,
         )
+        map(ContractsResults.fieldsChange(change))
     }
 
-    /** Not available: the Kotlin SDK has no moderation writes. */
+    /** `ManagedPlatformWallet.proposeSettledContractDocumentDeletion(moderatorIdentityId, contractId, documentTypeName, documentId, reason, signerHandle)`. */
     override fun proposeSettledContractDocumentDeletion(
         managerId: String?,
         walletId: String?,
         args: ReadableMap?,
         promise: Promise,
     ) = calls.run(promise) {
-        readWalletCall(managerId, walletId)
-        readModeratedDocument(args)
-        throw BridgeException(
-            Unavailable.onAndroid(
-                "proposeSettledContractDocumentDeletion",
-                "ManagedPlatformWallet.proposeSettledContractDocumentDeletion",
-            ),
+        val wallet = walletIdBytes(walletId)
+        val doc = ModeratedDocument(ContractArgs.of(args, "args"))
+        val entry = entry(managerId)
+        val signature = entry.wallet(wallet).proposeSettledContractDocumentDeletion(
+            moderatorIdentityId = doc.moderator,
+            contractId = doc.contract,
+            documentTypeName = doc.type,
+            documentId = doc.document,
+            reason = doc.reason,
+            signerHandle = entry.manager.signerHandle,
         )
+        map(ContractsResults.teamActionSignature(signature))
     }
 
-    /** Not available: the Kotlin SDK has no moderation writes. */
+    /** `ManagedPlatformWallet.approveContractTeamAction(moderatorIdentityId, contractId, actionId, signerHandle)`. */
     override fun approveContractTeamAction(
         managerId: String?,
         walletId: String?,
         args: ReadableMap?,
         promise: Promise,
     ) = calls.run(promise) {
-        readWalletCall(managerId, walletId)
+        val wallet = walletIdBytes(walletId)
         val given = ContractArgs.of(args, "args")
-        given.id("moderatorIdentityId")
-        given.id("contractId")
-        given.id("actionId")
-        throw BridgeException(Unavailable.onAndroid("approveContractTeamAction", "ManagedPlatformWallet.approveContractTeamAction"))
+        val moderator = given.id("moderatorIdentityId")
+        val contract = given.id("contractId")
+        val action = given.id("actionId")
+        val entry = entry(managerId)
+        val signature = entry.wallet(wallet).approveContractTeamAction(
+            moderatorIdentityId = moderator,
+            contractId = contract,
+            actionId = action,
+            signerHandle = entry.manager.signerHandle,
+        )
+        map(ContractsResults.teamActionSignature(signature))
     }
 
     // ── Private document entries ───────────────────────────────────────

@@ -16,6 +16,8 @@ use dpp::state_transition::batch_transition::token_base_transition::v0::TokenBas
 use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
 use dpp::state_transition::StateTransition;
 use dpp::tokens::calculate_token_id;
+use dpp::version::PlatformVersion;
+use rusqlite::Connection;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -31,6 +33,7 @@ fn batch(intent: u8, witness: bool) -> PendingBatch {
         witness: witness.then(|| vec![n; 5]),
     };
     PendingBatch {
+        protocol_version: None,
         intent_id: [intent; 32],
         wallet_id: WALLET,
         identity_id: OWNER,
@@ -310,4 +313,52 @@ async fn should_not_keep_a_closed_store_open_for_its_batches() {
     ));
     let _reopened = FileBackedShieldedStore::open_path(&path, 100).unwrap();
     assert!(sdk.restore_persisted_batch_nonces().await.is_err());
+}
+
+#[test]
+fn should_upgrade_unversioned_batch_rows_once_and_keep_them_readable() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE shielded_pending_batches (
+            intent_id BLOB NOT NULL PRIMARY KEY,
+            wallet_id BLOB NOT NULL,
+            identity_id BLOB NOT NULL,
+            first_contract BLOB NOT NULL,
+            sequence INTEGER NOT NULL
+        );
+        INSERT INTO shielded_pending_batches VALUES (
+            zeroblob(32), zeroblob(32), zeroblob(32), zeroblob(32), 0
+        );",
+    )
+    .unwrap();
+    super::create_tables(&conn).unwrap();
+    super::create_tables(&conn).unwrap();
+    let old = super::load_all(&conn).unwrap();
+    assert_eq!(old.len(), 1);
+    assert_eq!(old[0].protocol_version, None);
+    let mut signed = batch(1, true);
+    signed.protocol_version = Some(PlatformVersion::latest().protocol_version);
+    super::store(&mut conn, &signed).unwrap();
+    assert_eq!(
+        super::load_all(&conn).unwrap(),
+        vec![old[0].clone(), signed]
+    );
+}
+
+#[tokio::test]
+async fn should_keep_the_batch_construction_version_on_replace_and_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("shielded.sqlite");
+    let mut record = batch(1, true);
+    record.protocol_version = Some(PlatformVersion::latest().protocol_version);
+    {
+        let store = open(&path);
+        store.store_pending_batch(&record).await.unwrap();
+        record.record_note_spent_elsewhere([7; 32]);
+        store.store_pending_batch(&record).await.unwrap();
+    }
+    assert_eq!(
+        open(&path).pending_batches(WALLET, OWNER).await.unwrap(),
+        vec![record]
+    );
 }

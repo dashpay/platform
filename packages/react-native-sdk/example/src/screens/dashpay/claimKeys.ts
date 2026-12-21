@@ -77,9 +77,8 @@ const REGISTRATION_FUNDING = 0;
  * lock not yet consumed (a live status, or recovered from chain) still funds
  * the identity at its `registrationIndex`, and a resume takes only that
  * slot. The Kotlin SDK lists only such live locks; the Swift SDK lists every
- * lock, so the funding type and status are read on both. (The Swift SDK's
- * `trackedAssetLocks(for:)` itself answers no locks when its own read fails;
- * this app cannot tell that apart from none.)
+ * lock, so the funding type and status are read on both. A read that fails
+ * rejects on both platforms, so an empty list is no locks.
  */
 export function registrationLockSlots(locks: readonly TrackedAssetLock[]): number[] {
   return locks

@@ -236,8 +236,9 @@ extension SDK {
         }
 
         // Convert public keys to C structs
-        let publicKeyData = identity.publicKeys.values.compactMap { key -> DashSDKPublicKeyData? in
+        let publicKeyData = try identity.publicKeys.values.compactMap { key throws -> DashSDKPublicKeyData? in
             let keyData = key.data
+            let keyId: UInt8 = try Self.narrowedFFIArgument(key.id, "identity key id")
 
             // Map Swift enums to C values
             let purpose = key.purpose.ffiValue
@@ -245,7 +246,7 @@ extension SDK {
             let keyType = key.keyType.ffiValue
 
             return DashSDKPublicKeyData(
-                id: UInt8(key.id),
+                id: keyId,
                 purpose: purpose,
                 security_level: securityLevel,
                 key_type: keyType,
@@ -1499,6 +1500,7 @@ extension SDK {
         note: String? = nil
     ) async throws -> [String: Any] {
         let signerBox = SendableOpaque(signer)
+        let keyIdByte: UInt8 = try Self.narrowedFFIArgument(keyId, "keyId")
         print("🟦 TOKEN MINT: Starting token mint operation")
         print("🟦 TOKEN MINT: Contract ID: \(contractId)")
         print("🟦 TOKEN MINT: Recipient ID: \(recipientId ?? "owner (default)")")
@@ -1566,7 +1568,7 @@ extension SDK {
                 print("🟦 TOKEN MINT: Getting public key handle for key ID: \(keyId)")
                 let keyHandleResult = dash_sdk_identity_get_public_key_by_id(
                     ownerIdentityHandle,
-                    UInt8(keyId)
+                    keyIdByte
                 )
 
                 guard keyHandleResult.error == nil,
@@ -1723,9 +1725,16 @@ extension SDK {
                 }
 
                 // Get the public key handle for the freezing key
+                let freezingKeyId: UInt8
+                do {
+                    freezingKeyId = try Self.narrowedFFIArgument(freezingKey.id, "the freezing key's id")
+                } catch {
+                    continuation.resume(throwing: error)
+                    return
+                }
                 let keyHandleResult = dash_sdk_identity_get_public_key_by_id(
                     ownerIdentityHandle,
-                    UInt8(freezingKey.id)
+                    freezingKeyId
                 )
 
                 guard keyHandleResult.error == nil,
@@ -1857,9 +1866,16 @@ extension SDK {
                 }
 
                 // Get the public key handle for the unfreezing key
+                let unfreezingKeyId: UInt8
+                do {
+                    unfreezingKeyId = try Self.narrowedFFIArgument(unfreezingKey.id, "the unfreezing key's id")
+                } catch {
+                    continuation.resume(throwing: error)
+                    return
+                }
                 let keyHandleResult = dash_sdk_identity_get_public_key_by_id(
                     ownerIdentityHandle,
-                    UInt8(unfreezingKey.id)
+                    unfreezingKeyId
                 )
 
                 guard keyHandleResult.error == nil,
@@ -1981,9 +1997,16 @@ extension SDK {
                 }
 
                 // Get the public key handle for the burning key
+                let burningKeyId: UInt8
+                do {
+                    burningKeyId = try Self.narrowedFFIArgument(burningKey.id, "the burning key's id")
+                } catch {
+                    continuation.resume(throwing: error)
+                    return
+                }
                 let keyHandleResult = dash_sdk_identity_get_public_key_by_id(
                     ownerIdentityHandle,
-                    UInt8(burningKey.id)
+                    burningKeyId
                 )
 
                 guard keyHandleResult.error == nil,
@@ -2113,9 +2136,16 @@ extension SDK {
                 }
 
                 // Get the public key handle for the destroy key
+                let destroyKeyId: UInt8
+                do {
+                    destroyKeyId = try Self.narrowedFFIArgument(destroyKey.id, "the destroy key's id")
+                } catch {
+                    continuation.resume(throwing: error)
+                    return
+                }
                 let keyHandleResult = dash_sdk_identity_get_public_key_by_id(
                     ownerIdentityHandle,
-                    UInt8(destroyKey.id)
+                    destroyKeyId
                 )
 
                 guard keyHandleResult.error == nil,
@@ -2205,6 +2235,7 @@ extension SDK {
         note: String? = nil
     ) async throws -> [String: Any] {
         let signerBox = SendableOpaque(signer)
+        let keyIdByte: UInt8 = try Self.narrowedFFIArgument(keyId, "keyId")
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[String: Any], Error>) in
             DispatchQueue.global().async { [weak self] in
                 guard let self = self, let handle = self.handle else {
@@ -2232,7 +2263,7 @@ extension SDK {
                 // Get the public key handle for the claiming key
                 let keyHandleResult = dash_sdk_identity_get_public_key_by_id(
                     ownerIdentityHandle,
-                    UInt8(keyId)
+                    keyIdByte
                 )
 
                 guard keyHandleResult.error == nil,
@@ -2335,6 +2366,7 @@ extension SDK {
         note: String? = nil
     ) async throws -> [String: Any] {
         let signerBox = SendableOpaque(signer)
+        let keyIdByte: UInt8 = try Self.narrowedFFIArgument(keyId, "keyId")
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[String: Any], Error>) in
             DispatchQueue.global().async { [weak self] in
                 guard let self = self, let handle = self.handle else {
@@ -2372,7 +2404,7 @@ extension SDK {
                 // Get the public key handle for the transfer key
                 let keyHandleResult = dash_sdk_identity_get_public_key_by_id(
                     ownerIdentityHandle,
-                    UInt8(keyId)
+                    keyIdByte
                 )
 
                 guard keyHandleResult.error == nil,
@@ -2466,6 +2498,7 @@ extension SDK {
         note: String? = nil
     ) async throws -> [String: Any] {
         let signerBox = SendableOpaque(signer)
+        let keyIdByte: UInt8 = try Self.narrowedFFIArgument(keyId, "keyId")
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[String: Any], Error>) in
             DispatchQueue.global().async { [weak self] in
                 guard let self = self, let handle = self.handle else {
@@ -2493,7 +2526,7 @@ extension SDK {
                 // Get the public key handle for the pricing key
                 let keyHandleResult = dash_sdk_identity_get_public_key_by_id(
                     ownerIdentityHandle,
-                    UInt8(keyId)
+                    keyIdByte
                 )
 
                 guard keyHandleResult.error == nil,

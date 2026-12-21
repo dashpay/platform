@@ -20,7 +20,7 @@ import XCTest
 final class PlatformAddressSyncGenerationTests: XCTestCase {
 
     private func makeEvent(syncUnixSeconds: UInt64) -> PlatformAddressSyncEvent {
-        PlatformAddressSyncEvent(syncUnixSeconds: syncUnixSeconds, walletResults: [])
+        PlatformAddressSyncEvent(syncUnixSeconds: syncUnixSeconds, passId: 1, walletResults: [])
     }
 
     /// The exact race Clear closes: a completion captured under generation N is

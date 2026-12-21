@@ -2,7 +2,7 @@ use super::verify_state_transition_proof_outcome_for_query_version;
 use crate::block_proof::fixtures::{
     header_of, owner_answer_of, quorum_public_key, signed_proof, QUORUM_HASH,
 };
-use crate::block_proof::{header_time_ms, proof_parts};
+use crate::block_proof::{header_time_ms, proof_parts, BlockProofError};
 use crate::proof::state_before_block::{
     verify_state_transition_result_around_block, StateBeforeBlockVerification,
 };
@@ -40,9 +40,10 @@ use dpp::state_transition::proof_result::{
     BatchItemKind, EntryState, StateKey, StateTransitionProofOutcome, StateTransitionProofResult,
     StateValue,
 };
+use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::StateTransition;
 use dpp::tokens::calculate_token_id;
-use dpp::version::{PlatformVersion, LATEST_VERSION};
+use dpp::version::{FeatureVersionBounds, PlatformVersion, LATEST_VERSION};
 use drive::drive::tokens::paths::TOKEN_BALANCES_KEY;
 use drive::drive::{Drive, RootTree};
 use drive::grovedb::operations::proof::{GroveDBProof, GroveDBProofV1, LayerProof, ProofBytes};
@@ -693,17 +694,11 @@ fn signed_snapshot(
     (proof, metadata)
 }
 
-#[test]
-fn should_verify_a_receipt_with_state_at_execution_or_a_later_height() {
-    let version = PlatformVersion::latest();
-    let (contract, token_id) = token_contract();
-    let provider = TestProvider::new(contract, quorum_public_key(QUORUM_HASH));
-    let request = BroadcastStateTransitionRequest {
-        witness: Vec::new(),
-        state_transition: single_item_batch(token_id).serialize_to_bytes().unwrap(),
-    };
-    let (grovedb_proof, root) = single_item_proof(token_id, version);
-    let transactions = [(request.state_transition.clone(), 0, vec![], 456)];
+fn execution_receipt(
+    transaction: Vec<u8>,
+    root: [u8; 32],
+) -> (TransactionReceipt, TenderdashBlockProof) {
+    let transactions = [(transaction, 0, vec![], 456)];
     let mut header = header_of(42, &transactions);
     header.app_hash = root.to_vec();
     let mut answer = owner_answer_of(header, &transactions, &[0]);
@@ -716,6 +711,102 @@ fn should_verify_a_receipt_with_state_at_execution_or_a_later_height() {
         transaction_proof: tx.proof,
         block_proof: Some(execution.clone()),
     };
+    (receipt, execution)
+}
+
+fn assert_split_wait_proof(
+    verify: impl Fn(
+        BroadcastStateTransitionRequest,
+        WaitForStateTransitionResultResponse,
+        &TestProvider,
+        &PlatformVersion,
+    ) -> Result<StateTransitionProofOutcome, Error>,
+) {
+    let mut version = PlatformVersion::latest().clone();
+    version.consensus.segregated_witness_active = true;
+    let serialization = &mut version.dpp.state_transition_serialization_versions;
+    serialization.split_form = Some(FeatureVersionBounds {
+        min_version: 0,
+        max_version: 0,
+        default_current_version: 0,
+    });
+    let (contract, token_id) = token_contract();
+    let provider = TestProvider::new(contract, quorum_public_key(QUORUM_HASH));
+    let request_for = |signature_byte| {
+        let mut batch = single_item_batch(token_id);
+        batch.set_signature(vec![signature_byte; 65].into());
+        let raw = RawStateTransition::split(&batch, None, &version).unwrap();
+        BroadcastStateTransitionRequest {
+            state_transition: raw.transaction,
+            witness: raw.witness.unwrap_or_default(),
+        }
+    };
+    let request = request_for(7);
+    let (grovedb_proof, root) = single_item_proof(token_id, &version);
+    let (receipt, execution) = execution_receipt(request.state_transition.clone(), root);
+    let (proof, metadata) = signed_snapshot(&execution, grovedb_proof);
+    let response: WaitForStateTransitionResultResponse = WaitForStateTransitionResultResponseV1 {
+        transaction_receipt: Some(receipt),
+        result: Some(V1Result::Proof(proof)),
+        metadata: Some(metadata),
+        state_before_block: None,
+    }
+    .into();
+
+    let outcome = verify(request.clone(), response.clone(), &provider, &version).unwrap();
+    assert_eq!(
+        outcome.result(),
+        &StateTransitionProofResult::VerifiedTokenBalance(RECIPIENT_A, RECIPIENT_A_BALANCE)
+    );
+    assert_eq!(outcome.owner_balance(), Some(OWNER_BALANCE));
+
+    // The same batch with a different witness has a different committed hash.
+    assert!(matches!(
+        verify(request_for(8), response.clone(), &provider, &version),
+        Err(Error::InvalidBlockProof(
+            BlockProofError::TransactionNotInBlock { .. }
+        ))
+    ));
+    version.consensus.segregated_witness_active = false;
+    assert!(matches!(
+        verify(request, response, &provider, &version),
+        Err(Error::ProtocolError { .. })
+    ));
+}
+
+#[test]
+fn should_verify_a_split_wait_proof_from_a_broadcast_request() {
+    assert_split_wait_proof(|request, response, provider, version| {
+        StateTransitionProofOutcome::maybe_from_proof_with_metadata(
+            request,
+            response,
+            Network::Testnet,
+            version,
+            provider,
+        )
+        .map(|(outcome, _, _)| outcome.unwrap())
+    });
+}
+
+#[test]
+fn should_verify_a_split_wait_proof_around_the_block() {
+    assert_split_wait_proof(|request, response, provider, version| {
+        verify_state_transition_result_around_block(request, response, provider, version)
+            .map(|around| around.outcome)
+    });
+}
+
+#[test]
+fn should_verify_a_receipt_with_state_at_execution_or_a_later_height() {
+    let version = PlatformVersion::latest();
+    let (contract, token_id) = token_contract();
+    let provider = TestProvider::new(contract, quorum_public_key(QUORUM_HASH));
+    let request = BroadcastStateTransitionRequest {
+        state_transition: single_item_batch(token_id).serialize_to_bytes().unwrap(),
+        witness: Vec::new(),
+    };
+    let (grovedb_proof, root) = single_item_proof(token_id, version);
+    let (receipt, execution) = execution_receipt(request.state_transition.clone(), root);
 
     // A later block leaves both proved balances unchanged.
     let mut later = header_of(43, &[]);

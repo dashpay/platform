@@ -61,16 +61,17 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
 
     // ── Setup ──────────────────────────────────────────────────────────
 
-    /** `Sdk.create(config[, contextProvider])`, `DashDatabase.create`, the process's `WalletStorage`, `PlatformWalletManager(...)`. */
+    /**
+     * `Sdk.create(config[, contextProvider])`, `DashDatabase.create`, the process's `WalletStorage`,
+     * `PlatformWalletManager(...[, storesP2pqkhAddresses])`.
+     */
     override fun openManager(options: ReadableMap?, promise: Promise) = call(promise) {
         val args = Args.of(options, "options")
-        // iOS only; checked for its type, not used: the Kotlin SDK has no
-        // post-quantum address API.
-        args.optBoolean("iosStoresPostQuantumAddresses")
         val open = OpenOptions.of(
             network = args.string("network"),
             contextProvider = args.optString("contextProvider"),
             androidKeySecurityPolicy = args.optString("androidKeySecurityPolicy"),
+            storesPostQuantumAddresses = args.optBoolean("storesPostQuantumAddresses"),
         )
         registry.open(open, this@DashSdkModule)
     }

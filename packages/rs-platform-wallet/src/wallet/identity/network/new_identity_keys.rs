@@ -15,6 +15,7 @@ use dash_sdk::platform::key_exchange::{
     key_exchange_signing_public_key,
 };
 use dash_sdk::Sdk;
+use dashcore::OutPoint;
 use dpp::data_contracts::SystemDataContract;
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -920,10 +921,13 @@ impl IdentityWallet {
 /// Produces the wallet's BIP39 seed on demand, for a registration to check the keys of the
 /// identity Platform accepted against the keys the wallet derives at their slots: a key of a type
 /// not stamped with a derivation breadcrumb by type alone (`ML_DSA_65` among them) takes one only
-/// when it is the key the wallet derives there. It is called once Platform accepted, and only
-/// when such a key was registered, so a registration that needs none never reads the seed. A seed
-/// that is not this wallet's is not used, as if none was given. The seed is wiped when the
-/// registration drops it.
+/// when it is the key the wallet derives there. For a new lock it is called once Platform
+/// accepted, and only when such a key was registered, so such a registration that needs none
+/// never reads the seed; a seed that is not this wallet's is then not used, as if none was given.
+/// A registration resumed from a tracked lock calls it once, before anything is relayed or
+/// signed, to check that every key is the one the wallet derives at the lock's slot, and is
+/// refused without it or with another wallet's seed. The seed is wiped when the registration
+/// drops it.
 pub type IdentityKeySeedResolver<'a> =
     &'a (dyn Fn() -> WalletResult<Zeroizing<[u8; 64]>> + Send + Sync);
 
@@ -1022,6 +1026,79 @@ impl IdentityWallet {
         }
         seed_verified_key_ids(&seed, self.core.sdk.network, identity_index, keys, flow)
     }
+
+    /// Refuses an identity registration resumed from the tracked lock at `out_point` unless
+    /// every one of `keys` is the key this wallet derives at slot `identity_index` for its key id
+    /// and type ([`derive_identity_key_from_seed_for_key`]): one that is not (derived at another
+    /// slot or key id, of a type the wallet does not derive, or that cannot be checked) is
+    /// [`PlatformWalletError::IdentityKeysNotDerivedAtSlot`], naming every such key. The seed is
+    /// read once, through `key_seed`, and must be this wallet's
+    /// ([`Self::refuse_a_seed_of_another_wallet`]); a resume given no way to read it is refused
+    /// ([`PlatformWalletError::InvalidParameter`]), since its keys cannot be checked.
+    ///
+    /// Returns the ids of the keys that take a derivation breadcrumb only once checked against
+    /// the seed (the ones [`Self::seed_verified_key_ids_from`] would return after Platform
+    /// accepted), so the accepted registration need not read the seed again.
+    pub(crate) async fn refuse_keys_not_derived_at_slot<'a>(
+        &self,
+        key_seed: Option<IdentityKeySeedResolver<'_>>,
+        out_point: OutPoint,
+        identity_index: u32,
+        keys: impl IntoIterator<Item = &'a IdentityPublicKey> + Clone,
+    ) -> WalletResult<BTreeSet<KeyID>> {
+        let resolve_seed = key_seed.ok_or_else(|| {
+            PlatformWalletError::InvalidParameter(
+                "a registration resumed from a tracked asset lock needs the wallet's seed, to \
+                 check that its keys are derived at the lock's identity slot"
+                    .to_string(),
+            )
+        })?;
+        let seed = resolve_seed()?;
+        self.refuse_a_seed_of_another_wallet(&seed).await?;
+        let not_derived =
+            keys_not_derived_at_slot(&seed, self.core.sdk.network, identity_index, keys.clone());
+        if !not_derived.is_empty() {
+            return Err(PlatformWalletError::IdentityKeysNotDerivedAtSlot {
+                out_point,
+                identity_index,
+                key_ids: not_derived,
+            });
+        }
+        Ok(keys
+            .into_iter()
+            .filter(|key| takes_a_breadcrumb_once_checked(key.key_type()))
+            .map(|key| key.id())
+            .collect())
+    }
+}
+
+/// The ids of `keys` that are not the key the wallet whose BIP39 seed is `seed` derives at slot
+/// `identity_index` for their key id and type, in the order given: a key of a type the wallet
+/// does not derive ([`identity_key_derivation`]), one derived elsewhere, and one that cannot be
+/// checked against the derived key are all among them.
+pub(crate) fn keys_not_derived_at_slot<'a>(
+    seed: &[u8; 64],
+    network: Network,
+    identity_index: u32,
+    keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
+) -> Vec<KeyID> {
+    keys.into_iter()
+        .filter(|key| {
+            identity_key_derivation(key.key_type()).is_none()
+                || !matches!(
+                    derive_identity_key_from_seed_for_key(
+                        seed,
+                        network,
+                        key.key_type(),
+                        identity_index,
+                        key.id(),
+                        key.data().as_slice(),
+                    ),
+                    Ok(Some(_))
+                )
+        })
+        .map(|key| key.id())
+        .collect()
 }
 
 #[cfg(test)]
