@@ -1,9 +1,12 @@
 use crate::data_contract::config::DataContractConfig;
-use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
+use crate::data_contract::document_type::accessors::{
+    DocumentTypeV0Getters, DocumentTypeV2Getters,
+};
 use crate::data_contract::document_type::definition::v0::nested::Nested;
 use crate::data_contract::document_type::definition::v0::property::Property;
 use crate::data_contract::document_type::definition::v0::support::OrderedMap;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
+use crate::data_contract::document_type::restricted_creation::CreationRestrictionMode;
 use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
 use crate::data_contract::document_type::ContractSchemaDefinitions;
 use crate::data_contract::document_type::{ContestedPatterns, DocumentType};
@@ -943,4 +946,56 @@ fn should_refuse_buckets_in_a_protocol_version_15_schema() {
         .expect("expected a private type without buckets to register at 15");
     from_schema(&private_note_schema(Some(16)), version_15)
         .expect_err("expected buckets to be refused at 15");
+}
+
+/// [`private_note_schema`] with one bucket, declaring `creationRestrictionMode` as `mode`.
+fn private_note_schema_with_creation_mode(mode: u64) -> Value {
+    let mut schema = private_note_schema(None);
+    if let Value::Map(schema_map) = &mut schema {
+        schema_map.push((
+            Value::Text("creationRestrictionMode".to_string()),
+            Value::U64(mode),
+        ));
+    }
+    schema
+}
+
+/// A private type's definition may say whether the type takes new entries, as its schema may
+/// (protocol version 16): 0, anyone appends, or 2, nobody does, and the type built from the
+/// definition holds the mode the one parsed from the schema holds. 1 names the contract owner,
+/// and nobody appends a private entry as an identity: it is refused on both routes.
+#[test]
+fn should_build_a_private_type_closed_to_new_entries_from_its_definition_as_from_its_schema() {
+    let latest = PlatformVersion::latest();
+    for (mode, expected) in [
+        (0, CreationRestrictionMode::NoRestrictions),
+        (2, CreationRestrictionMode::NoCreationAllowed),
+    ] {
+        let schema = private_note_schema_with_creation_mode(mode);
+        let parsed = from_schema(&schema, latest).expect("valid schema");
+        let definition =
+            DocumentTypeDefinition::try_from_schema(&schema, latest).expect("definition");
+        let typed = from_definition(&definition, latest)
+            .unwrap_or_else(|error| panic!("mode {mode}: {error}"));
+        assert_eq!(typed.creation_restriction_mode(), expected, "mode {mode}");
+        assert_eq!(
+            typed.creation_restriction_mode(),
+            parsed.creation_restriction_mode()
+        );
+        assert_eq!(private_buckets_of(&typed), 1);
+    }
+
+    let schema = private_note_schema_with_creation_mode(1);
+    let definition = DocumentTypeDefinition::try_from_schema(&schema, latest).expect("definition");
+    for error in [
+        from_definition(&definition, latest).expect_err("the contract owner appends no entry"),
+        from_schema(&schema, latest).expect_err("the contract owner appends no entry"),
+    ] {
+        assert!(
+            error
+                .to_string()
+                .contains("declares `creationRestrictionMode` 1"),
+            "{error}"
+        );
+    }
 }

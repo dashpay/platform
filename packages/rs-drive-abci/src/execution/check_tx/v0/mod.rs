@@ -874,7 +874,9 @@ mod tests {
             // type to register, without an index, and its definition's bytes
             // From protocol version 16 an identity signature also pays for hashing the
             // transition's signable bytes (+380_100 in fees).
-            28018604100
+            // and DashPay v4 closes `contactRequest` and `privateContactRequest` to new ones
+            // (`creationRestrictionMode` 2 in both definitions, +840 in fees)
+            28018604940
         );
 
         let check_result = platform
@@ -1582,7 +1584,9 @@ mod tests {
             // type to register, without an index, and its definition's bytes
             // From protocol version 16 an identity signature also pays for hashing the
             // transition's signable bytes (+760_200 in fees).
-            28037208200
+            // and DashPay v4 closes `contactRequest` and `privateContactRequest` to new ones
+            // (`creationRestrictionMode` 2 in both definitions, +1_680 in fees for the two)
+            28037209880
         );
 
         let check_result = platform
@@ -2347,7 +2351,9 @@ mod tests {
             // type to register, without an index, and its definition's bytes
             // From protocol version 16 an identity signature also pays for hashing the
             // transition's signable bytes (+380_100 in fees).
-            28018604100
+            // and DashPay v4 closes `contactRequest` and `privateContactRequest` to new ones
+            // (`creationRestrictionMode` 2 in both definitions, +840 in fees)
+            28018604940
         );
 
         platform
@@ -2466,7 +2472,9 @@ mod tests {
             // and stored
             // From protocol version 16 an identity signature also pays for hashing the
             // transition's signable bytes (+415_100 in fees).
-            33004094670
+            // and DashPay v4 closes `contactRequest` and `privateContactRequest` to new ones
+            // (`creationRestrictionMode` 2 in both definitions, read and stored: +960 in fees)
+            33004095630
         );
 
         let check_result = platform
