@@ -38,9 +38,11 @@ pub(super) struct StagedRow {
     pub(super) record_on_file: bool,
 }
 
-/// The key of the paying side of a tip: the 32-byte id of the paying identity,
-/// or the 4-byte big-endian number of the paying account. The lengths differ,
-/// so the two never collide.
+/// The stored form of a payer: the 32-byte id of the paying identity, or the
+/// 4-byte big-endian number of the paying account. The lengths differ, so the
+/// two never collide, and neither is [`ANY_PAYER`]. The tip send and review
+/// key their rows by the canonical source
+/// (`PlatformWallet::canonical_tip_source`), so one paying account has one key.
 pub(crate) fn payer_key(source: ShieldedTipSource) -> Vec<u8> {
     match source {
         ShieldedTipSource::Identity(identity_id) => identity_id.to_buffer().to_vec(),
@@ -68,38 +70,61 @@ const STAGED_TABLE: &str = "CREATE TABLE shielded_tip_staged_recipients (
     PRIMARY KEY (wallet_id, account_index, activity_id)
 )";
 
-/// Create the tables, or replace them when they have the layout of an
-/// unreleased build (keyed by wallet and label only, staged rows not tied to a
-/// record). That layout never shipped, so its rows are dropped, not migrated.
-pub(super) fn create_table(conn: &Connection) -> rusqlite::Result<()> {
-    for (table, ddl, required) in [
-        ("shielded_tip_recipients", CONFIRMED_TABLE, "payer"),
-        (
-            "shielded_tip_staged_recipients",
-            STAGED_TABLE,
-            "activity_id",
-        ),
-    ] {
-        let columns = conn
-            .prepare(&format!("PRAGMA table_info({table})"))?
+/// The payer of a confirmed row migrated from the shipped layout (v5.1), which
+/// kept one recipient per wallet and name whoever paid: a baseline every payer
+/// of the wallet compares against until its own confirmation for the name
+/// replaces it ([`confirmed`]). A real payer key is never empty.
+const ANY_PAYER: &[u8] = &[];
+
+/// Create the tables, bringing an older store to the current layout, in one
+/// transaction; a repeat open changes nothing.
+///
+/// - `shielded_tip_recipients` of the shipped layout (keyed by wallet and name,
+///   released in v5.1) is migrated, never dropped: each row is kept with the
+///   payer [`ANY_PAYER`].
+/// - `shielded_tip_staged_recipients` of an unreleased layout (not tied to a
+///   record) is dropped and recreated: it never shipped.
+pub(super) fn create_table(conn: &mut Connection) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
+    let columns = |table: &str| -> rusqlite::Result<Vec<String>> {
+        tx.prepare(&format!("PRAGMA table_info({table})"))?
             .query_map([], |row| row.get::<_, String>(1))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        if !columns.is_empty() && !columns.iter().any(|column| column == required) {
-            conn.execute(&format!("DROP TABLE {table}"), [])?;
-        }
-        conn.execute(
+            .collect()
+    };
+    let confirmed = columns("shielded_tip_recipients")?;
+    if !confirmed.is_empty() && !confirmed.iter().any(|column| column == "payer") {
+        tx.execute(
+            "ALTER TABLE shielded_tip_recipients RENAME TO shielded_tip_recipients_v1",
+            [],
+        )?;
+        tx.execute(CONFIRMED_TABLE, [])?;
+        tx.execute(
+            "INSERT INTO shielded_tip_recipients              (wallet_id, payer, label, identity_id, address)              SELECT wallet_id, ?1, label, identity_id, address FROM shielded_tip_recipients_v1",
+            params![ANY_PAYER],
+        )?;
+        tx.execute("DROP TABLE shielded_tip_recipients_v1", [])?;
+    }
+    let staged = columns("shielded_tip_staged_recipients")?;
+    if !staged.is_empty() && !staged.iter().any(|column| column == "activity_id") {
+        tx.execute("DROP TABLE shielded_tip_staged_recipients", [])?;
+    }
+    for ddl in [CONFIRMED_TABLE, STAGED_TABLE] {
+        tx.execute(
             &ddl.replacen("CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1),
             [],
         )?;
     }
-    conn.execute(
+    tx.execute(
         "CREATE INDEX IF NOT EXISTS shielded_tip_staged_by_name \
          ON shielded_tip_staged_recipients (wallet_id, payer, label)",
         [],
     )?;
-    Ok(())
+    tx.commit()
 }
 
+/// The recipient `payer` confirmed for `label` from `wallet_id`, or, when it
+/// confirmed none, the wallet-wide baseline migrated from the shipped layout
+/// ([`ANY_PAYER`]).
 pub(super) fn confirmed(
     conn: &Connection,
     wallet_id: WalletId,
@@ -108,8 +133,9 @@ pub(super) fn confirmed(
 ) -> rusqlite::Result<Option<(Vec<u8>, Vec<u8>)>> {
     conn.query_row(
         "SELECT identity_id, address FROM shielded_tip_recipients \
-         WHERE wallet_id = ?1 AND payer = ?2 AND label = ?3",
-        params![wallet_id.as_slice(), payer, label],
+         WHERE wallet_id = ?1 AND payer IN (?2, ?4) AND label = ?3 \
+         ORDER BY payer = ?4 LIMIT 1",
+        params![wallet_id.as_slice(), payer, label, ANY_PAYER],
         |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
     )
     .optional()

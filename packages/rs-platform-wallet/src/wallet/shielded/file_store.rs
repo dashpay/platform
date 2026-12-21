@@ -588,7 +588,7 @@ impl FileBackedShieldedStore {
         let conn = Self::open_tuned_connection(&path)?;
         let tree = ClientPersistentCommitmentTree::open(conn, max_checkpoints)
             .map_err(|e| FileShieldedStoreError::Storage(format!("open commitment tree: {e}")))?;
-        let pending_conn = Self::open_recovery_connection(&path)?;
+        let mut pending_conn = Self::open_recovery_connection(&path)?;
         pending_conn
             .execute(
                 "CREATE TABLE IF NOT EXISTS shielded_pending_spends (
@@ -688,7 +688,7 @@ impl FileBackedShieldedStore {
         super::token_pool::create_tables(&pending_conn).map_err(|e| {
             FileShieldedStoreError::Storage(format!("create token pool tables: {e}"))
         })?;
-        tip_recipients::create_table(&pending_conn).map_err(|e| {
+        tip_recipients::create_table(&mut pending_conn).map_err(|e| {
             FileShieldedStoreError::Storage(format!("create tip recipients table: {e}"))
         })?;
         let mut store = Self {
@@ -1088,14 +1088,17 @@ impl FileBackedShieldedStore {
         Ok(conn)
     }
 
-    /// Delete the record of `id`'s spend `activity_id` and decide the tip
-    /// recipient staged with it by whether the spend `executed`, in one
-    /// transaction ([`ShieldedStore::arm_tip_redrive`]).
+    /// Delete the record of `id`'s spend `activity_id` and, in the same
+    /// transaction, decide the tip recipient staged with it by `executed`:
+    /// `Some(true)` the spend's own transition executed, `Some(false)` it can
+    /// never execute, `None` neither is proven (its notes were seen spent,
+    /// which another transition may have done), so the staged row stays,
+    /// undecided ([`ShieldedStore::arm_tip_redrive`]).
     fn delete_redrive_row(
         &self,
         id: SubwalletId,
         activity_id: &[u8; 32],
-        executed: bool,
+        executed: Option<bool>,
     ) -> Result<(), FileShieldedStoreError> {
         let mut conn = self.pending_conn.lock().expect("pending_conn mutex");
         let tx = conn
@@ -1113,15 +1116,22 @@ impl FileBackedShieldedStore {
         .map_err(|e| {
             FileShieldedStoreError::Storage(format!("delete redrive row by activity: {e}"))
         })?;
-        tip_recipients::settle_spend(&tx, id, activity_id, executed)
-            .map_err(|e| FileShieldedStoreError::Storage(format!("settle tip recipient: {e}")))?;
+        if let Some(executed) = executed {
+            tip_recipients::settle_spend(&tx, id, activity_id, executed).map_err(|e| {
+                FileShieldedStoreError::Storage(format!("settle tip recipient: {e}"))
+            })?;
+        }
         tx.commit()
             .map_err(|e| FileShieldedStoreError::Storage(format!("commit redrive delete: {e}")))
     }
 
-    /// Delete `id`'s records of spends that consume `nullifier`, which can no
-    /// longer execute, and drop the tip recipients staged with them, in one
-    /// transaction.
+    /// Delete `id`'s records of spends that consume `nullifier`, released as
+    /// unable to execute, and, in the same transaction, drop the tip recipient
+    /// staged with each whose notes are all still unspent. A record with a
+    /// note seen spent may have executed (a delete of it that failed earlier
+    /// left it on file), so its staged recipient stays undecided, as does the
+    /// one of a record whose activity id does not read back: it then reviews
+    /// as possibly paid, never as free.
     fn delete_redrive_rows_containing(
         &self,
         id: SubwalletId,
@@ -1159,7 +1169,22 @@ impl FileBackedShieldedStore {
                     rusqlite::params![id.wallet_id.as_slice(), id.account_index, activity_id],
                 )
                 .map_err(|e| FileShieldedStoreError::Storage(format!("delete redrive row: {e}")))?;
-                if let Ok(activity_id) = <[u8; 32]>::try_from(activity_id.as_slice()) {
+                let Ok(activity_id) = <[u8; 32]>::try_from(activity_id.as_slice()) else {
+                    tracing::warn!(
+                        account = id.account_index,
+                        "a released spend's record has an activity id that does not read back; \
+                         a tip staged with it stays undecided"
+                    );
+                    continue;
+                };
+                let some_spent = self.subwallets.get(&id).is_some_and(|subwallet| {
+                    nullifiers
+                        .as_chunks::<32>()
+                        .0
+                        .iter()
+                        .any(|spent| subwallet.is_spent(spent))
+                });
+                if !some_spent {
                     tip_recipients::settle_spend(&tx, id, &activity_id, false).map_err(|e| {
                         FileShieldedStoreError::Storage(format!("drop tip recipient: {e}"))
                     })?;
@@ -1248,7 +1273,7 @@ impl ShieldedStore for FileBackedShieldedStore {
         };
         let outcome = sw.mark_spent(nullifier);
         for activity_id in &outcome.dropped_redrives {
-            if let Err(e) = self.delete_redrive_row(id, activity_id, true) {
+            if let Err(e) = self.delete_redrive_row(id, activity_id, None) {
                 tracing::warn!(
                     error = %e,
                     "redrive row deletion failed after mark_spent; a stale row may \
@@ -1703,7 +1728,7 @@ impl ShieldedStore for FileBackedShieldedStore {
         id: SubwalletId,
         activity_id: &[u8; 32],
     ) -> Result<(), Self::Error> {
-        self.delete_redrive_row(id, activity_id, true)?;
+        self.delete_redrive_row(id, activity_id, Some(true))?;
         if let Some(sw) = self.subwallets.get_mut(&id) {
             sw.clear_redrive(activity_id);
         }
@@ -1711,12 +1736,30 @@ impl ShieldedStore for FileBackedShieldedStore {
         Ok(())
     }
 
+    fn confirm_tip_of_executed_spend(
+        &mut self,
+        id: SubwalletId,
+        activity_id: &[u8; 32],
+    ) -> Result<(), Self::Error> {
+        let mut conn = self
+            .pending_conn
+            .lock()
+            .map_err(|e| FileShieldedStoreError::Storage(format!("pending_conn mutex: {e}")))?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| FileShieldedStoreError::Storage(format!("begin tip confirm: {e}")))?;
+        tip_recipients::settle_spend(&tx, id, activity_id, true)
+            .map_err(|e| FileShieldedStoreError::Storage(format!("confirm tip recipient: {e}")))?;
+        tx.commit()
+            .map_err(|e| FileShieldedStoreError::Storage(format!("commit tip confirm: {e}")))
+    }
+
     fn clear_unexecuted_redrive(
         &mut self,
         id: SubwalletId,
         activity_id: &[u8; 32],
     ) -> Result<(), Self::Error> {
-        self.delete_redrive_row(id, activity_id, false)?;
+        self.delete_redrive_row(id, activity_id, Some(false))?;
         if let Some(sw) = self.subwallets.get_mut(&id) {
             sw.clear_redrive(activity_id);
         }

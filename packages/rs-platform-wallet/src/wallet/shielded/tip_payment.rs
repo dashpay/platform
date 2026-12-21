@@ -491,17 +491,11 @@ impl PlatformWallet {
         label: &str,
         recipient: ShieldedTipRecipient,
     ) -> Result<ShieldedTipReview, PlatformWalletError> {
+        let payer = self.tip_payer_key(source).await?;
         let keys = self.bound_shielded_keys().await?;
         let store = coordinator.store().read().await;
         let keys = self.bound_shielded_keys_now().unwrap_or(keys);
-        let on_file = tip_name_on_file(
-            &store,
-            self.wallet_id(),
-            &payer_key(source),
-            label,
-            &keys,
-            &recipient,
-        )?;
+        let on_file = tip_name_on_file(&store, self.wallet_id(), &payer, label, &keys, &recipient)?;
         if coordinator.clear_in_progress() {
             return Err(PlatformWalletError::ShieldedNotBound);
         }
@@ -722,7 +716,7 @@ impl PlatformWallet {
                 ));
             }
             let stage = TipStage {
-                payer: payer_key(source),
+                payer: self.tip_payer_key(source).await?,
                 label: label.to_owned(),
                 recipient: (recipient.identity_id.to_buffer(), recipient.address),
             };
@@ -756,8 +750,10 @@ impl PlatformWallet {
     /// Settle the recipient `stage` names by the send's `result`. The store
     /// decides the staged recipient with the transfer's record
     /// ([`ShieldedStore::arm_tip_redrive`]); on success this confirms it once
-    /// more, in case the write that executed the record did not, so a success
-    /// is never returned while the tip's recipient is still staged. Every
+    /// more, in case the write that deleted the record did not, so a success
+    /// is never returned while the tip's recipient is still staged. One
+    /// already confirmed is not written again, so a failing write cannot turn
+    /// a settled tip into an unconfirmed one. Every
     /// failure is returned as it is: one that sent nothing had its staged row
     /// dropped with its record, or never staged one, and one that may have
     /// left the wallet keeps its record and its staged row for a shielded sync
@@ -774,10 +770,19 @@ impl PlatformWallet {
         result: Result<(), PlatformWalletError>,
     ) -> Result<(), PlatformWalletError> {
         result?;
-        coordinator
-            .store()
-            .write()
-            .await
+        let mut store = coordinator.store().write().await;
+        // Confirmed already, with the record's delete: nothing left to write,
+        // so nothing that could fail.
+        let settled = store
+            .staged_tip_recipients(self.wallet_id(), &stage.payer, &stage.label)
+            .is_ok_and(|staged| staged.is_empty())
+            && store
+                .confirmed_tip_recipient(self.wallet_id(), &stage.payer, &stage.label)
+                .is_ok_and(|confirmed| confirmed == Some(stage.recipient));
+        if settled {
+            return Ok(());
+        }
+        store
             .confirm_tip_recipient(
                 self.wallet_id(),
                 &stage.payer,
@@ -915,27 +920,60 @@ impl PlatformWallet {
             ShieldedTipSource::Identity(identity_id) => {
                 self.verified_identity_account(seed, &identity_id).await
             }
-            ShieldedTipSource::Account(account) if is_shielded_identity_account(account) => {
-                let wm = self.wallet_manager.read().await;
-                let info = wm.get_wallet_info(&self.wallet_id()).ok_or_else(|| {
-                    PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id()))
-                })?;
-                let occupant = info
-                    .identity_manager
-                    .wallet_identities
-                    .get(&self.wallet_id())
-                    .and_then(|slots| slots.get(&(account - SHIELDED_IDENTITY_ACCOUNT_BASE)));
-                match occupant {
+            ShieldedTipSource::Account(account) => {
+                match self.identity_account_occupant(account).await? {
                     Some(owner) => Err(PlatformWalletError::InvalidIdentityData(format!(
-                        "Account {account} is the shielded account of identity {}; send from \
-                         that identity instead",
-                        owner.identity.id()
+                        "Account {account} is the shielded account of identity {owner}; send \
+                         from that identity instead"
                     ))),
                     None => Ok(account),
                 }
             }
-            ShieldedTipSource::Account(account) => Ok(account),
         }
+    }
+
+    /// The identity of this wallet whose own shielded account `account` is,
+    /// or `None` for an ordinary account and for the identity account of a
+    /// slot that holds no identity.
+    async fn identity_account_occupant(
+        &self,
+        account: u32,
+    ) -> Result<Option<Identifier>, PlatformWalletError> {
+        if !is_shielded_identity_account(account) {
+            return Ok(None);
+        }
+        let wm = self.wallet_manager.read().await;
+        let info = wm
+            .get_wallet_info(&self.wallet_id())
+            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id())))?;
+        Ok(info
+            .identity_manager
+            .wallet_identities
+            .get(&self.wallet_id())
+            .and_then(|slots| slots.get(&(account - SHIELDED_IDENTITY_ACCOUNT_BASE)))
+            .map(|owner| owner.identity.id()))
+    }
+
+    /// The canonical form of the payer `source` names, under which its tips to
+    /// a name are kept and read: one key per paying account. The identity
+    /// account of a slot that holds a wallet identity is keyed as that
+    /// identity ([`ShieldedTipSource::Identity`]), however the caller named
+    /// it; every other account by its number. Reads wallet state only, no
+    /// seed: a review needs it too.
+    pub(crate) async fn tip_payer_key(
+        &self,
+        source: ShieldedTipSource,
+    ) -> Result<Vec<u8>, PlatformWalletError> {
+        let canonical = match source {
+            ShieldedTipSource::Account(account) => {
+                match self.identity_account_occupant(account).await? {
+                    Some(owner) => ShieldedTipSource::Identity(owner),
+                    None => source,
+                }
+            }
+            ShieldedTipSource::Identity(_) => source,
+        };
+        Ok(payer_key(canonical))
     }
 
     /// The viewing keys of the wallet's bound shielded accounts, or
