@@ -536,6 +536,11 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// take it on. The message is JSON (`outPoint`, `identityIndex`,
     /// `keyIds`); the typed case decodes it.
     case errorIdentityKeysNotDerivedAtSlot = 115
+    /// A transfer or withdrawal from Platform addresses given a fee limit
+    /// would keep more for its fee than the limit, the fee the user approved.
+    /// Refused before anything was signed: nothing was sent. The message is
+    /// JSON (`feeCredits`, `maxFeeCredits`); the typed case decodes it.
+    case errorAddressFeeAboveLimit = 116
 
     init(ffi: PlatformWalletFFIResultCode) {
         switch ffi {
@@ -733,6 +738,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorAssetLockRegistrationSlotMismatch
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_KEYS_NOT_DERIVED_AT_SLOT:
             self = .errorIdentityKeysNotDerivedAtSlot
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ADDRESS_FEE_ABOVE_LIMIT:
+            self = .errorAddressFeeAboveLimit
         default:
             self = .errorUnknown
         }
@@ -1131,6 +1138,13 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// one. Derive the keys at `identityIndex` again and resume the lock with
     /// them.
     case identityKeysNotDerivedAtSlot(outPoint: String, identityIndex: UInt32, keyIds: [UInt32], payment: PlatformPaymentClass? = nil)
+    /// A transfer or withdrawal from Platform addresses given a fee limit
+    /// (`maxFeeCredits`) would keep `feeCredits` for its fee, more than the
+    /// limit the user approved (code 116): the inputs Rust chose, or the
+    /// network's protocol version, changed since the fee was shown. Nothing
+    /// was signed or sent. Show `feeCredits` and, once the user accepts it,
+    /// send again with it as the limit.
+    case addressFeeAboveLimit(feeCredits: UInt64, maxFeeCredits: UInt64, payment: PlatformPaymentClass? = nil)
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than
     /// the one the tracked lock recorded when it was built. Nothing was
@@ -1669,6 +1683,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .pendingBatchResolution(_, let payment),
              .assetLockRegistrationSlotMismatch(_, _, _, let payment),
              .identityKeysNotDerivedAtSlot(_, _, _, let payment),
+             .addressFeeAboveLimit(_, _, let payment),
              .assetLockRecipientMismatch(_, let payment),
              .assetLockNotChainLocked(_, let payment),
              .invitationKeysAlreadyRegistered(_, _, let payment),
@@ -1799,6 +1814,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .pendingBatchResolution: return .errorPendingBatchResolution
         case .assetLockRegistrationSlotMismatch: return .errorAssetLockRegistrationSlotMismatch
         case .identityKeysNotDerivedAtSlot: return .errorIdentityKeysNotDerivedAtSlot
+        case .addressFeeAboveLimit: return .errorAddressFeeAboveLimit
         case .assetLockRecipientMismatch: return .errorAssetLockRecipientMismatch
         case .assetLockRecipientUnknown: return .errorAssetLockRecipientUnknown
         case .assetLockConsumptionUnknown: return .errorAssetLockConsumptionUnknown
@@ -1986,6 +2002,9 @@ public enum PlatformWalletError: LocalizedError, Equatable {
             return "The keys \(keys) are not the keys this wallet derives at identity slot "
                 + "\(identityIndex), the slot asset lock \(outPoint) registers. Derive the keys "
                 + "at that slot again and resume the lock with them."
+        case .addressFeeAboveLimit(let feeCredits, let maxFeeCredits, _):
+            return "The fee would be up to \(feeCredits) credits, above the approved "
+                + "\(maxFeeCredits) credits."
         case .insufficientIdentityCredits(let identityId, let required, let available, _):
             return "Identity \(identityId) has \(available) credits but \(required) are required."
         case .invitationKeysAlreadyRegistered(let identityId, _, _):
@@ -2142,6 +2161,15 @@ public enum PlatformWalletError: LocalizedError, Equatable {
                 self = .identityKeysNotDerivedAtSlot(
                     outPoint: d.outPoint, identityIndex: d.identityIndex, keyIds: d.keyIds,
                     payment: payment)
+            } else {
+                self = .unknown(detail, payment: payment)
+            }
+        case .errorAddressFeeAboveLimit:
+            // JSON detail, decoded like code 94: a malformed payload degrades
+            // to `.unknown(detail)` rather than trapping.
+            if let d = AddressFeeDetail.decode(detail) {
+                self = .addressFeeAboveLimit(
+                    feeCredits: d.feeCredits, maxFeeCredits: d.maxFeeCredits, payment: payment)
             } else {
                 self = .unknown(detail, payment: payment)
             }
@@ -2446,6 +2474,18 @@ private struct IdentityKeysNotDerivedAtSlotDetail: Decodable {
     static func decode(_ message: String?) -> IdentityKeysNotDerivedAtSlotDetail? {
         guard let data = message?.data(using: .utf8) else { return nil }
         return try? JSONDecoder().decode(IdentityKeysNotDerivedAtSlotDetail.self, from: data)
+    }
+}
+
+/// Decoder for the JSON detail FFI result code 116 puts in the result
+/// `message`: `{"feeCredits":<u64>,"maxFeeCredits":<u64>}`.
+private struct AddressFeeDetail: Decodable {
+    let feeCredits: UInt64
+    let maxFeeCredits: UInt64
+
+    static func decode(_ message: String?) -> AddressFeeDetail? {
+        guard let data = message?.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(AddressFeeDetail.self, from: data)
     }
 }
 
