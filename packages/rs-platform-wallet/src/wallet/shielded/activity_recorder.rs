@@ -1,5 +1,7 @@
 //! Live activity recording for the six shielded operation paths.
 
+use std::collections::BTreeMap;
+
 use dash_sdk::platform::shielded::{try_decrypt_note, try_recover_outgoing_note};
 use dash_sdk::query_types::ShieldedEncryptedNote;
 use grovedb_commitment_tree::{ExtractedNoteCommitment, PaymentAddress};
@@ -131,7 +133,7 @@ pub(super) struct PaidShieldRecord<'a> {
 /// ([`super::operations::shield_to`]), and a restore's scan derives the same row from the
 /// recovered output. `None` when no account sees any output.
 pub(super) fn classify_paid_shield<'a>(
-    accounts: &'a std::collections::BTreeMap<u32, AccountViewingKeys>,
+    accounts: &'a BTreeMap<u32, AccountViewingKeys>,
     actions: &[SerializedAction],
     own_kind: ShieldedActivityKind,
 ) -> Option<PaidShieldRecord<'a>> {
