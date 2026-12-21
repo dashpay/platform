@@ -159,7 +159,12 @@ pub struct MasternodeWithdrawalRequest {
     pub destination: Option<DashAddress>,
 }
 
-/// Mirror Drive's withdrawal transformer when the owner signs without an output script.
+const DRIVE_FALLBACK_WINDOW: usize = 5;
+
+/// Mirror `IdentityCreditWithdrawalTransitionActionV0::try_from_identity_credit_withdrawal_v1`
+/// for an owner withdrawal without an output script. Through protocol version 15,
+/// `KeyRequestType::RecentWithdrawalKeys` reads one key, then a bounded fallback
+/// window only if the first key is disabled.
 pub(crate) fn drive_payout_script(identity: &Identity) -> Option<CoreScript> {
     // RecentWithdrawalKeys reads the TRANSFER tree in descending byte order.
     // Varint key IDs stop sorting numerically after 255.
@@ -172,8 +177,8 @@ pub(crate) fn drive_payout_script(identity: &Identity) -> Option<CoreScript> {
     let mut keys = keys.into_iter();
     let first = keys.next()?;
     let key = if first.is_disabled() {
-        // Drive puts just the next five results into a BTreeMap keyed by numeric ID.
-        keys.take(5)
+        // Drive puts the fallback results into a BTreeMap keyed by numeric ID.
+        keys.take(DRIVE_FALLBACK_WINDOW)
             .filter(|key| !key.is_disabled())
             .max_by_key(|key| key.id())?
     } else {
