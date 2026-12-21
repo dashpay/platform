@@ -923,24 +923,6 @@ impl TrackedMasternodes {
 
         let signer = RawSecretCoreSigner::from_bytes(secret)?;
         let key_hash = signer.public_key_hash160();
-        // Once the owner identity has been read, a missing key is Platform's answer: a refresh
-        // cannot supply it.
-        let owner_fetched = tracked
-            .snapshot
-            .platform
-            .as_ref()
-            .is_some_and(PlatformKeySnapshot::owner_fetched);
-        let missing = |key: &str, unread: &str| {
-            if owner_fetched {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "the masternode's owner identity has no enabled {key} on Platform"
-                ))
-            } else {
-                PlatformWalletError::InvalidParameter(format!(
-                    "the masternode's {unread} isn't known yet — refresh the node first"
-                ))
-            }
-        };
 
         let (signing_key, expected, destination) = match role {
             MasternodeKeyRole::Owner => {
@@ -951,15 +933,35 @@ impl TrackedMasternodes {
                             .to_string(),
                     ));
                 }
-                let expected = reference
-                    .owner_key_hash
-                    .ok_or_else(|| missing("owner key", "owner key"))?;
+                let expected = reference.owner_key_hash.ok_or_else(|| {
+                    // Once the owner identity has been read, a missing owner key is Platform's
+                    // answer: a refresh cannot supply it.
+                    let owner_fetched = tracked
+                        .snapshot
+                        .platform
+                        .as_ref()
+                        .is_some_and(PlatformKeySnapshot::owner_fetched);
+                    if owner_fetched {
+                        PlatformWalletError::InvalidIdentityData(
+                            "the masternode's owner identity has no enabled owner key on Platform"
+                                .to_string(),
+                        )
+                    } else {
+                        PlatformWalletError::InvalidParameter(
+                            "the masternode's owner key isn't known yet — refresh the node first"
+                                .to_string(),
+                        )
+                    }
+                })?;
                 (MasternodeWithdrawalKey::Owner, expected, None)
             }
             MasternodeKeyRole::OwnerPayout => {
-                let expected = reference
-                    .payout_key_hash
-                    .ok_or_else(|| missing("P2PKH payout key", "payout address"))?;
+                let expected = reference.payout_key_hash.ok_or_else(|| {
+                    PlatformWalletError::InvalidParameter(
+                        "the masternode's payout address isn't known yet — refresh the node first"
+                            .to_string(),
+                    )
+                })?;
                 let destination_text = match destination {
                     Some(text) => text,
                     None => p2pkh_address(&expected, network),

@@ -663,11 +663,10 @@ async fn should_refuse_a_tracked_owner_withdrawal_without_a_registered_payout() 
     }
 }
 
-/// A key the owner identity lacks is refused as such once that identity has been read; a refresh
-/// is asked for only while it has not been.
+/// An owner key the owner identity lacks is refused as such once that identity has been read; a
+/// refresh is asked for only while it has not been. The payout refusal stays a parameter error.
 #[tokio::test]
-async fn should_refuse_a_withdrawal_key_the_read_owner_identity_lacks_without_asking_for_a_refresh()
-{
+async fn should_refuse_an_owner_key_the_read_owner_identity_lacks_without_asking_for_a_refresh() {
     let secret = [0x42; 32];
     let (manager, _) =
         test_platform_wallet_manager_on(mock_testnet(), Arc::new(NoopTestPersister)).await;
@@ -698,13 +697,11 @@ async fn should_refuse_a_withdrawal_key_the_read_owner_identity_lacks_without_as
         .write()
         .unwrap()
         .insert([7u8; 32], read);
-    for (role, key) in [
-        (MasternodeKeyRole::Owner, "owner key"),
-        (MasternodeKeyRole::OwnerPayout, "payout key"),
-    ] {
-        assert_matches!(withdraw(role).await, Err(PlatformWalletError::InvalidIdentityData(message))
-            if message.contains(key) && !message.contains("refresh"));
-    }
+    assert_matches!(withdraw(MasternodeKeyRole::Owner).await, Err(PlatformWalletError::InvalidIdentityData(message))
+        if message.contains("owner key") && !message.contains("refresh"));
+    // The payout refusal keeps its parameter error (FFI `ErrorInvalidParameter`) and wording.
+    assert_matches!(withdraw(MasternodeKeyRole::OwnerPayout).await, Err(PlatformWalletError::InvalidParameter(message))
+        if message == "the masternode's payout address isn't known yet — refresh the node first");
 }
 
 fn owner_identity(id: u32, hash: [u8; 20], disabled: bool) -> Identity {
