@@ -277,11 +277,14 @@ public struct StateTransitionEvent: Sendable, Equatable {
     public let blockTimeMs: UInt64
     /// The protocol version the block executed under.
     public let protocolVersion: UInt32
-    /// SHA-256 of the transition as committed (its Tenderdash hash), 32 bytes, computed by the
-    /// Rust SDK.
+    /// SHA-256 of the transition as the block holds it (its Tenderdash hash), 32 bytes,
+    /// computed by the Rust SDK. Not always the hash of ``stateTransition``.
     public let stateTransitionHash: Data
     /// The transition, serialized as `StateTransition::serialize_to_bytes` writes it (the
-    /// tagged form ``ManagedPlatformWallet/parseStateTransition(_:)`` reads).
+    /// tagged form ``ManagedPlatformWallet/parseStateTransition(_:)`` reads). The Rust SDK
+    /// writes it from the decoded transition, so these are not always the block's bytes (a
+    /// block can hold a transition apart from its signatures): do not expect their SHA-256
+    /// to equal ``stateTransitionHash``.
     public let stateTransition: Data
     /// Indexes, in the filters the subscription was opened with, of the filters the node
     /// matched. The node's word, which no proof covers.

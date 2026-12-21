@@ -35,15 +35,16 @@ struct TestSource {
 
 impl EventSource for TestSource {
     fn next_event(&mut self) -> NextEvent<'_> {
-        if let Some(event) = self.events.pop_front() {
-            if let Ok(SubscriptionEvent::Checkpoint { block_height }) = &event {
-                self.resume_height = block_height + 1;
-            }
-            return Box::pin(std::future::ready(event));
-        }
-        let waiting = self.waiting.clone();
+        // Nothing is taken until the future is polled, as with the SDK's subscription: a
+        // future dropped unpolled has consumed nothing.
         Box::pin(async move {
-            let _ = waiting.send(());
+            if let Some(event) = self.events.pop_front() {
+                if let Ok(SubscriptionEvent::Checkpoint { block_height }) = &event {
+                    self.resume_height = block_height + 1;
+                }
+                return event;
+            }
+            let _ = self.waiting.send(());
             std::future::pending().await
         })
     }
@@ -273,9 +274,61 @@ fn should_cancel_before_any_next() {
         DashSDKSubscriptionEventKind::SubscriptionEventKindCancelled
     );
     assert_eq!(resume_height_of(opened.handle), 3);
-    assert!(!opened.dropped.load(Ordering::SeqCst));
     unsafe { dash_sdk_subscription_destroy(opened.handle) };
     assert!(opened.dropped.load(Ordering::SeqCst));
+}
+
+#[test]
+fn should_close_the_streams_of_an_idle_subscription_when_it_is_cancelled() {
+    let opened = open_test_source(
+        vec![Ok(SubscriptionEvent::Checkpoint { block_height: 8 })],
+        3,
+    );
+    assert_eq!(
+        kind_of(unsafe { dash_sdk_subscription_next(opened.handle) }),
+        DashSDKSubscriptionEventKind::SubscriptionEventKindCheckpoint
+    );
+    assert!(!opened.dropped.load(Ordering::SeqCst));
+
+    // No read is in progress: the cancel itself drops the source, and its streams with it.
+    unsafe { dash_sdk_subscription_cancel(opened.handle) };
+    assert!(opened.dropped.load(Ordering::SeqCst));
+    // The handle lives on for its resume height.
+    assert_eq!(resume_height_of(opened.handle), 9);
+    assert_eq!(
+        kind_of(unsafe { dash_sdk_subscription_next(opened.handle) }),
+        DashSDKSubscriptionEventKind::SubscriptionEventKindCancelled
+    );
+    unsafe { dash_sdk_subscription_destroy(opened.handle) };
+}
+
+#[test]
+fn should_not_disturb_a_read_when_the_resume_height_is_read_at_the_same_time() {
+    let events = (0..2_000)
+        .map(|block_height| Ok(SubscriptionEvent::Checkpoint { block_height }))
+        .collect();
+    let opened = open_test_source(events, 0);
+    let handle = SendHandle(opened.handle);
+    let reading = Arc::new(AtomicBool::new(true));
+    let poller = {
+        let reading = Arc::clone(&reading);
+        thread::spawn(move || {
+            while reading.load(Ordering::SeqCst) {
+                resume_height_of(handle.get());
+            }
+        })
+    };
+    // Reading the height never takes what a read needs: no read is refused as concurrent.
+    for _ in 0..2_000 {
+        assert_eq!(
+            kind_of(unsafe { dash_sdk_subscription_next(opened.handle) }),
+            DashSDKSubscriptionEventKind::SubscriptionEventKindCheckpoint
+        );
+    }
+    reading.store(false, Ordering::SeqCst);
+    poller.join().expect("the poller ends");
+    assert_eq!(resume_height_of(opened.handle), 2_000);
+    unsafe { dash_sdk_subscription_destroy(opened.handle) };
 }
 
 #[test]
