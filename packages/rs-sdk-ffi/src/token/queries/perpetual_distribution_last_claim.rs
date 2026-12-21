@@ -81,12 +81,7 @@ pub unsafe extern "C" fn dash_sdk_token_get_perpetual_distribution_last_claim(
 
         let last_claim = RewardDistributionMoment::fetch(&wrapper.sdk, query)
             .await
-            .map_err(|e| {
-                FFIError::InternalError(format!(
-                    "Failed to fetch token perpetual distribution last claim: {}",
-                    e
-                ))
-            })?;
+            .map_err(FFIError::from)?;
 
         // Convert RewardDistributionMoment to JSON
         Ok(last_claim.map(|moment| match moment {
@@ -129,7 +124,16 @@ mod tests {
     use crate::DashSDKResultDataType;
     use dash_context_provider::{ContractSource, SpvContextProvider};
     use dash_sdk::dpp::dashcore::Network;
+    use dash_sdk::dpp::data_contract::associated_token::token_configuration::accessors::v0::TokenConfigurationV0Getters;
     use dash_sdk::dpp::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
+    use dash_sdk::dpp::data_contract::associated_token::token_distribution_rules::accessors::v0::TokenDistributionRulesV0Setters;
+    use dash_sdk::dpp::data_contract::associated_token::token_perpetual_distribution::distribution_function::DistributionFunction;
+    use dash_sdk::dpp::data_contract::associated_token::token_perpetual_distribution::distribution_recipient::TokenDistributionRecipient;
+    use dash_sdk::dpp::data_contract::associated_token::token_perpetual_distribution::reward_distribution_type::RewardDistributionType;
+    use dash_sdk::dpp::data_contract::associated_token::token_perpetual_distribution::v0::TokenPerpetualDistributionV0;
+    use dash_sdk::dpp::data_contract::associated_token::token_perpetual_distribution::TokenPerpetualDistribution;
+    use dash_sdk::dpp::tokens::contract_info::TokenContractInfo;
+    use crate::DashSDKErrorCode;
     use dash_sdk::dpp::data_contract::TokenConfiguration;
     use dash_sdk::platform::query::TokenLastClaimQuery;
     use rs_sdk_trusted_context_provider::LocalContextResolver;
@@ -145,12 +149,22 @@ mod tests {
     /// A mock SDK handle whose provider serves the token's configuration, as one holding its
     /// contract does, and that answers the last claim with `claim`.
     fn handle_answering(claim: Option<RewardDistributionMoment>) -> *mut SDKHandle {
+        let mut configuration =
+            TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive());
+        configuration
+            .distribution_rules_mut()
+            .set_perpetual_distribution(Some(TokenPerpetualDistribution::V0(
+                TokenPerpetualDistributionV0 {
+                    distribution_type: RewardDistributionType::BlockBasedDistribution {
+                        interval: 10,
+                        function: DistributionFunction::FixedAmount { amount: 100 },
+                    },
+                    distribution_recipient: TokenDistributionRecipient::ContractOwner,
+                },
+            )));
         let mut wrapper = Box::new(SDKWrapper::new_mock());
         let resolver = Arc::new(LocalContextResolver::new());
-        resolver.add_known_token_configuration(
-            Identifier::new(TOKEN_ID),
-            TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive()),
-        );
+        resolver.add_known_token_configuration(Identifier::new(TOKEN_ID), configuration);
         let provider =
             SpvContextProvider::new(resolver as Arc<dyn ContractSource>, Network::Mainnet);
         wrapper
@@ -215,6 +229,40 @@ mod tests {
                 json,
                 r#"{"type":"block_based","timestamp_ms":0,"block_height":815010}"#
             );
+        }
+        destroy_mock_sdk_handle(handle);
+    }
+
+    /// A token the network does not have is reported as not found, the code a proved absence
+    /// gets, not as an internal error.
+    #[test]
+    fn should_report_a_missing_token_as_not_found() {
+        let mut wrapper = Box::new(SDKWrapper::new_mock());
+        let provider = SpvContextProvider::new(
+            Arc::new(LocalContextResolver::new()) as Arc<dyn ContractSource>,
+            Network::Mainnet,
+        );
+        wrapper
+            .sdk
+            .set_context_provider(provider)
+            .expect("the provider states no requirements");
+        let setup_runtime = tokio::runtime::Runtime::new().expect("create setup runtime");
+        setup_runtime.block_on(async {
+            wrapper
+                .sdk
+                .mock()
+                .expect_fetch::<TokenContractInfo, _>(Identifier::new(TOKEN_ID), None)
+                .await
+                .expect("register the contract info expectation");
+        });
+        drop(setup_runtime);
+        let handle = Box::into_raw(wrapper) as *mut SDKHandle;
+        unsafe {
+            let result = last_claim(handle);
+            assert!(result.data.is_null());
+            assert!(!result.error.is_null(), "a missing token is refused");
+            assert_eq!((*result.error).code, DashSDKErrorCode::NotFound);
+            crate::dash_sdk_error_free(result.error);
         }
         destroy_mock_sdk_handle(handle);
     }
