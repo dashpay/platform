@@ -469,18 +469,14 @@ impl Sdk {
 #[cfg(all(test, feature = "mocks"))]
 mod tests {
     use super::*;
-    use crate::platform::transition::broadcast::BroadcastStateTransition;
+    use crate::platform::transition::broadcast::{default_wait_request, BroadcastStateTransition};
     use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
-    use crate::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
     use crate::platform::transition::put_settings::PutSettings;
     use crate::SdkBuilder;
     use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
-        self, wait_for_state_transition_result_response_v0, WaitForStateTransitionResultResponseV0,
+        self, wait_for_state_transition_result_response_v1, WaitForStateTransitionResultResponseV1,
     };
-    use dapi_grpc::platform::v0::{
-        StateTransitionBroadcastError as StateTransitionBroadcastErrorProto,
-        WaitForStateTransitionResultResponse,
-    };
+    use dapi_grpc::platform::v0::WaitForStateTransitionResultResponse;
     use dpp::consensus::state::emergency_switch::state_transition_refused_by_emergency_switch_error::StateTransitionRefusedByEmergencySwitchError;
     use dpp::serialization::PlatformSerializableWithPlatformVersion;
     use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
@@ -728,16 +724,18 @@ mod tests {
             EmergencySwitch::KeyTypeEcdsaSecp256k1,
             Some(1_800_003_600_000),
         ));
+        // From protocol version 16 the wait is version 1
         let result = WaitForStateTransitionResultResponse {
-            version: Some(wait_for_state_transition_result_response::Version::V0(
-                WaitForStateTransitionResultResponseV0 {
-                    result: Some(wait_for_state_transition_result_response_v0::Result::Error(
-                        StateTransitionBroadcastErrorProto {
+            version: Some(wait_for_state_transition_result_response::Version::V1(
+                WaitForStateTransitionResultResponseV1 {
+                    result: Some(wait_for_state_transition_result_response_v1::Result::Error(
+                        wait_for_state_transition_result_response_v1::Error {
                             code: 41400,
                             message: "refused by an emergency switch".to_string(),
                             data: refusal
                                 .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
                                 .expect("expected the refusal to serialize"),
+                            item_index: None,
                         },
                     )),
                     metadata: Some(ResponseMetadata::default()),
@@ -749,9 +747,12 @@ mod tests {
             .lock()
             .await
             .expect(
-                &transition
-                    .wait_for_state_transition_result_request()
-                    .expect("expected a wait request"),
+                &default_wait_request(
+                    transition
+                        .transaction_id()
+                        .expect("expected a transaction id"),
+                    sdk.version(),
+                ),
                 &Ok(ExecutionResponse {
                     inner: result,
                     address: "http://127.0.0.1:9000".parse().expect("an address"),

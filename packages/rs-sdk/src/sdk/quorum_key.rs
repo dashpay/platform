@@ -2,9 +2,16 @@
 
 use super::{verifier_version, ProofResponseMetadata, Sdk};
 use crate::Error;
-use dapi_grpc::platform::v0::{Proof, ResponseMetadata};
+use dapi_grpc::platform::v0::{
+    BroadcastStateTransitionRequest, Proof, ResponseMetadata, WaitForStateTransitionResultResponse,
+};
 use dash_context_provider::{ContextProvider, ContextProviderError};
-use drive_proof_verifier::FromProof;
+use drive_proof_verifier::{
+    verify_state_transition_result_around_block, FromProof, StateTransitionResultAroundBlock,
+};
+
+/// The method name a wait's answer is accepted under.
+const WAIT_METHOD: &str = "wait_for_state_transition_result";
 
 /// How verifying a response, with quorum keys fetched as needed, ended without a result.
 pub(crate) enum KeyFetchFailure {
@@ -187,6 +194,45 @@ impl Sdk {
             }
             Err(KeyFetchFailure::Refused(error)) => Err(self
                 .classify_refused_answer(*error, method_name, Some(&metadata), arrival)
+                .await),
+            Err(KeyFetchFailure::Decided(error)) => Err(*error),
+        }
+    }
+
+    /// Verify a wait's answer for `request`, and the state before the answer's block when the
+    /// answer carries it ([`verify_state_transition_result_around_block`]), fetching the key of
+    /// a quorum the provider has not cached, as [`Self::verify_fetching_quorum_key`] does.
+    ///
+    /// A state before the block that does not verify fails the answer as a whole, as a proof
+    /// of the answer's own block that does not verify does: the after side is never returned
+    /// alone. An answer without one, or with one this build has no reader for, verifies as the
+    /// answer's own proof does.
+    pub(crate) async fn verify_wait_fetching_quorum_keys(
+        &self,
+        request: BroadcastStateTransitionRequest,
+        response: WaitForStateTransitionResultResponse,
+        provider: &dyn ContextProvider,
+    ) -> Result<StateTransitionResultAroundBlock, Error> {
+        let metadata = response.response_metadata()?.clone();
+        let version = verifier_version(self.version(), metadata.protocol_version);
+        let arrival = self.metadata_arrival();
+        let verify = move || {
+            verify_state_transition_result_around_block(
+                request.clone(),
+                response.clone(),
+                provider,
+                version,
+            )
+        };
+
+        // The block and the block before it can be signed by two quorums
+        match verify_fetching_quorum_keys(provider, 2, verify).await {
+            Ok(verified) => {
+                self.accept_verified_metadata(WAIT_METHOD, &verified.metadata, Some(arrival))?;
+                Ok(verified)
+            }
+            Err(KeyFetchFailure::Refused(error)) => Err(self
+                .classify_refused_answer(*error, WAIT_METHOD, Some(&metadata), arrival)
                 .await),
             Err(KeyFetchFailure::Decided(error)) => Err(*error),
         }

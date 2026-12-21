@@ -232,6 +232,8 @@ impl From<PutSettingsInput> for PutSettings {
             user_fee_increase: input.user_fee_increase,
             identity_nonce_stale_time_s: input.identity_nonce_stale_time_s,
             state_transition_creation_options,
+            // The default: from protocol version 16 a wait asks for the state before the block
+            prove_state_before_block: None,
         }
     }
 }

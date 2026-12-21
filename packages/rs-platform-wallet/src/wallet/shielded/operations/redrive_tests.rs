@@ -9,6 +9,7 @@ use crate::{
         },
     },
 };
+use dash_sdk::platform::transition::broadcast::default_wait_request;
 use dash_sdk::{
     dapi_client::DapiClientError,
     platform::transition::broadcast_request::BroadcastRequestForStateTransition,
@@ -2936,9 +2937,8 @@ async fn should_report_inputs_consumed_only_from_reads_at_the_node_holding_the_c
         let reads = sdk.mock().request_count(&outcome_read).await;
         if !known {
             assert_eq!(reads, 0);
-            let result_wait = transition
-                .wait_for_state_transition_result_request()
-                .unwrap();
+            let result_wait =
+                default_wait_request(transition.transaction_id().unwrap(), sdk.version());
             assert_eq!(sdk.mock().request_count(&result_wait).await, 0);
             let identity_read: dash_sdk::platform::types::identity::IdentityRequest =
                 dash_sdk::platform::Query::query(

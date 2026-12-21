@@ -36,7 +36,7 @@ use drive::drive::Drive;
 
 /// The verified state of a state transition's keys at the block before the one the node reports
 /// executed the transition.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct StateBeforeBlock {
     /// The state of the keys in that block: `VerifiedBalanceTransfer` for a credit transfer,
     /// `VerifiedPartialIdentity` for a top-up or a credit withdrawal, where a balance that did
@@ -66,7 +66,7 @@ pub struct StateBeforeBlock {
 }
 
 /// What a wait's response says about the state before the transition's block.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub enum StateBeforeBlockVerification {
     /// The response carries no state before the block: the client did not ask for it, or the
     /// node was not asked before the transition's block was finalized, or did not prove it.

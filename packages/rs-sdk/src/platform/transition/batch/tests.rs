@@ -5,9 +5,9 @@ use crate::platform::emergency_switches::{
     EmergencySwitch, EmergencySwitchStatus, EmergencySwitchStatuses, EmergencySwitchStatusesQuery,
 };
 use crate::platform::transition::broadcast::retry_tests::{retrying_broadcast, Attempt};
-use crate::platform::transition::broadcast::{batch_broadcast_error, BroadcastStateTransition, StateTransitionWaitResult, WaitPolicy};
+use crate::platform::transition::broadcast::{batch_broadcast_error, default_wait_request, BroadcastStateTransition, StateBeforeBlockVerification, StateTransitionResultAroundBlock, StateTransitionWaitResult, WaitPolicy};
 use crate::platform::transition::broadcast_request::{
-    decode_submission, sign_identity_transition, BroadcastRequestForStateTransition,
+    decode_submission, sign_identity_transition, wait_request, BroadcastRequestForStateTransition,
     TransitionSubmission,
 };
 use crate::platform::transition::identity_intent::IdentityTransitionIntent;
@@ -933,7 +933,7 @@ async fn answer(sdk: &Sdk, attempt: &BatchAttempt, wait: WaitForStateTransitionR
     sdk.mock_dapi()
         .lock()
         .await
-        .expect(&submission.wait_request_v1(), &Ok(response(wire)))
+        .expect(&submission.wait_request_v1(true), &Ok(response(wire)))
         .unwrap();
 }
 
@@ -1297,13 +1297,14 @@ async fn wait_for_snapshot(
                 };
                 assert!(matches!(result.result, Some(WaitResult::Proof(_))));
                 assert!(result.transaction_receipt.is_none());
-                Ok((
-                    StateTransitionProofOutcome::affected_state(
+                Ok(StateTransitionResultAroundBlock {
+                    outcome: StateTransitionProofOutcome::affected_state(
                         StateTransitionProofResult::VerifiedBatchFinalState(snapshot()),
                     )
                     .with_owner_balance(Some(456)),
-                    result.metadata.unwrap(),
-                ))
+                    metadata: result.metadata.unwrap(),
+                    state_before_block: StateBeforeBlockVerification::NotInResponse,
+                })
             },
         )
         .await
@@ -1312,7 +1313,7 @@ async fn wait_for_snapshot(
         sdk.mock_dapi()
             .lock()
             .await
-            .request_count(&submission.wait_request_v1()),
+            .request_count(&submission.wait_request_v1(true)),
         1
     );
 
@@ -1958,7 +1959,7 @@ async fn should_sign_a_transfer_for_the_selected_form_and_bind_wait_to_transacti
     let wait = split.wait_for_state_transition_result_request().unwrap();
     assert_eq!(
         wait,
-        TransitionSubmission::from_request(&joined, request).wait_request()
+        wait_request(TransitionSubmission::from_request(&joined, request).id())
     );
     assert_eq!(
         sign_identity_transition(unsigned.clone(), &key, &signer, Some(0), &version)
@@ -2088,7 +2089,7 @@ async fn should_broadcast_the_signed_transfer_and_wait_for_its_exact_id() {
             .await
             .unwrap();
         let request = raw.broadcast_request_for_state_transition().unwrap();
-        let wait = raw.wait_for_state_transition_result_request().unwrap();
+        let wait = default_wait_request(raw.id(), sdk.version());
         {
             let mut dapi = sdk.mock_dapi().lock().await;
             dapi.expect(&request, &Ok(response(BroadcastStateTransitionResponse {})))
@@ -2353,9 +2354,8 @@ async fn should_only_resign_a_transfer_after_a_definite_witness_refusal() {
                 .unwrap();
         let first = split.broadcast_request_for_state_transition().unwrap();
         let fallback = legacy.broadcast_request_for_state_transition().unwrap();
-        let wait = if uncertain { &split } else { &legacy }
-            .wait_for_state_transition_result_request()
-            .unwrap();
+        let wait =
+            default_wait_request(if uncertain { &split } else { &legacy }.id(), sdk.version());
         {
             let mut dapi = sdk.mock_dapi().lock().await;
             dapi.expect(&first, &Err(witness_refusal(uncertain)))
@@ -2425,7 +2425,7 @@ async fn should_retain_single_signature_fallback_persistence_and_admission_acros
     assert_ne!(fallback.id(), intent.first_attempt().id());
     assert_eq!(fallback.form(), StateTransitionForm::Legacy);
     let request = fallback.broadcast_request_for_state_transition().unwrap();
-    let wait = fallback.wait_for_state_transition_result_request().unwrap();
+    let wait = default_wait_request(fallback.id(), sdk.version());
     {
         let mut dapi = sdk.mock_dapi().lock().await;
         assert_eq!(dapi.request_count(&first), 1);
@@ -2505,7 +2505,8 @@ async fn should_discover_the_codec_before_replaying_a_retained_split_pair() {
         .await
         .unwrap();
     let request = raw.broadcast_request_for_state_transition().unwrap();
-    let wait = raw.wait_for_state_transition_result_request().unwrap();
+    // The replay waits at the version it discovers
+    let wait = default_wait_request(raw.id(), &TEST_PLATFORM_V8);
     enum Replay {
         Broadcast,
         Wait,

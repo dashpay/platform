@@ -1,5 +1,6 @@
 use crate::error::WasmSdkErrorKind;
 use crate::sdk::WasmSdk;
+use crate::state_transitions::wait_test_support::sdk_wait;
 use dapi_grpc::platform::v0::{
     get_recent_state_transition_status_request::{
         GetRecentStateTransitionStatusRequestV0, Version as StatusRequestVersion,
@@ -30,7 +31,7 @@ use dash_sdk::dpp::state_transition::proof_result::{
 };
 use dash_sdk::dpp::state_transition::StateTransition;
 use dash_sdk::dpp::version::PlatformVersion;
-use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
+use dash_sdk::platform::transition::broadcast::{default_wait_request, BroadcastStateTransition};
 use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
 use dash_sdk::platform::transition::identity_intent::IdentityTransitionIntent;
 use dash_sdk::platform::types::epoch::EpochQuery;
@@ -209,7 +210,8 @@ async fn should_discover_split_codec_before_preparing_a_raw_wait() {
         .unwrap();
     let raw = intent.first_attempt();
     let broadcast = raw.broadcast_request_for_state_transition().unwrap();
-    let wait = raw.wait_for_state_transition_result_request().unwrap();
+    // The wait the SDK sends once it has discovered the version
+    let wait = default_wait_request(raw.id(), discovered);
     let directory = tempfile::tempdir().unwrap();
     let address = "http://127.0.0.1:9000"
         .parse::<rs_dapi_client::Address>()
@@ -408,13 +410,20 @@ fn fixture(execution_proved: bool, failure: Failure, mutate: impl FnOnce(&mut Pr
     let broadcast = transition
         .broadcast_request_for_state_transition()
         .expect("broadcast request");
-    let wait = transition
+    let recorded_wait = transition
         .wait_for_state_transition_result_request()
         .expect("proof wait request");
     assert_eq!(broadcast.encode_to_vec(), case.broadcast_request_bytes);
-    assert_eq!(wait.encode_to_vec(), case.wait_request_bytes);
+    assert_eq!(recorded_wait.encode_to_vec(), case.wait_request_bytes);
     let mut response = case.response;
     mutate(proof(&mut response));
+    // The SDK waits with version 1 from protocol version 16; the recorded answer is the same
+    // proof in that wire version
+    let (wait, response) = sdk_wait(
+        transition.transaction_id().expect("transaction id"),
+        response,
+        pv,
+    );
     let directory = tempfile::TempDir::new().expect("transport fixture directory");
     let broadcast_result: MockResult<BroadcastStateTransitionRequest> = match failure {
         Failure::Broadcast => Err(transport_failure()),
