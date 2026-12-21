@@ -6036,50 +6036,58 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         let unconfirmed: UInt64
     }
 
-    /// Store each account's balance as Rust sent it on that account's row.
-    /// When either value differs from what the row holds,
-    /// `balanceConfirmed` and `balanceUnconfirmed` take the values given and
-    /// `lastUpdated` moves; otherwise the row is left as it is. Rust sends
-    /// every account that holds the wallet's own coins with its whole
-    /// balance, right after the round's changeset callback, so a row that
-    /// callback created is already staged. A row this store does not hold
-    /// is skipped: account rows come from registration and the changeset
-    /// callback, never from here.
+    /// Store each account's balance as Rust sent it on that account's rows.
+    /// When either value differs from what a row holds, `balanceConfirmed`
+    /// and `balanceUnconfirmed` take the values given and `lastUpdated`
+    /// moves; otherwise the row is left as it is. Rust sends every account
+    /// that holds the wallet's own coins with its whole balance, right after
+    /// the round's changeset callback, so a row that callback created is
+    /// already staged. An account this store holds no row for is skipped:
+    /// account rows come from registration and the changeset callback, never
+    /// from here.
     ///
-    /// Display data the wallet never reads back, and the next round that
-    /// carries balances sends every one of them whole again, so a row whose
-    /// read fails is logged and skipped rather than failing the round.
-    /// Inside a changeset the round's `endChangeset` commits the writes;
-    /// outside one they are saved here.
-    func persistWalletChangesetAccountBalances(walletId: Data, balances: [AccountBalanceChange]) {
-        onQueue {
+    /// A row is matched as `findAccountRow` matches one: a row that predates
+    /// the identity columns stores `Data()` where Rust sends 32 zero bytes,
+    /// and both mean "no identity". Every matching row is written. A read
+    /// that fails throws, and the shim fails the round with it, as every
+    /// other callback of the round does.
+    func persistWalletChangesetAccountBalances(walletId: Data, balances: [AccountBalanceChange]) throws {
+        try onQueue {
             for change in balances {
-                let account: PersistentAccount?
-                do {
-                    account = try fetchAccountChecked(walletId: walletId, key: change.account)
-                } catch {
-                    SDKLogger.event(
-                        "persistence_account_balance_read_failed",
-                        category: .persistence,
-                        severity: .warning,
-                        fields: [
-                            "wallet_reference": .reference(walletId),
-                            "account_type": .unsignedInteger(UInt64(change.account.typeTag)),
-                            "account_index": .unsignedInteger(UInt64(change.account.index)),
-                        ],
-                        error: error
-                    )
-                    continue
+                for account in try accountRows(walletId: walletId, key: change.account)
+                where account.balanceConfirmed != change.confirmed
+                    || account.balanceUnconfirmed != change.unconfirmed {
+                    account.balanceConfirmed = change.confirmed
+                    account.balanceUnconfirmed = change.unconfirmed
+                    account.lastUpdated = Date()
                 }
-                guard let account,
-                      account.balanceConfirmed != change.confirmed
-                        || account.balanceUnconfirmed != change.unconfirmed
-                else { continue }
-                account.balanceConfirmed = change.confirmed
-                account.balanceUnconfirmed = change.unconfirmed
-                account.lastUpdated = Date()
             }
             saveBackgroundContextIfNeeded(operation: "account_balances", walletId: walletId)
+        }
+    }
+
+    /// Every row of the account `key` names, with an empty identity column
+    /// read as 32 zero bytes on both sides (see
+    /// `persistWalletChangesetAccountBalances`). A read that fails throws.
+    private func accountRows(walletId: Data, key: AccountLookupKey) throws -> [PersistentAccount] {
+        let typeTag = key.typeTag
+        let index = key.index
+        let descriptor = FetchDescriptor<PersistentAccount>(
+            predicate: #Predicate {
+                $0.wallet.walletId == walletId
+                    && $0.accountType == typeTag
+                    && $0.accountIndex == index
+            }
+        )
+        func identity(_ data: Data) -> Data {
+            data.isEmpty ? Data(count: 32) : data
+        }
+        return try modelFetcher.fetch(descriptor, in: backgroundContext).filter { row in
+            row.standardTag == key.standardTag
+                && row.registrationIndex == key.registrationIndex
+                && row.keyClass == key.keyClass
+                && identity(row.userIdentityId) == identity(key.userIdentityId)
+                && identity(row.friendIdentityId) == identity(key.friendIdentityId)
         }
     }
 
@@ -13737,8 +13745,8 @@ private func loadWalletLockedOutpointsFreeCallback(
 /// C shim for `on_persist_wallet_changeset_account_balances_fn`. Copies
 /// every row before calling the handler, so Rust can drop its array on
 /// return. A row the store does not hold is skipped by the handler, not
-/// reported; only a call Rust could not have made (a missing context or
-/// wallet id, or rows with no array) fails the round.
+/// reported; a read that fails, or a call Rust could not have made (a
+/// missing context or wallet id, or rows with no array), fails the round.
 private func persistWalletChangesetAccountBalancesCallback(
     context: UnsafeMutableRawPointer?, walletId: UnsafePointer<UInt8>?,
     balances: UnsafePointer<AccountBalanceChangeFFI>?, balancesCount: UInt
@@ -13761,9 +13769,11 @@ private func persistWalletChangesetAccountBalancesCallback(
             unconfirmed: row.unconfirmed
         )
     }
-    handler.persistWalletChangesetAccountBalances(
-        walletId: Data(bytes: walletId, count: 32), balances: changes)
-    return 0
+    do {
+        try handler.persistWalletChangesetAccountBalances(
+            walletId: Data(bytes: walletId, count: 32), balances: changes)
+        return 0
+    } catch { return -1 }
 }
 
 private extension PlatformWalletPersistenceHandler.P2pqkhAddressSlot {

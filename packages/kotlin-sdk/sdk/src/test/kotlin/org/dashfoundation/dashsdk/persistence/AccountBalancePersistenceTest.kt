@@ -45,18 +45,22 @@ class AccountBalancePersistenceTest {
         db.close()
     }
 
-    private fun registerStandardAccount(standardTag: Byte) {
+    private fun registerStandardAccount(
+        standardTag: Byte,
+        index: Int = 0,
+        identity: ByteArray = noIdentity,
+    ) {
         assertEquals(
             0,
             handler.onPersistAccountRegistration(
                 walletId = walletId,
                 typeTag = STANDARD,
                 standardTag = standardTag,
-                index = 0,
+                index = index,
                 registrationIndex = 0,
                 keyClass = 0,
-                userIdentityId = noIdentity,
-                friendIdentityId = noIdentity,
+                userIdentityId = identity,
+                friendIdentityId = identity,
                 accountXpubBytes = ByteArray(0),
             ),
         )
@@ -152,6 +156,19 @@ class AccountBalancePersistenceTest {
         )
 
         assertEquals(2_000_000L, stored(BIP44, accountIndex = 1).balanceConfirmed)
+    }
+
+    @Test
+    fun shouldStoreTheBalanceOnARowStoredWithEmptyIdentityColumns() = runTest {
+        // A row stored with empty identity columns names the same account as
+        // the 32 zero bytes Rust sends: both mean "no identity".
+        registerStandardAccount(standardTag = BIP44, index = 2, identity = ByteArray(0))
+
+        assertEquals(0, round { balance(BIP44, confirmed = 1_284_848_540, unconfirmed = 0, accountIndex = 2) })
+
+        val row = stored(BIP44, accountIndex = 2)
+        assertEquals(1_284_848_540L, row.balanceConfirmed)
+        assertTrue("the row is written, not replaced", row.userIdentityId.isEmpty())
     }
 
     @Test

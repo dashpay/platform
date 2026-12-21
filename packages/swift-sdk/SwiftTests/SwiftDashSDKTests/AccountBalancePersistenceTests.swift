@@ -45,7 +45,7 @@ final class AccountBalancePersistenceTests: XCTestCase {
 
     private func round(_ handler: PlatformWalletPersistenceHandler, _ balances: [Change]) {
         handler.beginChangeset(walletId: walletId)
-        handler.persistWalletChangesetAccountBalances(walletId: walletId, balances: balances)
+        XCTAssertNoThrow(try handler.persistWalletChangesetAccountBalances(walletId: walletId, balances: balances))
         XCTAssertTrue(handler.endChangeset(walletId: walletId, success: true))
     }
 
@@ -98,7 +98,7 @@ final class AccountBalancePersistenceTests: XCTestCase {
         // A wallet with no row at all changes nothing either.
         let otherWallet = Data(repeating: 0x5B, count: 32)
         handler.beginChangeset(walletId: otherWallet)
-        handler.persistWalletChangesetAccountBalances(
+        try handler.persistWalletChangesetAccountBalances(
             walletId: otherWallet,
             balances: [Change(account: standard(0), confirmed: 1, unconfirmed: 1)])
         XCTAssertTrue(handler.endChangeset(walletId: otherWallet, success: true))
@@ -123,7 +123,7 @@ final class AccountBalancePersistenceTests: XCTestCase {
             }
         }
         XCTAssertTrue(applied)
-        handler.persistWalletChangesetAccountBalances(
+        try handler.persistWalletChangesetAccountBalances(
             walletId: walletId,
             balances: [Change(account: standard(3), confirmed: 77_000, unconfirmed: 700)])
         XCTAssertTrue(handler.endChangeset(walletId: walletId, success: true))
@@ -138,13 +138,50 @@ final class AccountBalancePersistenceTests: XCTestCase {
         let (container, handler) = try makeHandler()
         round(handler, [Change(account: standard(0), confirmed: 10, unconfirmed: 1)])
         handler.beginChangeset(walletId: walletId)
-        handler.persistWalletChangesetAccountBalances(
+        try handler.persistWalletChangesetAccountBalances(
             walletId: walletId,
             balances: [Change(account: standard(0), confirmed: 20, unconfirmed: 2)])
         _ = handler.endChangeset(walletId: walletId, success: false)
         let bip44 = try storedAccount(container, index: 0, standardTag: 0)
         XCTAssertEqual(bip44.balanceConfirmed, 10)
         XCTAssertEqual(bip44.balanceUnconfirmed, 1)
+    }
+
+    /// A row that predates the identity columns stores `Data()` where Rust
+    /// sends 32 zero bytes; it is the same account and gets its balance.
+    func testShouldStoreTheBalanceOnARowThatPredatesTheIdentityColumns() throws {
+        let (container, handler) = try makeHandler()
+        let context = ModelContext(container)
+        let legacy = try XCTUnwrap(context.fetch(FetchDescriptor<PersistentAccount>()).first {
+            $0.accountIndex == 0 && $0.standardTag == 0
+        })
+        legacy.userIdentityId = Data()
+        legacy.friendIdentityId = Data()
+        try context.save()
+
+        round(handler, [Change(account: standard(0), confirmed: 1_349_947_400, unconfirmed: 0)])
+
+        let bip44 = try storedAccount(container, index: 0, standardTag: 0)
+        XCTAssertEqual(bip44.balanceConfirmed, 1_349_947_400)
+        XCTAssertTrue(bip44.userIdentityId.isEmpty, "the row is written, not replaced")
+    }
+
+    /// An account read that fails fails the round, as every other callback
+    /// of the round does, so Rust delivers the round again.
+    func testShouldFailTheRoundWhenAnAccountReadFails() throws {
+        let (container, _) = try makeHandler()
+        let faulting = PlatformWalletPersistenceHandler(
+            modelContainer: container,
+            network: .testnet,
+            modelFetcher: FetchFaultInjector(faulting: PersistentAccount.self)
+        )
+        faulting.beginChangeset(walletId: walletId)
+        XCTAssertThrowsError(try faulting.persistWalletChangesetAccountBalances(
+            walletId: walletId,
+            balances: [Change(account: standard(0), confirmed: 5, unconfirmed: 0)]))
+        _ = faulting.endChangeset(walletId: walletId, success: false)
+
+        XCTAssertEqual(try storedAccount(container, index: 0, standardTag: 0).balanceConfirmed, 0)
     }
 
     private func ffiRow(

@@ -1,6 +1,7 @@
-//! The store's account rows get each account's balance from the rounds of
-//! the events upstream sends with a balance, by the rule the live
-//! per-account read uses (see [`CoreChangeSet::account_balances`]).
+//! The store's account rows get each account's balance from a round that
+//! holds an event upstream sends with a balance, read once the round's
+//! events are drained, by the rule the live per-account read uses (see
+//! [`CoreChangeSet::account_balances`]).
 
 use dashcore::{Address as DashAddress, Block, Transaction};
 use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey};
@@ -80,32 +81,69 @@ async fn add_contacts_watched_account(
     (account_type, address)
 }
 
+/// Drains `events` into one batch, the way the adapter folds a drain, reads
+/// the batch's account balances, and returns the wallet's core changeset.
+async fn drained_round(
+    manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    wallet_id: WalletId,
+    events: impl IntoIterator<Item = WalletEvent>,
+) -> CoreChangeSet {
+    let durable = DurableCursors::default();
+    let mut batch = BTreeMap::new();
+    for event in events {
+        project_event_into_batch(manager, &durable, &event, &mut batch).await;
+    }
+    snapshot_account_balances(manager, &mut batch).await;
+    batch
+        .remove(&wallet_id)
+        .map(|wallet_batch| wallet_batch.core)
+        .unwrap_or_default()
+}
+
+/// Processes one block per entry of `blocks` (its height and transactions)
+/// and returns the events they bring.
+async fn process_blocks(
+    manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    wallet_id: WalletId,
+    blocks: Vec<(u32, Vec<Transaction>)>,
+) -> Vec<WalletEvent> {
+    let mut events = manager.read().await.subscribe_events();
+    for (height, transactions) in blocks {
+        let block = Block::dummy(height, transactions);
+        manager
+            .write()
+            .await
+            .process_block_for_wallets(
+                &block,
+                block.block_hash(),
+                height,
+                &BTreeSet::from([wallet_id]),
+            )
+            .await;
+    }
+    let mut received = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        received.push(event);
+    }
+    assert!(
+        received
+            .iter()
+            .any(|event| matches!(event, WalletEvent::BlockProcessed { .. })),
+        "the blocks should bring a BlockProcessed event"
+    );
+    received
+}
+
 /// Processes a block at `height` holding `transactions`, and returns the
-/// projection of the `BlockProcessed` event it brings.
+/// round its events make.
 async fn block_round(
     manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: WalletId,
     height: u32,
     transactions: Vec<Transaction>,
 ) -> CoreChangeSet {
-    let mut events = manager.read().await.subscribe_events();
-    let block = Block::dummy(height, transactions);
-    manager
-        .write()
-        .await
-        .process_block_for_wallets(
-            &block,
-            block.block_hash(),
-            height,
-            &BTreeSet::from([wallet_id]),
-        )
-        .await;
-    while let Ok(event) = events.try_recv() {
-        if matches!(event, WalletEvent::BlockProcessed { .. }) {
-            return build_core_changeset(manager, &event).await;
-        }
-    }
-    panic!("the block should bring a BlockProcessed event");
+    let events = process_blocks(manager, wallet_id, vec![(height, transactions)]).await;
+    drained_round(manager, wallet_id, events).await
 }
 
 #[tokio::test]
@@ -197,16 +235,40 @@ async fn should_leave_a_contacts_watched_account_out_of_the_stored_balances() {
 }
 
 #[tokio::test]
+async fn should_store_the_balance_after_the_last_event_of_a_drained_batch() {
+    let (manager, wallet_id, _generation, _signer, _contact_receiving) =
+        funded_wallet_manager_with_contact(&[BIP44_FUNDS], &[CONTACT_FUNDS]).await;
+    let address = bip44_address(&manager, &wallet_id).await;
+
+    let events = process_blocks(
+        &manager,
+        wallet_id,
+        vec![
+            (2, vec![Transaction::dummy(&address, 5..6, &[RECEIVED])]),
+            (3, vec![Transaction::dummy(&address, 6..7, &[RECEIVED])]),
+        ],
+    )
+    .await;
+    let cs = drained_round(&manager, wallet_id, events).await;
+
+    assert_eq!(
+        cs.account_balances[&bip44_account_0()].total(),
+        BIP44_FUNDS + 2 * RECEIVED
+    );
+}
+
+#[tokio::test]
 async fn should_store_no_balances_with_an_event_that_carries_none() {
     let (manager, wallet_id, _generation, _signer, _contact_receiving) =
         funded_wallet_manager_with_contact(&[BIP44_FUNDS], &[CONTACT_FUNDS]).await;
 
-    let cs = build_core_changeset(
+    let cs = drained_round(
         &manager,
-        &WalletEvent::SyncHeightAdvanced {
+        wallet_id,
+        [WalletEvent::SyncHeightAdvanced {
             wallet_id,
             height: 1,
-        },
+        }],
     )
     .await;
 
@@ -218,20 +280,15 @@ async fn should_store_no_balances_for_a_wallet_the_manager_no_longer_holds() {
     let (manager, wallet_id, _generation, _signer, _contact_receiving) =
         funded_wallet_manager_with_contact(&[BIP44_FUNDS], &[CONTACT_FUNDS]).await;
     let address = bip44_address(&manager, &wallet_id).await;
-    let mut events = manager.read().await.subscribe_events();
-    let block = Block::dummy(2, vec![Transaction::dummy(&address, 5..6, &[RECEIVED])]);
-    manager
-        .write()
-        .await
-        .process_block_for_wallets(&block, block.block_hash(), 2, &BTreeSet::from([wallet_id]))
-        .await;
+    let events = process_blocks(
+        &manager,
+        wallet_id,
+        vec![(2, vec![Transaction::dummy(&address, 5..6, &[RECEIVED])])],
+    )
+    .await;
     manager.write().await.remove_wallet(&wallet_id).unwrap();
 
-    let mut projected = Vec::new();
-    while let Ok(event) = events.try_recv() {
-        projected.push(build_core_changeset(&manager, &event).await);
-    }
+    let cs = drained_round(&manager, wallet_id, events).await;
 
-    assert!(!projected.is_empty());
-    assert!(projected.iter().all(|cs| cs.account_balances.is_empty()));
+    assert!(cs.account_balances.is_empty());
 }

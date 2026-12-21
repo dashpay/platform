@@ -160,17 +160,18 @@ pub struct CoreChangeSet {
     #[cfg_attr(feature = "serde", serde(default))]
     pub outpoint_locks: BTreeMap<OutPoint, bool>,
 
-    /// This wallet's balance in each account that holds its own coins, read when the round was
-    /// projected, for the store's account rows. Computed by the rule the live per-account read
-    /// uses ([`own_account_balances`]), so a stored row matches what that read reports.
+    /// This wallet's balance in each account that holds its own coins, for the store's account
+    /// rows. Computed by the rule the live per-account read uses ([`own_account_balances`]), so a
+    /// stored row matches what that read reports.
     ///
-    /// Carried by the round of every event upstream sends with a balance (a transaction detected,
-    /// InstantSend-locked or swept, a block processed, a chain truncated), for every such account
-    /// whether or not its balance moved: upstream names only the accounts whose cached balance
-    /// moved, and that cache can miss a change the rule sees. Each value is the account's whole
-    /// balance, not a delta, and merge keeps the later value per account. An account that holds
-    /// none of the wallet's coins (keys-only, or a contact's account the wallet watches to pay it)
-    /// is never carried; its stored balance stays zero.
+    /// Carried by a round that holds an event upstream sends with a balance (a transaction
+    /// detected, InstantSend-locked or swept, a block processed, a chain truncated), read once
+    /// after the event adapter drained the round's events, for every such account whether or not
+    /// its balance moved: upstream names only the accounts whose cached balance moved, and the
+    /// cache is also refreshed where no event follows. Each value is the account's whole balance,
+    /// not a delta, and merge keeps the later value per account. An account that holds none of
+    /// the wallet's coins (keys-only, or a contact's account the wallet watches to pay it) is
+    /// never carried; its stored balance stays zero.
     ///
     /// [`own_account_balances`]: crate::wallet::core::account_balance::own_account_balances
     #[cfg_attr(feature = "serde", serde(skip))]
