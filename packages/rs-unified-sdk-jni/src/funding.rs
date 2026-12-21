@@ -50,17 +50,20 @@ use crate::support::{
 };
 use crate::wallet_manager::asset_lock_built_trampoline;
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
-use jni::sys::{jboolean, jbyteArray, jint, jlong, jobjectArray, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jbyteArray, jint, jlong, jobjectArray, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::identity_registration_with_signer::IdentityPubkeyFFI;
+use platform_wallet_ffi::platform_wallet_string_free;
+use platform_wallet_ffi::shielded_activity::platform_wallet_shielded_memo_text;
 use platform_wallet_ffi::shielded_tip::{
     platform_wallet_manager_review_shielded_tip, platform_wallet_manager_send_shielded_tip,
     platform_wallet_manager_shielded_identity_balance, platform_wallet_parse_shielded_tip_amount,
     ShieldedIdentityBalanceFFI, ShieldedIdentityBalanceStateFFI, ShieldedTipRecipientChangeFFI,
     ShieldedTipReviewFFI,
 };
-use std::os::raw::c_void;
+use std::ffi::CStr;
+use std::os::raw::{c_char, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 
@@ -1615,6 +1618,55 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_parseSh
             Err(_) => {
                 throw_sdk_exception(env, 1, &format!("{credits} credits do not fit a long"));
                 0
+            }
+        }
+    })
+}
+
+/// The text a shielded note memo carries, for display. Bridges
+/// `platform_wallet_shielded_memo_text`; a pure read with no handle. `memo`
+/// is the memo a shielded activity row stores, passed as stored. Returns JVM
+/// null when Rust finds no text to show in it (no memo, an empty text, a memo
+/// that is not text, bytes that are not one 36-byte memo, or a text with a
+/// NUL character). Throws code 1 for a null or unreadable `memo`, and for a
+/// text the JVM cannot hold; returns null after throwing.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedMemoText(
+    mut env: JNIEnv,
+    _class: JClass,
+    memo: JByteArray,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        if memo.is_null() {
+            throw_sdk_exception(env, 1, "memo byte[] was null");
+            return ptr::null_mut();
+        }
+        let bytes = match env.convert_byte_array(&memo) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                let _ = env.exception_clear();
+                throw_sdk_exception(env, 1, "memo byte[] was invalid");
+                return ptr::null_mut();
+            }
+        };
+        let mut text: *mut c_char = ptr::null_mut();
+        let result =
+            unsafe { platform_wallet_shielded_memo_text(bytes.as_ptr(), bytes.len(), &mut text) };
+        if take_pwffi_error(env, result) || text.is_null() {
+            return ptr::null_mut();
+        }
+        // SAFETY: a non-null `text` is the NUL-terminated string the call
+        // wrote, owned here and freed once, right after it is read.
+        let value = unsafe { CStr::from_ptr(text) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { platform_wallet_string_free(text) };
+        match env.new_string(value) {
+            Ok(string) => string.into_raw(),
+            Err(_) => {
+                let _ = env.exception_clear();
+                throw_sdk_exception(env, 1, "the memo text could not be returned");
+                ptr::null_mut()
             }
         }
     })
