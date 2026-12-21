@@ -3976,3 +3976,364 @@ async fn should_invalidate_the_recorded_anchor_cache_on_clear() {
     assert!(coordinator.anchor_cache().get(0).is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const LEFT_INPUT_NF: [u8; 32] = [0xB1; 32];
+const LEFT_INPUT_CMX: [u8; 32] = [0xB2; 32];
+const LEFT_CHANGE_CMX: [u8; 32] = [0xB3; 32];
+
+/// A live note-spend row left Pending, and its input note, unspent and free.
+async fn coordinator_with_left_pending_spend(
+    dir: &std::path::Path,
+    kind: ShieldedActivityKind,
+) -> (
+    NetworkShieldedCoordinator,
+    SubwalletId,
+    AccountViewingKeys,
+    ShieldedActivityEntry,
+) {
+    let coordinator = coordinator_with_one_wallet(dir).await;
+    let id = SubwalletId::new([0x11; 32], 0);
+    let keys = coordinator.accounts.read().await[&id].clone();
+    let row = ShieldedActivityEntry {
+        fee: Some(100),
+        note_cmxs: vec![LEFT_CHANGE_CMX],
+        spent_nullifiers: vec![LEFT_INPUT_NF],
+        ..fixtures::outgoing(compute_activity_id(&[LEFT_CHANGE_CMX]), kind, 1_000)
+    };
+    {
+        let mut store = coordinator.store().write().await;
+        let mut input = test_note(LEFT_INPUT_NF, 0, false);
+        input.cmx = LEFT_INPUT_CMX;
+        store.save_note(id, &input).unwrap();
+        store.save_activity(id, &row).unwrap();
+    }
+    (coordinator, id, keys, row)
+}
+
+/// The end of a completed sync pass: the activity deriver, then the unresolvable spend sweep.
+async fn end_completed_pass(
+    coordinator: &NetworkShieldedCoordinator,
+    id: SubwalletId,
+    keys: AccountViewingKeys,
+) -> ShieldedChangeSet {
+    let subwallets = [(id, keys)];
+    let mut changeset = ShieldedChangeSet::default();
+    coordinator
+        .derive_activity_into_changeset(&subwallets, &mut changeset)
+        .await
+        .unwrap();
+    coordinator
+        .fail_unresolvable_pending_spends(&subwallets, &mut changeset)
+        .await;
+    changeset
+}
+
+fn host_statuses(
+    changeset: &ShieldedChangeSet,
+    id: SubwalletId,
+    entry_id: &[u8; 32],
+) -> Vec<ShieldedActivityStatus> {
+    changeset
+        .activity_entries
+        .get(&id)
+        .into_iter()
+        .flatten()
+        .filter(|row| row.id == *entry_id)
+        .map(|row| row.status)
+        .collect()
+}
+
+#[tokio::test]
+async fn should_fail_a_pending_spend_left_with_no_record_and_its_notes_unspent() {
+    let dir = temp_dir("left_pending_spend");
+    let (coordinator, id, keys, row) =
+        coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::ShieldedSpend).await;
+
+    let changeset = end_completed_pass(&coordinator, id, keys).await;
+
+    let stored = coordinator
+        .store()
+        .read()
+        .await
+        .get_activity_by_entry_id(id, &row.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored,
+        ShieldedActivityEntry {
+            status: ShieldedActivityStatus::Failed,
+            ..row.clone()
+        }
+    );
+    assert_eq!(
+        host_statuses(&changeset, id, &row.id),
+        vec![ShieldedActivityStatus::Failed]
+    );
+    assert_eq!(
+        coordinator
+            .store()
+            .read()
+            .await
+            .get_unspent_notes(id)
+            .unwrap()
+            .len(),
+        1
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn should_never_fail_a_pending_spend_that_executed_or_is_still_held() {
+    for case in [
+        "its note was spent",
+        "its change was seen",
+        "its note is reserved",
+        "its record is saved",
+    ] {
+        let dir = temp_dir("held_pending_spend");
+        let (coordinator, id, keys, row) =
+            coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::ShieldedSpend).await;
+        {
+            let mut store = coordinator.store().write().await;
+            match case {
+                "its note was spent" => {
+                    store.mark_spent(id, &LEFT_INPUT_NF).unwrap();
+                }
+                "its change was seen" => {
+                    let mut change = test_note([0xB4; 32], 1, false);
+                    change.cmx = LEFT_CHANGE_CMX;
+                    store.save_note(id, &change).unwrap();
+                }
+                "its note is reserved" => {
+                    store.mark_pending(id, &LEFT_INPUT_NF).unwrap();
+                }
+                _ => {
+                    store
+                        .arm_redrive(
+                            id,
+                            fixtures::redrive(
+                                row.id,
+                                [0x52; 32],
+                                vec![LEFT_INPUT_NF],
+                                StateTransition::from(ShieldedTransferTransitionV0 {
+                                    actions: vec![],
+                                    value_balance: 0,
+                                    anchor: [0x52; 32],
+                                    proof: vec![],
+                                    binding_signature: [0; 64],
+                                })
+                                .serialize_to_bytes()
+                                .unwrap(),
+                            ),
+                        )
+                        .unwrap();
+                }
+            }
+        }
+
+        let changeset = end_completed_pass(&coordinator, id, keys).await;
+
+        let status = row_status(&coordinator, id, &row.id).await;
+        assert_ne!(status, ShieldedActivityStatus::Failed, "{case}");
+        assert!(
+            !host_statuses(&changeset, id, &row.id).contains(&ShieldedActivityStatus::Failed),
+            "{case}"
+        );
+        if case == "its change was seen" {
+            assert_eq!(status, ShieldedActivityStatus::Confirmed, "{case}");
+            let rows = coordinator
+                .store()
+                .read()
+                .await
+                .get_activity(id, 0, usize::MAX)
+                .unwrap();
+            assert_eq!(rows.len(), 1, "{case}: the scan derived a second row");
+            assert_eq!(rows[0].created_at_ms, row.created_at_ms, "{case}");
+            assert_eq!(rows[0].kind, row.kind, "{case}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[tokio::test]
+async fn should_leave_token_pool_shield_and_abandoned_identity_rows_to_their_own_settlement() {
+    let dir = temp_dir("left_token_pool_spend");
+    let (coordinator, id, keys, row) =
+        coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::TokenShieldedTransfer)
+            .await;
+    end_completed_pass(&coordinator, id, keys).await;
+    assert_eq!(
+        row_status(&coordinator, id, &row.id).await,
+        ShieldedActivityStatus::Pending
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let dir = temp_dir("left_shield_rows");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let id = SubwalletId::new([0x11; 32], 0);
+    let keys = coordinator.accounts.read().await[&id].clone();
+    let (mut guard, cmxs) = identity_guard(&keys);
+    guard.identity_nonce_finalized = false;
+    guard.identity_user_abandoned = true;
+    let abandoned = ShieldedActivityEntry {
+        note_cmxs: cmxs,
+        ..fixtures::outgoing(
+            guard.activity_id,
+            ShieldedActivityKind::ShieldFromIdentity {
+                identity_id: [0x42; 32],
+            },
+            2_000,
+        )
+    };
+    let shield = ShieldedActivityEntry {
+        note_cmxs: vec![[0xB5; 32]],
+        ..fixtures::outgoing(
+            compute_activity_id(&[[0xB5; 32]]),
+            ShieldedActivityKind::Shield,
+            1_000,
+        )
+    };
+    {
+        let mut store = coordinator.store().write().await;
+        store.arm_redrive(id, guard).unwrap();
+        store.save_activity(id, &abandoned).unwrap();
+        store.save_activity(id, &shield).unwrap();
+        store
+            .save_note(id, &test_note(LEFT_INPUT_NF, 0, false))
+            .unwrap();
+    }
+    end_completed_pass(&coordinator, id, keys).await;
+    assert_eq!(
+        row_status(&coordinator, id, &abandoned.id).await,
+        ShieldedActivityStatus::Unknown
+    );
+    assert_eq!(
+        row_status(&coordinator, id, &shield.id).await,
+        ShieldedActivityStatus::Pending
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn should_fail_no_pending_spend_of_a_wallet_with_a_damaged_record() {
+    let dir = temp_dir("left_pending_damaged_wallet");
+    let (coordinator, id, _, _) =
+        coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::ShieldedSpend).await;
+    {
+        let mut store = coordinator.store().write().await;
+        store.mark_pending(id, &[0xB6; 32]).unwrap();
+        store
+            .arm_redrive(
+                id,
+                fixtures::redrive(
+                    [0xB7; 32],
+                    [0x52; 32],
+                    vec![[0xB6; 32]],
+                    StateTransition::from(ShieldedTransferTransitionV0 {
+                        actions: vec![],
+                        value_balance: 0,
+                        anchor: [0x52; 32],
+                        proof: vec![],
+                        binding_signature: [0; 64],
+                    })
+                    .serialize_to_bytes()
+                    .unwrap(),
+                ),
+            )
+            .unwrap();
+    }
+    drop(coordinator);
+    rusqlite::Connection::open(dir.join("tree.sqlite"))
+        .unwrap()
+        .execute("UPDATE shielded_pending_spends SET nullifiers = x''", [])
+        .unwrap();
+
+    let (coordinator, id, keys, row) =
+        coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::ShieldedSpend).await;
+    assert!(coordinator
+        .store()
+        .read()
+        .await
+        .has_unloaded_note_spends(id.wallet_id));
+    end_completed_pass(&coordinator, id, keys).await;
+    assert_eq!(
+        row_status(&coordinator, id, &row.id).await,
+        ShieldedActivityStatus::Pending
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn should_leave_no_pending_row_after_a_restart_that_finds_a_record_and_no_row() {
+    for executed in [false, true] {
+        let dir = temp_dir("record_without_row");
+        let coordinator = coordinator_with_one_wallet(&dir).await;
+        let id = SubwalletId::new([0x11; 32], 0);
+        let activity_id = compute_activity_id(&[LEFT_CHANGE_CMX]);
+        {
+            let mut store = coordinator.store().write().await;
+            let mut input = test_note(LEFT_INPUT_NF, 0, false);
+            input.cmx = LEFT_INPUT_CMX;
+            store.save_note(id, &input).unwrap();
+            store.mark_pending(id, &LEFT_INPUT_NF).unwrap();
+            store
+                .arm_redrive(
+                    id,
+                    fixtures::redrive(
+                        activity_id,
+                        [0x52; 32],
+                        vec![LEFT_INPUT_NF],
+                        StateTransition::from(ShieldedTransferTransitionV0 {
+                            actions: vec![],
+                            value_balance: 0,
+                            anchor: [0x52; 32],
+                            proof: vec![],
+                            binding_signature: [0; 64],
+                        })
+                        .serialize_to_bytes()
+                        .unwrap(),
+                    ),
+                )
+                .unwrap();
+        }
+        drop(coordinator);
+
+        let coordinator = coordinator_with_one_wallet(&dir).await;
+        let keys = coordinator.accounts.read().await[&id].clone();
+        {
+            let mut store = coordinator.store().write().await;
+            assert_eq!(store.pending_redrives(id).unwrap().len(), 1);
+            let mut input = test_note(LEFT_INPUT_NF, 0, false);
+            input.cmx = LEFT_INPUT_CMX;
+            store.save_note(id, &input).unwrap();
+            if executed {
+                store.mark_spent(id, &LEFT_INPUT_NF).unwrap();
+                let mut change = test_note([0xB4; 32], 1, false);
+                change.cmx = LEFT_CHANGE_CMX;
+                store.save_note(id, &change).unwrap();
+            }
+        }
+
+        let changeset = end_completed_pass(&coordinator, id, keys).await;
+
+        let rows = coordinator
+            .store()
+            .read()
+            .await
+            .get_activity(id, 0, usize::MAX)
+            .unwrap();
+        assert!(
+            rows.iter()
+                .chain(changeset.activity_entries.values().flatten())
+                .all(|row| row.status != ShieldedActivityStatus::Pending),
+            "executed {executed}: {rows:?}"
+        );
+        if !executed {
+            assert!(
+                rows.iter().all(|row| row.id != activity_id),
+                "executed {executed}: {rows:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

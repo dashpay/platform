@@ -1649,11 +1649,18 @@ impl NetworkShieldedCoordinator {
         // cluster that a later note at the same height could only
         // confirm, never extend.
         let mut notes = notes;
-        if let Err(e) = self
+        match self
             .derive_activity_into_changeset(&subwallets, &mut notes.changeset)
             .await
         {
-            tracing::warn!(error = %e, "Shielded activity derivation failed; skipping this pass");
+            Ok(()) if !cancel.is_cancelled() => {
+                self.fail_unresolvable_pending_spends(&subwallets, &mut notes.changeset)
+                    .await;
+            }
+            Ok(()) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "Shielded activity derivation failed; skipping this pass");
+            }
         }
 
         let wallet_ids: HashSet<WalletId> = subwallets.iter().map(|(id, _)| id.wallet_id).collect();
@@ -2389,6 +2396,93 @@ impl NetworkShieldedCoordinator {
             }
         }
         Ok(())
+    }
+
+    /// Fail every live Pending note-spend row of `subwallets` that nothing can resolve any more,
+    /// after a completed scan whose activity deriver ran: no record of it is saved, no reservation
+    /// holds its notes, and the spend never executed (each note it spent is in the store and
+    /// unspent, and none of its output cmxs was seen). Such a row was left by a spend stopped
+    /// before its record was saved, by a build that queued its row before the record, or by a
+    /// stop between a record's retirement and its row's flip. Only the status changes.
+    ///
+    /// Skipped: a wallet with a damaged record not loaded (it may be that row's), a token pool
+    /// spend (its token note sweep settles it), a row with no spent note (a shield or
+    /// ShieldFromIdentity, never a note spend), and a scan-derived row (never Pending). A row
+    /// whose spend executed is the deriver's, which confirms it.
+    async fn fail_unresolvable_pending_spends(
+        &self,
+        subwallets: &[(SubwalletId, AccountViewingKeys)],
+        changeset: &mut crate::changeset::ShieldedChangeSet,
+    ) {
+        for (id, _) in subwallets {
+            let mut store = self.store.write().await;
+            if store.has_unloaded_note_spends(id.wallet_id) {
+                continue;
+            }
+            let read = (|| {
+                let rows = store.get_activity(*id, 0, usize::MAX)?;
+                let recorded: HashSet<[u8; 32]> = store
+                    .pending_redrives_for_wallet(id.wallet_id)?
+                    .into_iter()
+                    .map(|(_, record)| record.activity_id)
+                    .collect();
+                let free: HashSet<[u8; 32]> = store
+                    .get_unspent_notes(*id)?
+                    .into_iter()
+                    .map(|note| note.nullifier)
+                    .collect();
+                let seen: HashSet<[u8; 32]> = store
+                    .get_all_notes(*id)?
+                    .into_iter()
+                    .map(|note| note.cmx)
+                    .chain(
+                        store
+                            .get_outgoing_notes(*id)?
+                            .into_iter()
+                            .map(|note| note.cmx),
+                    )
+                    .collect();
+                Ok::<_, PlatformWalletError>((rows, recorded, free, seen))
+            })();
+            let (rows, recorded, free, seen) = match read {
+                Ok(read) => read,
+                Err(e) => {
+                    tracing::warn!(
+                        account = id.account_index,
+                        error = %e,
+                        "unresolvable pending spends: the store was not read; none is failed"
+                    );
+                    continue;
+                }
+            };
+            for row in rows {
+                let unresolvable = row.status == ShieldedActivityStatus::Pending
+                    && row.created_at_ms != 0
+                    && !row.spent_nullifiers.is_empty()
+                    && !is_token_pool_spend(&row.kind)
+                    && !recorded.contains(&row.id)
+                    && row.spent_nullifiers.iter().all(|nf| free.contains(nf))
+                    && !row.note_cmxs.iter().any(|cmx| seen.contains(cmx));
+                if !unresolvable {
+                    continue;
+                }
+                let failed = with_status(&row, ShieldedActivityStatus::Failed, None);
+                if let Err(e) = store.save_activity(*id, &failed) {
+                    tracing::warn!(
+                        entry_id = %hex::encode(row.id),
+                        error = %e,
+                        "unresolvable pending spend: the failed row was not saved; the host is \
+                         still told"
+                    );
+                }
+                tracing::info!(
+                    account = id.account_index,
+                    entry_id = %hex::encode(row.id),
+                    "a pending spend with no record and its notes unspent and free is failed"
+                );
+                changeset.record_activity_entry(*id, failed);
+            }
+        }
     }
 
     async fn cooldown_skip_summary(&self) -> ShieldedSyncPassSummary {
