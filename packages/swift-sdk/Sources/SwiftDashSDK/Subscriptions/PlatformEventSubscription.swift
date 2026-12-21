@@ -65,7 +65,9 @@ public final class PlatformEventSubscription: AsyncSequence, @unchecked Sendable
     }
 
     /// Cancel the subscription. Returns at once, from any thread: a read blocked on it returns,
-    /// and the sequence ends without an error. Calling it again does nothing.
+    /// and the sequence ends without an error. Its streams are closed then, while
+    /// ``resumeHeight`` stays readable for as long as this object lives. Calling it again does
+    /// nothing.
     public func cancel() {
         calls.cancel(handle)
     }

@@ -12,7 +12,8 @@
 //!    [`DashSDKSubscriptionEvent`]. Call it again for each event, from one thread at a time.
 //! 3. To stop, call [`dash_sdk_subscription_cancel`] from any thread: a blocked
 //!    [`dash_sdk_subscription_next`] returns `SubscriptionEventKindCancelled` promptly, and so
-//!    does every later call.
+//!    does every later call. The subscription's streams are closed then, whether a read was
+//!    in progress or not.
 //! 4. Save [`dash_sdk_subscription_resume_height`] (after the cancelled call returned, or after
 //!    an error) and open the next subscription from it after a restart.
 //! 5. Free the handle with [`dash_sdk_subscription_destroy`].
@@ -23,14 +24,18 @@
 //! # Threads
 //!
 //! The handle is shared state behind an `Arc`. Every function but
-//! [`dash_sdk_subscription_destroy`] may be called from any thread at any time, and
-//! [`dash_sdk_subscription_destroy`] may be called while another thread is blocked in
-//! [`dash_sdk_subscription_next`]: it cancels that call, which returns
-//! `SubscriptionEventKindCancelled` and releases the subscription itself. No call may start
-//! on a handle once [`dash_sdk_subscription_destroy`] was called on it. Two
+//! [`dash_sdk_subscription_destroy`] may be called from any thread at any time. Two
 //! [`dash_sdk_subscription_next`] calls at once on one handle are refused, the second with
 //! `InvalidState`, never interleaved. The subscription keeps its own share of the SDK and its
 //! runtime, so it works on after the SDK handle is destroyed.
+//!
+//! [`dash_sdk_subscription_destroy`] is the caller's to order: call it only once no other
+//! call on the handle is running or can start. To stop a blocked
+//! [`dash_sdk_subscription_next`], cancel, wait for it to return, then destroy. A call takes
+//! its share of the state as it starts, so a call that had already taken it when the destroy
+//! ran (a read blocked in Rust, for one) finishes safely and frees the state itself; a call
+//! that was only being entered at that moment is not protected, and a caller cannot tell the
+//! two apart from outside.
 
 mod event;
 mod request;
@@ -121,6 +126,22 @@ impl Subscription {
 
     fn cancel(&self) {
         self.cancelled.send_replace(true);
+        self.release_idle_source();
+    }
+
+    /// Drops the source, and with it its streams, when no read holds it. A read that holds it
+    /// drops it itself when it ends cancelled, and any later read does it here.
+    fn release_idle_source(&self) {
+        let Ok(mut source) = self.source.try_lock() else {
+            return;
+        };
+        if let Some(idle) = source.take() {
+            self.resume_height
+                .fetch_max(idle.resume_height(), Ordering::AcqRel);
+            // The streams and timers of the source belong to the runtime: drop them inside it.
+            let _entered = self.runtime.enter();
+            drop(idle);
+        }
     }
 
     /// The next event, or the cancelled outcome. Waits on the source on the runtime's
@@ -128,10 +149,17 @@ impl Subscription {
     /// event or the subscription is cancelled.
     fn next(&self) -> Result<DashSDKSubscriptionEvent, FFIError> {
         if *self.cancelled.borrow() {
+            // A cancel that found a read holding the source left it to that read; if the read
+            // ended with an event all the same, the source is still here.
+            self.release_idle_source();
             return Ok(DashSDKSubscriptionEvent::cancelled());
         }
         let mut source = match self.source.try_lock() {
             Ok(source) => source,
+            // A cancel holds the source for the moment it takes to drop it.
+            Err(TryLockError::WouldBlock) if *self.cancelled.borrow() => {
+                return Ok(DashSDKSubscriptionEvent::cancelled())
+            }
             Err(TryLockError::WouldBlock) => {
                 return Err(FFIError::InvalidState(
                     "another dash_sdk_subscription_next call is reading this subscription"
@@ -169,15 +197,10 @@ impl Subscription {
         }
     }
 
-    /// The source's resume height, or, while another call reads the source, its resume
-    /// height when a read last finished.
+    /// The source's resume height when a read last finished, at first the one it opened
+    /// with. A source's height moves only in a read, so between reads this is its height. It
+    /// is kept apart from the source so that reading it never holds what a read needs.
     fn resume_height(&self) -> u64 {
-        if let Ok(source) = self.source.try_lock() {
-            if let Some(source) = source.as_ref() {
-                self.resume_height
-                    .fetch_max(source.resume_height(), Ordering::AcqRel);
-            }
-        }
         self.resume_height.load(Ordering::Acquire)
     }
 }
@@ -370,8 +393,9 @@ pub unsafe extern "C" fn dash_sdk_subscription_next(
 
 /// Cancel a subscription. Returns at once, from any thread: a `dash_sdk_subscription_next`
 /// blocked on this subscription returns `SubscriptionEventKindCancelled` promptly and closes
-/// its streams, and every later `dash_sdk_subscription_next` returns it too. Idempotent; a
-/// null handle is a no-op. The handle stays valid: read the resume height, then destroy it.
+/// its streams, and every later `dash_sdk_subscription_next` returns it too. With no read in
+/// progress the streams are closed here. Idempotent; a null handle is a no-op. The handle
+/// stays valid: read the resume height, then destroy it.
 ///
 /// # Safety
 /// - `subscription` must be null or a handle from [`dash_sdk_subscription_open`] on which
@@ -432,14 +456,17 @@ pub unsafe extern "C" fn dash_sdk_subscription_resume_height(
     }
 }
 
-/// Destroy a subscription handle: cancel it and release the caller's share. A
-/// `dash_sdk_subscription_next` blocked on it on another thread returns
-/// `SubscriptionEventKindCancelled` and releases the last share; nothing is freed under it.
-/// A null handle is a no-op.
+/// Destroy a subscription handle: cancel it and release the caller's share. Call it once no
+/// other call on the handle is running or can start: cancel first, and wait for a blocked
+/// `dash_sdk_subscription_next` to return. A read that had already taken its share of the
+/// state when this ran still returns `SubscriptionEventKindCancelled` and frees the state
+/// itself, but a call that was only being entered is not protected (see the module's
+/// "Threads"). A null handle is a no-op.
 ///
 /// # Safety
 /// - `subscription` must be null or a handle from [`dash_sdk_subscription_open`], destroyed
-///   once. No call on it may start after this one.
+///   once.
+/// - No other call on it may be starting when this one runs, and none may start after it.
 #[no_mangle]
 pub unsafe extern "C" fn dash_sdk_subscription_destroy(
     subscription: *mut DashSDKSubscriptionHandle,
