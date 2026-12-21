@@ -146,6 +146,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                 },
             common_validation_methods: DriveAbciStateTransitionCommonValidationVersions {
                 validate_identity_public_keys_limits: Some(1), // a temporary classical key expires at most 14 days after the block that adds it
+                validate_state_transition_identity_signed: 3, // charges the hash of the signed bytes
                 ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
                     .state_transitions
                     .common_validation_methods
@@ -192,12 +193,6 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                     .batch_state_transition
             },
             data_contract_reference_validation: 1, // also checks the leaves of shared roles
-            common_validation_methods: DriveAbciStateTransitionCommonValidationVersions {
-                validate_state_transition_identity_signed: 3, // charges the hash of the signed bytes
-                ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
-                    .state_transitions
-                    .common_validation_methods
-            },
             ..DRIVE_ABCI_VALIDATION_VERSIONS_V11.state_transitions
         },
         validate_emergency_switches: Some(0),
