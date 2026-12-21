@@ -1,9 +1,9 @@
-//! The state before a batch of one document or token item.
+//! The state before a batch of document and token items.
 use crate::drive::Drive;
 use crate::error::proof::ProofError;
 use crate::error::Error;
 use crate::query::ContractLookupFn;
-use crate::util::common::batch_proof::items_query;
+use crate::util::common::batch_proof::{check_wire_bounds, items_query, merged_batch};
 use crate::verify::grovedb_proof_envelope::require_supported_grovedb_proof_envelope;
 use crate::verify::RootHash;
 use dpp::block::block_info::BlockInfo;
@@ -19,12 +19,19 @@ use grovedb::Error as GroveError;
 use grovedb_query::error::Error as QueryError;
 
 impl Drive {
-    /// Reads the state of the keys the one item of a batch names, and of the batch's owner's
+    /// Reads the state of the keys the items of a batch name, and of the batch's owner's
     /// credit balance, from a proof made before the batch executed.
     ///
-    /// The keys are the ones the proof of the executed batch is of: the query of the item,
+    /// The keys are the ones the proof of the executed batch is of: the query of each item,
     /// built from the item and its contract, merged with the owner's balance. Each is read as
     /// a value or as absent, and the proof may hold no other key.
+    ///
+    /// The state read is the one the block before the batch's left. Items of one batch that
+    /// name the same key are each given that one state: nothing here shows what an earlier
+    /// item of the batch left for a later one.
+    ///
+    /// `None` when the producer makes no proof of the batch: a batch of several items at a
+    /// version that proves none, or in a form or of a content its prover refuses.
     pub(super) fn verify_batch_prior_state_with_proof_v0(
         batch: &BatchTransition,
         block_info: &BlockInfo,
@@ -40,7 +47,11 @@ impl Drive {
         Self::proof_document_history_layout(query_platform_version)?;
 
         let items: Vec<BatchedTransitionRef> = batch.transitions_iter().collect();
-        if items.len() != 1 {
+        // Several items are proved by the producer's merged prover, where its version has one
+        // and takes this many items. Every other batch is proved as its one item, so a batch
+        // of several items the merged prover does not take is proved by no node
+        let merged = merged_batch(batch, query_platform_version)?;
+        if merged.is_none() && items.len() != 1 {
             return Ok(None);
         }
         let max_proof_bytes = query_platform_version.system_limits.max_batch_proof_bytes as usize;
@@ -52,8 +63,17 @@ impl Drive {
                 max_proof_bytes
             ))));
         }
-        // The item's own query and the owner's balance: what `prove_state_transition` proves
-        // for a batch of one item from its generation 1 on
+        // What the merged prover refuses before it looks a contract up, asked as the prover
+        // asks it: an item that must stand alone, a second shielded bundle, or more keys than
+        // a proof may name. No node made a proof of such a batch
+        if let Some(merged) = merged {
+            if check_wire_bounds(merged, 0, query_platform_version).is_err() {
+                return Ok(None);
+            }
+        }
+        // Each item's own query and the owner's balance: what the merged prover proves for
+        // several items, and what `prove_state_transition` proves for a batch of one item from
+        // its generation 1 on
         let plan = items_query(
             batch.owner_id(),
             &items,

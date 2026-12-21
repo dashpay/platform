@@ -28,16 +28,24 @@ impl Drive {
     /// The kinds whose proof this version makes of a fixed set of keys: the ones a client
     /// reads the state before, since reading it means listing the keys of the very query this
     /// prover proves. A credit transfer's two balances, a top-up's balance and revision, a
-    /// credit withdrawal's balance, the keys a batch of one item names with the balance of its
+    /// credit withdrawal's balance, the keys the items of a batch name with the balance of its
     /// owner, and the keys of the kinds read as entries.
     ///
-    /// The answer is the reader's own, so the two cannot drift apart. Its only caller asks
-    /// this together with the reader of the state before a block, which reads no kind before
-    /// protocol version 16, so a node at an earlier version proves none.
+    /// The answer is the reader's own, so the two cannot drift apart, but for a batch of
+    /// several items. The reader reads one, and this prover does not prove it: the merged
+    /// prover does, where a version has one
+    /// ([`Self::state_transition_proof_has_fixed_keys`] says where).
+    ///
+    /// Its only caller asks this together with the reader of the state before a block, which
+    /// reads no kind before protocol version 16, so a node at an earlier version proves none.
     pub(super) fn state_transition_proof_has_fixed_keys_v0(
         state_transition: &StateTransition,
     ) -> bool {
+        // Generations 0 and 1, which protocol versions through 15 select, ask this too. The
+        // answer is the one it was for every state transition: the reader used to refuse a
+        // batch of several items itself, and that batch is refused here in its place
         Self::state_transition_prior_state_is_readable_v0(state_transition)
+            && !Self::state_transition_may_have_merged_proof(state_transition)
     }
 
     pub(super) fn prove_state_transition_v0(

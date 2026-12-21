@@ -40,9 +40,15 @@ use drive::drive::Drive;
 pub struct StateBeforeBlock {
     /// The state of the keys in that block: `VerifiedBalanceTransfer` for a credit transfer,
     /// `VerifiedPartialIdentity` for a top-up or a credit withdrawal, where a balance that did
-    /// not exist yet is `None`, `VerifiedBatchFinalState` for a batch of one document or
-    /// token item, and `VerifiedStateEntries` for the other kinds that are read. In the last two
+    /// not exist yet is `None`, `VerifiedBatchFinalState` for a batch of document and token
+    /// items, and `VerifiedStateEntries` for the other kinds that are read. In the last two
     /// each key is a value or absent.
+    ///
+    /// A batch has one result per item, in the order the batch was signed in, whether it
+    /// holds one item or several: the shape the response's own proof of a batch of several
+    /// items is read in. Every item is given the state its keys held in that block, so two
+    /// items that name the same key report the same state, not what the first left for the
+    /// second.
     pub state: StateTransitionProofResult,
     /// The credit balance of the transition's owner in that block, for the kinds whose proof
     /// carries it beside their own keys: a batch, a contract create or update, an identity
@@ -64,11 +70,13 @@ pub enum StateBeforeBlockVerification {
     /// The response carries no state before the block: the client did not ask for it, or the
     /// node was not asked before the transition's block was finalized, or did not prove it.
     NotInResponse,
-    /// The response carries a proof of the state before the block that is not read: this kind
-    /// of state transition has no reader for the state before it
-    /// (`Drive::state_transition_prior_state_is_readable`), or the caller or the node that made
-    /// the proof is at a protocol version before 16, where no kind has one. Nothing of that
-    /// proof was verified.
+    /// The response carries a proof of the state before the block that is not read: this
+    /// state transition has no reader for the state before it
+    /// (`Drive::state_transition_prior_state_is_readable`), as a batch of several items in the
+    /// older wire form, which no node proves; or the caller or the node that made the proof is
+    /// at a protocol version before 16, where no kind has one; or that node's version proves
+    /// no such transition, as a batch of several items where a batch takes one. Nothing of
+    /// that proof was verified.
     NotReadable,
     /// The state before the block, verified against the quorum signature of its own block.
     Verified(Box<StateBeforeBlock>),
@@ -101,11 +109,15 @@ pub struct StateTransitionResultAroundBlock {
 ///
 /// The state before the block is read when the caller and the node that made the proof are
 /// both at protocol version 16 or later, for every kind whose proof names keys that can be
-/// listed: credit transfers, top-ups and credit withdrawals of an identity, a batch of one
-/// document or token item, and every other kind, read as entries. For a batch of several
-/// items, and for any kind when the caller or that node is at an earlier protocol version,
-/// the answer is [`StateBeforeBlockVerification::NotReadable`], and the response's own proof
-/// is still verified and returned.
+/// listed: credit transfers, top-ups and credit withdrawals of an identity, a batch of
+/// document and token items, and every other kind, read as entries. For any kind when the
+/// caller or that node is at an earlier protocol version, the answer is
+/// [`StateBeforeBlockVerification::NotReadable`], and the response's own proof is still
+/// verified and returned.
+///
+/// A batch of several items has the pair on a V1 response, the only one that carries its
+/// proof: both sides are read as one result per item
+/// ([`StateTransitionProofResult::VerifiedBatchFinalState`]), of the same keys.
 ///
 /// The network is the one `provider` answers quorum keys for: the two blocks are checked to be
 /// of one chain, and each signature against the key `provider` gives for its quorum, so a
@@ -140,12 +152,6 @@ where
     .map_err(|e| Error::ProtocolError {
         error: e.to_string(),
     })?;
-
-    if before.is_some() && Drive::state_transition_may_have_merged_proof(&state_transition) {
-        return Err(Error::ResponseDecodeError {
-            error: "multi-item batch proof must not include state_before_block".to_owned(),
-        });
-    }
 
     let before = match before {
         Some(before) => {
@@ -259,6 +265,32 @@ fn verify_state_before_block(
     }
     let query_platform_version = proof_query_platform_version(&metadata)?;
 
+    verify_state_before_block_for_query_version(
+        state_transition,
+        proof,
+        metadata,
+        block_metadata,
+        provider,
+        query_platform_version,
+        platform_version,
+    )
+}
+
+/// Reads the proof of the state before the response's block with the tables of the version of
+/// the node that made it, already resolved, and verifies its root against the signature of
+/// the block it names.
+///
+/// The version decides which batches are read: a batch of several items is read from a node
+/// whose merged prover takes it, and not at all from one that takes a single item per batch.
+pub(super) fn verify_state_before_block_for_query_version(
+    state_transition: &StateTransition,
+    proof: Proof,
+    metadata: ResponseMetadata,
+    block_metadata: &ResponseMetadata,
+    provider: &dyn ContextProvider,
+    query_platform_version: &PlatformVersion,
+    platform_version: &PlatformVersion,
+) -> Result<StateBeforeBlockVerification, Error> {
     // The block that executed the transition, as the reader of the response's own proof is
     // given it
     let block_info = proof_block_info(block_metadata);
@@ -304,11 +336,11 @@ mod tests {
     use dpp::serialization::PlatformSerializable;
     use dpp::state_transition::batch_transition::batched_transition::document_delete_transition::DocumentDeleteTransitionV0;
     use dpp::state_transition::batch_transition::batched_transition::{
-        BatchedTransition, DocumentDeleteTransition, DocumentTransition,
+        DocumentDeleteTransition, DocumentTransition,
     };
     use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
     use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
-    use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
+    use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV0};
     use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
     use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
     use std::sync::Arc;
@@ -460,22 +492,20 @@ mod tests {
     }
 
     #[test]
-    fn should_not_read_the_state_before_block_of_a_kind_without_a_reader() {
-        // A batch of several items is the one kind without a reader: a wait answers it with
-        // no state before its block
+    fn should_not_read_the_state_before_block_of_a_transition_without_a_reader() {
+        // A batch of several items in the older wire form is the one transition without a
+        // reader: that form carries one item, so no node proves several in it
         let item = || {
-            BatchedTransition::Document(DocumentTransition::Delete(DocumentDeleteTransition::V0(
-                DocumentDeleteTransitionV0 {
-                    base: DocumentBaseTransition::V0(DocumentBaseTransitionV0 {
-                        id: Identifier::from([8; 32]),
-                        identity_contract_nonce: 1,
-                        document_type_name: "note".to_string(),
-                        data_contract_id: Identifier::from([9; 32]),
-                    }),
-                },
-            )))
+            DocumentTransition::Delete(DocumentDeleteTransition::V0(DocumentDeleteTransitionV0 {
+                base: DocumentBaseTransition::V0(DocumentBaseTransitionV0 {
+                    id: Identifier::from([8; 32]),
+                    identity_contract_nonce: 1,
+                    document_type_name: "note".to_string(),
+                    data_contract_id: Identifier::from([9; 32]),
+                }),
+            }))
         };
-        let state_transition = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+        let state_transition = StateTransition::Batch(BatchTransition::V0(BatchTransitionV0 {
             owner_id: Identifier::from([7; 32]),
             transitions: vec![item(), item()],
             ..Default::default()

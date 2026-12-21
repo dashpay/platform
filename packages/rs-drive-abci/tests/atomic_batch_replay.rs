@@ -4,6 +4,7 @@
 #[path = "strategy_tests/witness_blocks.rs"]
 mod witness_blocks;
 
+use dapi_grpc::drive::v0::GetProofsRequest;
 use dpp::block::block_info::BlockInfo;
 use dpp::block::epoch::Epoch;
 use dpp::block::extended_block_info::v0::ExtendedBlockInfoV0;
@@ -23,16 +24,20 @@ use dpp::identity::signer::Signer;
 use dpp::identity::Identity;
 use dpp::platform_value::string_encoding::{decode, Encoding};
 use dpp::platform_value::{Bytes32, Value};
-use dpp::prelude::{DataContract, IdentityNonce};
+use dpp::prelude::{DataContract, Identifier, IdentityNonce};
 use dpp::state_transition::batch_transition::{
     accessors::DocumentsBatchTransitionAccessorsV0, methods::v0::DocumentsBatchTransitionMethodsV0,
     BatchTransition, BatchTransitionV1,
+};
+use dpp::state_transition::proof_result::{
+    BatchItemKind, EntryState, StateKey, StateTransitionProofResult, StateValue,
 };
 use dpp::state_transition::split_form::{split_signed_part, RawStateTransition};
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use drive::drive::credit_pools::epochs::operations_factory::EpochOperations;
 use drive::drive::credit_pools::operations::update_unpaid_epoch_index_operation;
+use drive::drive::Drive;
 use drive::grovedb::Transaction;
 use drive::query::DriveDocumentQuery;
 use drive::util::batch::grovedb_op_batch::GroveDbOpBatchV0Methods;
@@ -41,9 +46,13 @@ use drive_abci::abci::app::FullAbciApplication;
 use drive_abci::config::{PlatformConfig, PlatformTestConfig};
 use drive_abci::platform_types::platform_state::PlatformStateV0Methods;
 use drive_abci::rpc::core::MockCoreRPCLike;
+use drive_abci::test::helpers::execution_proofs::{
+    register_state_transition_execution_proof, state_transition_execution_proof,
+};
 use drive_abci::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
 use rand::{rngs::StdRng, SeedableRng};
 use simple_signer::signer::SimpleSigner;
+use std::sync::{Arc, Once};
 use tenderdash_abci::proto::abci::{
     response_process_proposal::ProposalStatus, tx_record::TxAction, ExecTxResult,
     RequestPrepareProposal, RequestProcessProposal,
@@ -308,17 +317,195 @@ fn refusal_item_index(result: &ExecTxResult) -> ciborium::Value {
         .clone()
 }
 
+/// The split version with the cap on a batch's items opened and its execution enabled. The
+/// tests of this file share it: the mock versions of a process are replaced once.
+fn open_cap_version() -> &'static PlatformVersion {
+    static REPLACED: Once = Once::new();
+    REPLACED.call_once(|| {
+        let mut version = witness_blocks::VERSION.clone();
+        version.system_limits.max_transitions_in_documents_batch = 10;
+        version
+            .drive_abci
+            .methods
+            .state_transition_processing
+            .process_batch = Some(0);
+        PlatformVersion::replace_test_versions(vec![version]);
+    });
+    PlatformVersion::get(witness_blocks::VERSION.protocol_version).unwrap()
+}
+
+fn committed_root(platform: &Platform, platform_version: &PlatformVersion) -> [u8; 32] {
+    platform
+        .drive
+        .grove
+        .root_hash(None, &platform_version.drive.grove_version)
+        .unwrap()
+        .unwrap()
+}
+
+/// The state of the one key each item of a verified batch names.
+fn note_states(result: StateTransitionProofResult, contract: &DataContract) -> Vec<EntryState> {
+    let StateTransitionProofResult::VerifiedBatchFinalState(state) = result else {
+        panic!("expected the keys of a batch, got {result:?}");
+    };
+    assert!(state.batch_entries.is_empty());
+    state
+        .items
+        .into_iter()
+        .enumerate()
+        .map(|(index, mut item)| {
+            assert_eq!(usize::from(item.item_index), index);
+            assert_eq!(item.kind, BatchItemKind::DocumentCreate);
+            assert_eq!(item.entries.len(), 1);
+            let entry = item.entries.remove(0);
+            assert!(
+                matches!(
+                    &entry.key,
+                    StateKey::Document { contract_id, document_type, contested: false, .. }
+                        if *contract_id == contract.id() && document_type == "note"
+                ),
+                "{:?}",
+                entry.key
+            );
+            entry.state
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn should_prove_the_state_before_and_after_the_block_of_a_registered_batch_of_two_items() {
+    let platform_version = open_cap_version();
+    let (mut owner, signer, _) = witness_blocks::create(12).await;
+    owner.set_balance(START_BALANCE);
+    let contract = contract(&owner, platform_version);
+    let platform = setup(&owner, &contract, platform_version);
+
+    let batch = signed_batch(
+        &owner,
+        &signer,
+        &contract,
+        ["first", "second"],
+        1,
+        platform_version,
+    )
+    .await;
+    let hash = batch.id();
+    let transaction = batch.transaction.clone();
+    let state_transition =
+        StateTransition::deserialize_committed_for_proof(&transaction, platform_version).unwrap();
+    let StateTransition::Batch(items) = &state_transition else {
+        panic!("expected a batch");
+    };
+    assert_eq!(items.transitions_len(), 2);
+
+    // A client that waits for the batch asks for the pair before the batch's block is finalized
+    register_state_transition_execution_proof(&platform, hash, [9; 16]);
+
+    let height = 3;
+    let request = witness_blocks::proposal(height, GENESIS_MS + 3000 * 2, vec![batch]);
+    let root_before = committed_root(&platform, platform_version);
+    let prepared = {
+        let app = App::new(&platform.platform);
+        app.prepare_proposal(prepare(&request)).unwrap()
+    };
+    assert_eq!(prepared.tx_results[0].code, 0, "{prepared:?}");
+    // The node proves the batch's keys while it finalizes the block: before it commits the
+    // block, and again after
+    let app = App::new(&platform.platform);
+    app.finalize_block(witness_blocks::finalize(
+        &platform.config.abci.chain_id,
+        &request,
+        prepared.app_hash.clone(),
+    ))
+    .unwrap();
+    let root_after = committed_root(&platform, platform_version);
+    assert_eq!(prepared.app_hash, root_after);
+    assert_ne!(root_before, root_after);
+
+    let (before, after) = state_transition_execution_proof(&platform, &hash)
+        .expect("expected the node to keep the pair of a batch of two items");
+    assert_eq!(before.1.height, 2);
+    assert_eq!(after.1.height, 3);
+
+    // The side after the block is the answer of a wait for the batch that asked for no pair:
+    // Drive's proof of the batch at the same block
+    let answered = platform
+        .query_proofs(
+            GetProofsRequest {
+                state_transition: transaction,
+            },
+            &platform.state.load(),
+            platform_version,
+        )
+        .unwrap()
+        .into_data()
+        .unwrap();
+    assert_eq!(answered.proof.as_ref(), Some(&after.0));
+    assert_eq!(answered.metadata.as_ref(), Some(&after.1));
+
+    let lookup = |id: &Identifier| Ok((*id == contract.id()).then(|| Arc::new(contract.clone())));
+    let block_info = BlockInfo {
+        time_ms: after.1.time_ms,
+        height: after.1.height,
+        core_height: after.1.core_chain_locked_height,
+        epoch: Default::default(),
+    };
+
+    // After the block: both notes, and the owner's balance less the fee
+    let (root, executed) = Drive::verify_state_transition_was_executed_with_proof(
+        &state_transition,
+        &block_info,
+        &after.0.grovedb_proof,
+        &lookup,
+        platform_version,
+    )
+    .expect("expected the proof of the state after the block to verify");
+    assert_eq!(root, root_after);
+    let balance_after = executed
+        .owner_balance()
+        .expect("expected the owner's balance");
+    assert!(balance_after < START_BALANCE);
+    let notes_after = note_states(executed.into_result(), &contract);
+    assert_eq!(notes_after.len(), 2);
+    assert!(notes_after
+        .iter()
+        .all(|state| matches!(state, EntryState::Value(StateValue::Document(_)))));
+
+    // Before it: the same query a block earlier, with neither note and the balance untouched
+    let (root, prior) = Drive::verify_state_transition_prior_state_with_proof(
+        &state_transition,
+        &block_info,
+        &before.0.grovedb_proof,
+        &lookup,
+        platform_version,
+        platform_version,
+    )
+    .expect("expected the proof of the state before the block to verify")
+    .expect("expected the state before a batch of two items to be read");
+    assert_eq!(root, root_before);
+    assert_eq!(prior.owner_balance(), Some(START_BALANCE));
+    assert_eq!(
+        note_states(prior.into_result(), &contract),
+        vec![EntryState::Absent, EntryState::Absent]
+    );
+
+    // Neither side reads as the other: each is of its own block's root
+    let (root, _) = Drive::verify_state_transition_prior_state_with_proof(
+        &state_transition,
+        &block_info,
+        &after.0.grovedb_proof,
+        &lookup,
+        platform_version,
+        platform_version,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(root, root_after);
+}
+
 #[tokio::test]
 async fn should_replay_atomic_success_and_late_paid_refusal_with_or_without_witnesses() {
-    let mut version = witness_blocks::VERSION.clone();
-    version.system_limits.max_transitions_in_documents_batch = 10;
-    version
-        .drive_abci
-        .methods
-        .state_transition_processing
-        .process_batch = Some(0);
-    PlatformVersion::replace_test_versions(vec![version]);
-    let platform_version = PlatformVersion::get(witness_blocks::VERSION.protocol_version).unwrap();
+    let platform_version = open_cap_version();
     let (mut owner, signer, _) = witness_blocks::create(11).await;
     owner.set_balance(START_BALANCE);
     let contract = contract(&owner, platform_version);
