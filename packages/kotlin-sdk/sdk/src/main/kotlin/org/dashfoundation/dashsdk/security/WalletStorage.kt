@@ -986,15 +986,27 @@ class WalletStorage(
         privateKey: ByteArray,
         ownerWalletId: ByteArray? = null,
     ) {
-        privateKeyMutex.withLock {
-            // No tombstone check when ownerWalletId is null: a null owner
-            // was never recorded in any owner index either, so it can't be
-            // resurrecting a deleted wallet's discoverable state the way a
-            // durable-owner write could. No caller on the derive/register
-            // path passes null today.
-            if (ownerWalletId != null) rejectIfTombstonedLocked(ownerWalletId)
-            storePrivateKeyEntryLocked(pubkeyHex, privateKey, ownerWalletId)
-        }
+        storePrivateKeyReturningBlob(pubkeyHex, privateKey, ownerWalletId)
+    }
+
+    /**
+     * [storePrivateKey], returning the encoded blob this write committed, so
+     * a caller that recorded Rust's verdict on [privateKey] can later ask
+     * [holdsStoredBlob] whether the entry still holds exactly that blob (no
+     * other write replaced it in between), as the signer does.
+     */
+    internal suspend fun storePrivateKeyReturningBlob(
+        pubkeyHex: String,
+        privateKey: ByteArray,
+        ownerWalletId: ByteArray? = null,
+    ): String = privateKeyMutex.withLock {
+        // No tombstone check when ownerWalletId is null: a null owner
+        // was never recorded in any owner index either, so it can't be
+        // resurrecting a deleted wallet's discoverable state the way a
+        // durable-owner write could. No caller on the derive/register
+        // path passes null today.
+        if (ownerWalletId != null) rejectIfTombstonedLocked(ownerWalletId)
+        storePrivateKeyEntryLocked(pubkeyHex, privateKey, ownerWalletId)
     }
 
     /**
@@ -1454,13 +1466,14 @@ class WalletStorage(
         pubkeyHex: String,
         privateKey: ByteArray,
         ownerWalletId: ByteArray?,
-    ) {
+    ): String {
         val encrypted = encryptIdentityKeyOffDefectiveGate(privateKey)
         val blob = encrypted.blob
         val fingerprint = encrypted.keyFingerprint
         val alias = encrypted.alias
+        val encoded = encode(blob)
         store.edit {
-            it[privateKeyKey(pubkeyHex)] = encode(blob)
+            it[privateKeyKey(pubkeyHex)] = encoded
             it[privateKeyFingerprintKey(pubkeyHex)] = fingerprint
             it[privateKeyAliasKey(pubkeyHex)] = alias
             it.removeVerdictMarkers(pubkeyHex)
@@ -1469,6 +1482,7 @@ class WalletStorage(
                 it[indexKey] = (it[indexKey] ?: emptySet()) + pubkeyHex.lowercase()
             }
         }
+        return encoded
     }
 
     /**

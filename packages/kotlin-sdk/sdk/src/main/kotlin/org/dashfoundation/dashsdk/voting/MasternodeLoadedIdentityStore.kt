@@ -65,6 +65,9 @@ sealed interface MasternodeLoadedIdentityStore {
  *   asked for; recorded on the row (a shared masternode's row id is its voter identity's).
  * @param networkRaw the manager's `Network.ffiValue`.
  * @param alias the row's alias; null keeps the stored one.
+ * @throws IllegalArgumentException when the load checked a key and [votingPrivateKey] is not
+ *   that key (its voting address is not [MasternodeVotingLoadedIdentity.checkedVotingAddress]):
+ *   the verdict is on another key, so nothing is written; load again with this key.
  * @throws IllegalStateException when the identity is stored for another network, or the row
  *   changed while it was written (load it again); cancellation propagates.
  */
@@ -87,6 +90,9 @@ suspend fun MasternodeVotingKeyStore.storeLoadedIdentity(
     }
     val entered = identifierOfKey(identityId, votingPrivateKey)
     val check = loaded.votingKeyCheck
+    require(check == null || loaded.checkedVotingAddress == MasternodeVotingKeyAddress.ofIdentifier(entered)) {
+        "The voting key is not the one the load checked; load the masternode again with this key."
+    }
 
     if (check != null) {
         val stored = existing?.votingPrivateKeyIdentifier

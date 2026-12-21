@@ -94,11 +94,13 @@ class MasternodeVotingKeyStoreIfAbsentTest {
         )
     }
 
-    private fun loaded(check: MasternodeVotingKeyCheck?) = MasternodeVotingLoadedIdentity(
+    /** A load that checked the key [checkedKeyByte] names (its test voting address, [key]'s first 20 bytes). */
+    private fun loaded(check: MasternodeVotingKeyCheck?, checkedKeyByte: Int = 2) = MasternodeVotingLoadedIdentity(
         role = MasternodeVotingLoadedIdentity.Role.OWNER,
         identityId = identityId,
         identityJson = """{"id":"x","balance":1234}""",
         votingKeyCheck = check,
+        checkedVotingAddress = check?.let { MasternodeVotingKeyAddress.of(ByteArray(20) { checkedKeyByte.toByte() }) },
     )
 
     @Test
@@ -205,6 +207,20 @@ class MasternodeVotingKeyStoreIfAbsentTest {
             result,
         )
         assertEquals(identifierOf(1), db.identityDao().getByIdentityId(identityId)?.votingPrivateKeyIdentifier)
+    }
+
+    @Test
+    fun shouldStoreNothingWhenTheKeyIsNotTheOneTheLoadChecked() = runBlocking<Unit> {
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                keys.storeLoadedIdentity(
+                    db, loaded(MasternodeVotingKeyCheck.Valid, checkedKeyByte = 1), proTxHash,
+                    MasternodeIdentityType.MASTERNODE, testnet, key(2), rules = rules,
+                )
+            }
+        }
+        assertNull(db.identityDao().getByIdentityId(identityId))
+        assertFalse(storage.hasPrivateKey(identifierOf(2)))
     }
 
     @Test

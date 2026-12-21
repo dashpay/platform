@@ -272,6 +272,7 @@ class Voting internal constructor(private val sdk: Sdk) {
                         votingAddress?.bytes,
                     )
                 },
+                votingAddress,
             )
         }
     }
