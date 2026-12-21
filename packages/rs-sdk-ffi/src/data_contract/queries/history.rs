@@ -121,13 +121,17 @@ fn data_contract_history_to_json(history: &DataContractHistory) -> Result<String
 /// # Parameters
 /// - `sdk_handle`: SDK handle
 /// - `contract_id`: Base58-encoded contract ID
-/// - `limit`: The most entries to return, 1 to 10; 0 for Platform's default (10)
-/// - `offset`: Number of entries to skip (for pagination); 0 for none
+/// - `limit`: The most entries to return, 1 to 10, taken from the newest
+///   matching versions; 0 for Platform's default (10)
+/// - `offset`: Must be 0: this read always asks for proofs, and Platform
+///   refuses an offset on a proved read
 /// - `start_at_ms`: Return only the versions stored after this time, in
-///   milliseconds since the Unix epoch (exclusive); 0 for the whole history
+///   milliseconds since the Unix epoch (exclusive); 0 for no time filter
 ///
 /// # Returns
-/// A JSON object, entries oldest first:
+/// A JSON object, entries oldest first (an empty `entries` array is a
+/// verified empty history, for example of a contract that does not keep
+/// history):
 /// `{"entries":[{"time_ms":…,"version":…,"contract":{"id":"…","owner_id":"…"}}]}`.
 /// `time_ms` is when that version of the contract was stored, in
 /// milliseconds since the Unix epoch; `version` is the contract's version;
