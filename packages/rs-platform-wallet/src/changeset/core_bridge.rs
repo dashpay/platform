@@ -13,7 +13,7 @@ use key_wallet::managed_account::transaction_record::{OutputRole, TransactionRec
 use key_wallet::transaction_checking::transaction_router::AccountTypeToCheck;
 use key_wallet::transaction_checking::{DerivedAddressInfo, TransactionContext};
 use key_wallet::wallet::ManagedWalletInfo;
-use key_wallet::Utxo;
+use key_wallet::{Utxo, WalletCoreBalance};
 use key_wallet_manager::{WalletEvent, WalletId, WalletManager};
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TryRecvError;
@@ -30,6 +30,7 @@ use crate::changeset::merge::Merge;
 use crate::changeset::persistence_capabilities::PersistenceCapabilities;
 use crate::changeset::traits::PlatformWalletPersistence;
 use crate::wallet::asset_lock::sync::reconstruction;
+use crate::wallet::core::account_balance::own_account_balances;
 use crate::wallet::identity::network::sent_payment_status_for_record;
 use crate::wallet::identity::types::dashpay::payment::{PaymentDirection, PaymentStatus};
 use crate::wallet::platform_wallet::PlatformWalletInfo;
@@ -1007,8 +1008,55 @@ fn newly_locked(locked_outpoints: &[OutPoint]) -> BTreeMap<OutPoint, bool> {
 }
 
 /// Project an upstream [`WalletEvent`] into a [`CoreChangeSet`] suitable
-/// for atomic persistence.
+/// for atomic persistence: the event's own deltas and, when the event carries
+/// a balance, the wallet's account balances (see
+/// [`CoreChangeSet::account_balances`]).
 async fn build_core_changeset(
+    wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    event: &WalletEvent,
+) -> CoreChangeSet {
+    let mut cs = project_event_deltas(wallet_manager, event).await;
+    if carries_balance(event) {
+        cs.account_balances = wallet_account_balances(wallet_manager, &event.wallet_id()).await;
+    }
+    cs
+}
+
+/// Whether upstream sends `event` with the wallet's balance after it: the
+/// events that can change what an account holds, and the ones
+/// [`BalanceUpdateHandler`](crate::wallet::core::BalanceUpdateHandler)
+/// updates the live wallet balance from. Exhaustive on purpose, so a new
+/// upstream variant has to be placed.
+fn carries_balance(event: &WalletEvent) -> bool {
+    match event {
+        WalletEvent::TransactionDetected { .. }
+        | WalletEvent::TransactionInstantLocked { .. }
+        | WalletEvent::BlockProcessed { .. }
+        | WalletEvent::TransactionsSwept { .. }
+        | WalletEvent::ChainTruncated { .. } => true,
+        WalletEvent::SyncHeightAdvanced { .. } | WalletEvent::ChainLockProcessed { .. } => false,
+    }
+}
+
+/// The wallet's account balances now, by the live per-account read's rule.
+/// Empty for a wallet the manager no longer holds.
+async fn wallet_account_balances(
+    wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    wallet_id: &WalletId,
+) -> BTreeMap<AccountType, WalletCoreBalance> {
+    let wm = wallet_manager.read().await;
+    wm.get_wallet_info(wallet_id)
+        .map(|info| {
+            own_account_balances(
+                &info.core_wallet.accounts,
+                info.core_wallet.metadata.last_processed_height,
+            )
+        })
+        .unwrap_or_default()
+}
+
+/// The deltas `event` itself brings, without account balances.
+async fn project_event_deltas(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     event: &WalletEvent,
 ) -> CoreChangeSet {
@@ -1736,8 +1784,12 @@ impl CoreChangeSet {
             && self.account_highest_used.is_empty()
             && self.utxo_credit_verdicts.is_empty()
             && self.outpoint_locks.is_empty()
+            && self.account_balances.is_empty()
     }
 }
+
+#[cfg(test)]
+mod account_balance_projection_tests;
 
 #[cfg(test)]
 mod swept_transaction_projection_tests;

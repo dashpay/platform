@@ -1487,6 +1487,53 @@ class PlatformWalletPersistenceHandler(
         0
     }
 
+    /**
+     * Port of `PlatformWalletPersistenceHandler.swift`'s
+     * `persistWalletChangesetAccountBalances`: store one account's balance
+     * as Rust sent it on that account's row. When either value differs from
+     * what the row holds, `balanceConfirmed` and `balanceUnconfirmed` take
+     * the values given and `lastUpdated` moves; otherwise the row is left
+     * as it is. `immature` and `locked` have no column. A row this store
+     * does not hold is skipped: account rows come from registration and the
+     * changeset callback, which runs earlier in the same round.
+     */
+    @Suppress("LongParameterList")
+    override fun onWalletChangesetAccountBalance(
+        walletId: ByteArray,
+        accountIndex: Int,
+        typeTag: Byte,
+        standardTag: Byte,
+        registrationIndex: Int,
+        keyClass: Int,
+        userIdentityId: ByteArray,
+        friendIdentityId: ByteArray,
+        confirmed: Long,
+        unconfirmed: Long,
+        immature: Long,
+        locked: Long,
+    ): Int = guarded {
+        stage(walletId) { db ->
+            val account = fetchAccount(
+                db, walletId, typeTag.toInt() and 0xFF, accountIndex,
+                standardTag.toInt() and 0xFF, registrationIndex, keyClass,
+                userIdentityId, friendIdentityId,
+            ) ?: return@stage
+            if (account.balanceConfirmed == confirmed &&
+                account.balanceUnconfirmed == unconfirmed
+            ) {
+                return@stage
+            }
+            db.accountDao().update(
+                account.copy(
+                    balanceConfirmed = confirmed,
+                    balanceUnconfirmed = unconfirmed,
+                    lastUpdated = now(),
+                ),
+            )
+        }
+        0
+    }
+
     override fun onWalletChangesetUtxoAdded(
         walletId: ByteArray,
         txid: ByteArray,

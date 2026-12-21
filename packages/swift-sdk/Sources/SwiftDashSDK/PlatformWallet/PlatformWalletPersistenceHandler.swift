@@ -3715,6 +3715,12 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         extensionCallbacks.on_load_wallet_locked_outpoints_fn = loadWalletLockedOutpointsCallback
         extensionCallbacks.on_load_wallet_locked_outpoints_free_fn =
             loadWalletLockedOutpointsFreeCallback
+        // Each account's balance, for `PersistentAccount.balanceConfirmed` /
+        // `balanceUnconfirmed`, rides a slot of its own because the frozen
+        // `AccountChangeSetFFI` cannot grow balance fields. Rust fires it
+        // right after the changeset callback in the same round.
+        extensionCallbacks.on_persist_wallet_changeset_account_balances_fn =
+            persistWalletChangesetAccountBalancesCallback
         // A rebuilt outbound DashPay account drops its stored pool rows in
         // the round that registers it again.
         extensionCallbacks.on_reset_account_address_pools_fn = resetAccountAddressPoolsCallback
@@ -6016,6 +6022,64 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     predicate: #Predicate { $0.walletId == walletId }))
             }
             return rows.map(\.outpoint)
+        }
+    }
+
+    // MARK: - Account balances (additive persistence extension)
+
+    /// One account's Core balance as Rust sent it, named by the account
+    /// tuple the changeset callback upserts on. The immature and locked
+    /// parts of the row have no column and are not carried.
+    struct AccountBalanceChange: Equatable {
+        let account: AccountLookupKey
+        let confirmed: UInt64
+        let unconfirmed: UInt64
+    }
+
+    /// Store each account's balance as Rust sent it on that account's row.
+    /// When either value differs from what the row holds,
+    /// `balanceConfirmed` and `balanceUnconfirmed` take the values given and
+    /// `lastUpdated` moves; otherwise the row is left as it is. Rust sends
+    /// every account that holds the wallet's own coins with its whole
+    /// balance, right after the round's changeset callback, so a row that
+    /// callback created is already staged. A row this store does not hold
+    /// is skipped: account rows come from registration and the changeset
+    /// callback, never from here.
+    ///
+    /// Display data the wallet never reads back, and the next round that
+    /// carries balances sends every one of them whole again, so a row whose
+    /// read fails is logged and skipped rather than failing the round.
+    /// Inside a changeset the round's `endChangeset` commits the writes;
+    /// outside one they are saved here.
+    func persistWalletChangesetAccountBalances(walletId: Data, balances: [AccountBalanceChange]) {
+        onQueue {
+            for change in balances {
+                let account: PersistentAccount?
+                do {
+                    account = try fetchAccountChecked(walletId: walletId, key: change.account)
+                } catch {
+                    SDKLogger.event(
+                        "persistence_account_balance_read_failed",
+                        category: .persistence,
+                        severity: .warning,
+                        fields: [
+                            "wallet_reference": .reference(walletId),
+                            "account_type": .unsignedInteger(UInt64(change.account.typeTag)),
+                            "account_index": .unsignedInteger(UInt64(change.account.index)),
+                        ],
+                        error: error
+                    )
+                    continue
+                }
+                guard let account,
+                      account.balanceConfirmed != change.confirmed
+                        || account.balanceUnconfirmed != change.unconfirmed
+                else { continue }
+                account.balanceConfirmed = change.confirmed
+                account.balanceUnconfirmed = change.unconfirmed
+                account.lastUpdated = Date()
+            }
+            saveBackgroundContextIfNeeded(operation: "account_balances", walletId: walletId)
         }
     }
 
@@ -13668,6 +13732,38 @@ private func loadWalletLockedOutpointsFreeCallback(
     let buffer = UnsafeMutablePointer(mutating: outpoints)
     buffer.deinitialize(count: Int(count))
     buffer.deallocate()
+}
+
+/// C shim for `on_persist_wallet_changeset_account_balances_fn`. Copies
+/// every row before calling the handler, so Rust can drop its array on
+/// return. A row the store does not hold is skipped by the handler, not
+/// reported; only a call Rust could not have made (a missing context or
+/// wallet id, or rows with no array) fails the round.
+private func persistWalletChangesetAccountBalancesCallback(
+    context: UnsafeMutableRawPointer?, walletId: UnsafePointer<UInt8>?,
+    balances: UnsafePointer<AccountBalanceChangeFFI>?, balancesCount: UInt
+) -> Int32 {
+    guard let context, let walletId else { return -1 }
+    guard balancesCount == 0 || balances != nil else { return -1 }
+    let handler = Unmanaged<PlatformWalletPersistenceHandler>.fromOpaque(context).takeUnretainedValue()
+    let changes = UnsafeBufferPointer(start: balances, count: Int(balancesCount)).map { row in
+        PlatformWalletPersistenceHandler.AccountBalanceChange(
+            account: PlatformWalletPersistenceHandler.AccountLookupKey(
+                typeTag: UInt32(row.type_tag),
+                index: row.index,
+                standardTag: UInt8(row.standard_tag),
+                registrationIndex: row.registration_index,
+                keyClass: row.key_class,
+                userIdentityId: withUnsafeBytes(of: row.user_identity_id) { Data($0) },
+                friendIdentityId: withUnsafeBytes(of: row.friend_identity_id) { Data($0) }
+            ),
+            confirmed: row.confirmed,
+            unconfirmed: row.unconfirmed
+        )
+    }
+    handler.persistWalletChangesetAccountBalances(
+        walletId: Data(bytes: walletId, count: 32), balances: changes)
+    return 0
 }
 
 private extension PlatformWalletPersistenceHandler.P2pqkhAddressSlot {
