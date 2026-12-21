@@ -77,6 +77,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [[ -z "$PR" && "$BASE" != v*-dev ]]; then
+            echo "::error::Run this workflow on a v*-dev branch, not $BASE"
+            exit 1
+          fi
           if [[ ! -f packages/swift-sdk/scripts/schema_freeze_guard.py ]]; then
             prior_commit="$(git log --full-history -n 1 --format=%H -- packages/swift-sdk/scripts/schema_freeze_guard.py)"
             if [[ -n "$prior_commit" ]]; then
@@ -90,11 +94,22 @@ jobs:
               pr_base="$(jq -r '.base.ref' <<<"$pr_json")"
               head_sha="$(jq -r '.head.sha' <<<"$pr_json")"
               if [[ "$pr_state" == "open" && "$pr_base" == "$TARGET_BASE" && "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
-                gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${head_sha}" \
-                  -f state=success \
-                  -f context='Swift schema freeze guard' \
-                  -f description='Schema freeze guard predates target base branch' >/dev/null
-                echo "#${PR} ${head_sha:0:10} success: Schema freeze guard predates target base branch"
+                open_pulls_json="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/pulls?state=open&sort=created&direction=asc&per_page=100")"
+                other_base_prs="$(jq -r \
+                  --arg sha "$head_sha" \
+                  --arg pr "$PR" \
+                  --arg base "$TARGET_BASE" \
+                  '[(add // [])[] | select(.head.sha == $sha and (.number | tostring) != $pr and .base.ref != $base)] | unique_by(.number) | map("#\(.number) (\(.base.ref))") | join(", ")' \
+                  <<<"$open_pulls_json")"
+                if [[ -n "$other_base_prs" ]]; then
+                  echo "#${PR} ${head_sha:0:10}: skipping status update because open PR(s) share this head on another base: ${other_base_prs}"
+                else
+                  gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${head_sha}" \
+                    -f state=success \
+                    -f context='Swift schema freeze guard' \
+                    -f description='Schema freeze guard predates target base branch' >/dev/null
+                  echo "#${PR} ${head_sha:0:10} success: Schema freeze guard predates target base branch"
+                fi
               fi
             fi
             exit 0
@@ -103,11 +118,6 @@ jobs:
             args=(--pr "$PR" --action "$ACTION")
             if [[ -n "$PREVIOUS_BASE" ]]; then args+=(--previous-base "$PREVIOUS_BASE"); fi
           else
-            # A manual run may pick any ref; freeze PRs only target these.
-            if [[ "$BASE" != v*-dev ]]; then
-              echo "::error::Run this workflow on a v*-dev branch, not $BASE"
-              exit 1
-            fi
             args=(--all-open --base "$BASE")
             if [[ "$DRY_RUN" == true ]]; then args+=(--dry-run); fi
           fi
