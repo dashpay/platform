@@ -183,6 +183,7 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::SeedMismatch { .. }
             | PlatformWalletError::SeedBindingUnanswered { .. }
             | PlatformWalletError::ContactSyncUnreachable { .. }
+            | PlatformWalletError::ContactInfoNotFullyReadable { .. }
             | PlatformWalletError::SpvAlreadyRunning
             | PlatformWalletError::NoWalletsConfigured
             | PlatformWalletError::SpvError(..)

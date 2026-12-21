@@ -492,6 +492,12 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// was sent, and it is not retryable as it is. The message is JSON
     /// (`fundingDuffs`, `minimumDuffs`); the typed case decodes it.
     case errorIdentityFundingBelowMinimum = 100
+    /// Saving a contact's nickname, note or hidden flag left the contact's
+    /// details on Platform as they were: they hold data this wallet cannot
+    /// read in full (a newer format, or data it does not understand), and
+    /// saving over them would lose it. The local copy was updated; nothing
+    /// was sent, and it is not retryable as it is.
+    case errorContactInfoNotFullyReadable = 101
     /// A new identity's keys carry the classical DashPay pair on a network
     /// with the key exchange contract (protocol version 16 on), where a new
     /// identity no longer registers it. Refused on every way the wallet
@@ -715,6 +721,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorUnknown
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_FUNDING_BELOW_MINIMUM:
             self = .errorIdentityFundingBelowMinimum
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_CONTACT_INFO_NOT_FULLY_READABLE:
+            self = .errorContactInfoNotFullyReadable
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_NEW_IDENTITY_CLASSICAL_DASH_PAY_KEYS:
             self = .errorNewIdentityClassicalDashPayKeys
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_UPDATE_KEYS_ALREADY_HELD:
@@ -1351,6 +1359,13 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// nothing changed: keep the last state shown and read again later. The
     /// only error of that read that means retry.
     case shieldedBalanceBusy(String, payment: PlatformPaymentClass? = nil)
+    /// Saving a contact's nickname, note or hidden flag left the contact's
+    /// details on Platform as they were, because they hold data this wallet
+    /// cannot read in full and saving over them would lose it. The local copy
+    /// was updated and nothing was sent. The message names the contact and
+    /// the reason; the app can tell the user, or leave the saved details to
+    /// the app that wrote them.
+    case contactInfoNotFullyReadable(String, payment: PlatformPaymentClass? = nil)
     case walletAlreadyExists(String, payment: PlatformPaymentClass? = nil)
     /// Definitive shielded-broadcast failure: the shielded transition never
     /// left the wallet (refused before anything was sent), so it cannot
@@ -1693,6 +1708,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .shieldedTipPending(_, let payment),
              .shieldedTipRecipientMismatch(_, let payment),
              .shieldedBalanceBusy(_, let payment),
+             .contactInfoNotFullyReadable(_, let payment),
              .walletAlreadyExists(_, let payment),
              .shieldedBroadcastFailed(_, let payment),
              .shieldedBroadcastUnconfirmed(_, let payment),
@@ -1826,6 +1842,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .shieldedTipPending: return .errorShieldedTipPending
         case .shieldedTipRecipientMismatch: return .errorShieldedTipRecipientMismatch
         case .shieldedBalanceBusy: return .errorShieldedBalanceBusy
+        case .contactInfoNotFullyReadable: return .errorContactInfoNotFullyReadable
         case .walletAlreadyExists: return .errorWalletAlreadyExists
         case .shieldedBroadcastFailed: return .errorShieldedBroadcastFailed
         case .shieldedBroadcastUnconfirmed: return .errorShieldedBroadcastUnconfirmed
@@ -1901,6 +1918,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .shieldedOperationInProgress(let m, _),
              .shieldedTipPending(let m, _), .shieldedTipRecipientMismatch(let m, _),
              .shieldedBalanceBusy(let m, _),
+             .contactInfoNotFullyReadable(let m, _),
              .walletAlreadyExists(let m, _), .shieldedBroadcastFailed(let m, _),
              .shieldedBroadcastUnconfirmed(let m, _), .shieldedSpendUnconfirmed(let m, _),
              .shieldedIdentityCreateInputsConsumed(let m, _),
@@ -2204,6 +2222,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
             self = .shieldedTipRecipientMismatch(detail, payment: payment)
         case .errorShieldedBalanceBusy:
             self = .shieldedBalanceBusy(detail, payment: payment)
+        case .errorContactInfoNotFullyReadable:
+            self = .contactInfoNotFullyReadable(detail, payment: payment)
         case .errorWalletAlreadyExists: self = .walletAlreadyExists(detail, payment: payment)
         case .errorShieldedBroadcastFailed: self = .shieldedBroadcastFailed(detail, payment: payment)
         case .errorShieldedBroadcastUnconfirmed: self = .shieldedBroadcastUnconfirmed(detail, payment: payment)

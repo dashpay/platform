@@ -1124,6 +1124,14 @@ pub enum PlatformWalletFFIResultCode {
     /// held by merged or proposed codes (`ERROR_CODE_REGISTRY.md`).
     ErrorIdentityFundingBelowMinimum = 100,
 
+    /// Maps `PlatformWalletError::ContactInfoNotFullyReadable`: saving a contact's nickname,
+    /// note or hidden flag found the contact's `contactInfo` document on Platform written in a
+    /// form this wallet cannot read in full (a newer format version, fields that do not parse,
+    /// or data it does not understand), so it left the document as it is rather than lose that
+    /// data. The local copy was updated; nothing was sent, and it is not retryable as it is.
+    /// The message names the contact and the reason.
+    ErrorContactInfoNotFullyReadable = 101,
+
     /// Maps `PlatformWalletError::NewIdentityClassicalDashPayKeys`: a new
     /// identity's keys carry the classical DashPay pair (an ENCRYPTION or a
     /// DECRYPTION secp256k1 key bound to DashPay's `contactRequest`
@@ -2070,6 +2078,9 @@ impl PlatformWalletFFIResult {
             PlatformWalletError::NoUsableSigningKey { .. } => {
                 PlatformWalletFFIResultCode::ErrorUnknown
             }
+            PlatformWalletError::ContactInfoNotFullyReadable { .. } => {
+                PlatformWalletFFIResultCode::ErrorContactInfoNotFullyReadable
+            }
             // An address-nonce mismatch, which proves nothing about an earlier
             // dispatch: the host reconciles before submitting again. (Reaches the blanket impl
             // via `?`/`.into()` from the address-funds paths that promote it;
@@ -2953,6 +2964,7 @@ mod tests {
     use dpp::ProtocolError;
     use key_wallet::account::StandardAccountType;
     use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
+    use platform_wallet::wallet::identity::crypto::contact_info::UnreadableContactInfo;
     use std::time::Duration;
 
     /// A refusal that followed a dispatch keeps its source's code and
@@ -3351,6 +3363,31 @@ mod tests {
         assert_eq!(
             PlatformWalletFFIResultCode::ErrorP2pqkhAddressStorageUnsupported as i32,
             107
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert!(!result.retryable);
+    }
+
+    /// A contactInfo save refused over a stored document the wallet cannot read in full
+    /// crosses with its own code and the reason in its message, as not sent and not retryable.
+    /// Code 101 is ABI, mirrored by hand in the host enums.
+    #[test]
+    fn should_carry_a_contact_info_not_fully_readable_by_its_own_code() {
+        let result: PlatformWalletFFIResult = PlatformWalletError::ContactInfoNotFullyReadable {
+            contact_id: Identifier::from([0xB1; 32]),
+            reason: UnreadableContactInfo::UnsupportedVersion { major: 1, minor: 0 },
+        }
+        .into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorContactInfoNotFullyReadable
+        );
+        assert_eq!(
+            PlatformWalletFFIResultCode::ErrorContactInfoNotFullyReadable as i32,
+            101
         );
         assert_eq!(
             result.payment_delivery,

@@ -54,7 +54,7 @@ final class ErrorResultCodeTests: XCTestCase {
         }
         // The mirror's codes other than `success`. A code added to or removed
         // from the mirror changes this number, so this test is read again.
-        XCTAssertEqual(checked, 96, "the mirror's codes were not all visited")
+        XCTAssertEqual(checked, 97, "the mirror's codes were not all visited")
     }
 
     /// The catch-all builds two cases, and a detail that does not decode

@@ -1209,6 +1209,19 @@ sealed class DashSdkError(
             PlatformWallet(message, cause)
 
         /**
+         * `ErrorContactInfoNotFullyReadable` (native code 101). Saving a
+         * contact's nickname, note or hidden flag left the contact's details
+         * on Platform as they were: they hold data this wallet cannot read in
+         * full (a newer format, or data it does not understand), and saving
+         * over them would lose it. The local copy was updated; nothing was
+         * sent, and it is not retryable as it is. The message names the
+         * contact and the reason.
+         * ← Swift `PlatformWalletError.contactInfoNotFullyReadable`.
+         */
+        class ContactInfoNotFullyReadable(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
          * `ErrorShieldedIdentityCreateInputsConsumed` (native code 91). An
          * identity create from the shielded pool did not create its identity
          * and can never execute, as proven reads show: every nullifier it
@@ -1755,6 +1768,7 @@ sealed class DashSdkError(
                     )
                 }.getOrNull()
             } ?: PlatformWallet.Generic(code, message, cause)
+            101 -> PlatformWallet.ContactInfoNotFullyReadable(message, cause) // ErrorContactInfoNotFullyReadable
             // ErrorNewIdentityClassicalDashPayKeys: 101 to 104 are held by
             // open branches (ERROR_CODE_REGISTRY.md).
             105 -> parseErrorDetail(message)?.let { detail ->
