@@ -1865,6 +1865,66 @@ class PlatformWalletManager(
         mapNativeErrors { WalletManagerNative.platformAddressSyncLastSyncUnixSeconds(managerHandle) }
     }
 
+    // ── State transition watch (`state_transition_watch.rs`) ─────────
+    //
+    // The manager's event subscription that wakes the platform address and
+    // DashPay sync coordinators on a match, so their timers are only a
+    // backstop while it streams. platform-wallet runs it; these read and set
+    // it, one native call each.
+
+    /**
+     * Whether the state transition watch's thread runs
+     * (`platform_wallet_manager_state_transition_watch_is_running`). The
+     * platform address and DashPay sync coordinators start it when their
+     * loops start.
+     */
+    suspend fun isStateTransitionWatchRunning(): Boolean = withContext(Dispatchers.IO) {
+        mapNativeErrors { WalletManagerNative.stateTransitionWatchIsRunning(managerHandle) }
+    }
+
+    /**
+     * Whether a working stream covers at least one running sync coordinator,
+     * whose timer is then only a backstop
+     * (`platform_wallet_manager_state_transition_watch_is_streaming`).
+     */
+    suspend fun isStateTransitionWatchStreaming(): Boolean = withContext(Dispatchers.IO) {
+        mapNativeErrors { WalletManagerNative.stateTransitionWatchIsStreaming(managerHandle) }
+    }
+
+    /**
+     * Stream the wallets' platform addresses too, so platform address sync
+     * runs on a match and polls only as a backstop, or stop
+     * (`platform_wallet_manager_state_transition_watch_set_stream_platform_addresses`).
+     * Off by default on every new manager: an app that keeps this as a
+     * preference applies it each time it builds one.
+     *
+     * **What it reveals:** the subscription names every address a wallet has
+     * derived, used or not, in one request to each node it streams from, for
+     * as long as it runs, so those nodes learn which addresses belong
+     * together. Platform address sync on its own reads balances in chunks of
+     * the address tree that hide each address among others, and names an
+     * address only when it spends from it. Turn this on only where faster
+     * balance updates are worth that.
+     *
+     * A transition that failed is never streamed, though it can still change
+     * an address's balance (a failed spend still pays its fee); the backstop
+     * pass shows it.
+     */
+    suspend fun setStreamPlatformAddresses(enabled: Boolean): Unit = withContext(Dispatchers.IO) {
+        mapNativeErrors {
+            WalletManagerNative.stateTransitionWatchSetStreamPlatformAddresses(managerHandle, enabled)
+        }
+    }
+
+    /**
+     * Whether the wallets' platform addresses are streamed
+     * (`platform_wallet_manager_state_transition_watch_streams_platform_addresses`);
+     * see [setStreamPlatformAddresses].
+     */
+    suspend fun streamsPlatformAddresses(): Boolean = withContext(Dispatchers.IO) {
+        mapNativeErrors { WalletManagerNative.stateTransitionWatchStreamsPlatformAddresses(managerHandle) }
+    }
+
     /**
      * Whether the native manager has frozen its durable sync watermark this
      * session (dashpay/platform#4069). `true` means the wallet-event adapter
