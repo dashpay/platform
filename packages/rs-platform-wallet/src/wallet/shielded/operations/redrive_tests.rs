@@ -9,7 +9,15 @@ use crate::{
         },
     },
 };
+use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::wait_for_state_transition_result_response_v1::{
+    Result as WaitResult, TransactionReceipt,
+};
+use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::WaitForStateTransitionResultResponseV1;
+use dash_sdk::dapi_grpc::platform::v0::{Proof, ResponseMetadata};
 use dash_sdk::platform::transition::broadcast::default_wait_request;
+use dpp::identity::KeyID;
+use dpp::state_transition::proof_result::StateTransitionProofOutcome;
+use drive_proof_verifier::block_proof::fixtures::{owner_answer, TestQuorum, CHAIN_ID};
 use dash_sdk::{
     dapi_client::DapiClientError,
     platform::transition::broadcast_request::BroadcastRequestForStateTransition,
@@ -3414,95 +3422,139 @@ async fn should_stop_an_address_shield_pinned_below_the_verified_version() {
     );
 }
 
-/// From protocol version 16 the proof of a shielded identity create holds the keys it names,
-/// not the identity's whole key set. At revision 0, where no update has added a key, the
-/// identity is built from what the proof holds without a read; at a later revision it is read
-/// whole, and when that read fails the create is reported unconfirmed rather than saved without
-/// a key an update added.
-#[tokio::test(start_paused = true)]
-async fn should_keep_a_created_identity_from_its_proved_keys_only_at_revision_0() {
-    use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
-        wait_for_state_transition_result_response_v1::Result as WaitResult,
-        WaitForStateTransitionResultResponseV1,
-    };
-    use dash_sdk::dapi_grpc::platform::v0::{Proof, ResponseMetadata};
-    use dpp::state_transition::proof_result::StateTransitionProofOutcome;
-
-    let transition = identity_create_spending(&[spend_note()]);
-    let node: dash_sdk::sdk::Address = ENDPOINT.parse().unwrap();
-    let keys = Identity::random_identity(2, Some(41), PlatformVersion::latest())
+/// The keys [`await_identity_create_at_revision`] has the create name.
+fn named_keys() -> BTreeMap<KeyID, IdentityPublicKey> {
+    Identity::random_identity(2, Some(41), PlatformVersion::latest())
         .unwrap()
         .public_keys()
-        .clone();
-    for revision in [0, 1] {
-        let mut sdk = fixtures::latest_sdk();
-        let mut addresses = sdk.address_list().clone();
-        addresses.add(ENDPOINT.parse().unwrap());
-        // The identity cannot be read whole: every read answers that it is absent
-        sdk.mock()
-            .expect_fetch(Identifier::from(CREATED_IDENTITY), None::<Identity>)
-            .await
-            .unwrap();
-        let created = PartialIdentity {
-            id: Identifier::from(CREATED_IDENTITY),
-            loaded_public_keys: keys.clone(),
-            balance: Some(990_000),
-            revision: Some(revision),
-            not_found_public_keys: Default::default(),
-        };
-        let answer = WaitForStateTransitionResultResponseV1 {
-            result: Some(WaitResult::Proof(Proof::default())),
-            metadata: Some(ResponseMetadata {
-                height: 42,
-                protocol_version: PlatformVersion::latest().protocol_version,
-                ..Default::default()
-            }),
+        .clone()
+}
+
+/// Wait for a shielded identity create at protocol version 16 whose proof shows its named keys
+/// at `revision`, with a receipt proving it executed when `receipt` says so, and whose identity a
+/// whole read finds as `read` (absent when `None`).
+async fn await_identity_create_at_revision(
+    revision: u64,
+    receipt: bool,
+    read: Option<Identity>,
+) -> Result<(Identifier, Identity), SpendFailure> {
+    let transition = identity_create_spending(&[spend_note()]);
+    let node: dash_sdk::sdk::Address = ENDPOINT.parse().unwrap();
+    let mut sdk = fixtures::latest_sdk();
+    sdk.set_context_provider(TestQuorum::new()).unwrap();
+    sdk.mock()
+        .expect_fetch(Identifier::from(CREATED_IDENTITY), read)
+        .await
+        .unwrap();
+    let created = PartialIdentity {
+        id: Identifier::from(CREATED_IDENTITY),
+        loaded_public_keys: named_keys(),
+        balance: Some(990_000),
+        revision: Some(revision),
+        not_found_public_keys: Default::default(),
+    };
+    let transaction = transition
+        .broadcast_request_for_state_transition()
+        .unwrap()
+        .state_transition;
+    let answer = WaitForStateTransitionResultResponseV1 {
+        result: Some(WaitResult::Proof(Proof::default())),
+        metadata: Some(ResponseMetadata {
+            height: 42,
+            chain_id: CHAIN_ID.into(),
+            protocol_version: PlatformVersion::latest().protocol_version,
             ..Default::default()
-        };
-        sdk.mock()
-            .expect_batch_wait(
-                &transition,
-                answer.into(),
-                Some(StateTransitionProofOutcome::affected_state(
-                    StateTransitionProofResult::VerifiedCreatedIdentityWithShieldedNullifiers(
-                        created,
-                        vec![(DUMMY_NULLIFIER.to_vec(), true)],
-                    ),
-                )),
-            )
-            .await
-            .unwrap();
-
-        let result = await_identity_create(
-            &Arc::new(sdk.clone()),
-            Some(&node),
+        }),
+        // The receipt of the create's inclusion with code 0 at height 42
+        transaction_receipt: receipt.then(|| {
+            let mut block = owner_answer(42, &[(transaction, 0, vec![], 123)], &[0]);
+            let tx = block.transactions.pop().unwrap();
+            TransactionReceipt {
+                code: 0,
+                result_data: tx.result_data,
+                gas_used: tx.gas_used,
+                block_proof: block.proof,
+                transaction_proof: tx.proof,
+            }
+        }),
+        ..Default::default()
+    };
+    sdk.mock()
+        .expect_batch_wait(
             &transition,
-            Identifier::from(CREATED_IDENTITY),
-            BTreeMap::new(),
+            answer.into(),
+            Some(StateTransitionProofOutcome::affected_state(
+                StateTransitionProofResult::VerifiedCreatedIdentityWithShieldedNullifiers(
+                    created,
+                    vec![(DUMMY_NULLIFIER.to_vec(), true)],
+                ),
+            )),
         )
-        .await;
+        .await
+        .unwrap();
 
-        if revision == 0 {
-            let Ok((identity_id, identity)) = result else {
-                panic!("the proved keys are all it holds at revision 0");
-            };
-            assert_eq!(identity_id, Identifier::from(CREATED_IDENTITY));
-            assert_eq!(identity.public_keys(), &keys);
-            assert_eq!(identity.balance(), 990_000);
-            assert_eq!(identity.revision(), 0);
-        } else {
-            let Err(failure) = result else {
-                panic!("an update may have added a key the proof lacks");
-            };
-            // Reported by the whole-identity read, not by a wait that failed
-            assert_matches!(
-                &failure.error,
-                PlatformWalletError::ShieldedBroadcastUnconfirmed { identity_id, reason }
-                    if *identity_id == Identifier::from(CREATED_IDENTITY)
-                        && reason.contains("proved created but is proved absent now"),
-                "{:?}",
-                failure.error
-            );
-        }
-    }
+    await_identity_create(
+        &Arc::new(sdk.clone()),
+        Some(&node),
+        &transition,
+        Identifier::from(CREATED_IDENTITY),
+        BTreeMap::new(),
+    )
+    .await
+}
+
+/// The failure a create whose identity could not be read whole is reported with: unconfirmed,
+/// from the read, not from a wait that failed.
+fn assert_unread(result: Result<(Identifier, Identity), SpendFailure>) {
+    let Err(failure) = result else {
+        panic!("the identity could not be read whole");
+    };
+    assert_matches!(
+        &failure.error,
+        PlatformWalletError::ShieldedBroadcastUnconfirmed { identity_id, reason }
+            if *identity_id == Identifier::from(CREATED_IDENTITY)
+                && reason.contains("proved created but is proved absent now"),
+        "{:?}",
+        failure.error
+    );
+}
+
+/// From protocol version 16 the proof of a shielded identity create holds the keys it names,
+/// not the identity's whole key set. When the wait's receipt proves this create executed, at
+/// revision 0, where no update has added a key, those keys are all it holds and the identity is
+/// built from them without a read (a read here would answer that it is absent). At a later
+/// revision it is read whole, and a read that fails reports the create unconfirmed.
+#[tokio::test(start_paused = true)]
+async fn should_build_a_created_identity_from_its_keys_only_when_its_create_is_proved_executed() {
+    let Ok((identity_id, identity)) = await_identity_create_at_revision(0, true, None).await else {
+        panic!("the proved keys of a proved create are all it holds at revision 0");
+    };
+    assert_eq!(identity_id, Identifier::from(CREATED_IDENTITY));
+    assert_eq!(identity.public_keys(), &named_keys());
+    assert_eq!(identity.balance(), 990_000);
+    assert_eq!(identity.revision(), 0);
+
+    assert_unread(await_identity_create_at_revision(1, true, None).await);
+}
+
+/// The identity takes its id from the notes the create spends, not from its keys, so another
+/// holder of those notes (another device, a restored wallet) may have created it with more
+/// keys. Without a receipt proving this create executed, the identity is read whole even at
+/// revision 0, keeping the key the other create added, and a read that fails reports the create
+/// unconfirmed rather than saving the shorter key set.
+#[tokio::test(start_paused = true)]
+async fn should_read_a_created_identity_whole_without_proof_that_its_create_executed() {
+    let mut other_device =
+        Identity::random_identity(3, Some(43), PlatformVersion::latest()).unwrap();
+    other_device.set_id(Identifier::from(CREATED_IDENTITY));
+    assert!(other_device.public_keys().len() > named_keys().len());
+
+    let Ok((_, identity)) =
+        await_identity_create_at_revision(0, false, Some(other_device.clone())).await
+    else {
+        panic!("the identity is read whole");
+    };
+    assert_eq!(identity, other_device);
+
+    assert_unread(await_identity_create_at_revision(0, false, None).await);
 }

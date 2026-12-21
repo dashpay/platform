@@ -150,6 +150,15 @@ pub fn default_wait_request(
     WaitPolicy::new(AffectedState, platform_version).wait_request_for(id, None)
 }
 
+/// Evidence that a wait proved its state transition executed: a verified state proof that binds
+/// the execution, or a verified receipt of its inclusion with code 0. Only
+/// [`StateTransitionWaitResult::proved_execution`] makes one, so a function that needs to know
+/// the transition executed takes this, not its caller's word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProvedExecution {
+    _private: (),
+}
+
 /// Everything one verified wait established about a state transition.
 #[derive(Debug, PartialEq)]
 pub struct StateTransitionWaitResult {
@@ -185,6 +194,13 @@ impl StateTransitionWaitResult {
     /// Execution can be established independently of the state proof's guarantee.
     pub fn is_execution_proved(&self) -> bool {
         self.outcome.is_execution_proved() || self.receipt.is_some_and(|r| r.code == 0)
+    }
+
+    /// The evidence that this wait proved its transition executed, when it did
+    /// ([`Self::is_execution_proved`]).
+    pub fn proved_execution(&self) -> Option<ProvedExecution> {
+        self.is_execution_proved()
+            .then_some(ProvedExecution { _private: () })
     }
 
     pub fn require_execution_proved(self) -> Result<Self, Error> {

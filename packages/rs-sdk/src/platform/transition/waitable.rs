@@ -219,13 +219,17 @@ impl TransitionSubmission<'_> {
             )
             .await
         {
-            Ok(wait) => match wait.outcome.into_result() {
-                // From protocol version 16: the keys the create names, not the whole identity
-                StateTransitionProofResult::VerifiedCreatedIdentity(created) => {
-                    identity_from_created_keys(sdk, created).await
+            Ok(wait) => {
+                // A strict wait returns only a result that proves the create executed
+                let executed = wait.proved_execution();
+                match wait.outcome.into_result() {
+                    // From protocol version 16: the keys the create names, not the whole identity
+                    StateTransitionProofResult::VerifiedCreatedIdentity(created) => {
+                        identity_from_created_keys(sdk, created, executed).await
+                    }
+                    result => convert_proof_result::<Identity>(result),
                 }
-                result => convert_proof_result::<Identity>(result),
-            },
+            }
             // TODO: We need to refactor sdk Error to be able to retrieve gRPC error code and identify conflicts
             Err(Error::AlreadyExists(_)) => {
                 let identity_id = if let StateTransition::IdentityCreate(st) = self.transition {
