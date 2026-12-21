@@ -558,6 +558,29 @@ impl KeyType {
         }
     }
 
+    /// Whether Platform accepts state transition signatures from this key type.
+    /// Check [`KeyType::initial_protocol_version`] for availability at a given protocol version.
+    /// This includes types such as BLS and P-384 that an external signer can use independently
+    /// of [`KeyType::signs_with_private_key`].
+    pub const fn signs_state_transitions(&self) -> bool {
+        match self {
+            KeyType::ECDSA_SECP256K1
+            | KeyType::BLS12_381
+            | KeyType::ECDSA_HASH160
+            | KeyType::ML_DSA_65
+            | KeyType::SLH_DSA_SHA2_128S
+            | KeyType::ML_DSA_65_HASH256
+            | KeyType::ECDSA_P384
+            | KeyType::ML_DSA_65_ECDSA_P384
+            | KeyType::ML_DSA_44 => true,
+            KeyType::BIP13_SCRIPT_HASH
+            | KeyType::EDDSA_25519_HASH160
+            | KeyType::ML_KEM_768
+            | KeyType::ML_KEM_1024
+            | KeyType::ML_KEM_768_ECDH_P384 => false,
+        }
+    }
+
     /// The key types [`KeyType::signs_with_private_key`] accepts, in the order a client that
     /// picks a key itself takes them: smallest signature first, so an identity that holds an
     /// eligible ECDSA key keeps signing with it. `ECDSA_SECP256K1` and `ECDSA_HASH160` (65
@@ -1051,6 +1074,36 @@ impl Into<CborValue> for KeyType {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_say_which_key_types_sign_state_transitions() {
+        let cases = [
+            (KeyType::ECDSA_SECP256K1, true),
+            (KeyType::BLS12_381, true),
+            (KeyType::ECDSA_HASH160, true),
+            (KeyType::BIP13_SCRIPT_HASH, false),
+            (KeyType::EDDSA_25519_HASH160, false),
+            (KeyType::ML_DSA_65, true),
+            (KeyType::ML_KEM_768, false),
+            (KeyType::ML_KEM_1024, false),
+            (KeyType::SLH_DSA_SHA2_128S, true),
+            (KeyType::ML_DSA_65_HASH256, true),
+            (KeyType::ECDSA_P384, true),
+            (KeyType::ML_DSA_65_ECDSA_P384, true),
+            (KeyType::ML_DSA_44, true),
+            (KeyType::ML_KEM_768_ECDH_P384, false),
+        ];
+        assert_eq!(
+            cases.map(|(key_type, _)| key_type),
+            KeyType::all_key_types()
+        );
+        for (key_type, expected) in cases {
+            assert_eq!(key_type.signs_state_transitions(), expected, "{key_type:?}");
+        }
+        assert!(KeyType::PRIVATE_KEY_SIGNING_TYPES
+            .iter()
+            .all(KeyType::signs_state_transitions));
+    }
 
     // -- default_size() --
 
