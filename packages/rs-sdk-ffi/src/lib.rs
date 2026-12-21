@@ -29,6 +29,7 @@ mod runtime;
 mod sdk;
 mod signer;
 mod signer_simple;
+mod subscription;
 
 pub use mnemonic_resolver::*;
 pub use mnemonic_resolver_core_signer::*;
@@ -63,6 +64,7 @@ pub use protocol_version::*;
 pub use sdk::*;
 pub use signer::*;
 pub use signer_simple::*;
+pub use subscription::*;
 pub use system::*;
 pub use token::*;
 pub use transition::*;
