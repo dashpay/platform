@@ -814,6 +814,23 @@ pub struct SystemLimits {
     /// `AddressKeySet::new` from protocol version 16; `None` in the earlier tables,
     /// where no such address or witness decodes.
     pub max_p2pqsh_keys: Option<u8>,
+    /// Longest a temporary classical key may last, in milliseconds: the furthest its expiry
+    /// may be from the time of the block that adds the key, or of the block that moves the
+    /// expiry later. A temporary classical key is an ECDSA_SECP256K1 or ECDSA_P384 key that
+    /// may be added only because it has an expiry (`IdentityPublicKeyInCreation::
+    /// is_temporary_classical_key`). The bound is what makes such a key temporary: a quantum
+    /// computer has at most this long to break it from the block that last set its expiry.
+    /// Read by `validate_identity_public_keys_limits` 1 and by the key limits update
+    /// transformation 1, from protocol version 16; `None` in the earlier tables, where any
+    /// expiry after the block time is accepted.
+    pub max_temporary_classical_key_lifetime_ms: Option<u64>,
+    /// Most credits a temporary classical key may be given as its total budget, when it is
+    /// added and when a key limits update raises the budget. Such a key must carry a budget,
+    /// so this bounds what whoever breaks the key can take from its identity. Read by key
+    /// structure validation 2 and by the key limits update transformation 1, from protocol
+    /// version 16; `None` in the earlier tables, where a budget is optional and has no
+    /// maximum.
+    pub max_temporary_classical_key_budget: Option<u64>,
 }
 
 #[cfg(test)]
