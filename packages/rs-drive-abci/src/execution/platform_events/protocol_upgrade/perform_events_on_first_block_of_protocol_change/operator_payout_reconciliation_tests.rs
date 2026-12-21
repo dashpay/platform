@@ -6,17 +6,17 @@ use crate::platform_types::masternode::payout_address::{payout_hash, stored_payo
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
 use crate::rpc::core::MockCoreRPCLike;
+use crate::test::helpers::masternode_history::{
+    diff_entry, masternode, operator_key_changes, replay_masternode_history,
+};
 use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
 use assert_matches::assert_matches;
 use dpp::block::block_info::BlockInfo;
-use dpp::block::extended_block_info::v0::ExtendedBlockInfoV0;
-use dpp::block::extended_block_info::ExtendedBlockInfo;
 use dpp::dash_to_credits;
 use dpp::dashcore::hashes::Hash;
-use dpp::dashcore::{ProTxHash, Txid};
+use dpp::dashcore::ProTxHash;
 use dpp::dashcore_rpc::dashcore_rpc_json::{
-    DMNState, DMNStateDiff, ExtendedQuorumListResult, MasternodeListDiff, MasternodeListItem,
-    MasternodeType,
+    MasternodeListDiff, MasternodeListItem, MasternodeType,
 };
 use dpp::fee::Credits;
 use dpp::identifier::MasternodeIdentifiers;
@@ -35,8 +35,6 @@ use drive::grovedb::Transaction;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use simple_signer::signer::SimpleSigner;
-use std::collections::HashMap;
-use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 /// The Core height the masternodes are first listed at, and the last committed one, which the
@@ -45,43 +43,6 @@ const LISTED_AT: u32 = 999;
 pub(super) const COMMITTED_AT: u32 = 1000;
 /// The core height the upgrade block moves to.
 pub(super) const UPGRADE_AT: u32 = 1001;
-
-/// A Regular masternode named by `id` with an operator reward, operator key `[key; 48]` and
-/// `operator_payout`.
-pub(super) fn masternode(id: u8, key: u8, operator_payout: Option<u8>) -> MasternodeListItem {
-    MasternodeListItem {
-        node_type: MasternodeType::Regular,
-        pro_tx_hash: ProTxHash::from_byte_array([id; 32]),
-        collateral_hash: Txid::from_byte_array([id ^ 0x40; 32]),
-        collateral_index: 0,
-        collateral_address: Some([id ^ 0x50; 20]),
-        operator_reward: 10.0,
-        state: DMNState {
-            service: SocketAddr::from(([192, 0, 2, id], 9999)),
-            registered_height: 900,
-            pose_revived_height: None,
-            pose_ban_height: None,
-            revocation_reason: 0,
-            owner_address: Some([id ^ 0x10; 20]),
-            voting_address: [id ^ 0x20; 20],
-            payout_address: Some(stored_payout_address([id ^ 0x30; 20])),
-            payouts: None,
-            pub_key_operator: vec![key; 48],
-            operator_payout_address: operator_payout
-                .map(|payout| stored_payout_address([payout; 20])),
-            platform_node_id: None,
-            #[allow(deprecated)]
-            legacy_platform_p2p_port: None,
-            #[allow(deprecated)]
-            legacy_platform_http_port: None,
-            addresses: None,
-        },
-    }
-}
-
-fn diff_entry(fields: serde_json::Value) -> DMNStateDiff {
-    serde_json::from_value(fields).expect("expected a Core state diff")
-}
 
 /// The masternode list calls Platform made to Core, as (base height, height).
 pub(super) type CoreCalls = Arc<Mutex<Vec<(Option<u32>, u32)>>>;
@@ -272,52 +233,8 @@ pub(super) fn platform_with_config_after_history(
                 .expect("expected the state reads") += 1;
             Ok(masternode(0, 0, None).state)
         });
-    let quorum_types = [
-        platform.config.validator_set.quorum_type,
-        platform.config.chain_lock.quorum_type,
-        platform.config.instant_lock.quorum_type,
-    ];
-    platform
-        .core_rpc
-        .expect_get_quorum_listextended()
-        .returning(move |_| {
-            Ok(ExtendedQuorumListResult {
-                quorums_by_type: quorum_types
-                    .iter()
-                    .map(|quorum_type| (*quorum_type, Default::default()))
-                    .collect::<HashMap<_, _>>(),
-            })
-        });
-
-    let transaction = platform.drive.grove.start_transaction();
-    let mut state = platform.state.load().as_ref().clone();
-    let mut committed: Option<PlatformState> = None;
-    for (height, core_height) in (1..).zip(listed_at..=COMMITTED_AT) {
-        platform
-            .update_core_info(
-                committed.as_ref(),
-                &mut state,
-                core_height,
-                committed.is_none(),
-                &BlockInfo {
-                    height,
-                    core_height,
-                    ..Default::default()
-                },
-                &transaction,
-                previous_version,
-            )
-            .expect("expected to process Core's masternode list");
-        state.set_last_committed_block_info(Some(committed_block(height, core_height)));
-        committed = Some(state.clone());
-    }
-    state.mark_saved();
-    platform
-        .drive
-        .grove
-        .commit_transaction(transaction)
-        .unwrap()
-        .expect("expected to commit");
+    let state =
+        replay_masternode_history(&mut platform, listed_at..=COMMITTED_AT, previous_version);
     *history_done.lock().expect("expected the history flag") = true;
     assert_eq!(
         *state_reads.lock().expect("expected the state reads"),
@@ -325,23 +242,6 @@ pub(super) fn platform_with_config_after_history(
         "protocol version {previous} asked Core for a masternode's state"
     );
     (platform, state, calls)
-}
-
-pub(super) fn committed_block(height: u64, core_height: u32) -> ExtendedBlockInfo {
-    ExtendedBlockInfoV0 {
-        basic_info: BlockInfo {
-            height,
-            core_height,
-            ..Default::default()
-        },
-        app_hash: [0; 32],
-        quorum_hash: [0; 32],
-        block_id_hash: [0; 32],
-        proposer_pro_tx_hash: [0; 32],
-        signature: [0; 96],
-        round: 0,
-    }
-    .into()
 }
 
 /// The (data, disabled) of every TRANSFER key of the operator identity of the masternode named
@@ -731,28 +631,6 @@ fn should_reconcile_masternodes_that_share_a_new_payout_in_one_batch() {
                 "masternode {id:#x}, consistency checks {batching_consistency_verification}"
             );
         }
-    }
-}
-
-/// A diff whose entries each change a masternode's operator key, the masternode named by the
-/// entry's first byte to `[key; 48]`, printed without a payout as Core prints a key change.
-pub(super) fn operator_key_changes(changes: &[(u8, u8)]) -> MasternodeListDiff {
-    MasternodeListDiff {
-        base_height: 0,
-        block_height: 0,
-        added_mns: vec![],
-        removed_mns: vec![],
-        updated_mns: changes
-            .iter()
-            .map(|(id, key)| {
-                (
-                    ProTxHash::from_byte_array([*id; 32]),
-                    diff_entry(
-                        serde_json::json!({ "pubKeyOperator": format!("{key:02x}").repeat(48) }),
-                    ),
-                )
-            })
-            .collect(),
     }
 }
 

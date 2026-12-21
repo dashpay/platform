@@ -15,7 +15,9 @@ use dpp::dashcore_rpc::json::{
 };
 use dpp::dashcore_rpc::Error as CoreRpcError;
 use dpp::identifier::{Identifier, MasternodeIdentifiers};
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::identity_public_key::accessors::v0::{
+    IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
+};
 use dpp::identity::{KeyType, Purpose};
 use dpp::version::PlatformVersion;
 use drive::drive::identity::key::fetch::{
@@ -335,12 +337,7 @@ fn should_change_nothing_for_key_hash_payouts_and_split_lists() {
     assert_eq!(root(&platform, &tx), before);
 }
 
-#[test]
-fn should_not_touch_the_transfer_keys_of_an_operator_identity_the_masternode_returned_to() {
-    let mn = script_node(1);
-    let id = operator(&mn);
-    let (platform, state) = listed(vec![mn]);
-    let tx = platform.drive.grove.start_transaction();
+fn disable_operator(platform: &TestPlatform, tx: &Transaction, id: [u8; 32]) {
     platform
         .drive
         .apply_drive_operations(
@@ -352,15 +349,68 @@ fn should_not_touch_the_transfer_keys_of_an_operator_identity_the_masternode_ret
             )],
             true,
             &BlockInfo::default(),
-            Some(&tx),
+            Some(tx),
             PlatformVersion::latest(),
         )
         .unwrap();
-    let before = keys(&platform, &tx, id);
+}
+
+#[test]
+fn should_re_enable_the_operator_key_of_a_returned_to_identity_and_keep_its_transfer_keys() {
+    let mn = script_node(1);
+    let id = operator(&mn);
+    let (platform, state) = listed(vec![mn]);
+    let tx = platform.drive.grove.start_transaction();
+    disable_operator(&platform, &tx, id);
+    let mut expected = keys(&platform, &tx, id);
+    assert!(expected[&0].is_disabled());
+    expected.get_mut(&0).unwrap().remove_disabled_at();
     let report = reconcile(&platform, &state, &tx).unwrap();
     assert_eq!(report.returned_to_operator_identities, 1);
+    assert_eq!(report.operator_keys_re_enabled, 1);
     assert_eq!(report.operator_identities_changed, 0);
-    assert_eq!(keys(&platform, &tx, id), before);
+    assert_eq!(keys(&platform, &tx, id), expected);
+}
+
+#[test]
+fn should_reconcile_the_same_identities_whether_or_not_operator_keys_are_re_enabled() {
+    let fleet = vec![script_node(1), script_node(2), script_node(3)];
+    let (platform, state) = listed(fleet.clone());
+    let tx = platform.drive.grove.start_transaction();
+    for mn in [&fleet[0], &fleet[2]] {
+        disable_operator(&platform, &tx, operator(mn));
+    }
+    let report = reconcile(&platform, &state, &tx).unwrap();
+    assert_eq!(
+        report,
+        Report {
+            masternodes: 3,
+            owner_identities_changed: 3,
+            operator_identities_changed: 1,
+            owner_script_payouts: 3,
+            operator_script_payouts: 1,
+            returned_to_operator_identities: 2,
+            operator_keys_re_enabled: 2,
+            ..Default::default()
+        }
+    );
+    for mn in &fleet {
+        let owner = keys(&platform, &tx, mn.pro_tx_hash.to_byte_array());
+        assert!(owner[&0].is_disabled());
+        assert_eq!(owner[&2].key_type(), KeyType::BIP13_SCRIPT_HASH);
+        assert!(!owner[&2].is_disabled());
+        let op = keys(&platform, &tx, operator(mn));
+        assert!(!op[&0].is_disabled());
+        if mn.pro_tx_hash == fleet[1].pro_tx_hash {
+            assert!(op[&1].is_disabled());
+            assert_eq!(op[&2].key_type(), KeyType::BIP13_SCRIPT_HASH);
+            assert!(!op[&2].is_disabled());
+        } else {
+            assert_eq!(op.len(), 2);
+            assert_eq!(op[&1].key_type(), KeyType::ECDSA_HASH160);
+            assert!(!op[&1].is_disabled());
+        }
+    }
 }
 
 #[test]
@@ -484,7 +534,8 @@ fn should_write_nothing_the_second_time() {
         .once()
         .return_once(|_, _| Ok(full(vec![script_node(1)])));
     let tx = platform.drive.grove.start_transaction();
-    reconcile(&platform, &state, &tx).unwrap();
+    let first = reconcile(&platform, &state, &tx).unwrap();
+    assert_eq!(first.returned_to_operator_identities, 0);
     let once = root(&platform, &tx);
     let report = reconcile(&platform, &state, &tx).unwrap();
     assert_eq!(
@@ -494,7 +545,34 @@ fn should_write_nothing_the_second_time() {
         ),
         (0, 0)
     );
+    assert_eq!(report.operator_keys_re_enabled, 0);
     assert_eq!(root(&platform, &tx), once);
+}
+
+#[test]
+fn should_treat_a_returned_to_identity_as_current_once_its_operator_key_is_enabled() {
+    let id = operator(&script_node(1));
+    let (mut platform, state) = listed(vec![script_node(1)]);
+    platform
+        .core_rpc
+        .expect_get_protx_diff_with_masternodes()
+        .once()
+        .return_once(|_, _| Ok(full(vec![script_node(1)])));
+    let tx = platform.drive.grove.start_transaction();
+    disable_operator(&platform, &tx, id);
+    let first = reconcile(&platform, &state, &tx).unwrap();
+    assert_eq!(first.operator_keys_re_enabled, 1);
+    assert!(!keys(&platform, &tx, id)[&1].is_disabled());
+
+    // A second call in this transaction sees the enabled key. A retried round starts fresh.
+    let second = reconcile(&platform, &state, &tx).unwrap();
+    assert_eq!(second.returned_to_operator_identities, 0);
+    assert_eq!(second.operator_keys_re_enabled, 0);
+    assert_eq!(second.operator_identities_changed, 1);
+    let after = keys(&platform, &tx, id);
+    assert!(after[&1].is_disabled());
+    assert_eq!(after[&2].key_type(), KeyType::BIP13_SCRIPT_HASH);
+    assert!(!after[&2].is_disabled());
 }
 
 #[test]

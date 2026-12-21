@@ -27,7 +27,7 @@ pub(in crate::execution::platform_events) struct MasternodePayoutKeysReconciliat
     pub masternodes: usize,
     /// Owner identities with a key change.
     pub owner_identities_changed: usize,
-    /// Operator identities with a key change.
+    /// Operator identities whose TRANSFER keys changed.
     pub operator_identities_changed: usize,
     /// Reconciled owners paid to a script.
     pub owner_script_payouts: usize,
@@ -37,6 +37,8 @@ pub(in crate::execution::platform_events) struct MasternodePayoutKeysReconciliat
     pub owners_without_a_single_payout: usize,
     /// Current operator identities with a disabled operator key.
     pub returned_to_operator_identities: usize,
+    /// Disabled BLS keys restored on returned-to operator identities.
+    pub operator_keys_re_enabled: usize,
     /// Masternodes with an owner address but no owner keys.
     pub owners_without_identity: usize,
     /// Masternodes without current operator keys.
@@ -129,8 +131,12 @@ impl<C: CoreRPCLike> Platform<C> {
                 )
         };
         let mut pending = Vec::new();
-        let mut reconcile =
-            |id, keys: &KeyIDIdentityPublicKeyPairBTreeMap, payout| -> Result<usize, Error> {
+        let reconcile =
+            |id,
+             keys: &KeyIDIdentityPublicKeyPairBTreeMap,
+             payout,
+             pending: &mut Vec<_>|
+             -> Result<usize, Error> {
                 let mut last_key_id = keys.keys().next_back().copied().ok_or(
                     ExecutionError::CorruptedCodeExecution(
                         "expected keys for a masternode payout reconciliation",
@@ -174,7 +180,8 @@ impl<C: CoreRPCLike> Platform<C> {
                 }
             } else {
                 let payout = owner_payout(&core.state);
-                report.owner_identities_changed += reconcile(owner_id, &owner_keys, payout)?;
+                report.owner_identities_changed +=
+                    reconcile(owner_id, &owner_keys, payout, &mut pending)?;
                 match payout {
                     Some(MasternodePayout::P2sh(_)) => report.owner_script_payouts += 1,
                     None => report.owners_without_a_single_payout += 1,
@@ -196,12 +203,29 @@ impl<C: CoreRPCLike> Platform<C> {
                 report.operators_without_identity += 1;
                 continue;
             }
-            if is_returned_to_operator_identity(&operator_keys, &stored.state.pub_key_operator) {
+            // A disabled current operator key marks a return under an earlier protocol.
+            // Keep the operator's own TRANSFER keys and defer clearing the marker until
+            // every identity has been read.
+            let mut changes = MasternodeKeyChanges::default();
+            changes.to_re_enable.extend(
+                operator_keys
+                    .iter()
+                    .filter(|(_, key)| {
+                        key.key_type() == KeyType::BLS12_381
+                            && key.data().as_slice() == stored.state.pub_key_operator
+                            && key.is_disabled()
+                    })
+                    .map(|(id, _)| *id),
+            );
+            if !changes.to_re_enable.is_empty() {
                 report.returned_to_operator_identities += 1;
+                report.operator_keys_re_enabled += changes.to_re_enable.len();
+                pending.push((operator_id, changes));
                 continue;
             }
             let payout = typed_payout(core.state.operator_payout_address.as_ref());
-            report.operator_identities_changed += reconcile(operator_id, &operator_keys, payout)?;
+            report.operator_identities_changed +=
+                reconcile(operator_id, &operator_keys, payout, &mut pending)?;
             if matches!(payout, Some(MasternodePayout::P2sh(_))) {
                 report.operator_script_payouts += 1;
             }
@@ -229,25 +253,13 @@ impl<C: CoreRPCLike> Platform<C> {
             operator_script_payouts = report.operator_script_payouts,
             owners_without_a_single_payout = report.owners_without_a_single_payout,
             returned_to_operator_identities = report.returned_to_operator_identities,
+            operator_keys_re_enabled = report.operator_keys_re_enabled,
             owners_without_identity = report.owners_without_identity,
             operators_without_identity = report.operators_without_identity,
             "reconciled the payout keys of the masternode identities with Dash Core"
         );
         Ok(report)
     }
-}
-
-/// Only departure disables the operator key. A switch back does not authorize
-/// changing that identity's withdrawal authority to the payout Core now lists.
-fn is_returned_to_operator_identity(
-    keys: &KeyIDIdentityPublicKeyPairBTreeMap,
-    pub_key_operator: &[u8],
-) -> bool {
-    keys.values().any(|key| {
-        key.key_type() == KeyType::BLS12_381
-            && key.data().as_slice() == pub_key_operator
-            && key.is_disabled()
-    })
 }
 
 #[cfg(test)]
