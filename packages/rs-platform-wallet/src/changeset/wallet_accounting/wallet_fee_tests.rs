@@ -9,7 +9,10 @@ use crate::test_support::core_fixtures::{
 use dashcore::transaction::special_transaction::asset_lock::AssetLockPayload;
 use dashcore::transaction::special_transaction::TransactionPayload;
 use dashcore::{Address, OutPoint, ScriptBuf, TxOut};
+use key_wallet::account::{AccountType, StandardAccountType};
 use key_wallet::bip32::ChildIndex;
+use key_wallet::managed_account::transaction_record::InputDetail;
+use key_wallet::transaction_checking::TransactionContext;
 use key_wallet::wallet::ManagedWalletInfo;
 use key_wallet::Wallet;
 
@@ -158,4 +161,53 @@ fn should_leave_the_fee_unknown_when_outputs_exceed_the_funded_inputs() {
     assert_eq!(fee_of_wallet_funded(&transaction, &[]), None);
     transaction.output[0].value = FUNDING;
     assert_eq!(fee_of_wallet_funded(&transaction, &[FUNDING]), Some(0));
+}
+
+/// A wallet-level record of a two-input payment of [`PAID`] whose
+/// `input_details` name `funded` as `(input index, value)`.
+fn two_input_payment(funded: &[(u32, u64)]) -> TransactionRecord {
+    TransactionRecord::new(
+        spend_of(
+            &[outside(1), outside(2)],
+            vec![pay(PAID, &foreign_address(9))],
+        ),
+        AccountType::Standard {
+            index: ChildIndex::ZERO,
+            standard_account_type: StandardAccountType::BIP44Account,
+        },
+        TransactionContext::Mempool,
+        TransactionType::Standard,
+        TransactionDirection::Outgoing,
+        funded
+            .iter()
+            .map(|&(index, value)| InputDetail {
+                index,
+                value,
+                address: foreign_address(1),
+            })
+            .collect(),
+        Vec::new(),
+        0,
+    )
+}
+
+#[test]
+fn should_leave_the_fee_unknown_when_a_repeated_input_detail_hides_a_missing_input() {
+    assert_eq!(
+        wallet_fee(&two_input_payment(&[(0, FUNDING), (1, FUNDING)])),
+        Some(2 * FUNDING - PAID)
+    );
+    assert_eq!(
+        wallet_fee(&two_input_payment(&[(0, FUNDING), (0, FUNDING)])),
+        None,
+        "input 1 is not the wallet's"
+    );
+}
+
+#[test]
+fn should_leave_the_fee_unknown_when_the_funded_inputs_overflow() {
+    assert_eq!(
+        wallet_fee(&two_input_payment(&[(0, u64::MAX), (1, 1)])),
+        None
+    );
 }
