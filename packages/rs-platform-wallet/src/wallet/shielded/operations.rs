@@ -74,7 +74,7 @@ use dpp::identity::identity_nonce::{
 };
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, KeyType, PartialIdentity};
+use dpp::identity::{Identity, IdentityPublicKey, KeyType};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{AddressNonce, Identifier, IdentityNonce};
 use dpp::shielded::builder::{

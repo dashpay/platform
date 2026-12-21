@@ -20,6 +20,7 @@ use dash_sdk::{
     platform::ContextProvider,
     sdk::AddressList,
 };
+use dpp::identity::PartialIdentity;
 use dpp::{
     consensus::{
         state::{
