@@ -1388,6 +1388,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     where
         C: ContactCryptoProvider + Sync,
     {
+        // What the last read that returned showed, for the warning when no read recorded it.
+        let mut last_complete = None;
+        let mut last_end_height = None;
         for attempt in 0..POST_SEND_READ_BACK_ATTEMPTS {
             if attempt > 0 {
                 tokio::time::sleep(POST_SEND_READ_BACK_RETRY_DELAY).await;
@@ -1395,8 +1398,23 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             let read_again =
                 match Box::pin(self.scan_private_contacts(crypto, POST_SEND_SYNC_PAGES)).await {
                     Ok(pass) => {
-                        !pass.report.complete
-                            || pass.end_height.is_some_and(|height| height < paid_height)
+                        last_complete = Some(pass.report.complete);
+                        last_end_height = pass.end_height;
+                        let read_again = !pass.report.complete
+                            || pass.end_height.is_some_and(|height| height < paid_height);
+                        if read_again {
+                            tracing::debug!(
+                                sender = %sender_identity_id,
+                                recipient = %recipient_identity_id,
+                                attempt,
+                                complete = pass.report.complete,
+                                end_height = ?pass.end_height,
+                                paid_height,
+                                "private contact request paid for; the read back did not finish \
+                                 or came from before the payment's block"
+                            );
+                        }
+                        read_again
                     }
                     Err(error) => {
                         tracing::warn!(
@@ -1442,6 +1460,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             sender = %sender_identity_id,
             recipient = %recipient_identity_id,
             paid_height,
+            last_complete = ?last_complete,
+            last_end_height = ?last_end_height,
             "private contact request paid for; it was not read back yet, a later sync reads it"
         );
         None
