@@ -31,7 +31,8 @@ use crate::outbox::kind::Attribution;
 use crate::outbox::policy::ResumePolicy;
 use crate::outbox::record::{IntentKey, LandedBy, OperationId, OperationState};
 use crate::outbox::resolve::{OutcomeSource, ResolveError};
-use crate::outbox::row::{HostOutboxStore, MemoryRows};
+use crate::outbox::row::{host_outbox_store, HostOutboxStore, MemoryRows};
+use crate::outbox::store::OutboxStoreError;
 use crate::outbox::store::{InMemoryOutboxStore, OutboxStore};
 use crate::outbox::store_contract::{CREATED_AT, WALLET};
 use crate::outbox::Outbox;
@@ -438,6 +439,44 @@ async fn should_send_nothing_for_a_wallet_removed_since_the_operation_was_found_
     assert_eq!(record.rebroadcasts, 0);
     assert_eq!(record.last_attempt_at, Some(SENT_AT));
     assert!(!store.calls().contains(&"note_rebroadcast"));
+}
+
+/// A record this build cannot read is announced from the store's listing,
+/// read before the record is closed: a listing that fails leaves the record
+/// open and the caller told, so no closed record goes unannounced.
+#[test]
+fn should_announce_an_abandoned_unreadable_operation_from_a_listing_read_before_it_closes() {
+    let rows = Arc::new(MemoryRows::default());
+    let store = ScriptedStore::over(host_outbox_store(
+        Arc::clone(&rows) as Arc<dyn OperationRowStore>
+    ));
+    let events = Arc::new(ClosedEvents::default());
+    let told = Arc::clone(&events);
+    let outbox = Outbox::new(store.clone()).observed_by(Arc::new(move |operation| {
+        told.on_pending_operation_resolved(operation)
+    }));
+    let id = dispatched(&*store, WALLET, probe(Attribution::Unknown));
+    rows.make_unreadable(id.0);
+
+    store.fail("summaries");
+    let refused = outbox.abandon(WALLET, id);
+    assert!(
+        matches!(refused, Err(OutboxStoreError::Storage(_))),
+        "{refused:?}"
+    );
+    assert!(events.seen().is_empty());
+    assert!(!store.calls().contains(&"abandon"));
+
+    store.heal();
+    outbox.abandon(WALLET, id).expect("abandoned");
+
+    let seen = events.seen();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].id, id.0);
+    assert_eq!(seen[0].status, PendingOperationStatus::Abandoned);
+    assert!(!seen[0].is_open);
+    let listed = store.summaries(WALLET).expect("listed");
+    assert!(!listed[0].open);
 }
 
 /// What a reset of the platform address state holds while it clears: no
