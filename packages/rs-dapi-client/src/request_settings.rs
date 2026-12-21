@@ -72,9 +72,11 @@ pub struct RequestSettings {
     /// The request opens a connection to a node the client may not have one to, and advances no
     /// rotation. Each attempt to a standby goes to an address none of the request's earlier
     /// attempts went to. Once no live address outside the active set is left untried, as with a
-    /// list of no more addresses than the set holds, that attempt and the rest of the request's
-    /// take the active set's next address, as without this setting, and may repeat one an
-    /// earlier attempt used. Defaults to `false`.
+    /// list of no more addresses than the set holds, or once the request reaches its last
+    /// permitted attempt after earlier ones to standbys failed, that attempt and the rest of the
+    /// request's take the active set's next address, as without this setting, and may repeat
+    /// one an earlier attempt used. A request with no retries keeps its one attempt on a
+    /// standby. Defaults to `false`.
     pub outside_active_set: Option<bool>,
 }
 

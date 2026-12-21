@@ -1408,6 +1408,64 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn should_send_the_last_attempt_of_a_request_outside_the_active_set_to_the_set() {
+            let client = client(
+                "http://127.0.0.1:10001,http://127.0.0.1:10002,http://127.0.0.1:10003,\
+                 http://127.0.0.1:10004,http://127.0.0.1:10005",
+            );
+            let active = served_by(&client, RequestSettings::default()).await;
+            let sent_to = Arc::new(Mutex::new(Vec::new()));
+            let request = AnswerOnlyAt {
+                answers: active.uri().clone(),
+                sent_to: Arc::clone(&sent_to),
+            };
+            // Four standbys and three attempts: only the last can reach the active node.
+            let settings = RequestSettings {
+                ban_failed_address: Some(false),
+                retries: Some(2),
+                ..OUTSIDE
+            };
+
+            let response = client
+                .execute(request, settings)
+                .await
+                .expect("the last attempt goes to the active node");
+
+            assert_eq!(response.address, active);
+            let sent_to = sent_to.lock().expect("sent_to lock").clone();
+            assert_eq!(sent_to.len(), 3, "{sent_to:?}");
+            assert_ne!(sent_to[0], sent_to[1]);
+            assert!(sent_to[..2].iter().all(|uri| uri != active.uri()));
+            assert_eq!(&sent_to[2], active.uri());
+        }
+
+        #[tokio::test]
+        async fn should_keep_the_only_attempt_of_a_request_outside_the_active_set_off_it() {
+            let client =
+                client("http://127.0.0.1:10001,http://127.0.0.1:10002,http://127.0.0.1:10003");
+            let active = served_by(&client, RequestSettings::default()).await;
+            let sent_to = Arc::new(Mutex::new(Vec::new()));
+            let request = AnswerOnlyAt {
+                answers: active.uri().clone(),
+                sent_to: Arc::clone(&sent_to),
+            };
+            let settings = RequestSettings {
+                ban_failed_address: Some(false),
+                retries: Some(0),
+                ..OUTSIDE
+            };
+
+            client
+                .execute(request, settings)
+                .await
+                .expect_err("the only attempt goes to a failing standby");
+
+            let sent_to = sent_to.lock().expect("sent_to lock").clone();
+            assert_eq!(sent_to.len(), 1, "{sent_to:?}");
+            assert_ne!(&sent_to[0], active.uri());
+        }
+
+        #[tokio::test]
         async fn should_send_a_request_outside_the_active_set_to_it_when_no_other_node_is_live() {
             let client = client("http://127.0.0.1:10001");
             let active = served_by(&client, RequestSettings::default()).await;
@@ -1485,6 +1543,16 @@ impl DapiRequestExecutor for DapiClient {
             loop {
                 // Try to get an address to initialize transport on: outside the active set for a
                 // request that asks for it, while one is live.
+                // The request's last permitted attempt goes to the active set when earlier ones
+                // went to standbys and failed: the separation is best effort, and does not cost
+                // the request its chance on the nodes every other request reaches.
+                if !on_active_set && retries > 0 && retries >= max_retries {
+                    tracing::debug!(
+                        "the standbys tried failed; the request's last attempt takes the active \
+                         set's next"
+                    );
+                    on_active_set = true;
+                }
                 let standby = if on_active_set {
                     None
                 } else {
