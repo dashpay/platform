@@ -648,6 +648,7 @@ pub(in crate::execution) mod tests {
             block_platform_state: platform_state.clone(),
             proposer_results: None,
             consensus_params_record: None,
+            paid_failures: Default::default(),
         });
 
         // Process fees

@@ -1,7 +1,9 @@
 //! Exercise the ABCI handlers with the same signed pairs as the authorization tests.
 use super::*;
 use crate::abci::app::FullAbciApplication;
-use crate::execution::types::block_execution_context::v0::BlockExecutionContextV0MutableGetters;
+use crate::execution::types::block_execution_context::v0::{
+    BlockExecutionContextV0Getters, BlockExecutionContextV0MutableGetters,
+};
 use crate::execution::validation::state_transition::processor::v1::address_witness_and_proof_tests::{
     transfer as address_transfer, Addresses,
 };
@@ -24,7 +26,7 @@ use drive::drive::credit_pools::epochs::operations_factory::EpochOperations;
 use drive::util::batch::grovedb_op_batch::GroveDbOpBatchV0Methods;
 use drive::util::batch::GroveDbOpBatch;
 use prost::Message;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use tenderdash_abci::merkle::merkle_hash;
 use tenderdash_abci::proto::abci::{
     response_process_proposal::ProposalStatus, tx_record::TxAction, CommitInfo,
@@ -626,6 +628,45 @@ async fn should_prepare_proposal_and_process_proposal_only_after_checking_posses
     assert!(full.tx_results[0].gas_used > 0);
     let replay = app.process_proposal(omitted(good)).unwrap();
     assert_eq!(full.encode_to_vec(), replay.encode_to_vec());
+}
+
+/// Both handlers record where the block they leave to be finalized holds a paid failure, for
+/// the proving of registered state transitions to leave it out.
+#[tokio::test]
+async fn should_record_the_paid_failures_of_a_prepared_and_of_a_processed_proposal() {
+    let mut p = platform();
+    let pairs = transfers(&mut p).await;
+    ready(&mut p, VERSION);
+    let app = FullAbciApplication::new(&p.platform);
+    // Refused after its asset lock is charged, as in the test above
+    let creation = create(905, KeyType::ECDSA_SECP256K1).await;
+    let refused = RawStateTransition::split(&creation, None, VERSION).unwrap();
+    let r = process(&[pairs[0].clone(), refused, pairs[1].clone()]);
+    let recorded = || {
+        app.block_execution_context
+            .read()
+            .unwrap()
+            .as_ref()
+            .expect("an accepted proposal leaves its context")
+            .paid_failures()
+            .clone()
+    };
+
+    let processed = app.process_proposal(r.clone()).unwrap();
+    assert_eq!(processed.status(), ProposalStatus::Accept);
+    assert_eq!(
+        processed
+            .tx_results
+            .iter()
+            .map(|result| result.code == 0)
+            .collect::<Vec<_>>(),
+        [true, false, true]
+    );
+    assert_eq!(recorded(), BTreeSet::from([1]));
+
+    let prepared = app.prepare_proposal(prepare(&r, 100_000)).unwrap();
+    assert_eq!(prepared.tx_results, processed.tx_results);
+    assert_eq!(recorded(), BTreeSet::from([1]));
 }
 
 #[tokio::test]

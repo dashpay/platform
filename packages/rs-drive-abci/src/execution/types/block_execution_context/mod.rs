@@ -11,6 +11,7 @@ use crate::platform_types::epoch_info::EpochInfo;
 use crate::platform_types::platform_state::PlatformState;
 use crate::platform_types::withdrawal::unsigned_withdrawal_txs::v0::UnsignedWithdrawalTxs;
 use derive_more::From;
+use std::collections::BTreeSet;
 use tenderdash_abci::proto::types::ConsensusParams;
 
 /// The versioned block execution context
@@ -65,6 +66,12 @@ impl BlockExecutionContextV0Getters for BlockExecutionContext {
             BlockExecutionContext::V0(v0) => v0.proposer_results.as_ref(),
         }
     }
+
+    fn paid_failures(&self) -> &BTreeSet<usize> {
+        match self {
+            BlockExecutionContext::V0(v0) => &v0.paid_failures,
+        }
+    }
 }
 
 impl BlockExecutionContextV0Setters for BlockExecutionContext {
@@ -101,6 +108,12 @@ impl BlockExecutionContextV0Setters for BlockExecutionContext {
     fn set_proposer_results(&mut self, results: Option<ProposerResults>) {
         match self {
             BlockExecutionContext::V0(v0) => v0.proposer_results = results,
+        }
+    }
+
+    fn set_paid_failures(&mut self, paid_failures: BTreeSet<usize>) {
+        match self {
+            BlockExecutionContext::V0(v0) => v0.paid_failures = paid_failures,
         }
     }
 }

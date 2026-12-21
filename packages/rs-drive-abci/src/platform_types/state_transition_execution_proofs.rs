@@ -35,7 +35,7 @@ use dpp::util::hash::hash_single;
 use dpp::version::PlatformVersion;
 use drive::drive::Drive;
 use drive::verify::grovedb_proof_envelope::require_supported_grovedb_proof_envelope;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -230,6 +230,25 @@ impl StateTransitionExecutionProof {
             .retained_bytes()
             .saturating_add(self.after.retained_bytes())
     }
+}
+
+/// The transactions of a block that executed: `raw_state_transitions`, the block's
+/// transactions, without those at the positions `paid_failures`, which the block holds as paid
+/// failures.
+///
+/// These are the ones a block's proving looks at. A paid failure is left out before any of the
+/// block's time or bytes are spent on it: a wait answers a failed transition with its error
+/// and never asks for its pair, so the pair would be made and kept for nobody, in place of one
+/// a client reads.
+pub(crate) fn state_transitions_that_executed<'a>(
+    raw_state_transitions: &'a [Vec<u8>],
+    paid_failures: &'a BTreeSet<usize>,
+) -> impl Iterator<Item = &'a Vec<u8>> {
+    raw_state_transitions
+        .iter()
+        .enumerate()
+        .filter(|(position, _)| !paid_failures.contains(position))
+        .map(|(_, raw_state_transition)| raw_state_transition)
 }
 
 /// The proof of the state before a block, made before the block is committed and waiting for
@@ -619,7 +638,8 @@ impl StateTransitionExecutionProofs {
 
 impl<C> Platform<C> {
     /// Proves the keys of the registered state transitions among `raw_state_transitions`, the
-    /// transactions of a block that is about to be committed.
+    /// transactions of a block that is about to be committed, in block order: those that
+    /// executed ([`state_transitions_that_executed`]), as a failed one's pair is read by nobody.
     ///
     /// It must be called before anything of the block is committed and before the platform
     /// state takes the block in: the committed state and the platform state are then both the
@@ -630,9 +650,9 @@ impl<C> Platform<C> {
     /// [`BEFORE_BLOCK_PROVING_TIME_BUDGET`] lasts and within [`MAX_PROVED_BYTES_PER_BLOCK`]. A
     /// transition skipped for any of these reasons, or one that cannot be proved, stays
     /// registered until its client releases it.
-    pub(crate) fn prove_registered_state_transitions_before_block(
+    pub(crate) fn prove_registered_state_transitions_before_block<'a>(
         &self,
-        raw_state_transitions: &[Vec<u8>],
+        raw_state_transitions: impl IntoIterator<Item = &'a Vec<u8>>,
     ) -> Vec<PendingStateTransitionExecutionProof> {
         self.prove_registered_state_transitions_before_block_within(
             raw_state_transitions,
@@ -643,9 +663,9 @@ impl<C> Platform<C> {
 
     /// [`prove_registered_state_transitions_before_block`](Self::prove_registered_state_transitions_before_block)
     /// within `budget`, with the time read from `now`.
-    pub(crate) fn prove_registered_state_transitions_before_block_within(
+    pub(crate) fn prove_registered_state_transitions_before_block_within<'a>(
         &self,
-        raw_state_transitions: &[Vec<u8>],
+        raw_state_transitions: impl IntoIterator<Item = &'a Vec<u8>>,
         budget: BlockProvingBudget,
         mut now: impl FnMut() -> Instant,
     ) -> Vec<PendingStateTransitionExecutionProof> {

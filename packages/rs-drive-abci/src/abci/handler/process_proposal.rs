@@ -3,7 +3,7 @@ use crate::abci::AbciError;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::block_execution_context::v0::{
-    BlockExecutionContextV0Getters, BlockExecutionContextV0MutableGetters,
+    paid_failures_among, BlockExecutionContextV0Getters, BlockExecutionContextV0MutableGetters,
     BlockExecutionContextV0Setters, ProposerResults,
 };
 use crate::execution::types::block_state_info::v0::{
@@ -442,6 +442,10 @@ where
         consensus_param_updates,
         events: Vec::new(),
     };
+
+    // An accepted block holds only executed transactions and paid failures, so there is one
+    // result for each of its transactions, in block order
+    block_execution_context.set_paid_failures(paid_failures_among(&response.tx_results));
 
     // Cache accepted sidecar verdicts. A validator re-executes a block
     // without a sidecar on a repeat request unless it prepared the block.

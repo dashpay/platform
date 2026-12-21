@@ -1,5 +1,5 @@
 use crate::execution::types::block_state_info::BlockStateInfo;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::platform_types::epoch_info::EpochInfo;
 use crate::platform_types::platform_state::PlatformState;
@@ -7,7 +7,7 @@ use crate::platform_types::withdrawal::unsigned_withdrawal_txs::v0::UnsignedWith
 
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
-use tenderdash_abci::proto::abci::ResponsePrepareProposal;
+use tenderdash_abci::proto::abci::{ExecTxResult, ResponsePrepareProposal};
 use tenderdash_abci::proto::types::{ConsensusParams, PartSetHeader};
 
 /// A prepared proposal or the accepted verdict for a proposal with a sidecar.
@@ -55,6 +55,23 @@ pub struct BlockExecutionContextV0 {
     /// The full effective set after this block's update. Discarded with the proposal
     /// unless FinalizeBlock commits this context.
     pub consensus_params_record: Option<Box<ConsensusParams>>,
+    /// The positions, among the block's transactions, of those the block holds as paid
+    /// failures: each was refused with a consensus error and paid its fee, and did nothing it
+    /// asked for. Not consensus: only the proving of registered state transitions reads it,
+    /// to leave them out.
+    pub paid_failures: BTreeSet<usize>,
+}
+
+/// The positions in `tx_results`, the execution results of a block's transactions in block
+/// order, of the paid failures: a transaction a block keeps either executed, with code 0, or
+/// was refused with a consensus error and paid its fee.
+pub fn paid_failures_among(tx_results: &[ExecTxResult]) -> BTreeSet<usize> {
+    tx_results
+        .iter()
+        .enumerate()
+        .filter(|(_, tx_result)| tx_result.code != 0)
+        .map(|(position, _)| position)
+        .collect()
 }
 /// A trait defining getter methods for interacting with a BlockExecutionContextV0.
 pub trait BlockExecutionContextV0Getters {
@@ -75,6 +92,9 @@ pub trait BlockExecutionContextV0Getters {
 
     /// The complete set to persist on commit, if this proposal changes it.
     fn consensus_params_record(&self) -> Option<&ConsensusParams>;
+
+    /// The positions, among the block's transactions, of its paid failures.
+    fn paid_failures(&self) -> &BTreeSet<usize>;
 }
 
 /// A trait defining setter methods for interacting with a BlockExecutionContextV0.
@@ -96,6 +116,9 @@ pub trait BlockExecutionContextV0Setters {
 
     /// Attach the effective set to this proposal without changing committed state.
     fn set_consensus_params_record(&mut self, params: ConsensusParams);
+
+    /// Sets the positions, among the block's transactions, of its paid failures.
+    fn set_paid_failures(&mut self, paid_failures: BTreeSet<usize>);
 }
 
 /// A trait defining methods for interacting with a BlockExecutionContextV0.
@@ -160,6 +183,10 @@ impl BlockExecutionContextV0Getters for BlockExecutionContextV0 {
     fn consensus_params_record(&self) -> Option<&ConsensusParams> {
         self.consensus_params_record.as_deref()
     }
+
+    fn paid_failures(&self) -> &BTreeSet<usize> {
+        &self.paid_failures
+    }
 }
 
 impl BlockExecutionContextV0Setters for BlockExecutionContextV0 {
@@ -186,6 +213,10 @@ impl BlockExecutionContextV0Setters for BlockExecutionContextV0 {
 
     fn set_consensus_params_record(&mut self, params: ConsensusParams) {
         self.consensus_params_record = Some(Box::new(params));
+    }
+
+    fn set_paid_failures(&mut self, paid_failures: BTreeSet<usize>) {
+        self.paid_failures = paid_failures;
     }
 }
 
