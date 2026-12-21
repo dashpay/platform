@@ -1846,6 +1846,7 @@ fn asset_locks_only_batch_reaches_store() {
             asset_locks,
             payments: super::PaymentOverlay::default(),
             advance_epoch: None,
+            carries_balance: false,
         },
     );
     commit_batch(
@@ -1899,6 +1900,7 @@ fn one_wallet_batch(wallet_id: WalletId, core: CoreChangeSet) -> BTreeMap<Wallet
             asset_locks: AssetLockChangeSet::default(),
             payments: super::PaymentOverlay::default(),
             advance_epoch: None,
+            carries_balance: false,
         },
     );
     batch
@@ -1932,6 +1934,7 @@ fn a_verdict_reaches_a_persister_that_attests_dashpay_payments() {
             asset_locks: AssetLockChangeSet::default(),
             payments: one_verdict_overlay(PaymentStatus::Failed),
             advance_epoch: None,
+            carries_balance: false,
         },
     );
     let diag = commit_batch(
@@ -1971,6 +1974,7 @@ fn a_verdict_is_withheld_from_a_persister_without_dashpay_payments() {
             asset_locks: AssetLockChangeSet::default(),
             payments: one_verdict_overlay(PaymentStatus::Failed),
             advance_epoch: None,
+            carries_balance: false,
         },
     );
     let diag = commit_batch(
@@ -2009,6 +2013,7 @@ fn a_withheld_verdict_alone_never_reaches_the_store() {
             asset_locks: AssetLockChangeSet::default(),
             payments: one_verdict_overlay(PaymentStatus::Failed),
             advance_epoch: None,
+            carries_balance: false,
         },
     );
     commit_batch(
@@ -2041,6 +2046,7 @@ fn a_verdict_alone_still_reaches_a_capable_store() {
             asset_locks: AssetLockChangeSet::default(),
             payments: one_verdict_overlay(PaymentStatus::Confirmed),
             advance_epoch: None,
+            carries_balance: false,
         },
     );
     commit_batch(
