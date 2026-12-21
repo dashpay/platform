@@ -68,10 +68,10 @@ class ReadableArgsTest {
         assertEquals(secret, args("mnemonic", secret).string("mnemonic"))
     }
 
-    /** `openManager`'s `iosStoresPostQuantumAddresses`, which Android checks and does not use. */
+    /** `openManager`'s `storesPostQuantumAddresses`, an optional boolean. */
     @Test
     fun shouldReadAnOptionalBooleanAndRefuseAnyOtherType() {
-        val key = "iosStoresPostQuantumAddresses"
+        val key = "storesPostQuantumAddresses"
         val rows = listOf(
             Row("a string", secret, { it.optBoolean(key) }, "args.$key must be a boolean"),
             Row("a number", 1.0, { it.optBoolean(key) }, "args.$key must be a boolean"),

@@ -2,6 +2,7 @@
 //! Keep the typed cases stable across an SDK major version.
 
 use super::helpers::{action_status_to_string, doc_to_wasm};
+use crate::error::WasmDppError;
 use crate::platform_address::PlatformAddressWasm;
 use crate::state_transitions::batch::token_pricing_schedule::TokenPricingScheduleWasm;
 use crate::tokens::info::IdentityTokenInfoWasm;
@@ -26,6 +27,20 @@ impl From<StateTransitionProofGuarantee> for ProofGuaranteeWasm {
         match value {
             StateTransitionProofGuarantee::ExecutionProved => Self::ExecutionProved,
             StateTransitionProofGuarantee::AffectedState => Self::AffectedState,
+        }
+    }
+}
+
+impl TryFrom<ProofGuaranteeWasm> for StateTransitionProofGuarantee {
+    type Error = WasmDppError;
+
+    fn try_from(value: ProofGuaranteeWasm) -> Result<Self, Self::Error> {
+        match value {
+            ProofGuaranteeWasm::ExecutionProved => Ok(Self::ExecutionProved),
+            ProofGuaranteeWasm::AffectedState => Ok(Self::AffectedState),
+            ProofGuaranteeWasm::__Invalid => Err(Self::Error::invalid_argument(
+                "unknown state transition proof guarantee",
+            )),
         }
     }
 }

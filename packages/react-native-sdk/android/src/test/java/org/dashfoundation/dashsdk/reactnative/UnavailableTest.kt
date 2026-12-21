@@ -7,18 +7,18 @@ class UnavailableTest {
     @Test
     fun `should name the call and the missing Kotlin SDK call`() {
         assertEquals(
-            "validateMnemonic is not available on Android: the Kotlin SDK has no Mnemonic.validate",
-            Unavailable.onAndroid("validateMnemonic", "Mnemonic.validate"),
+            "keychainService is not available on Android: the Kotlin SDK has no Keychain service",
+            Unavailable.onAndroid("keychainService", "Keychain service"),
         )
     }
 
     @Test
     fun `should reject as a bridge error with that message`() {
-        val info = ErrorInfo.of(BridgeException(Unavailable.onAndroid("validateMnemonic", "Mnemonic.validate")))
+        val info = ErrorInfo.of(BridgeException(Unavailable.onAndroid("keychainService", "Keychain service")))
 
         assertEquals("bridge", info.domain)
         assertEquals(null, info.code)
         assertEquals(false, info.retryable)
-        assertEquals("validateMnemonic is not available on Android: the Kotlin SDK has no Mnemonic.validate", info.message)
+        assertEquals("keychainService is not available on Android: the Kotlin SDK has no Keychain service", info.message)
     }
 }

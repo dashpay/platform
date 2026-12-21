@@ -11,6 +11,7 @@
 //! proof shows at `metadata.height` (`items`, `batch_entries`, `guarantee`, `owner_balance`),
 //! and the execution, proved by `receipt` when the node sent one.
 
+use super::intent_json::{signed_batch_to_json, SignedBatch};
 use crate::FFIError;
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::dpp::document::Document;
@@ -393,4 +394,14 @@ pub fn batch_result_to_json(wait: &StateTransitionWaitResult) -> Result<Value, F
         "metadata": metadata_to_json(&wait.metadata),
         "receipt": receipt_to_json(&wait.receipt),
     }))
+}
+
+/// Keep the SDK outcome flat for existing clients, with the signed attempts alongside it.
+pub(super) fn signed_batch_result_to_json(
+    wait: &StateTransitionWaitResult,
+    intent: &SignedBatch,
+) -> Result<Value, FFIError> {
+    let mut result = batch_result_to_json(wait)?;
+    result["intent"] = signed_batch_to_json(intent);
+    Ok(result)
 }

@@ -4,6 +4,7 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReadableMap
 import kotlinx.coroutines.flow.first
+import org.dashfoundation.dashsdk.wallet.syncDpnsNames
 
 /**
  * The DPNS names area's module, `DashSdkNames`: the codegen spec of
@@ -75,11 +76,10 @@ class DashSdkNamesModule(reactContext: ReactApplicationContext) : NativeDashSdkN
         map(NamesResults.availability(json))
     }
 
-    /** Not available: the Kotlin SDK has no contest fund read. The arguments are still read first, as on iOS. */
+    /** `Sdk.dpns.contestFundToJoin(name)`: credits as a decimal string, `null` for a name that joins no contest. */
     override fun dpnsContestFundToJoin(managerId: String?, name: String?, promise: Promise) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
-        Marshal.present(name, "name")
-        throw BridgeException(Unavailable.onAndroid("dpnsContestFundToJoin", "dpnsContestFundToJoin"))
+        val label = Marshal.present(name, "name")
+        entry(managerId).sdk.dpns.contestFundToJoin(label)?.let(Marshal::decimal)
     }
 
     /** `identityRegistration.registerDpnsName(walletHandle, identityId, label, signerHandle, maxContestFund)`. */
@@ -108,26 +108,24 @@ class DashSdkNamesModule(reactContext: ReactApplicationContext) : NativeDashSdkN
     // ── An identity's names ────────────────────────────────────────────
 
     /**
-     * `DashDatabase.dpnsNameDao().observeByIdentity(identityId)`, its current
-     * value: the rows of the manager's network ([NamesResults.storedNames]).
+     * `DashDatabase.dpnsNameDao().observeByIdentity(identityId, network)`, its
+     * current value: the names the identity owns on the manager's network,
+     * which the Kotlin SDK's query selects.
      */
     override fun identityDpnsNames(managerId: String?, identityId: String?, promise: Promise) = calls.run(promise) {
         val identity = identityIdBytes(identityId, "identityId")
         val entry = entry(managerId)
-        val rows = entry.database.dpnsNameDao().observeByIdentity(identity).first()
-        array(NamesResults.storedNames(rows, entry.network))
+        val rows = entry.database.dpnsNameDao().observeByIdentity(identity, entry.network.ffiValue).first()
+        array(rows.map(NamesResults::storedName))
     }
 
-    /**
-     * Not available: the Kotlin SDK has no name sync for one identity. The
-     * arguments are still read first, as on iOS.
-     */
+    /** `ManagedPlatformWallet.syncDpnsNames(identityId)`: the number of labels added. */
     override fun syncDpnsNames(managerId: String?, walletId: String?, identityId: String?, promise: Promise) =
         calls.run(promise) {
-            Marshal.present(managerId, "managerId")
-            walletIdBytes(walletId)
-            identityIdBytes(identityId, "identityId")
-            throw BridgeException(Unavailable.onAndroid("syncDpnsNames", "syncDpnsNames"))
+            val identity = identityIdBytes(identityId, "identityId")
+            val wallet = entry(managerId).wallet(walletIdBytes(walletId))
+            // A u32, which a JavaScript number carries exactly.
+            wallet.syncDpnsNames(identity).toDouble()
         }
 
     /** `identityRegistration.contestedDpnsNames(walletHandle, identityId)`. */
@@ -367,29 +365,36 @@ class DashSdkNamesModule(reactContext: ReactApplicationContext) : NativeDashSdkN
             array(NamesResults.usernames(json))
         }
 
-    /** Not available: the Kotlin SDK has no contested-name query. The arguments are still read first, as on iOS. */
+    /** `Sdk.dpns.allContestedUsernames(limit, startAfter)`: the normalized labels, ascending. */
     override fun dpnsGetAllContestedUsernames(
         managerId: String?,
         limit: Double?,
         startAfter: String?,
         promise: Promise,
     ) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
-        Marshal.count(limit, "limit")
-        startAfter?.let { Marshal.present(it, "startAfter") }
-        throw BridgeException(Unavailable.onAndroid("dpnsGetAllContestedUsernames", "dpnsGetAllContestedUsernames"))
+        val count = Marshal.count(limit, "limit")
+        array(entry(managerId).sdk.dpns.allContestedUsernames(count, startAfter))
     }
 
-    /** Not available: the Kotlin SDK has no DPNS contest query. The arguments are still read first, as on iOS. */
+    /**
+     * `Sdk.dpns.contestedVoteState(name[, limit])`, its JSON as
+     * `NativeDpnsContestedVoteState` ([NamesResults.contestedVoteState]). Only
+     * what the host passed is passed: an omitted limit keeps the SDK's default.
+     */
     override fun dpnsGetContestedVoteState(managerId: String?, name: String?, limit: Double?, promise: Promise) =
         calls.run(promise) {
-            Marshal.present(managerId, "managerId")
-            Marshal.present(name, "name")
-            limit?.let { Marshal.count(it, "limit") }
-            throw BridgeException(Unavailable.onAndroid("dpnsGetContestedVoteState", "dpnsGetContestedVoteState"))
+            val label = Marshal.present(name, "name")
+            val count = limit?.let { Marshal.count(it, "limit") }
+            val dpns = entry(managerId).sdk.dpns
+            val json = if (count != null) dpns.contestedVoteState(label, count) else dpns.contestedVoteState(label)
+            map(NamesResults.contestedVoteState(json))
         }
 
-    /** Not available: the Kotlin SDK has no DPNS contest query. The arguments are still read first, as on iOS. */
+    /**
+     * `Sdk.dpns.contestedVotersForIdentity(name, contestantId[, limit])`, its
+     * JSON as `NativeDpnsContestedVoter[]`. An omitted limit keeps the SDK's
+     * default (every voter).
+     */
     override fun dpnsGetContestedVotersForIdentity(
         managerId: String?,
         name: String?,
@@ -397,13 +402,16 @@ class DashSdkNamesModule(reactContext: ReactApplicationContext) : NativeDashSdkN
         limit: Double?,
         promise: Promise,
     ) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
-        Marshal.present(name, "name")
-        Marshal.present(contestantId, "contestantId")
-        limit?.let { Marshal.count(it, "limit") }
-        throw BridgeException(
-            Unavailable.onAndroid("dpnsGetContestedVotersForIdentity", "dpnsGetContestedVotersForIdentity"),
-        )
+        val label = Marshal.present(name, "name")
+        val contestant = Marshal.present(contestantId, "contestantId")
+        val count = limit?.let { Marshal.count(it, "limit") }
+        val dpns = entry(managerId).sdk.dpns
+        val json = if (count != null) {
+            dpns.contestedVotersForIdentity(label, contestant, count)
+        } else {
+            dpns.contestedVotersForIdentity(label, contestant)
+        }
+        array(NamesResults.voters(json))
     }
 
     companion object {

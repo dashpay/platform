@@ -2,8 +2,7 @@
  * Changes of a token's configuration, as SwiftExampleApp's update forms
  * (max supply, trade mode, conventions, new-tokens destination, minting
  * destination choice, main control group, action takers) and
- * KotlinExampleApp's max supply form. On Android only `maxSupply` changes;
- * every other kind is refused there.
+ * KotlinExampleApp's max supply form. Every kind changes on both platforms.
  */
 import React, { useState } from 'react';
 import { tokenUpdateConfig } from '@dashevo/react-native-sdk';
@@ -130,7 +129,7 @@ export function TokenConfigScreen({ params }: ScreenProps) {
   return (
     <Action
       call="tokenUpdateConfig"
-      note="Uses managerId and walletId. Android changes only maxSupply."
+      note="Uses managerId and walletId."
       run={() =>
         tokenUpdateConfig(managerId, walletId, {
           ...targetOf(target),

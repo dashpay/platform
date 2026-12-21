@@ -1,6 +1,10 @@
 package org.dashfoundation.dashsdk.reactnative
 
+import org.dashfoundation.dashsdk.dpns.ContestContender
+import org.dashfoundation.dashsdk.dpns.ContestVoteState
+import org.dashfoundation.dashsdk.dpns.ContestWinner
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
+import org.dashfoundation.dashsdk.security.MasternodeKeyStoreOutcome
 import org.dashfoundation.dashsdk.voting.DecisionProposal
 import org.dashfoundation.dashsdk.voting.EmergencySwitchSnapshot
 import org.dashfoundation.dashsdk.voting.EmergencySwitchStatus
@@ -348,5 +352,53 @@ class VotingMarshalTest {
             voters.map { it["identityId"] to it["identityType"] },
         )
         assertEquals(listOf("mnvoting.a", "mnvoting.c"), voters.map { it["votingKeyIdentifier"] })
+    }
+
+    /** The wallet's contest snapshot: the end time unsigned, ids hex, the shape iOS gives. */
+    @Test
+    fun shouldConvertAWalletContestVoteState() {
+        val first = ByteArray(32) { 1 }
+        val state = ContestVoteState(
+            label = "alice",
+            endTimeMs = -1L,
+            contenders = listOf(ContestContender(first, 3L)),
+            abstainVotes = 4L,
+            lockVotes = 4294967295L,
+            winner = ContestWinner.WonByIdentity(first),
+        )
+        assertEquals(
+            mapOf(
+                "label" to "alice",
+                "endTimeMs" to "18446744073709551615",
+                "contenders" to listOf(mapOf("identityId" to "01".repeat(32), "voteTally" to 3.0)),
+                "abstainVotes" to 4.0,
+                "lockVotes" to 4294967295.0,
+                "winner" to mapOf("kind" to "wonByIdentity", "identityId" to "01".repeat(32)),
+            ),
+            VotingMarshal.contestVoteState(state),
+        )
+        assertEquals(
+            mapOf("kind" to "locked"),
+            VotingMarshal.contestVoteState(
+                ContestVoteState("a", 0L, emptyList(), 0L, 0L, ContestWinner.Locked),
+            )["winner"],
+        )
+    }
+
+    @Test
+    fun shouldNameEachKeyStoreOutcomeAsIosDoes() {
+        assertEquals(
+            mapOf("kind" to "stored", "identifier" to "mnvoting.a"),
+            VotingMarshal.keyStoreOutcome(MasternodeKeyStoreOutcome.Stored("mnvoting.a")),
+        )
+        assertEquals(
+            mapOf("kind" to "alreadyStored", "identifier" to "mnvoting.a"),
+            VotingMarshal.keyStoreOutcome(MasternodeKeyStoreOutcome.AlreadyStored("mnvoting.a")),
+        )
+        assertEquals(
+            mapOf("kind" to "conflicting", "storedKeyDigest" to "ab".repeat(32)),
+            VotingMarshal.keyStoreOutcome(MasternodeKeyStoreOutcome.Conflicting(ByteArray(32) { 0xab.toByte() })),
+        )
+        assertEquals(mapOf("kind" to "failed"), VotingMarshal.keyStoreOutcome(MasternodeKeyStoreOutcome.Failed))
     }
 }

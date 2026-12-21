@@ -16,6 +16,7 @@ pub mod contract_fee_claim;
 pub mod contract_user_moderation;
 #[cfg(feature = "shielded")]
 pub mod identity_create_from_shielded_pool;
+pub mod identity_intent;
 /// Shielded pool to an existing identity's balance.
 pub mod identity_top_up_from_shielded_pool;
 pub mod masternode_vote_keys;

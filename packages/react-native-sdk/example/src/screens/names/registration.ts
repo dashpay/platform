@@ -16,8 +16,9 @@ export interface ReadFor<T> {
 
 /**
  * Why the screen refuses to register `name` now, or `undefined` when it may.
- * `readsFund` is whether the platform's SDK reads the fund to join (iOS); on
- * Android there is none to wait for, as in KotlinExampleApp.
+ * `readsFund` is whether the screen waits for the fund to join (iOS, as
+ * SwiftExampleApp); on Android it does not, as in KotlinExampleApp, which
+ * registers without reading it.
  */
 export function registerRefusal(
   name: string,
@@ -42,8 +43,8 @@ export function registerRefusal(
 
 /**
  * The contest-fund cap the screen registers with: the fund read for the name
- * (iOS), so it pays no more than the figure shown, or none (a name that
- * joins no contest, and Android, whose SDK has no fund read).
+ * so it pays no more than the figure shown, or none (a name that joins no
+ * contest, or a fund not read, which Android allows).
  */
 export function registerCap(name: string, fund: ReadFor<string | null> | undefined): string | undefined {
   return fund !== undefined && fund.name === name ? fund.value ?? undefined : undefined;

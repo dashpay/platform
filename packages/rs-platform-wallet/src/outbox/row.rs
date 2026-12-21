@@ -112,7 +112,7 @@ pub trait OperationRowStore: Send + Sync + 'static {
 
 /// The version byte every body starts with. A later build adds kinds and
 /// states under new tags; the layout around them does not change.
-const BODY_VERSION: u8 = 2;
+const BODY_VERSION: u8 = 3;
 
 /// A record as its body holds it: every field in its stored form, so a
 /// record whose kind or state this build does not know still reads.
@@ -136,6 +136,7 @@ struct RawRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RawAttempt {
     bytes: Vec<u8>,
+    witness: Option<Vec<u8>>,
     hash: [u8; 32],
     protocol_version: u32,
     dispatch: u8,
@@ -186,12 +187,30 @@ impl<'a> Reader<'a> {
         let length = usize::try_from(self.u32()?).ok()?;
         self.take(length).map(<[u8]>::to_vec)
     }
+
+    fn optional_bytes(&mut self) -> Option<Option<Vec<u8>>> {
+        match self.u8()? {
+            0 => Some(None),
+            1 => self.bytes().map(Some),
+            _ => None,
+        }
+    }
 }
 
 fn write_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     // A record is a signed transition and a few keys: far below 4 GiB.
     out.extend_from_slice(&u32::try_from(bytes.len()).unwrap_or(u32::MAX).to_le_bytes());
     out.extend_from_slice(bytes);
+}
+
+fn write_optional_bytes(out: &mut Vec<u8>, bytes: Option<&[u8]>) {
+    match bytes {
+        Some(bytes) => {
+            out.push(1);
+            write_bytes(out, bytes);
+        }
+        None => out.push(0),
+    }
 }
 
 fn write_optional_u64(out: &mut Vec<u8>, value: Option<u64>) {
@@ -232,6 +251,7 @@ impl RawRecord {
                 .iter()
                 .map(|attempt| RawAttempt {
                     bytes: attempt.bytes.clone(),
+                    witness: attempt.witness.clone(),
                     hash: attempt.hash,
                     protocol_version: attempt.protocol_version,
                     dispatch: attempt.dispatch.tag(),
@@ -263,6 +283,7 @@ impl RawRecord {
         write_count(&mut out, self.attempts.len());
         for attempt in &self.attempts {
             write_bytes(&mut out, &attempt.bytes);
+            write_optional_bytes(&mut out, attempt.witness.as_deref());
             out.extend_from_slice(&attempt.hash);
             out.extend_from_slice(&attempt.protocol_version.to_le_bytes());
             out.push(attempt.dispatch);
@@ -306,6 +327,7 @@ impl RawRecord {
         for _ in 0..reader.u32()? {
             attempts.push(RawAttempt {
                 bytes: reader.bytes()?,
+                witness: reader.optional_bytes()?,
                 hash: reader.array()?,
                 protocol_version: reader.u32()?,
                 dispatch: reader.u8()?,
@@ -351,6 +373,7 @@ impl RawRecord {
                 .map(|attempt| {
                     Some(Attempt {
                         bytes: attempt.bytes.clone(),
+                        witness: attempt.witness.clone(),
                         hash: attempt.hash,
                         protocol_version: attempt.protocol_version,
                         dispatch: DispatchState::from_tag(attempt.dispatch)?,

@@ -297,6 +297,31 @@ describe('contract screens', () => {
     );
   });
 
+  test('should ask for the next page after the typed document id, ordered with no where', async () => {
+    nativeModule.queryDocuments.mockResolvedValue(
+      JSON.stringify({ documents: [], total_count: 0 }),
+    );
+    await open('contracts-documents');
+    await type('queryDocuments-contractId-input', DPNS);
+    await type('queryDocuments-documentType-input', 'domain');
+    await type('queryDocuments-orderBy-input', '[{"field":"$createdAt","ascending":true}]');
+    await type('queryDocuments-startAfter-input', 'doc1');
+    await press('queryDocuments-button');
+    expect(nativeCalls()).toStrictEqual({
+      queryDocuments: [
+        [
+          'm',
+          {
+            contractId: DPNS,
+            documentType: 'domain',
+            orderBy: '[{"field":"$createdAt","ascending":true}]',
+            startAfter: 'doc1',
+          },
+        ],
+      ],
+    });
+  });
+
   test('should split an update source, and pass the sections with the contract id as hex', async () => {
     nativeModule.splitDataContractUpdateSource.mockResolvedValue({
       documents: '{"a":{}}',

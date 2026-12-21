@@ -348,7 +348,7 @@ impl SqliteOutboxStore {
         {
             let mut statement = conn
                 .prepare_cached(
-                    "SELECT bytes, st_hash, protocol_version, dispatch FROM outbox_attempts
+                    "SELECT bytes, st_hash, protocol_version, dispatch, witness FROM outbox_attempts
                      WHERE op_id = ?1 ORDER BY seq",
                 )
                 .map_err(storage("read attempts"))?;
@@ -359,11 +359,12 @@ impl SqliteOutboxStore {
                         row.get::<_, Vec<u8>>(1)?,
                         row.get::<_, i64>(2)?,
                         row.get::<_, i64>(3)?,
+                        row.get::<_, Option<Vec<u8>>>(4)?,
                     ))
                 })
                 .map_err(storage("read attempts"))?;
             for attempt in rows {
-                let (bytes, hash, protocol_version, dispatch) =
+                let (bytes, hash, protocol_version, dispatch, witness) =
                     attempt.map_err(storage("read attempts"))?;
                 let read = (|| {
                     let hash = <[u8; 32]>::try_from(hash.as_slice()).ok()?;
@@ -374,6 +375,7 @@ impl SqliteOutboxStore {
                     }
                     Some(Attempt {
                         bytes,
+                        witness,
                         hash,
                         protocol_version: u32::try_from(protocol_version).ok()?,
                         dispatch: DispatchState::from_tag(u8::try_from(dispatch).ok()?)?,
@@ -492,8 +494,8 @@ impl SqliteOutboxStore {
                 } else {
                     tx.execute(
                         "INSERT INTO outbox_attempts
-                             (op_id, seq, bytes, st_hash, protocol_version, dispatch)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                             (op_id, seq, bytes, st_hash, protocol_version, dispatch, witness)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                         params![
                             id.0.as_slice(),
                             seq,
@@ -501,6 +503,7 @@ impl SqliteOutboxStore {
                             attempt.hash.as_slice(),
                             attempt.protocol_version,
                             attempt.dispatch.tag(),
+                            attempt.witness,
                         ],
                     )
                     .map_err(storage("insert attempt"))?;

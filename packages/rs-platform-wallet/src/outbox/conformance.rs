@@ -83,6 +83,7 @@ fn operation(wallet_id: WalletId, intent: &str, gates: &[Gate]) -> NewOperation 
 fn attempt() -> Attempt {
     Attempt {
         bytes: BYTES.to_vec(),
+        witness: None,
         hash: hash_single(BYTES),
         protocol_version: 12,
         dispatch: DispatchState::NotYet,

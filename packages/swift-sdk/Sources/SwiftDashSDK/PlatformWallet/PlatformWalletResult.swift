@@ -536,6 +536,20 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// Proof lookup or nonce reconciliation failed, or the result could not
     /// be persisted. The signed batch stays recorded: do not sign it again.
     case errorPendingBatchResolution = 113
+    /// An identity registration resumed from a tracked asset lock named
+    /// another identity slot than the one the lock was built for. Refused
+    /// before the lock was relayed or anything was signed: nothing was sent,
+    /// and it is not retryable as it is. The message is JSON (`outPoint`,
+    /// `recordedIdentityIndex`, `requestedIdentityIndex`); the typed case
+    /// decodes it.
+    case errorAssetLockRegistrationSlotMismatch = 114
+    /// The keys of an identity registration resumed from a tracked asset lock
+    /// are not all the keys this wallet derives at the lock's identity slot.
+    /// Refused before the lock was relayed or anything was signed, and not
+    /// retryable as it is; the lock is reported held while a resume can still
+    /// take it on. The message is JSON (`outPoint`, `identityIndex`,
+    /// `keyIds`); the typed case decodes it.
+    case errorIdentityKeysNotDerivedAtSlot = 115
 
     init(ffi: PlatformWalletFFIResultCode) {
         switch ffi {
@@ -737,6 +751,10 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorPendingBatchLookup
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_BATCH_RESOLUTION:
             self = .errorPendingBatchResolution
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ASSET_LOCK_REGISTRATION_SLOT_MISMATCH:
+            self = .errorAssetLockRegistrationSlotMismatch
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_KEYS_NOT_DERIVED_AT_SLOT:
+            self = .errorIdentityKeysNotDerivedAtSlot
         default:
             self = .errorUnknown
         }
@@ -1133,6 +1151,30 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// persisted. The batch stays recorded and may still execute; Rust
     /// classes it `.maybeSent`. Do not sign its items again.
     case pendingBatchResolution(String, payment: PlatformPaymentClass? = nil)
+    /// An identity registration resumed from the tracked asset lock at
+    /// `outPoint` (`"<txid>:<vout>"`, the txid in display order, as Rust
+    /// sends it) named identity slot `requestedIdentityIndex`, but the lock
+    /// was built for the registration of slot `recordedIdentityIndex`, its
+    /// registration index (code 114). Refused before the lock was relayed or
+    /// anything was signed: Rust classes it `.notSent`, not retryable as it
+    /// is, and the lock stays tracked. Resume it with `recordedIdentityIndex`
+    /// and the keys the wallet derives there. An invitation lock reclaimed
+    /// with `consumeInvitationVoucher: true` registers at any slot and never
+    /// reports it. Such a resume reported `assetLockFundingMismatch` (25)
+    /// before.
+    case assetLockRegistrationSlotMismatch(outPoint: String, recordedIdentityIndex: UInt32, requestedIdentityIndex: UInt32, payment: PlatformPaymentClass? = nil)
+    /// The keys at `keyIds` of an identity registration resumed from the
+    /// tracked asset lock at `outPoint` (`"<txid>:<vout>"`, the txid in
+    /// display order, as Rust sends it) are not the keys this wallet derives
+    /// from its seed at `identityIndex`, the lock's slot, for their key ids
+    /// and types (code 115). Rust checks them against the seed, read through
+    /// the mnemonic resolver, before the lock was relayed or anything was
+    /// signed, so a funded lock never registers the keys of another slot.
+    /// Not retryable as it is. `payment` names the lock as held
+    /// (`.lockHeld`) while a resume can still take it on: never fund a new
+    /// one. Derive the keys at `identityIndex` again and resume the lock with
+    /// them.
+    case identityKeysNotDerivedAtSlot(outPoint: String, identityIndex: UInt32, keyIds: [UInt32], payment: PlatformPaymentClass? = nil)
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than
     /// the one the tracked lock recorded when it was built. Nothing was
@@ -1673,6 +1715,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .pendingBatchNotFound(_, let payment),
              .pendingBatchLookup(_, let payment),
              .pendingBatchResolution(_, let payment),
+             .assetLockRegistrationSlotMismatch(_, _, _, let payment),
+             .identityKeysNotDerivedAtSlot(_, _, _, let payment),
              .assetLockRecipientMismatch(_, let payment),
              .assetLockNotChainLocked(_, let payment),
              .invitationKeysAlreadyRegistered(_, _, let payment),
@@ -1805,6 +1849,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .pendingBatchNotFound: return .errorPendingBatchNotFound
         case .pendingBatchLookup: return .errorPendingBatchLookup
         case .pendingBatchResolution: return .errorPendingBatchResolution
+        case .assetLockRegistrationSlotMismatch: return .errorAssetLockRegistrationSlotMismatch
+        case .identityKeysNotDerivedAtSlot: return .errorIdentityKeysNotDerivedAtSlot
         case .assetLockRecipientMismatch: return .errorAssetLockRecipientMismatch
         case .assetLockRecipientUnknown: return .errorAssetLockRecipientUnknown
         case .assetLockConsumptionUnknown: return .errorAssetLockConsumptionUnknown
@@ -1990,6 +2036,17 @@ public enum PlatformWalletError: LocalizedError, Equatable {
             let keys = keyIds.map { String($0) }.joined(separator: ", ")
             return "The proposed keys \(keys) conflict with keys identity \(identityId) "
                 + "already holds. Nothing was sent; plan the keys again."
+        case .assetLockRegistrationSlotMismatch(let outPoint, let recordedIdentityIndex, let requestedIdentityIndex, _):
+            return "Asset lock \(outPoint) funds the registration of identity slot "
+                + "\(recordedIdentityIndex), not \(requestedIdentityIndex). Nothing was sent; "
+                + "resume it with the slot it was built for."
+        // Reported held while a resume can still take the lock on: the text
+        // says what to do and leaves whether anything was sent to `payment`.
+        case .identityKeysNotDerivedAtSlot(let outPoint, let identityIndex, let keyIds, _):
+            let keys = keyIds.map { String($0) }.joined(separator: ", ")
+            return "The keys \(keys) are not the keys this wallet derives at identity slot "
+                + "\(identityIndex), the slot asset lock \(outPoint) registers. Derive the keys "
+                + "at that slot again and resume the lock with them."
         case .insufficientIdentityCredits(let identityId, let required, let available, _):
             return "Identity \(identityId) has \(available) credits but \(required) are required."
         case .invitationKeysAlreadyRegistered(let identityId, _, _):
@@ -2145,6 +2202,28 @@ public enum PlatformWalletError: LocalizedError, Equatable {
             self = .pendingBatchLookup(detail, payment: payment)
         case .errorPendingBatchResolution:
             self = .pendingBatchResolution(detail, payment: payment)
+        case .errorAssetLockRegistrationSlotMismatch:
+            // JSON detail, decoded like code 105: a malformed payload
+            // degrades to `.unknown(detail)` rather than trapping.
+            if let d = AssetLockRegistrationSlotMismatchDetail.decode(detail) {
+                self = .assetLockRegistrationSlotMismatch(
+                    outPoint: d.outPoint,
+                    recordedIdentityIndex: d.recordedIdentityIndex,
+                    requestedIdentityIndex: d.requestedIdentityIndex,
+                    payment: payment)
+            } else {
+                self = .unknown(detail, payment: payment)
+            }
+        case .errorIdentityKeysNotDerivedAtSlot:
+            // JSON detail, decoded like code 105: a malformed payload
+            // degrades to `.unknown(detail)` rather than trapping.
+            if let d = IdentityKeysNotDerivedAtSlotDetail.decode(detail) {
+                self = .identityKeysNotDerivedAtSlot(
+                    outPoint: d.outPoint, identityIndex: d.identityIndex, keyIds: d.keyIds,
+                    payment: payment)
+            } else {
+                self = .unknown(detail, payment: payment)
+            }
         case .errorAssetLockRecipientMismatch:
             self = .assetLockRecipientMismatch(detail, payment: payment)
         case .errorAssetLockNotChainLocked:
@@ -2442,6 +2521,33 @@ private struct IdentityUpdateKeysAlreadyHeldDetail: Decodable {
     static func decode(_ message: String?) -> IdentityUpdateKeysAlreadyHeldDetail? {
         guard let data = message?.data(using: .utf8) else { return nil }
         return try? JSONDecoder().decode(IdentityUpdateKeysAlreadyHeldDetail.self, from: data)
+    }
+}
+
+/// Decoder for the JSON detail FFI result code 114 puts in the result
+/// `message`:
+/// `{"outPoint":"<txid>:<vout>","recordedIdentityIndex":<u32>,"requestedIdentityIndex":<u32>}`.
+private struct AssetLockRegistrationSlotMismatchDetail: Decodable {
+    let outPoint: String
+    let recordedIdentityIndex: UInt32
+    let requestedIdentityIndex: UInt32
+
+    static func decode(_ message: String?) -> AssetLockRegistrationSlotMismatchDetail? {
+        guard let data = message?.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(AssetLockRegistrationSlotMismatchDetail.self, from: data)
+    }
+}
+
+/// Decoder for the JSON detail FFI result code 115 puts in the result
+/// `message`: `{"outPoint":"<txid>:<vout>","identityIndex":<u32>,"keyIds":[<u32>,...]}`.
+private struct IdentityKeysNotDerivedAtSlotDetail: Decodable {
+    let outPoint: String
+    let identityIndex: UInt32
+    let keyIds: [UInt32]
+
+    static func decode(_ message: String?) -> IdentityKeysNotDerivedAtSlotDetail? {
+        guard let data = message?.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(IdentityKeysNotDerivedAtSlotDetail.self, from: data)
     }
 }
 

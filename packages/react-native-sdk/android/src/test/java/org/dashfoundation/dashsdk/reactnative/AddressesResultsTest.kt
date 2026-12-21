@@ -17,6 +17,12 @@ import org.dashfoundation.dashsdk.queries.CreditOperation
 import org.dashfoundation.dashsdk.wallet.BalanceHistoryEntry
 import org.dashfoundation.dashsdk.wallet.CompactedBalanceHistoryEntry
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.dashfoundation.dashsdk.wallet.P2pqkhAddress
+import org.dashfoundation.dashsdk.wallet.P2pqkhAddressRecord
+import org.dashfoundation.dashsdk.wallet.P2pqkhBalance
+import org.dashfoundation.dashsdk.wallet.P2pqkhFunds
+import org.dashfoundation.dashsdk.wallet.PlatformAddressDestination
+import org.dashfoundation.dashsdk.wallet.WithdrawalAmountPreflight
 import org.dashfoundation.dashsdk.wallet.PlatformAddressBalanceHistory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -103,6 +109,55 @@ class AddressesResultsTest {
         assertEquals(
             mapOf("minInput" to "100000", "minOutput" to "500000"),
             AddressesResults.minAmounts(ManagedPlatformWallet.MinAmounts(100_000L, 500_000L)),
+        )
+    }
+
+    @Test
+    fun `should convert the amount preflight with every field the Swift SDK reports`() {
+        assertEquals(
+            mapOf(
+                "canWithdraw" to false,
+                "netWithdrawable" to "0",
+                "estimatedFee" to "0",
+                "reason" to "more than the account holds",
+                "inputCount" to 0.0,
+                "minWithdrawable" to null,
+                "maxWithdrawable" to "900",
+            ),
+            AddressesResults.amountPreflight(
+                WithdrawalAmountPreflight(false, 0, 0, 0, null, 900, "more than the account holds"),
+            ),
+        )
+        assertEquals("500", AddressesResults.amountPreflight(WithdrawalAmountPreflight(true, 500, 20, 2, 100, 900, null))["netWithdrawable"])
+    }
+
+    @Test
+    fun `should convert the post-quantum addresses, records and balance`() {
+        val address = P2pqkhAddress(ByteArray(32) { 0x0a }, PlatformAddressDestination(byteArrayOf(2) + ByteArray(32) { 0x0a }), "tdash1qexample")
+        val addressMap = mapOf(
+            "hash" to "0a".repeat(32),
+            "destination" to "02" + "0a".repeat(32),
+            "bech32m" to "tdash1qexample",
+        )
+        assertEquals(addressMap, AddressesResults.postQuantumAddress(address))
+        assertEquals(
+            mapOf(
+                "address" to addressMap,
+                "accountIndex" to 0.0,
+                "keyClass" to 1.0,
+                "keyType" to 5.0,
+                "addressIndex" to 4_294_967_295.0,
+                "funds" to mapOf("balance" to "500", "nonce" to 3.0, "asOfHeight" to "77"),
+                "isUsed" to true,
+            ),
+            AddressesResults.postQuantumRecord(
+                P2pqkhAddressRecord(address, 0, 1, 5, 4_294_967_295, P2pqkhFunds(500, 3, 77), true),
+            ),
+        )
+        assertNull(AddressesResults.postQuantumRecord(P2pqkhAddressRecord(address, 0, 0, 5, 0, null, false))["funds"])
+        assertEquals(
+            mapOf("proven" to "500", "unprovenAddresses" to "2"),
+            AddressesResults.postQuantumBalance(P2pqkhBalance(500, 2)),
         )
     }
 

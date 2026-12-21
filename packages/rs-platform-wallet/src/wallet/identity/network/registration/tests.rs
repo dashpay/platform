@@ -79,7 +79,7 @@ async fn should_consume_the_asset_lock_when_the_accepted_identity_cannot_be_stor
     store.0.lock().unwrap().clear();
 
     wallet
-        .finish_accepted_registration(&identity, 1, Some(out_point), None)
+        .finish_accepted_registration(&identity, 1, Some(out_point), None, None)
         .await;
 
     let wm = wallet.core.wallet_manager.read().await;
@@ -859,6 +859,7 @@ async fn should_give_the_post_quantum_keys_of_an_accepted_identity_checked_bread
                 IDENTITY_INDEX,
                 None,
                 with_seed.then_some(&resolve as IdentityKeySeedResolver<'_>),
+                None,
             )
             .await;
 
@@ -900,7 +901,7 @@ async fn should_give_no_breadcrumb_to_a_post_quantum_key_another_seed_derived() 
     let resolve = || -> WalletResult<Zeroizing<[u8; 64]>> { Ok(Zeroizing::new(WALLET_SEED)) };
 
     wallet
-        .finish_accepted_registration(&identity, IDENTITY_INDEX, None, Some(&resolve))
+        .finish_accepted_registration(&identity, IDENTITY_INDEX, None, Some(&resolve), None)
         .await;
 
     for key in &keys {
@@ -932,7 +933,7 @@ async fn should_give_no_breadcrumb_from_the_seed_of_another_wallet() {
     let resolve = || -> WalletResult<Zeroizing<[u8; 64]>> { Ok(Zeroizing::new(OTHER_WALLET_SEED)) };
 
     wallet
-        .finish_accepted_registration(&identity, IDENTITY_INDEX, None, Some(&resolve))
+        .finish_accepted_registration(&identity, IDENTITY_INDEX, None, Some(&resolve), None)
         .await;
 
     {

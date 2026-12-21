@@ -6,13 +6,12 @@
  * they rule out is refused without calling the SDK.
  *
  * After a confirmed give-up the identity's main-name pick is cleared when it
- * names this name: on Android by the Kotlin SDK's rule
- * (`dpnsGiveUpClearsMainName`, before or after giving up, as KotlinExampleApp
- * asks it for its notice), on iOS by the same comparison in TypeScript
- * (`state.ts`), as the Swift SDK has no such rule.
+ * names this name, by the SDKs' rule (`dpnsGiveUpClearsMainName`, Rust's
+ * `give_up_clears_main_dpns_name`), asked before or after giving up, as
+ * KotlinExampleApp asks it for its notice.
  */
 import React, { useState } from 'react';
-import { Platform, Text } from 'react-native';
+import { Text } from 'react-native';
 import {
   dpnsGiveUpClearsMainName,
   dpnsNameGiveUpChoices,
@@ -24,7 +23,7 @@ import { ChoiceField, Section, TextField } from '../../components/fields';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
 import { usePalette } from '../../theme';
-import { isMainName, setMainName, useMainName } from './state';
+import { setMainName, useMainName } from './state';
 
 const METHODS: readonly DpnsNameGiveUpMethod[] = ['delete', 'tombstone'];
 
@@ -57,12 +56,12 @@ export function GiveUpNameScreen({ params }: ScreenProps) {
   const [expectedDocumentId, setExpectedDocumentId] = useState('');
   const [method, setMethod] = useState<DpnsNameGiveUpMethod>('delete');
   const [choices, setChoices] = useState<DpnsNameGiveUpChoices>();
-  const [sdkClearsMain, setSdkClearsMain] = useState<boolean>();
+  // What the SDK answered, and for which main name: a later pick needs asking again.
+  const [sdkAnswer, setSdkAnswer] = useState<{ mainName: string | undefined; clears: boolean }>();
   const [givenUp, setGivenUp] = useState(false);
   const mainName = useMainName(ownerIdentityId);
   const methods = allowedMethods(choices);
-  // Android asks the Kotlin SDK; iOS compares in TypeScript as Rust does (`state.ts`).
-  const clearsMain = Platform.OS === 'android' ? sdkClearsMain === true : isMainName(name, mainName);
+  const clearsMain = sdkAnswer !== undefined && sdkAnswer.mainName === mainName && sdkAnswer.clears;
 
   return (
     <>
@@ -74,7 +73,7 @@ export function GiveUpNameScreen({ params }: ScreenProps) {
           onChangeText={text => {
             setOwnerIdentityId(text);
             setChoices(undefined);
-            setSdkClearsMain(undefined);
+            setSdkAnswer(undefined);
             setGivenUp(false);
           }}
         />
@@ -85,7 +84,7 @@ export function GiveUpNameScreen({ params }: ScreenProps) {
           onChangeText={text => {
             setName(text);
             setChoices(undefined);
-            setSdkClearsMain(undefined);
+            setSdkAnswer(undefined);
             setGivenUp(false);
           }}
         />
@@ -118,10 +117,10 @@ export function GiveUpNameScreen({ params }: ScreenProps) {
 
       <Action
         call="dpnsGiveUpClearsMainName"
-        note="Uses managerId and the main name picked for the owner. Android only: iOS rejects, and compares the names itself."
+        note="Uses managerId and the main name picked for the owner."
         run={() => dpnsGiveUpClearsMainName(managerId, mainName ?? null, name)}
         onSuccess={clears => {
-          setSdkClearsMain(clears === true);
+          setSdkAnswer({ mainName, clears: clears === true });
           // Asked after the give-up: the pick names a name already given up.
           if (clears === true && givenUp) {
             setMainName(ownerIdentityId, undefined);

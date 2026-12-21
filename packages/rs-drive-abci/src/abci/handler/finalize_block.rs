@@ -1520,9 +1520,11 @@ mod tests {
         use dpp::state_transition::proof_result::EntryState;
         use dpp::state_transition::proof_result::StateTransitionProofResult;
         use dpp::state_transition::proof_result::{StateEntry, StateKey};
+        use dpp::state_transition::split_form::RawStateTransition;
         use dpp::state_transition::StateTransition;
         use dpp::system_data_contracts::load_system_data_contract;
         use dpp::util::hash::hash_single;
+        use dpp::version::mocks::v8_test::TEST_PLATFORM_V8;
         use drive::drive::Drive;
         use drive::verify::grovedb_proof_envelope::require_supported_grovedb_proof_envelope;
         use rand::rngs::StdRng;
@@ -2354,6 +2356,39 @@ mod tests {
             assert!(entries
                 .iter()
                 .all(|entry| matches!(entry.state, EntryState::Value(_))));
+        }
+
+        #[test]
+        fn should_prove_the_state_before_a_registered_committed_split_update() {
+            let mut platform = platform();
+            let alice = sender(&mut platform, 238);
+            let app = FullAbciApplication::new(&platform.platform);
+            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None).unwrap();
+            let mut state = (**platform.state.load()).clone();
+            state.set_current_protocol_version_in_consensus(TEST_PLATFORM_V8.protocol_version);
+            platform.state.store(Arc::new(state));
+
+            let update = StateTransition::IdentityUpdate(
+                IdentityUpdateTransitionV0 {
+                    identity_id: alice.identity.id(),
+                    revision: 1,
+                    disable_public_keys: vec![0],
+                    signature: vec![7; 65].into(),
+                    ..Default::default()
+                }
+                .into(),
+            );
+            let raw = RawStateTransition::split(&update, None, &TEST_PLATFORM_V8).unwrap();
+            let hash = raw.id();
+            platform
+                .state_transition_execution_proofs
+                .register(hash, LEASE)
+                .unwrap();
+            let pending =
+                platform.prove_registered_state_transitions_before_block(&[raw.transaction]);
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].hash(), hash);
+            assert!(!pending[0].before_grovedb_proof().is_empty());
         }
 
         #[tokio::test]

@@ -3,11 +3,11 @@
  * (SwiftExampleApp `ContestDetailView`, KotlinExampleApp
  * `ContestDetailScreen`): normalize the label, encode it as an index value,
  * read the contest's vote state, and vote as a masternode with its stored
- * voting key or, on iOS, with one of the wallet's own masternodes (Swift
+ * voting key or with one of the wallet's own masternodes (Swift
  * `WalletMasternodeVoteSheet`). Opened with `label`; the fields stay
  * editable.
  *
- * The wallet's typed state read (`fetchContestVoteState`) is iOS only;
+ * The wallet's typed state read (`fetchContestVoteState`) is SwiftExampleApp's;
  * KotlinExampleApp reads the poll's vote state query instead, which the
  * "Vote state query" button opens with this contest's label.
  */
@@ -114,7 +114,7 @@ export function ContestDetailScreen({ params }: ScreenProps) {
 
       <Action
         call="fetchContestVoteState"
-        note="Uses managerId, walletId and identityId (a contender the wallet holds) with the normalized label. iOS only. Tap a contender to vote for it."
+        note="Uses managerId, walletId and identityId (a contender the wallet holds) with the normalized label. Tap a contender to vote for it."
         run={() =>
           fetchContestVoteState(managerId, walletId, identityId, normalized)
         }
@@ -196,7 +196,7 @@ export function ContestDetailScreen({ params }: ScreenProps) {
 
       <Action
         call="castMasternodeContestedResourceVote"
-        note="Uses managerId and walletId: the wallet's own masternode signs with its HD voting key, in Rust. iOS only. A maybeSent rejection may have been recorded: read the tallies before voting again."
+        note="Uses managerId and walletId: the wallet's own masternode signs with its HD voting key, in Rust. A maybeSent rejection may have been recorded: read the tallies before voting again."
         run={() =>
           castMasternodeContestedResourceVote(
             managerId,

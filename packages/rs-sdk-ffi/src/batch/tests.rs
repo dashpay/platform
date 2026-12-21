@@ -20,6 +20,7 @@ use dash_sdk::dpp::prelude::{DataContract, Identifier};
 use dash_sdk::dpp::state_transition::proof_result::{
     StateTransitionProofOutcome, StateTransitionProofResult,
 };
+use dash_sdk::dpp::state_transition::split_form::RawStateTransition;
 use dash_sdk::dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
 use dash_sdk::dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
 use dash_sdk::dpp::tokens::token_payment_info::TokenPaymentInfo;
@@ -766,9 +767,11 @@ fn should_free_a_string_result_and_its_error_once() {
 /// A test protocol version: the latest one with room for a few items, as the cap will be
 /// once it is raised. The SDK reads its version tables by number, so the version is
 /// registered with the test versions.
-fn batch_version() -> &'static dash_sdk::dpp::version::PlatformVersion {
+pub(crate) fn batch_version() -> &'static dash_sdk::dpp::version::PlatformVersion {
     use dash_sdk::dpp::version::PlatformVersion;
-    use platform_version::version::mocks::TEST_PROTOCOL_VERSION_SHIFT_BYTES;
+    use platform_version::version::mocks::{
+        v8_test::TEST_PLATFORM_V8, TEST_PROTOCOL_VERSION_SHIFT_BYTES,
+    };
     use platform_version::version::PLATFORM_TEST_VERSIONS;
     const BATCH_TEST_PROTOCOL_VERSION: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES) + 0xBA7C;
     PLATFORM_TEST_VERSIONS
@@ -776,7 +779,7 @@ fn batch_version() -> &'static dash_sdk::dpp::version::PlatformVersion {
             let mut version = PlatformVersion::latest().clone();
             version.protocol_version = BATCH_TEST_PROTOCOL_VERSION;
             version.system_limits.max_transitions_in_documents_batch = 6;
-            vec![version]
+            vec![version, TEST_PLATFORM_V8]
         })
         .iter()
         .find(|version| version.protocol_version == BATCH_TEST_PROTOCOL_VERSION)
@@ -784,7 +787,7 @@ fn batch_version() -> &'static dash_sdk::dpp::version::PlatformVersion {
 }
 
 /// An AUTHENTICATION key at CRITICAL, which every batch item admits.
-fn critical_key() -> IdentityPublicKey {
+pub(crate) fn critical_key() -> IdentityPublicKey {
     use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dash_sdk::dpp::identity::{KeyType, Purpose, SecurityLevel};
     use dash_sdk::dpp::platform_value::BinaryData;
@@ -870,7 +873,12 @@ fn should_report_a_batch_that_failed_after_it_was_signed() {
     let attempts = intent["attempts"].as_array().unwrap();
     assert_eq!(attempts.len(), 1);
     assert_eq!(attempts[0]["form"], "legacy");
-    assert_eq!(attempts[0]["id"].as_str().unwrap().len(), 64);
+    let raw = RawStateTransition {
+        transaction: hex::decode(attempts[0]["transaction"].as_str().unwrap()).unwrap(),
+        witness: None,
+    };
+    assert_eq!(attempts[0]["witness"], Value::Null);
+    assert_eq!(attempts[0]["id"], hex::encode(raw.id()));
     assert_eq!(intent["intent_id"], attempts[0]["id"]);
     unsafe {
         dash_sdk_string_free(error_json);
@@ -881,17 +889,21 @@ fn should_report_a_batch_that_failed_after_it_was_signed() {
 
 #[test]
 fn should_write_one_envelope_for_every_failure_after_signing() {
+    let split = RawStateTransition {
+        transaction: vec![255, 1],
+        witness: Some(vec![2]),
+    };
+    let legacy = RawStateTransition {
+        transaction: vec![0, 1],
+        witness: None,
+    };
+    let split_id = split.id();
+    let legacy_id = legacy.id();
     let signed = SignedBatch {
-        intent_id: [1; 32],
+        intent_id: split_id,
         attempts: vec![
-            BatchIntentAttempt {
-                id: [1; 32],
-                form: dash_sdk::dpp::state_transition::split_form::StateTransitionForm::Split,
-            },
-            BatchIntentAttempt {
-                id: [2; 32],
-                form: dash_sdk::dpp::state_transition::split_form::StateTransitionForm::Legacy,
-            },
+            BatchIntentAttempt { raw: split },
+            BatchIntentAttempt { raw: legacy },
         ],
         state: BatchIntentState::Unresolved,
     };
@@ -899,14 +911,17 @@ fn should_write_one_envelope_for_every_failure_after_signing() {
     assert_eq!(
         intent,
         json!({
-            "intent_id": hex::encode([1u8; 32]),
+            "intent_id": hex::encode(split_id),
             "attempts": [
-                {"id": hex::encode([1u8; 32]), "form": "split"},
-                {"id": hex::encode([2u8; 32]), "form": "legacy"},
+                {"id": hex::encode(split_id), "form": "split", "transaction": "ff01", "witness": "02"},
+                {"id": hex::encode(legacy_id), "form": "legacy", "transaction": "0001", "witness": null},
             ],
             "state": {"type": "unresolved", "tag": 0},
         })
     );
+    let outcome = result_json::signed_batch_result_to_json(&result(None), &signed).unwrap();
+    assert_eq!(outcome["intent"], intent);
+    assert!(outcome["items"].is_array());
     let network = BatchError::from(dash_sdk::Error::Generic("timed out".into()));
     assert_eq!(
         batch_failure_to_json(&network, Some(intent.clone())),
@@ -918,7 +933,7 @@ fn should_write_one_envelope_for_every_failure_after_signing() {
     assert_eq!(refused["intent"], Value::Null);
     let paid = SignedBatch {
         state: BatchIntentState::Included {
-            attempt_id: [2; 32],
+            attempt_id: legacy_id,
             receipt: VerifiedTransactionReceipt {
                 block_height: 42,
                 code: 10431,
@@ -929,7 +944,7 @@ fn should_write_one_envelope_for_every_failure_after_signing() {
     };
     assert_eq!(
         signed_batch_to_json(&paid)["state"],
-        json!({"type": "included", "tag": 1, "attempt_id": hex::encode([2u8; 32]),
+        json!({"type": "included", "tag": 1, "attempt_id": hex::encode(legacy_id),
                "receipt": {"block_height": 42, "code": 10431, "gas_used": 9}})
     );
     let consumed = SignedBatch {

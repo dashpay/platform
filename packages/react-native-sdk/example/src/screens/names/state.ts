@@ -80,14 +80,12 @@ function labelOf(name: string): string {
 }
 
 /**
- * Whether giving up `givenUpName` clears the main name `mainName`, on iOS,
- * where the Swift SDK has no such rule (on Android the screens ask the
- * Kotlin SDK, `dpnsGiveUpClearsMainName`). It compares as that Kotlin SDK
- * call does through Rust (`give_up_clears_main_dpns_name`): the labels, each
- * without a `.dash` suffix, in their homograph-safe form, so `Alice` and
- * `a11ce.dash` are one name and an empty label names nothing.
- * SwiftExampleApp's own check (`GiveUpNameUI.isMainName`) does not drop the
- * suffix; this one does, so both platforms clear the same picks.
+ * Whether `givenUpName` is the main name `mainName`, to mark it in the name
+ * lists. It compares as Rust's `give_up_clears_main_dpns_name` does: the
+ * labels, each without a `.dash` suffix, in their homograph-safe form, so
+ * `Alice` and `a11ce.dash` are one name and an empty label names nothing.
+ * The give-up screen does not use it: it asks the SDK
+ * (`dpnsGiveUpClearsMainName`) whether a give-up clears the pick.
  */
 export function isMainName(givenUpName: string, mainName: string | undefined): boolean {
   const main = normalizeLabel(labelOf(mainName ?? ''));

@@ -6,8 +6,7 @@
  *
  * - buying tokens with the wallet's shielded credit notes, after checking
  *   the token can be bought that way (both SDKs);
- * - with the session's `identityId` signing and paying (iOS only; the Kotlin
- *   SDK has none of them, so on Android they reject with a `bridge` error):
+ * - with the session's `identityId` signing and paying (both SDKs):
  *   shielding an identity's token balance into the pool, buying into the
  *   pool, and minting into the pool.
  *
@@ -99,8 +98,8 @@ export function ShieldedTokenActionsScreen() {
       </Action>
 
       <Section
-        title="Into the pool from an identity (iOS only)"
-        note="The session's identityId signs with its authentication key and pays the fee in credits. On Android these reject: the Kotlin SDK has no such calls."
+        title="Into the pool from an identity"
+        note="The session's identityId signs with its authentication key and pays the fee in credits."
       />
       <Action
         call="shieldedTokenShieldFromIdentity"

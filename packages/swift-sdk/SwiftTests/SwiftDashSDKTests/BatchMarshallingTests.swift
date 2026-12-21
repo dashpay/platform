@@ -84,6 +84,35 @@ final class BatchMarshallingTests: XCTestCase {
 
     // MARK: Results
 
+    func testShouldRoundTripOpaquePairsAndTheNativeId() throws {
+        let tx = Data([255, 0, 128])
+        let bytes = Data([0, 255, 1])
+        let pair = try TransitionPair(transaction: tx, witness: bytes)
+        XCTAssertEqual(pair.transaction, tx)
+        XCTAssertEqual(pair.witness, bytes)
+        XCTAssertEqual(pair.id.toHexString(), "ef192b7af54e943f206ab27075ec1805384c972c9959fc5820f1fa7d5268fcef")
+        for witness in [nil, Data()] {
+            let pruned = try TransitionPair(transaction: tx, witness: witness)
+            XCTAssertNil(pruned.witness)
+            XCTAssertEqual(pruned.id, pair.id)
+        }
+    }
+
+    func testShouldReadStoredPairsAndOlderAttempts() throws {
+        let json = Self.intentJSON(state: Self.unresolved, wallet: true)
+            .replacingOccurrences(of: #""form": "split""#, with: #""form": "split", "transaction": "ff00", "witness": "0080""#)
+        let record = try BatchIntent.decode(walletRecordJSON: json)
+        XCTAssertEqual(record.attempts.first?.transaction, Data([255, 0]))
+        XCTAssertEqual(record.attempts.first?.witness, Data([0, 128]))
+        XCTAssertEqual(record.attempts.first?.id, Self.id(2))
+        XCTAssertNil(record.attempts.last?.transaction)
+        XCTAssertNil(record.attempts.last?.witness)
+
+        let outcome = Self.outcomeJSON(receipt: Self.receiptJSON)
+        let success = try BatchResult.decode(sdkJSON: #"\#(outcome.dropLast()), "intent": \#(json)}"#)
+        XCTAssertEqual(success.intent?.attempts, record.attempts)
+    }
+
     func testShouldDeliverAKindTheSdkDoesNotModelAsOther() throws {
         let json = """
         {
@@ -171,7 +200,7 @@ final class BatchMarshallingTests: XCTestCase {
 
         // The execution, a part of its own.
         XCTAssertEqual(proved.receipt, VerifiedTransactionReceipt(blockHeight: 42, code: 0, gasUsed: 123))
-        XCTAssertNil(proved.intent, "the SDK's call keeps no record")
+        XCTAssertNil(proved.intent, "older SDK outcomes omit the intent")
 
         // An answer without a receipt says so, and keeps the final state as it is.
         let unproved = try BatchResult.decode(sdkJSON: Self.outcomeJSON(receipt: "null"))

@@ -208,8 +208,8 @@ while it is locked.
   reload, for example). An `openManager` for a network whose manager is still
   closing waits for that close to end; for a network whose manager is open,
   it is rejected.
-- `iosStorePath` and `iosStoresPostQuantumAddresses` are not used on
-  Android (the second is checked to be a boolean).
+- `iosStorePath` is not used on Android. `storesPostQuantumAddresses` is
+  passed to `PlatformWalletManager(..., storesP2pqkhAddresses)` when given.
 
 ### Android: building against a local Kotlin SDK
 
@@ -399,7 +399,7 @@ await unlockWalletWithMnemonic(manager, walletId, mnemonic); // the host reads i
 - Three wallet calls return secrets the SDKs store, for reveal screens only:
   `walletMnemonic` (a wallet's stored mnemonic, or the one the native module
   holds in memory for it), `coreAddressPrivateKey`
-  (one Core address's private key) and, on iOS, `providerKey` with
+  (one Core address's private key) and `providerKey` with
   `includePrivate` (a provider key's private half). The same rules apply:
   call them only after the host has authenticated the device owner, never
   log the value, and drop it when the screen goes away.
@@ -460,8 +460,13 @@ DashPay syncs. Their events (`spvProgress`, `spvTip`,
 manager's events from the first call of `sync.ts` that names that manager.
 `resetPlatformAddressSyncState` and `clearShielded` reset what the SDK holds
 in memory and leave the SDK's stored rows as they are: both SDKs leave those
-to the host, and this package never writes the SDKs' stores. The masternode
-calls of `sync.ts` are iOS only: the Kotlin SDK has none.
+to the host, and this package never writes the SDKs' stores (on Android the
+Kotlin SDK forgets the stored post-quantum addresses' proven state in its own
+`PlatformBalanceSyncService.clearLocalState`, which this package does not
+call). The Platform address sync events and `syncPlatformAddressNow`'s result
+carry a pass id: after a reset, drop every event whose id is below the one
+`syncPlatformAddressNow` resolved, which came from a pass that began before
+the reset.
 
 The Platform address balances of `addresses.ts` (`platformAddresses`,
 `platformAddressBalances`, `platformAddressTotalCredits`) are what the last
@@ -472,9 +477,9 @@ elsewhere stay missing. A funding from a new Core asset lock
 broadcasts the lock through the manager's SPV client: start it with
 `startSpv` (`sync.ts`) and let it sync first.
 
-The post-quantum (P2PQKH) address calls of `addresses.ts` are iOS only and
-need a manager opened with `iosStoresPostQuantumAddresses: true`; without it
-the Swift SDK stores no such addresses.
+The post-quantum (P2PQKH) address calls of `addresses.ts` need a manager
+opened with `storesPostQuantumAddresses: true`; without it neither SDK
+stores such addresses.
 
 ## Errors
 
@@ -629,15 +634,16 @@ On iOS:
   DAPI configuration at construction yet.
 - **Stored-key masternode votes on Android, from React Native alone.** The
   Kotlin SDK signs a masternode vote only with a voting key recorded on the
-  loaded identity's stored row (`MasternodeVotingKeyStore.assignToIdentity`
-  takes a row that already exists), and no Kotlin SDK call writes that row
-  for a loaded masternode identity: KotlinExampleApp writes it in its own
-  code. This package never writes the SDKs' stores, so on Android the
-  stored-key votes of `voting.ts` sign only for rows the host app wrote
-  natively, and `storeMasternodeKey` rejects. On iOS a React Native host can
-  load the masternode, store its voting key with `storeMasternodeKey` and
-  vote. A Kotlin SDK call that stores a loaded masternode identity with its
-  voting key would close this.
+  loaded identity's stored row. `storeMasternodeKey` stores a voting key on
+  Android only for an identity whose row is already stored on the manager's
+  network (`MasternodeVotingKeyStore.storeIfAbsent`), and rejects otherwise.
+  The Kotlin SDK call that writes the row of a loaded masternode identity
+  with its voting key (`MasternodeVotingKeyStore.storeLoadedIdentity`) has
+  no call in this package yet, so on Android the stored-key votes of
+  `voting.ts` sign only for rows the host app stored natively. On iOS a
+  React Native host can load the masternode, store its voting key with
+  `storeMasternodeKey` and vote. Owner and payout keys are stored on iOS
+  only.
 - Contacts for identities created at protocol version 16 need the
   post-quantum contact flow, which is not built in the SDKs yet (see
   [Contacts](https://github.com/dashpay/platform/blob/v5.2-dev/book/src/dashpay/contacts.md#protocol-version-16)).

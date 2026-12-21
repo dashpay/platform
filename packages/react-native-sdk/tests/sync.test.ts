@@ -44,7 +44,13 @@ describe('events of DashSdkSync', () => {
   it('should deliver its events to addListener unchanged, typed as DashSdkEvent', () => {
     const spvEvent = { type: 'spvProgress', managerId: M, ...progress };
     const tipEvent = { type: 'spvTip', managerId: M, unixSeconds: null };
-    const completed = { type: 'platformAddressSyncCompleted', managerId: M, syncUnixSeconds: '1766000000', walletCount: 2 };
+    const completed = {
+      type: 'platformAddressSyncCompleted',
+      managerId: M,
+      passId: '4',
+      syncUnixSeconds: '1766000000',
+      walletCount: 2,
+    };
     const received: api.DashSdkEvent[] = [];
     const heights: number[] = [];
     const subscription = api.addListener((event) => {

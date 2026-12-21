@@ -12,11 +12,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dash_async::WorkerStatus;
+use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
 use dash_sdk::platform::transition::outcome::TransitionOutcome;
-use dash_sdk::platform::transition::status_by_hash::TransitionStatusByHash;
 use dashcore::Network;
+use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::StateTransition;
-use drive_proof_verifier::types::blocks::BlockTransaction;
+use dpp::version::PlatformVersion;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use tempfile::TempDir;
 
@@ -97,26 +98,18 @@ impl Reads {
 }
 
 impl OutcomeSource for Reads {
-    async fn status_by_hash(
+    async fn receipt(
         &self,
-        hash: [u8; 32],
-    ) -> Result<TransitionStatusByHash, dash_sdk::Error> {
+        _: &RawStateTransition,
+    ) -> Result<Option<VerifiedTransactionReceipt>, dash_sdk::Error> {
         self.reads.fetch_add(1, Ordering::SeqCst);
-        Ok(match self.in_block {
-            Some((block_height, code)) => TransitionStatusByHash::InBlock {
+        Ok(self
+            .in_block
+            .map(|(block_height, code)| VerifiedTransactionReceipt {
                 block_height,
-                block_hash: [3; 32],
-                block_time_ms: 0,
-                transaction: Box::new(BlockTransaction {
-                    state_transition: transition(),
-                    hash,
-                    code,
-                    result_data: Vec::new(),
-                    gas_used: 0,
-                }),
-            },
-            None => TransitionStatusByHash::Unknown { node_height: None },
-        })
+                code,
+                gas_used: 0,
+            }))
     }
 
     async fn outcome(&self, _: &StateTransition) -> Result<TransitionOutcome, dash_sdk::Error> {
@@ -706,7 +699,14 @@ async fn should_resume_from_the_rows_what_a_kill_at_each_stage_leaves() {
         outbox.reached(Stage::Reserved);
         let (sdk, _port) = sdk_refusing_connections();
         outbox
-            .send_recorded(&sdk, &fixture.wallet, reservation, &transition(), None)
+            .send_recorded(
+                &sdk,
+                &fixture.wallet,
+                reservation,
+                &transition(),
+                None,
+                PlatformVersion::latest(),
+            )
             .await
             .expect("sent");
         outbox
@@ -826,7 +826,14 @@ async fn crash_point_child() {
     }
     let (sdk, _port) = sdk_refusing_connections();
     let _ = outbox
-        .send_recorded(&sdk, &fixture.wallet, reservation, &transition(), None)
+        .send_recorded(
+            &sdk,
+            &fixture.wallet,
+            reservation,
+            &transition(),
+            None,
+            PlatformVersion::latest(),
+        )
         .await;
     // Reached only when the environment named no stage of a send.
     std::process::exit(0);

@@ -7,7 +7,7 @@ mod intent_json;
 mod item;
 mod result_json;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use error_json::{
     batch_error_to_dash_sdk_error, batch_error_to_json, EXECUTION_NOT_PROVED_TAG,

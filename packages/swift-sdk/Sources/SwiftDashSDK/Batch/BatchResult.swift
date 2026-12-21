@@ -32,8 +32,7 @@ public struct BatchResult: Sendable, Equatable {
     /// code. `nil` when the answer carried no receipt, which is never a
     /// refusal.
     public let receipt: VerifiedTransactionReceipt?
-    /// The wallet's record of the batch; `nil` for `SDK.executeBatch`, which
-    /// keeps no record.
+    /// Signed attempts when supplied by the SDK, with wallet fields on wallet calls.
     public let intent: BatchIntent?
 
     public init(
@@ -504,9 +503,11 @@ extension BatchResult {
             intent: intent)
     }
 
-    /// The success JSON of `dash_sdk_batch_execute`: the outcome alone.
+    /// The success JSON of `dash_sdk_batch_execute`: the outcome and any signed attempts.
     static func decode(sdkJSON json: String) throws -> BatchResult {
-        try BatchResult(BatchJSONObject(BatchJSONValue(json: json), path: "result"), intent: nil)
+        let result = try BatchJSONObject(BatchJSONValue(json: json), path: "result")
+        let intent = try result.optionalObject("intent").map { try BatchIntent($0) }
+        return try BatchResult(result, intent: intent)
     }
 
     /// The success JSON of `platform_wallet_batch_execute`:

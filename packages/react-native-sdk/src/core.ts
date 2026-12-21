@@ -78,9 +78,10 @@ export interface DashSdkSubscription {
  * (`DashModelContainer.create(url:)` or `create()`), then
  * `PlatformWalletManager()` and `configure(sdk:modelContainer:)`, or
  * `configure(sdk:modelContainer:storesP2pqkhAddresses:)` when
- * `iosStoresPostQuantumAddresses` is given.
+ * `storesPostQuantumAddresses` is given.
  * Android: `Sdk.create(config, contextProvider)`, `DashDatabase.create(context)`,
- * `WalletStorage(context, policy)`, then `PlatformWalletManager(...)`.
+ * `WalletStorage(context, policy)`, then `PlatformWalletManager(...)`, with
+ * `storesP2pqkhAddresses` when `storesPostQuantumAddresses` is given.
  */
 export function openManager(options: OpenManagerOptions): Promise<ManagerId> {
   return call(() => NativeDashSdk.openManager(options));

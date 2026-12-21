@@ -128,6 +128,8 @@ pub enum PendingBatchState {
 pub struct PendingBatch {
     /// The id of the first attempt, which names the intent for its whole life.
     pub intent_id: [u8; 32],
+    /// Protocol tables used to sign both attempts. Older stores may not have recorded them.
+    pub protocol_version: Option<u32>,
     /// The wallet the signer belongs to.
     pub wallet_id: WalletId,
     /// The identity that signed the batch and pays for it.
@@ -233,6 +235,7 @@ impl PendingBatch {
         }
         let mut record = Self {
             intent_id: first.id(),
+            protocol_version: Some(intent.protocol_version()),
             wallet_id,
             identity_id,
             attempts: Vec::new(),

@@ -120,7 +120,7 @@ export function AccountDetailScreen({ params }: ScreenProps) {
 
       <Action
         call="accountExtendedPublicKey"
-        note="iOS: the account's xpub or tpub. Android rejects: the Kotlin SDK has no such conversion."
+        note="The account's xpub or tpub."
         run={() => accountExtendedPublicKey(xpubBytes)}
       >
         <TextField
