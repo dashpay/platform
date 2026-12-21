@@ -99,8 +99,10 @@ public enum PendingOperationStoreStatus: Sendable, Equatable {
     case file
     /// In the model container the manager was configured with
     /// (`PersistentPendingOperation`). While a save there fails, what needs
-    /// the store is refused and nothing of it is sent
-    /// (`PlatformWalletError.pendingOperationStore`).
+    /// the store is refused (`PlatformWalletError.pendingOperationStore`):
+    /// a new address top-up is not sent. Listing or giving up on an
+    /// operation sent earlier is refused too, which says nothing of whether
+    /// that operation was sent or executed.
     case modelContainer
 }
 
