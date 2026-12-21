@@ -1,5 +1,6 @@
 //! On-demand private-key derivation for a single core (Layer-1) address.
 
+use crate::WalletResult;
 use std::str::FromStr;
 
 use dashcore::crypto::ecdsa::EcdsaSecretKey;
@@ -109,7 +110,7 @@ impl PlatformWallet {
     pub fn find_bip44_address_path(
         &self,
         address_str: &str,
-    ) -> Result<Option<DerivationPath>, PlatformWalletError> {
+    ) -> WalletResult<Option<DerivationPath>> {
         let address = parse_address(address_str, self.network())?;
         self.scan_bip44_account(&address)
     }
@@ -124,15 +125,11 @@ impl PlatformWallet {
     ///   from its manager.
     /// - [`PlatformWalletError::AccountNotFound`] if the wallet has no
     ///   BIP-44 account 0.
-    pub fn bip44_account_xpub(&self) -> Result<ExtendedPubKey, PlatformWalletError> {
+    pub fn bip44_account_xpub(&self) -> WalletResult<ExtendedPubKey> {
         Ok(self.bip44_account()?.account_xpub)
     }
 
-    /// The scan of [`Self::find_bip44_address_path`] for a parsed address.
-    fn scan_bip44_account(
-        &self,
-        address: &Address,
-    ) -> Result<Option<DerivationPath>, PlatformWalletError> {
+    fn scan_bip44_account(&self, address: &Address) -> WalletResult<Option<DerivationPath>> {
         let network = self.network();
         let account = self.bip44_account()?;
         let account_path = account.derivation_path();
@@ -214,9 +211,7 @@ impl PlatformWallet {
         Ok(result?)
     }
 
-    /// Returns a copy of BIP-44 account 0, taken under a short
-    /// `blocking_read` on the wallet manager.
-    fn bip44_account(&self) -> Result<Account, PlatformWalletError> {
+    fn bip44_account(&self) -> WalletResult<Account> {
         let manager = self.wallet_manager().blocking_read();
         let wallet = manager
             .get_wallet(&self.wallet_id())
@@ -239,10 +234,7 @@ impl PlatformWallet {
     }
 }
 
-/// Parses `address_str` and checks it against `network`, so a string of
-/// another network can't match an address of this one (base58 prefixes
-/// overlap across the test networks).
-fn parse_address(address_str: &str, network: Network) -> Result<Address, PlatformWalletError> {
+fn parse_address(address_str: &str, network: Network) -> WalletResult<Address> {
     Address::from_str(address_str)
         .map_err(|e| {
             PlatformWalletError::AddressOperation(format!("invalid address '{address_str}': {e}"))
@@ -261,7 +253,7 @@ fn private_key_at(
     wallet: &Wallet,
     master: Option<&ExtendedPrivKey>,
     network: Network,
-) -> Result<CoreAddressPrivateKey, PlatformWalletError> {
+) -> WalletResult<CoreAddressPrivateKey> {
     let secret_bytes: Zeroizing<[u8; 32]> = match master {
         Some(master) => {
             let derived = master.derive_priv(&path).map_err(|e| {

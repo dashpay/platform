@@ -444,6 +444,8 @@ struct PrivateKeyView: View {
   @EnvironmentObject var appState: AppState
   @State private var showingPrivateKey = false
   @State private var showForgetKeyAlert = false
+  /// Why forgetting the private key failed (for example a locked Keychain).
+  @State private var forgetError: String?
 
   var body: some View {
     NavigationView {
@@ -643,26 +645,40 @@ struct PrivateKeyView: View {
           forgetPrivateKey()
         }
       } message: {
-        Text("Are you sure you want to forget this private key? This action cannot be undone and you will need to re-enter the key to use it again.")
+        Text("Are you sure you want to forget this private key? Its stored copy is deleted from this device. A key the wallet derived can still sign from the recovery phrase; an imported key must be entered again to sign.")
+      }
+      .alert(
+        "Forget Failed",
+        isPresented: Binding(
+          get: { forgetError != nil },
+          set: { if !$0 { forgetError = nil } }
+        )
+      ) {
+        Button("OK", role: .cancel) { forgetError = nil }
+      } message: {
+        Text(forgetError ?? "")
       }
     }
   }
 
+  /// The SDK removes this key's stored private key under both storage
+  /// schemes and clears the key row's Keychain reference.
   private func forgetPrivateKey() {
-    // Remove from keychain
-    let removed = KeychainManager.shared.deletePrivateKey(identityId: identity.identityId, keyIndex: Int32(bitPattern: keyId))
+    let identityId = identity.identityId
+    let keyId = self.keyId
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
 
-    if removed {
-      // Clear the keychain reference on the matching
-      // PersistentPublicKey. The @Query observing the parent
-      // identity will re-render this row automatically.
-      if let persistedKey = identity.publicKeys.first(
-        where: { $0.keyId == Int32(bitPattern: keyId) }
-      ) {
-        persistedKey.privateKeyKeychainIdentifier = nil
-        try? modelContext.save()
+    Task {
+      // Off the main actor: the call blocks for Keychain reads and deletes.
+      let outcome = await Task.detached { () -> Result<Bool, Error> in
+        Result { try signer.forgetIdentityPrivateKey(identityId: identityId, keyId: keyId) }
+      }.value
+      switch outcome {
+      case .success:
+        dismiss()
+      case .failure(let error):
+        forgetError = error.localizedDescription
       }
-      dismiss()
     }
   }
 

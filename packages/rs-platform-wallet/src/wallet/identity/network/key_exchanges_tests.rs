@@ -659,7 +659,7 @@ pub(crate) async fn wallet_of(
 }
 
 pub(crate) async fn book_of(wallet: &PlatformWallet, id: &Identifier) -> KeyExchangeBook {
-    let wm = wallet.identity().wallet_manager.read().await;
+    let wm = wallet.identity().core.wallet_manager.read().await;
     let info = wallet.identity().current_wallet_info(&wm).unwrap();
     info.identity_manager
         .managed_identity(id)
@@ -852,7 +852,7 @@ async fn should_start_a_restored_identity_at_its_cursors_and_a_new_one_at_zero()
     source.append_noise(shared);
     source.append_noise(shared);
     {
-        let mut wm = wallet.identity().wallet_manager.write().await;
+        let mut wm = wallet.identity().core.wallet_manager.write().await;
         let info = wallet.identity().current_wallet_info_mut(&mut wm).unwrap();
         info.identity_manager
             .managed_identity_mut(&alice.id)
@@ -1193,7 +1193,7 @@ async fn should_keep_a_page_only_for_the_identities_the_wallet_still_holds() {
     let (wallet, persister) = wallet_of(&[&alice, &bob]).await;
     {
         let identity = wallet.identity();
-        let mut wm = identity.wallet_manager.write().await;
+        let mut wm = identity.core.wallet_manager.write().await;
         let info = identity.current_wallet_info_mut(&mut wm).unwrap();
         info.identity_manager
             .remove_identity(&bob.id, &identity.persister)
@@ -1253,7 +1253,8 @@ async fn should_keep_no_wrapping_key_the_store_gave_while_the_host_locked_the_wa
     );
     assert!(wallet
         .identity()
-        .generation
+        .core
+        .generation()
         .key_exchange_wrapping_key()
         .is_none());
 
@@ -1350,10 +1351,10 @@ async fn should_read_a_lost_copy_again_later_rather_than_fail_it() {
     wallet.identity().forget_key_exchange_wrapping_key();
     {
         let identity = wallet.identity();
-        let mut wm = identity.wallet_manager.write().await;
+        let mut wm = identity.core.wallet_manager.write().await;
         let info = identity.current_wallet_info_mut(&mut wm).unwrap();
         info.identity_manager
-            .wallet_identity_mut(&identity.wallet_id, &alice.id)
+            .wallet_identity_mut(&identity.core.wallet_id, &alice.id)
             .expect("held")
             .identity
             .public_keys_mut()
@@ -1597,10 +1598,10 @@ async fn should_report_an_exchange_whose_entry_does_not_reopen_and_keep_it() {
     };
     {
         let identity = wallet.identity();
-        let mut wm = identity.wallet_manager.write().await;
+        let mut wm = identity.core.wallet_manager.write().await;
         let info = identity.current_wallet_info_mut(&mut wm).unwrap();
         info.identity_manager
-            .wallet_identity_mut(&identity.wallet_id, &alice.id)
+            .wallet_identity_mut(&identity.core.wallet_id, &alice.id)
             .expect("held")
             .key_exchanges_mut()
             .record(stored.clone());
@@ -2031,6 +2032,7 @@ async fn should_keep_nothing_of_a_page_for_an_identity_loaded_again_while_it_was
         Box::new(move || {
             let handle = wallet.identity();
             let mut wm = handle
+                .core
                 .wallet_manager
                 .try_write()
                 .expect("not held while a page is read");
@@ -2096,6 +2098,7 @@ async fn should_not_hand_out_a_secret_recovered_after_its_wallet_was_removed() {
         Box::new(move || {
             let mut wm = wallet
                 .identity()
+                .core
                 .wallet_manager
                 .try_write()
                 .expect("not held while a page is read");
@@ -2147,6 +2150,7 @@ async fn should_read_no_further_for_an_identity_removed_while_it_was_read() {
         Box::new(move || {
             let handle = wallet.identity();
             let mut wm = handle
+                .core
                 .wallet_manager
                 .try_write()
                 .expect("not held while a page is read");
@@ -2256,6 +2260,7 @@ fn remove_identity_hook(wallet: &Arc<PlatformWallet>, party: &Party) -> Box<dyn 
     Box::new(move || {
         let handle = wallet.identity();
         let mut wm = handle
+            .core
             .wallet_manager
             .try_write()
             .expect("not held while a page is read");
@@ -2277,6 +2282,7 @@ pub(crate) fn reload_identity(
     Box::new(move || {
         let handle = wallet.identity();
         let mut wm = handle
+            .core
             .wallet_manager
             .try_write()
             .expect("not held while a page is read");
@@ -2370,6 +2376,7 @@ async fn should_not_hand_out_a_secret_once_its_wallet_or_identity_is_removed() {
         Box::new(move || {
             let handle = wallet.identity();
             let mut wm = handle
+                .core
                 .wallet_manager
                 .try_write()
                 .expect("not held while a page is read");
@@ -2435,6 +2442,7 @@ async fn should_not_hand_out_a_secret_once_its_wallet_or_identity_is_removed() {
         Box::new(move || {
             let mut wm = wallet
                 .identity()
+                .core
                 .wallet_manager
                 .try_write()
                 .expect("not held while the store is read");

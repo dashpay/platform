@@ -15,6 +15,10 @@ pub enum NotExecutedReason {
     ProposerRanOutOfTime,
     /// The encoded sidecar would exceed the proposal budget.
     WitnessBudgetExceeded,
+    /// The next paid rewind would exceed the block's consensus limit.
+    PaidRewindLimitReached,
+    /// The proposer has exhausted its local or per-identity rewind allowance.
+    ProposerRewindCapReached,
 }
 
 /// State Transition Execution Result represents a result of the single state transition execution.
@@ -26,6 +30,8 @@ pub enum StateTransitionExecutionResult {
     PaidConsensusError {
         /// The consensus error that occurred
         error: ConsensusError,
+        /// Original wire position for an item refusal, absent for transition-wide errors.
+        item_index: Option<u32>,
         /// Actual fees charged
         actual_fees: FeeResult,
         /// Address balance changes applied by this paid-INVALID transition. Non-empty only for an
@@ -236,6 +242,7 @@ mod tests {
 
         result
             .add(StateTransitionExecutionResult::PaidConsensusError {
+                item_index: None,
                 error: ConsensusError::DefaultError,
                 actual_fees: FeeResult::default(),
                 address_balance_changes: BTreeMap::from([(
@@ -261,6 +268,7 @@ mod tests {
 
         result
             .add(StateTransitionExecutionResult::PaidConsensusError {
+                item_index: None,
                 error: ConsensusError::DefaultError,
                 actual_fees: FeeResult::default(),
                 address_balance_changes: BTreeMap::new(),

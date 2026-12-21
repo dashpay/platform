@@ -358,7 +358,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         if initiator_id == recipient_id {
             return Err(PlatformWalletError::KeyExchangeSameIdentity);
         }
-        let wm = self.wallet_manager.read().await;
+        let wm = self.core.wallet_manager.read().await;
         self.current_wallet_info(&wm)
             .map_err(PlatformWalletError::before_dispatch)?
             .identity_manager
@@ -400,7 +400,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         // The identities whose sender recovery secret may open an entry between the two: the
         // writer, and the recipient when it is this wallet's too
         let recipient_index = {
-            let wm = self.wallet_manager.read().await;
+            let wm = self.core.wallet_manager.read().await;
             self.current_wallet_info(&wm)
                 .map_err(PlatformWalletError::before_dispatch)?
                 .identity_manager
@@ -633,13 +633,13 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             kept_at_height,
             kept_to_writer_at_height,
         ) = {
-            let wm = self.wallet_manager.read().await;
+            let wm = self.core.wallet_manager.read().await;
             let identities = &self
                 .current_wallet_info(&wm)
                 .map_err(PlatformWalletError::before_dispatch)?
                 .identity_manager;
             let same_book =
-                identities.holds_key_exchange_book(&self.wallet_id, initiator_id, &book_read);
+                identities.holds_key_exchange_book(&self.core.wallet_id, initiator_id, &book_read);
             let book = identities
                 .managed_identity(initiator_id)
                 .ok_or(PlatformWalletError::IdentityNotFound(*initiator_id))?
@@ -737,11 +737,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         // read from the network since the book was read above. Another book's "none" says
         // nothing of the exchange the first one kept
         let still_held = {
-            let wm = self.wallet_manager.read().await;
+            let wm = self.core.wallet_manager.read().await;
             self.current_wallet_info(&wm)
                 .map_err(PlatformWalletError::before_dispatch)?
                 .identity_manager
-                .holds_key_exchange_book(&self.wallet_id, initiator_id, &book_read)
+                .holds_key_exchange_book(&self.core.wallet_id, initiator_id, &book_read)
         };
         if !still_held {
             return Err(PlatformWalletError::KeyExchangeScanBehind { entries_left: 0 });
@@ -757,12 +757,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         &self,
         owner_id: &Identifier,
     ) -> Result<Option<BookIncarnation>, PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
+        let wm = self.core.wallet_manager.read().await;
         Ok(self
             .current_wallet_info(&wm)
             .map_err(PlatformWalletError::before_dispatch)?
             .identity_manager
-            .wallet_identity(&self.wallet_id, owner_id)
+            .wallet_identity(&self.core.wallet_id, owner_id)
             .map(|managed| managed.key_exchanges().incarnation().clone()))
     }
 
@@ -996,7 +996,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             );
         }
         let kept = {
-            let wm = self.wallet_manager.read().await;
+            let wm = self.core.wallet_manager.read().await;
             self.current_wallet_info(&wm).ok().is_some_and(|info| {
                 info.identity_manager
                     .managed_identity(initiator_id)

@@ -685,8 +685,8 @@ async fn should_store_contact_profiles_again_until_a_store_is_durable() {
 #[tokio::test]
 async fn should_run_one_contact_profile_sweep_at_a_time() {
     let sweep = Arc::new(ContactSweep::new(stale("Bob"), None, 0).await);
-    let turn = sweep.wallet.identity().contact_profile_sync_turn.clone();
-    let held = turn.lock().await;
+    let operations = Arc::clone(&sweep.wallet.identity().operations);
+    let held = operations.contact_profile_sync_turn.lock().await;
     let waiting = {
         let sweep = Arc::clone(&sweep);
         tokio::spawn(async move { sweep.sweep().await })
@@ -764,4 +764,99 @@ fn apply_fetched_profile_full_replace_and_change_detection() {
 
     assert!(apply_fetched_profile(&mut cache, id, None, 400));
     assert!(cache[&id].profile.is_none());
+}
+
+/// A mock SDK that answers the profile query for `owner` with `stored`
+/// (`None`: no profile document for that owner).
+async fn sdk_answering_the_profile_of(
+    owner: Identifier,
+    stored: Option<Document>,
+) -> dash_sdk::Sdk {
+    use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
+    use dash_sdk::platform::DocumentQuery;
+    use dash_sdk::query_types::Documents;
+
+    let contract = super::super::dashpay_contract().unwrap();
+    let query = DocumentQuery::new(Arc::clone(&contract), "profile")
+        .unwrap()
+        .with_where(WhereClause {
+            field: "$ownerId".into(),
+            operator: WhereOperator::In,
+            value: Value::Array(vec![owner.into()]),
+        })
+        .with_order_by(OrderClause {
+            field: "$ownerId".into(),
+            ascending: true,
+        })
+        .with_limit(100);
+    let answer: Documents = match stored {
+        Some(document) => [(document.id(), Some(document))].into(),
+        None => Documents::default(),
+    };
+    let mut sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_network(Network::Testnet)
+        .with_version(PlatformVersion::latest())
+        .build()
+        .unwrap();
+    sdk.mock()
+        .expect_fetch_many::<Identifier, Document, _, Documents>(query, Some(answer))
+        .await
+        .unwrap();
+    sdk
+}
+
+/// The read without a wallet hands the profile over in the form the
+/// profile caches hold: an untrusted avatar URL dropped, the payment address
+/// kept.
+#[tokio::test]
+async fn should_fetch_a_profile_without_a_wallet_in_its_cached_form() {
+    use dpp::document::DocumentV0;
+
+    let owner = Identifier::from([0x51; 32]);
+    // A P2PKH Core address in its stored form: type byte, then HASH160.
+    let mut core_address = [0x22_u8; 21];
+    core_address[0] = 0x00;
+    let stored = Document::V0(DocumentV0 {
+        id: Identifier::from([0x62; 32]),
+        owner_id: owner,
+        revision: Some(1),
+        properties: [
+            ("displayName".into(), Value::Text("Alice".to_string())),
+            (
+                "avatarUrl".into(),
+                Value::Text("http://example.com/a.png".to_string()),
+            ),
+            (
+                "corePaymentAddress".into(),
+                Value::Bytes(core_address.to_vec()),
+            ),
+        ]
+        .into(),
+        ..Default::default()
+    });
+    let expected = cacheable_profile(stored.properties());
+    let sdk = sdk_answering_the_profile_of(owner, Some(stored)).await;
+
+    let profile = fetch_dashpay_profile(&sdk, owner)
+        .await
+        .unwrap()
+        .expect("the owner has a profile");
+    assert_eq!(Some(&profile), expected.as_ref());
+    assert_eq!(profile.display_name.as_deref(), Some("Alice"));
+    assert_eq!(profile.avatar_url, None, "an http avatar URL is dropped");
+    assert_eq!(
+        profile.core_payment_address.as_deref(),
+        Some(&core_address[..]),
+        "the payment address is kept"
+    );
+}
+
+/// An identity without a profile document, which includes an identity the
+/// network does not hold, reads as no profile rather than as an error.
+#[tokio::test]
+async fn should_fetch_no_profile_for_an_identity_without_one() {
+    let owner = Identifier::from([0x52; 32]);
+    let sdk = sdk_answering_the_profile_of(owner, None).await;
+
+    assert_eq!(fetch_dashpay_profile(&sdk, owner).await.unwrap(), None);
 }
