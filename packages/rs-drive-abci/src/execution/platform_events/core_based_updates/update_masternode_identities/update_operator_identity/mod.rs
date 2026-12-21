@@ -1,5 +1,6 @@
 mod v0;
 mod v1;
+mod v2;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -82,9 +83,19 @@ where
                 drive_operations,
                 platform_version,
             ),
+            2 => self.update_operator_identity_v2(
+                masternode_pro_tx_hash,
+                pub_key_operator_change,
+                operator_payout_change,
+                platform_node_id_change,
+                platform_state,
+                transaction,
+                drive_operations,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "update_operator_identity".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }

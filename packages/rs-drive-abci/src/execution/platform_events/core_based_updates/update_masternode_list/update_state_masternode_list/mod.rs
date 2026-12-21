@@ -1,10 +1,11 @@
 mod v0;
 mod v1;
 mod v2;
+mod v3;
 
 // Private helpers are selected by the update_masternode_list generation, except
 // `without_operator_payout_changes` and `drop_unchanged_operator_keys`, which v0 and v1 share,
-// and `is_basic_re_encoding_of_legacy_key`, which v0, v1 and v2 share.
+// and `is_basic_re_encoding_of_legacy_key`, which v0, v1, v2 and v3 share.
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;

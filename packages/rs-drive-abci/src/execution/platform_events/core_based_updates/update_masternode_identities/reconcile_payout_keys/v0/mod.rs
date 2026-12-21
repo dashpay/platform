@@ -269,4 +269,19 @@ mod tests {
             Err(Error::Execution(ExecutionError::VersionNotActive { .. }))
         ));
     }
+
+    #[test]
+    fn should_build_the_transfer_key_the_owner_and_operator_builders_build() {
+        let version = PlatformVersion::latest();
+        for payout in [P2pkh(A), P2sh(A)] {
+            let mut changes = MasternodeKeyChanges::default();
+            Node::reconcile_payout_keys_v0(&Default::default(), Some(payout), &mut 0, &mut changes)
+                .unwrap();
+            let owner = Node::get_owner_identity_withdrawal_key(payout, 1, version).unwrap();
+            let operator =
+                Node::get_operator_identity_keys(vec![1; 48], Some(payout), None, version).unwrap();
+            assert_eq!(operator[1], owner);
+            assert_eq!(changes.to_add, vec![owner]);
+        }
+    }
 }

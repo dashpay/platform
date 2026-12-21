@@ -320,6 +320,14 @@ fn should_refuse_an_identity_entry_that_does_not_fit_its_key_type() {
             "{key_type}"
         );
     }
+    // A real script hash is 20 bytes, the same length as a signing key hash.
+    assert!(verify_identity_key_entry(
+        SIGNED_PART,
+        BIP13_SCRIPT_HASH,
+        &[0xa1; 20],
+        &signer(ECDSA_HASH160).entry
+    )
+    .is_err());
     // An ML-DSA-65 entry under an ML-DSA-44 key.
     let ml_dsa_65_signer = signer(ML_DSA_65);
     let ml_dsa_44_signer = signer(ML_DSA_44);
