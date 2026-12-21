@@ -22,6 +22,7 @@ use dash_sdk::platform::transition::put_settings::PutSettings;
 
 use crate::changeset::{KeyWithBreadcrumb, PersistenceError};
 use crate::error::{as_identity_revision_invalid, PlatformWalletError};
+use crate::wallet::identity::state::{check_keys_can_be_disabled, KeyDisableRefusal};
 
 use super::key_selection::WALLET_SIGNING_KEY_TYPES;
 use super::signing_key::{
@@ -31,6 +32,46 @@ use super::*;
 use crate::wallet::identity::crypto::takes_a_derivation_breadcrumb;
 
 impl IdentityWallet {
+    /// Whether this wallet lets an identity update that only disables
+    /// `disable_public_keys` of the managed identity `identity_id` through:
+    /// the inner `Err` is the [`KeyDisableRefusal`] — the last valid
+    /// authentication key of a security level (DIP-11), or the last enabled
+    /// TRANSFER key able to sign, of a type no emergency switch stops as the SDK
+    /// last read them ([`dash_sdk::Sdk::stopped_key_types`]).
+    ///
+    /// Checks the cached identity. [`Self::update_identity_with_external_signer`]
+    /// refreshes the identity from Platform and rechecks the same rule before
+    /// reserving a nonce or signing. It also counts replacement keys that
+    /// the submission adds. Both checks exclude authentication keys with an
+    /// expiry from the remaining keys.
+    ///
+    /// The outer `Err` is a wallet failure: the wallet or the identity is not
+    /// loaded.
+    pub async fn check_keys_can_be_disabled(
+        &self,
+        identity_id: &Identifier,
+        disable_public_keys: &[KeyID],
+    ) -> Result<Result<(), KeyDisableRefusal>, PlatformWalletError> {
+        let wm = self.core.wallet_manager.read().await;
+        let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
+            PlatformWalletError::WalletNotFound(
+                "Wallet info not found in wallet manager".to_string(),
+            )
+        })?;
+        let managed = info
+            .identity_manager
+            .identity(identity_id)
+            .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
+        Ok(check_keys_can_be_disabled(
+            &managed.identity,
+            &[],
+            disable_public_keys,
+            self.core.sdk.protocol_version_info().verified_version,
+            &self.core.sdk.stopped_key_types(),
+            self.core.sdk.version(),
+        ))
+    }
+
     /// Update an identity using an externally-supplied signer.
     pub async fn update_identity_with_external_signer<S>(
         &self,
@@ -73,6 +114,17 @@ impl IdentityWallet {
         // the identity's keys, so Platform would find it only in a block, in validation or
         // when the write fails, depending on the keys and the protocol version.
         refuse_keys_the_identity_already_holds(&identity, &add_public_keys)?;
+
+        // Refuse a disable this wallet does not allow before fetching a nonce
+        // or signing anything.
+        check_keys_can_be_disabled(
+            &identity,
+            &add_public_keys,
+            &disable_public_keys,
+            self.core.sdk.protocol_version_info().verified_version,
+            &self.core.sdk.stopped_key_types(),
+            self.core.sdk.version(),
+        )?;
 
         let transition_revision = update_revision(identity_id, identity.revision())?;
         identity.set_revision(transition_revision);
@@ -305,13 +357,22 @@ impl IdentityWallet {
         disable_public_keys: Vec<u32>,
         signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<dpp::state_transition::proof_result::StateTransitionProofResult, dash_sdk::Error>
+    ) -> Result<dpp::state_transition::proof_result::StateTransitionProofResult, PlatformWalletError>
     {
         use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
         use dpp::state_transition::identity_update_transition::methods::IdentityUpdateTransitionMethodsV0;
         use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
 
         // DIP-11 refusal before the nonce is reserved, as above.
+        check_keys_can_be_disabled(
+            identity,
+            &add_public_keys,
+            &disable_public_keys,
+            self.core.sdk.protocol_version_info().verified_version,
+            &self.core.sdk.stopped_key_types(),
+            self.core.sdk.version(),
+        )?;
+
         let identity_nonce = self
             .core
             .sdk
@@ -334,7 +395,7 @@ impl IdentityWallet {
             None,
         )
         .await
-        .map_err(dash_sdk::Error::Protocol)?;
+        .map_err(|e| PlatformWalletError::Sdk(dash_sdk::Error::Protocol(e)))?;
 
         let result = state_transition
             .broadcast_and_wait(&self.core.sdk, settings)
@@ -428,6 +489,7 @@ mod lagging_fetch_tests;
 mod tests {
     use super::*;
     use crate::test_support::{test_platform_wallet_manager_with_sdk, NoopTestPersister};
+    use crate::wallet::identity::LastEnabledKeyError;
     use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
     use crate::wallet::platform_wallet::WalletId;
     use crate::PlatformWallet;
@@ -436,9 +498,11 @@ mod tests {
     use dashcore::Network;
     use dpp::address_funds::AddressWitness;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dpp::identity::key_disable_rule::LastAuthenticationKeyError;
     use dpp::identity::v0::IdentityV0;
     use dpp::identity::{KeyType, SecurityLevel};
     use dpp::platform_value::BinaryData;
+    use dpp::version::PlatformVersion;
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
@@ -565,6 +629,131 @@ mod tests {
         );
     }
 
+    async fn manager_holding(
+        identity: Identity,
+    ) -> (
+        Arc<crate::PlatformWalletManager<NoopTestPersister>>,
+        Arc<crate::wallet::PlatformWallet>,
+    ) {
+        let mut sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .build()
+            .expect("mock sdk");
+        sdk.mock()
+            .expect_fetch(identity.id(), Some(identity.clone()))
+            .await
+            .expect("identity expectation");
+        let (manager, wallet_id) = test_platform_wallet_manager_with_sdk(sdk).await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+        {
+            let persister = WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence));
+            let mut wm = manager.wallet_manager.write().await;
+            let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
+            info.identity_manager
+                .add_identity(identity, 0, wallet_id, &persister)
+                .expect("add identity");
+        }
+        (manager, wallet)
+    }
+
+    #[tokio::test]
+    async fn should_judge_a_disable_against_the_managed_identity() {
+        let (_manager, wallet) = manager_holding(identity()).await;
+        let identity_id = Identifier::from([1; 32]);
+
+        let refused = wallet
+            .identity()
+            .check_keys_can_be_disabled(&identity_id, &[1])
+            .await
+            .expect("the identity is loaded");
+        assert_eq!(
+            refused,
+            Err(KeyDisableRefusal::LastAuthenticationKey(
+                LastAuthenticationKeyError {
+                    key_id: 1,
+                    security_level: SecurityLevel::CRITICAL,
+                }
+            ))
+        );
+        // CRITICAL 1 cannot replace HIGH 2 under the same-level rule.
+        assert_eq!(
+            wallet
+                .identity()
+                .check_keys_can_be_disabled(&identity_id, &[2])
+                .await
+                .expect("the identity is loaded"),
+            Err(KeyDisableRefusal::LastAuthenticationKey(
+                LastAuthenticationKeyError {
+                    key_id: 2,
+                    security_level: SecurityLevel::HIGH,
+                }
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn should_not_count_an_expiring_key_like_the_builder() {
+        // The builder reads no clock and counts no key with an expiry, and
+        // neither does the verdict: for a disable-only update the two agree.
+        let mut identity = identity();
+        identity.add_public_key(
+            IdentityPublicKey::V0(IdentityPublicKeyV0 {
+                id: 3,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::CRITICAL,
+                contract_bounds: None,
+                key_type: KeyType::ECDSA_SECP256K1,
+                read_only: false,
+                data: BinaryData::new(vec![5; 33]),
+                disabled_at: None,
+            })
+            .with_limits(None, Some(u64::MAX)),
+        );
+        let (_manager, wallet) = manager_holding(identity.clone()).await;
+        let identity_id = Identifier::from([1; 32]);
+        assert_eq!(
+            wallet
+                .identity()
+                .check_keys_can_be_disabled(&identity_id, &[1])
+                .await
+                .expect("the identity is loaded"),
+            Err(KeyDisableRefusal::LastAuthenticationKey(
+                LastAuthenticationKeyError {
+                    key_id: 1,
+                    security_level: SecurityLevel::CRITICAL,
+                }
+            ))
+        );
+        // The update path refuses the same disable.
+        let result = wallet
+            .identity()
+            .update_identity_with_signer(&identity, &0, vec![], vec![1], &HoldsEveryKey, None)
+            .await;
+        assert!(
+            matches!(
+                result,
+                Err(PlatformWalletError::Sdk(dash_sdk::Error::Protocol(
+                    ProtocolError::LastAuthenticationKey(_)
+                )))
+            ),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn should_report_an_identity_the_wallet_does_not_hold() {
+        let (_manager, wallet) = manager_holding(identity()).await;
+        let unknown = Identifier::from([9; 32]);
+        let result = wallet
+            .identity()
+            .check_keys_can_be_disabled(&unknown, &[1])
+            .await;
+        assert!(
+            matches!(result, Err(PlatformWalletError::IdentityNotFound(id)) if id == unknown),
+            "{result:?}"
+        );
+    }
+
     /// The caller-supplied-identity entry point refuses the same way.
     #[tokio::test]
     async fn should_refuse_disabling_the_last_critical_key_with_a_supplied_identity() {
@@ -578,11 +767,363 @@ mod tests {
         assert!(
             matches!(
                 result,
-                Err(dash_sdk::Error::Protocol(ProtocolError::LastAuthenticationKey(ref refusal)))
+                Err(PlatformWalletError::Sdk(dash_sdk::Error::Protocol(
+                    ProtocolError::LastAuthenticationKey(ref refusal)
+                )))
                     if refusal.key_id == 1 && refusal.security_level == SecurityLevel::CRITICAL
             ),
             "{result:?}"
         );
+    }
+
+    fn transfer_key(id: u32) -> IdentityPublicKey {
+        IdentityPublicKey::V0(IdentityPublicKeyV0 {
+            id,
+            purpose: Purpose::TRANSFER,
+            security_level: SecurityLevel::CRITICAL,
+            contract_bounds: None,
+            key_type: KeyType::ECDSA_SECP256K1,
+            read_only: false,
+            data: BinaryData::new(vec![id as u8 + 2; 33]),
+            disabled_at: None,
+        })
+    }
+
+    #[tokio::test]
+    async fn should_judge_the_last_transfer_key_as_wallet_policy() {
+        let mut identity = identity();
+        identity.add_public_key(transfer_key(3));
+        let (_manager, wallet) = manager_holding(identity).await;
+        assert_eq!(
+            wallet
+                .identity()
+                .check_keys_can_be_disabled(&Identifier::from([1; 32]), &[3])
+                .await
+                .expect("the identity is loaded"),
+            Err(KeyDisableRefusal::LastEnabledKey(LastEnabledKeyError {
+                key_id: 3,
+                purpose: Purpose::TRANSFER,
+            }))
+        );
+    }
+
+    /// Both update entry points refuse the last transfer key before reserving
+    /// a nonce. The mock SDK answers the managed identity refresh only.
+    #[tokio::test]
+    async fn should_refuse_disabling_the_last_transfer_key_before_fetching_a_nonce() {
+        let mut identity = identity();
+        identity.add_public_key(transfer_key(3));
+        let (_manager, wallet) = manager_holding(identity.clone()).await;
+
+        let result = wallet
+            .identity()
+            .update_identity_with_external_signer(
+                &Identifier::from([1; 32]),
+                vec![],
+                vec![3],
+                &HoldsEveryKey,
+                None,
+            )
+            .await;
+        assert!(
+            matches!(
+                result,
+                Err(PlatformWalletError::LastEnabledKey(ref refusal))
+                    if refusal.key_id == 3 && refusal.purpose == Purpose::TRANSFER
+            ),
+            "{result:?}"
+        );
+
+        let result = wallet
+            .identity()
+            .update_identity_with_signer(&identity, &0, vec![], vec![3], &HoldsEveryKey, None)
+            .await;
+        assert!(
+            matches!(result, Err(PlatformWalletError::LastEnabledKey(_))),
+            "{result:?}"
+        );
+    }
+
+    /// A CRITICAL ML_DSA_65 TRANSFER key: only a network at protocol version 16 holds one.
+    fn post_quantum_transfer_key(id: u32) -> IdentityPublicKey {
+        IdentityPublicKey::V0(IdentityPublicKeyV0 {
+            id,
+            purpose: Purpose::TRANSFER,
+            security_level: SecurityLevel::CRITICAL,
+            contract_bounds: None,
+            key_type: KeyType::ML_DSA_65,
+            read_only: false,
+            data: BinaryData::new(vec![id as u8 + 2; 1952]),
+            disabled_at: None,
+        })
+    }
+
+    /// Signs nothing and counts the attempts; holds every key so the MASTER key is selectable.
+    #[derive(Debug, Default)]
+    struct CountsSigning(std::sync::atomic::AtomicUsize);
+
+    #[async_trait]
+    impl Signer<IdentityPublicKey> for CountsSigning {
+        async fn sign(
+            &self,
+            _key: &IdentityPublicKey,
+            _data: &[u8],
+        ) -> Result<BinaryData, ProtocolError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(ProtocolError::Generic(
+                "not signing in this test".to_string(),
+            ))
+        }
+
+        async fn sign_create_witness(
+            &self,
+            _key: &IdentityPublicKey,
+            _data: &[u8],
+        ) -> Result<AddressWitness, ProtocolError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(ProtocolError::Generic(
+                "not signing in this test".to_string(),
+            ))
+        }
+
+        fn can_sign_with(&self, _key: &IdentityPublicKey) -> bool {
+            true
+        }
+    }
+
+    /// A wallet holding `identity` over a mock SDK pinned at `pinned` (unpinned when `None`)
+    /// that has verified `verified` as the network's version when set, answering the identity
+    /// fetch with `identity` and its nonce query with `0`.
+    async fn manager_answering_at(
+        identity: &Identity,
+        pinned: Option<u32>,
+        verified: Option<u32>,
+    ) -> (
+        Arc<crate::PlatformWalletManager<NoopTestPersister>>,
+        Arc<crate::wallet::PlatformWallet>,
+    ) {
+        let mut builder = dash_sdk::SdkBuilder::new_mock().with_network(Network::Testnet);
+        if let Some(pinned) = pinned {
+            builder = builder.with_version(PlatformVersion::get(pinned).expect("a known version"));
+        }
+        let sdk = builder.build().expect("mock sdk");
+        if let Some(verified) = verified {
+            sdk.mock_verified_protocol_version(verified)
+                .expect("a mock network version");
+        }
+        manager_answering_with(identity, sdk).await
+    }
+
+    /// A wallet holding `identity` over the mock `sdk`, answering the identity fetch with
+    /// `identity` and its nonce query with `0`.
+    async fn manager_answering_with(
+        identity: &Identity,
+        mut sdk: dash_sdk::Sdk,
+    ) -> (
+        Arc<crate::PlatformWalletManager<NoopTestPersister>>,
+        Arc<crate::wallet::PlatformWallet>,
+    ) {
+        sdk.mock()
+            .expect_fetch(identity.id(), Some(identity.clone()))
+            .await
+            .expect("identity expectation");
+        sdk.mock()
+            .expect_fetch::<IdentityNonceFetcher, Identifier>(
+                identity.id(),
+                Some(IdentityNonceFetcher(0)),
+            )
+            .await
+            .expect("nonce expectation");
+        let (manager, wallet_id) = test_platform_wallet_manager_with_sdk(sdk).await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+        {
+            let persister = WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence));
+            let mut wm = manager.wallet_manager.write().await;
+            let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
+            info.identity_manager
+                .add_identity(identity.clone(), 0, wallet_id, &persister)
+                .expect("add identity");
+        }
+        (manager, wallet)
+    }
+
+    /// An SDK pinned at protocol version 15 that verified a newer network's identity keeps its
+    /// sole ML_DSA_65 TRANSFER key: the managed update refuses to disable it before reserving
+    /// a nonce or signing anything.
+    #[tokio::test]
+    async fn should_refuse_disabling_a_sole_post_quantum_transfer_key_on_an_sdk_pinned_below_it() {
+        let mut identity = identity();
+        identity.add_public_key(post_quantum_transfer_key(3));
+        let (_manager, wallet) = manager_answering_at(&identity, Some(15), Some(16)).await;
+        assert_eq!(wallet.identity().core.sdk.version().protocol_version, 15);
+        let signer = CountsSigning::default();
+
+        let result = wallet
+            .identity()
+            .update_identity_with_external_signer(&identity.id(), vec![], vec![3], &signer, None)
+            .await;
+
+        assert!(
+            matches!(
+                result,
+                Err(PlatformWalletError::LastEnabledKey(ref refusal))
+                    if refusal.key_id == 3 && refusal.purpose == Purpose::TRANSFER
+            ),
+            "{result:?}"
+        );
+        assert_eq!(signer.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(next_nonce_without_bump(&wallet).await, 0);
+    }
+
+    /// MASTER 0, CRITICAL 1 and HIGH 2 authentication keys, a CRITICAL ECDSA TRANSFER key 3
+    /// and a CRITICAL ML_DSA_65 TRANSFER key 4.
+    fn identity_with_mixed_transfer_keys() -> Identity {
+        let mut identity = identity();
+        identity.add_public_key(IdentityPublicKey::V0(IdentityPublicKeyV0 {
+            id: 3,
+            purpose: Purpose::TRANSFER,
+            security_level: SecurityLevel::CRITICAL,
+            contract_bounds: None,
+            key_type: KeyType::ECDSA_SECP256K1,
+            read_only: false,
+            data: BinaryData::new(vec![5; 33]),
+            disabled_at: None,
+        }));
+        identity.add_public_key(post_quantum_transfer_key(4));
+        identity
+    }
+
+    /// Disabling TRANSFER key 3 of `identity` through the cached check and both update paths
+    /// of `wallet`: refused as the last TRANSFER key able to sign, with nothing signed and no
+    /// nonce taken, when `refused`; otherwise allowed, each update reaching signing.
+    async fn assert_disabling_transfer_key_3(
+        wallet: &PlatformWallet,
+        identity: &Identity,
+        refused: bool,
+    ) {
+        let cached = wallet
+            .identity()
+            .check_keys_can_be_disabled(&identity.id(), &[3])
+            .await
+            .expect("the identity is loaded");
+        let managed_signer = CountsSigning::default();
+        let managed = wallet
+            .identity()
+            .update_identity_with_external_signer(
+                &identity.id(),
+                vec![],
+                vec![3],
+                &managed_signer,
+                None,
+            )
+            .await;
+        let supplied_signer = CountsSigning::default();
+        let supplied = wallet
+            .identity()
+            .update_identity_with_signer(identity, &0, vec![], vec![3], &supplied_signer, None)
+            .await;
+        let signed = |signer: &CountsSigning| signer.0.load(std::sync::atomic::Ordering::SeqCst);
+        if refused {
+            assert_eq!(
+                cached,
+                Err(KeyDisableRefusal::LastEnabledKey(LastEnabledKeyError {
+                    key_id: 3,
+                    purpose: Purpose::TRANSFER,
+                }))
+            );
+            for (path, result, signer) in [
+                ("managed", &managed.map(drop), &managed_signer),
+                ("supplied", &supplied.map(drop), &supplied_signer),
+            ] {
+                assert!(
+                    matches!(
+                        result,
+                        Err(PlatformWalletError::LastEnabledKey(refusal))
+                            if refusal.key_id == 3 && refusal.purpose == Purpose::TRANSFER
+                    ),
+                    "{path}: {result:?}"
+                );
+                assert_eq!(signed(signer), 0, "{path}");
+            }
+            assert_eq!(next_nonce_without_bump(wallet).await, 0);
+        } else {
+            assert_eq!(cached, Ok(()));
+            for (path, result, signer) in [
+                ("managed", &managed.map(drop), &managed_signer),
+                ("supplied", &supplied.map(drop), &supplied_signer),
+            ] {
+                assert!(
+                    !matches!(result, Err(PlatformWalletError::LastEnabledKey(_))),
+                    "{path}: {result:?}"
+                );
+                assert!(signed(signer) > 0, "{path}: {result:?}");
+            }
+        }
+    }
+
+    /// On an SDK at protocol version 16, an ML_DSA_65 TRANSFER key replaces the ECDSA one
+    /// being disabled only while no emergency switch stops its type, as the SDK last read the
+    /// switches: the cached check and both update paths agree, with the switch on and off.
+    #[tokio::test]
+    async fn should_judge_a_post_quantum_replacement_transfer_key_by_its_emergency_switch() {
+        let identity = identity_with_mixed_transfer_keys();
+        for switched_off in [true, false] {
+            let sdk = if switched_off {
+                super::super::signing_key::tests::sdk_stopping(KeyType::ML_DSA_65).await
+            } else {
+                dash_sdk::SdkBuilder::new_mock()
+                    .with_version(PlatformVersion::get(16).expect("protocol version 16"))
+                    .build()
+                    .expect("mock sdk")
+            };
+            assert!(sdk.version().protocol_version >= 16);
+            let (_manager, wallet) = manager_answering_with(&identity, sdk).await;
+            assert_disabling_transfer_key_3(&wallet, &identity, switched_off).await;
+        }
+    }
+
+    /// An SDK pinned at protocol version 15 is refused the read of the emergency switches of the
+    /// version 16 network it verified (the protocol gate refuses a request an SDK pinned below
+    /// its version needs; this mock does not enforce the gate, so the test does not read), so
+    /// it knows of no stopped key type even while a switch stops ML_DSA_65. It does not count
+    /// the ML_DSA_65 TRANSFER key as a replacement: the cached check and both update paths
+    /// refuse to disable the ECDSA one.
+    #[tokio::test]
+    async fn should_not_count_a_post_quantum_replacement_transfer_key_on_an_sdk_pinned_below_the_switches(
+    ) {
+        let identity = identity_with_mixed_transfer_keys();
+        let (_manager, wallet) = manager_answering_at(&identity, Some(15), Some(16)).await;
+        assert_eq!(wallet.identity().core.sdk.version().protocol_version, 15);
+        assert!(wallet.identity().core.sdk.stopped_key_types().is_empty());
+        assert_disabling_transfer_key_3(&wallet, &identity, true).await;
+    }
+
+    /// The supplied-identity update refuses the same disable of a protocol version 16
+    /// identity on an SDK that has not learned the network's version yet.
+    #[tokio::test]
+    async fn should_refuse_disabling_a_sole_post_quantum_transfer_key_of_a_supplied_identity_before_version_discovery(
+    ) {
+        let mut identity = identity();
+        identity.add_public_key(post_quantum_transfer_key(3));
+        let (_manager, wallet) = manager_answering_at(&identity, None, None).await;
+        assert!(wallet.identity().core.sdk.version().protocol_version < 16);
+        let signer = CountsSigning::default();
+
+        let result = wallet
+            .identity()
+            .update_identity_with_signer(&identity, &0, vec![], vec![3], &signer, None)
+            .await;
+
+        assert!(
+            matches!(
+                result,
+                Err(PlatformWalletError::LastEnabledKey(ref refusal))
+                    if refusal.key_id == 3 && refusal.purpose == Purpose::TRANSFER
+            ),
+            "{result:?}"
+        );
+        assert_eq!(signer.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(next_nonce_without_bump(&wallet).await, 0);
     }
 
     /// A refused update is never broadcast, so it must not reserve a nonce:
@@ -646,9 +1187,9 @@ mod tests {
         assert!(
             matches!(
                 result,
-                Err(dash_sdk::Error::Protocol(
+                Err(PlatformWalletError::Sdk(dash_sdk::Error::Protocol(
                     ProtocolError::LastAuthenticationKey(_)
-                ))
+                )))
             ),
             "{result:?}"
         );

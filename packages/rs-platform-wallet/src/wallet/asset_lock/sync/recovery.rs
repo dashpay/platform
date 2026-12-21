@@ -171,6 +171,7 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::AddressOperation(..)
             | PlatformWalletError::BalanceHistoryInconsistentHeights { .. }
             | PlatformWalletError::InvalidParameter(..)
+            | PlatformWalletError::LastEnabledKey(..)
             | PlatformWalletError::MasternodeListUnavailable
             | PlatformWalletError::OnlyOutputAddressesFunded { .. }
             | PlatformWalletError::OnlyDustInputs { .. }

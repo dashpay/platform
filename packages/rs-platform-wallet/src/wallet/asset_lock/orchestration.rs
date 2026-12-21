@@ -562,6 +562,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::AddressOperation(..)
         | E::BalanceHistoryInconsistentHeights { .. }
         | E::InvalidParameter(..)
+        | E::LastEnabledKey(..)
         | E::MasternodeListUnavailable
         | E::OnlyOutputAddressesFunded { .. }
         | E::OnlyDustInputs { .. }

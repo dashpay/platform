@@ -848,6 +848,15 @@ pub enum PlatformWalletError {
     #[error("Invalid parameter: {0}")]
     InvalidParameter(String),
 
+    /// An identity update would disable the last enabled key able to sign of
+    /// a purpose the wallet keeps one of (TRANSFER), refused before reserving
+    /// a nonce or signing. Wallet policy, not consensus; the DIP-11
+    /// last-authentication-key refusal travels as
+    /// `Sdk(Protocol(LastAuthenticationKey))` instead. FFI maps it to the
+    /// invalid-parameter code.
+    #[error(transparent)]
+    LastEnabledKey(#[from] crate::wallet::identity::LastEnabledKeyError),
+
     /// The SPV masternode list is not available or does not follow the chain yet (still syncing, or
     /// a list more than two blocks behind the header tip), so a masternode-list-dependent action
     /// (locating an entry, re-asserting its service values) cannot proceed. It clears once sync
@@ -1893,6 +1902,21 @@ impl From<PrivateDocumentSealError> for PlatformWalletError {
     }
 }
 
+impl From<crate::wallet::identity::KeyDisableRefusal> for PlatformWalletError {
+    /// The DIP-11 refusal keeps the shape dpp's identity update builder gives
+    /// it, `Sdk(Protocol(LastAuthenticationKey))`, so callers see one error
+    /// whichever of the two refuses first.
+    fn from(refusal: crate::wallet::identity::KeyDisableRefusal) -> Self {
+        use crate::wallet::identity::KeyDisableRefusal;
+        match refusal {
+            KeyDisableRefusal::LastAuthenticationKey(refusal) => Self::Sdk(
+                dash_sdk::Error::Protocol(dpp::ProtocolError::LastAuthenticationKey(refusal)),
+            ),
+            KeyDisableRefusal::LastEnabledKey(refusal) => Self::LastEnabledKey(refusal),
+        }
+    }
+}
+
 impl PlatformWalletError {
     pub(crate) fn identity_failure<Source: Display>(
         context: &'static str,
@@ -2053,6 +2077,7 @@ impl PlatformWalletError {
             | Self::MessageSigningKeyUnavailable { .. }
             | Self::MessageSigningFailed { .. }
             | Self::InvalidParameter(_)
+            | Self::LastEnabledKey(_)
             | Self::MasternodeListUnavailable
             | Self::MasternodeVotingKeyNotInWallet { .. }
             | Self::AddressNotFound(_)
@@ -2386,6 +2411,7 @@ impl PlatformWalletError {
                 | Self::MessageSigningKeyUnavailable { .. }
                 | Self::MessageSigningFailed { .. }
                 | Self::InvalidParameter(_)
+                | Self::LastEnabledKey(_)
                 | Self::MasternodeListUnavailable
                 | Self::MasternodeVotingKeyNotInWallet { .. }
                 | Self::AddressNotFound(_)

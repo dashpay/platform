@@ -1,8 +1,10 @@
 //! In-memory identity state + per-identity mutations.
 
+pub mod key_disable;
 pub mod managed_identity;
 pub mod manager;
 
+pub use key_disable::{check_keys_can_be_disabled, KeyDisableRefusal, LastEnabledKeyError};
 pub(crate) use managed_identity::BookIncarnation;
 pub use managed_identity::{
     BlockTime, DashPayState, ExchangeWriter, KeyExchangeBook, KeyExchangeDocumentsRestore,

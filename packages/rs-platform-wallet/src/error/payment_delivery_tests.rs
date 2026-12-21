@@ -20,7 +20,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 174;
+const VARIANT_COUNT: usize = 175;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -199,6 +199,7 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::EarlierOperationExecuted { .. } => 171,
         E::AssetLockRegistrationSlotMismatch { .. } => 172,
         E::IdentityKeysNotDerivedAtSlot { .. } => 173,
+        E::LastEnabledKey(_) => 174,
     }
 }
 
@@ -608,6 +609,13 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::AddressSync(s()), MaybeSent),
         (E::AddressOperation(s()), MaybeSent),
         (E::InvalidParameter(s()), NotSent),
+        (
+            E::LastEnabledKey(crate::wallet::identity::LastEnabledKeyError {
+                key_id: 1,
+                purpose: dpp::identity::Purpose::TRANSFER,
+            }),
+            NotSent,
+        ),
         (E::MasternodeListUnavailable, NotSent),
         (
             E::OnlyOutputAddressesFunded {
