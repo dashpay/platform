@@ -137,7 +137,7 @@ async fn should_refuse_an_unplanned_unshield_to_an_address_deprecated_by_the_ver
 }
 
 #[tokio::test]
-async fn should_only_refuse_a_post_quantum_unshield_while_the_network_is_proven_below_activation() {
+async fn should_recheck_a_pre_activation_observation_before_a_post_quantum_unshield() {
     let latest = PlatformVersion::latest();
     let unconfirmed = sdk();
     let store = store_with(&[]).await;
@@ -146,11 +146,16 @@ async fn should_only_refuse_a_post_quantum_unshield_while_the_network_is_proven_
         PlatformAddress::P2pqsh([9; 32]),
     ] {
         let since = address.initial_protocol_version();
-        // A mock cannot answer a fresh probe. Supply the older observation separately
-        // because mock_verified_protocol_version also installs a hold for the whole test.
-        payout::check_unshield_destination(&unconfirmed, &address, Some(since - 1), latest)
-            .await
-            .expect("an old observation alone cannot rule out activation");
+        // Supply the old observation separately so the mock has no fresh answer.
+        let unavailable =
+            payout::check_unshield_destination(&unconfirmed, &address, Some(since - 1), latest)
+                .await
+                .unwrap_err();
+        assert_matches!(
+            unavailable.dispatched_source(),
+            PlatformWalletError::Sdk(dash_sdk::Error::Config(_))
+        );
+        assert_eq!(unavailable.payment_delivery(), PaymentDelivery::NotSent);
 
         let activated = sdk();
         activated.mock_verified_protocol_version(since).unwrap();
