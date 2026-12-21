@@ -1,4 +1,3 @@
-use super::super::dashpay_contract;
 use super::super::signing_key::tests::KeyFilter;
 use super::*;
 use crate::broadcaster::SpvBroadcaster;
@@ -7,9 +6,6 @@ use crate::events::PlatformEventManager;
 use crate::spv::SpvRuntime;
 use crate::test_support::funded_wallet_manager;
 use crate::test_support::prelude::*;
-use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
-use dash_sdk::platform::DocumentQuery;
-use dash_sdk::query_types::Documents;
 use dpp::document::DocumentV0;
 use std::sync::atomic::AtomicBool;
 use tokio::sync::Notify;
@@ -490,40 +486,8 @@ async fn should_fetch_no_profile_for_an_identity_without_one() {
     assert_eq!(fetch_dashpay_profile(&sdk, owner).await.unwrap(), None);
 }
 
-/// A wallet holding the identity `owner`, on a network that answers the
-/// wallet's own-profile query with `profile` (`None`: the network has no
-/// answer, so the fetch fails).
-async fn wallet_holding_with_profile_answer(
-    owner: Identifier,
-    profile: Option<Option<Document>>,
-) -> PlatformWallet {
-    let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_network(Network::Testnet)
-        .with_version(PlatformVersion::latest())
-        .build()
-        .unwrap();
-    if let Some(profile) = profile {
-        let query = DocumentQuery::new(dashpay_contract().unwrap(), "profile")
-            .unwrap()
-            .with_where(WhereClause {
-                field: "$ownerId".into(),
-                operator: WhereOperator::In,
-                value: Value::Array(vec![owner.into()]),
-            })
-            .with_order_by(OrderClause {
-                field: "$ownerId".into(),
-                ascending: true,
-            })
-            .with_limit(100);
-        let documents: Documents = profile
-            .map(|document| (document.id(), Some(document)))
-            .into_iter()
-            .collect();
-        sdk.mock()
-            .expect_fetch_many::<Identifier, Document, _, Documents>(query, Some(documents))
-            .await
-            .unwrap();
-    }
+/// A wallet holding the identity `owner`, on the network `sdk` stands for.
+async fn wallet_holding(owner: Identifier, sdk: dash_sdk::Sdk) -> PlatformWallet {
     let (wm, wallet_id, generation, _) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
     let persister: Arc<dyn PlatformWalletPersistence> = Arc::new(NoPlatformPersistence);
@@ -556,21 +520,31 @@ async fn wallet_holding_with_profile_answer(
     )
 }
 
-fn profile_document(owner: Identifier) -> Document {
+fn profile_document(owner: Identifier, properties: BTreeMap<String, Value>) -> Document {
     Document::V0(DocumentV0 {
         id: Identifier::from([0x72; 32]),
         owner_id: owner,
         revision: Some(1),
-        properties: [("displayName".into(), Value::Text("Alice".into()))].into(),
+        properties,
         ..Default::default()
     })
+}
+
+async fn cached_profile(wallet: &PlatformWallet, owner: &Identifier) -> Option<DashPayProfile> {
+    let manager = wallet.wallet_manager().read().await;
+    let info = manager.get_wallet_info(&wallet.wallet_id()).unwrap();
+    info.managed(owner).dashpay().profile.clone()
 }
 
 #[tokio::test]
 async fn should_count_identities_with_a_profile_even_when_no_cached_profile_changed() {
     let owner = Identifier::from([0x71; 32]);
-    let wallet =
-        wallet_holding_with_profile_answer(owner, Some(Some(profile_document(owner)))).await;
+    let document = profile_document(
+        owner,
+        [("displayName".into(), Value::Text("Alice".into()))].into(),
+    );
+    let sdk = sdk_answering_the_profile_of(owner, Some(document)).await;
+    let wallet = wallet_holding(owner, sdk).await;
 
     assert_eq!(wallet.test_dashpay().sync_profiles().await.unwrap(), 1);
     // The second sync finds the same profile, so nothing is stored again, and
@@ -581,16 +555,34 @@ async fn should_count_identities_with_a_profile_even_when_no_cached_profile_chan
 #[tokio::test]
 async fn should_count_no_identity_when_none_has_a_profile() {
     let owner = Identifier::from([0x73; 32]);
-    let wallet = wallet_holding_with_profile_answer(owner, Some(None)).await;
+    let wallet = wallet_holding(owner, sdk_answering_the_profile_of(owner, None).await).await;
 
     assert_eq!(wallet.test_dashpay().sync_profiles().await.unwrap(), 0);
+}
+
+/// A profile document holding no field the wallet keeps is still a profile
+/// on Platform: it counts, and is cached as no profile.
+#[tokio::test]
+async fn should_count_a_profile_document_with_no_field_the_wallet_keeps() {
+    let owner = Identifier::from([0x75; 32]);
+    let document = profile_document(owner, BTreeMap::new());
+    let sdk = sdk_answering_the_profile_of(owner, Some(document)).await;
+    let wallet = wallet_holding(owner, sdk).await;
+
+    assert_eq!(wallet.test_dashpay().sync_profiles().await.unwrap(), 1);
+    assert_eq!(cached_profile(&wallet, &owner).await, None);
 }
 
 #[tokio::test]
 async fn should_fail_a_profile_sync_whose_fetch_failed_and_keep_the_cached_profile() {
     let owner = Identifier::from([0x74; 32]);
-    let wallet = wallet_holding_with_profile_answer(owner, None).await;
-    let wallet_id = wallet.wallet_id();
+    // No answer for the profile query, so the fetch fails.
+    let sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_network(Network::Testnet)
+        .with_version(PlatformVersion::latest())
+        .build()
+        .unwrap();
+    let wallet = wallet_holding(owner, sdk).await;
     let cached = DashPayProfile {
         display_name: Some("cached".to_string()),
         ..Default::default()
@@ -599,7 +591,7 @@ async fn should_fail_a_profile_sync_whose_fetch_failed_and_keep_the_cached_profi
         .wallet_manager()
         .write()
         .await
-        .get_wallet_info_mut(&wallet_id)
+        .get_wallet_info_mut(&wallet.wallet_id())
         .unwrap()
         .identity_manager
         .managed_identity_mut(&owner)
@@ -608,7 +600,5 @@ async fn should_fail_a_profile_sync_whose_fetch_failed_and_keep_the_cached_profi
 
     wallet.test_dashpay().sync_profiles().await.unwrap_err();
 
-    let manager = wallet.wallet_manager().read().await;
-    let managed = manager.get_wallet_info(&wallet_id).unwrap().managed(&owner);
-    assert_eq!(managed.dashpay().profile, Some(cached));
+    assert_eq!(cached_profile(&wallet, &owner).await, Some(cached));
 }

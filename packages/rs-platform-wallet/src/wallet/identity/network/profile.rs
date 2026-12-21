@@ -80,9 +80,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// changed is stored, and an identity whose profile is gone from Platform
     /// has its cached one cleared.
     ///
-    /// Returns how many of the wallet's identities have a profile on
-    /// Platform, whether or not their cached profile changed. A failed fetch
-    /// is an error and leaves every cached profile as it was.
+    /// Returns how many of the wallet's identities have a profile document on
+    /// Platform, whether or not their cached profile changed. A document with
+    /// no field the wallet keeps still counts, though it is cached as no
+    /// profile. A failed fetch is an error and leaves every cached profile as
+    /// it was.
     pub async fn sync_profiles(&self) -> WalletResult<u32> {
         let identity_ids: Vec<Identifier> = {
             let info = self.core.read_info().await?;
@@ -99,26 +101,26 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         let dashpay_contract = super::dashpay_contract()?;
 
+        // Keyed by owner: a present key is a profile document on Platform, its
+        // value the profile the wallet caches from it.
         let found = self
             .fetch_profiles(&dashpay_contract, &identity_ids)
             .await?;
-        let fetched: std::collections::BTreeMap<Identifier, Option<DashPayProfile>> = identity_ids
-            .iter()
-            .map(|id| (*id, found.get(id).cloned().flatten()))
-            .collect();
 
         let mut with_profile = 0u32;
         let mut wm = self.core.wallet_manager.write().await;
         let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) else {
             return Ok(0);
         };
-        for (identity_id, profile) in fetched {
+        for identity_id in identity_ids {
             let Some(managed) = info.identity_manager.managed_identity_mut(&identity_id) else {
                 continue;
             };
-            if profile.is_some() {
+            let document = found.get(&identity_id);
+            if document.is_some() {
                 with_profile += 1;
             }
+            let profile = document.cloned().flatten();
             if managed.dashpay().profile == profile {
                 continue;
             }
