@@ -127,7 +127,9 @@ extension PlatformWalletManager {
     }
 
     /// Refresh everything the wallet layer can learn about a tracked
-    /// masternode — its list entry, its Platform owner / operator
+    /// masternode — its list entry (only while the masternode list follows
+    /// the chain; while SPV catches up the cached entry stays and the
+    /// returned status is `.unknown`), its Platform owner / operator
     /// identities (owner + payout key hashes, claimable balance) and, once,
     /// its ProRegTx (registration height, collateral). Network; runs on a
     /// detached task. Partial results are kept even when a step fails (the

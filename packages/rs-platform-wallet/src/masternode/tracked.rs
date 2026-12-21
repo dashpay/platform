@@ -121,8 +121,8 @@ pub struct TrackedMasternodeSnapshot {
     pub ever_listed: bool,
     pub registration: Option<RegistrationDetails>,
     pub platform: Option<PlatformKeySnapshot>,
-    /// Unix seconds of the last fully successful
-    /// [`PlatformWalletManager::refresh_tracked_masternode`].
+    /// Unix seconds of the last fully successful [`TrackedMasternodes::refresh`]: every step
+    /// succeeded and the pass read a masternode list that follows the chain.
     pub refreshed_at: Option<u64>,
 }
 
