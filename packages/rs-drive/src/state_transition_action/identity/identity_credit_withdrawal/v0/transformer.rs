@@ -103,7 +103,7 @@ impl IdentityCreditWithdrawalTransitionActionV0 {
                 tx,
                 platform_version,
             )?;
-            *transfer_key_read_fee = fee;
+            transfer_key_read_fee.checked_add_assign(fee)?;
             let key = match destination {
                 WithdrawalDestinationKey::Key(key) => key,
                 WithdrawalDestinationKey::NoTransferKey => {

@@ -261,6 +261,69 @@ mod tests {
     }
 
     #[test]
+    fn should_accumulate_transfer_key_read_fee_into_pre_seeded_fee_result() {
+        let drive = setup_drive_with_initial_state_structure(None);
+        let platform_version = PlatformVersion::latest();
+        let mut identity = Identity::random_identity(1, Some(64), platform_version).unwrap();
+        identity.add_public_keys([IdentityPublicKeyV0 {
+            id: 1,
+            key_type: KeyType::BIP13_SCRIPT_HASH,
+            purpose: Purpose::TRANSFER,
+            security_level: SecurityLevel::CRITICAL,
+            read_only: true,
+            contract_bounds: None,
+            data: hash(1).to_vec().into(),
+            disabled_at: None,
+        }
+        .into()]);
+        let identity_id = identity.id();
+        let block = BlockInfo::default();
+        drive
+            .add_new_identity(identity, true, &block, true, None, platform_version)
+            .unwrap();
+        let transition =
+            IdentityCreditWithdrawalTransition::V1(IdentityCreditWithdrawalTransitionV1 {
+                identity_id,
+                nonce: 1,
+                amount: 0,
+                core_fee_per_byte: 0,
+                pooling: Default::default(),
+                output_script: None,
+                user_fee_increase: 0,
+                signature_public_key_id: 0,
+                signature: Default::default(),
+            });
+
+        let mut unseeded = FeeResult::default();
+        let result = IdentityCreditWithdrawalTransitionAction::try_from_identity_credit_withdrawal(
+            &drive,
+            None,
+            &transition,
+            &block,
+            &mut unseeded,
+            platform_version,
+        )
+        .unwrap();
+        assert!(result.is_valid());
+        assert!(unseeded.processing_fee > 0);
+
+        let mut seeded = FeeResult::new_from_processing_fee(77);
+        let result = IdentityCreditWithdrawalTransitionAction::try_from_identity_credit_withdrawal(
+            &drive,
+            None,
+            &transition,
+            &block,
+            &mut seeded,
+            platform_version,
+        )
+        .unwrap();
+        assert!(result.is_valid());
+        let mut expected = FeeResult::new_from_processing_fee(77);
+        expected.checked_add_assign(unseeded).unwrap();
+        assert_eq!(seeded, expected);
+    }
+
+    #[test]
     fn test_try_from_identity_credit_withdrawal_without_address_and_multiple_transfer_keys() {
         let drive = setup_drive_with_initial_state_structure(None);
 
