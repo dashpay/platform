@@ -41,7 +41,11 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     guard let windowScene = scene as? UIWindowScene,
           let appDelegate = UIApplication.shared.delegate as? AppDelegate,
           let factory = appDelegate.reactNativeFactory
-    else { return }
+    else {
+      // Without this the scene stays blank with nothing in the log.
+      NSLog("SceneDelegate: no window scene, AppDelegate or React Native factory; React Native not started")
+      return
+    }
 
     let window = UIWindow(windowScene: windowScene)
     self.window = window

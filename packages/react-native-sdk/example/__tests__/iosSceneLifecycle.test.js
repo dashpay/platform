@@ -150,6 +150,11 @@ test('should start React Native from the scene, in a window made from it, with t
   // React Native reads them from its launch options (Linking.getInitialURL).
   expect(sceneDelegate).toMatch(/\.urlContexts\b/);
   expect(sceneDelegate).toMatch(/\.userActivities\b/);
+  expect(sceneDelegate).toMatch(/launchOptions\[\.url\]\s*=/);
+  expect(sceneDelegate).toMatch(/launchOptions\[\.userActivityDictionary\]\s*=/);
+  expect(sceneDelegate).toMatch(/launchOptions:\s*Self\.reactLaunchOptions\(/);
+  // React Native 0.86's LogBox makes the app delegate's window key again.
+  expect(sceneDelegate).toMatch(/appDelegate\.window\s*=\s*window\b/);
 });
 
 test('should make no window outside the scene', () => {
