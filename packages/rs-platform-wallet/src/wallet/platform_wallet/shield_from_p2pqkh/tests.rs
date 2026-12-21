@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
 use dpp::address_funds::{AddressFundsFeeStrategyStep, AddressWitness};
 use dpp::fee::Credits;
+use dpp::identity::KeyType;
 use dpp::platform_value::BinaryData;
 use dpp::serialization::PlatformSerializable;
 use dpp::shielded::SerializedAction;
@@ -28,7 +29,7 @@ use crate::test_support::{
 use crate::wallet::platform_addresses::{
     P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhSeedSigner, DEFAULT_P2PQKH_KEY_TYPE,
 };
-use crate::wallet::platform_wallet::plan_shield_inputs;
+use crate::wallet::platform_wallet::{plan_shield_inputs, plan_shield_inputs_of_key_types};
 use crate::wallet::shielded::operations::{
     shield_fee_reserve_credits, shield_fee_reserve_for_inputs, shield_size_budget_for_inputs,
 };
@@ -213,6 +214,50 @@ fn should_plan_no_more_post_quantum_inputs_than_one_transition_holds() {
             .len(),
         16
     );
+}
+
+#[test]
+fn should_plan_fewer_inputs_of_a_key_type_with_a_larger_witness() {
+    let platform_version = PlatformVersion::latest();
+    let candidates: Vec<(PlatformAddress, Credits)> =
+        (1..=16u8).map(|index| (p2pqkh(index), DASH)).collect();
+    // The first two addresses are of the default key type and the rest of the largest one.
+    let key_types: BTreeMap<PlatformAddress, KeyType> = candidates
+        .iter()
+        .enumerate()
+        .map(|(index, (address, _))| {
+            let key_type = if index < 2 {
+                DEFAULT_P2PQKH_KEY_TYPE
+            } else {
+                KeyType::SLH_DSA_SHA2_128S
+            };
+            (*address, key_type)
+        })
+        .collect();
+    let size = |count: usize| {
+        shield_size_budget_for_inputs(
+            candidates[..count]
+                .iter()
+                .map(|(address, _)| (*address, key_types[address])),
+        )
+        .unwrap()
+    };
+
+    let plan =
+        plan_shield_inputs_of_key_types(candidates.clone(), &key_types, platform_version).unwrap();
+    let planned = plan.usable_candidates.len();
+    assert_eq!(plan.usable_candidates, candidates[..planned].to_vec());
+    assert!(planned > 2, "{planned}");
+    assert!(validate_state_transition_size(size(planned), platform_version).is_ok());
+    assert!(validate_state_transition_size(size(planned + 1), platform_version).is_err());
+
+    // Counted as the default key type, the same addresses would be planned past those bytes.
+    let as_default = plan_shield_inputs(candidates.clone(), platform_version)
+        .unwrap()
+        .usable_candidates
+        .len();
+    assert!(planned < as_default, "{planned} >= {as_default}");
+    assert!(validate_state_transition_size(size(as_default), platform_version).is_err());
 }
 
 type Manager = PlatformWalletManager<P2pqkhStoringTestPersister>;
