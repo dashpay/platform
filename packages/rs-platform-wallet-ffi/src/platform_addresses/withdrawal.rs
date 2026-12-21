@@ -593,6 +593,7 @@ pub(super) enum PreflightOutcome {
 pub(super) fn classify_preflight_error(err: &PlatformWalletError) -> PreflightOutcome {
     match err {
         PlatformWalletError::OnlyDustInputs { .. }
+        | PlatformWalletError::OnlyOutputAddressesFunded { .. }
         | PlatformWalletError::AddressOperation(_)
         | PlatformWalletError::WithdrawalAmountOutOfRange { .. }
         | PlatformWalletError::PendingOperationInProgress { .. } => {
@@ -1032,6 +1033,22 @@ mod tests {
             matches!(&err, PlatformWalletError::Sdk(e) if e.can_retry()),
             "test premise: TimeoutReached must be retryable"
         );
+        assert_eq!(
+            classify_preflight_error(&err),
+            PreflightOutcome::DisabledWithReason
+        );
+    }
+
+    /// A transfer preflight of an account whose only funded addresses are the
+    /// destinations cannot fund the transfer: an answer with a reason.
+    #[test]
+    fn only_output_addresses_funded_is_disabled_with_reason() {
+        let err = PlatformWalletError::OnlyOutputAddressesFunded {
+            funded_outputs: vec![],
+            sub_min_count: 0,
+            sub_min_aggregate: 0,
+            min_input_amount: 0,
+        };
         assert_eq!(
             classify_preflight_error(&err),
             PreflightOutcome::DisabledWithReason

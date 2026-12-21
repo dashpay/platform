@@ -7,6 +7,7 @@ use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
 use dpp::identity::KeyType;
 use dpp::platform_value::BinaryData;
+use dpp::util::ml_dsa_65 as ml_dsa_65_sizes;
 use dpp::version::PlatformVersion;
 
 use super::*;
@@ -200,6 +201,72 @@ fn should_find_nothing_to_send_from_an_account_that_cannot_pay_the_fee() {
     );
     assert_eq!(
         max_sendable(&vec![], &outputs, &DEDUCT, &BTreeMap::new(), classical()),
+        0
+    );
+}
+
+/// Under `[ReduceOutput(0)]` an amount below the fee is refused as well as one above what is
+/// held, so an account holding less than twice the fee can still send all it holds.
+#[test]
+fn should_find_the_most_where_small_amounts_are_refused_too() {
+    let latest = PlatformVersion::latest();
+    let rich = vec![(p2pqkh(1), DASH)];
+    let key_types = ml_dsa_65(&rich);
+    let outputs = BTreeMap::from([(p2pqkh(0xEE), DASH)]);
+    let fee = plan_auto_transfer(rich, &outputs, &REDUCE, &key_types, latest)
+        .unwrap()
+        .fee_reserve;
+    let held = fee + fee / 2;
+    let candidates = vec![(p2pqkh(1), held)];
+    let below_the_fee = BTreeMap::from([(p2pqkh(0xEE), fee / 2)]);
+    plan_auto_transfer(
+        candidates.clone(),
+        &below_the_fee,
+        &REDUCE,
+        &key_types,
+        latest,
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        max_sendable(&candidates, &below_the_fee, &REDUCE, &key_types, latest),
+        held
+    );
+}
+
+/// A plan is not offered for outputs the network's structure rules refuse: a `P2pkh` recipient
+/// where the version pays `P2pqkh` ones, or an output below the minimum.
+#[test]
+fn should_refuse_to_plan_outputs_the_network_refuses() {
+    let latest = PlatformVersion::latest();
+    let candidates = vec![(p2pqkh(1), 3 * DASH)];
+    let key_types = ml_dsa_65(&candidates);
+    let plan = |recipient, amount| {
+        plan_auto_transfer(
+            candidates.clone(),
+            &BTreeMap::from([(recipient, amount)]),
+            &DEDUCT,
+            &key_types,
+            latest,
+        )
+    };
+    let minimum = latest.dpp.state_transitions.address_funds.min_output_amount;
+
+    plan(p2pqkh(0xEE), minimum).unwrap();
+    plan(p2pqkh(0xEE), minimum - 1).unwrap_err();
+    let refusal = plan(p2pkh(0xEE), DASH).unwrap_err();
+    assert!(
+        refusal.to_string().contains("the network would refuse"),
+        "{refusal}"
+    );
+    assert_eq!(
+        max_sendable(
+            &candidates,
+            &BTreeMap::from([(p2pkh(0xEE), DASH)]),
+            &DEDUCT,
+            &key_types,
+            latest
+        ),
         0
     );
 }
@@ -399,6 +466,102 @@ async fn should_refuse_a_transfer_above_its_fee_limit_before_signing() {
             assert_eq!(signer.0.load(Ordering::SeqCst), signed + 1, "{case}");
         }
     }
+}
+
+/// Inputs the caller named are held to the fee of the network's version too: the SDK learns it
+/// from the lookup of the inputs, before the limit is compared.
+#[tokio::test]
+async fn should_hold_named_inputs_to_the_fee_of_the_version_the_network_runs() {
+    let (warmed, _) = funded_wallet().await;
+    let outputs = BTreeMap::from([(p2pqkh(0xEE), DASH)]);
+    let fee = warmed
+        .preflight_transfer(0, &outputs, &DEDUCT, &SignsP2pqkhOnly)
+        .await
+        .unwrap()
+        .plan
+        .unwrap()
+        .fee_reserve;
+
+    let (cold, addresses) = funded_wallet().await;
+    let latest = PlatformVersion::latest().protocol_version;
+    assert!(cold.sdk.version().protocol_version < latest);
+    let signer = CountsSignatures::default();
+    let refusal = cold
+        .transfer_within_fee_limit(
+            0,
+            InputSelection::Explicit(BTreeMap::from([(addresses[0], DASH)])),
+            outputs,
+            DEDUCT.to_vec(),
+            Some(fee - 1),
+            None,
+            &signer,
+        )
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(
+            refusal,
+            PlatformWalletError::AddressFeeAboveLimit { fee_credits, .. } if fee_credits == fee
+        ),
+        "{refusal}"
+    );
+    assert_eq!(signer.0.load(Ordering::SeqCst), 0);
+}
+
+/// Makes every witness a `P2pqkh` one that asks Platform to store its public key.
+#[derive(Debug)]
+struct StoresItsKey;
+
+#[async_trait::async_trait]
+impl Signer<PlatformAddress> for StoresItsKey {
+    async fn sign(&self, _: &PlatformAddress, _: &[u8]) -> Result<BinaryData, dpp::ProtocolError> {
+        Ok(BinaryData::new(vec![1; 65]))
+    }
+
+    async fn sign_create_witness(
+        &self,
+        _: &PlatformAddress,
+        _: &[u8],
+    ) -> Result<AddressWitness, dpp::ProtocolError> {
+        Ok(AddressWitness::P2pqkh {
+            key_type: KeyType::ML_DSA_65,
+            public_key: vec![2; ml_dsa_65_sizes::PUBLIC_KEY_SIZE].into(),
+            signature: vec![3; ml_dsa_65_sizes::SIGNATURE_SIZE].into(),
+            store_public_key: true,
+        })
+    }
+
+    fn can_sign_with(&self, address: &PlatformAddress) -> bool {
+        address.is_p2pqkh()
+    }
+}
+
+/// Storing an input's public key costs more than the fee the limit was compared with, so a
+/// transfer held to a limit refuses a signer that asks for it, and nothing is sent.
+#[tokio::test]
+async fn should_refuse_a_signer_that_stores_a_key_in_a_transfer_held_to_a_limit() {
+    let (platform, _) = funded_wallet().await;
+    let outputs = BTreeMap::from([(p2pqkh(0xEE), DASH)]);
+
+    let refusal = platform
+        .transfer_within_fee_limit(
+            0,
+            InputSelection::Auto,
+            outputs,
+            DEDUCT.to_vec(),
+            Some(DASH),
+            None,
+            &StoresItsKey,
+        )
+        .await
+        .unwrap_err();
+
+    assert!(
+        refusal.to_string().contains("store an input's public key"),
+        "{refusal}"
+    );
+    assert_eq!(refusal.payment_delivery(), PaymentDelivery::NotSent);
 }
 
 /// Signs for no address.

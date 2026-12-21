@@ -2,10 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use dpp::address_funds::{AddressFundsFeeStrategyStep, PlatformAddress};
+use dpp::address_funds::{AddressFundsFeeStrategyStep, AddressWitness, PlatformAddress};
 use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
 use dpp::identity::KeyType;
+use dpp::prelude::AddressNonce;
+use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
+use dpp::state_transition::StateTransitionStructureValidation;
 use dpp::version::PlatformVersion;
 
 use super::{
@@ -93,13 +96,19 @@ impl PlatformAddressWallet {
                 &p2pqkh_key_types,
                 platform_version,
             ),
+            // The transfer is refused before it is signed while a pending operation holds one
+            // of its inputs, so the preflight does not offer it.
             plan: plan_auto_transfer(
                 candidates,
                 outputs,
                 fee_strategy,
                 &p2pqkh_key_types,
                 platform_version,
-            ),
+            )
+            .and_then(|plan| {
+                self.ensure_no_pending_spend(plan.inputs.keys())?;
+                Ok(plan)
+            }),
         })
     }
 
@@ -236,6 +245,13 @@ pub(super) fn plan_auto_transfer(
         .into_iter()
         .filter(|(address, _)| inputs.contains_key(address))
         .collect();
+    require_valid_structure(
+        &inputs,
+        outputs,
+        fee_strategy,
+        p2pqkh_key_types,
+        platform_version,
+    )?;
     let fee_reserve = transfer_admission_reserve(inputs.keys(), outputs.keys(), platform_version)
         .saturating_add(archive_reserve.for_inputs(&chosen));
     Ok(TransferPlan {
@@ -244,8 +260,60 @@ pub(super) fn plan_auto_transfer(
     })
 }
 
+/// Refuses a planned transfer the network's structure rules refuse: an output of a type the
+/// protocol version does not pay, one below the minimum, too many of them. The rules are the
+/// transition's own, asked of the transfer as it would be built, so a plan is not offered that
+/// the transfer then fails on. A transfer whose witnesses the wallet cannot shape is left to
+/// the check made when it is built.
+fn require_valid_structure(
+    inputs: &BTreeMap<PlatformAddress, Credits>,
+    outputs: &BTreeMap<PlatformAddress, Credits>,
+    fee_strategy: &[AddressFundsFeeStrategyStep],
+    p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
+    platform_version: &PlatformVersion,
+) -> Result<(), PlatformWalletError> {
+    let Some(input_witnesses) = inputs
+        .keys()
+        .map(|address| {
+            AddressWitness::unsigned_placeholder(address, p2pqkh_key_types.get(address).copied())
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(());
+    };
+    let transition = AddressFundsTransferTransition::from_inputs_with_witnesses(
+        inputs
+            .iter()
+            .map(|(address, credits)| (*address, (AddressNonce::MAX, *credits)))
+            .collect(),
+        outputs.clone(),
+        fee_strategy.to_vec(),
+        input_witnesses,
+        0,
+        platform_version,
+    )
+    .map_err(|e| {
+        PlatformWalletError::AddressOperation(format!("the transfer cannot be built: {e}"))
+    })?;
+    match transition
+        .validate_structure(platform_version)
+        .errors
+        .into_iter()
+        .next()
+    {
+        Some(refusal) => Err(PlatformWalletError::AddressOperation(format!(
+            "the network would refuse the transfer: {refusal}"
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// The largest amount found that output 0 can carry with the other outputs as given: the
 /// selection is asked, so that no amount is promised that the transfer would then refuse.
+///
+/// The amounts a transfer accepts have a floor as well as a ceiling (an output below the
+/// minimum, or under `[ReduceOutput(0)]` below the fee, is refused), so the search starts at
+/// the ceiling and steps down to an accepted amount before it narrows.
 fn max_sendable(
     candidates: &AutoSelectCandidates,
     outputs: &BTreeMap<PlatformAddress, Credits>,
@@ -274,6 +342,16 @@ fn max_sendable(
         .saturating_sub(others)
         .saturating_add(1);
     let mut accepted = 0;
+    let mut step = 1;
+    while step < refused {
+        let amount = refused - step;
+        if accepts(amount) {
+            accepted = amount;
+            break;
+        }
+        refused = amount;
+        step = step.saturating_mul(2);
+    }
     while refused - accepted > 1 {
         let amount = accepted + (refused - accepted) / 2;
         if accepts(amount) {

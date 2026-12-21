@@ -14,6 +14,7 @@ use dpp::state_transition::validate_state_transition_size;
 use dpp::version::{PlatformVersion, ProtocolVersion};
 
 use crate::error::promote_address_nonce_error_or_sdk;
+use crate::wallet::identity::network::NoStoredKeyAddressSigner;
 use crate::wallet::PlatformAddressWallet;
 use crate::{PlatformAddressChangeSet, PlatformWalletError};
 use dash_sdk::platform::transition::transfer_address_funds::TransferAddressFunds;
@@ -213,11 +214,57 @@ impl PlatformAddressWallet {
     /// arrived on a `P2pqkh` address, the network began charging the archive fee) is refused
     /// with [`PlatformWalletError::AddressFeeAboveLimit`] and sends nothing.
     ///
-    /// With inputs the caller named, the figure is worked out at the protocol version this SDK
-    /// last saw; with [`InputSelection::Auto`], at the version it holds once the balances were
-    /// looked up.
+    /// With a limit the figure is worked out at the protocol version the SDK holds once the
+    /// inputs were looked up, the version it builds the transfer under, and `platform_version`
+    /// is not used. A signer that asks Platform to store an input's public key, which the
+    /// figure does not cover, is refused too.
     #[allow(clippy::too_many_arguments)] // `transfer` and the limit
     pub async fn transfer_within_fee_limit<S: Signer<PlatformAddress> + Send + Sync>(
+        &self,
+        account_index: u32,
+        input_selection: InputSelection,
+        outputs: BTreeMap<PlatformAddress, Credits>,
+        fee_strategy: AddressFundsFeeStrategy,
+        max_fee_credits: Option<Credits>,
+        platform_version: Option<&PlatformVersion>,
+        address_signer: &S,
+    ) -> WalletResult<PlatformAddressChangeSet> {
+        if max_fee_credits.is_none() {
+            return self
+                .transfer_checked(
+                    account_index,
+                    input_selection,
+                    outputs,
+                    fee_strategy,
+                    None,
+                    platform_version,
+                    address_signer,
+                )
+                .await;
+        }
+        let address_signer = NoStoredKeyAddressSigner::new(address_signer);
+        self.transfer_checked(
+            account_index,
+            input_selection,
+            outputs,
+            fee_strategy,
+            max_fee_credits,
+            None,
+            &address_signer,
+        )
+        .await
+        .map_err(|error| {
+            if address_signer.refused_a_stored_key() {
+                stored_input_key_transfer_refusal()
+            } else {
+                error
+            }
+        })
+    }
+
+    /// The transfer, with `max_fee_credits` held where it is given.
+    #[allow(clippy::too_many_arguments)]
+    async fn transfer_checked<S: Signer<PlatformAddress> + Send + Sync>(
         &self,
         account_index: u32,
         input_selection: InputSelection,
@@ -252,12 +299,13 @@ impl PlatformAddressWallet {
                 }
                 self.ensure_no_pending_spend(inputs.keys())?;
                 if max_fee_credits.is_some() {
+                    let version = self.version_after_reading(inputs.keys()).await?;
                     refuse_fee_above_limit(
                         self.fee_reserve_of_named_inputs(
                             &inputs,
                             &outputs,
                             &fee_strategy,
-                            platform_version.unwrap_or_else(|| self.sdk.version()),
+                            version,
                         )?,
                         max_fee_credits,
                     )?;
@@ -279,13 +327,9 @@ impl PlatformAddressWallet {
                         .iter()
                         .map(|(address, (_, credits))| (*address, *credits))
                         .collect();
+                    let version = self.version_after_reading(inputs.keys()).await?;
                     refuse_fee_above_limit(
-                        self.fee_reserve_of_named_inputs(
-                            &taken,
-                            &outputs,
-                            &fee_strategy,
-                            platform_version.unwrap_or_else(|| self.sdk.version()),
-                        )?,
+                        self.fee_reserve_of_named_inputs(&taken, &outputs, &fee_strategy, version)?,
                         max_fee_credits,
                     )?;
                 }
@@ -332,6 +376,19 @@ impl PlatformAddressWallet {
         Ok(self
             .reconcile_address_infos(&address_infos, proof_height, "address transfer")
             .await)
+    }
+
+    /// The protocol version the SDK holds once `addresses` were looked up on Platform: the proved
+    /// answer brings an SDK that tracks the network up to the network's version, the one the
+    /// transfer is then built under.
+    async fn version_after_reading<'a>(
+        &self,
+        addresses: impl Iterator<Item = &'a PlatformAddress>,
+    ) -> WalletResult<&PlatformVersion> {
+        let addresses: BTreeSet<PlatformAddress> = addresses.copied().collect();
+        let _: dash_sdk::query_types::AddressInfos =
+            AddressInfo::fetch_many(self.sdk.as_ref(), addresses).await?;
+        Ok(self.sdk.version())
     }
 
     /// Transfer credits with an address-keyed fee strategy and an optional
@@ -655,6 +712,17 @@ impl PlatformAddressWallet {
 
         Ok((candidates, p2pqkh_key_types, platform_version))
     }
+}
+
+/// A signer asked Platform to store an input's public key in a transfer held to a fee limit.
+fn stored_input_key_transfer_refusal() -> PlatformWalletError {
+    PlatformWalletError::AddressOperation(
+        "The address signer asked Platform to store an input's public key, which costs more \
+         than the fee the transfer was limited to; nothing was sent. Sign without storing \
+         keys, or give no fee limit."
+            .to_string(),
+    )
+    .before_dispatch()
 }
 
 pub(super) fn amount_selection_is_withdrawal_only() -> PlatformWalletError {
