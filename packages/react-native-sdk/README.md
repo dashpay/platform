@@ -12,7 +12,9 @@ architecture.
 
 The TypeScript layer only forwards. It validates nothing, adds no defaults,
 retries nothing and caches nothing: the SDKs do that, and their errors reach
-JavaScript unchanged.
+JavaScript unchanged. The one change it makes to an argument is for iOS:
+`tokenUpdateConfig` and `executeBatch` also name the `null` fields that iOS
+would not see (see [Handles](#handles)).
 
 ## Status
 
@@ -480,6 +482,14 @@ await unlockWalletWithMnemonic(manager, walletId, mnemonic); // the host reads i
   error that names the argument and never repeats its value. A top-level
   argument of the wrong JavaScript type is a `bridge` error on iOS; on Android
   React Native refuses it itself, as a plain JavaScript `Error`.
+- A few fields must be present and may be `null`, which means something
+  there: `tokenUpdateConfig`'s `maxSupply`, `identityId` and `position`
+  (`null` removes the setting) and an `executeBatch` item's `pricing` (`null`
+  stops direct purchases). Leaving one out is a `bridge` error on both
+  platforms. React Native on iOS drops a `null` field of an object before the
+  module sees it, so for these objects the call also sends `$nullFields`, the
+  names of the object's `null` fields
+  ([`src/internal/null-fields.ts`](src/internal/null-fields.ts)).
 
 ## Events
 
