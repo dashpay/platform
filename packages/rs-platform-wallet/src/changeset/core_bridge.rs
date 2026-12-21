@@ -23,8 +23,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::changeset::changeset::{
     coalesce_account_records, fold_same_txid_records, merge_payment_overlays, AssetLockChangeSet,
-    CoreChangeSet, HighestUsedIndexes, PaymentOverlay, PlatformWalletChangeSet, SweepBatch,
-    UtxoCreditVerdict,
+    ChainTruncation, CoreChangeSet, HighestUsedIndexes, PaymentOverlay, PlatformWalletChangeSet,
+    SweepBatch, UtxoCreditVerdict,
 };
 use crate::changeset::merge::Merge;
 use crate::changeset::persistence_capabilities::PersistenceCapabilities;
@@ -40,6 +40,17 @@ const ADAPTER_STORE_BATCH_LIMIT: usize = 512;
 #[derive(Default)]
 struct AdapterFaultState {
     per_wallet: HashMap<WalletId, bool>,
+    /// Truncations a `store()` rejected and did not keep, per wallet. The
+    /// fork is reported once and no rescan repeats it, so they lead that
+    /// wallet's next round until a store accepts them. Session-scoped: a
+    /// restart before that round loses them.
+    unapplied_truncations: HashMap<WalletId, Vec<ChainTruncation>>,
+    /// Sent-payment rows a truncation returned to pending in a round a
+    /// `store()` rejected, per wallet. That verdict is decided once, with
+    /// the fork, so the rows are laid under that wallet's next round until
+    /// a store accepts them or refuses them for good on a retry.
+    /// Session-scoped, like the truncations.
+    unstored_reversals: HashMap<WalletId, PaymentOverlay>,
 }
 
 impl AdapterFaultState {
@@ -306,7 +317,9 @@ async fn project_event_into_batch(
 ) {
     let wallet_id = event.wallet_id();
     let advance_epoch = match event {
-        WalletEvent::SyncHeightAdvanced { .. } => Some({
+        // A truncation's checkpoint is counted like an advance: a rewind made
+        // while it is queued makes it stale (see `PlatformWalletInfo::truncate_above`).
+        WalletEvent::SyncHeightAdvanced { .. } | WalletEvent::ChainTruncated { .. } => Some({
             let mut wm = wallet_manager.write().await;
             match wm.get_wallet_info_mut(&wallet_id) {
                 Some(info) => info.rewind_barrier.take_next(),
@@ -676,10 +689,45 @@ fn commit_wallet<P>(
     let WalletBatch {
         mut core,
         asset_locks,
-        payments,
+        mut payments,
         advance_epoch: _,
     } = wallet_batch;
     {
+        // Under this round's own rows: a verdict reached since is the newer.
+        let fresh_reversals = returned_to_pending(Some(&payments));
+        if let Some(mut owed) = fault.unstored_reversals.remove(&wallet_id) {
+            merge_payment_overlays(&mut owed, payments);
+            payments = owed;
+        }
+        // A truncation this wallet's store rejected goes first: everything
+        // folded since describes the wallet after it.
+        if let Some(unapplied) = fault.unapplied_truncations.remove(&wallet_id) {
+            let mut owed = CoreChangeSet {
+                truncations: unapplied,
+                ..CoreChangeSet::default()
+            };
+            owed.merge(core);
+            core = owed;
+        }
+        // Withheld, not faulted: see `CORE_CHAIN_TRUNCATION` for why freezing
+        // the watermark, as the sweep gate below does, would recover nothing.
+        // The merge has already rewritten the rest of the round as the
+        // truncation left it, so that part is still correct to store.
+        if !core.truncations.is_empty()
+            && !persister
+                .persistence_capabilities()
+                .contains(PersistenceCapabilities::CORE_CHAIN_TRUNCATION)
+        {
+            tracing::error!(
+                wallet_id = %hex::encode(wallet_id),
+                truncations = core.truncations.len(),
+                fork_height = core.truncations.iter().map(|t| t.height).min(),
+                "Persister does not advertise CORE_CHAIN_TRUNCATION; withholding this round's \
+                 chain truncation. Stored wallet state keeps the replaced branch above the fork \
+                 height until the host rescans."
+            );
+            core.truncations.clear();
+        }
         // Sent-payment verdicts reach a host only through the payment-overlay
         // slot, which a persister advertises with `DASHPAY_PAYMENTS`. A host
         // without it would take the round, return `Ok`, and drop the verdict
@@ -750,7 +798,49 @@ fn commit_wallet<P>(
             dashpay_payments_overlay: payments,
             ..PlatformWalletChangeSet::default()
         };
+        let offered_truncations = cs
+            .core
+            .as_ref()
+            .map(|core| core.truncations.clone())
+            .unwrap_or_default();
+        let offered_reversals = returned_to_pending(cs.dashpay_payments_overlay.as_ref());
         let store_result = persister.store(wallet_id, cs);
+        if let Err(error) = &store_result {
+            // A backend that kept the failed round for its own retry still
+            // holds the truncation. A second copy would land after what that
+            // round stores behind it, and cut that away.
+            //
+            // Any other failure sets the truncation aside, a round whose
+            // outcome the backend could not vouch for included. Applied over
+            // a round that did land in part, it takes away only what that
+            // round stored above the fork — rows this rejection already
+            // counts as unstored — and it lowers the stored height to the
+            // fork, where the frozen watermark keeps it, so the next start
+            // scans them back in. Withholding it would leave the replaced
+            // branch in the store for good.
+            let kept_by_backend =
+                error.is_transient() && !persister.store_transient_is_reissuable();
+            if !offered_truncations.is_empty() && !kept_by_backend {
+                fault
+                    .unapplied_truncations
+                    .insert(wallet_id, offered_truncations);
+            }
+            // Whole rows, so a copy the backend also kept changes nothing:
+            // these are set aside on every failure. One that is not transient
+            // keeps only the rows this round reported itself: a row carried
+            // from an earlier round may never be taken — its identity
+            // removed, say — and would fail every later round of the wallet.
+            if !offered_reversals.is_empty() {
+                let owed = if error.is_transient() {
+                    offered_reversals
+                } else {
+                    fresh_reversals
+                };
+                if !owed.is_empty() {
+                    fault.unstored_reversals.insert(wallet_id, owed);
+                }
+            }
+        }
         settled.push(wallet_id);
         match store_result {
             Ok(()) if sweep_removal_unsupported => {
@@ -949,6 +1039,30 @@ async fn reconstruct_asset_locks_for_event(
     reconstruction::reconstruct_tracked_asset_locks(wallet_manager, &wallet_id, &candidates).await
 }
 
+/// Whether the wallet holds `txid` as chain-locked, which supersedes an
+/// InstantSend lock: such a lock is informative only for non-final records.
+/// - Any account counts, not the first: a chain lock promotes only the
+///   slices already in the block, so a sibling can still read unconfirmed.
+///   Re-emitted alone, that sibling would replace the stored chain-locked
+///   row with one account's unconfirmed share.
+/// - `transaction_is_finalized` also sees a chain-locked slice pruned from
+///   the records (`keep-finalized-transactions` off, the default).
+/// - A contact's watch-only slice never reaches the stored row, so its
+///   finality says nothing about that row.
+fn held_as_chain_locked(info: &PlatformWalletInfo, txid: &Txid) -> bool {
+    info.core_wallet
+        .accounts
+        .all_accounts()
+        .into_iter()
+        .filter(|account| !account.managed_account_type().is_contact_owned())
+        .any(|account| {
+            account.transaction_is_finalized(txid)
+                || account.transactions().get(txid).is_some_and(|record| {
+                    matches!(record.context, TransactionContext::InChainLockedBlock(_))
+                })
+        })
+}
+
 async fn instant_lock_changeset(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: &WalletId,
@@ -962,19 +1076,7 @@ async fn instant_lock_changeset(
             .insert(*txid, instant_lock.clone());
         return cs;
     };
-    let chain_locked = info
-        .core_wallet
-        .accounts
-        .all_accounts()
-        .into_iter()
-        .filter(|account| !account.managed_account_type().is_contact_owned())
-        .any(|account| {
-            account.transaction_is_finalized(txid)
-                || account.transactions().get(txid).is_some_and(|record| {
-                    matches!(record.context, TransactionContext::InChainLockedBlock(_))
-                })
-        });
-    if chain_locked {
+    if held_as_chain_locked(info, txid) {
         return cs;
     }
     cs.instant_locks_for_non_final_records
@@ -1040,7 +1142,26 @@ async fn build_core_changeset(
                 collect_usage_deltas(wallet_manager, wallet_id, vec![&**record]).await;
             let mut folded = owned.clone();
             fold_same_txid_records(&mut folded);
+            // A lock that arrives with the transaction lives only in the
+            // record's context, which mining replaces. Stored on its own it
+            // survives that, so a truncation returning the transaction to
+            // the mempool leaves its outputs InstantSend-locked in the store
+            // as it does in the wallet. Read from the event, not the
+            // snapshot above, which may already be past that truncation;
+            // dropped once a chain lock supersedes it, as on the lock event.
+            let chain_locked = wallet_manager
+                .read()
+                .await
+                .get_wallet_info(wallet_id)
+                .is_some_and(|info| held_as_chain_locked(info, &record.txid));
+            let instant_locks_for_non_final_records = match &record.context {
+                TransactionContext::InstantSend(lock) if !chain_locked => {
+                    BTreeMap::from([(record.txid, lock.clone())])
+                }
+                _ => BTreeMap::new(),
+            };
             CoreChangeSet {
+                instant_locks_for_non_final_records,
                 new_utxos: owned.iter().flat_map(derive_new_utxos).collect(),
                 spent_utxos: slices.iter().flat_map(derive_spent_utxos).collect(),
                 records: folded,
@@ -1134,6 +1255,7 @@ async fn build_core_changeset(
                     superseded_by: *superseded_by,
                     winner_mined_height,
                     released_outpoints: released_outpoints.clone(),
+                    winner_dropped: false,
                 }],
                 ..CoreChangeSet::default()
             }
@@ -1145,24 +1267,33 @@ async fn build_core_changeset(
             restored_outpoints,
             ..
         } => {
-            // TODO(#5380): mirror the truncation to the persister. The wallet
-            // has already dropped these records in memory, but `CoreChangeSet`
-            // cannot express it: the heights are monotonic-max on merge, a
-            // `SweepBatch` needs a winning transaction, and nothing demotes a
-            // confirmed record to unconfirmed. Until it can, the stored rows
-            // keep the replaced branch, and this arm does not lower the stored
-            // sync height: `PlatformWalletInfo::truncate_above` notes the
-            // truncation as an in-memory rewind instead, which the next
-            // DashPay backfill record round carries to the host unless a
-            // new-branch advance reaches it first.
-            tracing::warn!(
+            // The wallet has already dropped these records. Every other arm
+            // only appends or raises, so without this one the store keeps
+            // the replaced branch and a height above the fork.
+            tracing::info!(
                 height,
                 removed = txids.len(),
                 unconfirmed = unconfirmed_txids.len(),
                 restored = restored_outpoints.len(),
-                "Chain truncation is not mirrored to the persister; stored wallet state keeps the replaced branch"
+                "Mirroring a chain truncation to the persister"
             );
-            CoreChangeSet::default()
+            // The queued advance from the old branch may be discarded. Keep
+            // its scanned prefix, bounded by both the live cursor and fork.
+            let synced_height = {
+                let wm = wallet_manager.read().await;
+                wm.get_wallet_info(&event.wallet_id())
+                    .map(|info| info.core_wallet.synced_height().min(*height))
+            };
+            CoreChangeSet {
+                synced_height,
+                truncations: vec![ChainTruncation {
+                    height: *height,
+                    txids: txids.clone(),
+                    unconfirmed_txids: unconfirmed_txids.clone(),
+                    restored_outpoints: restored_outpoints.clone(),
+                }],
+                ..CoreChangeSet::default()
+            }
         }
         WalletEvent::SyncHeightAdvanced { wallet_id, height } => {
             // A watermark queued before a rewind must not land after it.
@@ -1218,13 +1349,16 @@ enum SentPaymentEvidence {
     /// The transaction reached a context that is final for DashPay display —
     /// mined, or InstantSend-locked.
     Final,
+    /// A fork dropped the block that held the transaction and no InstantSend
+    /// lock covers it: unconfirmed again, and free to be mined again.
+    Unmined,
 }
 
 fn next_sent_payment_status(
     current: PaymentStatus,
     evidence: SentPaymentEvidence,
 ) -> Option<PaymentStatus> {
-    use SentPaymentEvidence::{Final, Swept};
+    use SentPaymentEvidence::{Final, Swept, Unmined};
     match (current, evidence) {
         (PaymentStatus::Pending, Swept) => Some(PaymentStatus::Failed),
         (PaymentStatus::Confirmed, Swept) => Some(PaymentStatus::Failed),
@@ -1232,6 +1366,9 @@ fn next_sent_payment_status(
         (PaymentStatus::Pending, Final) => Some(PaymentStatus::Confirmed),
         (PaymentStatus::Failed, Final) => Some(PaymentStatus::Confirmed),
         (PaymentStatus::Confirmed, Final) => None,
+        (PaymentStatus::Confirmed, Unmined) => Some(PaymentStatus::Pending),
+        (PaymentStatus::Pending, Unmined) => None,
+        (PaymentStatus::Failed, Unmined) => None,
     }
 }
 
@@ -1262,11 +1399,15 @@ fn sent_payment_evidence(event: &WalletEvent) -> Vec<(String, SentPaymentEvidenc
         WalletEvent::BlockProcessed {
             inserted, updated, ..
         } => finality(inserted.iter().chain(updated.iter())),
-        // TODO(#5380): a payment whose confirmation a truncation undid keeps
-        // the verdict it already has.
-        WalletEvent::SyncHeightAdvanced { .. }
-        | WalletEvent::ChainLockProcessed { .. }
-        | WalletEvent::ChainTruncated { .. } => Vec::new(),
+        // `unconfirmed_txids` are left out: they stay InstantSend-locked,
+        // which is still final for DashPay display.
+        WalletEvent::ChainTruncated { txids, .. } => txids
+            .iter()
+            .map(|txid| (txid.to_string(), SentPaymentEvidence::Unmined))
+            .collect(),
+        WalletEvent::SyncHeightAdvanced { .. } | WalletEvent::ChainLockProcessed { .. } => {
+            Vec::new()
+        }
     }
 }
 
@@ -1339,6 +1480,23 @@ pub(crate) async fn sent_payment_verdicts(
         }
     }
     overlay
+}
+
+/// The rows of `overlay` a truncation returned to pending. `Pending` is the
+/// status only that verdict writes (see [`next_sent_payment_status`]), so the
+/// status alone picks them out.
+fn returned_to_pending(overlay: Option<&PaymentOverlay>) -> PaymentOverlay {
+    let mut rows = PaymentOverlay::default();
+    for (owner, payments) in overlay.into_iter().flatten() {
+        for (txid, entry) in payments {
+            if entry.status == PaymentStatus::Pending {
+                rows.entry(*owner)
+                    .or_default()
+                    .insert(txid.clone(), entry.clone());
+            }
+        }
+    }
+    rows
 }
 
 /// The status `entry` moves to under `evidence`, or `None` if it does not move. Received entries
@@ -1725,6 +1883,7 @@ impl CoreChangeSet {
         self.records.is_empty()
             && self.account_records.is_empty()
             && self.sweeps.is_empty()
+            && self.truncations.is_empty()
             && self.spent_utxos.is_empty()
             && self.new_utxos.is_empty()
             && self.instant_locks_for_non_final_records.is_empty()

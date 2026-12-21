@@ -152,6 +152,8 @@ struct StoreObserved {
     n_asset_locks: usize,
     n_asset_locks_removed: usize,
     n_sweeps: usize,
+    /// Chain truncations the round carries, verbatim.
+    truncations: Vec<super::ChainTruncation>,
     dashpay_payments: Option<PaymentOverlay>,
     dashpay_identity_payments: Option<PaymentOverlay>,
     rejected: bool,
@@ -163,6 +165,10 @@ struct StoreObserved {
 struct ProbePersister {
     obs: UnboundedSender<StoreObserved>,
     fail_once: Mutex<HashSet<WalletId>>,
+    /// Wallets whose NEXT `store()` fails as `Transient`. The probe does
+    /// not attest `store_transient_is_reissuable`, so this is a backend
+    /// that kept the failed round for its own retry.
+    fail_transiently_once: Mutex<HashSet<WalletId>>,
     panic_once: Mutex<HashSet<WalletId>>,
     block_until: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     blocked: Arc<AtomicBool>,
@@ -175,6 +181,7 @@ impl ProbePersister {
         Self {
             obs,
             fail_once: Mutex::new(HashSet::new()),
+            fail_transiently_once: Mutex::new(HashSet::new()),
             panic_once: Mutex::new(HashSet::new()),
             block_until: Mutex::new(None),
             blocked: Arc::new(AtomicBool::new(false)),
@@ -198,6 +205,9 @@ impl ProbePersister {
     }
     fn fail_next(&self, wallet_id: WalletId) {
         self.fail_once.lock().unwrap().insert(wallet_id);
+    }
+    fn fail_next_transiently(&self, wallet_id: WalletId) {
+        self.fail_transiently_once.lock().unwrap().insert(wallet_id);
     }
     fn panic_next(&self, wallet_id: WalletId) {
         self.panic_once.lock().unwrap().insert(wallet_id);
@@ -227,7 +237,12 @@ impl PlatformWalletPersistence for ProbePersister {
         if self.panic_once.lock().unwrap().remove(&wallet_id) {
             panic!("probe persister: store panicked for {wallet_id:?}");
         }
-        let rejected = self.fail_once.lock().unwrap().remove(&wallet_id);
+        let kept_for_retry = self
+            .fail_transiently_once
+            .lock()
+            .unwrap()
+            .remove(&wallet_id);
+        let rejected = self.fail_once.lock().unwrap().remove(&wallet_id) || kept_for_retry;
         let _ = self.obs.send(StoreObserved {
             wallet_id,
             synced_height: core.and_then(|c| c.synced_height),
@@ -244,6 +259,7 @@ impl PlatformWalletPersistence for ProbePersister {
                 .map(|a| a.removed.len())
                 .unwrap_or(0),
             n_sweeps: core.map(|c| c.sweeps.len()).unwrap_or(0),
+            truncations: core.map(|c| c.truncations.clone()).unwrap_or_default(),
             dashpay_payments: changeset.dashpay_payments_overlay.clone(),
             dashpay_identity_payments: changeset.identities.as_ref().map(|ids| {
                 ids.identities
@@ -253,7 +269,12 @@ impl PlatformWalletPersistence for ProbePersister {
             }),
             rejected,
         });
-        if rejected {
+        if kept_for_retry {
+            Err(PersistenceError::backend_with_kind(
+                crate::changeset::traits::PersistenceErrorKind::Transient,
+                "probe: forced transient store failure",
+            ))
+        } else if rejected {
             Err(PersistenceError::backend("probe: forced store rejection"))
         } else {
             Ok(())
@@ -506,6 +527,27 @@ async fn advances_from_before_a_chain_truncation_are_dropped_after_the_new_branc
     let mut fresh = project(&manager, &durable, &mut receiver, 2).await;
     super::drop_watermarks_above_the_live_cursor(&manager, &mut fresh).await;
     assert_eq!(fresh[&wallet_id].core.synced_height, Some(1_002));
+}
+
+/// A contact rewind that runs while the fork's `ChainTruncated` is still
+/// queued, followed by a rescan that climbs past the fork, leaves the
+/// truncation's checkpoint looking current by epoch and height. Storing
+/// it would put the durable cursor at the fork above the rescan's rows
+/// still in the channel, so the barrier drops it and keeps the truncation.
+#[tokio::test]
+async fn should_drop_a_queued_truncation_checkpoint_a_later_rewind_overtook() {
+    let (manager, mut receiver, wallet_id) = engine_wallet(0).await;
+    let durable = super::DurableCursors::default();
+    engine_advance(&manager, wallet_id, 1_000).await;
+    project(&manager, &durable, &mut receiver, 1).await;
+    follow_fork(&manager, wallet_id, 1_000, 900).await; // queued
+    rewind(&manager, wallet_id, 100).await;
+    engine_advance(&manager, wallet_id, 1_100).await; // the rescan climbs past the fork
+
+    let mut batch = project(&manager, &durable, &mut receiver, 1).await;
+    super::drop_watermarks_above_the_live_cursor(&manager, &mut batch).await;
+    assert_eq!(batch[&wallet_id].core.synced_height, None);
+    assert_eq!(batch[&wallet_id].core.truncations.len(), 1);
 }
 
 #[tokio::test]
@@ -1340,6 +1382,237 @@ async fn a_coalesced_sweep_and_watermark_never_commits_the_height() {
     handle.await.unwrap();
 }
 
+/// Height of the last block the truncations in this module keep.
+const FORK_HEIGHT: u32 = 30;
+
+fn truncated_event(wallet_id: WalletId) -> WalletEvent {
+    WalletEvent::ChainTruncated {
+        wallet_id,
+        height: FORK_HEIGHT,
+        txids: vec![dashcore::Txid::from_byte_array([0x61; 32])],
+        unconfirmed_txids: Vec::new(),
+        restored_outpoints: Vec::new(),
+        balance: WalletCoreBalance::default(),
+        account_balances: BTreeMap::new(),
+    }
+}
+
+/// The next round the probe sees, or a failed test instead of a hang.
+async fn next_store(
+    obs_rx: &mut tokio::sync::mpsc::UnboundedReceiver<StoreObserved>,
+) -> StoreObserved {
+    tokio::time::timeout(std::time::Duration::from_secs(5), obs_rx.recv())
+        .await
+        .expect("a round must reach store() within the timeout")
+        .expect("a round must reach store()")
+}
+
+/// A persister that never attested `CORE_CHAIN_TRUNCATION` is not handed
+/// one, and — unlike an unattested sweep — is not faulted for it: nothing
+/// replays a truncation, so freezing its watermark would recover nothing.
+#[tokio::test]
+async fn should_withhold_a_truncation_from_a_persister_that_cannot_apply_it() {
+    let manager = test_manager();
+    let wallet_id = insert_test_wallet(&manager).await;
+    let (tx, rx) = unbounded_channel::<WalletEvent>();
+    let (obs_tx, mut obs_rx) = unbounded_channel();
+    let persister = Arc::new(ProbePersister::new(obs_tx));
+    let sync_fault = Arc::new(AtomicBool::new(false));
+    let cancel = CancellationToken::new();
+    let handle = tokio::spawn(run_wallet_event_adapter(
+        Arc::clone(&manager),
+        Arc::downgrade(&persister),
+        rx,
+        Arc::clone(&sync_fault),
+        Arc::default(),
+        cancel.clone(),
+    ));
+
+    tx.send(truncated_event(wallet_id)).unwrap();
+    emit_advance(&manager, &tx, wallet_id, FORK_HEIGHT + 5).await;
+    let mut seen = Vec::new();
+    while seen
+        .iter()
+        .all(|round: &StoreObserved| round.synced_height.is_none())
+    {
+        seen.push(next_store(&mut obs_rx).await);
+    }
+
+    assert!(
+        seen.iter().all(|round| round.truncations.is_empty()),
+        "a persister that cannot apply a truncation must not be handed one"
+    );
+    assert_eq!(
+        seen.last().and_then(|round| round.synced_height),
+        Some(FORK_HEIGHT + 5),
+        "the rest of the stream keeps persisting, watermark included"
+    );
+    assert!(!sync_fault.load(Ordering::Relaxed));
+
+    cancel.cancel();
+    drop(tx);
+    handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn should_keep_a_truncation_checkpoint_at_or_below_the_live_cursor() {
+    for live in [10, FORK_HEIGHT + 20] {
+        let (manager, _, wallet_id) = engine_wallet(live).await;
+        let mut batch = BTreeMap::new();
+        super::project_event_into_batch(
+            &manager,
+            &Arc::default(),
+            &truncated_event(wallet_id),
+            &mut batch,
+        )
+        .await;
+        assert_eq!(
+            batch[&wallet_id].core.synced_height,
+            Some(live.min(FORK_HEIGHT))
+        );
+        assert!(!batch[&wallet_id].core.synced_height_is_rewind);
+    }
+}
+
+#[tokio::test]
+async fn should_drop_a_truncation_checkpoint_after_a_later_contact_rewind() {
+    let (manager, _, wallet_id) = engine_wallet(FORK_HEIGHT + 20).await;
+    let mut batch = BTreeMap::new();
+    super::project_event_into_batch(
+        &manager,
+        &Arc::default(),
+        &truncated_event(wallet_id),
+        &mut batch,
+    )
+    .await;
+    assert_eq!(batch[&wallet_id].core.synced_height, Some(FORK_HEIGHT));
+    rewind(&manager, wallet_id, 10).await;
+    engine_advance(&manager, wallet_id, FORK_HEIGHT + 20).await;
+    super::drop_watermarks_above_the_live_cursor(&manager, &mut batch).await;
+    assert_eq!(batch[&wallet_id].core.synced_height, None);
+    assert_eq!(batch[&wallet_id].core.truncations.len(), 1);
+}
+
+#[tokio::test]
+async fn should_hand_a_truncation_to_a_persister_that_attests_it() {
+    let wallet_id = [32u8; 32];
+    let (tx, rx) = unbounded_channel::<WalletEvent>();
+    let (obs_tx, mut obs_rx) = unbounded_channel();
+    let persister = Arc::new(ProbePersister::with_capabilities(
+        obs_tx,
+        crate::changeset::PersistenceCapabilities::CORE_CHAIN_TRUNCATION,
+    ));
+    let cancel = CancellationToken::new();
+    let handle = tokio::spawn(run_wallet_event_adapter(
+        test_manager(),
+        Arc::downgrade(&persister),
+        rx,
+        Arc::new(AtomicBool::new(false)),
+        Arc::default(),
+        cancel.clone(),
+    ));
+
+    tx.send(truncated_event(wallet_id)).unwrap();
+    let round = next_store(&mut obs_rx).await;
+
+    assert_eq!(round.truncations.len(), 1);
+    assert_eq!(round.truncations[0].height, FORK_HEIGHT);
+
+    cancel.cancel();
+    drop(tx);
+    handle.await.unwrap();
+}
+
+/// A rejected round leaves the store on the replaced branch, and no scan
+/// reports a truncation twice. So the adapter offers it again, ahead of
+/// whatever the wallet's next round carries, until a store accepts it.
+#[tokio::test]
+async fn should_offer_a_rejected_truncation_again_with_the_next_round() {
+    let wallet_id = [33u8; 32];
+    let (tx, rx) = unbounded_channel::<WalletEvent>();
+    let (obs_tx, mut obs_rx) = unbounded_channel();
+    let persister = Arc::new(ProbePersister::with_capabilities(
+        obs_tx,
+        crate::changeset::PersistenceCapabilities::CORE_CHAIN_TRUNCATION,
+    ));
+    persister.fail_next(wallet_id);
+    let cancel = CancellationToken::new();
+    let handle = tokio::spawn(run_wallet_event_adapter(
+        test_manager(),
+        Arc::downgrade(&persister),
+        rx,
+        Arc::new(AtomicBool::new(false)),
+        Arc::default(),
+        cancel.clone(),
+    ));
+
+    tx.send(truncated_event(wallet_id)).unwrap();
+    let rejected = next_store(&mut obs_rx).await;
+    assert!(rejected.rejected);
+    assert_eq!(rejected.truncations.len(), 1);
+
+    tx.send(block_processed_event(wallet_id, FORK_HEIGHT + 1))
+        .unwrap();
+    let retried = next_store(&mut obs_rx).await;
+    assert!(!retried.rejected);
+    assert_eq!(
+        retried.truncations, rejected.truncations,
+        "the unapplied truncation rides the wallet's next round"
+    );
+    assert_eq!(retried.last_processed_height, Some(FORK_HEIGHT + 1));
+
+    tx.send(block_processed_event(wallet_id, FORK_HEIGHT + 2))
+        .unwrap();
+    let after = next_store(&mut obs_rx).await;
+    assert!(
+        after.truncations.is_empty(),
+        "an accepted truncation is not offered a third time"
+    );
+
+    cancel.cancel();
+    drop(tx);
+    handle.await.unwrap();
+}
+
+/// A backend that fails `Transient` without attesting
+/// `store_transient_is_reissuable` kept the round and retries it itself.
+/// A second copy from the adapter would land after what that round
+/// stored behind the truncation, and cut it away.
+#[tokio::test]
+async fn should_not_offer_a_truncation_again_to_a_persister_that_kept_the_failed_round() {
+    let wallet_id = [34u8; 32];
+    let (tx, rx) = unbounded_channel::<WalletEvent>();
+    let (obs_tx, mut obs_rx) = unbounded_channel();
+    let persister = Arc::new(ProbePersister::with_capabilities(
+        obs_tx,
+        crate::changeset::PersistenceCapabilities::CORE_CHAIN_TRUNCATION,
+    ));
+    persister.fail_next_transiently(wallet_id);
+    let cancel = CancellationToken::new();
+    let handle = tokio::spawn(run_wallet_event_adapter(
+        test_manager(),
+        Arc::downgrade(&persister),
+        rx,
+        Arc::new(AtomicBool::new(false)),
+        Arc::default(),
+        cancel.clone(),
+    ));
+
+    tx.send(truncated_event(wallet_id)).unwrap();
+    let kept = next_store(&mut obs_rx).await;
+    assert!(kept.rejected);
+    assert_eq!(kept.truncations.len(), 1);
+
+    tx.send(block_processed_event(wallet_id, FORK_HEIGHT + 1))
+        .unwrap();
+    let next = next_store(&mut obs_rx).await;
+    assert!(next.truncations.is_empty());
+
+    cancel.cancel();
+    drop(tx);
+    handle.await.unwrap();
+}
+
 #[tokio::test]
 async fn sweep_with_declared_capability_does_not_freeze() {
     let manager = test_manager();
@@ -1954,6 +2227,339 @@ fn a_verdict_reaches_a_persister_that_attests_dashpay_payments() {
     assert_eq!(diag.faulted, 0);
 }
 
+/// A fork is reported once, so the payment it returns to pending is
+/// decided once. When the store rejects that round the truncation is
+/// offered again; the payment row has to come with it, or the store
+/// keeps a confirmed payment for a transaction no block holds.
+#[test]
+fn should_offer_the_payment_a_rejected_truncation_returned_to_pending_again() {
+    use crate::changeset::PersistenceCapabilities;
+    use crate::wallet::identity::PaymentStatus;
+    let wallet_id = [0x35u8; 32];
+    let (obs_tx, mut obs_rx) = unbounded_channel();
+    let persister = ProbePersister::with_capabilities(
+        obs_tx,
+        PersistenceCapabilities::CORE_CHAIN_TRUNCATION
+            .union(PersistenceCapabilities::DASHPAY_PAYMENTS),
+    );
+    persister.fail_next(wallet_id);
+    let sync_fault = AtomicBool::new(false);
+    let mut fault = AdapterFaultState::default();
+    let freeze_logged = AtomicBool::new(false);
+    let truncation = super::ChainTruncation {
+        height: 600,
+        txids: Vec::new(),
+        unconfirmed_txids: Vec::new(),
+        restored_outpoints: Vec::new(),
+    };
+
+    let mut rejected_round = BTreeMap::new();
+    rejected_round.insert(
+        wallet_id,
+        WalletBatch {
+            core: CoreChangeSet {
+                truncations: vec![truncation.clone()],
+                ..CoreChangeSet::default()
+            },
+            asset_locks: AssetLockChangeSet::default(),
+            payments: one_verdict_overlay(PaymentStatus::Pending),
+            advance_epoch: None,
+        },
+    );
+    commit_batch(
+        &persister,
+        rejected_round,
+        1,
+        &mut fault,
+        &sync_fault,
+        &freeze_logged,
+        &mut Vec::new(),
+    );
+    assert!(
+        obs_rx
+            .try_recv()
+            .expect("the round reaches store()")
+            .rejected
+    );
+
+    commit_batch(
+        &persister,
+        one_wallet_batch(wallet_id, watermark_with_rows(700, 700)),
+        2,
+        &mut fault,
+        &sync_fault,
+        &freeze_logged,
+        &mut Vec::new(),
+    );
+    let retried = obs_rx.try_recv().expect("the next round reaches store()");
+    assert_eq!(retried.truncations, vec![truncation]);
+    assert_eq!(
+        retried.dashpay_payments,
+        Some(one_verdict_overlay(PaymentStatus::Pending)),
+        "the payment the truncation returned to pending rides the retry"
+    );
+
+    commit_batch(
+        &persister,
+        one_wallet_batch(wallet_id, watermark_with_rows(701, 701)),
+        3,
+        &mut fault,
+        &sync_fault,
+        &freeze_logged,
+        &mut Vec::new(),
+    );
+    let after = obs_rx.try_recv().expect("the third round reaches store()");
+    assert_eq!(
+        after.dashpay_payments, None,
+        "a row a store accepted is not offered again"
+    );
+}
+
+/// What the store sees on the round after one it rejected, when the
+/// rejected round carried `rejected` and the next one carries `next`.
+fn payments_stored_after_a_rejected_round(
+    rejected: super::PaymentOverlay,
+    next: super::PaymentOverlay,
+) -> Option<super::PaymentOverlay> {
+    let wallet_id = [0x36u8; 32];
+    let (obs_tx, mut obs_rx) = unbounded_channel();
+    let persister = ProbePersister::with_capabilities(
+        obs_tx,
+        crate::changeset::PersistenceCapabilities::DASHPAY_PAYMENTS,
+    );
+    persister.fail_next(wallet_id);
+    let sync_fault = AtomicBool::new(false);
+    let mut fault = AdapterFaultState::default();
+    let freeze_logged = AtomicBool::new(false);
+
+    for (seq, payments) in [(1, rejected), (2, next)] {
+        let mut batch = BTreeMap::new();
+        batch.insert(
+            wallet_id,
+            WalletBatch {
+                core: watermark_with_rows(700 + seq as u32, 700 + seq as u32),
+                asset_locks: AssetLockChangeSet::default(),
+                advance_epoch: None,
+                payments,
+            },
+        );
+        commit_batch(
+            &persister,
+            batch,
+            seq,
+            &mut fault,
+            &sync_fault,
+            &freeze_logged,
+            &mut Vec::new(),
+        );
+    }
+    assert!(obs_rx.try_recv().expect("the first round").rejected);
+    obs_rx
+        .try_recv()
+        .expect("the second round")
+        .dashpay_payments
+}
+
+/// What the store sees over three rounds when the first is refused for
+/// good and carries a truncation with the payment it returned to
+/// pending, and the second is refused the way `second` says.
+fn rounds_after_a_refused_reversal(second: fn(&ProbePersister, WalletId)) -> Vec<StoreObserved> {
+    use crate::changeset::PersistenceCapabilities;
+    use crate::wallet::identity::PaymentStatus;
+    let wallet_id = [0x37u8; 32];
+    let (obs_tx, mut obs_rx) = unbounded_channel();
+    let persister = ProbePersister::with_capabilities(
+        obs_tx,
+        PersistenceCapabilities::CORE_CHAIN_TRUNCATION
+            .union(PersistenceCapabilities::DASHPAY_PAYMENTS),
+    );
+    let sync_fault = AtomicBool::new(false);
+    let mut fault = AdapterFaultState::default();
+    let freeze_logged = AtomicBool::new(false);
+
+    let mut stored = Vec::new();
+    for seq in 0..3usize {
+        let mut core = watermark_with_rows(700 + seq as u32, 700 + seq as u32);
+        let mut payments = super::PaymentOverlay::default();
+        match seq {
+            0 => {
+                core.truncations = vec![super::ChainTruncation {
+                    height: 600,
+                    txids: Vec::new(),
+                    unconfirmed_txids: Vec::new(),
+                    restored_outpoints: Vec::new(),
+                }];
+                payments = one_verdict_overlay(PaymentStatus::Pending);
+                persister.fail_next(wallet_id);
+            }
+            1 => second(&persister, wallet_id),
+            _ => {}
+        }
+        let mut batch = BTreeMap::new();
+        batch.insert(
+            wallet_id,
+            WalletBatch {
+                core,
+                asset_locks: AssetLockChangeSet::default(),
+                advance_epoch: None,
+                payments,
+            },
+        );
+        commit_batch(
+            &persister,
+            batch,
+            seq,
+            &mut fault,
+            &sync_fault,
+            &freeze_logged,
+            &mut Vec::new(),
+        );
+        stored.push(obs_rx.try_recv().expect("the round reaches store()"));
+    }
+    assert!(stored[0].rejected && stored[1].rejected);
+    assert_eq!(
+        stored[1].dashpay_payments,
+        Some(one_verdict_overlay(PaymentStatus::Pending)),
+        "the second round carries the row the first one could not store"
+    );
+    stored
+}
+
+/// A store can refuse a carried row for good — its identity was removed
+/// while the row waited. Offered again with every round, the row would
+/// take each of them down, the truncation with it.
+#[test]
+fn should_stop_offering_a_carried_reversal_the_store_refuses_for_good() {
+    let stored = rounds_after_a_refused_reversal(|persister, wallet_id| {
+        persister.fail_next(wallet_id);
+    });
+
+    let third = &stored[2];
+    assert!(!third.rejected, "the round after the refusal goes through");
+    assert_eq!(
+        third.dashpay_payments, None,
+        "a row refused for good is not offered a third time"
+    );
+    assert_eq!(
+        third.truncations, stored[0].truncations,
+        "and the truncation it rode with is applied"
+    );
+}
+
+/// The round that gives a carried row up can hold a reversal of its
+/// own, from a second fork. That one has been refused once, not twice,
+/// and nothing reports its fork again either.
+#[test]
+fn should_keep_a_fresh_reversal_when_a_carried_one_is_given_up() {
+    use crate::wallet::identity::{PaymentEntry, PaymentStatus};
+    let wallet_id = [0x38u8; 32];
+    let (obs_tx, mut obs_rx) = unbounded_channel();
+    let persister = ProbePersister::with_capabilities(
+        obs_tx,
+        crate::changeset::PersistenceCapabilities::DASHPAY_PAYMENTS,
+    );
+    let sync_fault = AtomicBool::new(false);
+    let mut fault = AdapterFaultState::default();
+    let freeze_logged = AtomicBool::new(false);
+    let fresh = super::PaymentOverlay::from([(
+        Identifier::from([0xCC; 32]),
+        BTreeMap::from([(
+            "cafe".to_string(),
+            PaymentEntry::new_sent(Identifier::from([0xDD; 32]), 70_000, None),
+        )]),
+    )]);
+
+    let rounds = [
+        (one_verdict_overlay(PaymentStatus::Pending), true),
+        (fresh.clone(), true),
+        (super::PaymentOverlay::default(), false),
+    ];
+    let mut stored = Vec::new();
+    for (seq, (payments, refused)) in rounds.into_iter().enumerate() {
+        if refused {
+            persister.fail_next(wallet_id);
+        }
+        let mut batch = BTreeMap::new();
+        batch.insert(
+            wallet_id,
+            WalletBatch {
+                core: watermark_with_rows(700 + seq as u32, 700 + seq as u32),
+                asset_locks: AssetLockChangeSet::default(),
+                advance_epoch: None,
+                payments,
+            },
+        );
+        commit_batch(
+            &persister,
+            batch,
+            seq,
+            &mut fault,
+            &sync_fault,
+            &freeze_logged,
+            &mut Vec::new(),
+        );
+        stored.push(obs_rx.try_recv().expect("the round reaches store()"));
+    }
+
+    assert_eq!(
+        stored[1].dashpay_payments.as_ref().map(BTreeMap::len),
+        Some(2),
+        "the refused round held the carried row and its own"
+    );
+    assert_eq!(
+        stored[2].dashpay_payments,
+        Some(fresh),
+        "its own row is offered again, the carried one is not"
+    );
+}
+
+/// A store that is merely busy has said nothing about the row, so it is
+/// offered until a store answers.
+#[test]
+fn should_keep_offering_a_carried_reversal_through_a_transient_failure() {
+    use crate::wallet::identity::PaymentStatus;
+    let stored = rounds_after_a_refused_reversal(|persister, wallet_id| {
+        persister.fail_next_transiently(wallet_id);
+    });
+
+    assert_eq!(
+        stored[2].dashpay_payments,
+        Some(one_verdict_overlay(PaymentStatus::Pending)),
+    );
+}
+
+/// A swept or confirmed payment of a rejected round is re-derived by the
+/// scan the frozen watermark forces at the next start, so it is not
+/// carried: only the verdict nothing reports twice is.
+#[test]
+fn should_not_offer_a_verdict_the_next_scan_re_derives_again() {
+    use crate::wallet::identity::PaymentStatus;
+    for status in [PaymentStatus::Failed, PaymentStatus::Confirmed] {
+        assert_eq!(
+            payments_stored_after_a_rejected_round(
+                one_verdict_overlay(status),
+                super::PaymentOverlay::default(),
+            ),
+            None,
+            "{status:?}"
+        );
+    }
+}
+
+/// The payment was mined again before the retry: the round that says so
+/// is the newer word on the row.
+#[test]
+fn should_store_the_newer_verdict_over_a_carried_return_to_pending() {
+    use crate::wallet::identity::PaymentStatus;
+    assert_eq!(
+        payments_stored_after_a_rejected_round(
+            one_verdict_overlay(PaymentStatus::Pending),
+            one_verdict_overlay(PaymentStatus::Confirmed),
+        ),
+        Some(one_verdict_overlay(PaymentStatus::Confirmed)),
+    );
+}
+
 #[test]
 fn a_verdict_is_withheld_from_a_persister_without_dashpay_payments() {
     let wallet_id = [0x32u8; 32];
@@ -2075,6 +2681,7 @@ fn undeclared_sweep_capability_reports_the_watermark_as_frozen_not_rejected() {
         superseded_by: dashcore::Txid::from_byte_array([0x62; 32]),
         winner_mined_height: Some(590),
         released_outpoints: vec![],
+        winner_dropped: false,
     }];
     let diag = commit_batch(
         &persister,

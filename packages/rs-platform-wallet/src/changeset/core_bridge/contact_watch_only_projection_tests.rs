@@ -1520,6 +1520,39 @@ async fn should_drop_the_lock_when_any_slice_is_chain_locked() {
     }
 }
 
+/// A detection that arrived with its lock and is drained after a chain
+/// lock finalized the transaction stores no lock, as the lock event's
+/// own path does.
+#[tokio::test]
+async fn should_store_no_lock_from_a_detection_drained_after_a_chain_lock() {
+    let (ctx, spend) = dual_account_mempool_spend().await;
+    let txid = spend.txid();
+    let mut info = platform_info(ctx.managed_wallet);
+    let mut detected = info
+        .core_wallet
+        .accounts
+        .all_accounts()
+        .into_iter()
+        .find_map(|account| account.transactions().get(&txid).cloned())
+        .expect("a held slice");
+    detected.update_context(TransactionContext::InstantSend(InstantLock::default()));
+    set_slice_context(&mut info, fixtures::BIP44, &txid, in_chain_locked_block(2));
+    let mut wm = WalletManager::<PlatformWalletInfo>::new(dashcore::Network::Testnet);
+    let wallet_id = wm.insert_wallet(ctx.wallet, info).expect("insert wallet");
+    let event = WalletEvent::TransactionDetected {
+        wallet_id,
+        record: Box::new(detected),
+        balance: WalletCoreBalance::default(),
+        account_balances: BTreeMap::new(),
+        addresses_derived: Vec::new(),
+        locked_outpoints: Vec::new(),
+    };
+
+    let cs = build_core_changeset(&Arc::new(RwLock::new(wm)), &event).await;
+
+    assert!(cs.instant_locks_for_non_final_records.is_empty());
+}
+
 #[tokio::test]
 async fn should_not_re_emit_the_unconfirmed_sibling_of_a_chain_locked_slice() {
     let (ctx, spend) = dual_account_mempool_spend().await;

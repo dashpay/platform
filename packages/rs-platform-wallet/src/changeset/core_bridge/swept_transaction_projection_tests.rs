@@ -63,20 +63,33 @@ fn swept_releasing(txids: Vec<Txid>, released_outpoints: Vec<OutPoint>) -> Walle
 }
 
 #[tokio::test]
-async fn should_persist_nothing_for_a_chain_truncation() {
+async fn should_mirror_a_chain_truncation_to_the_persister() {
     let event = WalletEvent::ChainTruncated {
         wallet_id: WALLET_ID,
         height: WINNER_HEIGHT,
         txids: vec![txid(1)],
         unconfirmed_txids: vec![txid(2)],
-        restored_outpoints: Vec::new(),
+        restored_outpoints: vec![outpoint(3, 0)],
         balance: WalletCoreBalance::default(),
         account_balances: BTreeMap::new(),
     };
 
     let cs = build_core_changeset(&test_manager(), &event).await;
 
-    assert!(cs.is_empty());
+    assert_eq!(
+        cs.truncations,
+        vec![ChainTruncation {
+            height: WINNER_HEIGHT,
+            txids: vec![txid(1)],
+            unconfirmed_txids: vec![txid(2)],
+            restored_outpoints: vec![outpoint(3, 0)],
+        }]
+    );
+    assert!(cs.sweeps.is_empty(), "a truncation has no winner to name");
+    assert!(
+        !cs.is_empty_no_records(),
+        "the adapter must not skip the round"
+    );
 }
 
 #[tokio::test]
@@ -90,6 +103,7 @@ async fn sweep_names_the_dead_transactions_and_nothing_else() {
             superseded_by: txid(0xff),
             winner_mined_height: Some(WINNER_HEIGHT),
             released_outpoints: vec![],
+            winner_dropped: false,
         }]
     );
     // A wallet-relevant winner claims the inputs through its own

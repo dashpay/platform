@@ -271,9 +271,83 @@ async fn a_mempool_sighting_is_not_finality() {
     );
 }
 
+/// A truncation dropping the block of `removed`, keeping `unconfirmed`
+/// as InstantSend-locked mempool transactions.
+fn truncation_of(wallet_id: WalletId, removed: Vec<Txid>, unconfirmed: Vec<Txid>) -> WalletEvent {
+    WalletEvent::ChainTruncated {
+        wallet_id,
+        height: 1_499_000,
+        txids: removed,
+        unconfirmed_txids: unconfirmed,
+        restored_outpoints: Vec::new(),
+        balance: WalletCoreBalance::default(),
+        account_balances: BTreeMap::new(),
+    }
+}
+
+/// A payment shown `Confirmed` on the strength of a block the chain no
+/// longer has is not confirmed. It is not dead either — the transaction
+/// can be mined again — so it goes back to `Pending`, and the block that
+/// mines it again confirms it through the ordinary edge.
+#[tokio::test]
+async fn should_return_a_confirmed_sent_payment_to_pending_when_its_block_is_dropped() {
+    let (wallet_manager, wallet_id, txid) =
+        wallet_with_payment(PaymentDirection::Sent, PaymentStatus::Confirmed).await;
+    let event = truncation_of(wallet_id, vec![sent_transaction().txid()], Vec::new());
+
+    let overlay = sent_payment_verdicts(&wallet_manager, &event).await;
+
+    assert_eq!(only_row(&overlay, &txid).status, PaymentStatus::Pending);
+    assert_eq!(
+        stored_status(&wallet_manager, &wallet_id, &txid).await,
+        PaymentStatus::Pending
+    );
+
+    let mined_again =
+        sent_payment_verdicts(&wallet_manager, &chainlocked_reinstatement(wallet_id)).await;
+    assert_eq!(
+        only_row(&mined_again, &txid).status,
+        PaymentStatus::Confirmed
+    );
+}
+
+/// An InstantSend lock outlives the block: a kept transaction is still
+/// final for DashPay display, so its payment does not move.
+#[tokio::test]
+async fn should_keep_a_sent_payment_confirmed_when_its_dropped_block_left_it_instant_locked() {
+    let (wallet_manager, wallet_id, txid) =
+        wallet_with_payment(PaymentDirection::Sent, PaymentStatus::Confirmed).await;
+    let event = truncation_of(wallet_id, Vec::new(), vec![sent_transaction().txid()]);
+
+    let overlay = sent_payment_verdicts(&wallet_manager, &event).await;
+
+    assert!(overlay.is_empty());
+    assert_eq!(
+        stored_status(&wallet_manager, &wallet_id, &txid).await,
+        PaymentStatus::Confirmed
+    );
+}
+
+/// A sweep's verdict stands through a truncation: the wallet does not
+/// bring a swept transaction back when the block of its winner goes.
+#[tokio::test]
+async fn should_keep_a_failed_sent_payment_failed_when_a_block_is_dropped() {
+    let (wallet_manager, wallet_id, txid) =
+        wallet_with_payment(PaymentDirection::Sent, PaymentStatus::Failed).await;
+    let event = truncation_of(wallet_id, vec![sent_transaction().txid()], Vec::new());
+
+    let overlay = sent_payment_verdicts(&wallet_manager, &event).await;
+
+    assert!(overlay.is_empty());
+    assert_eq!(
+        stored_status(&wallet_manager, &wallet_id, &txid).await,
+        PaymentStatus::Failed
+    );
+}
+
 #[test]
-fn the_transition_table_admits_exactly_the_four_intended_edges() {
-    use SentPaymentEvidence::{Final, Swept};
+fn the_transition_table_admits_exactly_the_five_intended_edges() {
+    use SentPaymentEvidence::{Final, Swept, Unmined};
     let expected = [
         ((PaymentStatus::Pending, Swept), Some(PaymentStatus::Failed)),
         (
@@ -290,11 +364,17 @@ fn the_transition_table_admits_exactly_the_four_intended_edges() {
             Some(PaymentStatus::Confirmed),
         ),
         ((PaymentStatus::Confirmed, Final), None),
+        (
+            (PaymentStatus::Confirmed, Unmined),
+            Some(PaymentStatus::Pending),
+        ),
+        ((PaymentStatus::Pending, Unmined), None),
+        ((PaymentStatus::Failed, Unmined), None),
     ];
     for ((from, evidence), to) in expected {
         assert_eq!(next_sent_payment_status(from, evidence), to);
     }
-    assert_eq!(expected.iter().filter(|(_, to)| to.is_some()).count(), 4);
+    assert_eq!(expected.iter().filter(|(_, to)| to.is_some()).count(), 5);
 }
 
 #[test]

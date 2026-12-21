@@ -259,6 +259,18 @@ interface DocumentDao {
     )
     suspend fun deleteWalletSweptTombstonesByOutpoints(walletId: ByteArray, outpoints: List<ByteArray>)
 
+    /**
+     * Delete [walletId]'s ordinary claims made by one of [spendingTxids] —
+     * its spend-before-funding rows for transactions a chain truncation
+     * removed. Tombstones are not claims of the removed transaction and
+     * stay. Chunked by the caller.
+     */
+    @Query(
+        "DELETE FROM pending_inputs WHERE walletId = :walletId AND isSweptTombstone = 0 " +
+            "AND spendingTransactionTxid IN (:spendingTxids)",
+    )
+    suspend fun deleteWalletClaimsBySpenders(walletId: ByteArray, spendingTxids: List<ByteArray>)
+
     /** Bulk insert of freshly minted tombstones; Room binds one row at a time. */
     @Insert
     suspend fun insertPendingInputs(rows: List<PendingInputEntity>)
@@ -293,6 +305,25 @@ interface DocumentDao {
             "AND winnerMinedHeight IS NOT NULL AND winnerMinedHeight <= :boundary",
     )
     suspend fun collectFinalizedSweptTombstones(walletId: ByteArray, boundary: Int)
+
+    /**
+     * Delete [walletId]'s swept tombstones whose winner was mined above
+     * [height]: a fork that dropped the winner's block takes the hold with
+     * it. Unstamped holds (an InstantSend-locked winner) stay.
+     */
+    @Query(
+        "DELETE FROM pending_inputs " +
+            "WHERE walletId = :walletId AND isSweptTombstone = 1 " +
+            "AND winnerMinedHeight IS NOT NULL AND winnerMinedHeight > :height",
+    )
+    suspend fun deleteWalletSweptTombstonesAbove(walletId: ByteArray, height: Int)
+
+    /** Delete [walletId]'s swept tombstones whose spender is [winner]. */
+    @Query(
+        "DELETE FROM pending_inputs " +
+            "WHERE walletId = :walletId AND isSweptTombstone = 1 AND spendingTxid = :winner",
+    )
+    suspend fun deleteWalletSweptTombstonesSpentBy(walletId: ByteArray, winner: ByteArray)
 
     @Upsert
     suspend fun upsertPendingInput(pendingInput: PendingInputEntity)
