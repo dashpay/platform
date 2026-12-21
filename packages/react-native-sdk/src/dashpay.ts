@@ -372,7 +372,9 @@ export function updateProfile(
 
 /**
  * Refreshes the cached profile of every identity of the wallet from the
- * network and returns how many have a profile there.
+ * network and returns how many have a profile there, whether or not a cached
+ * profile changed. Rejects when the profiles cannot be fetched, leaving every
+ * cached profile as it was.
  * iOS: `ManagedPlatformWallet.syncDashPayProfiles()`.
  * Android: `dashpay.syncProfiles()`.
  */
