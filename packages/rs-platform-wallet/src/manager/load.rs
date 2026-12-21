@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::changeset::{
     funding_txids, history_accounting, AccountAddressPoolEntry, ClientStartState,
-    ClientWalletStartState, PersistenceCapabilities, PlatformWalletPersistence,
+    ClientWalletStartState, PersistenceCapabilities, PlatformWalletPersistence, UnaccountedHistory,
 };
 use crate::error::PlatformWalletError;
 use crate::wallet::address_pool_restore::{restore_address_rows, GapRows};
@@ -565,15 +565,19 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// [`PlatformWalletPersistence::load_core_history_for_accounting`]).
     /// Nothing is written unless every step succeeds, so a failed backfill
     /// simply runs again at the next load. A transaction whose wallet-signed
-    /// input cannot be resolved yet gets no row and keeps the backfill open
-    /// (no completion marker), so the next load retries it.
+    /// input cannot be resolved yet, or whose stored body does not decode,
+    /// gets no row and keeps the backfill open (no completion marker), so
+    /// the next load retries it.
     async fn backfill_history_accounting(&self, wallet_id: WalletId) {
         let persister = Arc::clone(&self.persister);
-        let unaccounted =
+        let (unaccounted, undecodable) =
             match run_blocking_load(move || persister.load_core_history_for_accounting(wallet_id))
                 .await
             {
-                Ok(Some(unaccounted)) => unaccounted,
+                Ok(Some(UnaccountedHistory {
+                    transactions,
+                    undecodable,
+                })) => (transactions, undecodable),
                 Ok(None) => return,
                 Err(e) => {
                     tracing::warn!(
@@ -623,8 +627,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             };
             history_accounting(&info.core_wallet, &unaccounted, &funding)
         };
-        let complete = accounted.is_complete();
-        if !complete {
+        if !accounted.is_complete() {
             tracing::info!(
                 wallet_id = %hex::encode(wallet_id),
                 unresolved = accounted.unresolved.len(),
@@ -632,6 +635,15 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                  transaction is unavailable; leaving them unaccounted for the next load"
             );
         }
+        if undecodable > 0 {
+            tracing::info!(
+                wallet_id = %hex::encode(wallet_id),
+                undecodable,
+                "load: some stored transactions have no readable body yet; \
+                 leaving them unaccounted for the next load"
+            );
+        }
+        let complete = accounted.is_complete() && undecodable == 0;
         let rows = accounted.rows;
         let persister = Arc::clone(&self.persister);
         let count = rows.len();

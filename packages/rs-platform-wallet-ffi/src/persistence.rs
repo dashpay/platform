@@ -34,7 +34,7 @@ use platform_wallet::changeset::{
     ContactChangeSet, ListedCoreTxid, PersistenceCapabilities, PersistenceError,
     PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence,
     PrivateContactRequestsPosition, ProviderKeyAccountEntry, ProviderKeyExtendedPubKey,
-    WalletAccounting, PERSISTENCE_CAPABILITIES_VERSION,
+    UnaccountedHistory, WalletAccounting, PERSISTENCE_CAPABILITIES_VERSION,
 };
 use platform_wallet::manager::{restore_account_address_pools, AddressPoolRestoreStats};
 use platform_wallet::wallet::asset_lock::restored_record::held_output_details;
@@ -2976,7 +2976,7 @@ impl PlatformWalletPersistence for FFIPersister {
     fn load_core_history_for_accounting(
         &self,
         wallet_id: WalletId,
-    ) -> Result<Option<Vec<dashcore::Transaction>>, PersistenceError> {
+    ) -> Result<Option<UnaccountedHistory>, PersistenceError> {
         // A backfill that could not be stored or completed, or not as one
         // round, is not worth reading.
         let (Some(load), Some(free), Some(_), Some(_), Some(_), Some(_)) = (
@@ -3014,23 +3014,42 @@ impl PlatformWalletPersistence for FFIPersister {
                  but handed over no array"
             )));
         }
-        let mut out = Vec::with_capacity(count);
+        // `from_raw_parts` requires the array's byte length to fit in
+        // `isize::MAX`; an implausible host count is a broken answer, not
+        // something to slice (or to preallocate for).
+        let fits = count
+            .checked_mul(std::mem::size_of::<CoreHistoryTransactionFFI>())
+            .is_some_and(|byte_len| byte_len <= isize::MAX as usize);
+        if !fits {
+            unsafe { free(self.callbacks.context, rows_ptr, count) };
+            return Err(PersistenceError::backend(format!(
+                "on_load_core_history_for_accounting_fn reported {count} transactions, \
+                 more than an array can hold"
+            )));
+        }
+        let mut unaccounted = UnaccountedHistory::default();
         if !rows_ptr.is_null() && count > 0 {
+            // SAFETY: the host lends `count` rows at `rows_ptr` until `free`
+            // below, and `count` is checked above to be a valid slice length.
             let rows = unsafe { slice::from_raw_parts(rows_ptr, count) };
             for row in rows {
                 let bytes = unsafe { slice_from_raw(row.tx_bytes, row.tx_bytes_len) };
                 match dashcore::consensus::encode::deserialize::<dashcore::Transaction>(bytes) {
-                    Ok(transaction) => out.push(transaction),
-                    // One undecodable row only goes without accounting.
-                    Err(e) => tracing::warn!(
-                        error = %e,
-                        "load: skipping an undecodable stored transaction in the accounting backfill"
-                    ),
+                    Ok(transaction) => unaccounted.transactions.push(transaction),
+                    // Counted, so the backfill stays open until the body
+                    // decodes (a stub can receive its body later).
+                    Err(e) => {
+                        tracing::warn!(
+                            error = %e,
+                            "load: an undecodable stored transaction keeps the accounting backfill open"
+                        );
+                        unaccounted.undecodable += 1;
+                    }
                 }
             }
         }
         unsafe { free(self.callbacks.context, rows_ptr, count) };
-        Ok((!backfilled).then_some(out))
+        Ok((!backfilled).then_some(unaccounted))
     }
 
     /// The backfill's rows and, when `complete`, its completion marker, as
@@ -3158,7 +3177,7 @@ impl PlatformWalletPersistence for FFIPersister {
         if rows_ptr.is_null() && count > 0 {
             unsafe { free(self.callbacks.context, rows_ptr, count) };
             return Err(PersistenceError::backend(format!(
-                "on_load_core_history_for_accounting_fn reported {count} transactions \
+                "on_load_tracked_masternodes_fn reported {count} tracked masternodes \
                  but handed over no array"
             )));
         }
@@ -13065,7 +13084,9 @@ mod tests {
             fee: Some(250),
         };
 
-        // Not yet backfilled: the decodable bodies come back, the loan is returned.
+        // Not yet backfilled: the decodable bodies come back, the
+        // undecodable one is counted (it keeps the backfill open), and the
+        // loan is returned.
         let host = make_host(false, false);
         let persister = persister_for(&host, extensions);
         let unaccounted = persister
@@ -13073,9 +13094,14 @@ mod tests {
             .expect("history read must succeed")
             .expect("not backfilled yet");
         assert_eq!(
-            unaccounted.iter().map(|tx| tx.txid()).collect::<Vec<_>>(),
+            unaccounted
+                .transactions
+                .iter()
+                .map(|tx| tx.txid())
+                .collect::<Vec<_>>(),
             vec![first.txid(), second.txid()]
         );
+        assert_eq!(unaccounted.undecodable, 1);
         assert_eq!(*host.frees.lock().unwrap(), 1);
 
         // Rows and marker commit in one round.
@@ -13160,6 +13186,15 @@ mod tests {
         let mut host = make_host(false, false);
         host.rows.clear();
         host.claimed_count = Some(3);
+        assert!(persister_for(&host, extensions)
+            .load_core_history_for_accounting([1; 32])
+            .is_err());
+        assert_eq!(*host.frees.lock().unwrap(), 1, "the loan is still returned");
+
+        // A count too large for any array is a broken answer: it is neither
+        // sliced nor preallocated for, and the loan is still returned.
+        let mut host = make_host(false, false);
+        host.claimed_count = Some(usize::MAX);
         assert!(persister_for(&host, extensions)
             .load_core_history_for_accounting([1; 32])
             .is_err());

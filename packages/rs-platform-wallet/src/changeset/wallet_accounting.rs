@@ -124,17 +124,23 @@ pub(crate) fn apply_wallet_accounting(record: &mut TransactionRecord) {
 /// a payment funded from two accounts of the wallet has a fee only once
 /// folded.
 pub fn wallet_fee(record: &TransactionRecord) -> Option<u64> {
+    fee_of_wallet_funded(&record.transaction, &funded_inputs(record))
+}
+
+/// The value of each input of `record`'s transaction the wallet funded, one
+/// per input index: a repeated detail cannot stand in for an input the
+/// wallet did not fund, and a detail naming no input of the transaction is
+/// dropped. Every path that reads a record's inputs goes through it, so the
+/// net amount and the fee agree on what the wallet paid.
+fn funded_inputs(record: &TransactionRecord) -> Vec<u64> {
     let inputs = record.transaction.input.len();
-    // One value per input index the wallet funded, so a repeated detail
-    // cannot stand in for an input it did not fund.
     let funded: BTreeMap<u32, u64> = record
         .input_details
         .iter()
         .filter(|detail| (detail.index as usize) < inputs)
         .map(|detail| (detail.index, detail.value))
         .collect();
-    let funded: Vec<u64> = funded.into_values().collect();
-    fee_of_wallet_funded(&record.transaction, &funded)
+    funded.into_values().collect()
 }
 
 /// What `transaction`'s inputs bring in and its outputs (OP_RETURN burns
@@ -316,6 +322,19 @@ pub fn history_accounting(
     accounted
 }
 
+/// A wallet's stored Core transactions that have no [`WalletAccounting`]
+/// yet, as a persister hands them to the history backfill.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnaccountedHistory {
+    /// The stored transactions whose body decoded.
+    pub transactions: Vec<Transaction>,
+    /// Stored transactions left out because their body did not decode: a
+    /// stub that has not received its body yet, or corrupt bytes. While any
+    /// remain the backfill is not recorded as complete, so a body that
+    /// arrives later is still accounted for at a later load.
+    pub undecodable: usize,
+}
+
 /// What [`history_accounting`] made of a host's unaccounted transactions.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HistoryAccounting {
@@ -387,7 +406,7 @@ struct Accounting {
 
 /// [`accounting`] over a record's details.
 fn record_parts(record: &TransactionRecord) -> Accounting {
-    let spent: Vec<u64> = record.input_details.iter().map(|d| d.value).collect();
+    let spent = funded_inputs(record);
     let owned: Vec<(usize, u64)> = record
         .output_details
         .iter()

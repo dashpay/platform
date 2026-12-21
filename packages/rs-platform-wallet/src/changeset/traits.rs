@@ -5,7 +5,7 @@ use std::error::Error as StdError;
 use crate::changeset::changeset::{DpnsNameStateEntry, PlatformWalletChangeSet};
 use crate::changeset::client_start_state::ClientStartState;
 use crate::changeset::persistence_capabilities::PersistenceCapabilities;
-use crate::changeset::wallet_accounting::WalletAccounting;
+use crate::changeset::wallet_accounting::{UnaccountedHistory, WalletAccounting};
 use crate::wallet::platform_wallet::WalletId;
 use dashcore::{Address, OutPoint, Transaction, Txid};
 use dpp::prelude::Identifier;
@@ -796,8 +796,12 @@ pub trait PlatformWalletPersistence: Send + Sync {
     /// [`history_accounting`](crate::changeset::history_accounting),
     /// fetching the funding transactions it needs through
     /// [`Self::get_core_transaction`] itself, and hands them back through
-    /// [`Self::store_history_accounting`]. Any subset is safe: a transaction
-    /// left out only stays without a row.
+    /// [`Self::store_history_accounting`]. A transaction whose stored body
+    /// does not decode is counted in
+    /// [`UnaccountedHistory::undecodable`] rather than dropped silently: it
+    /// keeps the backfill open, so a stub that receives its body later is
+    /// accounted for at a later load. Any other subset is safe: a
+    /// transaction left out only stays without a row.
     ///
     /// A transaction without a row is "not yet accounted", never "accounted
     /// as nothing": the host displays it without an amount or direction
@@ -809,7 +813,7 @@ pub trait PlatformWalletPersistence: Send + Sync {
     fn load_core_history_for_accounting(
         &self,
         _wallet_id: WalletId,
-    ) -> Result<Option<Vec<Transaction>>, PersistenceError> {
+    ) -> Result<Option<UnaccountedHistory>, PersistenceError> {
         Ok(None)
     }
 

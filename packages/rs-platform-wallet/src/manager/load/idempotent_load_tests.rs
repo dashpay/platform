@@ -1,4 +1,4 @@
-use crate::changeset::WalletAccounting;
+use crate::changeset::{UnaccountedHistory, WalletAccounting};
 use crate::test_support::prelude::*;
 use dashcore::{OutPoint, Transaction, Txid};
 use key_wallet::account::{AccountType, StandardAccountType};
@@ -432,6 +432,9 @@ struct HistoryPersister {
     wallet: Wallet,
     managed: ManagedWalletInfo,
     unaccounted: Mutex<Option<Vec<Transaction>>>,
+    /// Stored rows whose body does not decode, reported with every read
+    /// until a complete backfill.
+    undecodable: usize,
     stored_transactions: Mutex<BTreeMap<Txid, Transaction>>,
     failing_lookup: bool,
     /// Every stored transaction is found but cannot be handed over: the
@@ -512,8 +515,16 @@ impl PlatformWalletPersistence for HistoryPersister {
     fn load_core_history_for_accounting(
         &self,
         _wallet_id: WalletId,
-    ) -> Result<Option<Vec<Transaction>>, PersistenceError> {
-        Ok(self.unaccounted.lock().unwrap().clone())
+    ) -> Result<Option<UnaccountedHistory>, PersistenceError> {
+        Ok(self
+            .unaccounted
+            .lock()
+            .unwrap()
+            .clone()
+            .map(|transactions| UnaccountedHistory {
+                transactions,
+                undecodable: self.undecodable,
+            }))
     }
 
     fn store_history_accounting(
@@ -568,6 +579,7 @@ fn history_persister(
         wallet,
         managed,
         unaccounted: Mutex::new(unaccounted),
+        undecodable: 0,
         stored_transactions: Mutex::new(
             stored.iter().map(|tx| (tx.txid(), (*tx).clone())).collect(),
         ),
@@ -625,6 +637,38 @@ async fn load_backfills_accounting_for_unaccounted_history() {
     assert!(
         !persister.lookups.lock().unwrap().contains(&funding.txid()),
         "the spend's coin resolves from the unaccounted funding transaction"
+    );
+}
+
+/// A stored transaction whose body does not decode (a stub still waiting
+/// for its body) gets no row and keeps the backfill open, while the rows
+/// it could compute are still stored.
+#[tokio::test]
+async fn load_keeps_the_backfill_open_while_a_stored_body_does_not_decode() {
+    let (wallet, managed, funding, spend) = funded_wallet().await;
+    let wallet_id = wallet.compute_wallet_id();
+    let persister = backfill(HistoryPersister {
+        undecodable: 1,
+        ..history_persister(
+            wallet,
+            without_utxos(managed),
+            Some(vec![funding.clone(), spend.clone()]),
+            &[],
+        )
+    })
+    .await;
+
+    let stored = persister.stored.lock().unwrap();
+    assert_eq!(stored.len(), 1);
+    let (stored_wallet, rows, complete) = &stored[0];
+    assert_eq!(*stored_wallet, wallet_id);
+    assert_eq!(
+        rows.iter().map(|row| row.txid).collect::<Vec<_>>(),
+        vec![funding.txid(), spend.txid()]
+    );
+    assert!(
+        !complete,
+        "the undecodable row must be retried at a later load"
     );
 }
 
