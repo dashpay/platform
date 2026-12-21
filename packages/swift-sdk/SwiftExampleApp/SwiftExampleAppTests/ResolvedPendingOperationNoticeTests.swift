@@ -4,6 +4,10 @@ import SwiftDashSDK
 
 /// What the app tells the user once an operation whose outcome was not
 /// known is settled in the background.
+///
+/// On the main actor: the notices are static functions of a `View`, and
+/// the iOS 18.5 SDK refuses a call to them from anywhere else.
+@MainActor
 final class ResolvedPendingOperationNoticeTests: XCTestCase {
 
     private func operation(_ status: PendingOperationStatus) -> PendingOperation {

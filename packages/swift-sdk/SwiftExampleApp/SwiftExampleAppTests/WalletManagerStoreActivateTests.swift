@@ -108,6 +108,9 @@ final class WalletManagerStoreActivateTests: XCTestCase {
         XCTAssertTrue(store.activeManager.isConfigured)
         XCTAssertIdentical(store.manager(for: .regtest), store.activeManager)
         XCTAssertNil(store.activationFailures[.regtest])
+        // The app is told to bind its wallet-scoped services again: the
+        // caller only got an error, and the wallet IDs did not change.
+        XCTAssertEqual(store.restoredManagerTick, 1)
         // It serves the kept SDK's SPV quorum source again: in strict SPV
         // mode that SDK could verify nothing while the slot stood empty.
         XCTAssertThrowsError(try PlatformWalletManager(sdk: kept)) { error in
@@ -169,10 +172,11 @@ final class WalletManagerStoreActivateTests: XCTestCase {
         await store.activeManager.shutdown()
     }
 
-    /// A manager built in the background after the active one's replacement
-    /// failed takes the active place: the screens still hold the manager
-    /// that was shut down.
-    func testShouldMakeABackgroundManagerActiveAfterTheActiveManagerWasLost() async throws {
+    /// A manager built in the background after the active one was lost does
+    /// not take the active place and does not clear the report: it runs on
+    /// an SDK of its own, and the SDK the app publishes still has no SPV
+    /// quorum source. An activation that asks to be active mends both.
+    func testShouldKeepReportingALostActiveManagerPastABackgroundManager() async throws {
         let store = WalletManagerStore(
             modelContainer: try DashModelContainer.createInMemory(), makeSdk: strictSpvSdk)
         try await store.activate(
@@ -185,13 +189,21 @@ final class WalletManagerStoreActivateTests: XCTestCase {
             try await store.activate(network: .regtest, sdk: rebuilt)
             XCTFail("both configures were made to fail")
         } catch {}
-        XCTAssertIdentical(store.activeManager, replaced)
         store.configureManager = configure
 
-        try await store.activate(network: .regtest, sdk: rebuilt, makeActive: false)
+        let background = try SDK(network: .regtest, contextProvider: .spv)
+        try await store.activate(network: .regtest, sdk: background, makeActive: false)
+
+        XCTAssertIdentical(store.activeManager, replaced)
+        XCTAssertNotNil(store.manager(for: .regtest))
+        XCTAssertEqual(
+            store.activationFailures[.regtest]?.contains("has no working wallet manager"), true)
+
+        try await store.activate(network: .regtest, sdk: rebuilt)
 
         XCTAssertNotIdentical(store.activeManager, replaced)
-        XCTAssertIdentical(store.manager(for: .regtest), store.activeManager)
+        XCTAssertTrue(store.activeManager.isConfigured)
+        XCTAssertNil(store.activationFailures[.regtest])
         await store.activeManager.shutdown()
     }
 
