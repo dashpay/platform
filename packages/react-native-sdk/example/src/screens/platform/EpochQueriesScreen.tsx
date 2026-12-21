@@ -57,7 +57,7 @@ function EpochsForm({
       call={call}
       note={
         call === 'getFinalizedEpochInfos'
-          ? 'iOS only: the Kotlin SDK has no finalized epoch query.'
+          ? 'Read as the epochs query reads them; an omitted start epoch starts at epoch 0 when ascending.'
           : 'An omitted start epoch starts at epoch 0 when ascending.'
       }
       run={() =>

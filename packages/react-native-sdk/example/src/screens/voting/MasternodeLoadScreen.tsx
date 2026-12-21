@@ -2,17 +2,18 @@
  * Loading a masternode or evonode identity to vote with it, the masternode
  * part of both reference apps' Load Identity screens: the voting address of
  * a typed voting key, Rust's load rule (which identity to keep for the
- * masternode, and the key's check), storing the voting, owner and payout keys
- * (iOS), and checking a voting key again. Opened with `proTxHash` and
- * `votingAddress` from the voters screen; the fields stay editable.
+ * masternode, and the key's check), storing the voting key (and, on iOS, the
+ * owner and payout keys), and checking a voting key again. Opened with
+ * `proTxHash` and `votingAddress` from the voters screen; the fields stay
+ * editable.
  *
  * Both reference apps then write the identity's row into the SDK's store
- * themselves; neither SDK has a call for it, so this app keeps the loaded
- * masternode in its own memory (see `voters.tsx`) and votes with it from
- * there. On iOS the stored voting key signs by identity id alone. On Android
- * the Kotlin SDK signs only with a key recorded on a stored identity row,
- * which nothing this app can call writes, so its stored-key votes cannot
- * sign there (see `voting.ts`, "Stored-key votes on Android").
+ * themselves, which this app cannot, so it keeps the loaded masternode in
+ * its own memory (see `voters.tsx`) and votes with it from there. On iOS the
+ * stored voting key signs by identity id alone. On Android the Kotlin SDK
+ * records a voting key only on a stored identity row, so storing one rejects
+ * unless a native host stored the row, and the stored-key votes cannot sign
+ * otherwise (see `voting.ts`, "Stored-key votes on Android").
  */
 import React, { useState } from 'react';
 import {
@@ -169,7 +170,7 @@ export function MasternodeLoadScreen({ params }: ScreenProps) {
 
       <Action
         call="storeMasternodeKey"
-        note="Uses managerId and the identityId the load returned. Stores the chosen key into its empty Keychain slot; a stored key is never replaced. iOS only."
+        note="Uses managerId and the identityId the load returned. Stores the chosen key into its empty slot; a stored key is never replaced. Android stores a voting key only for an identity whose row a native host stored, and no owner or payout key."
         run={() => storeMasternodeKey(managerId, identityId, keyType, keyText)}
       >
         <TextField

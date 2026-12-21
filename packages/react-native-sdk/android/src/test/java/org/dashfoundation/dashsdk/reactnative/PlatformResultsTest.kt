@@ -7,9 +7,17 @@ import org.dashfoundation.dashsdk.queries.OwnerTransactionsInBlock
 import org.dashfoundation.dashsdk.queries.PlatformBlock
 import org.dashfoundation.dashsdk.queries.PlatformBlockList
 import org.dashfoundation.dashsdk.queries.PlatformBlockTransaction
+import org.dashfoundation.dashsdk.queries.ProtocolVersionInfo
 import org.dashfoundation.dashsdk.queries.TransitionStatusByHash
 import org.dashfoundation.dashsdk.services.DataManager
+import org.dashfoundation.dashsdk.wallet.CoreWalletStateSnapshot
+import org.dashfoundation.dashsdk.wallet.IdentitySyncConfigSnapshot
+import org.dashfoundation.dashsdk.wallet.IdentityWalletStateSnapshot
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.dashfoundation.dashsdk.wallet.PlatformAddressProviderStateSnapshot
+import org.dashfoundation.dashsdk.wallet.PlatformAddressSyncConfigSnapshot
+import org.dashfoundation.dashsdk.wallet.TrackedAssetLockSnapshot
+import org.dashfoundation.dashsdk.wallet.WalletIdentityRow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -35,6 +43,22 @@ class PlatformResultsTest {
             fail("expected a refusal: $expected")
         } catch (error: BridgeException) {
             assertEquals(expected, error.message)
+        }
+    }
+
+    @Test
+    fun shouldReadThePrefundedBalanceAsTheDecimalStringIosGives() {
+        assertEquals("0", PlatformResults.prefundedBalance("""{"balance":0}"""))
+        assertEquals("1234", PlatformResults.prefundedBalance("""{"balance":1234}"""))
+        assertEquals(
+            "18446744073709551615",
+            PlatformResults.prefundedBalance("""{"balance":18446744073709551615}"""),
+        )
+        assertRefused("prefundedSpecializedBalance returned unexpected JSON: {\"balance\":-1}") {
+            PlatformResults.prefundedBalance("""{"balance":-1}""")
+        }
+        assertRefused("prefundedSpecializedBalance returned unexpected JSON: 12") {
+            PlatformResults.prefundedBalance("12")
         }
     }
 
@@ -235,5 +259,97 @@ class PlatformResultsTest {
         assertEquals("0b".repeat(32), state["identityId"])
         assertEquals(4.0, state["index"])
         assertEquals(false, state["watched"])
+    }
+
+    @Test
+    fun shouldCopyTheProtocolVersionInfoAndStatisticsAsTheIosShapes() {
+        assertEquals(
+            mapOf(
+                "verifiedVersion" to null,
+                "effectiveVersion" to 12.0,
+                "maximumSupportedVersion" to 12.0,
+                "newerProtocolAvailable" to false,
+            ),
+            PlatformResults.protocolVersionInfo(ProtocolVersionInfo(null, 12, 12, false)),
+        )
+        assertEquals(
+            mapOf("identities" to "1", "documents" to "2", "contracts" to "3", "tokenBalances" to "4"),
+            PlatformResults.dataStatistics(DataManager.DataStatistics(1, 2, 3, 4)),
+        )
+    }
+
+    @Test
+    fun shouldWriteTheSnapshotsWithTheir64BitValuesAsDecimalStrings() {
+        assertEquals(
+            mapOf(
+                "intervalSeconds" to "18446744073709551615",
+                "watchListSize" to 3.0,
+                "lastEventUnixSeconds" to "1700000000",
+            ),
+            PlatformResults.platformAddressSyncConfig(
+                PlatformAddressSyncConfigSnapshot(ULong.MAX_VALUE, 3, 1_700_000_000u),
+            ),
+        )
+        assertEquals(
+            mapOf("intervalSeconds" to "60", "queueDepth" to 0.0),
+            PlatformResults.identitySyncConfig(IdentitySyncConfigSnapshot(60u, 0)),
+        )
+        assertEquals(
+            mapOf("syncedHeight" to 10.0, "lastProcessedHeight" to 9.0),
+            PlatformResults.coreWalletState(CoreWalletStateSnapshot(10, 9)),
+        )
+        assertEquals(
+            mapOf("lastScannedIndex" to 4294967295.0, "scanPending" to true),
+            PlatformResults.identityWalletState(
+                IdentityWalletStateSnapshot(0xFFFF_FFFFL, true),
+            ),
+        )
+        assertEquals(
+            mapOf(
+                "initialized" to true,
+                "accountsWatched" to 1.0,
+                "foundCount" to 2.0,
+                "knownBalancesCount" to 3.0,
+                "watermarkHeight" to 4.0,
+            ),
+            PlatformResults.platformAddressProviderState(
+                PlatformAddressProviderStateSnapshot(true, 1, 2, 3, 4),
+            ),
+        )
+    }
+
+    @Test
+    fun shouldCopyATrackedAssetLockAndAWalletIdentityRow() {
+        val lock = TrackedAssetLockSnapshot(
+            outpointTxid = ByteArray(32) { 0x11 },
+            outpointVout = 1,
+            lockType = 0,
+            status = 3,
+            registrationIndex = 2,
+            instantLockPresent = true,
+            chainLockHeight = 100,
+            identityRecipient = null,
+            identityRecipientUnassigned = false,
+        )
+        assertEquals(
+            mapOf(
+                "outpointTxid" to "11".repeat(32),
+                "outpointVout" to 1.0,
+                "lockType" to 0.0,
+                "status" to 3.0,
+                "registrationIndex" to 2.0,
+                "instantLockPresent" to true,
+                "chainLockHeight" to 100.0,
+                "identityRecipient" to null,
+                "identityRecipientUnassigned" to false,
+            ),
+            PlatformResults.trackedAssetLock(lock),
+        )
+        assertEquals(
+            mapOf("registrationIndex" to 7.0, "identityId" to "22".repeat(32)),
+            PlatformResults.walletIdentityRow(
+                WalletIdentityRow(7, ByteArray(32) { 0x22 }),
+            ),
+        )
     }
 }

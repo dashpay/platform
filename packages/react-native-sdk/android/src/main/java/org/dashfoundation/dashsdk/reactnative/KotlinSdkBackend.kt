@@ -79,7 +79,14 @@ internal class KotlinSdkBackend(private val context: Context) : ManagerBackend<W
         val provider = options.contextProvider
         val sdk = if (provider == null) Sdk.create(config) else Sdk.create(config, provider)
         val manager = try {
-            PlatformWalletManager(sdk, options.network, database, storage)
+            // An omitted option is left out of the call, so the Kotlin SDK's
+            // own default applies.
+            val stores = options.storesPostQuantumAddresses
+            if (stores == null) {
+                PlatformWalletManager(sdk, options.network, database, storage)
+            } else {
+                PlatformWalletManager(sdk, options.network, database, storage, storesP2pqkhAddresses = stores)
+            }
         } catch (error: Throwable) {
             runCatching { sdk.closeSuspending() }
             throw error

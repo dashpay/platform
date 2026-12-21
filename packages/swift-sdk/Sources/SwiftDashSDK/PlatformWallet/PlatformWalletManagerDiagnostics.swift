@@ -170,8 +170,22 @@ extension PlatformWalletManager {
         public let identityRecipientUnassigned: Bool
     }
 
-    public func trackedAssetLocks(for walletId: Data) -> [TrackedAssetLockSnapshot] {
-        guard isConfigured, handle != NULL_HANDLE, walletId.count == 32 else { return [] }
+    /// The asset locks the wallet `walletId` tracks in memory, as Rust lists
+    /// them. An empty list means the read succeeded and the wallet tracks no
+    /// lock; a read that fails throws, so a caller deciding something from
+    /// the list (such as which identity slot an unfinished funded
+    /// registration still holds) never takes a failed read for "no locks".
+    ///
+    /// Throws `PlatformWalletError.invalidHandle` when the manager is not
+    /// configured or has been shut down, `.invalidParameter` when `walletId`
+    /// is not 32 bytes, and the mapped `PlatformWalletError` of a failed
+    /// native read.
+    public func trackedAssetLocks(for walletId: Data) throws -> [TrackedAssetLockSnapshot] {
+        try ensureConfigured()
+        guard walletId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "walletId must be 32 bytes, got \(walletId.count)")
+        }
         var outEntries: UnsafePointer<TrackedAssetLockEntryFFI>? = nil
         var outCount: UInt = 0
         let res = walletId.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> PlatformWalletFFIResult in
@@ -182,8 +196,13 @@ extension PlatformWalletManager {
                 &outCount
             )
         }
-        guard PlatformWalletResult(res).isSuccess, let ptr = outEntries, outCount > 0 else { return [] }
-        defer { platform_wallet_tracked_asset_locks_free(UnsafeMutablePointer(mutating: ptr), outCount) }
+        // Freed on every path, the failed one included: the free is a no-op
+        // for the null, empty list Rust hands out then.
+        defer {
+            platform_wallet_tracked_asset_locks_free(UnsafeMutablePointer(mutating: outEntries), outCount)
+        }
+        try res.check()
+        guard let ptr = outEntries, outCount > 0 else { return [] }
         return (0..<Int(outCount)).map { i in
             var entry = ptr[i]
             let txid = withUnsafeBytes(of: &entry.outpoint_txid) { Data($0) }

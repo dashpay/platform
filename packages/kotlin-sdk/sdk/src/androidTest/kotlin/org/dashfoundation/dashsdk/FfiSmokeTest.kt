@@ -14,23 +14,34 @@ import org.dashfoundation.dashsdk.ffi.ContractUpdateNative
 import org.dashfoundation.dashsdk.ffi.CreditsNative
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.DashpayNative
+import org.dashfoundation.dashsdk.ffi.DpnsContestsNative
 import org.dashfoundation.dashsdk.ffi.DpnsGiveUpNative
 import org.dashfoundation.dashsdk.ffi.FundingNative
 import org.dashfoundation.dashsdk.ffi.HandbackNative
 import org.dashfoundation.dashsdk.ffi.IdentityKeyLimitsNative
+import org.dashfoundation.dashsdk.ffi.IdentityTokenSyncNative
 import org.dashfoundation.dashsdk.ffi.IdentityNative
 import org.dashfoundation.dashsdk.ffi.IdentityPrivateKeyMatch
 import org.dashfoundation.dashsdk.ffi.IdentityRemovalNative
 import org.dashfoundation.dashsdk.ffi.IdentityWithdrawalsNative
+import org.dashfoundation.dashsdk.ffi.ManagerSnapshotsNative
+import org.dashfoundation.dashsdk.ffi.MasternodeVoteNative
 import org.dashfoundation.dashsdk.ffi.MasternodeVotingKeyNative
 import org.dashfoundation.dashsdk.ffi.MnemonicNative
 import org.dashfoundation.dashsdk.ffi.NativeMnemonicBridge
 import org.dashfoundation.dashsdk.ffi.NativePersistenceBridge
 import org.dashfoundation.dashsdk.ffi.NativeLoader
+import org.dashfoundation.dashsdk.ffi.PlatformInfoNative
+import org.dashfoundation.dashsdk.ffi.QueriesNative
 import org.dashfoundation.dashsdk.ffi.SdkNative
 import org.dashfoundation.dashsdk.ffi.TransactionsNative
 import org.dashfoundation.dashsdk.ffi.SignerNative
+import org.dashfoundation.dashsdk.ffi.WalletDpnsNative
+import org.dashfoundation.dashsdk.ffi.TokenGroupQueriesNative
+import org.dashfoundation.dashsdk.ffi.TokenHistoryNative
+import org.dashfoundation.dashsdk.ffi.TokenPriceTiersNative
 import org.dashfoundation.dashsdk.ffi.WalletManagerNative
+import org.dashfoundation.dashsdk.ffi.WalletUtilitiesNative
 import org.dashfoundation.dashsdk.identity.IdentityPubkey
 import org.dashfoundation.dashsdk.identity.IdentityPubkeyCodec
 import org.dashfoundation.dashsdk.identity.KeyPurpose
@@ -132,6 +143,214 @@ class FfiSmokeTest {
         assertTrue(DpnsGiveUpNative.clearsMainName("alice7.dash", "Alice7"))
         assertFalse(DpnsGiveUpNative.clearsMainName("Keeper77", "Alice7"))
         assertFalse(DpnsGiveUpNative.clearsMainName(null, "Alice7"))
+    }
+
+    /**
+     * The wallet utility exports bind with the descriptors Kotlin declares,
+     * answer Rust's validation, and refuse out-of-range arguments at the
+     * boundary (code 1) before Rust runs.
+     */
+    @Test
+    fun shouldBindTheWalletUtilitySymbols() {
+        NativeLoader.ensureLoaded()
+        val phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+        assertTrue(WalletUtilitiesNative.mnemonicValidate(phrase))
+        assertFalse(WalletUtilitiesNative.mnemonicValidate("abandon about"))
+        assertFalse(WalletUtilitiesNative.mnemonicValidate("abandon\u0000about"))
+        assertFalse(WalletUtilitiesNative.addressValidate("not an address", Network.TESTNET.ffiValue))
+        assertThrows(DashSDKException::class.java) { WalletUtilitiesNative.accountXpubToString(ByteArray(0)) }
+        val badKind = assertThrows(DashSDKException::class.java) {
+            WalletUtilitiesNative.providerKeyAtIndex(0L, 0L, 256, 0, false)
+        }
+        assertEquals(1, badKind.code)
+        val badIndex = assertThrows(DashSDKException::class.java) {
+            WalletUtilitiesNative.providerKeyAtIndex(0L, 0L, 10, -1, false)
+        }
+        assertEquals(1, badIndex.code)
+        val shortWallet = assertThrows(DashSDKException::class.java) {
+            WalletUtilitiesNative.deriveIdentityKeyAtSlot(Network.TESTNET.ffiValue, ByteArray(31), 0L, 0, 0, 0, null)
+        }
+        assertEquals(1, shortWallet.code)
+        val uneven = assertThrows(DashSDKException::class.java) {
+            WalletUtilitiesNative.identityPublicKeyIdForPrivateKey(
+                ByteArray(32) { 1 }, intArrayOf(0), IntArray(0), emptyArray(), LongArray(0), Network.TESTNET.ffiValue,
+            )
+        }
+        assertEquals(1, uneven.code)
+        assertEquals(
+            -1L,
+            WalletUtilitiesNative.identityPublicKeyIdForPrivateKey(
+                ByteArray(32) { 1 }, IntArray(0), IntArray(0), emptyArray(), LongArray(0), Network.TESTNET.ffiValue,
+            ),
+        )
+    }
+
+    /** The manager snapshot exports bind and refuse a malformed wallet id at the boundary. */
+    @Test
+    fun shouldBindTheManagerSnapshotSymbols() {
+        NativeLoader.ensureLoaded()
+        assertThrows(DashSDKException::class.java) { ManagerSnapshotsNative.listWalletIds(0L) }
+        assertThrows(DashSDKException::class.java) { ManagerSnapshotsNative.platformAddressSyncConfig(0L) }
+        assertThrows(DashSDKException::class.java) { ManagerSnapshotsNative.identitySyncConfig(0L) }
+        for (call in listOf<(ByteArray) -> Any?>(
+            { ManagerSnapshotsNative.coreWalletState(0L, it) },
+            { ManagerSnapshotsNative.identityWalletState(0L, it) },
+            { ManagerSnapshotsNative.platformAddressProviderState(0L, it) },
+            { ManagerSnapshotsNative.instantSendLockTxids(0L, it) },
+            { ManagerSnapshotsNative.identityManagerOutOfWalletIds(0L, it) },
+            { ManagerSnapshotsNative.identityManagerWalletIdentities(0L, it) },
+        )) {
+            val shortId = assertThrows(DashSDKException::class.java) { call(ByteArray(31)) }
+            assertEquals(1, shortId.code)
+        }
+    }
+
+    /** The Platform information exports bind and refuse a null SDK handle. */
+    @Test
+    fun shouldBindThePlatformInfoSymbols() {
+        NativeLoader.ensureLoaded()
+        assertThrows(DashSDKException::class.java) { PlatformInfoNative.protocolVersionInfo(0L) }
+        assertThrows(DashSDKException::class.java) { PlatformInfoNative.platformStatus(0L) }
+    }
+
+    /**
+     * The DPNS contest, wallet DPNS name and HD-key vote exports bind with the
+     * descriptors `DpnsContestsNative`, `WalletDpnsNative` and
+     * `MasternodeVoteNative` declare: input outside the FFI's widths, a NUL
+     * and a short id are refused at the JNI boundary (code 1) before any
+     * network or wallet call.
+     */
+    @Test
+    fun shouldBindTheDpnsContestSymbolsAndRejectInvalidInput() {
+        NativeLoader.ensureLoaded()
+        val negativeLimit = assertThrows(DashSDKException::class.java) {
+            DpnsContestsNative.allContestedUsernames(0L, -1, null)
+        }
+        assertEquals(1, negativeLimit.code)
+        val nulCursor = assertThrows(DashSDKException::class.java) {
+            DpnsContestsNative.allContestedUsernames(0L, 0, "a\u0000b")
+        }
+        assertEquals(1, nulCursor.code)
+        val nulName = assertThrows(DashSDKException::class.java) {
+            DpnsContestsNative.contestFundToJoin(0L, "a\u0000b")
+        }
+        assertEquals(1, nulName.code)
+        assertEquals(
+            1,
+            assertThrows(DashSDKException::class.java) {
+                DpnsContestsNative.contestedVoteState(0L, "alice", -1)
+            }.code,
+        )
+        assertEquals(
+            1,
+            assertThrows(DashSDKException::class.java) {
+                DpnsContestsNative.contestedVotersForIdentity(0L, "alice", "a\u0000", 0)
+            }.code,
+        )
+        assertEquals(
+            1,
+            assertThrows(DashSDKException::class.java) {
+                WalletDpnsNative.syncDpnsNames(0L, ByteArray(31))
+            }.code,
+        )
+        assertEquals(
+            1,
+            assertThrows(DashSDKException::class.java) {
+                WalletDpnsNative.fetchContestVoteState(0L, ByteArray(31), "alice")
+            }.code,
+        )
+        val badChoice = assertThrows(DashSDKException::class.java) {
+            MasternodeVoteNative.castContestedResourceVote(
+                0L, ByteArray(32), ByteArray(32), "c", "domain", "parentNameAndLabel", "[]",
+                256, null, false, 0L, 1L,
+            )
+        }
+        assertEquals(1, badChoice.code)
+        val badHint = assertThrows(DashSDKException::class.java) {
+            MasternodeVoteNative.castContestedResourceVote(
+                0L, ByteArray(32), ByteArray(32), "c", "domain", "parentNameAndLabel", "[]",
+                1, null, true, 1L shl 32, 1L,
+            )
+        }
+        assertEquals(1, badHint.code)
+        val noResolver = assertThrows(DashSDKException::class.java) {
+            MasternodeVoteNative.castContestedResourceVote(
+                0L, ByteArray(32), ByteArray(32), "c", "domain", "parentNameAndLabel", "[]",
+                1, null, false, 0L, 0L,
+            )
+        }
+        assertEquals(1, noResolver.code)
+    }
+
+    /**
+     * The token history exports bind and refuse a short id, a number outside
+     * the FFI byte and a negative limit at the JNI boundary (code 1); the
+     * index questions return the wallet's answer without a wallet.
+     */
+    @Test
+    fun shouldBindTheTokenHistorySymbolsAndRejectInvalidInput() {
+        NativeLoader.ensureLoaded()
+        fun code(block: () -> Unit): Int = assertThrows(DashSDKException::class.java) { block() }.code
+        assertEquals(1, code { TokenHistoryNative.byDate(0L, ByteArray(31), 0, null, 0) })
+        assertEquals(1, code { TokenHistoryNative.byDate(0L, ByteArray(32), 256, null, 0) })
+        assertEquals(1, code { TokenHistoryNative.byDate(0L, ByteArray(32), 0, null, -1) })
+        assertEquals(1, code { TokenHistoryNative.byIdentity(0L, ByteArray(32), 0, -1, ByteArray(32), null, 0) })
+        assertEquals(1, code { TokenHistoryNative.emergencyActions(0L, ByteArray(32), 0, ByteArray(3), 0) })
+        assertEquals(1, code { TokenHistoryNative.configUpdates(0L, ByteArray(32), 300, null, 0) })
+        assertTrue(TokenHistoryNative.kindIsIndexedByDate(0))
+        assertFalse(TokenHistoryNative.kindIsIndexedByDate(6))
+        assertThrows(DashSDKException::class.java) { TokenHistoryNative.kindIsIndexedByIdentity(0, 2) }
+    }
+
+    /** The price tiers export binds and refuses bad input before anything is signed. */
+    @Test
+    fun shouldBindTheTokenPriceTiersSymbolAndRejectInvalidInput() {
+        NativeLoader.ensureLoaded()
+        fun code(block: () -> Unit): Int = assertThrows(DashSDKException::class.java) { block() }.code
+        fun call(
+            id: ByteArray = ByteArray(32),
+            position: Int = 0,
+            amounts: LongArray = longArrayOf(1),
+            prices: LongArray = longArrayOf(1),
+            signer: Long = 1L,
+        ) = TokenPriceTiersNative.setPriceTiers(
+            0L, id, ByteArray(32), position, amounts, prices, null, 0, 0, null, false, signer,
+        )
+        assertEquals(1, code { call(id = ByteArray(31)) })
+        assertEquals(1, code { call(position = 65_536) })
+        assertEquals(1, code { call(amounts = longArrayOf(1, 2)) })
+        assertEquals(1, code { call(signer = 0L) })
+    }
+
+    /** The token and group query exports bind; a null SDK handle is the FFI's error. */
+    @Test
+    fun shouldBindTheTokenGroupQuerySymbolsAndRejectInvalidInput() {
+        NativeLoader.ensureLoaded()
+        assertThrows(DashSDKException::class.java) { TokenGroupQueriesNative.identitiesTokenBalances(0L, "a", "b") }
+        assertThrows(DashSDKException::class.java) { TokenGroupQueriesNative.identityTokenInfos(0L, "a", null) }
+        assertThrows(DashSDKException::class.java) { TokenGroupQueriesNative.identitiesTokenInfos(0L, "a", "b") }
+        assertThrows(DashSDKException::class.java) { TokenGroupQueriesNative.groupInfos(0L, "a", false, 0, true, 0) }
+        val badPosition = assertThrows(DashSDKException::class.java) {
+            TokenGroupQueriesNative.groupInfos(0L, "a", true, 65_536, true, 0)
+        }
+        assertEquals(1, badPosition.code)
+        val badLimit = assertThrows(DashSDKException::class.java) {
+            QueriesNative.groupGetActions(0L, "a", 0, 0, null, true, 65_536)
+        }
+        assertEquals(1, badLimit.code)
+    }
+
+    /** The identity token sync exports bind and refuse a short id or a ragged token list (code 1). */
+    @Test
+    fun shouldBindTheIdentityTokenSyncSymbolsAndRejectInvalidInput() {
+        NativeLoader.ensureLoaded()
+        fun code(block: () -> Unit): Int = assertThrows(DashSDKException::class.java) { block() }.code
+        assertEquals(1, code { IdentityTokenSyncNative.lastSyncUnixSeconds(0L, ByteArray(31)) })
+        assertEquals(1, code { IdentityTokenSyncNative.unregisterIdentity(0L, ByteArray(33)) })
+        assertEquals(1, code { IdentityTokenSyncNative.updateWatchedTokens(0L, ByteArray(32), ByteArray(33)) })
+        assertEquals(1, code { IdentityTokenSyncNative.stateForIdentity(0L, ByteArray(1)) })
+        assertThrows(DashSDKException::class.java) { IdentityTokenSyncNative.allRows(0L) }
+        assertThrows(DashSDKException::class.java) { IdentityTokenSyncNative.isSyncing(0L) }
     }
 
     @Test

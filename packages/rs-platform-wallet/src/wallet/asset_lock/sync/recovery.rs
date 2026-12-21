@@ -137,6 +137,8 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::AssetLockNotTracked(..)
             | PlatformWalletError::AssetLockAlreadyConsumed(..)
             | PlatformWalletError::AssetLockFundingMismatch { .. }
+            | PlatformWalletError::AssetLockRegistrationSlotMismatch { .. }
+            | PlatformWalletError::IdentityKeysNotDerivedAtSlot { .. }
             | PlatformWalletError::AssetLockInsufficientFunds { .. }
             | PlatformWalletError::AssetLockFeeAboveCeiling { .. }
             | PlatformWalletError::AssetLockFundsAwaitingFinality { .. }

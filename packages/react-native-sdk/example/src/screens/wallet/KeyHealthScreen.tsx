@@ -1,25 +1,20 @@
 /**
  * Wallet key health (the reference apps' key-health sheet): for each stored
  * key of each identity the wallet holds, whether its private key is usable
- * on this device, and a repair where the SDK has one.
+ * on this device, and a repair.
  *
- * The SDKs split this differently, so the check is app logic here, as in
- * both apps:
- * - iOS: a key is healthy when the wallet derives it again at its slot
- *   (`deriveIdentityKeyAtSlot` with the stored public key data, which Rust
- *   refuses on a mismatch). The Swift SDK has no repair call (SwiftExampleApp
- *   repairs in its own code by writing the Keychain and its stored rows,
- *   which this module never does), so there is no repair on iOS.
- * - Android: a key is healthy when its stored private key opens
- *   (`probeIdentityKeyRecoverability`); one that does not gets a repair
- *   (`repairIdentityKey`), as KotlinExampleApp offers.
+ * A key is healthy when the SDK finds its stored private key usable
+ * (`probeIdentityKeyRecoverability`: on iOS the Keychain copy the signer
+ * reads, checked by Rust as the key's; on Android a real decrypt). One that
+ * is not gets a repair (`repairIdentityKey`: Rust derives the key again from
+ * the recovery phrase at the slot its stored row records, and the SDK stores
+ * it only when it is that key), as both reference apps offer.
  *
  * testIDs: the flow `walletKeyHealth-check`, the rows
  * `walletKeyHealth-key-<identityId>-<keyId>` and the repair flows
  * `walletKeyHealth-repair-<identityId>-<keyId>`.
  */
 import React, { useState } from 'react';
-import { Platform } from 'react-native';
 import {
   deriveIdentityKeyAtSlot,
   probeIdentityKeyRecoverability,
@@ -63,19 +58,6 @@ export function KeyHealthScreen({ params }: ScreenProps) {
 
   const check = async (key: WalletIdentityKey): Promise<Health> => {
     try {
-      if (Platform.OS === 'ios') {
-        await deriveIdentityKeyAtSlot(
-          managerId,
-          walletId,
-          withoutOmitted({
-            identityIndex: key.identityIndex,
-            keyId: key.keyId,
-            keyType: keyTypeOf(key),
-            expectedPublicKeyData: key.publicKeyData,
-          }),
-        );
-        return 'healthy';
-      }
       return (await probeIdentityKeyRecoverability(
         managerId,
         key.publicKeyData,
@@ -129,8 +111,7 @@ export function KeyHealthScreen({ params }: ScreenProps) {
                 key.securityLevel
               }, type ${key.keyType}: ${health[name(key)] ?? 'not checked'}`}
             />
-            {Platform.OS === 'android' &&
-            health[name(key)] === 'unrecoverable' ? (
+            {health[name(key)] === 'unrecoverable' ? (
               <Flow
                 name={`walletKeyHealth-repair-${name(key)}`}
                 title="Repair"
@@ -155,7 +136,7 @@ export function KeyHealthScreen({ params }: ScreenProps) {
 
       <Action
         call="deriveIdentityKeyAtSlot"
-        note="iOS: derives one key at its slot and returns its public half. Android rejects."
+        note="Derives one key at its slot and returns its public half."
         run={() =>
           deriveIdentityKeyAtSlot(
             managerId,

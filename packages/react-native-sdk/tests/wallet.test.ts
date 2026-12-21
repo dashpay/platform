@@ -66,7 +66,7 @@ describe('wallet calls', () => {
     resetNativeModule();
   });
 
-  it('should reject a call the platform SDK lacks with the bridge error native sent', async () => {
+  it('should reject a call with the bridge error native sent', async () => {
     const userInfo = {
       domain: 'bridge',
       code: null,
@@ -74,7 +74,7 @@ describe('wallet calls', () => {
       consensusKind: null,
       delivery: null,
       retryable: false,
-      message: 'requestTestnetFaucet is not available on Android: the Kotlin SDK has no TestnetFaucet',
+      message: 'address is missing',
     };
     nativeModuleOf('DashSdkWallet').requestTestnetFaucet.mockRejectedValueOnce(
       Object.assign(new Error(userInfo.message), { code: NATIVE_ERROR_CODE, userInfo }),

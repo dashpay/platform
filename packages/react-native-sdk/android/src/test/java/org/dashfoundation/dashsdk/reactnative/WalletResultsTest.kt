@@ -1,6 +1,11 @@
 package org.dashfoundation.dashsdk.reactnative
 
 import java.util.Date
+import org.dashfoundation.dashsdk.faucet.TestnetFaucetOutcome
+import org.dashfoundation.dashsdk.identity.KeyType
+import org.dashfoundation.dashsdk.security.WalletMetadata
+import org.dashfoundation.dashsdk.wallet.DerivedIdentityKey
+import org.dashfoundation.dashsdk.wallet.ProviderDerivedKey
 import org.dashfoundation.dashsdk.persistence.entities.AccountEntity
 import org.dashfoundation.dashsdk.persistence.entities.CoreAddressEntity
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
@@ -221,6 +226,73 @@ class WalletResultsTest {
         assertEquals(
             mapOf("pendingAccountBuilds" to 2, "seedMismatch" to true, "draining" to false),
             WalletResults.unlockStatus(DashPayUnlockStatus(draining = false, seedMismatch = true, pendingAccountBuilds = 2)),
+        )
+    }
+
+    @Test
+    fun shouldCopyTheStoredWalletMetadataWithNullsForWhatIsAbsent() {
+        assertEquals(
+            mapOf("name" to "Main", "description" to null, "networks" to listOf("testnet"), "birthHeight" to 7.0),
+            WalletResults.keychainMetadata(WalletMetadata(name = "Main", networks = listOf("testnet"), birthHeight = 7)),
+        )
+    }
+
+    @Test
+    fun shouldCopyAProviderKeyAsTheIosShape() {
+        assertEquals(
+            mapOf(
+                "index" to 4.0,
+                "publicKey" to "ab",
+                "legacyPublicKey" to null,
+                "nodeId" to "cd",
+                "privateKey" to null,
+                "address" to null,
+                "privateKeyWif" to null,
+            ),
+            WalletResults.providerKey(ProviderDerivedKey(4, "ab", null, "cd", null, null, null)),
+        )
+    }
+
+    @Test
+    fun shouldGiveEachFaucetOutcomeOnlyTheFieldsOfItsKind() {
+        assertEquals(
+            mapOf("kind" to "sent", "txid" to "aa", "amount" to 1.5),
+            WalletResults.faucetOutcome(TestnetFaucetOutcome.Sent("aa", 1.5)),
+        )
+        assertEquals(
+            mapOf("kind" to "rateLimited", "message" to "later"),
+            WalletResults.faucetOutcome(TestnetFaucetOutcome.RateLimited("later")),
+        )
+        assertEquals(
+            mapOf("kind" to "failed", "reason" to "no"),
+            WalletResults.faucetOutcome(TestnetFaucetOutcome.Failed("no")),
+        )
+    }
+
+    @Test
+    fun shouldCopyOnlyThePublicHalfOfAKeyDerivedAtItsSlot() {
+        val key = DerivedIdentityKey(
+            keyType = KeyType.ECDSA_HASH160,
+            identityIndex = 1,
+            keyIndex = 2,
+            derivationPath = "m/9'/1'/5'/0'/0'/1'/2'",
+            publicKeyData = byteArrayOf(0x0a),
+            publicKeyHash = byteArrayOf(0x0b),
+            privateKeyData = byteArrayOf(0x55),
+        )
+
+        val copied = WalletResults.identityKeyAtSlot(key)
+
+        assertEquals(
+            mapOf(
+                "keyType" to 2.0,
+                "identityIndex" to 1.0,
+                "keyIndex" to 2.0,
+                "derivationPath" to "m/9'/1'/5'/0'/0'/1'/2'",
+                "publicKeyData" to "0a",
+                "publicKeyHash" to "0b",
+            ),
+            copied,
         )
     }
 }

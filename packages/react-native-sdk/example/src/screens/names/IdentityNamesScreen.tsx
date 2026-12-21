@@ -5,9 +5,9 @@
  * the way to pick it, and the links to register a name and to the
  * marketplace.
  *
- * iOS refreshes the stored names with `syncDpnsNames` first; the Kotlin SDK
- * has no such sync, and Android stores names when an identity is refreshed
- * or the marketplace syncs.
+ * `syncDpnsNames` refreshes the stored names from Platform first, as
+ * SwiftExampleApp does; both SDKs also store names when an identity is
+ * refreshed or the marketplace syncs.
  */
 import React, { useState } from 'react';
 import { Text } from 'react-native';
@@ -71,7 +71,7 @@ export function IdentityNamesScreen({ params }: ScreenProps) {
 
       <Action
         call="syncDpnsNames"
-        note="Uses managerId and walletId. iOS only: Android rejects. Read the names with identityDpnsNames after it."
+        note="Uses managerId and walletId. Read the names with identityDpnsNames after it."
         run={() => syncDpnsNames(managerId, walletId, identityId)}
       />
 

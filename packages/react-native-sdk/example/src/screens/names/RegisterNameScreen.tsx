@@ -1,12 +1,13 @@
 /**
  * Register a DPNS name for one of the wallet's identities, as the reference
  * apps' Register Name screens do: check the name, read the fund a contested
- * name pays to join its contest (iOS only: the Kotlin SDK has no such read),
- * then register it, paying at most that fund.
+ * name pays to join its contest, then register it, paying at most that fund.
  *
  * Register is guarded as in the reference apps (`registration.ts`): it
  * refuses, without calling the SDK, until the last check of the name now
- * entered found it available and, on iOS, its fund to join is read. The
+ * entered found it available and, on iOS, its fund to join is read
+ * (KotlinExampleApp registers without reading it, so Android does not wait
+ * for it). The
  * reference apps check while the user types; here each check is a press, so
  * every press is one SDK call. The unguarded `registerDpnsName` call, which
  * submits whatever is typed, is on Settings > State transitions > DPNS
@@ -107,7 +108,7 @@ export function RegisterNameScreen({ params }: ScreenProps) {
 
       <Action
         call="dpnsContestFundToJoin"
-        note="Uses managerId. The most Register pays into the contest. iOS only: Android rejects."
+        note="Uses managerId. The most Register pays into the contest."
         run={() => {
           const reading = name;
           return dpnsContestFundToJoin(managerId, reading).then(credits => {

@@ -232,6 +232,15 @@ export interface QueryDocumentsArgs {
   orderBy?: string;
   /** The most documents to return; left out, the SDK's default (100). */
   limit?: number;
+  /**
+   * The next page: the `$id` (base58) of the last document of the previous
+   * page, with the same `where`, `orderBy` and `limit`. Left out, the first
+   * page. The page starts after that document in the index's order; if that
+   * document changed on an ordered field since, the page starts from its new
+   * place, and if it was deleted the call rejects. A page with fewer
+   * documents than `limit` is the last.
+   */
+  startAfter?: string;
 }
 
 /** Which revisions of a keep-history document {@link fetchDocumentHistory} reads. */
@@ -810,14 +819,14 @@ export function fetchDataContract(managerId: ManagerId, contractId: string): Pro
 }
 
 /**
- * Fetches a data contract with its platform serialization, or `null` when
- * none is found. The serialization is what {@link loadKnownContracts} and the
- * property constraint calls take.
+ * Fetches a data contract with its platform serialization. The
+ * serialization is what {@link loadKnownContracts} and the property
+ * constraint calls take. A contract Platform does not hold rejects with the
+ * SDK's not-found error on both platforms.
  *
- * iOS: not available, as the Swift SDK has no public fetch with
- * serialization (SwiftExampleApp calls the C function itself): once its
- * arguments are read, the call rejects with a `bridge` error. Android:
- * `Sdk.contracts.fetchWithSerialization(contractId)`.
+ * iOS: `SDK.dataContractGetWithSerialization(id:)`, never `null`. Android:
+ * `Sdk.contracts.fetchWithSerialization(contractId)`, `null` when the answer
+ * carries no JSON.
  */
 export function fetchDataContractWithSerialization(
   managerId: ManagerId,
@@ -841,9 +850,11 @@ export function loadKnownContracts(managerId: ManagerId, contracts: KnownContrac
 /**
  * The history of a keep-history contract, as the JSON text of its entries.
  *
- * iOS: `SDK.dataContractGetHistory(id:limit:offset:startAtMs:)`. Android:
- * not available, as the Kotlin SDK has no contract history query: once its
- * arguments are read, the call rejects with a `bridge` error.
+ * Options left out are the SDKs' defaults: 100 entries from offset 0 and
+ * time 0.
+ *
+ * iOS: `SDK.dataContractGetHistory(id:limit:offset:startAtMs:)`.
+ * Android: `Sdk.contracts.fetchHistory(contractId, limit, offset, startAtMs)`.
  */
 export function fetchDataContractHistory(
   managerId: ManagerId,
@@ -854,12 +865,12 @@ export function fetchDataContractHistory(
 }
 
 /**
- * Several contracts by base58 id, as the JSON text of an array. The Swift SDK
- * fetches them one by one and leaves out the ones that fail.
+ * Several contracts by base58 id, as the JSON text of an array in the order
+ * asked. Both SDKs fetch them in one proved request, leave out the ones
+ * Platform proves absent and reject when the request fails.
  *
- * iOS: `SDK.dataContractGetMultiple(ids:)`. Android: not available, as the
- * Kotlin SDK has no multiple-contract query: once its arguments are read,
- * the call rejects with a `bridge` error.
+ * iOS: `SDK.dataContractGetMultiple(ids:)`.
+ * Android: `Sdk.contracts.fetchMany(contractIds)`.
  */
 export function fetchDataContracts(managerId: ManagerId, contractIds: string[]): Promise<string> {
   return call(() => NativeDashSdkContracts.fetchDataContracts(managerId, contractIds));
@@ -995,10 +1006,9 @@ export function updateDataContract(
  * `{"documents": [...], "total_count": n}`. `null` when Android gets no
  * answer.
  *
- * iOS: `SDK.documentList(dataContractId:documentType:whereClause:orderByClause:limit:)`,
- * which drops `orderBy` when `where` is left out. Android:
- * `Sdk.contracts.fetch(contractId)`, then
- * `Sdk.documents.search(contract, documentType, whereJson, orderByJson, limit)`.
+ * iOS: `SDK.documentList(dataContractId:documentType:whereClause:orderByClause:limit:startAfter:)`.
+ * Android: `Sdk.contracts.fetch(contractId)`, then
+ * `Sdk.documents.search(contract, documentType, whereJson, orderByJson, limit, startAt = 0, startAfter)`.
  */
 export function queryDocuments(managerId: ManagerId, args: QueryDocumentsArgs): Promise<string | null> {
   return call(() => NativeDashSdkContracts.queryDocuments(managerId, args));
@@ -1353,15 +1363,14 @@ export function contractFeePots(managerId: ManagerId, contractId: string): Promi
 }
 
 // ---------------------------------------------------------------------------
-// Contract moderation: the wallet's actions (iOS only)
+// Contract moderation: the wallet's actions
 // ---------------------------------------------------------------------------
 
 /**
  * Which of the wallet's identities may claim each of a contract's fee pots.
  *
  * iOS: `ManagedPlatformWallet.contractFeeClaimEligibility(contractId:)`.
- * Android: not available, as the Kotlin SDK has no contract fee claims: once
- * its arguments are read, the call rejects with a `bridge` error.
+ * Android: `ManagedPlatformWallet.contractFeeClaimEligibility(contractId)`.
  */
 export function contractFeeClaimEligibility(
   managerId: ManagerId,
@@ -1375,8 +1384,7 @@ export function contractFeeClaimEligibility(
  * Claims a contract fee pot for one of the wallet's identities.
  *
  * iOS: `ManagedPlatformWallet.claimContractFees(claimantIdentityId:contractId:pot:signer:)`.
- * Android: not available, as the Kotlin SDK has no contract fee claims: once
- * its arguments are read, the call rejects with a `bridge` error.
+ * Android: `ManagedPlatformWallet.claimContractFees(claimantIdentityId, contractId, pot, signerHandle)`.
  */
 export function claimContractFees(
   managerId: ManagerId,
@@ -1395,9 +1403,8 @@ export function claimContractFees(
 /**
  * What the wallet's identities may moderate on a contract.
  *
- * iOS: `ManagedPlatformWallet.contractModerationOffer(contractId:)`. Android:
- * not available, as the Kotlin SDK has no moderation offer: once its
- * arguments are read, the call rejects with a `bridge` error.
+ * iOS: `ManagedPlatformWallet.contractModerationOffer(contractId:)`.
+ * Android: `ManagedPlatformWallet.contractModerationOffer(contractId)`.
  */
 export function contractModerationOffer(
   managerId: ManagerId,
@@ -1411,9 +1418,8 @@ export function contractModerationOffer(
  * Bans, suspends or warns a user of a contract, as one of the wallet's
  * moderator identities.
  *
- * iOS: `ManagedPlatformWallet.moderateContractUser(...)`. Android: not
- * available, as the Kotlin SDK has no moderation writes: once its arguments
- * are read, the call rejects with a `bridge` error.
+ * iOS: `ManagedPlatformWallet.moderateContractUser(...)`.
+ * Android: `ManagedPlatformWallet.moderateContractUser(...)`.
  */
 export function moderateContractUser(
   managerId: ManagerId,
@@ -1433,9 +1439,8 @@ export function moderateContractUser(
  * Deletes a document as a moderator. The result carries the removed
  * document's bytes, which {@link restoreContractDocument} takes.
  *
- * iOS: `ManagedPlatformWallet.deleteContractDocument(...)`. Android: not
- * available, as the Kotlin SDK has no moderation writes: once its arguments
- * are read, the call rejects with a `bridge` error.
+ * iOS: `ManagedPlatformWallet.deleteContractDocument(...)`.
+ * Android: `ManagedPlatformWallet.deleteContractDocument(...)`.
  */
 export function deleteContractDocument(
   managerId: ManagerId,
@@ -1454,9 +1459,8 @@ export function deleteContractDocument(
 /**
  * Restores a document a moderator removed.
  *
- * iOS: `ManagedPlatformWallet.restoreContractDocument(...)`. Android: not
- * available, as the Kotlin SDK has no moderation writes: once its arguments
- * are read, the call rejects with a `bridge` error.
+ * iOS: `ManagedPlatformWallet.restoreContractDocument(...)`.
+ * Android: `ManagedPlatformWallet.restoreContractDocument(...)`.
  */
 export function restoreContractDocument(
   managerId: ManagerId,
@@ -1475,9 +1479,8 @@ export function restoreContractDocument(
 /**
  * Changes a document's fields as a moderator.
  *
- * iOS: `ManagedPlatformWallet.changeContractDocumentFields(...)`. Android:
- * not available, as the Kotlin SDK has no moderation writes: once its
- * arguments are read, the call rejects with a `bridge` error.
+ * iOS: `ManagedPlatformWallet.changeContractDocumentFields(...)`.
+ * Android: `ManagedPlatformWallet.changeContractDocumentFields(...)`.
  */
 export function changeContractDocumentFields(
   managerId: ManagerId,
@@ -1492,8 +1495,7 @@ export function changeContractDocumentFields(
  * moderators approve.
  *
  * iOS: `ManagedPlatformWallet.proposeSettledContractDocumentDeletion(...)`.
- * Android: not available, as the Kotlin SDK has no moderation writes: once
- * its arguments are read, the call rejects with a `bridge` error.
+ * Android: `ManagedPlatformWallet.proposeSettledContractDocumentDeletion(...)`.
  */
 export function proposeSettledContractDocumentDeletion(
   managerId: ManagerId,
@@ -1512,9 +1514,8 @@ export function proposeSettledContractDocumentDeletion(
 /**
  * Approves a team action as one of the wallet's moderator identities.
  *
- * iOS: `ManagedPlatformWallet.approveContractTeamAction(...)`. Android: not
- * available, as the Kotlin SDK has no moderation writes: once its arguments
- * are read, the call rejects with a `bridge` error.
+ * iOS: `ManagedPlatformWallet.approveContractTeamAction(...)`.
+ * Android: `ManagedPlatformWallet.approveContractTeamAction(...)`.
  */
 export function approveContractTeamAction(
   managerId: ManagerId,

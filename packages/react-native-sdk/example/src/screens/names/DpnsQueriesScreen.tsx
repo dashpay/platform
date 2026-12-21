@@ -5,10 +5,8 @@
  * `dpnsCheckAvailability`). Identity ids here are base58, as both SDKs take
  * and return them for these queries.
  *
- * The contested-name queries are iOS only: the Kotlin SDK has no DPNS
- * contest query, and Android rejects them. The contest queries of any
- * contested resource (identity votes, vote polls by end date) are on the
- * voting screens.
+ * The contest queries of any contested resource (identity votes, vote polls
+ * by end date) are on the voting screens.
  */
 import React, { useState } from 'react';
 import {
@@ -123,7 +121,7 @@ export function DpnsQueriesScreen() {
 
       <Action
         call="dpnsGetAllContestedUsernames"
-        note="Uses managerId. iOS only: Android rejects."
+        note="Uses managerId."
         run={() =>
           dpnsGetAllContestedUsernames(managerId, requiredNumberArg(contestedLimit), optionalText(contestedStartAfter))
         }
@@ -150,7 +148,7 @@ export function DpnsQueriesScreen() {
 
       <Action
         call="dpnsGetContestedVoteState"
-        note="Uses managerId. iOS only: Android rejects."
+        note="Uses managerId."
         run={() => dpnsGetContestedVoteState(managerId, voteStateName, numberArg(voteStateLimit))}
       >
         <TextField
@@ -170,7 +168,7 @@ export function DpnsQueriesScreen() {
 
       <Action
         call="dpnsGetContestedVotersForIdentity"
-        note="Uses managerId. Live contests only. iOS only: Android rejects."
+        note="Uses managerId. Live contests only."
         run={() =>
           dpnsGetContestedVotersForIdentity(managerId, votersName, votersContestantId, numberArg(votersLimit))
         }

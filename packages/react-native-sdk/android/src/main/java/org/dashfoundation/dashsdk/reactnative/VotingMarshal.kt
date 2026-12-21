@@ -1,6 +1,9 @@
 package org.dashfoundation.dashsdk.reactnative
 
+import org.dashfoundation.dashsdk.dpns.ContestVoteState
+import org.dashfoundation.dashsdk.dpns.ContestWinner
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
+import org.dashfoundation.dashsdk.security.MasternodeKeyStoreOutcome
 import org.dashfoundation.dashsdk.voting.DecisionProposal
 import org.dashfoundation.dashsdk.voting.DecisionProposalEdit
 import org.dashfoundation.dashsdk.voting.DescriptionDocumentParams
@@ -290,6 +293,35 @@ internal object VotingMarshal {
         MasternodeVotingKeyCheck.Valid -> mapOf("kind" to "valid")
         is MasternodeVotingKeyCheck.Invalid -> mapOf("kind" to "invalid", "message" to check.message)
         is MasternodeVotingKeyCheck.Undetermined -> mapOf("kind" to "undetermined", "message" to check.message)
+    }
+
+    /**
+     * `NativeContestVoteState`: the wallet's contest snapshot, the shape iOS
+     * gives from Swift's `ContestVoteState`. The end time is a `u64` of
+     * milliseconds, as a decimal string; the tallies are `u32`s.
+     */
+    fun contestVoteState(state: ContestVoteState): Map<String, Any?> = mapOf(
+        "label" to state.label,
+        "endTimeMs" to Marshal.decimal(state.endTimeMs),
+        "contenders" to state.contenders.map {
+            mapOf("identityId" to Marshal.hex(it.identityId), "voteTally" to it.voteTally.toDouble())
+        },
+        "abstainVotes" to state.abstainVotes.toDouble(),
+        "lockVotes" to state.lockVotes.toDouble(),
+        "winner" to when (val winner = state.winner) {
+            ContestWinner.None -> mapOf("kind" to "none")
+            is ContestWinner.WonByIdentity -> mapOf("kind" to "wonByIdentity", "identityId" to Marshal.hex(winner.identityId))
+            ContestWinner.Locked -> mapOf("kind" to "locked")
+        },
+    )
+
+    /** `NativeMasternodeKeyStoreOutcome`, the kinds iOS gives from `KeychainManager.SpecialKeyStoreOutcome`. */
+    fun keyStoreOutcome(outcome: MasternodeKeyStoreOutcome): Map<String, Any?> = when (outcome) {
+        is MasternodeKeyStoreOutcome.Stored -> mapOf("kind" to "stored", "identifier" to outcome.identifier)
+        is MasternodeKeyStoreOutcome.AlreadyStored -> mapOf("kind" to "alreadyStored", "identifier" to outcome.identifier)
+        is MasternodeKeyStoreOutcome.Conflicting ->
+            mapOf("kind" to "conflicting", "storedKeyDigest" to Marshal.hex(outcome.storedKeyDigest))
+        MasternodeKeyStoreOutcome.Failed -> mapOf("kind" to "failed")
     }
 
     fun votingLoad(load: MasternodeVotingLoad): Map<String, Any?> = when (load) {

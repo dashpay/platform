@@ -82,15 +82,14 @@ export interface OpenManagerOptions {
    */
   iosStorePath?: string;
   /**
-   * iOS only: whether the manager stores the wallets' own post-quantum
-   * (P2PQKH) Platform addresses, passed to
-   * `PlatformWalletManager.configure(sdk:modelContainer:storesP2pqkhAddresses:)`.
-   * Omitted: `configure(sdk:modelContainer:)`, which stores none, so the
-   * post-quantum address calls of `addresses.ts` find no addresses and
-   * derive none. Android checks its type and ignores it: the Kotlin SDK has
-   * no post-quantum address API.
+   * Whether the manager stores the wallets' own post-quantum (P2PQKH)
+   * Platform addresses. iOS: passed to
+   * `PlatformWalletManager.configure(sdk:modelContainer:storesP2pqkhAddresses:)`;
+   * Android: to `PlatformWalletManager(..., storesP2pqkhAddresses)`.
+   * Omitted: the SDK's own default, which stores none, so the post-quantum
+   * address calls of `addresses.ts` find no addresses and derive none.
    */
-  iosStoresPostQuantumAddresses?: boolean;
+  storesPostQuantumAddresses?: boolean;
   /**
    * Android only, passed to `WalletStorage(context, policy)`. Omitted: the
    * Kotlin SDK's default, `authGated`. iOS ignores it. The module passes the

@@ -259,7 +259,7 @@ final class PlatformWalletShutdownTests: XCTestCase {
         let addressGeneration = manager.platformAddressSyncGeneration.current()
         let dpnsGeneration = manager.dpnsSyncGeneration.current()
         manager.handlePlatformAddressSyncCompleted(
-            PlatformAddressSyncEvent(syncUnixSeconds: 100, walletResults: []), generation: addressGeneration)
+            PlatformAddressSyncEvent(syncUnixSeconds: 100, passId: 1, walletResults: []), generation: addressGeneration)
         manager.handleDpnsSyncCompleted(
             DpnsSyncEvent(syncUnixSeconds: 100, walletResults: []), generation: dpnsGeneration)
         let shutdown = Task { await manager.shutdown() }
@@ -270,7 +270,7 @@ final class PlatformWalletShutdownTests: XCTestCase {
         XCTAssertEqual(manager.platformAddressSyncGeneration.current(), addressGeneration)
         XCTAssertEqual(manager.dpnsSyncGeneration.current(), dpnsGeneration)
         manager.handlePlatformAddressSyncCompleted(
-            PlatformAddressSyncEvent(syncUnixSeconds: 200, walletResults: []), generation: addressGeneration)
+            PlatformAddressSyncEvent(syncUnixSeconds: 200, passId: 2, walletResults: []), generation: addressGeneration)
         manager.handleDpnsSyncCompleted(
             DpnsSyncEvent(syncUnixSeconds: 200, walletResults: []), generation: dpnsGeneration)
         XCTAssertEqual(manager.lastPlatformAddressSyncEvent?.syncUnixSeconds, 100)
@@ -278,7 +278,7 @@ final class PlatformWalletShutdownTests: XCTestCase {
         gate.signal()
         _ = await shutdown.value
         manager.handlePlatformAddressSyncCompleted(
-            PlatformAddressSyncEvent(syncUnixSeconds: 300, walletResults: []),
+            PlatformAddressSyncEvent(syncUnixSeconds: 300, passId: 3, walletResults: []),
             generation: manager.platformAddressSyncGeneration.current())
         manager.handleDpnsSyncCompleted(
             DpnsSyncEvent(syncUnixSeconds: 300, walletResults: []), generation: manager.dpnsSyncGeneration.current())

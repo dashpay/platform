@@ -1,9 +1,9 @@
-package org.dashfoundation.example.services.tokens
+package org.dashfoundation.dashsdk.persistence.tokens
 
 import kotlinx.coroutines.runBlocking
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.entities.DataContractEntity
-import org.dashfoundation.example.util.Base58
+import org.dashfoundation.dashsdk.persistence.base58Encode
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,7 +23,7 @@ import org.robolectric.RuntimeEnvironment
 class TokenRulesRepairTest {
 
     private val contractId = ByteArray(32) { 0x44 }
-    private val actor = Base58.encode(ByteArray(32) { 0x22 })
+    private val actor = base58Encode(ByteArray(32) { 0x22 })
     private lateinit var db: DashDatabase
 
     @Before

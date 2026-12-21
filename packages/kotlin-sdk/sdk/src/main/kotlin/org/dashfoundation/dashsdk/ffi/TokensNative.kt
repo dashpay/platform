@@ -213,7 +213,7 @@ internal object TokensNative {
      * rs-dpp's JSON form of a `TokenPerpetualDistribution`, or
      * `{"perpetualDistribution":null}`; at protocol version 16 Platform
      * refuses every change of this item, consensus code 10006). The typed `TokenConfigChange` offers
-     * only MaxSupply so far. Group-gatable.
+     * every item but PerpetualDistribution. Group-gatable.
      * Returns the outcome JSON (see `TokenConfigUpdateOutcome.fromJson`).
      */
     external fun tokenUpdateConfigAndRefresh(

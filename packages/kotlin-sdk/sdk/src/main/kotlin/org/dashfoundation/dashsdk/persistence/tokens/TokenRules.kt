@@ -1,5 +1,7 @@
-package org.dashfoundation.example.services.tokens
+package org.dashfoundation.dashsdk.persistence.tokens
 
+import java.math.BigInteger
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -7,17 +9,26 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
-import org.dashfoundation.example.util.LenientJson
+
 
 /**
- * `ChangeControlRules` — port of the Codable struct in
+ * The lenient reader of contract fragments and stored rules columns: unknown
+ * keys are ignored and unquoted strings are tolerated, as hosts stored them.
+ */
+internal val TokenRulesJson: Json = Json {
+    ignoreUnknownKeys = true
+    isLenient = true
+}
+
+/**
+ * `ChangeControlRules`: port of the Codable struct in
  * `packages/swift-sdk/Sources/SwiftDashSDK/Persistence/Types/TokenTypes.swift`
  * plus the parse logic of `DataContractParser.parseChangeControlRule`
  * (DataContractParser.swift:585-621).
  *
  * The Android token rows persist each rule as a JSON [String] column
  * ([org.dashfoundation.dashsdk.persistence.entities.TokenEntity]); this
- * type is the app-side decoded view. [toJson] emits the canonical
+ * type is the decoded view hosts read. [toJson] emits the canonical
  * camelCase shape so a rules column written by [TokenMaterializer] always
  * round-trips through [parse].
  */
@@ -30,7 +41,7 @@ data class ChangeControlRules(
 ) {
 
     /**
-     * `true` when this rule names someone allowed to act on it — the
+     * `true` when this rule names someone allowed to act on it: the
      * `hasAuthorizedTakers` truth-in-UI predicate from
      * `TokenDetailsView.swift` (a shipped-but-locked `NoOne` rule reads
      * as "not available").
@@ -65,7 +76,7 @@ data class ChangeControlRules(
         fun parse(json: String?): ChangeControlRules? {
             if (json.isNullOrBlank()) return null
             return try {
-                parse(LenientJson.parseToJsonElement(json).jsonObject)
+                parse(TokenRulesJson.parseToJsonElement(json).jsonObject)
             } catch (_: Exception) {
                 null
             }
@@ -126,7 +137,7 @@ data class ChangeControlRules(
 }
 
 /**
- * `TokenDistributionChangeRules` — port of the Codable bundle in
+ * `TokenDistributionChangeRules`: port of the Codable bundle in
  * `TokenTypes.swift` that groups the four distribution-related sub-rules.
  * Persisted as one JSON column ([TokenEntity.distributionChangeRules])
  * with each present sub-rule in the canonical [ChangeControlRules.toJson]
@@ -147,16 +158,16 @@ data class TokenDistributionChangeRules(
 
     fun toJson(): String = buildJsonObject {
         perpetualDistributionRules?.let {
-            put("perpetualDistributionRules", LenientJson.parseToJsonElement(it.toJson()))
+            put("perpetualDistributionRules", TokenRulesJson.parseToJsonElement(it.toJson()))
         }
         newTokensDestinationIdentityRules?.let {
-            put("newTokensDestinationIdentityRules", LenientJson.parseToJsonElement(it.toJson()))
+            put("newTokensDestinationIdentityRules", TokenRulesJson.parseToJsonElement(it.toJson()))
         }
         mintingAllowChoosingDestinationRules?.let {
-            put("mintingAllowChoosingDestinationRules", LenientJson.parseToJsonElement(it.toJson()))
+            put("mintingAllowChoosingDestinationRules", TokenRulesJson.parseToJsonElement(it.toJson()))
         }
         changeDirectPurchasePricingRules?.let {
-            put("changeDirectPurchasePricingRules", LenientJson.parseToJsonElement(it.toJson()))
+            put("changeDirectPurchasePricingRules", TokenRulesJson.parseToJsonElement(it.toJson()))
         }
     }.toString()
 
@@ -165,7 +176,7 @@ data class TokenDistributionChangeRules(
         fun parse(json: String?): TokenDistributionChangeRules? {
             if (json.isNullOrBlank()) return null
             return try {
-                parse(LenientJson.parseToJsonElement(json).jsonObject)
+                parse(TokenRulesJson.parseToJsonElement(json).jsonObject)
             } catch (_: Exception) {
                 null
             }
@@ -185,7 +196,7 @@ data class TokenDistributionChangeRules(
 }
 
 /**
- * The `AuthorizedActionTakers` string grammar — port of the enum in
+ * The `AuthorizedActionTakers` string grammar: port of the enum in
  * `TokenTypes.swift` (`NoOne` / `ContractOwner` / `MainGroup` /
  * `Identity:<base58>` / `Group:<position>`), plus `Unknown:<what>` for a
  * value this build cannot read.
@@ -284,7 +295,7 @@ sealed interface TokenDistributionRecipient {
         fun fromPerpetualDistribution(json: String?): TokenDistributionRecipient {
             if (json.isNullOrBlank()) return Unknown("no perpetual distribution")
             val root = try {
-                LenientJson.parseToJsonElement(json) as? JsonObject
+                TokenRulesJson.parseToJsonElement(json) as? JsonObject
             } catch (_: Exception) {
                 null
             } ?: return Unknown("unreadable perpetual distribution")
@@ -327,7 +338,7 @@ data class TokenOncePerIdentityDistribution(val amount: String) {
         fun parse(json: String?): TokenOncePerIdentityDistribution? {
             if (json.isNullOrBlank()) return null
             return try {
-                parse(LenientJson.parseToJsonElement(json).jsonObject)
+                parse(TokenRulesJson.parseToJsonElement(json).jsonObject)
             } catch (_: Exception) {
                 null
             }
@@ -344,7 +355,20 @@ data class TokenOncePerIdentityDistribution(val amount: String) {
             // resolver also accepts; rs-dpp itself emits the flat shape.
             val body = (obj["V0"] as? JsonObject) ?: obj
             val content = (body["amount"] as? JsonPrimitive)?.content ?: return null
-            return TokenAmounts.parseRaw(content)?.let(::TokenOncePerIdentityDistribution)
+            return rawU64(content)?.let(::TokenOncePerIdentityDistribution)
         }
     }
+}
+
+private val MAX_U64 = BigInteger(ULong.MAX_VALUE.toString())
+
+/**
+ * A raw on-chain amount given as a decimal string, normalized; `null` when it
+ * is not an integer, is negative, or does not fit in a u64.
+ */
+private fun rawU64(text: String): String? = try {
+    val raw = BigInteger(text.trim())
+    if (raw.signum() >= 0 && raw <= MAX_U64) raw.toString() else null
+} catch (_: NumberFormatException) {
+    null
 }

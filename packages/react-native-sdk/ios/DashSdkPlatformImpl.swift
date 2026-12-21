@@ -293,8 +293,10 @@ public final class DashSdkPlatformImpl: NSObject, Sendable {
             (manager: try DashSdkArguments.string(managerId, "managerId"), id: try DashSdkArguments.string(id, "id"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
-            DashSdkMarshal.decimal(
-                try await DashSdkCalls.entry(input.manager).sdk.getPrefundedSpecializedBalance(id: input.id))
+            // `null` when Platform holds no balance at this id
+            DashSdkMarshal.orNull(
+                try await DashSdkCalls.entry(input.manager).sdk.getPrefundedSpecializedBalance(id: input.id)
+                    .map(DashSdkMarshal.decimal))
         }
     }
 
@@ -558,7 +560,7 @@ public final class DashSdkPlatformImpl: NSObject, Sendable {
         _ managerId: Any?, walletId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         onWalletId(managerId, walletId, resolve, reject) { entry, walletId in
-            entry.manager.trackedAssetLocks(for: walletId).map(DashSdkPlatformMarshal.trackedAssetLock)
+            try entry.manager.trackedAssetLocks(for: walletId).map(DashSdkPlatformMarshal.trackedAssetLock)
         }
     }
 

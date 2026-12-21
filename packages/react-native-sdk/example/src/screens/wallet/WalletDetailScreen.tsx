@@ -131,7 +131,7 @@ export function WalletDetailScreen({ params }: ScreenProps) {
 
       <Action
         call="walletKeychainMetadata"
-        note="iOS: the Keychain record that names the wallet for recovery. Android rejects: the Kotlin SDK has none."
+        note="The stored record that names the wallet for recovery."
         run={() => walletKeychainMetadata(managerId, walletId)}
         onSuccess={value => setMetadata(value ?? null)}
       />
@@ -162,7 +162,7 @@ export function WalletDetailScreen({ params }: ScreenProps) {
 
       <Action
         call="deleteWalletKeychainMetadata"
-        note="iOS: deletes the Keychain record."
+        note="Deletes the stored record."
         run={() => deleteWalletKeychainMetadata(managerId, walletId)}
       />
 

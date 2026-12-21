@@ -61,6 +61,16 @@ interface StorageCountsDao {
 
     @Query("SELECT COUNT(*) FROM platform_addresses") fun countPlatformAddresses(): Flow<Long>
 
+    /**
+     * The Platform Addresses data category: the classical address rows and the stored
+     * post-quantum (P2PQKH) address rows its clear deletes, counted in one read.
+     */
+    @Query(
+        "SELECT (SELECT COUNT(*) FROM platform_addresses) + " +
+            "(SELECT COUNT(*) FROM platform_p2pqkh_addresses)"
+    )
+    fun countPlatformAddressesWithPostQuantum(): Flow<Long>
+
     @Query("SELECT COUNT(*) FROM platform_addresses_sync_states")
     fun countPlatformAddressesSyncStates(): Flow<Long>
 

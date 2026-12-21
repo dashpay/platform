@@ -542,7 +542,9 @@ export function registerIdentityFromAddresses(
  * address or shielded fundings included). Android:
  * `PlatformWalletManager.trackedIdentityRecoveryAssetLocks(walletId)`, only the
  * locks a generic identity recovery may use (funding types 0 to 2, statuses 0
- * to 3 and 5). A host filters the iOS list itself.
+ * to 3 and 5). A host filters the iOS list itself. On both platforms a read
+ * that fails rejects with the SDK's error, so an empty list means the wallet
+ * tracks no such lock.
  */
 export function trackedAssetLocks(
   managerId: ManagerId,
@@ -558,19 +560,30 @@ export function trackedAssetLocks(
  * a spent lock funds only the keys it was built for.
  *
  * The call takes one slot, `keySet.identityIndex`, and passes it to every SDK
- * parameter that takes a slot, so the lock's slot and the keys' slot cannot
- * differ here and neither native module checks one against the other.
+ * parameter that takes a slot. Neither native module checks anything itself:
+ * the wallet (Rust, beneath both SDKs) refuses, before the lock is relayed or
+ * anything is signed,
+ *
+ * - a slot that is not the tracked lock's `registrationIndex`: a `wallet`
+ *   error with `code` 114, `delivery` `notSent`, not
+ *   retryable; the lock stays tracked, so resume it with its
+ *   `registrationIndex` and the keys of that slot;
+ * - keys that are not all the keys the wallet derives at that slot for their
+ *   key ids and types: `code` 115, not retryable, `delivery` `lockHeld` with
+ *   the lock in `heldAssetLock` while a resume can still take it on; derive
+ *   the keys at the lock's slot again ({@link prepareNewIdentityKeys}) and
+ *   resume with them, never fund a new lock.
+ *
+ * For the key check the wallet reads its seed through the SDK's mnemonic
+ * resolver once, before submitting.
  *
  * iOS: `ManagedPlatformWallet.resumeIdentityWithAssetLock(outPointTxid:outPointVout:identityIndex:identityPubkeys:signer:)`
- * with `identityIndex: keySet.identityIndex` and `keySet.keys`. The Swift SDK
- * does not check that the keys were really derived for that slot; that check
- * belongs in the wallet (https://github.com/dashpay/platform/issues/7236).
- * Android: the lock of that outpoint in
- * `trackedIdentityRecoveryAssetLocks(walletId)` (a `bridge` error when there
- * is none), then `identityRegistration.resumeWithExistingAssetLock(walletHandle,
- * lock, keySet.identityIndex, RegistrationKeySet(keySet.identityIndex,
- * keySet.keys), signerHandle, mnemonicResolverHandle)`, which refuses a slot
- * that is not the lock's `registrationIndex` before the lock is used.
+ * with `identityIndex: keySet.identityIndex` and `keySet.keys`. Android: the
+ * lock of that outpoint in `trackedIdentityRecoveryAssetLocks(walletId)` (a
+ * `bridge` error when there is none), then
+ * `identityRegistration.resumeWithExistingAssetLock(walletHandle, lock,
+ * keySet.identityIndex, RegistrationKeySet(keySet.identityIndex, keySet.keys),
+ * signerHandle, mnemonicResolverHandle)`.
  */
 export function resumeIdentityWithAssetLock(
   managerId: ManagerId,
@@ -687,9 +700,10 @@ export function previewIdentityRegistrationKeys(
  * Swift SDK leaves the identity's Keychain items to the host (SwiftExampleApp
  * deletes them itself), and this call does not delete them. Android:
  * `PlatformWalletManager.removeIdentityFromDevice(identityId)`, which also
- * deletes the rows and the stored keys. The Kotlin SDK deletes those by
- * identity id in the database every manager of the process shares, also when
- * no wallet of the manager passed held the identity (`wasManaged` `false`).
+ * deletes the rows and the stored keys, also when no wallet of the manager
+ * held the identity (`wasManaged` `false`). It is tied to the manager's
+ * network: an identity stored for another network is refused (a `bridge`
+ * error, nothing removed); remove it with that network's manager.
  */
 export function removeIdentityFromDevice(
   managerId: ManagerId,

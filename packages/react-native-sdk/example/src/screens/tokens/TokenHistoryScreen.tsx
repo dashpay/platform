@@ -1,9 +1,8 @@
 /**
- * A token's history, as SwiftExampleApp's token history screen (iOS only:
- * the Kotlin SDK has no token history): events of one kind by date, by an
- * identity that caused or is named by them, pauses and resumptions, and the
- * updates of one configuration item; and which reads the contract has an
- * index for. A page's `nextStartAfter` fills `startAfter` for the next page.
+ * A token's history, as SwiftExampleApp's token history screen: events of
+ * one kind by date, by an identity that caused or is named by them, pauses
+ * and resumptions, and the updates of one configuration item; and which
+ * reads the contract has an index for. A page's `nextStartAfter` fills `startAfter` for the next page.
  */
 import React, { useState } from 'react';
 import {

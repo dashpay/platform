@@ -364,7 +364,7 @@ export function ContractQueriesScreen() {
 
       <Action
         call="fetchDataContractHistory"
-        note="getDataContractHistory. iOS only."
+        note="getDataContractHistory."
         run={() =>
           fetchDataContractHistory(
             managerId,
@@ -399,7 +399,7 @@ export function ContractQueriesScreen() {
 
       <Action
         call="fetchDataContracts"
-        note="getDataContracts. iOS only."
+        note="getDataContracts."
         run={() =>
           fetchDataContracts(managerId, stringList(ids).map(idAsBase58))
         }

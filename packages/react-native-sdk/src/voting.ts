@@ -23,7 +23,7 @@
  *
  * **Who votes.** Masternode votes are signed with a masternode's voting key.
  * These calls sign only with a key the SDK stores ({@link MasternodeVoter}),
- * or, on iOS, with the wallet's own HD voting key
+ * or with the wallet's own HD voting key
  * ({@link castMasternodeContestedResourceVote}). The SDKs' overloads that take
  * a typed voting private key are not exposed: both reference apps offer them
  * only in debug builds.
@@ -34,13 +34,13 @@
  * ({@link storeMasternodeKey}), then vote with `{ identityId, proTxHash }`;
  * the Swift SDK reads the key from the Keychain by identity id. On Android
  * the Kotlin SDK signs only with a key recorded on the loaded identity's Room
- * `identities` row (`MasternodeVotingKeyStore.assignToIdentity` takes a row
- * that already exists), and no Kotlin SDK call writes that row for a loaded
- * masternode identity: KotlinExampleApp writes it in its own code. This
- * package never writes the SDK's stores, so on Android the stored-key votes
- * succeed only for rows the host app wrote natively, and
- * {@link storedMasternodeVoters} lists only those. A Kotlin SDK call that
- * stores a loaded masternode identity with its voting key would close this.
+ * `identities` row, so {@link storeMasternodeKey} stores a voting key only
+ * for an identity whose row is stored on the manager's network, and rejects
+ * otherwise. The Kotlin SDK writes that row with
+ * `MasternodeVotingKeyStore.storeLoadedIdentity` (the loaded identity with its
+ * voting key), which this package does not call yet; so on Android the
+ * stored-key votes succeed only for rows the host app stored natively, and
+ * {@link storedMasternodeVoters} lists only those.
  */
 import NativeDashSdkVoting from './NativeDashSdkVoting';
 import { call } from './internal/call';
@@ -334,9 +334,9 @@ export interface ProposalChoiceParams {
  * and reads `identityId`; Android signs with
  * `PlatformWalletManager.withStoredMasternodeVotingKey(identifier)` and reads
  * `votingKeyIdentifier`, which is then required. On Android that identifier
- * comes only from an identity row the host app wrote natively: no call of
- * this package or of the Kotlin SDK writes one (see "Stored-key votes on
- * Android" at the top of this file).
+ * is the one {@link storeMasternodeKey} returns, or a
+ * {@link StoredMasternodeVoter} row's, and the identity's row must be stored
+ * natively (see "Stored-key votes on Android" at the top of this file).
  */
 export interface MasternodeVoter {
   /** The loaded masternode or evonode identity that holds the voting key. */
@@ -976,9 +976,7 @@ export function contestedIndexValueText(value: string): Promise<string> {
  * `identityId`, held by the wallet, contends in; `null` when there is none.
  *
  * iOS: `ManagedPlatformWallet.fetchContestVoteState(identityId:label:)`.
- * Android: not available, as the Kotlin SDK has no wallet contest read; use
- * {@link contestedResourceVoteState}, as KotlinExampleApp does. The call
- * rejects with a `bridge` error.
+ * Android: `ManagedPlatformWallet.fetchContestVoteState(identityId, label)`.
  */
 export function fetchContestVoteState(
   managerId: ManagerId,
@@ -1019,8 +1017,7 @@ export function castContestedResourceVote(managerId: ManagerId, args: CastContes
  * voting again.
  *
  * iOS: `PlatformWalletManager.castMasternodeContestedResourceVote(walletId:proTxHash:...)`.
- * Android: not available, as the Kotlin SDK has no wallet masternode vote;
- * the call rejects with a `bridge` error.
+ * Android: `PlatformWalletManager.castMasternodeContestedResourceVote(walletId, proTxHash, ...)`.
  */
 export function castMasternodeContestedResourceVote(
   managerId: ManagerId,
@@ -1094,8 +1091,10 @@ export function checkMasternodeVotingKey(
  * apps' voter pickers read them (identity type `"Masternode"` or
  * `"Evonode"`, a voting key identifier set). Read only: rows are written by
  * the host that loads a masternode identity (both reference apps write them
- * themselves; neither SDK has a call for it), so in a host using only this
- * package the list is empty. On iOS that does not stop a stored-key vote; on
+ * themselves; on Android the Kotlin SDK's
+ * `MasternodeVotingKeyStore.storeLoadedIdentity` writes one, which this
+ * package does not call), so in a host using only this package the list is
+ * empty. On iOS that does not stop a stored-key vote; on
  * Android it does (see "Stored-key votes on Android" at the top of this
  * file).
  *
@@ -1132,11 +1131,14 @@ export function storedMasternodeVotingAddress(managerId: ManagerId, voter: Maste
  *
  * iOS: `KeyValidation.privateKeyBytes(fromText:)`, then
  * `KeychainManager.shared.storeSpecialKeyIfAbsent(_:identityId:keyType:)`.
- * Android: not available, as the Kotlin SDK stores a voting key only on an
- * identity row the host has written (`MasternodeVotingKeyStore.assignToIdentity`)
- * and has no owner or payout key slot; the call rejects with a `bridge` error.
- * So on Android a host using only this package cannot make a stored-key vote
- * (see "Stored-key votes on Android" at the top of this file).
+ * Android, for a voting key: `MasternodeVotingKeyStore.privateKeyBytesFromText(text)`,
+ * then `storeIfAbsent(database, identityId, networkRaw, key)`, the port of
+ * `storeSpecialKeyIfAbsent` with `.voting`; it rejects when no row of the
+ * identity is stored on the manager's network, where the Kotlin SDK records
+ * the key (see "Stored-key votes on Android" at the top of this file). The
+ * `identifier` it returns is the `votingKeyIdentifier` an Android vote takes.
+ * Owner and payout keys are not available on Android, as the Kotlin SDK has
+ * no slot for them; the call rejects with a `bridge` error.
  */
 export function storeMasternodeKey(
   managerId: ManagerId,

@@ -15,6 +15,10 @@ import org.dashfoundation.dashsdk.queries.CreditOperation
 import org.dashfoundation.dashsdk.wallet.BalanceHistoryEntry
 import org.dashfoundation.dashsdk.wallet.CompactedBalanceHistoryEntry
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.dashfoundation.dashsdk.wallet.P2pqkhAddress
+import org.dashfoundation.dashsdk.wallet.P2pqkhAddressRecord
+import org.dashfoundation.dashsdk.wallet.P2pqkhBalance
+import org.dashfoundation.dashsdk.wallet.WithdrawalAmountPreflight
 import org.dashfoundation.dashsdk.wallet.PlatformAddressBalanceHistory
 import org.json.JSONArray
 import org.json.JSONObject
@@ -132,6 +136,51 @@ internal object AddressesResults {
         "inputCount" to null,
         "minWithdrawable" to null,
         "maxWithdrawable" to null,
+    )
+
+    /**
+     * `PlatformWithdrawalPreflight` of the Kotlin SDK's amount preflight:
+     * every field the Swift SDK's amount preflight reports, `amount` as
+     * `netWithdrawable`.
+     */
+    fun amountPreflight(preflight: WithdrawalAmountPreflight): Map<String, Any?> = mapOf(
+        "canWithdraw" to preflight.canWithdraw,
+        "netWithdrawable" to Marshal.decimal(preflight.amount),
+        "estimatedFee" to Marshal.decimal(preflight.estimatedFee),
+        "reason" to preflight.reason,
+        "inputCount" to preflight.inputCount.toDouble(),
+        "minWithdrawable" to preflight.minWithdrawable?.let(Marshal::decimal),
+        "maxWithdrawable" to preflight.maxWithdrawable?.let(Marshal::decimal),
+    )
+
+    /** `PostQuantumAddress`. */
+    fun postQuantumAddress(address: P2pqkhAddress): Map<String, Any?> = mapOf(
+        "hash" to Marshal.hex(address.hash),
+        "destination" to Marshal.hex(address.destination.storageBytes),
+        "bech32m" to address.bech32m,
+    )
+
+    /** `PostQuantumAddressRecord`. */
+    fun postQuantumRecord(record: P2pqkhAddressRecord): Map<String, Any?> = mapOf(
+        "address" to postQuantumAddress(record.address),
+        "accountIndex" to record.accountIndex.toDouble(),
+        "keyClass" to record.keyClass.toDouble(),
+        "keyType" to record.keyType.toDouble(),
+        "addressIndex" to record.addressIndex.toDouble(),
+        "funds" to record.funds?.let {
+            mapOf(
+                "balance" to Marshal.decimal(it.balance),
+                "nonce" to it.nonce.toDouble(),
+                "asOfHeight" to Marshal.decimal(it.asOfHeight),
+            )
+        },
+        "isUsed" to record.isUsed,
+    )
+
+    /** `PostQuantumBalance`. */
+    fun postQuantumBalance(balance: P2pqkhBalance): Map<String, Any?> = mapOf(
+        "proven" to Marshal.decimal(balance.proven),
+        "unprovenAddresses" to Marshal.decimal(balance.unprovenAddresses),
     )
 
     /** `AssetLockRow`: one `AssetLockEntity`. The Kotlin SDK stores no external flag, so `recipientIsExternal` is `null`. */

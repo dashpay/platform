@@ -1,8 +1,7 @@
 /**
  * The wallet's masternodes, as SwiftExampleApp's Identities tab lists them:
  * "Evonode N" or "Masternode N", in the SDK's order, retired ones hidden
- * unless shown. A row opens the masternode's detail. iOS only: the Kotlin
- * SDK has no masternode calls, so on Android `masternodes` rejects.
+ * unless shown. A row opens the masternode's detail.
  */
 import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text } from 'react-native';
@@ -41,7 +40,7 @@ export function MasternodesScreen() {
     <>
       <Action
         call="masternodes"
-        note="Uses managerId and walletId. iOS only. Empty also until the wallet's provider records are loaded (run SPV)."
+        note="Uses managerId and walletId. Empty also until the wallet's provider records are loaded (run SPV)."
         run={() => masternodes(managerId, walletId)}
         onSuccess={setNodes}
       />
