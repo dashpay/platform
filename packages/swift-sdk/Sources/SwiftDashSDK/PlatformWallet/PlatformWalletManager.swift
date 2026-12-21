@@ -589,13 +589,6 @@ public class PlatformWalletManager: ObservableObject {
     /// the native manager it released.
     @Published public internal(set) var shieldedBalances: [Data: ShieldedBalanceUpdate] = [:]
 
-    /// The pending operation Rust closed last (`on_pending_operation_resolved_fn`):
-    /// its outcome became known and is in the wallet's state, or the user
-    /// gave up on it. A signal to read `pendingOperations(walletId:)` again,
-    /// not a list: an operation closed while no manager ran is found only by
-    /// listing.
-    @Published public internal(set) var lastResolvedPendingOperation: PendingOperation?
-
     /// Cumulative number of encrypted notes scanned in the **current**
     /// in-flight shielded sync pass, published once per chunk (~every
     /// 2048 notes) via the Rust-side progress callback. Nil between
@@ -1213,7 +1206,6 @@ public class PlatformWalletManager: ObservableObject {
         // Balance updates are dropped from here on; the held ones describe
         // a native manager that is going away.
         shieldedBalances = [:]
-        lastResolvedPendingOperation = nil
         // Poll/reconcile cancellation is independent of admitted local-read
         // generations. Stop remaining reads and reconcile persistence steps
         // before the blocking shielded stop.
@@ -1426,16 +1418,6 @@ public class PlatformWalletManager: ObservableObject {
     ///
     /// Spawns a background task that polls SPV sync progress every
     /// second and publishes it to [`spvProgress`].
-    ///
-    /// With a `modelContainer`, the operations Rust sent with an unknown
-    /// outcome are kept in it (`PersistentPendingOperation`, per network),
-    /// so that a restart still knows them; `PendingOperationRowStore` says
-    /// what a saved row survives. One configured manager per network uses
-    /// them at a time: shut the previous manager down before configuring
-    /// another on the same container and network. Without a container they
-    /// are kept in memory, which a restart forgets.
-    /// `pendingOperationStoreStatus()` reports which. Independent of
-    /// `configureShielded`.
     public func configure(sdk: SDK, modelContainer: ModelContainer? = nil) throws {
         try configure(sdk: sdk, modelContainer: modelContainer, p2pqkhAddressStorage: false)
     }
@@ -1574,34 +1556,15 @@ public class PlatformWalletManager: ObservableObject {
 
         do {
             if let sdkHandle {
-                var options = PlatformWalletManagerOptionsFFI()
-                options.struct_size = UInt(MemoryLayout<PlatformWalletManagerOptionsFFI>.size)
-                options.version = UInt32(PLATFORM_WALLET_MANAGER_OPTIONS_VERSION)
-                options.reserved = 0
-                let create: (UnsafePointer<PendingOperationStoreCallbacksFFI>?) -> PlatformWalletFFIResult = { store in
-                    options.pending_operation_store = store
-                    return platform_wallet_manager_create_with_sdk_and_options(
-                        sdkHandle,
-                        &persistence,
-                        &eventHandlerCallbacks,
-                        &declaredCapabilities,
-                        &persistenceExtension,
-                        &eventHandlerExtension,
-                        &options,
-                        &handle
-                    )
-                }
-                if let modelContainer, let network {
-                    // Rust copies the table during the call and owns the
-                    // store's reference from then on, whether or not the
-                    // manager is created (`release_fn`).
-                    var store = PendingOperationRowStore(
-                        modelContainer: modelContainer, network: network
-                    ).makeCallbacks()
-                    try create(&store).check()
-                } else {
-                    try create(nil).check()
-                }
+                try platform_wallet_manager_create_with_sdk(
+                    sdkHandle,
+                    &persistence,
+                    &eventHandlerCallbacks,
+                    &declaredCapabilities,
+                    &persistenceExtension,
+                    &eventHandlerExtension,
+                    &handle
+                ).check()
             } else {
                 try platform_wallet_manager_create_with_extensions(
                     sdkPointer,

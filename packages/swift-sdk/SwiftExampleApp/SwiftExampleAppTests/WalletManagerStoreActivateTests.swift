@@ -13,11 +13,9 @@ import XCTest
 ///   persisted wallets until that teardown ends, and dropping the manager only
 ///   schedules the teardown for whenever its last reference goes, so two
 ///   managers would run against the same wallets;
-/// - the replaced manager is shut down before its replacement is configured,
-///   because both keep the network's pending operations in the same model
-///   container. A replacement that then
-///   fails to configure is published in `activationFailures` and leaves no
-///   cached manager, so the next activation builds one;
+/// - a replacement that fails to configure leaves the current manager cached,
+///   active and running, so the app keeps working on the SDK it keeps, and a
+///   later retry still replaces it;
 /// - an activation for a network whose previous activation is still waiting
 ///   for the replaced manager's shutdown is refused before it configures
 ///   anything. Both would otherwise replace the same cached manager, and the
@@ -77,13 +75,12 @@ final class WalletManagerStoreActivateTests: XCTestCase {
         await store.activeManager.shutdown()
     }
 
-    func testShouldReportAFailedReplacementAndBuildAManagerOnTheNextActivation() async throws {
+    func testShouldKeepTheCurrentManagerWhenItsReplacementFailsToConfigure() async throws {
         let store = WalletManagerStore(
             modelContainer: try DashModelContainer.createInMemory(), makeSdk: strictSpvSdk)
         try await store.activate(
             network: .regtest, sdk: try SDK(network: .regtest, contextProvider: .spv))
-        let replaced = store.activeManager
-        XCTAssertNil(store.activationFailures[.regtest])
+        let current = store.activeManager
 
         // Only one manager can hold an SDK's SPV quorum source slot, so a
         // rebuilt SDK whose slot is already held makes the replacement's
@@ -99,37 +96,18 @@ final class WalletManagerStoreActivateTests: XCTestCase {
                 error.localizedDescription)
         }
 
-        // The replaced manager was shut down first, because it used this
-        // network's pending operations. The failure is published, not silent,
-        // and the cache holds no manager a later activation would return.
-        XCTAssertFalse(replaced.isConfigured)
-        XCTAssertNil(store.manager(for: .regtest))
-        XCTAssertEqual(
-            store.activationFailures[.regtest]?.contains("already serves this SDK's quorum keys"),
-            true)
+        XCTAssertIdentical(store.activeManager, current)
+        XCTAssertIdentical(store.manager(for: .regtest), current)
+        XCTAssertTrue(
+            current.isConfigured,
+            "a failed replacement must not shut down the manager the app keeps"
+        )
 
-        // Once the slot is free, the next activation builds a manager.
+        // Once the slot is free, the same rebuild replaces the kept manager.
         await slotHolder.shutdown()
         try await store.activate(network: .regtest, sdk: rebuilt)
-        XCTAssertNotIdentical(store.activeManager, replaced)
-        XCTAssertTrue(store.activeManager.isConfigured)
-        XCTAssertIdentical(store.manager(for: .regtest), store.activeManager)
-        XCTAssertNil(store.activationFailures[.regtest])
-        await store.activeManager.shutdown()
-    }
-
-    /// The store has the manager keep pending operations in its model
-    /// container, where a restart finds them.
-    func testShouldKeepPendingOperationsInTheModelContainer() async throws {
-        let store = WalletManagerStore(
-            modelContainer: try DashModelContainer.createInMemory(), makeSdk: strictSpvSdk)
-        try await store.activate(
-            network: .regtest, sdk: try SDK(network: .regtest, contextProvider: .spv))
-
-        XCTAssertEqual(try store.activeManager.pendingOperationStoreStatus(), .modelContainer)
-        // Read through Rust from the container: a wallet with none has none.
-        XCTAssertEqual(
-            try store.activeManager.pendingOperations(walletId: Data(repeating: 1, count: 32)), [])
+        XCTAssertNotIdentical(store.activeManager, current)
+        XCTAssertFalse(current.isConfigured)
         await store.activeManager.shutdown()
     }
 

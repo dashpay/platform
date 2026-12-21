@@ -99,9 +99,7 @@ public enum DashModelContainer {
             PersistentPrivateShieldedAddress.self,
             PersistentLockedOutpoint.self,
             PersistentDashpayPaymentAddresses.self,
-            PersistentPlatformP2pqkhAddress.self,
-            PersistentPendingOperation.self,
-            PersistentPendingOperationGate.self
+            PersistentPlatformP2pqkhAddress.self
         ]
     }
 
@@ -436,11 +434,8 @@ public enum DashSchemaV6: VersionedSchema {
 /// (`externalAccountReference`), a wallet's own post-quantum Platform
 /// addresses have a table (`PersistentPlatformP2pqkhAddress`), and an asset
 /// lock records the optional identity of its unbound identity top-up
-/// (`identityRecipient`). The wallet's pending operations are two entities
-/// of their own (`PersistentPendingOperation`,
-/// `PersistentPendingOperationGate`). The columns are optional and the
-/// tables start empty, so a lightweight migration preserves every existing
-/// row.
+/// (`identityRecipient`). The columns are optional and the table starts
+/// empty, so a lightweight migration preserves every existing row.
 public enum DashSchemaV7: VersionedSchema {
     public static var versionIdentifier: Schema.Version { Schema.Version(7, 0, 0) }
     public static var models: [any PersistentModel.Type] { DashModelContainer.modelTypes }

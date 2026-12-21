@@ -235,12 +235,7 @@
     "dash_sdk_system_get_current_epoch": "packages/rs-sdk-ffi/src/system/queries/current_epoch.rs",
     "platform_wallet_manager_fetch_dashpay_profile": "packages/rs-platform-wallet-ffi/src/dashpay_profile.rs",
     "platform_wallet_reserve_dashpay_payment_address": "packages/rs-platform-wallet-ffi/src/dashpay.rs",
-    "platform_wallet_resolve_dpns_name": "packages/rs-platform-wallet-ffi/src/dpns.rs",
-    "platform_wallet_manager_create_with_sdk_and_options": "packages/rs-platform-wallet-ffi/src/manager.rs",
-    "platform_wallet_manager_pending_operations": "packages/rs-platform-wallet-ffi/src/pending_operations.rs",
-    "platform_wallet_manager_abandon_pending_operation": "packages/rs-platform-wallet-ffi/src/pending_operations.rs",
-    "platform_wallet_manager_pending_operation_store_status": "packages/rs-platform-wallet-ffi/src/pending_operations.rs",
-    "platform_wallet_pending_operation_store_check": "packages/rs-platform-wallet-ffi/src/pending_operation_store.rs"
+    "platform_wallet_resolve_dpns_name": "packages/rs-platform-wallet-ffi/src/dpns.rs"
   },
   "capabilities": [
     {
@@ -9078,67 +9073,6 @@
           "id": "should_round_trip_opaque_transition_pairs_and_keep_the_native_id",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
           "covers_restart": false
-        }
-      ]
-    },
-    {
-      "id": "wallet.pending_operations",
-      "title": "Operations sent with an unknown outcome are kept in the host's storage, resumed after a restart, listed, and given up on only by the user",
-      "area": "recovery",
-      "shared_apis": [
-        "platform_wallet_manager_create_with_sdk_and_options",
-        "platform_wallet_manager_pending_operations",
-        "platform_wallet_manager_abandon_pending_operation",
-        "platform_wallet_manager_pending_operation_store_status",
-        "platform_wallet_pending_operation_store_check"
-      ],
-      "required_persistence_capabilities": [],
-      "hosts": {
-        "swift": {
-          "sdk": "supported",
-          "example_app": "partial",
-          "restart": "required",
-          "reason": "PlatformWalletManager.configure(sdk:modelContainer:) hands Rust a SwiftData row store (PendingOperationRowStore over PersistentPendingOperation, per network, through PendingOperationStoreCallbacksFFI); a saved row survives a killed process and an app crash, and is not guaranteed across power loss; pendingOperations(walletId:), pendingOperationStoreStatus(), abandonPendingOperation and lastResolvedPendingOperation bridge the list, the store status, giving up and the resolved event, and codes 101 to 104 are typed in PlatformWalletError. SwiftExampleApp configures with its model container and shows PendingOperationsView from WalletDetailView (TEST_PLAN ID-21 to ID-24). Those rows need a new device run since the records moved to SwiftData; the resume itself is tested in Rust from the rows, and the SwiftData store passes Rust's check of a host store (platform_wallet_pending_operation_store_check)."
-        },
-        "kotlin": {
-          "sdk": "unsupported",
-          "example_app": "unsupported",
-          "restart": "required",
-          "reason": "The JNI bridge creates its manager without a pending operation store, so Rust keeps them in memory and a restart forgets them; there is no list, no resolved event, and codes 101 to 104 reach Kotlin untyped. Port platform_wallet_manager_create_with_sdk_and_options, the list, the store status, abandon, the on_pending_operation_resolved_fn slot and a row store of the host's (platform_wallet::OperationRowStore) through rs-unified-sdk-jni (step 3c of dashpay/platform#6308)."
-        }
-      },
-      "verification": [
-        {
-          "host": "shared",
-          "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/outbox/tests/resume.rs",
-          "id": "should_resume_from_the_rows_what_a_kill_at_each_stage_leaves",
-          "command": "cargo test -p platform-wallet --features shielded --lib outbox::tests::resume",
-          "covers_restart": true
-        },
-        {
-          "host": "shared",
-          "kind": "unit",
-          "file": "packages/rs-platform-wallet-ffi/src/manager.rs",
-          "id": "should_create_a_manager_that_reports_where_its_pending_operations_are",
-          "command": "cargo test -p platform-wallet-ffi --lib should_create_a_manager_that_reports_where_its_pending_operations_are",
-          "covers_restart": false
-        },
-        {
-          "host": "swift",
-          "kind": "unit",
-          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/PendingOperationsTests.swift",
-          "id": "testShouldTypeTheRefusalsAPendingOperationCauses",
-          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/PendingOperationsTests",
-          "covers_restart": false
-        },
-        {
-          "host": "swift",
-          "kind": "unit",
-          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/PendingOperationRowStoreTests.swift",
-          "id": "testShouldKeepRowsAcrossAReopenedContainer",
-          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/PendingOperationRowStoreTests",
-          "covers_restart": true
         }
       ]
     }

@@ -100,14 +100,6 @@ struct WalletDetailView: View {
         return seen.count
     }
 
-    /// How many of the wallet's pending operations Rust lists as open.
-    @State private var openPendingOperations = 0
-
-    private func readOpenPendingOperations() {
-        let listed = (try? walletManager.pendingOperations(walletId: wallet.walletId)) ?? []
-        openPendingOperations = listed.filter(\.isOpen).count
-    }
-
     var body: some View {
         VStack(spacing: 0) {
             // Network indicator
@@ -274,42 +266,6 @@ struct WalletDetailView: View {
                 .padding(.horizontal)
                 .padding(.top, 8)
                 .accessibilityIdentifier("walletDetail.shieldedTokensLink")
-
-                // Pending Operations row: the operations Rust sent with an
-                // outcome it did not see, read from Rust (not SwiftData).
-                // The count is of the open ones.
-                NavigationLink(value: PendingOperationsRoute(walletId: wallet.walletId)) {
-                    HStack {
-                        Label("Pending Operations", systemImage: "clock.arrow.circlepath")
-                            .font(.subheadline)
-                        Spacer()
-                        if openPendingOperations > 0 {
-                            Text("\(openPendingOperations)")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(Color(UIColor.secondarySystemBackground))
-                                .cornerRadius(8)
-                                .accessibilityIdentifier("walletDetail.pendingOperations.count")
-                        }
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                    .padding(.horizontal)
-                    .padding(.vertical, 12)
-                    .background(Color(UIColor.secondarySystemBackground))
-                    .cornerRadius(10)
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal)
-                .padding(.top, 8)
-                .accessibilityIdentifier("walletDetail.pendingOperations.link")
-                .onAppear { readOpenPendingOperations() }
-                .onChange(of: walletManager.lastResolvedPendingOperation) { _, _ in
-                    readOpenPendingOperations()
-                }
             }
 
             Divider()
@@ -435,23 +391,6 @@ struct WalletInfoView: View {
     @State private var errorMessage: String?
     @State private var showError = false
     @State private var showDeleteConfirmation = false
-    /// How many of the wallet's pending operations Rust listed as open when
-    /// the user asked to delete it; the confirmation says what deleting
-    /// means for them.
-    @State private var openPendingOperationsAtDelete = 0
-
-    /// The Delete Wallet confirmation. With open pending operations it also
-    /// says that deleting only removes their records.
-    static func deleteWalletMessage(openPendingOperations: Int) -> String {
-        let base = "Are you sure you want to delete this wallet? This action cannot be undone and you will lose access to all funds unless you have backed up your recovery phrase."
-        guard openPendingOperations > 0 else { return base }
-        let subject = openPendingOperations == 1
-            ? "This wallet has 1 pending operation whose outcome is not known. It"
-            : "This wallet has \(openPendingOperations) pending operations whose outcome is not known. They"
-        return base + "\n\n" + subject + " may already have executed or may still execute. "
-            + "Deleting the wallet does not cancel anything: it only removes the records, and the "
-            + "wallet stops looking for the outcome."
-    }
     @State private var isDeleting = false
     @State private var mainnetAccountCount: Int? = nil
     @State private var testnetAccountCount: Int? = nil
@@ -703,8 +642,6 @@ struct WalletInfoView: View {
                 // Delete Wallet Section
                 Section {
                     Button(action: {
-                        let listed = (try? walletManager.pendingOperations(walletId: wallet.walletId)) ?? []
-                        openPendingOperationsAtDelete = listed.filter(\.isOpen).count
                         showDeleteConfirmation = true
                     }) {
                         HStack {
@@ -754,7 +691,7 @@ struct WalletInfoView: View {
                     }
                 }
             } message: {
-                Text(Self.deleteWalletMessage(openPendingOperations: openPendingOperationsAtDelete))
+                Text("Are you sure you want to delete this wallet? This action cannot be undone and you will lose access to all funds unless you have backed up your recovery phrase.")
             }
             .sheet(
                 isPresented: Binding(

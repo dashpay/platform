@@ -209,12 +209,6 @@ final class WalletManagerStore: ObservableObject {
     /// (`configureShieldedAgain(_:)`).
     @Published private(set) var shieldedStoreFailures: [Network: String] = [:]
 
-    /// Why the last activation of a network left it without a working
-    /// manager: `configure` failed after the manager it replaced was shut
-    /// down. Cleared when an activation of the network succeeds; the next
-    /// activation always tries again.
-    @Published private(set) var activationFailures: [Network: String] = [:]
-
     init(modelContainer: ModelContainer, makeSdk: @escaping @MainActor (Network) throws -> SDK) {
         self.modelContainer = modelContainer
         self.makeSdk = makeSdk
@@ -229,22 +223,20 @@ final class WalletManagerStore: ObservableObject {
     /// one configured against `sdk` if it's not already warm.
     ///
     /// Idempotent: re-activating the current network is a no-op.
+    /// A failure in the fresh manager's `configure` propagates to the
+    /// caller. The cache and the active manager stay untouched in that
+    /// case, including a cached manager the fresh one would have
+    /// replaced, so a later retry can succeed.
     ///
-    /// Replacing a cached manager (another SDK) awaits that manager's
-    /// `shutdown()` BEFORE the fresh one is configured: both keep this
-    /// network's pending operations in the same model container, and Rust
-    /// needs one manager at a time on them. A fresh manager drops, at its
-    /// first use of the store, the operations that were recorded and never
-    /// sent, which a manager still running beside it may be about to send.
-    /// That can take as long as the old manager's workers need to stop.
-    ///
-    /// The cost is that a failure in the fresh manager's `configure` no
-    /// longer leaves a usable manager behind. It propagates to the caller,
-    /// the network's cache entry is dropped so the next activation builds a
-    /// manager again, and the failure is published in
-    /// `activationFailures` for the app to show; the replaced manager, if
-    /// it was the active one, stays `activeManager` with its handle
-    /// revoked, and calls on it fail with `invalidHandle`.
+    /// Replacing a cached manager configured against another SDK awaits
+    /// that manager's `shutdown()` after the fresh one is configured and
+    /// before it restores wallets, so the old manager's teardown has
+    /// finished before the fresh one touches the network's persisted
+    /// wallets. That can take as long as the old manager's workers need to
+    /// stop. Until then the old manager stays cached, and active if it
+    /// was, but its handle is already revoked: `manager(for:)` and
+    /// `backgroundManager(for:)` still return it, and calls on it fail
+    /// with `invalidHandle`.
     ///
     /// A call for a network whose activation is still running throws
     /// `ActivationInProgress` before it configures anything or suspends:
@@ -298,16 +290,27 @@ final class WalletManagerStore: ObservableObject {
                     "reason": .publicText("sdk_changed"),
                 ]
             )
+            // The stale entry stays cached, and active if it was, until
+            // the manager built below replaces it. If `configure` throws,
+            // the store still tracks the manager that stays active on the
+            // SDK the app keeps.
         }
+        let manager = PlatformWalletManager()
+        // The SDK stores the wallets' own post-quantum Platform addresses
+        // only when asked: `PostQuantumAddressesView` shows them.
+        try manager.configure(
+            sdk: sdk, modelContainer: modelContainer, storesP2pqkhAddresses: true)
         // A replaced active manager is shut down below, so its replacement
         // must become active even if the caller did not ask for that.
         let becomesActive = makeActive || managers[network] === activeManager
         if let stale = managers[network] {
-            // The stale manager goes first: it uses this network's pending
-            // operations until its native teardown ends, and its sync workers
-            // keep writing this network's wallets until then. `deinit` only
-            // schedules that teardown for whenever the last reference is
-            // released.
+            // Nothing below can fail the replacement, so the stale manager
+            // goes now, before the fresh one loads this network's wallets.
+            // Its sync workers keep writing them until its native teardown
+            // ends, and `deinit` only schedules that teardown for whenever
+            // the last reference is released. Configuring first leaves it
+            // usable if `configure` throws: creating a native manager reads
+            // and writes no persisted state and starts no sync.
             if stale === activeManager {
                 // Shutting it down stops the active manager's SPV, so a
                 // start suspended in peer resolution must bail instead of
@@ -315,30 +318,6 @@ final class WalletManagerStore: ObservableObject {
                 invalidatePendingSpvStarts()
             }
             await stale.shutdown()
-        }
-        let manager = PlatformWalletManager()
-        do {
-            // The SDK stores the wallets' own post-quantum Platform
-            // addresses only when asked: `PostQuantumAddressesView` shows
-            // them.
-            try manager.configure(
-                sdk: sdk, modelContainer: modelContainer, storesP2pqkhAddresses: true)
-            activationFailures[network] = nil
-        } catch {
-            // The replaced manager is gone for good. Drop it from the cache
-            // so the next activation builds one instead of returning it,
-            // and say why this network has no working manager.
-            managers[network] = nil
-            managerSdks[network] = nil
-            activationFailures[network] = error.localizedDescription
-            SDKLogger.event(
-                "manager_activation_failed",
-                category: .lifecycle,
-                severity: .error,
-                fields: ["network": .publicText(network.displayName)],
-                error: error
-            )
-            throw error
         }
         // Open the shielded store before any wallet is loaded or created:
         // this app's persister keeps the private contact request scan state,

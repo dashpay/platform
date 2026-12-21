@@ -103,7 +103,6 @@ final class PlatformWalletEventHandler: @unchecked Sendable {
         callbacks.on_shielded_balance_changed_fn = shieldedBalanceChangedCallback
         callbacks.on_platform_address_sync_pass_completed_fn =
             platformAddressSyncPassCompletedCallback
-        callbacks.on_pending_operation_resolved_fn = pendingOperationResolvedCallback
         return callbacks
     }
 }
