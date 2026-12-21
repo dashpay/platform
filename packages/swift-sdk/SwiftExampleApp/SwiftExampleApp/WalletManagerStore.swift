@@ -51,6 +51,11 @@ final class WalletManagerStore: ObservableObject {
     /// gated behind `isInitialized` until that happens (same
     /// gating the pre-refactor single-manager flow used).
     @Published private(set) var activeManager: PlatformWalletManager
+    /// The network whose active manager was shut down for a replacement
+    /// that then failed to configure. Until a manager is built for it or
+    /// another network is activated, `activeManager` names a manager that
+    /// no longer works.
+    private var networkOwedAnActiveManager: Network?
 
     /// Monotonic token bumped whenever a network switch / SDK rebuild
     /// supersedes any in-flight `CoreSpvLauncher.start`.
@@ -287,6 +292,7 @@ final class WalletManagerStore: ObservableObject {
                     // invalidate at its own supersession point.
                     invalidatePendingSpvStarts()
                     activeManager = existing
+                    networkOwedAnActiveManager = nil
                 }
                 return
             }
@@ -301,7 +307,10 @@ final class WalletManagerStore: ObservableObject {
         }
         // A replaced active manager is shut down below, so its replacement
         // must become active even if the caller did not ask for that.
+        // So must the manager built after a replacement of the active one
+        // failed: the cache no longer names the manager it owes one to.
         let becomesActive = makeActive || managers[network] === activeManager
+            || networkOwedAnActiveManager == network
         if let stale = managers[network] {
             // The stale manager goes first: it uses this network's pending
             // operations until its native teardown ends, and its sync workers
@@ -334,6 +343,12 @@ final class WalletManagerStore: ObservableObject {
             managers[network] = nil
             managerSdks[network] = nil
             activationFailures[network] = error.localizedDescription
+            if becomesActive {
+                // `activeManager` still names the manager shut down above.
+                // The next manager built for this network takes its place,
+                // even one built in the background.
+                networkOwedAnActiveManager = network
+            }
             SDKLogger.event(
                 "manager_activation_failed",
                 category: .lifecycle,
@@ -364,6 +379,7 @@ final class WalletManagerStore: ObservableObject {
             // `stopSpvForReconfiguration`).
             invalidatePendingSpvStarts()
             activeManager = manager
+            networkOwedAnActiveManager = nil
         }
         SDKLogger.event(
             "manager_materialized",
