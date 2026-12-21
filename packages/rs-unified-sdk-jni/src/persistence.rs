@@ -6373,6 +6373,7 @@ mod tests {
                 asset_lock_operation_ids: false,
                 asset_lock_shielded_recipients: false,
                 asset_lock_identity_recipients: false,
+                p2pqkh_addresses: false,
             });
             assert_eq!(
                 extension
@@ -6638,6 +6639,7 @@ mod tests {
         };
         for wired in [false, true] {
             let extension = extension_for(BridgeOverrides {
+                truncations: false,
                 sweeps: false,
                 header: false,
                 backfill: false,
