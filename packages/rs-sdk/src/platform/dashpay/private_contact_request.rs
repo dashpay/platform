@@ -1345,10 +1345,10 @@ impl Sdk {
 
     /// [`Self::fetch_private_contact_request_identities`], with `settings` over the SDK's for
     /// every fetch. A wallet fetching the recipient of a request it sent may set
-    /// [`RequestSettings::outside_active_set`], so the nodes taking its other requests when the
-    /// lookup's node is picked, such as its payment and its read of the store, do not also
-    /// answer which identity it looked up. That is best effort, as the setting says: with no
-    /// other live node, the lookup goes to them.
+    /// [`RequestSettings::outside_active_set`], which makes it less likely that a node taking its
+    /// other requests, such as its payment and its read of the store, also answers which
+    /// identity it looked up. It does not rule that out, as the setting says: with no other live
+    /// node the lookup goes to the active set, and the set changes over time.
     pub async fn fetch_private_contact_request_identities_with_settings(
         &self,
         needed: &BTreeMap<Identifier, u64>,

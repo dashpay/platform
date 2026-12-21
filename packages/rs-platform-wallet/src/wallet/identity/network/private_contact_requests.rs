@@ -132,9 +132,10 @@ const POST_SEND_SYNC_PAGES: usize = MAX_CONCURRENT_PRIVATE_DOCUMENT_PAGE_FETCHES
 /// The settings, over the SDK's, of a lookup of the recipient of a private contact request: the
 /// one before the request is sealed and paid for, and the one a read of the store makes for a
 /// request it shows sent. Each goes to a node outside the client's active set when the node is
-/// picked (`RequestSettings::outside_active_set`), so the nodes taking the payment and the reads
-/// of the store then do not also answer which identity the wallet looked up. Best effort: with
-/// no other live node the lookup goes to the active set, and that set changes over time.
+/// picked (`RequestSettings::outside_active_set`), which makes it less likely that a node taking
+/// the payment or the reads of the store also answers which identity the wallet looked up. It
+/// does not rule that out: with no other live node the lookup goes to the active set, and the
+/// set changes over time, so the node that answers may take those requests too.
 pub(super) const PRIVATE_RECIPIENT_LOOKUP: RequestSettings = RequestSettings {
     outside_active_set: Some(true),
     ..RequestSettings::default()
