@@ -26,6 +26,3 @@ tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sig
 toml = "0.8"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.22", features = ["env-filter"] }
-
-[dev-dependencies]
-tempfile = "3"

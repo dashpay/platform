@@ -368,6 +368,15 @@ impl Mailbox<'_> {
         self.answers.clear();
     }
 
+    /// Lets the peers' connections empty a little. The answers that come meanwhile are kept.
+    async fn give_way(&mut self) -> Result<(), NodeError> {
+        let until = Instant::now() + SHORT_PAUSE;
+        while let Ok(event) = timeout_at(until, self.events.recv()).await {
+            self.take(event.ok_or_else(|| halt("the router is gone"))?);
+        }
+        Ok(())
+    }
+
     /// Whether no request is open and no answer is left to take.
     fn is_idle(&self) -> bool {
         self.asked.is_empty() && self.answers.is_empty()
@@ -426,8 +435,8 @@ impl<'a> StateSync<'a> {
         }
     }
 
-    /// Restores a snapshot into the application. Gives `false` when no peer has a good one, and
-    /// the application is as it was.
+    /// Restores a snapshot into the application. Gives `false` when no peer has a good one. The
+    /// application has to undo what it restored of a bad one.
     pub(crate) async fn restore(&mut self, app: &mut dyn Application) -> Result<bool, NodeError> {
         let mut rejected: BTreeSet<Offer> = BTreeSet::new();
         let mut versions: BTreeSet<u32> = BTreeSet::new();
@@ -610,13 +619,15 @@ impl<'a> StateSync<'a> {
                     wanted.push_front(height);
                     break;
                 };
-                before.insert(peer);
                 let request = Sum::LightBlockRequest(LightBlockRequest {
                     height: height.unsigned_abs(),
                 });
                 let wants = Wanted::Header(height);
-                if !self.mailbox.ask(peer, LIGHT_BLOCK_CHANNEL, wants, request) {
-                    wanted.push_back(height);
+                if self.mailbox.ask(peer, LIGHT_BLOCK_CHANNEL, wants, request) {
+                    before.insert(peer);
+                } else {
+                    wanted.push_front(height);
+                    self.mailbox.give_way().await?;
                 }
             }
             let is_idle = self.mailbox.is_idle();
@@ -625,8 +636,8 @@ impl<'a> StateSync<'a> {
             }
             let deadline = Instant::now() + self.settings.answer_time;
             let Some(answer) = self.mailbox.next(deadline).await? else {
-                if is_idle {
-                    // Nobody is there to ask.
+                if is_idle && self.mailbox.peers.is_empty() {
+                    // Nobody came to be asked.
                     return Ok(found);
                 }
                 continue;
@@ -710,7 +721,14 @@ impl<'a> StateSync<'a> {
                 return Err(halt("the application gives up on snapshots").into())
             }
         }
-        while !self.apply_chunks(app, offer).await? {}
+        let mut attempts = 1;
+        while !self.apply_chunks(app, offer).await? {
+            attempts += 1;
+            if attempts > MAX_ATTEMPTS {
+                let reason = "the application starts over again and again".to_string();
+                return Err(Failure::Snapshot(reason));
+            }
+        }
 
         let info = app.info().map_err(app_failed)?;
         if info.height != height || info.app_hash != state.last_app_hash {
@@ -752,7 +770,7 @@ impl<'a> StateSync<'a> {
                 if !self.mailbox.ask(peer, CHUNK_CHANNEL, wants, request) {
                     // The peer takes no more for now.
                     wanted.push_back(id);
-                    self.mailbox.listen(Instant::now() + SHORT_PAUSE).await?;
+                    self.mailbox.give_way().await?;
                 }
             }
             if self.mailbox.is_idle() {

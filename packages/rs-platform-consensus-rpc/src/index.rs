@@ -231,11 +231,11 @@ impl Index {
         self.database.write(vec![mark], false)
     }
 
-    /// The height at which a transaction worked, as far as the index has it.
-    fn worked_at(&self, hash: &[u8]) -> io::Result<Option<i64>> {
+    /// The height that the index has for a transaction, and whether it worked there.
+    fn known(&self, hash: &[u8]) -> io::Result<Option<(i64, bool)>> {
         let entry = self.database.get(&hash_key(hash))?.unwrap_or_default();
-        let place = read_place(&entry).filter(|_| entry.get(12) == Some(&WORKED));
-        Ok(place.map(|(height, _)| height))
+        let place = read_place(&entry);
+        Ok(place.map(|(height, _)| (height, entry.get(12) == Some(&WORKED))))
     }
 
     /// Adds a block. Adding one again changes nothing.
@@ -273,16 +273,17 @@ impl Index {
         for (index, (transaction, result)) in (0_u32..).zip(results) {
             let hash: [u8; 32] = Sha256::digest(transaction).into();
             let mut entry = write_place((height, index)).to_vec();
-            let before = self.worked_at(&hash)?;
-            if result.code == 0 {
-                if before.is_some_and(|before| before > height) {
-                    continue;
-                }
+            let has_worked = result.code == 0;
+            // The time a transaction worked counts, or the last time when it never did.
+            let is_worse = self
+                .known(&hash)?
+                .is_some_and(|(known, known_worked)| (known_worked, known) > (has_worked, height));
+            if is_worse || (!has_worked && worked.contains(&hash)) {
+                continue;
+            }
+            if has_worked {
                 worked.insert(hash);
                 entry.push(WORKED);
-            } else if worked.contains(&hash) || before.is_some() {
-                // The same bytes again say nothing about the time they worked.
-                continue;
             }
             batch.push(Write::Put(hash_key(&hash), entry));
         }
