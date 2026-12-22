@@ -123,13 +123,6 @@ pub struct NetworkShieldedCoordinator {
     /// / clear, and whenever a re-bind replaces the registration with a different account set.
     hydrated: RwLock<std::collections::BTreeSet<WalletId>>,
 
-    /// Subwallets whose last restore left work outstanding: corrections
-    /// the host has not accepted (refused, or never published), or a
-    /// legacy aggregate kept until its missing notes arrive. A re-bind of
-    /// a wallet with any restores again instead of taking the fast path,
-    /// rebuilding the work from the host's own rows.
-    restore_outstanding: RwLock<RestoreOutstanding>,
-
     clear_generation: std::sync::atomic::AtomicU64,
 
     store_epoch: StoreEpoch,
@@ -253,105 +246,6 @@ impl ShieldedClearAdmission<'_> {
 
 const MAX_SUPERSEDED_SYNC_RETRIES: usize = 2;
 
-/// Per-subwallet restore work a re-bind must not skip; see
-/// `NetworkShieldedCoordinator::restore_outstanding`.
-#[derive(Default)]
-struct RestoreOutstanding {
-    /// Corrections the host has not accepted.
-    undelivered: BTreeMap<SubwalletId, PendingCorrection>,
-    /// Aggregates kept for missing notes, by a fingerprint of the host
-    /// snapshot that lacked them.
-    deferred: BTreeMap<SubwalletId, u64>,
-    generation: u64,
-}
-
-/// One subwallet's undelivered restore correction, stamped with the
-/// restore generation that produced it.
-#[derive(Clone)]
-struct PendingCorrection {
-    generation: u64,
-    removed: BTreeSet<[u8; 32]>,
-    rows: Vec<crate::wallet::shielded::activity::ShieldedActivityEntry>,
-}
-
-impl PendingCorrection {
-    fn of(id: &SubwalletId, changes: &ShieldedChangeSet, generation: u64) -> Self {
-        Self {
-            generation,
-            removed: changes
-                .removed_activity_ids
-                .get(id)
-                .cloned()
-                .unwrap_or_default(),
-            rows: changes
-                .activity_entries
-                .get(id)
-                .cloned()
-                .unwrap_or_default(),
-        }
-    }
-
-    /// Whether the host's activity rows already reflect this correction.
-    /// A snapshot without activity rows shows nothing either way.
-    fn applied(
-        &self,
-        activity: &[crate::wallet::shielded::activity::ShieldedActivityEntry],
-    ) -> bool {
-        !activity.is_empty()
-            && self.rows.iter().all(|row| activity.contains(row))
-            && !activity.iter().any(|row| self.removed.contains(&row.id))
-    }
-}
-
-impl RestoreOutstanding {
-    /// Whether a bind loading `snapshot` must restore again: corrections
-    /// are outstanding, or a deferred subwallet's snapshot has changed.
-    fn needs_restore(
-        &self,
-        wallet_id: WalletId,
-        snapshot: &crate::changeset::ShieldedSyncStartState,
-    ) -> bool {
-        self.undelivered.keys().any(|id| id.wallet_id == wallet_id)
-            || self.deferred.iter().any(|(id, fingerprint)| {
-                id.wallet_id == wallet_id
-                    && snapshot.per_subwallet.get(id).map(snapshot_fingerprint)
-                        != Some(*fingerprint)
-            })
-    }
-
-    fn forget(&mut self, wallet_id: WalletId) {
-        self.undelivered.retain(|id, _| id.wallet_id != wallet_id);
-        self.deferred.retain(|id, _| id.wallet_id != wallet_id);
-    }
-}
-
-/// Identifies everything a restore reads from one subwallet's host
-/// snapshot: every field of its notes, recovered sends and activity rows,
-/// whatever order the host returns them in.
-fn snapshot_fingerprint(sub: &crate::changeset::ShieldedSubwalletStartState) -> u64 {
-    use std::hash::{Hash, Hasher};
-    fn hashes<T: Hash>(items: &[T]) -> Vec<u64> {
-        let mut out: Vec<u64> = items
-            .iter()
-            .map(|item| {
-                let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                item.hash(&mut hasher);
-                hasher.finish()
-            })
-            .collect();
-        out.sort_unstable();
-        out
-    }
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (
-        hashes(&sub.notes),
-        hashes(&sub.outgoing_notes),
-        hashes(&sub.activity),
-    )
-        .hash(&mut hasher);
-    hasher.finish()
-}
-
 /// Exclusive handle on one wallet's shielded install transaction, returned by
 /// [`begin_install`](NetworkShieldedCoordinator::begin_install).
 pub(crate) struct ShieldedInstall<'a> {
@@ -410,88 +304,10 @@ impl ShieldedInstall<'_> {
     pub async fn restore(
         &self,
         snapshot: &crate::changeset::ShieldedSyncStartState,
-    ) -> WalletResult<ShieldedChangeSet> {
+    ) -> WalletResult<()> {
         self.coordinator
             .restore_locked(self.wallet_id, snapshot)
             .await
-    }
-
-    /// Whether a bind that loaded `snapshot` must restore again although
-    /// its registration is unchanged and the wallet is hydrated.
-    pub async fn restore_outstanding(
-        &self,
-        snapshot: &crate::changeset::ShieldedSyncStartState,
-    ) -> bool {
-        self.coordinator
-            .restore_outstanding
-            .read()
-            .await
-            .needs_restore(self.wallet_id, snapshot)
-    }
-
-    /// Queue restore corrections after releasing the install lock. Live
-    /// writes save to the store before they reach the host, so holding the
-    /// store's read lock from this check through delivery drops any
-    /// correction a live write overtook. The restore that produced them
-    /// already marked the wallet; only an accepted round clears the mark.
-    pub async fn publish_corrections(self, mut corrections: ShieldedChangeSet) {
-        if corrections.is_empty() {
-            return;
-        }
-        let coordinator = self.coordinator;
-        let epoch = coordinator.store_epoch.watch();
-        // The generations this publish answers for, read while the install
-        // lock still keeps a newer restore out.
-        let published: Vec<(SubwalletId, Option<u64>, PendingCorrection)> = {
-            let outstanding = coordinator.restore_outstanding.read().await;
-            corrections
-                .removed_activity_ids
-                .keys()
-                .chain(corrections.activity_entries.keys())
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .map(|id| {
-                    let generation = outstanding.undelivered.get(id).map(|p| p.generation);
-                    (*id, generation, PendingCorrection::of(id, &corrections, 0))
-                })
-                .collect()
-        };
-        drop(self);
-        let delivered = {
-            let _fan_out = coordinator.fan_out.lock().await;
-            let persisters = coordinator.persisters.read().await;
-            let store = coordinator.store.read().await;
-            let current =
-                |id: SubwalletId, entry_id: &[u8; 32]| store.get_activity_by_entry_id(id, entry_id);
-            corrections.retain_subwallets(|id| epoch.state_kept(id));
-            for (id, removed) in &mut corrections.removed_activity_ids {
-                removed.retain(|entry_id| matches!(current(*id, entry_id), Ok(None)));
-            }
-            corrections
-                .removed_activity_ids
-                .retain(|_, removed| !removed.is_empty());
-            for (id, rows) in &mut corrections.activity_entries {
-                rows.retain(
-                    |row| matches!(current(*id, &row.id), Ok(Some(stored)) if stored == *row),
-                );
-            }
-            corrections
-                .activity_entries
-                .retain(|_, rows| !rows.is_empty());
-            Merge::is_empty(&corrections)
-                || NetworkShieldedCoordinator::deliver(&persisters, corrections)
-        };
-        let mut guard = coordinator.restore_outstanding.write().await;
-        let outstanding = &mut *guard;
-        for (id, generation, mut pending) in published {
-            if !delivered {
-                outstanding.generation += 1;
-                pending.generation = outstanding.generation;
-                outstanding.undelivered.entry(id).or_insert(pending);
-            } else if outstanding.undelivered.get(&id).map(|p| p.generation) == generation {
-                outstanding.undelivered.remove(&id);
-            }
-        }
     }
 
     /// See [`is_hydrated`](NetworkShieldedCoordinator::is_hydrated).
@@ -545,7 +361,6 @@ impl NetworkShieldedCoordinator {
             operation_admission: RwLock::new(()),
             clear_admission_held: AtomicBool::new(false),
             hydrated: RwLock::new(std::collections::BTreeSet::new()),
-            restore_outstanding: RwLock::new(RestoreOutstanding::default()),
             clear_generation: std::sync::atomic::AtomicU64::new(0),
             balance_change,
             store_epoch: StoreEpoch::default(),
@@ -939,7 +754,6 @@ impl NetworkShieldedCoordinator {
 
         if shape_changed {
             self.hydrated.write().await.remove(&wallet_id);
-            self.restore_outstanding.write().await.forget(wallet_id);
         }
         self.signal_balance_change();
 
@@ -1079,7 +893,6 @@ impl NetworkShieldedCoordinator {
         };
         self.persisters.write().await.remove(&wallet_id);
         self.hydrated.write().await.remove(&wallet_id);
-        self.restore_outstanding.write().await.forget(wallet_id);
         self.signal_balance_change();
         let mut store = self.store.write().await;
         self.store_epoch.bump_wallet(&mut store, wallet_id);
@@ -1399,41 +1212,36 @@ impl NetworkShieldedCoordinator {
         wallet_id: WalletId,
         snapshot: &crate::changeset::ShieldedSyncStartState,
     ) -> WalletResult<()> {
-        let install = self.begin_install(wallet_id).await;
-        let corrections = install.restore(snapshot).await?;
-        install.publish_corrections(corrections).await;
-        Ok(())
+        self.begin_install(wallet_id).await.restore(snapshot).await
     }
 
     async fn restore_locked(
         &self,
         wallet_id: WalletId,
         snapshot: &crate::changeset::ShieldedSyncStartState,
-    ) -> WalletResult<ShieldedChangeSet> {
-        let mut corrections = ShieldedChangeSet::default();
+    ) -> WalletResult<()> {
         if snapshot.is_empty() {
-            return Ok(corrections);
+            return Ok(());
         }
-        let registered: BTreeMap<SubwalletId, AccountViewingKeys> = {
+        let registered: BTreeMap<SubwalletId, [u8; 96]> = {
             let accounts = self.accounts.read().await;
             accounts
                 .iter()
                 .filter(|(id, _)| id.wallet_id == wallet_id)
-                .map(|(id, views)| (*id, views.clone()))
+                .map(|(id, views)| (*id, views.to_fvk_bytes()))
                 .collect()
         };
         if registered.is_empty() {
-            return Ok(corrections);
+            return Ok(());
         }
 
         let mut store = self.store.write().await;
-        let mut reconciled = Vec::new();
         for (id, sub) in &snapshot.per_subwallet {
-            let Some(views) = registered.get(id) else {
+            let Some(registered_fvk) = registered.get(id) else {
                 continue;
             };
             if let Some(snapshot_fvk) = snapshot.viewing_keys.get(id) {
-                if snapshot_fvk.as_slice() != views.to_fvk_bytes().as_slice() {
+                if snapshot_fvk.as_slice() != registered_fvk.as_slice() {
                     tracing::warn!(
                         wallet_id = %hex::encode(id.wallet_id),
                         account = id.account_index,
@@ -1479,21 +1287,23 @@ impl NetworkShieldedCoordinator {
                     crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
                 })?;
             }
-            let restored = store.restore_activity(*id, &sub.activity, |recipient| {
-                views.is_own_recipient(recipient)
-            });
-            reconciled.push((
-                *id,
-                restored.deferred.then(|| snapshot_fingerprint(sub)),
-                &sub.activity,
-            ));
-            if !restored.removed.is_empty() {
-                corrections
-                    .removed_activity_ids
-                    .insert(*id, restored.removed);
-            }
-            for entry in restored.upserts {
-                corrections.record_activity_entry(*id, entry);
+            let abandoned: HashSet<_> = store
+                .pending_redrives(*id)
+                .map_err(PlatformWalletError::from)?
+                .into_iter()
+                .filter(|record| record.identity_user_abandoned)
+                .map(|record| record.activity_id)
+                .collect();
+            for entry in &sub.activity {
+                let mut entry = entry.clone();
+                if abandoned.contains(&entry.id)
+                    && entry.status != ShieldedActivityStatus::Confirmed
+                {
+                    entry.status = ShieldedActivityStatus::Unknown;
+                }
+                store.save_activity(*id, &entry).map_err(|e| {
+                    crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
+                })?;
             }
             store.restore_balance_metadata(
                 *id,
@@ -1502,42 +1312,7 @@ impl NetworkShieldedCoordinator {
                 !sub.notes.is_empty(),
             );
         }
-        drop(store);
-        // Mark before the caller can suspend on publishing, so a dropped
-        // bind still restores again. Only a subwallet this restore
-        // reconciled settles its own mark, and an earlier correction the
-        // memory no longer re-derives is settled only by host rows that
-        // show it; until then it is published again.
-        let mut guard = self.restore_outstanding.write().await;
-        let outstanding = &mut *guard;
-        for (id, deferred, activity) in reconciled {
-            match deferred {
-                Some(fingerprint) => outstanding.deferred.insert(id, fingerprint),
-                None => outstanding.deferred.remove(&id),
-            };
-            let corrected = corrections.removed_activity_ids.contains_key(&id)
-                || corrections.activity_entries.contains_key(&id);
-            if corrected {
-                outstanding.generation += 1;
-                let pending = PendingCorrection::of(&id, &corrections, outstanding.generation);
-                outstanding.undelivered.insert(id, pending);
-            } else if let Some(pending) = outstanding.undelivered.get(&id) {
-                if pending.applied(activity) {
-                    outstanding.undelivered.remove(&id);
-                } else {
-                    if !pending.removed.is_empty() {
-                        corrections
-                            .removed_activity_ids
-                            .insert(id, pending.removed.clone());
-                    }
-                    for row in &pending.rows {
-                        corrections.record_activity_entry(id, row.clone());
-                    }
-                }
-            }
-        }
-        drop(guard);
-        Ok(corrections)
+        Ok(())
     }
 
     /// Drop every wallet registration, purge all per-subwallet store state (notes, spent marks,
@@ -1977,19 +1752,13 @@ impl NetworkShieldedCoordinator {
         }
     }
 
-    /// Returns whether every slice was queued.
-    fn deliver(
-        persisters: &BTreeMap<WalletId, WalletPersister>,
-        changeset: ShieldedChangeSet,
-    ) -> bool {
-        let mut delivered = true;
+    fn deliver(persisters: &BTreeMap<WalletId, WalletPersister>, changeset: ShieldedChangeSet) {
         for (wallet_id, cs) in changeset.split_by_wallet_id() {
             let Some(persister) = persisters.get(&wallet_id) else {
                 tracing::warn!(
                     wallet_id = %hex::encode(wallet_id),
                     "Shielded sync changeset dropped: no persister registered (host inconsistency)"
                 );
-                delivered = false;
                 continue;
             };
             let full = PlatformWalletChangeSet {
@@ -1997,7 +1766,6 @@ impl NetworkShieldedCoordinator {
                 ..Default::default()
             };
             if let Err(e) = persister.store(full) {
-                delivered = false;
                 tracing::warn!(
                     wallet_id = %hex::encode(wallet_id),
                     error = %e,
@@ -2005,7 +1773,6 @@ impl NetworkShieldedCoordinator {
                 );
             }
         }
-        delivered
     }
 
     /// The token pool step of a pass whose credit pool scan completed: scan the watched token pools

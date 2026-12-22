@@ -3724,7 +3724,6 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         // A rebuilt outbound DashPay account drops its stored pool rows in
         // the round that registers it again.
         extensionCallbacks.on_reset_account_address_pools_fn = resetAccountAddressPoolsCallback
-        extensionCallbacks.on_remove_shielded_activity_fn = removeShieldedActivityCallback
         // The wallets' own post-quantum Platform addresses, only for a host
         // that asked to store them.
         if storesP2pqkhAddresses {
@@ -6982,40 +6981,23 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         let spentNullifiers: Data
     }
 
-    private func fetchShieldedActivity(
-        walletId: Data, accountIndex: UInt32, entryId: Data
-    ) throws -> PersistentShieldedActivity? {
-        let predicate = #Predicate<PersistentShieldedActivity> {
-            $0.walletId == walletId && $0.accountIndex == accountIndex && $0.entryId == entryId
-        }
-        var descriptor = FetchDescriptor<PersistentShieldedActivity>(predicate: predicate)
-        descriptor.fetchLimit = 1
-        return try modelFetcher.fetch(descriptor, in: backgroundContext).first
-    }
-
-    func removeShieldedActivity(walletId: Data, accountIndex: UInt32, entryId: Data) throws {
-        try onQueue {
-            guard inChangeset else {
-                throw PlatformWalletError.walletOperation("Shielded activity removal requires a changeset")
-            }
-            guard let row = try fetchShieldedActivity(
-                walletId: walletId, accountIndex: accountIndex, entryId: entryId
-            ) else { return }
-            backgroundContext.delete(row)
-        }
-    }
-
     /// Upsert a batch of derived activity entries by
     /// `(walletId, accountIndex, entryId)`. Re-persisting the same
     /// `entryId` refines the existing row in place: a `Pending` row flips
     /// to `Confirmed`/`Failed`, and a scan-derived `ShieldedSpend` can be
     /// upgraded to a richer kind (the Rust side re-emits the same id).
-    func persistShieldedActivity(walletId: Data, snapshots: [ShieldedActivitySnapshot]) throws {
-        try onQueue {
+    func persistShieldedActivity(walletId: Data, snapshots: [ShieldedActivitySnapshot]) {
+        onQueue {
             for snap in snapshots {
-                if let existing = try fetchShieldedActivity(
-                    walletId: snap.walletId, accountIndex: snap.accountIndex, entryId: snap.entryId
-                ) {
+                let wid = snap.walletId
+                let acct = snap.accountIndex
+                let eid = snap.entryId
+                let predicate = #Predicate<PersistentShieldedActivity> {
+                    $0.walletId == wid && $0.accountIndex == acct && $0.entryId == eid
+                }
+                var descriptor = FetchDescriptor<PersistentShieldedActivity>(predicate: predicate)
+                descriptor.fetchLimit = 1
+                if let existing = try? backgroundContext.fetch(descriptor).first {
                     existing.kindTag = snap.kindTag
                     existing.direction = snap.direction
                     existing.status = snap.status
@@ -12357,31 +12339,13 @@ private func persistShieldedOutgoingNotesCallback(
     return 0
 }
 
-private func removeShieldedActivityCallback(
-    context: UnsafeMutableRawPointer?,
-    walletIdPtr: UnsafePointer<UInt8>?,
-    accountIndex: UInt32,
-    entryIdPtr: UnsafePointer<UInt8>?
-) -> Int32 {
-    guard let context, let walletIdPtr, let entryIdPtr else { return -1 }
-    let handler = Unmanaged<PlatformWalletPersistenceHandler>.fromOpaque(context).takeUnretainedValue()
-    do {
-        try handler.removeShieldedActivity(
-            walletId: Data(bytes: walletIdPtr, count: 32),
-            accountIndex: accountIndex,
-            entryId: Data(bytes: entryIdPtr, count: 32)
-        )
-        return 0
-    } catch { return -1 }
-}
-
 private func persistShieldedActivityCallback(
     context: UnsafeMutableRawPointer?,
     walletIdPtr: UnsafePointer<UInt8>?,
     entriesPtr: UnsafePointer<ShieldedActivityFFI>?,
     count: UInt
 ) -> Int32 {
-    guard let context, let walletIdPtr, count == 0 || entriesPtr != nil else { return -1 }
+    guard let context = context, let walletIdPtr = walletIdPtr else { return 0 }
     let handler = Unmanaged<PlatformWalletPersistenceHandler>
         .fromOpaque(context)
         .takeUnretainedValue()
@@ -12433,10 +12397,8 @@ private func persistShieldedActivityCallback(
             ))
         }
     }
-    do {
-        try handler.persistShieldedActivity(walletId: walletId, snapshots: snapshots)
-        return 0
-    } catch { return -1 }
+    handler.persistShieldedActivity(walletId: walletId, snapshots: snapshots)
+    return 0
 }
 
 private func persistShieldedSyncedIndicesCallback(

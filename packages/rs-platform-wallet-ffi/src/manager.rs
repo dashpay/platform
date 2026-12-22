@@ -21,8 +21,8 @@ use crate::persistence::{
     PersistWalletChangesetChainLockHeightFn, PersistWalletChangesetOutpointLocksFn,
     PersistWalletChangesetSweepsFn, PersistWalletChangesetUtxoVerdictsFn,
     PersistWalletDashPayBackfillFn, PersistenceCallbacks, PersistenceCallbacksExtension,
-    PersistenceCapabilitiesFFI, PersistenceExtensionCallbacks, RemoveShieldedActivityFn,
-    ResetAccountAddressPoolsFn, PLATFORM_WALLET_PERSISTENCE_CALLBACKS_EXTENSION_VERSION,
+    PersistenceCapabilitiesFFI, PersistenceExtensionCallbacks, ResetAccountAddressPoolsFn,
+    PLATFORM_WALLET_PERSISTENCE_CALLBACKS_EXTENSION_VERSION,
 };
 use crate::runtime::{big_stack_spawn_failed, run_on_big_stack_thread, runtime};
 use crate::types::{FFINetwork, Network};
@@ -449,7 +449,6 @@ unsafe fn persistence_extension_callbacks(
             on_persist_wallet_changeset_account_balances_fn,
             PersistWalletChangesetAccountBalancesFn
         ),
-        remove_shielded_activity: slot!(on_remove_shielded_activity_fn, RemoveShieldedActivityFn),
     }
 }
 
@@ -2223,25 +2222,6 @@ mod tests {
         let read = unsafe { persistence_extension_callbacks(&ext) };
         assert!(read.load_asset_lock_identity_recipient.is_some());
         assert!(read.wallet_changeset_account_balances.is_none());
-    }
-
-    #[test]
-    fn should_gate_shielded_activity_removal_by_struct_size() {
-        unsafe extern "C" fn remove(_: *mut c_void, _: *const u8, _: u32, _: *const u8) -> i32 {
-            0
-        }
-        let mut extension = PersistenceCallbacksExtension {
-            on_remove_shielded_activity_fn: Some(remove),
-            ..Default::default()
-        };
-        let read = unsafe { persistence_extension_callbacks(&extension) };
-        assert!(read.remove_shielded_activity.is_some());
-        extension.struct_size = std::mem::offset_of!(
-            PersistenceCallbacksExtension,
-            on_remove_shielded_activity_fn
-        );
-        let read = unsafe { persistence_extension_callbacks(&extension) };
-        assert!(read.remove_shielded_activity.is_none());
     }
 
     /// A caller whose `struct_size` covers only the dpns field (an

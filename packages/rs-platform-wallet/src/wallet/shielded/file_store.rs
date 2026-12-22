@@ -17,7 +17,6 @@ use grovedb_commitment_tree::{ClientPersistentCommitmentTree, Position, Retentio
 use rusqlite::OptionalExtension;
 use tokio::sync::watch;
 
-use super::activity::{restore_activity, ActivityCorrections, ShieldedActivityEntry};
 use super::balance::{ShieldedBalanceSource, ShieldedLocalAccountBalance};
 use super::store::{
     PendingRedrive, PrivateContactPayment, PrivatePaymentEntry, PrivatePaymentRecord, ShieldedNote,
@@ -190,15 +189,6 @@ impl super::token_pool::TokenPoolConnection for FileBackedShieldedStore {
 }
 
 impl FileBackedShieldedStore {
-    pub(super) fn restore_activity(
-        &mut self,
-        id: SubwalletId,
-        snapshot: &[ShieldedActivityEntry],
-        is_own: impl Fn(&[u8]) -> bool,
-    ) -> ActivityCorrections {
-        restore_activity(self.subwallets.entry(id).or_default(), snapshot, is_own)
-    }
-
     fn lock_recovery(
         connection: &Mutex<rusqlite::Connection>,
     ) -> Result<MutexGuard<'_, rusqlite::Connection>, FileShieldedStoreError> {

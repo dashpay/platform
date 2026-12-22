@@ -195,7 +195,6 @@ pub(super) fn opaque_note(pos: u64) -> ShieldedEncryptedNote {
     }
 }
 
-/// Both chunks are proven at the mock's one block height.
 async fn two_chunk_pool(
     first: &ShieldedEncryptedNote,
     second: &ShieldedEncryptedNote,

@@ -327,10 +327,7 @@ impl PlatformWallet {
         });
         *self.shielded().keys.write().await = Some(account_views);
 
-        if identical
-            && install.is_hydrated().await
-            && !install.restore_outstanding(&start.shielded).await
-        {
+        if identical && install.is_hydrated().await {
             return Ok(());
         }
 
@@ -346,10 +343,7 @@ impl PlatformWallet {
         }
 
         match install.restore(&start.shielded).await {
-            Ok(corrections) => {
-                install.mark_hydrated(true).await;
-                install.publish_corrections(corrections).await;
-            }
+            Ok(()) => install.mark_hydrated(true).await,
             Err(e) => {
                 install.mark_hydrated(false).await;
                 tracing::warn!(

@@ -29,7 +29,7 @@ impl SubwalletId {
 }
 
 /// A note decrypted and owned by a specific subwallet.
-#[derive(Debug, Clone, Hash)]
+#[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ShieldedNote {
     /// Global position in the commitment tree.
@@ -55,7 +55,7 @@ pub struct ShieldedNote {
 
 /// A note this subwallet **sent**, recovered during the note scan via the wallet's Outgoing Viewing
 /// Key (the Zcash outgoing-transaction- history mechanism).
-#[derive(Debug, Clone, Hash)]
+#[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ShieldedOutgoingNote {
     /// Extracted note commitment (32 bytes) of the note that was sent.
