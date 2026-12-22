@@ -19,6 +19,7 @@ internal object AppTransitionNative {
         walletHandle: Long,
         transition: ByteArray,
         reviewedKeyId: Int,
+        reviewedHash: ByteArray,
         signerHandle: Long,
     ): ByteArray
 

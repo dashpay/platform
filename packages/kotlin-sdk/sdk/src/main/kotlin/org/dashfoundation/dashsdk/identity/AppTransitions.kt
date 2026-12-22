@@ -137,7 +137,9 @@ class AppTransitions internal constructor(
 
     /**
      * Sign [transition] after the same checks, with the reviewed key [expectedKeyId]
-     * ([AppTransitionReview.signingKey]) or not at all. Sends nothing.
+     * ([AppTransitionReview.signingKey]) or not at all. Sends nothing. [expectedHash] is
+     * [AppTransitionReview.transitionHash]: other bytes than the reviewed ones are
+     * [AppTransitionException.Invalid], before the signer is asked.
      *
      * @throws AppTransitionException when it is refused, [AppTransitionException.KeyChanged]
      *   when another key would sign now.
@@ -146,12 +148,14 @@ class AppTransitions internal constructor(
         walletHandle: Long,
         transition: ByteArray,
         expectedKeyId: Int,
+        expectedHash: ByteArray,
     ): SignedAppTransition {
         val bytes = transition.copyOf()
+        val hash = expectedHash.copyOf()
         return gate.opReturningCompletedResult {
             AppTransitionCodec.signed(
                 mapNativeErrors {
-                    AppTransitionNative.sign(walletHandle, bytes, expectedKeyId, signerHandle())
+                    AppTransitionNative.sign(walletHandle, bytes, expectedKeyId, hash, signerHandle())
                 },
             )
         }
