@@ -47,12 +47,6 @@ function testCaseProps(row, app) {
   return props;
 }
 
-function pickContent(json) {
-  const out = {};
-  for (const f of CONTENT_FIELDS) if (json?.[f] !== undefined) out[f] = json[f];
-  return out;
-}
-
 function contentEquals(a, b) {
   return CONTENT_FIELDS.every((f) => (a?.[f] ?? undefined) === (b?.[f] ?? undefined));
 }
@@ -174,9 +168,14 @@ async function main() {
       const existing = await findOne(sdk, contractId, 'testCase', [['testId', '==', row.testId], ['app', '==', app]]);
       if (existing) {
         const existingJson = existing.toJSON();
-        // Carry forward fields the new row doesn't set (e.g. planCommit when git
-        // history is unavailable) so --update never silently drops provenance.
-        const merged = { ...pickContent(existingJson), ...props };
+        // The plan row is the whole record: a field it leaves empty (tags, notes)
+        // is dropped, so clearing it in the plan clears it on chain. Only
+        // planCommit is carried forward, for a run where git history is
+        // unavailable, so --update never silently drops provenance.
+        const merged = { ...props };
+        if (merged.planCommit === undefined && existingJson.planCommit !== undefined) {
+          merged.planCommit = existingJson.planCommit;
+        }
         if (!values.update || contentEquals(existingJson, merged)) { skipped += 1; continue; }
         const doc = new Document({
           id: String(existingJson.$id),

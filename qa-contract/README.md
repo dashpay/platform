@@ -257,6 +257,9 @@ node src/seed.mjs --app JSEvoSDK                 # packages/js-evo-sdk/TEST_PLAN
 node src/seed.mjs --ids CORE-01,ID-04            # a subset
 node src/seed.mjs --tier Essential               # filter by tier / --category / --limit
 node src/seed.mjs --update                       # push changed rows (replace)
+# planCommit is part of each row, so after any commit to a plan a bare
+# --update rewrites every row of that plan (each replace costs credits).
+# Pass the rows that changed: --update --ids ID-21,ID-31
 
 # 3. Let other identities record runs (owner only), then submit a result as
 #    the owner or as any listed admin
