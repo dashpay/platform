@@ -395,6 +395,10 @@ COPY --parents \
     packages/rs-platform-value-convertible \
     packages/rs-platform-wallet-ffi \
     packages/rs-drive-abci \
+    packages/rs-dashvm-abi \
+    packages/rs-dashvm-validation \
+    packages/rs-dashvm \
+    packages/rs-drive-contracts \
     packages/rs-dapi \
     packages/rs-dash-async \
     packages/rs-dash-event-bus \
@@ -439,6 +443,11 @@ COPY --parents \
     packages/dash-platform-balance-checker \
     packages/wasm-sdk \
     packages/rs-scripts \
+    packages/rs-dash-sdk-contract \
+    packages/rs-dash-contract-macros \
+    packages/rs-dash-contract-build \
+    packages/rs-dash-contract-test \
+    packages/cargo-dash-contract \
     /platform/
 
 RUN --mount=type=secret,id=AWS \
@@ -533,6 +542,10 @@ COPY --parents \
     packages/rs-platform-value-convertible \
     packages/rs-platform-wallet-ffi \
     packages/rs-drive-abci \
+    packages/rs-dashvm-abi \
+    packages/rs-dashvm-validation \
+    packages/rs-dashvm \
+    packages/rs-drive-contracts \
     packages/dashpay-contract \
     packages/wallet-utils-contract \
     packages/token-history-contract \
@@ -576,6 +589,11 @@ COPY --parents \
     packages/dash-platform-balance-checker \
     packages/wasm-sdk \
     packages/rs-scripts \
+    packages/rs-dash-sdk-contract \
+    packages/rs-dash-contract-macros \
+    packages/rs-dash-contract-build \
+    packages/rs-dash-contract-test \
+    packages/cargo-dash-contract \
     /platform/
 
 RUN mkdir /artifacts
@@ -699,6 +717,7 @@ COPY --parents \
     packages/rs-dash-async \
     packages/rs-dash-event-bus \
     packages/rs-dpp \
+    packages/rs-dashvm-abi \
     packages/rs-dpp-json-convertible-derive \
     packages/rs-platform-value \
     packages/rs-platform-encryption \
@@ -1001,6 +1020,10 @@ COPY --parents \
     packages/rs-platform-value-convertible \
     packages/rs-platform-wallet-ffi \
     packages/rs-drive-abci \
+    packages/rs-dashvm-abi \
+    packages/rs-dashvm-validation \
+    packages/rs-dashvm \
+    packages/rs-drive-contracts \
     packages/rs-dapi \
     packages/rs-dash-async \
     packages/rs-dash-event-bus \
@@ -1045,6 +1068,11 @@ COPY --parents \
     packages/dash-platform-balance-checker \
     packages/wasm-sdk \
     packages/rs-scripts \
+    packages/rs-dash-sdk-contract \
+    packages/rs-dash-contract-macros \
+    packages/rs-dash-contract-build \
+    packages/rs-dash-contract-test \
+    packages/cargo-dash-contract \
     /platform/
 
 RUN mkdir /artifacts

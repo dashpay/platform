@@ -78,6 +78,7 @@
   - packages/rs-platform-versioning/**
   - packages/rs-dpp/**
   - packages/rs-dpp-json-convertible-derive/**
+  - packages/rs-dashvm-abi/**
 
 '@dashevo/wasm-dpp2': &wasm-dpp2
   - .github/workflows/tests*

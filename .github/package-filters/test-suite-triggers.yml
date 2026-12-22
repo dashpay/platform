@@ -15,6 +15,10 @@ run:
   - packages/rs-dpp-json-convertible-derive/**
   - packages/rs-drive/**
   - packages/rs-drive-abci/**
+  - packages/rs-drive-contracts/**
+  - packages/rs-dashvm/**
+  - packages/rs-dashvm-abi/**
+  - packages/rs-dashvm-validation/**
   - packages/rs-dapi-client/**
   - packages/rs-platform-serialization/**
   - packages/rs-platform-serialization-derive/**
