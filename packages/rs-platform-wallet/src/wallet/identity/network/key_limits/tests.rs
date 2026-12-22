@@ -586,16 +586,17 @@ fn should_refuse_a_budget_above_what_a_temporary_key_may_carry() {
     let (most, _) = temporary_key_bounds();
     let signer = master_signer();
     let room = most - 1_000;
+    let proved = Some(NOW);
 
-    let raised = previewed(&identity(), 4, Some(room), None, None, &signer).unwrap();
+    let raised = previewed(&identity(), 4, Some(room), None, proved, &signer).unwrap();
     assert_eq!(raised.new_total_budget, Some(most));
 
-    let result = previewed(&identity(), 4, Some(room + 1), None, None, &signer);
+    let result = previewed(&identity(), 4, Some(room + 1), None, proved, &signer);
     assert_matches!(
         &result,
         Err(PlatformWalletError::InvalidIdentityData(message))
-            if message.contains("temporary key") && message.contains("at most"));
-    let result = to_submit(&identity(), 4, Some(room + 1), None, None, None, &signer);
+            if message.contains("total budget may be at most"));
+    let result = to_submit(&identity(), 4, Some(room + 1), None, proved, None, &signer);
     assert!(result.is_err(), "{result:?}");
 }
 
@@ -644,7 +645,7 @@ fn should_refuse_an_expiry_later_than_a_temporary_key_may_last_from_the_proved_b
 }
 
 #[test]
-fn should_refuse_to_set_a_temporary_keys_expiry_with_no_proved_block_time() {
+fn should_refuse_to_raise_a_temporary_key_with_no_proved_block_time() {
     let signer = master_signer();
     let result = previewed(&identity(), 4, None, Some(EXPIRES_AT + 1), None, &signer);
     assert_matches!(
@@ -652,8 +653,15 @@ fn should_refuse_to_set_a_temporary_keys_expiry_with_no_proved_block_time() {
         Err(PlatformWalletError::InvalidIdentityData(message))
             if message.contains("proved no block time"));
 
-    // A budget alone is still raised: the stored expiry is not judged without a time.
-    previewed(&identity(), 4, Some(10), None, None, &signer).unwrap();
+    // A budget alone too: the network holds the stored expiry to the bound as well.
+    let result = previewed(&identity(), 4, Some(10), None, None, &signer);
+    assert_matches!(
+        &result,
+        Err(PlatformWalletError::InvalidIdentityData(message))
+            if message.contains("proved no block time"));
+    // What the key carries is still reported, and a key that is not temporary is raised.
+    previewed(&identity(), 4, None, None, None, &signer).unwrap();
+    previewed(&identity(), 2, Some(10), None, None, &signer).unwrap();
 }
 
 #[test]

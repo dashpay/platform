@@ -124,8 +124,8 @@ where
 /// that. So an expiry let through here is within the network's bound, and one the network
 /// would take can be refused here, by as much as the proved time is old: refreshing the
 /// identity moves it. This device's clock is not used, as it may run ahead of the chain.
-/// With no proved time an update that sets an expiry is refused, and the stored expiry of
-/// one that sets none is not judged.
+/// With no proved time the update is refused, whichever limit it raises: the network holds
+/// the stored expiry of a budget-only update to the bound as well.
 fn refuse_outside_temporary_classical_key_bounds(
     key: &IdentityPublicKey,
     total_budget: Option<Credits>,
@@ -178,14 +178,13 @@ fn refuse_outside_temporary_classical_key_bounds(
                     )));
                 }
             }
-            None if new_expires_at.is_some() => {
+            None => {
                 return Err(PlatformWalletError::InvalidIdentityData(format!(
                     "key {key_id} is a temporary key, whose expiry may be at most {longest} ms \
                      after the block that takes the update, and the wallet has proved no \
                      block time for this identity to count from; refresh the identity first"
                 )));
             }
-            None => {}
         }
     }
     Ok(())
