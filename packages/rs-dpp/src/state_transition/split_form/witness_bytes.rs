@@ -334,7 +334,7 @@ mod tests {
             let DecodedStateTransition::Split(SplitStateTransition::V0(split)) =
                 raw.decode(None, &version).unwrap()
             else {
-                panic!()
+                panic!("expected split transition")
             };
             let expected = base + 2337 * n as u64;
             assert_eq!(raw.witness.unwrap().len() as u64, expected);

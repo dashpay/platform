@@ -62,7 +62,8 @@ impl ScriptSigners {
             return Err(invalid_write("redeem script does not match input"));
         }
         let (threshold, script_keys) = PlatformAddress::parse_multisig_script(&script)?;
-        require_distinct_script_keys(&script_keys)?;
+        require_distinct_script_keys(&script_keys)
+            .map_err(|error| invalid_write(&error.to_string()))?;
         if signers.len() != threshold {
             return Err(invalid_write(
                 "expected exactly the script threshold of signers",

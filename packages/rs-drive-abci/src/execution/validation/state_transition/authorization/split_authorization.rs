@@ -18,9 +18,8 @@ use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::split_form::{
-    split_signed_part, verify_address_entry, verify_asset_lock_key_entry,
-    verify_identity_key_entry, verify_proof_of_possession_entry, SlotDeclaration,
-    SplitStateTransitionV0,
+    split_signed_part, verify_asset_lock_key_entry, verify_identity_key_entry, SlotDeclaration,
+    SlotMessageBuffer, SplitStateTransitionV0,
 };
 use dpp::state_transition::StateTransition;
 use dpp::validation::SimpleConsensusValidationResult;
@@ -138,6 +137,7 @@ impl<'a> SplitStateTransitionAuthorization<'a> {
         let mut positions = split.slots.iter().enumerate().filter_map(|(index, slot)| {
             matches!(slot, SlotDeclaration::ProofOfPossession { .. }).then_some(index)
         });
+        let mut messages = SlotMessageBuffer::new(&split.signed_part);
         split
             .transition
             .public_keys_in_creation()
@@ -149,14 +149,14 @@ impl<'a> SplitStateTransitionAuthorization<'a> {
                 let Some(index) = positions.next() else {
                     return true;
                 };
-                verify_proof_of_possession_entry(
-                    &split.signed_part,
-                    index,
-                    key.key_type(),
-                    key.data().as_slice(),
-                    key.signature().as_slice(),
-                )
-                .is_err()
+                messages
+                    .verify_proof_of_possession_entry(
+                        index,
+                        key.key_type(),
+                        key.data().as_slice(),
+                        key.signature().as_slice(),
+                    )
+                    .is_err()
             })
     }
 }
@@ -336,21 +336,22 @@ impl AddressWitnessAuthorization for SplitStateTransitionAuthorization<'_> {
                 SlotDeclaration::Address(address) => Some((index, address)),
                 _ => None,
             });
+        let mut messages = SlotMessageBuffer::new(&split.signed_part);
         for ((address, (index, slot)), witness) in inputs
             .keys()
             .zip(slots)
             .zip(split.transition.address_witnesses())
         {
-            if verify_address_entry(
-                &split.signed_part,
-                index,
-                address,
-                slot,
-                witness,
-                stored_public_keys.get(address),
-                platform_version,
-            )
-            .is_err()
+            if messages
+                .verify_address_entry(
+                    index,
+                    address,
+                    slot,
+                    witness,
+                    stored_public_keys.get(address),
+                    platform_version,
+                )
+                .is_err()
             {
                 return Ok(invalid_signature());
             }
