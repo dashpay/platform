@@ -154,7 +154,9 @@ every request recorded today, with a post-quantum one. The pieces:
   purpose `AUTHENTICATION` at the `MEDIUM` level, with no expiry. Both are bound to the key exchange
   contract's `keyExchange` type. The shared secret is post-quantum. The signature, which
   says who sent the exchange, is classical and 96 bytes; an exchange carries its block
-  time, so one appended while P-384 holds stays proved. From version 16 the SDKs' key set for a new identity holds six keys,
+  time, so one appended while P-384 holds stays proved. Once the evonodes turn the
+  `KeyTypeEcdsaP384` [emergency switch](../architecture/emergency-switches.md) off, wallets
+  refuse every exchange appended from that block's time on and keep the earlier ones. From version 16 the SDKs' key set for a new identity holds six keys,
   these two among them
   (see [Wallet Utilities](../evo-sdk/wallet-utilities.md#post-quantum-identity-keys)), and
   an identity created earlier adds them with an identity update.
