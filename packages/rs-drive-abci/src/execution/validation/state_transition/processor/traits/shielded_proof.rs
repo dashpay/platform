@@ -41,7 +41,7 @@ use dpp::state_transition::batch_transition::batched_transition::token_transitio
 };
 use dpp::shielded::{
     compute_platform_sighash, compute_private_document_create_from_shielded_pool_fee,
-    private_document_create_from_shielded_pool_extra_sighash_data, compute_private_document_create_targets_fee, shield_extra_sighash_data, shield_from_identity_extra_sighash_data, TOKEN_PURCHASE_FROM_SHIELDED_POOL_TYPE, TOKEN_SHIELDED_TRANSFER_WITH_SHIELDED_FEE_TYPE, TOKEN_UNSHIELD_WITH_SHIELDED_FEE_TYPE, compute_token_purchase_from_shielded_pool_fee, compute_token_shielded_transfer_with_shielded_fee_fee, compute_token_unshield_with_shielded_fee_fee, document_token_payment_extra_sighash_data, token_burn_from_pool_extra_sighash_data, token_pool_fee_bundle_extra_sighash_data, token_pool_output_only_extra_sighash_data, token_pool_paid_fee_binding_extra_sighash_data_v0, SerializedAction, token_purchase_from_shielded_pool_extra_sighash_data, token_shielded_transfer_extra_sighash_data, token_shielded_transfer_with_shielded_fee_extra_sighash_data, token_unshield_extra_sighash_data, token_unshield_with_shielded_fee_extra_sighash_data,
+    compute_private_document_create_targets_fee, shield_extra_sighash_data, shield_from_identity_extra_sighash_data, TOKEN_PURCHASE_FROM_SHIELDED_POOL_TYPE, TOKEN_SHIELDED_TRANSFER_WITH_SHIELDED_FEE_TYPE, TOKEN_UNSHIELD_WITH_SHIELDED_FEE_TYPE, compute_token_purchase_from_shielded_pool_fee, compute_token_shielded_transfer_with_shielded_fee_fee, compute_token_unshield_with_shielded_fee_fee, document_token_payment_extra_sighash_data, token_burn_from_pool_extra_sighash_data, token_pool_fee_bundle_extra_sighash_data, token_pool_output_only_extra_sighash_data, token_pool_paid_fee_binding_extra_sighash_data_v0, SerializedAction, token_purchase_from_shielded_pool_extra_sighash_data, token_shielded_transfer_extra_sighash_data, token_shielded_transfer_with_shielded_fee_extra_sighash_data, token_unshield_extra_sighash_data, token_unshield_with_shielded_fee_extra_sighash_data,
 };
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
@@ -1671,13 +1671,7 @@ fn validate_shielded_proof_v1(
                     // every entry.
                     StateTransition::PrivateDocumentCreateFromShieldedPool(st) => match st {
                         PrivateDocumentCreateFromShieldedPoolTransition::V0(v0) => {
-                            let extra_sighash_data =
-                                private_document_create_from_shielded_pool_extra_sighash_data(
-                                    &v0.data_contract_id.to_buffer(),
-                                    &v0.document_type_name,
-                                    &v0.entries,
-                                    platform_version,
-                                )?;
+                            let extra_sighash_data = st.extra_sighash_data(platform_version)?;
                             reconstruct_and_verify_bundle(
                                 &v0.actions,
                                 FLAGS_SPENDS_AND_OUTPUTS,
@@ -2042,13 +2036,7 @@ pub(in crate::execution::validation::state_transition) fn validate_shielded_proo
                     // leaving the pool, and its sighash binds the target and every entry.
                     StateTransition::PrivateDocumentCreateFromShieldedPool(st) => match st {
                         PrivateDocumentCreateFromShieldedPoolTransition::V0(v0) => {
-                            let extra_sighash_data =
-                                private_document_create_from_shielded_pool_extra_sighash_data(
-                                    &v0.data_contract_id.to_buffer(),
-                                    &v0.document_type_name,
-                                    &v0.entries,
-                                    platform_version,
-                                )?;
+                            let extra_sighash_data = st.extra_sighash_data(platform_version)?;
                             reconstruct_and_verify_bundle(
                                 &v0.actions,
                                 FLAGS_SPENDS_AND_OUTPUTS,

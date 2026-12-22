@@ -1441,6 +1441,45 @@ fn should_append_nothing_when_one_target_is_refused() {
         ConsensusError::StateError(StateError::DataContractNotFoundError(_))
     );
 
+    // A type closed to new entries is refused behind an open one too, not only as the one
+    // target of a transition
+    let platform_version = PlatformVersion::latest();
+    let dashpay = load_system_data_contract(SystemDataContract::Dashpay, platform_version)
+        .expect("DashPay v4");
+    let closed = dashpay
+        .document_type_for_name("privateContactRequest")
+        .expect("the privateContactRequest type");
+    let closed_entry_size = closed
+        .private_document()
+        .expect("privateContactRequest is private")
+        .entry_size();
+    let (st, _) = proven_transition_for_targets(vec![
+        good(),
+        target(
+            dashpay.id(),
+            "privateContactRequest",
+            0,
+            entries(1, closed_entry_size),
+        ),
+    ]);
+    assert_matches!(
+        single_unpaid_error(&platform, st),
+        ConsensusError::BasicError(BasicError::DocumentCreationNotAllowedError(error))
+            if error.to_string().contains("privateContactRequest")
+    );
+    let page = platform
+        .drive
+        .fetch_private_document_entries(
+            dashpay.id().to_buffer(),
+            closed,
+            0,
+            0,
+            None,
+            platform_version,
+        )
+        .expect("expected to read DashPay's store");
+    assert_eq!(page.total_count, 0);
+
     for bucket in [3, 4] {
         assert_eq!(
             bucket_count(&platform, &contract, bucket),

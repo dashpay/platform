@@ -11,6 +11,7 @@ use dpp::serialization::{PlatformDeserializableUntrusted, PlatformSerializable};
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::v0::PrivateDocumentCreateFromShieldedPoolTransitionV0;
+use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentEntriesTarget;
 use dpp::state_transition::{StateTransition, StateTransitionLike};
 use js_sys::{Array, Uint8Array};
 use serde::{Deserialize, Serialize};
@@ -122,6 +123,12 @@ extern "C" {
 
     #[wasm_bindgen(typescript_type = "PrivateDocumentCreateFromShieldedPoolTransitionJSON")]
     pub type PrivateDocumentCreateFromShieldedPoolTransitionJSONJs;
+
+    #[wasm_bindgen(typescript_type = "PrivateDocumentEntriesTargetObject")]
+    pub type PrivateDocumentEntriesTargetObjectJs;
+
+    #[wasm_bindgen(typescript_type = "PrivateDocumentEntriesTargetJSON")]
+    pub type PrivateDocumentEntriesTargetJSONJs;
 }
 
 /// Non-WASM-instance fields extracted from the constructor options via serde.
@@ -138,13 +145,21 @@ struct PrivateDocumentCreateFromShieldedPoolTransitionSimpleFields {
 }
 
 /// One store a `PrivateDocumentCreateFromShieldedPoolTransition` appends to, with its entries.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(transparent)]
 #[wasm_bindgen(js_name = PrivateDocumentEntriesTarget)]
-pub struct PrivateDocumentEntriesTargetWasm {
-    data_contract_id: IdentifierWasm,
-    document_type_name: String,
-    bucket: u16,
-    entries: Vec<Vec<u8>>,
+pub struct PrivateDocumentEntriesTargetWasm(PrivateDocumentEntriesTarget);
+
+impl From<PrivateDocumentEntriesTarget> for PrivateDocumentEntriesTargetWasm {
+    fn from(target: PrivateDocumentEntriesTarget) -> Self {
+        Self(target)
+    }
+}
+
+impl From<PrivateDocumentEntriesTargetWasm> for PrivateDocumentEntriesTarget {
+    fn from(target: PrivateDocumentEntriesTargetWasm) -> Self {
+        target.0
+    }
 }
 
 #[wasm_bindgen(js_class = PrivateDocumentEntriesTarget)]
@@ -152,30 +167,44 @@ impl PrivateDocumentEntriesTargetWasm {
     /// The contract that defines the private document type.
     #[wasm_bindgen(getter = "dataContractId")]
     pub fn data_contract_id(&self) -> IdentifierWasm {
-        self.data_contract_id
+        self.0.data_contract_id.into()
     }
 
     /// The private document type the entries are appended to.
     #[wasm_bindgen(getter = "documentTypeName")]
     pub fn document_type_name(&self) -> String {
-        self.document_type_name.clone()
+        self.0.document_type_name.clone()
     }
 
     /// The bucket of the type the entries are appended to.
     #[wasm_bindgen(getter = "bucket")]
     pub fn bucket(&self) -> u16 {
-        self.bucket
+        self.0.bucket
     }
 
     /// The entries, in the order they are appended.
     #[wasm_bindgen(getter = "entries")]
     pub fn entries(&self) -> Array {
-        self.entries
+        self.0
+            .entries
             .iter()
             .map(|entry| Uint8Array::from(entry.as_slice()))
             .collect()
     }
 }
+
+impl_wasm_conversions_inner!(
+    PrivateDocumentEntriesTargetWasm,
+    PrivateDocumentEntriesTarget,
+    PrivateDocumentEntriesTarget,
+    PrivateDocumentEntriesTargetObjectJs,
+    PrivateDocumentEntriesTargetJSONJs
+);
+
+impl_wasm_type_info!(
+    PrivateDocumentEntriesTargetWasm,
+    PrivateDocumentEntriesTarget
+);
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -249,11 +278,14 @@ impl PrivateDocumentCreateFromShieldedPoolTransitionWasm {
         self.0
             .targets()
             .into_iter()
-            .map(|target| PrivateDocumentEntriesTargetWasm {
-                data_contract_id: target.data_contract_id.into(),
-                document_type_name: target.document_type_name.to_string(),
-                bucket: target.bucket,
-                entries: target.entries.iter().map(|entry| entry.to_vec()).collect(),
+            .map(|target| {
+                PrivateDocumentEntriesTarget {
+                    data_contract_id: target.data_contract_id,
+                    document_type_name: target.document_type_name.to_string(),
+                    bucket: target.bucket,
+                    entries: target.entries.to_vec(),
+                }
+                .into()
             })
             .collect()
     }

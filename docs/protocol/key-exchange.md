@@ -463,9 +463,11 @@ read: a bucket is read to the height its count was proved at once the cursor
 reaches that count, and to the block before an entry the cursor stopped at.
 In each bucket of the type's store, the reader handles entries appended at or
 below `H`, and its cursor stops at the first entry above it, which it reads
-again once `H` has moved. Since writers seal only under exchanges proved
-appended, an entry at or below `H` that no exchange opens is not the reader's,
-and no unmatched entry is kept for a later exchange. A bucket of exchanges that
+again once `H` has moved. Writers seal only under exchanges proved appended,
+or under one the same transition appends, which lands in the entry's own
+block. So the exchange of an entry at or below `H` is at or below `H` too: an
+entry there that no exchange opens is not the reader's, and no unmatched
+entry is kept for a later exchange. A bucket of exchanges that
 is held back (a key the wallet cannot use while locked, a proof from before
 the entry, a failed read) holds `H`, and so the documents, back with it.
 
@@ -477,7 +479,11 @@ one, or 0. A writer reads only that bucket, not the type's other buckets.
 Use a fresh salt for every entry, a retry included. Write under an exchange
 only once a proof shows it appended: an entry appended in a block before its
 exchange's may be passed over by a reader that judged it before reading that
-exchange.
+exchange. The one exception is an entry sent in the same transition as its
+exchange ([What the chain stores](#what-the-chain-stores)). Both land in one
+block or neither does, so a reader that judges the entry has read the
+exchange. The writer still takes the risk described there, that both readers
+refuse the exchange and the entry is never read.
 
 Two devices of one identity that write at once can take the same counter.
 The salts keep each key to one use, so nothing is exposed, but the two

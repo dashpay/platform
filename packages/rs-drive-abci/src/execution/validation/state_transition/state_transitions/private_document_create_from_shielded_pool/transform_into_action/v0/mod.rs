@@ -132,6 +132,7 @@ pub(in crate::execution::validation::state_transition::state_transitions::privat
         match checked_target(
             drive,
             &target,
+            &targets,
             types_must_take_new_entries,
             transaction,
             platform_version,
@@ -162,9 +163,13 @@ pub(in crate::execution::validation::state_transition::state_transitions::privat
 /// entries: a private type may declare `creationRestrictionMode` from protocol version 16
 /// (`parse_private_document` 1), and only as 0 or 2, so anything but "no restrictions" means
 /// nobody creates.
+///
+/// `checked` are the transition's targets before this one: a contract one of them names is
+/// taken from it, not read and decoded again.
 fn checked_target(
     drive: &Drive,
     target: &PrivateDocumentEntriesTargetRef<'_>,
+    checked: &[PrivateDocumentEntriesActionTarget],
     type_must_take_new_entries: bool,
     transaction: TransactionArg,
     platform_version: &PlatformVersion,
@@ -173,13 +178,20 @@ fn checked_target(
     let document_type_name = target.document_type_name;
     let bucket = target.bucket;
 
-    let Some(contract_fetch_info) = drive.get_contract_with_fetch_info(
-        data_contract_id.to_buffer(),
-        false,
-        transaction,
-        platform_version,
-    )?
-    else {
+    let already_read = checked
+        .iter()
+        .find(|target| target.data_contract.contract.id() == data_contract_id)
+        .map(|target| target.data_contract.clone());
+    let contract_fetch_info = match already_read {
+        Some(contract_fetch_info) => Some(contract_fetch_info),
+        None => drive.get_contract_with_fetch_info(
+            data_contract_id.to_buffer(),
+            false,
+            transaction,
+            platform_version,
+        )?,
+    };
+    let Some(contract_fetch_info) = contract_fetch_info else {
         return Ok(Err(DataContractNotFoundError::new(data_contract_id).into()));
     };
     let Ok(document_type) = contract_fetch_info

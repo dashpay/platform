@@ -2335,6 +2335,43 @@ mod private_contact_request_redrive_tests {
         .unwrap()
     }
 
+    /// The serialized transition appending to every one of `targets`, each a contract, a type,
+    /// a bucket and its entries.
+    fn serialized_create_for_targets(
+        targets: Vec<(Identifier, &str, u16, Vec<BinaryData>)>,
+    ) -> Vec<u8> {
+        let action = SerializedAction {
+            nullifier: [1; 32],
+            rk: [2; 32],
+            cmx: [3; 32],
+            encrypted_note: vec![4; 216],
+            cv_net: [5; 32],
+            spend_auth_sig: [6; 64],
+        };
+        PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle_with_targets(
+            targets
+                .into_iter()
+                .map(|(data_contract_id, document_type_name, bucket, entries)| {
+                    PrivateDocumentEntriesTarget {
+                        data_contract_id,
+                        document_type_name: document_type_name.to_string(),
+                        bucket,
+                        entries,
+                    }
+                })
+                .collect(),
+            vec![action.clone(), action],
+            0,
+            [7; 32],
+            vec![8; 64],
+            [9; 64],
+            PlatformVersion::latest(),
+        )
+        .expect("a version 1 type 29 transition")
+        .serialize_to_bytes()
+        .expect("the transition serializes")
+    }
+
     fn redrive(st_bytes: Vec<u8>) -> PendingRedrive {
         PendingRedrive {
             activity_id: [1; 32],
@@ -2393,6 +2430,87 @@ mod private_contact_request_redrive_tests {
             private_contact_request_redrive_entries(&[] as &[PendingRedrive], dashpay_id),
             Vec::<BinaryData>::new()
         );
+    }
+
+    /// A transition may append to several stores. Each reader takes the entries of its own type
+    /// wherever its targets stand in the list, those of several buckets included, and none of
+    /// the others'.
+    #[test]
+    fn should_read_each_types_entries_from_a_spend_appending_to_several_stores() {
+        let dashpay_id = dashpay_contract().unwrap().id();
+        let request = |byte: u8| BinaryData::new(vec![byte; 589]);
+        let exchange = |byte: u8| BinaryData::new(vec![byte; 1_371]);
+        let redrives = [
+            // The exchanges stand after another contract's target, and around DashPay's
+            redrive(serialized_create_for_targets(vec![
+                (
+                    Identifier::new([4; 32]),
+                    KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+                    0x11,
+                    vec![exchange(1)],
+                ),
+                (
+                    key_exchange_contract::ID,
+                    KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+                    0x6C,
+                    vec![exchange(2)],
+                ),
+                (
+                    dashpay_id,
+                    PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
+                    0,
+                    vec![request(3), request(4)],
+                ),
+                (
+                    key_exchange_contract::ID,
+                    KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+                    0xFF,
+                    vec![exchange(5)],
+                ),
+            ])),
+            redrive(serialized_create_for_targets(vec![
+                (dashpay_id, "privateNote", 0, vec![request(6)]),
+                (
+                    dashpay_id,
+                    PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
+                    0,
+                    vec![request(7)],
+                ),
+            ])),
+        ];
+        assert_eq!(
+            key_exchange_redrive_entries(redrives.iter().map(|redrive| (3, redrive)))
+                .expect("every record reads"),
+            vec![(0x6C, vec![2; 1_371]), (0xFF, vec![5; 1_371])]
+        );
+        assert_eq!(
+            private_contact_request_redrive_entries(&redrives, dashpay_id),
+            vec![request(3), request(4), request(7)]
+        );
+
+        // A bucket the type does not have may name an exchange nothing here can read, also
+        // behind a target that reads
+        let past_the_buckets = redrive(serialized_create_for_targets(vec![
+            (
+                key_exchange_contract::ID,
+                KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+                0x6C,
+                vec![exchange(1)],
+            ),
+            (
+                key_exchange_contract::ID,
+                KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+                256,
+                vec![exchange(2)],
+            ),
+        ]));
+        assert!(matches!(
+            key_exchange_redrive_entries([(3, &past_the_buckets)]),
+            Err(PlatformWalletError::ShieldedRecoveryCorrupted {
+                account_index: Some(3),
+                ..
+            })
+        ));
     }
 
     /// Only the entries of type 29 transitions to the key exchange contract's

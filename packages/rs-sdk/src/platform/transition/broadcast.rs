@@ -237,7 +237,7 @@ pub fn transition_protocol_requirement(
     transition: &StateTransition,
 ) -> Option<ProtocolRequirement> {
     match transition {
-        // Version 1, which names a bucket, from protocol version 16, and version 0 from 15:
+        // Version 1, which names its targets, from protocol version 16, and version 0 from 15:
         // from the transition's own range, as consensus applies it
         StateTransition::PrivateDocumentCreateFromShieldedPool(_) => Some(ProtocolRequirement {
             protocol_version: *transition.active_version_range().start(),
@@ -2058,7 +2058,7 @@ mod transition_protocol_requirement_tests {
     }
 
     /// A private document create of version 0 is broadcast from protocol version 15, and one
-    /// of version 1, which names a bucket, from 16, bucket 0 included: a node before 16
+    /// of version 1, which names its targets, from 16, bucket 0 included: a node before 16
     /// refuses it, so the SDK refuses to send it there.
     #[test]
     fn should_require_protocol_16_for_a_private_create_naming_a_bucket() {

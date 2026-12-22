@@ -117,6 +117,7 @@ mod tests {
     use grovedb::TransactionArg;
     use grovedb_costs::OperationCost;
     use serde_json::json;
+    use std::collections::BTreeMap;
     use std::sync::Arc;
 
     const CONTRACT_ID: [u8; 32] = [7; 32];
@@ -541,11 +542,20 @@ mod tests {
     /// The contract holding the private `secret` type of `entry_size`-byte entries spread over
     /// `buckets`, as typed definitions, the form that declares buckets (protocol version 16).
     fn contract_in_buckets(entry_size: u32, buckets: u16) -> Arc<DataContractFetchInfo> {
+        contract_in_buckets_with_id(CONTRACT_ID, entry_size, buckets)
+    }
+
+    /// [`contract_in_buckets`] under the id `contract_id`.
+    fn contract_in_buckets_with_id(
+        contract_id: [u8; 32],
+        entry_size: u32,
+        buckets: u16,
+    ) -> Arc<DataContractFetchInfo> {
         let platform_version = PlatformVersion::latest();
         let contract = DataContract::from_value(
             dpp::platform_value::to_value(json!({
                 "$formatVersion": "1",
-                "id": Identifier::from(CONTRACT_ID).to_string(Encoding::Base58),
+                "id": Identifier::from(contract_id).to_string(Encoding::Base58),
                 "ownerId": Identifier::from([8; 32]).to_string(Encoding::Base58),
                 "version": 1,
                 "documentSchemas": {
@@ -704,78 +714,86 @@ mod tests {
         assert_eq!(page.total_count, (max_entries + 2) as u64);
     }
 
-    /// One transition appends to several stores: the operations append to each in the
-    /// transition's order, after the pool's, and the fee for the bundle and each target's
-    /// entries covers what the whole batch meters. Checked with the most targets a transition
-    /// may name, spread over the first, a middle and the last bucket, with one entry each and
-    /// with the most entries a transition carries shared between them.
-    #[test]
-    fn should_append_to_every_target_and_charge_a_fee_covering_the_metered_cost() {
-        let platform_version = PlatformVersion::latest();
-        let limits = &platform_version.system_limits;
-        let buckets = limits
-            .max_private_document_buckets
-            .expect("protocol version 16 admits buckets");
-        let max_targets = limits
+    /// The most targets one transition may name.
+    fn max_targets() -> usize {
+        PlatformVersion::latest()
+            .system_limits
             .max_private_document_targets_per_transition
-            .expect("protocol version 16 admits several targets")
-            as usize;
-        let max_entries = limits
+            .expect("protocol version 16 admits several targets") as usize
+    }
+
+    /// Appends to every one of `stores` in one transition, each a contract of
+    /// [`contract_in_buckets_with_id`], its entry size and a bucket, with one entry each and
+    /// then with the most entries a transition carries shared between them. The operations must
+    /// append to each in the transition's order, after the pool's, and the fee for the bundle
+    /// and each target's entries must cover what the whole batch meters.
+    fn append_to_every_store_for_a_covering_fee(stores: &[(Arc<DataContractFetchInfo>, u32, u16)]) {
+        let platform_version = PlatformVersion::latest();
+        let max_entries = platform_version
+            .system_limits
             .max_private_document_entries_per_transition
             .expect("protocol version 15 admits private document creates")
             as usize;
-        let entry_size = 585u32;
         let drive = setup_drive_with_initial_state_structure(None);
-        let contract = contract_in_buckets(entry_size, buckets);
-        drive
-            .apply_contract(
-                &contract.contract,
-                BlockInfo::default(),
-                true,
-                None,
-                None,
-                platform_version,
-            )
-            .expect("expected to register the contract");
-        let target_buckets: Vec<u16> = [0, 1, buckets / 2, buckets - 1]
-            .into_iter()
-            .take(max_targets)
+        let contracts: BTreeMap<Identifier, &Arc<DataContractFetchInfo>> = stores
+            .iter()
+            .map(|(contract, _, _)| (contract.contract.id(), contract))
             .collect();
-        assert_eq!(target_buckets.len(), max_targets);
-        let chunk_power = drive
-            .private_document_store_chunk_power_taking_entries(
-                &CONTRACT_ID,
-                "secret",
-                entry_size,
-                0,
-                None,
-                platform_version,
-            )
-            .expect("expected to read the store")
-            .expect("the store takes the type's entries");
+        for contract in contracts.values() {
+            drive
+                .apply_contract(
+                    &contract.contract,
+                    BlockInfo::default(),
+                    true,
+                    None,
+                    None,
+                    platform_version,
+                )
+                .expect("expected to register the contract");
+        }
+        let chunk_powers: Vec<u8> = stores
+            .iter()
+            .map(|(contract, entry_size, bucket)| {
+                drive
+                    .private_document_store_chunk_power_taking_entries(
+                        &contract.contract.id().to_buffer(),
+                        "secret",
+                        *entry_size,
+                        *bucket,
+                        None,
+                        platform_version,
+                    )
+                    .expect("expected to read the store")
+                    .expect("the store takes the type's entries")
+            })
+            .collect();
+        let sizes: Vec<u32> = stores
+            .iter()
+            .map(|(_, entry_size, _)| *entry_size)
+            .collect();
         let transaction = drive.grove.start_transaction();
         let mut note_index = 1_000u32;
-        let mut appended = vec![0u64; target_buckets.len()];
-        for (round, entries_per_target) in [1, max_entries / max_targets].into_iter().enumerate() {
-            let targets: Vec<PrivateDocumentEntriesActionTarget> = target_buckets
+        let mut appended = 0u64;
+        for (round, entries_per_target) in [1, max_entries / stores.len()].into_iter().enumerate() {
+            let targets: Vec<PrivateDocumentEntriesActionTarget> = stores
                 .iter()
-                .map(|bucket| {
+                .zip(&chunk_powers)
+                .map(|((contract, entry_size, bucket), chunk_power)| {
                     let entries = (0..entries_per_target)
                         .map(|i| {
-                            let mut entry = vec![round as u8; entry_size as usize];
+                            let mut entry = vec![round as u8; *entry_size as usize];
                             entry[0] = i as u8;
-                            entry[1] = *bucket as u8;
                             entry
                         })
                         .collect();
-                    target(contract.clone(), *bucket, chunk_power, entries)
+                    target(contract.clone(), *bucket, *chunk_power, entries)
                 })
                 .collect();
-            let sizes: Vec<(usize, u32)> = targets
+            let priced: Vec<(usize, u32)> = sizes
                 .iter()
-                .map(|target| (target.entries.len(), entry_size))
+                .map(|entry_size| (entries_per_target, *entry_size))
                 .collect();
-            let fee = compute_private_document_create_targets_fee(2, &sizes, platform_version)
+            let fee = compute_private_document_create_targets_fee(2, &priced, platform_version)
                 .expect("fee");
             note_index += 2;
             let transition_operations = || {
@@ -792,16 +810,21 @@ mod tests {
             };
             // InsertNullifiers + 2 InsertNote + UpdateTotalBalance, then one append per target
             let operations = transition_operations();
-            assert_eq!(operations.len(), 4 + targets.len());
-            for (operation, bucket) in operations[4..].iter().zip(&target_buckets) {
+            assert_eq!(operations.len(), 4 + stores.len());
+            for (operation, (contract, _, bucket)) in operations[4..].iter().zip(stores) {
                 assert!(
                     matches!(
                         operation,
                         DriveOperation::PrivateDocumentOperation(
-                            PrivateDocumentOperationType::AppendEntries { bucket: appended_to, .. }
-                        ) if appended_to == bucket
+                            PrivateDocumentOperationType::AppendEntries {
+                                contract: appended_to,
+                                bucket: appended_in,
+                                ..
+                            }
+                        ) if appended_to.contract.id() == contract.contract.id()
+                            && appended_in == bucket
                     ),
-                    "round {round}: appends follow the transition's order"
+                    "entry sizes {sizes:?}, round {round}: appends follow the transition's order"
                 );
             }
             let apply = |operations, apply| {
@@ -813,24 +836,22 @@ mod tests {
                     platform_version,
                 )
             };
-            apply(transition_operations(), false)
-                .unwrap_or_else(|e| panic!("round {round}: the transition must estimate: {e}"));
+            apply(transition_operations(), false).unwrap_or_else(|e| {
+                panic!("entry sizes {sizes:?}, round {round}: the transition must estimate: {e}")
+            });
             let metered = apply(transition_operations(), true).expect("apply");
             assert!(
                 fee >= metered.total_base_fee(),
-                "round {round}, {entries_per_target} entries to each of {} targets: fixed fee \
+                "entry sizes {sizes:?}, {entries_per_target} entries to each target: fixed fee \
                  {fee} must cover the metered {}",
-                targets.len(),
                 metered.total_base_fee()
             );
-            for count in appended.iter_mut() {
-                *count += entries_per_target as u64;
-            }
+            appended += entries_per_target as u64;
         }
-        for (bucket, count) in target_buckets.iter().zip(&appended) {
+        for (contract, entry_size, bucket) in stores {
             let page = drive
                 .fetch_private_document_entries(
-                    CONTRACT_ID,
+                    contract.contract.id().to_buffer(),
                     contract
                         .contract
                         .document_type_for_name("secret")
@@ -841,8 +862,60 @@ mod tests {
                     platform_version,
                 )
                 .expect("expected to read the bucket");
-            assert_eq!(page.total_count, *count, "bucket {bucket}");
+            assert_eq!(
+                page.total_count, appended,
+                "bucket {bucket} of entries of {entry_size} bytes"
+            );
         }
+    }
+
+    /// One transition appends to the most targets it may name, spread over the first, a middle
+    /// and the last bucket of one type, from the smallest entry a type may take to the largest.
+    #[test]
+    fn should_append_to_every_target_and_charge_a_fee_covering_the_metered_cost() {
+        let limits = &PlatformVersion::latest().system_limits;
+        let buckets = limits
+            .max_private_document_buckets
+            .expect("protocol version 16 admits buckets");
+        let max_entry_size = limits
+            .max_private_document_entry_size
+            .expect("protocol version 15 admits private document types");
+        let target_buckets = [0, 1, buckets / 2, buckets - 1];
+        assert_eq!(target_buckets.len(), max_targets());
+        for entry_size in [1u32, 585, 4096, max_entry_size] {
+            let contract = contract_in_buckets(entry_size, buckets);
+            append_to_every_store_for_a_covering_fee(
+                &target_buckets.map(|bucket| (contract.clone(), entry_size, bucket)),
+            );
+        }
+    }
+
+    /// The same for targets that share nothing: each a type of another contract, whose entries
+    /// are of another size.
+    #[test]
+    fn should_charge_a_fee_covering_targets_of_different_contracts_and_entry_sizes() {
+        let limits = &PlatformVersion::latest().system_limits;
+        let buckets = limits
+            .max_private_document_buckets
+            .expect("protocol version 16 admits buckets");
+        let max_entry_size = limits
+            .max_private_document_entry_size
+            .expect("protocol version 15 admits private document types");
+        let stores = [
+            ([10u8; 32], 1u32, 0u16),
+            ([11u8; 32], 585, buckets - 1),
+            ([12u8; 32], 4096, buckets / 2),
+            ([13u8; 32], max_entry_size, 1),
+        ]
+        .map(|(contract_id, entry_size, bucket)| {
+            (
+                contract_in_buckets_with_id(contract_id, entry_size, buckets),
+                entry_size,
+                bucket,
+            )
+        });
+        assert_eq!(stores.len(), max_targets());
+        append_to_every_store_for_a_covering_fee(&stores);
     }
 
     /// Basic structure refuses two identical entries in one transition, but the store takes

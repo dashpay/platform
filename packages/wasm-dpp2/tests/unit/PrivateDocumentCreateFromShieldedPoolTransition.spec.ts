@@ -138,6 +138,126 @@ describe('PrivateDocumentCreateFromShieldedPoolTransition', () => {
     });
   });
 
+  // Version 1 (protocol version 16) names the stores it appends to. No constructor builds
+  // one, so the fixture is read from its object form.
+  describe('version 1, appending to several stores', () => {
+    const otherContractId = '8hhcyo8oyfQmKH3qQUn3WojfC3VPBUBeHz7jw4GELHiu';
+    const exchange = new Uint8Array(48).fill(3);
+
+    function createForTargets() {
+      return wasm.PrivateDocumentCreateFromShieldedPoolTransition.fromObject({
+        $formatVersion: '1',
+        targets: [
+          {
+            dataContractId: new wasm.Identifier(otherContractId).toBytes(),
+            documentTypeName: 'keyExchange',
+            bucket: 201,
+            entries: [exchange],
+          },
+          {
+            dataContractId: new wasm.Identifier(dataContractId).toBytes(),
+            documentTypeName: 'privateContactRequestV2',
+            bucket: 9,
+            entries: [firstEntry, secondEntry],
+          },
+        ],
+        actions: [fakeOrchardAction().toObject()],
+        valueBalance,
+        anchor: ZERO_ANCHOR,
+        proof: ZERO_PROOF,
+        bindingSignature: ZERO_BINDING_SIG,
+      });
+    }
+
+    it('should return every target in order with its own entries', () => {
+      const { targets } = createForTargets();
+      expect(targets).to.have.lengthOf(2);
+      const [first, second] = targets;
+      expect(first).to.be.an.instanceof(wasm.PrivateDocumentEntriesTarget);
+      expect(first.dataContractId.toString()).to.equal(otherContractId);
+      expect(first.documentTypeName).to.equal('keyExchange');
+      expect(first.bucket).to.equal(201);
+      expect(first.entries.map((entry: Uint8Array) => Buffer.from(entry)))
+        .to.deep.equal([Buffer.from(exchange)]);
+      expect(second.dataContractId.toString()).to.equal(dataContractId);
+      expect(second.documentTypeName).to.equal('privateContactRequestV2');
+      expect(second.bucket).to.equal(9);
+      expect(second.entries.map((entry: Uint8Array) => Buffer.from(entry)))
+        .to.deep.equal([Buffer.from(firstEntry), Buffer.from(secondEntry)]);
+    });
+
+    it('should emit the targets as an object with bytes as Uint8Array and round-trip', () => {
+      const t = createForTargets();
+      const obj = t.toObject();
+      if (obj.$formatVersion !== '1') {
+        throw new Error(`expected version 1, got ${obj.$formatVersion}`);
+      }
+      expect(obj).to.not.have.any.keys('dataContractId', 'documentTypeName', 'bucket', 'entries');
+      expect(obj.targets).to.be.an('array').with.lengthOf(2);
+      const [, second] = obj.targets;
+      expect(second.dataContractId).to.be.instanceOf(Uint8Array);
+      expect(second.dataContractId.length).to.equal(32);
+      expect(second.documentTypeName).to.equal('privateContactRequestV2');
+      expect(second.bucket).to.equal(9);
+      expect(second.entries).to.be.an('array').with.lengthOf(2);
+      expect(second.entries[0]).to.be.instanceOf(Uint8Array);
+      expect(Buffer.from(second.entries[1])).to.deep.equal(Buffer.from(secondEntry));
+      expect(obj.valueBalance).to.equal(valueBalance);
+
+      const restored = wasm.PrivateDocumentCreateFromShieldedPoolTransition.fromObject(obj);
+      expect(Buffer.from(restored.toBytes())).to.deep.equal(Buffer.from(t.toBytes()));
+    });
+
+    it('should emit the targets as JSON with bytes as base64 and round-trip', () => {
+      const t = createForTargets();
+      const json = t.toJSON();
+      if (json.$formatVersion !== '1') {
+        throw new Error(`expected version 1, got ${json.$formatVersion}`);
+      }
+      expect(json.targets).to.deep.equal([
+        {
+          dataContractId: otherContractId,
+          documentTypeName: 'keyExchange',
+          bucket: 201,
+          entries: [Buffer.from(exchange).toString('base64')],
+        },
+        {
+          dataContractId,
+          documentTypeName: 'privateContactRequestV2',
+          bucket: 9,
+          entries: [
+            Buffer.from(firstEntry).toString('base64'),
+            Buffer.from(secondEntry).toString('base64'),
+          ],
+        },
+      ]);
+      expect(json.valueBalance).to.equal(valueBalance.toString());
+
+      const restored = wasm.PrivateDocumentCreateFromShieldedPoolTransition.fromJSON(json);
+      expect(Buffer.from(restored.toBytes())).to.deep.equal(Buffer.from(t.toBytes()));
+    });
+
+    it('should convert one target to an object and to JSON as the transition does', () => {
+      const t = createForTargets();
+      const [first, second] = t.targets;
+      const obj = t.toObject();
+      const json = t.toJSON();
+      if (obj.$formatVersion !== '1' || json.$formatVersion !== '1') {
+        throw new Error('expected version 1');
+      }
+      expect(first.toObject()).to.deep.equal(obj.targets[0]);
+      expect(second.toJSON()).to.deep.equal(json.targets[1]);
+      const restored = wasm.PrivateDocumentEntriesTarget.fromJSON(second.toJSON());
+      expect(restored.toObject()).to.deep.equal(obj.targets[1]);
+    });
+
+    it('should round-trip through bytes', () => {
+      const t = createForTargets();
+      const restored = wasm.PrivateDocumentCreateFromShieldedPoolTransition.fromBytes(t.toBytes());
+      expect(restored.toJSON()).to.deep.equal(t.toJSON());
+    });
+  });
+
   describe('toBytes() / fromBytes()', () => {
     it('should round-trip via bytes, base64 and hex', () => {
       const T = wasm.PrivateDocumentCreateFromShieldedPoolTransition;

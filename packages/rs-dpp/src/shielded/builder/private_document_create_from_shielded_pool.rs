@@ -615,6 +615,7 @@ mod tests {
     use crate::shielded::compute_minimum_shielded_fee;
     use crate::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentCreateFromShieldedPoolTransitionV1;
     use grovedb_commitment_tree::ExtractedNoteCommitment;
+    use sha2::{Digest, Sha256};
 
     fn keys() -> (FullViewingKey, SpendAuthorizingKey) {
         let sk = grovedb_commitment_tree::SpendingKey::from_bytes([42u8; 32])
@@ -1009,6 +1010,8 @@ mod tests {
         other_entry[1].entries[0] = BinaryData::new(vec![3u8; 784]);
         let mut other_contract = two_targets();
         other_contract[1].data_contract_id = Identifier::from([3u8; 32]);
+        let mut other_type = two_targets();
+        other_type[1].document_type_name.push('s');
         let first_only = two_targets()[..1].to_vec();
         // An entry moved from one target to the other, with every byte of both lists kept
         let mut moved = two_targets();
@@ -1019,11 +1022,52 @@ mod tests {
             ("another bucket", other_bucket),
             ("another entry", other_entry),
             ("another contract", other_contract),
+            ("another type", other_type),
             ("one target fewer", first_only),
             ("an entry moved between targets", moved),
         ] {
             assert_ne!(data_of(changed), both, "{name}");
         }
+    }
+
+    /// The bytes a bundle of version 1 is signed over, built here by hand from the layout
+    /// `private_document_create_targets_extra_sighash_data_v0` documents. Builders and nodes
+    /// share that function, so nothing else notices when it changes, and every bundle a released
+    /// client signs is refused from then on.
+    #[test]
+    fn should_sign_version_1_over_the_documented_layout() {
+        let targets = two_targets();
+        let mut preimage = 2u32.to_le_bytes().to_vec();
+        for target in &targets {
+            preimage.extend_from_slice(target.data_contract_id.as_slice());
+            preimage.extend_from_slice(&(target.document_type_name.len() as u32).to_le_bytes());
+            preimage.extend_from_slice(target.document_type_name.as_bytes());
+            preimage.extend_from_slice(&target.bucket.to_le_bytes());
+            preimage.extend_from_slice(&(target.entries.len() as u32).to_le_bytes());
+            for entry in &target.entries {
+                preimage.extend_from_slice(&(entry.len() as u32).to_le_bytes());
+                preimage.extend_from_slice(entry.as_slice());
+            }
+        }
+        let mut expected = vec![29, 1];
+        expected.extend_from_slice(&Sha256::digest(&preimage));
+
+        let transition = PrivateDocumentCreateFromShieldedPoolTransition::V1(
+            PrivateDocumentCreateFromShieldedPoolTransitionV1 {
+                targets,
+                actions: vec![],
+                value_balance: 1,
+                anchor: [0; 32],
+                proof: vec![],
+                binding_signature: [0; 64],
+            },
+        );
+        assert_eq!(
+            transition
+                .extra_sighash_data(PlatformVersion::latest())
+                .expect("sighash data"),
+            expected
+        );
     }
 
     /// Targets consensus refuses are refused before anything is proved, and so are targets at

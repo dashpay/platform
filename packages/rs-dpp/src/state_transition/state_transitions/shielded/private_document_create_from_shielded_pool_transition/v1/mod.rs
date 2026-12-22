@@ -6,6 +6,10 @@ pub(super) mod v1_methods;
 mod version;
 
 use crate::prelude::Identifier;
+#[cfg(all(feature = "json-conversion", feature = "serde-conversion"))]
+use crate::serialization::JsonConvertible;
+#[cfg(all(feature = "value-conversion", feature = "serde-conversion"))]
+use crate::serialization::ValueConvertible;
 use crate::shielded::{SerializedAction, SerializedActionSplitContent};
 use crate::ProtocolError;
 use bincode::{Decode, DecodeUntrusted, Encode};
@@ -55,6 +59,12 @@ impl PrivateDocumentEntriesTarget {
         )
     }
 }
+
+#[cfg(all(feature = "json-conversion", feature = "serde-conversion"))]
+impl JsonConvertible for PrivateDocumentEntriesTarget {}
+
+#[cfg(all(feature = "value-conversion", feature = "serde-conversion"))]
+impl ValueConvertible for PrivateDocumentEntriesTarget {}
 
 /// Entries appended to one or more stores of private document types, paid from the credit
 /// shielded pool by one bundle, version 1 (protocol version 16).

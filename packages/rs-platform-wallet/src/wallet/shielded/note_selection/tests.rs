@@ -40,6 +40,7 @@ fn should_bound_token_pool_spends_and_price_them_as_consensus_does() {
 }
 use super::*;
 use dpp::platform_value::BinaryData;
+use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentEntriesTarget;
 
 fn test_note(value: u64, position: u64) -> ShieldedNote {
     ShieldedNote {
@@ -133,6 +134,40 @@ fn test_select_for_a_private_document_create_covers_its_fee_alone() {
         select_priced_notes(&notes[1..], 0, 2, kind, platform_version),
         Err(PlatformWalletError::ShieldedInsufficientBalance { .. })
     );
+}
+
+/// A private document create sends nothing but its fee, whichever form names its stores: the
+/// amount a caller passes along changes neither the transition nor its price.
+#[test]
+fn should_price_a_private_document_create_naming_its_targets_without_an_amount() {
+    let platform_version = PlatformVersion::latest();
+    let kind = ShieldedFeeKind::PrivateDocumentCreate {
+        entry_count: 1,
+        entry_size: 1_371,
+    };
+    let targets = [PrivateDocumentEntriesTarget {
+        data_contract_id: Identifier::new([4; 32]),
+        document_type_name: "keyExchange".to_string(),
+        bucket: 0x6C,
+        entries: vec![BinaryData::from(vec![1; 1_371])],
+    }];
+    for spend in [
+        PoolSpend::DocumentTargets(&targets),
+        PoolSpend::Document {
+            name: &targets[0].document_type_name,
+            bucket: Some(targets[0].bucket),
+            entries: &targets[0].entries,
+        },
+    ] {
+        let fee_for = |amount| {
+            SelectionFee(kind, Some(spend))
+                .fee(2, amount, platform_version)
+                .unwrap()
+        };
+        let fee = fee_for(SpendAmount::Net(0));
+        assert_eq!(fee_for(SpendAmount::Net(u64::MAX / 4)), fee);
+        assert_eq!(fee_for(SpendAmount::Gross(u64::MAX / 4)), fee);
+    }
 }
 
 #[test]

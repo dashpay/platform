@@ -443,7 +443,7 @@ fn private_create(bucket: Option<u16>) -> StateTransition {
     StateTransition::PrivateDocumentCreateFromShieldedPool(transition)
 }
 
-// Version 1 of a private document create, which names a bucket, did not decode in any build
+// Version 1 of a private document create, which names its targets, did not decode in any build
 // before it existed: it decodes from protocol version 16, as a network takes it, and version 0
 // decodes at every version, as it did.
 #[test]
