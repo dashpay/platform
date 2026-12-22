@@ -149,7 +149,7 @@ impl EvidencePool {
         let Ok(corrected) = corrected else {
             return Ok(Verdict::Bad);
         };
-        self.add(&corrected)?;
+        self.add_new(&corrected)?;
         Ok(if corrected == *evidence {
             Verdict::New
         } else {
@@ -162,8 +162,10 @@ impl EvidencePool {
         Ok(header.and_then(|header| header.time))
     }
 
-    fn add(&self, evidence: &DuplicateVoteEvidence) -> io::Result<()> {
-        if !self.is_enabled() {
+    /// Lets evidence wait for a block, unless it is in one.
+    fn add_new(&self, evidence: &DuplicateVoteEvidence) -> io::Result<()> {
+        let committed = self.store.database().get(&key(COMMITTED, evidence))?;
+        if !self.is_enabled() || committed.is_some() {
             return Ok(());
         }
         let entry = Write::Put(key(PENDING, evidence), evidence.encode_to_vec());
@@ -191,21 +193,32 @@ impl EvidencePool {
         chain: Arc<ChainState>,
         evidence: &[DuplicateVoteEvidence],
     ) -> io::Result<()> {
-        self.chain = chain;
         let mut batch: Batch = Vec::new();
         for piece in evidence {
             batch.push(Write::Delete(key(PENDING, piece)));
             batch.push(Write::Put(key(COMMITTED, piece), Vec::new()));
         }
-        for piece in self.list(usize::MAX)? {
-            let time = piece.timestamp.unwrap_or_default();
-            if self.is_expired(height_of(&piece), time) {
-                batch.push(Write::Delete(key(PENDING, &piece)));
-            }
-        }
         if !batch.is_empty() {
             self.store.database().write(batch, false)?;
         }
+        self.take_conflicting()?;
+        self.chain = chain;
+        let mut expired: Batch = Vec::new();
+        for piece in self.list(usize::MAX)? {
+            let time = piece.timestamp.unwrap_or_default();
+            if self.is_expired(height_of(&piece), time) {
+                expired.push(Write::Delete(key(PENDING, &piece)));
+            }
+        }
+        if !expired.is_empty() {
+            self.store.database().write(expired, false)?;
+        }
+        Ok(())
+    }
+
+    /// Makes evidence of the votes that conflicted. This comes before the new parameters hold,
+    /// which may switch evidence off.
+    fn take_conflicting(&mut self) -> io::Result<()> {
         for (first, second) in std::mem::take(&mut self.conflicting) {
             let height = first.height;
             let (Some(time), Some(validators)) = (
@@ -217,10 +230,7 @@ impl EvidencePool {
             let Some(piece) = duplicate_vote_evidence(&first, &second, time, &validators) else {
                 continue;
             };
-            let committed = self.store.database().get(&key(COMMITTED, &piece))?;
-            if committed.is_none() {
-                self.add(&piece)?;
-            }
+            self.add_new(&piece)?;
         }
         Ok(())
     }

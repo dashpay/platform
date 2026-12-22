@@ -103,6 +103,7 @@ fn checksum(record: &Record) -> io::Result<[u8; 32]> {
 /// Where a guard keeps its record.
 pub trait RecordStore {
     /// Reads the record, when there is one. One that cannot be read is an error, never none.
+    /// What this gives is on disk, even when the process died while it saved it.
     fn load(&mut self) -> io::Result<Option<Record>>;
 
     /// Replaces the record. It must be on disk when this returns.
@@ -167,6 +168,9 @@ impl RecordStore for FileRecord {
                 "the signing record is damaged",
             ));
         }
+        // A process that died after the rename may not have synced it.
+        File::open(&self.path)?.sync_all()?;
+        File::open(self.directory())?.sync_all()?;
         Ok(Some(stored.record))
     }
 

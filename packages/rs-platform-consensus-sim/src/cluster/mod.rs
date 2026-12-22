@@ -48,6 +48,8 @@ pub struct Settings {
     pub quiet: bool,
     /// Whether to use real signatures.
     pub real_signatures: bool,
+    /// The height of the first block.
+    pub initial_height: i64,
     /// The simulated seconds with faults.
     pub seconds: i64,
 }
@@ -184,7 +186,7 @@ impl Cluster {
         let genesis = Genesis {
             chain: Chain {
                 chain_id: "cluster".to_string(),
-                initial_height: 1,
+                initial_height: settings.initial_height,
             },
             time: start,
             core_height: 1000,
@@ -410,6 +412,7 @@ impl Cluster {
             world: self.world.clone(),
             member: member.pro_tx_hash,
             signed: self.signed.clone(),
+            record: disk.record.clone(),
             fate: fate.clone(),
         };
         let mut guard = Guard::open(
@@ -422,7 +425,7 @@ impl Cluster {
         .map_err(|error| error.to_string())?;
         if lock(&disk.app).height == 0 && guard.record().is_none() {
             // The chain is new, and this validator has not signed yet.
-            if let Err(error) = guard.start_new_chain(1, 0) {
+            if let Err(error) = guard.start_new_chain(settings.initial_height, 0) {
                 return self.fall(index, &error.to_string());
             }
         }
@@ -438,6 +441,7 @@ impl Cluster {
                 world: self.world.clone(),
                 disk: disk.app.clone(),
                 fate: fate.clone(),
+                life: member.life,
                 ran: None,
             }),
             database: Arc::new(disks()),
@@ -552,11 +556,11 @@ impl Cluster {
         }
     }
 
-    /// No validator may sign two things for one step. Votes of both types share a request ID.
+    /// No validator may sign two things for one step.
     fn check_signatures(&self) -> Result<(), Failure> {
         let mut requests = BTreeMap::new();
         let highest = self.decided.keys().last().copied().unwrap_or(0) + 1;
-        for height in 1..=highest {
+        for height in self.settings.initial_height..=highest {
             for round in 0..=self.report.round {
                 let vote = Vote {
                     vote_type: VoteType::Prevote,
@@ -569,7 +573,7 @@ impl Cluster {
                     extensions: Vec::new(),
                 };
                 let item = vote.sign_item("");
-                requests.insert(item.request_id, (height, round, 2));
+                requests.insert(item.request_id, (height, round));
                 let proposal = Proposal {
                     height,
                     round,
@@ -580,21 +584,22 @@ impl Cluster {
                     core_chain_locked_height: 0,
                     core_chain_lock_update: None,
                 };
-                requests.insert(proposal.sign_item("").request_id, (height, round, 1));
+                requests.insert(proposal.sign_item("").request_id, (height, round));
             }
         }
         let mut messages = BTreeMap::new();
-        for (member, request, message) in lock(&self.signed).iter() {
-            let messages: &mut Vec<[u8; 32]> = messages.entry((*member, *request)).or_default();
-            if !messages.contains(message) {
-                messages.push(*message);
-            }
-        }
-        for ((_, request), messages) in messages {
-            if let Some((height, round, most)) = requests.get(&request) {
-                if messages.len() > *most {
-                    return Err(format!("a validator signed twice at {height}/{round}"));
-                }
+        for given in lock(&self.signed).iter() {
+            let Some((height, round)) = requests.get(&given.request) else {
+                continue;
+            };
+            let first = messages
+                .entry((given.member, given.request, given.step))
+                .or_insert(given.message);
+            if *first != given.message {
+                let step = given.step;
+                return Err(format!(
+                    "a validator signed twice at {height}/{round}/{step:?}"
+                ));
             }
         }
         Ok(())

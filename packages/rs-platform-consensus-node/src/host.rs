@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::io;
 use std::sync::Arc;
 
+use platform_consensus::digest::results_hash;
 use platform_consensus::machine::{Beginning, Decided, Env, Halt, Input, SignRequest, Signatures};
 use platform_consensus::proto::abci::response_process_proposal::ProposalStatus;
 use platform_consensus::proto::abci::{
@@ -177,8 +178,10 @@ impl Host {
         self.logs
             .resume(height, replay.used)
             .map_err(failed("the log"))?;
-        // What is in the log may not have reached the disk before the crash of the process.
+        // What is in the log may not have reached the disk before the crash of the process, and
+        // from here on others hear of it.
         self.is_dirty = true;
+        self.sync()?;
         for (request, recorded) in replay.proposals {
             let answer = self
                 .app
@@ -189,7 +192,7 @@ impl Host {
             };
             // A proposal can be refused because Dash Core was not there to ask.
             let is_better_informed = !accepts(&recorded) && accepts(&answer);
-            if answer != recorded && !is_better_informed {
+            if !is_better_informed && !agree(&recorded, &answer) {
                 return Err(Halt(
                     "the application answers a proposal differently than before".to_string(),
                 ));
@@ -284,6 +287,19 @@ impl Host {
             .map(Result::ok)
             .map_err(|error| Halt(error.to_string()))
     }
+}
+
+/// Whether two answers to a proposal lead to the same block. An application is free to word its
+/// logs differently.
+fn agree(one: &ResponseProcessProposal, other: &ResponseProcessProposal) -> bool {
+    let outcome = |answer: &ResponseProcessProposal| ResponseProcessProposal {
+        tx_results: Vec::new(),
+        events: Vec::new(),
+        ..answer.clone()
+    };
+    one.tx_results.len() == other.tx_results.len()
+        && results_hash(&one.tx_results) == results_hash(&other.tx_results)
+        && outcome(one) == outcome(other)
 }
 
 fn evidence_list(evidence: &[DuplicateVoteEvidence]) -> Vec<u8> {
@@ -498,6 +514,7 @@ impl Env for Host {
         self.store
             .follow(&decided)
             .map_err(failed("the state store"))?;
+        let precision = self.chain.params.clock_precision();
         self.chain = Arc::new(decided.state.clone());
         self.transactions.decided(
             decided.block.height(),
@@ -507,6 +524,14 @@ impl Env for Host {
         self.evidence
             .follow(self.chain.clone(), &decided.block.evidence)
             .map_err(failed("the evidence"))?;
+        if let Some(validator) = &mut self.validator {
+            let state = decided.state;
+            let time = Time::from(state.last_block_time);
+            let now = (self.clock)().canonical();
+            validator
+                .guard
+                .follow_commit(state.last_height, time, precision, now);
+        }
         self.start_log(&decided.beginning)
     }
 }

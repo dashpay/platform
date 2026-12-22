@@ -16,7 +16,8 @@ pub trait Transactions: Send {
     fn decided(&mut self, height: i64, transactions: &[Vec<u8>], results: &[ExecTxResult]);
 }
 
-/// Transactions in memory, in the order they came.
+/// Transactions in memory, in the order they came. It knows nothing of their gas, so a limit on
+/// that does not hold.
 #[derive(Debug, Default)]
 pub struct MemoryPool {
     transactions: VecDeque<Vec<u8>>,

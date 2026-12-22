@@ -476,6 +476,11 @@ impl Machine {
         std::mem::take(&mut self.outputs)
     }
 
+    /// Whether nothing makes the current height begin, so that it needs [`Input::Start`].
+    pub fn must_start(&self) -> bool {
+        self.state.step == Step::NewHeight && self.timeout.is_none()
+    }
+
     /// Lets the first round of a height follow its decision in the same step.
     fn begin_first_round(&mut self, env: &mut dyn Env) -> Result<(), Halt> {
         env.log(&Input::FirstRound)?;

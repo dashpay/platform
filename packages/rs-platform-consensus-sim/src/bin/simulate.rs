@@ -50,6 +50,11 @@ fn settings(arguments: &Arguments, seed: u64) -> Settings {
         quiet: seed.is_multiple_of(3),
         real_signatures: arguments.real_signatures,
         seconds: arguments.seconds,
+        initial_height: if seed % 5 == 1 || seed.is_multiple_of(7) {
+            10
+        } else {
+            1
+        },
     }
 }
 

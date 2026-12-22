@@ -15,7 +15,9 @@ use platform_consensus_node::{
     AppInfo, Application, Batch, Database, LogStore, MemoryDatabase, MemoryLogs, MemoryPool,
     Transactions,
 };
-use platform_consensus_safety::{QuorumSigner, Record, RecordStore, SignerError, SigningRequest};
+use platform_consensus_safety::{
+    QuorumSigner, Record, RecordStep, RecordStore, SignerError, SigningRequest,
+};
 
 use crate::mutate::Random;
 use crate::world::{App, World};
@@ -169,14 +171,25 @@ impl Transactions for SharedPool {
     }
 }
 
-/// Every signature the validators gave: who, for which request, over which message.
-pub type Signed = Arc<Mutex<Vec<([u8; 32], [u8; 32], [u8; 32])>>>;
+/// A signature a validator gave.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Given {
+    pub member: [u8; 32],
+    pub request: [u8; 32],
+    /// The step its record was at. Votes of both types share a request ID.
+    pub step: Option<RecordStep>,
+    pub message: [u8; 32],
+}
+
+/// Every signature the validators gave.
+pub type Signed = Arc<Mutex<Vec<Given>>>;
 
 /// Signs whatever it is asked to, as Dash Core does.
 pub(super) struct Signer {
     pub(super) world: Arc<Mutex<World>>,
     pub(super) member: [u8; 32],
     pub(super) signed: Signed,
+    pub(super) record: Arc<Mutex<Option<Record>>>,
     pub(super) fate: Fate,
 }
 
@@ -185,7 +198,14 @@ impl QuorumSigner for Signer {
         let failed = |reason: &str| SignerError::Failed(reason.to_string());
         let signature = self.fate.run(|| {
             let item = request.item();
-            lock(&self.signed).push((self.member, item.request_id, item.message_hash));
+            lock(&self.signed).push(Given {
+                member: self.member,
+                request: item.request_id,
+                step: lock(&self.record)
+                    .as_ref()
+                    .map(|record| record.position.step),
+                message: item.message_hash,
+            });
             let world = lock(&self.world);
             let quorum = world.quorum_with(request.quorum_hash())?;
             quorum.sign(&self.member, item)
@@ -204,6 +224,7 @@ pub(super) struct SimulatedApp {
     pub(super) world: Arc<Mutex<World>>,
     pub(super) disk: Arc<Mutex<AppDisk>>,
     pub(super) fate: Fate,
+    pub(super) life: u64,
     pub(super) ran: Option<(i64, i32, Vec<u8>, Vec<u8>)>,
 }
 
@@ -250,10 +271,14 @@ impl Application for SimulatedApp {
         if committed > 0 && request.height != committed + 1 {
             return Err(format!("asked for {} after {committed}", request.height));
         }
-        let response = self
+        let mut response = self
             .fate
             .run(|| self.app.process(&mut lock(&self.world), &request))?
             .map_err(|error| error.to_string())?;
+        // What a result says besides is up to each node, and to each of its lives.
+        for result in &mut response.tx_results {
+            result.info = format!("life {}", self.life);
+        }
         self.ran = (response.status() == ProposalStatus::Accept).then(|| {
             (
                 request.height,

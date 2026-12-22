@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use platform_consensus::machine::{Beginning, Config, Halt, Input, Machine, Output, Step};
+use platform_consensus::machine::{Beginning, Config, Env, Halt, Input, Machine, Output, Step};
 use platform_consensus::{Commit, Message, Proposal, SignatureScheme, Time};
 use platform_consensus_safety::{Quorum, RecordStep};
 
@@ -98,9 +98,7 @@ impl Node {
                 .follow(chain.clone(), &block.evidence)
                 .map_err(|error| Halt(error.to_string()))?;
         }
-        let recorded = host.open_log()?;
-        let is_new = recorded.is_none();
-        let beginning = match recorded {
+        let beginning = match host.open_log()? {
             Some(beginning) => beginning,
             None => {
                 let beginning = Beginning::fresh((host.clock)().canonical());
@@ -123,12 +121,12 @@ impl Node {
             host,
             own: VecDeque::new(),
         };
-        let outputs = node.resume(is_new)?;
+        let outputs = node.resume()?;
         Ok((node, outputs))
     }
 
-    /// Replays the log, and starts the current height when there is none.
-    fn resume(&mut self, is_new: bool) -> Result<Vec<Output>, Halt> {
+    /// Replays the log, and starts the current height when the log did not get that far.
+    fn resume(&mut self) -> Result<Vec<Output>, Halt> {
         while let Some(input) = self.host.next_input() {
             if let Input::Message {
                 message,
@@ -144,11 +142,10 @@ impl Node {
             self.step(input)?;
         }
         self.host.go_live()?;
-        let mut outputs = if is_new {
-            self.step(Input::Start)?
-        } else {
-            self.machine.restart_timers()
-        };
+        let mut outputs = self.machine.restart_timers();
+        if self.machine.must_start() {
+            outputs.extend(self.step(Input::Start)?);
+        }
         if let Some(input) = self.missing_signatures() {
             outputs.extend(self.step(input)?);
         }
@@ -212,6 +209,12 @@ impl Node {
     fn step(&mut self, input: Input) -> Result<Vec<Output>, Halt> {
         self.follow_own_votes(&input)?;
         let mut outputs = self.machine.step(input, &mut self.host)?;
+        let is_certified = outputs
+            .iter()
+            .any(|output| matches!(output, Output::Broadcast(Message::RoundSkipCertificate(_))));
+        if is_certified {
+            self.host.flush()?;
+        }
         outputs.retain(|output| match output {
             Output::Enqueue(message) => {
                 self.own.push_back(message.clone());

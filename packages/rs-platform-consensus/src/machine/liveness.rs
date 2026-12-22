@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use super::{settle, Act, Env, Halt, Input, Machine, Output, Peer, SkipSignature, Step};
 use crate::{
     ConsensusError, Message, ProposerHeartbeat, RoundSkipCertificate, RoundSkipVote, Time,
-    Validator, ValidatorSet,
+    Validator, ValidatorSet, SECOND,
 };
 
 /// How far around the current round heartbeats and votes are followed.
@@ -55,12 +55,18 @@ struct NearbyRounds {
     proposers: BTreeMap<i32, Validator>,
 }
 
-/// Two heartbeats at once, then one every half interval. `credit` is how much of that time has
-/// built up, in nanoseconds.
+/// The heartbeats of a round that may be passed on: two at once, then one every half interval.
+/// This counts as Go's `rate.Limiter` does, rounding included, to agree with it to the nanosecond.
 #[derive(Debug)]
 struct Pace {
-    credit: i64,
+    tokens: f64,
     since: Time,
+}
+
+const PACE_BURST: f64 = 2.0;
+
+fn seconds(nanos: i64) -> f64 {
+    (nanos / SECOND) as f64 + (nanos % SECOND) as f64 / 1e9
 }
 
 type HeartbeatId = (i64, i32, u64, Time);
@@ -125,13 +131,15 @@ impl Liveness {
         self.seen.insert(id_of(heartbeat), heartbeat.timestamp);
     }
 
-    fn credit(&self, round: i32, now: Time, interval: i64) -> i64 {
+    /// How many heartbeats of a round may be passed on now.
+    fn tokens(&self, round: i32, now: Time, interval: i64) -> f64 {
         match self.paces.get(&round) {
-            Some(pace) => pace
-                .credit
-                .saturating_add(now.since(pace.since).max(0))
-                .min(interval),
-            None => interval,
+            Some(pace) if interval / 2 > 0 => {
+                let rate = 1.0 / seconds(interval / 2);
+                let elapsed = now.since(pace.since).max(0);
+                (pace.tokens + seconds(elapsed) * rate).min(PACE_BURST)
+            }
+            _ => PACE_BURST,
         }
     }
 }
@@ -370,14 +378,13 @@ impl Machine {
         let silence = self.chain.params.silence_timeout(round);
         let (interval, _) = self.chain.params.proposer_liveness_timeouts();
         let age = now.since(heartbeat.timestamp);
-        let credit = self.liveness.credit(round, now, interval);
-        let cost = interval / 2;
+        let tokens = self.liveness.tokens(round, now, interval);
         let Some(public_key) = &proposer.public_key else {
             return Ok(());
         };
         if self.liveness.seen.contains_key(&id_of(&heartbeat))
             || !(-silence..=silence).contains(&age)
-            || credit < cost
+            || tokens < 1.0
         {
             return Ok(());
         }
@@ -391,7 +398,7 @@ impl Machine {
         self.liveness.paces.insert(
             round,
             Pace {
-                credit: credit - cost,
+                tokens: tokens - 1.0,
                 since: now,
             },
         );

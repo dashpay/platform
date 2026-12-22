@@ -231,9 +231,14 @@ impl ConsensusParams {
     }
 
     /// Whether a proposal with this timestamp may arrive at this time. The time it may take
+    /// How far apart the clocks of validators may be, in nanoseconds.
+    pub fn clock_precision(&self) -> i64 {
+        or_default(self.precision, 505 * MILLISECOND)
+    }
+
     /// doubles every ten rounds.
     pub fn is_timely(&self, timestamp: Time, received: Time, round: i32) -> bool {
-        let precision = or_default(self.precision, 505 * MILLISECOND);
+        let precision = self.clock_precision();
         let delay = or_default(self.message_delay, 12 * SECOND);
         let doublings = (round.max(0) as u32 / 10).min(delay.leading_zeros().saturating_sub(1));
         received >= timestamp.plus(-precision)

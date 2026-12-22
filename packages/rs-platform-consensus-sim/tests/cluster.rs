@@ -20,6 +20,7 @@ fn settings(seed: u64) -> Settings {
         quiet: false,
         real_signatures: false,
         seconds: 40,
+        initial_height: if seed.is_multiple_of(2) { 1 } else { 100 },
     }
 }
 

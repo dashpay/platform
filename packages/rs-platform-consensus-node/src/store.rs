@@ -363,6 +363,9 @@ impl Store {
     /// Deletes the blocks below a height, and what belongs to them. The validators and parameters
     /// of a height go with its block.
     pub fn prune(&self, below: i64) -> io::Result<()> {
+        // The last block stays, and its commit with it.
+        let last = self.range()?.map_or(0, |(_, last)| last);
+        let below = below.min(last);
         loop {
             let metas = self
                 .database

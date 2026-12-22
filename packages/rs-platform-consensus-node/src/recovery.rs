@@ -49,28 +49,34 @@ pub(crate) fn synchronize(
         halt("the application has a chain, and this node lost the state that belongs to it")
     })?;
 
-    let (first_block, last_block) = store.range().map_err(halt)?.unwrap_or((0, 0));
     // A node that took over a snapshot has a state and no blocks.
-    let last_block = last_block.max(state.last_height);
-    if last_block > state.last_height + 1 {
+    let blocks = store.range().map_err(halt)?;
+    let last_block = blocks.map_or(state.last_height, |(_, last)| last);
+    if last_block > state.next_height() {
         return Err(halt("there are blocks beyond the state"));
+    }
+    if last_block < state.last_height {
+        return Err(halt("the last blocks of the chain are missing"));
     }
     if info.height > last_block {
         return Err(halt("the application is ahead of the blocks"));
     }
-    if info.height < state.last_height
-        && (first_block == 0 || info.height + 1 < first_block.max(genesis.chain.initial_height))
-    {
+    let after = |height: i64| match height {
+        0 => genesis.chain.initial_height,
+        height => height + 1,
+    };
+    let has_blocks = blocks.is_some_and(|(first, _)| after(info.height) >= first);
+    if info.height < state.last_height && !has_blocks {
         return Err(halt("the application is behind the first stored block"));
     }
 
     let mut app_height = info.height;
     while app_height < state.last_height {
-        let height = (app_height + 1).max(genesis.chain.initial_height);
+        let height = after(app_height);
         info.app_hash = run_again(app, store, bls, genesis, height)?;
         app_height = height;
     }
-    if last_block == state.last_height + 1 {
+    if last_block == state.next_height() {
         let committed = (app_height == last_block).then_some(info.app_hash.as_slice());
         state = finish(app, store, bls, &state, committed)?;
     } else if info.app_hash != state.last_app_hash {
@@ -114,7 +120,7 @@ fn start_chain(
         (Some(update), _) => {
             ValidatorSet::from_update(bls, update, genesis.quorum_type, &params).map_err(halt)?
         }
-        (None, Some(validators)) => validators.clone(),
+        (None, Some(validators)) => validators.update(bls, None, &params).map_err(halt)?,
         (None, None) => return Err(halt("the chain has no validators")),
     };
     Ok(ChainState {
@@ -138,13 +144,24 @@ struct Stored {
     commit: Commit,
 }
 
-fn load(store: &Store, height: i64) -> Result<Stored, Halt> {
+/// Loads a block and the commit that decided it, which is checked again: its round decides who
+/// proposes next.
+fn load(
+    store: &Store,
+    bls: &dyn SignatureScheme,
+    chain_id: &str,
+    validators: &ValidatorSet,
+    height: i64,
+) -> Result<Stored, Halt> {
     let missing = || Halt(format!("the block at height {height} is not here"));
     let (block, _) = store.block(height).map_err(halt)?.ok_or_else(missing)?;
     let commit = store
         .seen_commit(height)
         .map_err(halt)?
         .ok_or_else(missing)?;
+    validators
+        .verify_commit(bls, chain_id, &block.id, height, &commit)
+        .map_err(|error| Halt(format!("the stored commit of height {height}: {error}")))?;
     Ok(Stored { block, commit })
 }
 
@@ -156,11 +173,11 @@ fn run_again(
     genesis: &Genesis,
     height: i64,
 ) -> Result<Vec<u8>, Halt> {
-    let stored = load(store, height)?;
     let validators = store
         .validators(bls, height)
         .map_err(halt)?
         .ok_or_else(|| Halt(format!("the validators of height {height} are not here")))?;
+    let stored = load(store, bls, &genesis.chain.chain_id, &validators, height)?;
     let initial_height = genesis.chain.initial_height;
     let response = process(app, &stored, initial_height, &validators)?;
     if response.app_hash != stored.block.header.app_hash {
@@ -182,7 +199,7 @@ fn finish(
     committed: Option<&[u8]>,
 ) -> Result<ChainState, Halt> {
     let height = state.next_height();
-    let stored = load(store, height)?;
+    let stored = load(store, bls, &state.chain_id, &state.validators, height)?;
     let response = match committed {
         Some(app_hash) => {
             let response = store.response(height).map_err(halt)?;
