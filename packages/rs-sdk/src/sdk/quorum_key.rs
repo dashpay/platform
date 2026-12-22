@@ -2118,7 +2118,7 @@ mod tests {
             })),
         };
         let sdk = SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
+            .with_network(Network::Regtest)
             .with_version(PlatformVersion::latest())
             .with_time_tolerance(None)
             .with_height_tolerance(Some(1))

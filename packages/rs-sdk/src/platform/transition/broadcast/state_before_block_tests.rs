@@ -20,6 +20,7 @@ use dapi_grpc::tonic::Code;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::signature::IdentityNotFoundError;
 use dpp::consensus::ConsensusError;
+use dpp::dashcore::Network;
 use dpp::identity::PartialIdentity;
 use dpp::prelude::Identifier;
 use dpp::serialization::PlatformSerializableWithPlatformVersion;
@@ -57,6 +58,7 @@ pub(super) fn transfer() -> StateTransition {
 
 pub(super) fn sdk() -> Sdk {
     let sdk = SdkBuilder::new_mock()
+        .with_network(Network::Regtest)
         .with_version(PlatformVersion::latest())
         .build()
         .unwrap();
