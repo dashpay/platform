@@ -722,6 +722,28 @@ async fn should_fail_and_close_when_a_proved_block_holds_the_withdrawal_with_an_
     assert!(fixture.open().is_empty());
 }
 
+/// Proved included with an error while the balance cannot be read yet: the call reports the
+/// paid failure, not an unconfirmed result, and the record stays open until the balance is stored.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_report_a_proved_paid_failure_whose_balance_is_not_stored_yet() {
+    let fixture = Fixture::new().await;
+
+    let error = fixture
+        .withdraw_with(
+            &ScriptedReads::in_block(40_000, 0),
+            Err(dash_sdk::Error::Generic("the wait timed out".to_string())),
+        )
+        .await
+        .unwrap_err();
+
+    assert_matches!(&error, PlatformWalletError::InvalidIdentityData(message)
+        if message.contains("the wait timed out"));
+    assert_matches!(
+        fixture.pending().state,
+        OperationState::FailedPaid { code: 40_000, .. }
+    );
+}
+
 /// A signer that does not sign leaves nothing sent, and its record is withdrawn: the next
 /// withdrawal is free to go.
 #[tokio::test(flavor = "multi_thread")]

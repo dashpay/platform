@@ -120,7 +120,15 @@ impl PlatformWallet {
                     ..
                 },
             ) => return Ok(()),
-            Ok(Resolution::Closed(OperationState::FailedPaid { height, code })) => {
+            // Proved included with an error. As above, one whose balance is not stored yet
+            // failed all the same.
+            Ok(
+                Resolution::Closed(OperationState::FailedPaid { height, code })
+                | Resolution::NotApplied {
+                    outcome: OperationState::FailedPaid { height, code },
+                    ..
+                },
+            ) => {
                 return Err(withdrawal_failure(waited.err().unwrap_or_else(|| {
                     dash_sdk::Error::Generic(format!(
                         "the withdrawal was included in block {height} with error code {code}; \
