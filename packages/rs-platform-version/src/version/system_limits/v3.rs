@@ -7,6 +7,7 @@ use crate::version::system_limits::{EmergencySwitchPauseTier, SystemLimits};
 /// and mirrored by document validation. The rule cannot activate in v12 because v12 is already
 /// live on networks without it.
 pub const SYSTEM_LIMITS_V3: SystemLimits = SystemLimits {
+    max_transfer_keys_read_for_withdrawal: None,
     max_document_revisions_erased_per_transition: None,
     max_enum_violation_listed_values: None,
     max_enum_violation_listed_bytes: None,

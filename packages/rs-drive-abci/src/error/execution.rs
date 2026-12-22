@@ -158,4 +158,8 @@ pub enum ExecutionError {
     /// The current block transaction cannot be reused after a journal failure.
     #[error("candidate state is unrecoverable")]
     CandidateStateUnrecoverable,
+
+    /// The compiled activation snapshot violates a consensus parameter invariant.
+    #[error("invalid compiled consensus activation parameters: {0}")]
+    InvalidConsensusActivationParams(String),
 }

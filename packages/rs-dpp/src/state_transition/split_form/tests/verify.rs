@@ -320,6 +320,16 @@ fn should_refuse_an_identity_entry_that_does_not_fit_its_key_type() {
             "{key_type}"
         );
     }
+    // The same hash and signature verify only under the signing key type.
+    let hashed = signer(ECDSA_HASH160);
+    assert!(verify_identity(SIGNED_PART, hashed, &hashed.entry));
+    assert!(verify_identity_key_entry(
+        SIGNED_PART,
+        BIP13_SCRIPT_HASH,
+        &hashed.key_data,
+        &hashed.entry
+    )
+    .is_err());
     // An ML-DSA-65 entry under an ML-DSA-44 key.
     let ml_dsa_65_signer = signer(ML_DSA_65);
     let ml_dsa_44_signer = signer(ML_DSA_44);
@@ -331,7 +341,6 @@ fn should_refuse_an_identity_entry_that_does_not_fit_its_key_type() {
     )
     .is_err());
     // An ECDSA_HASH160 key whose data is not a 20-byte hash.
-    let hashed = signer(ECDSA_HASH160);
     assert!(verify_identity_key_entry(
         SIGNED_PART,
         ECDSA_HASH160,

@@ -1878,6 +1878,35 @@ pub enum PlatformWalletError {
          signed; nothing was sent"
     )]
     KeyExchangeKeyNoLongerInForce { identity: Identifier, key_id: KeyID },
+
+    /// A key exchange was not written: the network turned ECDSA P-384 off
+    /// (the `KeyTypeEcdsaP384` emergency switch) in a block of time
+    /// `off_since_ms`, and every reader refuses an exchange appended from
+    /// that time on, so the entry would be paid for and never accepted.
+    /// Raised before anything is sealed or sent. Not retryable: off is
+    /// latched, and exchanges start again only with a later entry format.
+    #[error(
+        "ECDSA P-384 was turned off at {off_since_ms}, and no reader accepts a key exchange \
+         appended after that; nothing was signed or sent"
+    )]
+    KeyExchangeSigningTurnedOff { off_since_ms: u64 },
+
+    /// A key exchange was not written: the `KeyTypeEcdsaP384` emergency
+    /// switch was proved, not off, only at `proved_at_height`, a block before
+    /// `needed_height`, the latest block anything the send read was proved
+    /// at (its identities, and its reading of the key exchange buckets). The
+    /// switch may have gone off in between, and an exchange written then is
+    /// refused by every reader. The switch was read once more first. Raised
+    /// before anything is sealed or sent. Retryable: the node that served the
+    /// switch is behind.
+    #[error(
+        "The ECDSA P-384 switch was proved at height {proved_at_height}, before height \
+         {needed_height} the send's other reads were proved at; nothing was signed or sent"
+    )]
+    KeyExchangeSigningCutOffStale {
+        proved_at_height: u64,
+        needed_height: u64,
+    },
 }
 
 /// Which read of a lost key exchange copy was behind its block: the owner's identity proof, at
@@ -2195,7 +2224,9 @@ impl PlatformWalletError {
             | Self::KeyExchangeNotSealed(_)
             | Self::KeyExchangeSigningKeyNotHeld { .. }
             | Self::KeyExchangeShieldedBalanceNotKnown { .. }
-            | Self::KeyExchangeKeyNoLongerInForce { .. } => NotSent,
+            | Self::KeyExchangeKeyNoLongerInForce { .. }
+            | Self::KeyExchangeSigningTurnedOff { .. }
+            | Self::KeyExchangeSigningCutOffStale { .. } => NotSent,
             Self::KeyExchangeSecretNotReopened { .. }
             | Self::KeyExchangeSecretNotYetReopened { .. }
             | Self::KeyExchangeNotKept { .. } => NotSent,
@@ -2396,7 +2427,8 @@ impl PlatformWalletError {
                 Self::KeyExchangeProofStale { .. }
                 | Self::KeyExchangeScanBehind { .. }
                 | Self::KeyExchangeShieldedBalanceNotKnown { .. }
-                | Self::KeyExchangeKeyNoLongerInForce { .. } => true,
+                | Self::KeyExchangeKeyNoLongerInForce { .. }
+                | Self::KeyExchangeSigningCutOffStale { .. } => true,
                 Self::KeyExchangeRecipientKeysUnsettled { more_keys, .. } => !more_keys,
                 Self::KeyExchangeSecretNotYetReopened { .. } | Self::KeyExchangeNotKept { .. } => {
                     true
@@ -2531,6 +2563,7 @@ impl PlatformWalletError {
                 | Self::KeyExchangeAlreadyEstablished { .. }
                 | Self::KeyExchangeNotSealed(_)
                 | Self::KeyExchangeSigningKeyNotHeld { .. }
+                | Self::KeyExchangeSigningTurnedOff { .. }
                 | Self::KeyExchangeSecretNotReopened { .. }
                 | Self::TransactionBroadcast(_)
                 | Self::Sdk(_)

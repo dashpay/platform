@@ -71,11 +71,7 @@ fn should_build_valid_activation_params_for_every_network() {
         Network::Regtest,
     ] {
         let params = activation_consensus_params(network, &TEST_PLATFORM_V8).unwrap();
-        validate_activation_params(
-            &params,
-            i32::from(TEST_PLATFORM_V8.consensus.tenderdash_consensus_version),
-        )
-        .unwrap();
+        validate_activation_params(&params, &TEST_PLATFORM_V8).unwrap();
         let block = params.block.unwrap();
         let evidence = params.evidence.unwrap();
         assert_eq!(evidence.max_bytes, 0);
@@ -370,4 +366,22 @@ fn should_merge_ordinary_updates_by_presence_including_explicit_zero() {
         },
     );
     assert_eq!(record, expected);
+}
+
+#[test]
+fn should_report_the_invalid_witness_limit_before_staging_activation() {
+    let platform = platform();
+    let tx = platform.drive.grove.start_transaction();
+    let mut context = block_execution_context(platform.state.load().as_ref().clone());
+    let mut next = TEST_PLATFORM_V8;
+    next.consensus.max_witness_bytes = 112_003;
+    let error = platform
+        .consensus_params_update(PlatformVersion::latest(), &mut context, &tx, &next)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("max_witness_bytes") && error.contains("112004"),
+        "{error}"
+    );
+    assert!(context.consensus_params_record().is_none());
 }

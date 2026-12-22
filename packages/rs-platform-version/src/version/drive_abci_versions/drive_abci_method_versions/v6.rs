@@ -42,6 +42,7 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V6: DriveAbciMethodVersions = DriveAbciMeth
             disable_identity_keys: 0,
             update_masternode_identities: 0,
             update_operator_identity: 0,
+            reconcile_payout_keys: None,
             update_owner_withdrawal_address: 1,
             update_voter_identity: 0,
         },

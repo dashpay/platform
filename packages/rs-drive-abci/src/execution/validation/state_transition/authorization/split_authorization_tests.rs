@@ -17,9 +17,15 @@ use crate::error::{execution::ExecutionError, Error};
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::execution_operation::{
     sha256_block_count, signature_verification_operation::SignatureVerificationOperation,
-    OperationLike,
+    OperationLike, ValidationOperation,
 };
-use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
+use crate::execution::types::state_transition_execution_context::{
+    StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
+};
+use crate::execution::validation::state_transition::common::validate_state_transition_identity_signed::ValidateStateTransitionIdentitySignature;
+use crate::execution::validation::state_transition::identity_credit_withdrawal::tests::{
+    assert_script_asset_unlock, script_owner_withdrawal,
+};
 use crate::execution::validation::state_transition::identity_top_up::StateTransitionIdentityTopUpTransitionActionTransformer;
 use crate::execution::validation::state_transition::processor::v1::{
     address_witness_and_proof_tests::{
@@ -1313,4 +1319,57 @@ async fn should_bill_the_resolved_post_quantum_key_on_a_wrong_revision() {
         full.1.archive_fee,
         6_750 * complete.transaction_len() as u64 + 844 * 3_312
     );
+}
+
+#[tokio::test]
+async fn should_pay_a_script_for_an_owner_key_withdrawal_in_both_forms() {
+    let mut platforms = [platform(), platform()];
+    let amount = dash_to_credits!(0.1);
+    let [(st, signer, owner), _] = platforms
+        .each_mut()
+        .map(|p| script_owner_withdrawal(p, amount, VERSION));
+    let st = sign(st, &signer, &owner).await;
+    commit_both(&platforms, &st);
+    for p in &platforms {
+        let tx = p.drive.grove.start_transaction();
+        assert_script_asset_unlock(p, amount, &tx, VERSION);
+    }
+}
+
+#[tokio::test]
+async fn should_refuse_a_script_hash_signing_key_in_the_split_form_before_authorization() {
+    let mut p = platform();
+    let (st, signer, owner) = script_owner_withdrawal(&mut p, dash_to_credits!(0.1), VERSION);
+    let mut st = sign(st, &signer, &owner).await;
+    st.set_signature_public_key_id(0);
+    let (full, _) = pair(&st);
+    assert_matches!(
+        assert_unpaid(&p, &full),
+        ConsensusError::SignatureError(SignatureError::InvalidIdentityPublicKeyTypeError(_))
+    );
+    let mut context =
+        StateTransitionExecutionContext::default_for_platform_version(VERSION).unwrap();
+    let validation = input(&full)
+        .state_transition()
+        .validate_state_transition_identity_signed(
+            &p.drive,
+            true,
+            false,
+            &SplitStateTransitionAuthorization::new(&full, VERSION),
+            Some(full.transaction_len()),
+            None,
+            &mut context,
+            VERSION,
+        )
+        .unwrap();
+    assert_matches!(
+        validation.errors.as_slice(),
+        [ConsensusError::SignatureError(
+            SignatureError::InvalidIdentityPublicKeyTypeError(_)
+        )]
+    );
+    assert!(!context
+        .operations_slice()
+        .iter()
+        .any(|op| matches!(op, ValidationOperation::SignatureVerification(_))));
 }
