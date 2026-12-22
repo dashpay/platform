@@ -98,6 +98,8 @@ pub(crate) use key_selection::{
 mod withdrawal;
 pub(crate) use withdrawal::{
     check_withdrawal_destination, select_owner_withdrawal_key, select_transfer_withdrawal_key,
+    unconfirmed as unconfirmed_withdrawal, withdrawal_failure, withdrawal_intent_key,
+    SentWithdrawal,
 };
 
 mod contact_claim;
@@ -108,8 +110,9 @@ mod contacts;
 mod dashpay_view;
 mod invitation;
 pub use invitation::{
-    invitation_minimum_duffs, Invitation, InvitationClaimStatus, MAX_INVITATION_DUFFS,
-    MAX_INVITATION_TTL_SECS, MIN_INVITATION_DUFFS,
+    invitation_amount_check, invitation_minimum_duffs, parse_invitation_link_for_claim, Invitation,
+    InvitationAmountCheck, InvitationClaimStatus, MAX_INVITATION_DUFFS, MAX_INVITATION_TTL_SECS,
+    MIN_INVITATION_DUFFS,
 };
 // Private key exchanges: found in the key exchange contract's buckets, kept, and opened in
 // the signer.

@@ -14,7 +14,7 @@ use dpp::prelude::Identifier;
 use grovedb_commitment_tree::{
     Anchor, ClientMemoryCommitmentTree, CommitmentTreeError, MerklePath, Position, Retention,
 };
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension};
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
@@ -109,6 +109,14 @@ pub struct TokenPoolSyncSummary {
     pub new_notes: usize,
     /// Owned notes newly seen spent, over every pool.
     pub newly_spent: usize,
+}
+
+impl TokenPoolSyncSummary {
+    /// Whether the pass found or spent a note, or failed for a pool: anything the next pass must
+    /// not skip as caught up.
+    pub fn found_activity(&self) -> bool {
+        self.new_notes > 0 || self.newly_spent > 0 || !self.failed.is_empty()
+    }
 }
 
 /// One proven chunk of a token pool's encrypted notes.
@@ -408,7 +416,8 @@ fn drop_unwatched_pools(conn: &Connection) -> WalletResult<()> {
     Ok(())
 }
 
-pub(super) fn purge_wallet(tx: &Transaction<'_>, wallet_id: WalletId) -> rusqlite::Result<()> {
+pub(super) fn purge_wallet(conn: &mut Connection, wallet_id: WalletId) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
     for table in [
         "shielded_token_pool_watches",
         "shielded_token_pool_watermarks",
@@ -430,10 +439,11 @@ pub(super) fn purge_wallet(tx: &Transaction<'_>, wallet_id: WalletId) -> rusqlit
             [],
         )?;
     }
-    Ok(())
+    tx.commit()
 }
 
-pub(super) fn purge_subwallet(tx: &Transaction<'_>, id: SubwalletId) -> rusqlite::Result<()> {
+pub(super) fn purge_subwallet(conn: &mut Connection, id: SubwalletId) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
     for table in [
         "shielded_token_pool_watermarks",
         "shielded_token_pool_notes",
@@ -444,21 +454,22 @@ pub(super) fn purge_subwallet(tx: &Transaction<'_>, id: SubwalletId) -> rusqlite
             params![id.wallet_id.as_slice(), id.account_index],
         )?;
     }
-    Ok(())
+    tx.commit()
 }
 
-pub(super) fn purge_all(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+/// Scan every watched pool again from its first note. The notes, their reservations and the records
+/// of unresolved spends stay. A pool's leaves are never overwritten, so they are dropped with every
+/// account's position in it.
+pub(super) fn restart_scans(conn: &mut Connection) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
     for table in [
         "shielded_token_pool_scans",
         "shielded_token_pool_watermarks",
         "shielded_token_pool_leaves",
-        "shielded_token_pool_notes",
-        "shielded_token_pool_identity_spends",
-        "shielded_token_pool_sweep",
     ] {
         tx.execute(&format!("DELETE FROM {table}"), [])?;
     }
-    Ok(())
+    tx.commit()
 }
 
 pub(super) fn watches(
@@ -1170,7 +1181,7 @@ pub(crate) fn spend_paths(
                 PlatformWalletError::ShieldedMerkleWitnessUnavailable(format!(
                     "note {} of the shielded pool of token {token_id} is past the leaves kept; \
                      sync the shielded pools first (a gap before the point the token scan \
-                     resumes from needs a scan that starts at or before it; a shielded Clear \
+                     resumes from needs a scan that starts at or before it; a wallet resync \
                      restarts the scan from position 0)",
                     note.position
                 ))
@@ -1219,7 +1230,12 @@ pub(crate) fn insert_note_for_test(
 struct PoolScanner<'a> {
     token_id: Identifier,
     accounts: Vec<(SubwalletId, &'a AccountViewingKeys, Option<u64>)>,
+    kept: &'a StateKept<'a>,
 }
+
+/// Whether an account's store state is still the one a scan planned against: `false` once it was
+/// purged or re-keyed since (see [`sync_token_pools`]).
+pub(crate) type StateKept<'a> = dyn Fn(SubwalletId) -> bool + Sync + 'a;
 
 /// What one chunk did to the store.
 #[derive(Default)]
@@ -1261,7 +1277,10 @@ fn apply_chunk(
     let mut still_scanning = Vec::with_capacity(scanner.accounts.len());
     for account in scanner.accounts.drain(..) {
         let (id, _, row) = account;
-        if is_watched(&tx, id.wallet_id, token)? && watermark(&tx, id, token)? == row {
+        if (scanner.kept)(id)
+            && is_watched(&tx, id.wallet_id, token)?
+            && watermark(&tx, id, token)? == row
+        {
             still_scanning.push(account);
         }
     }
@@ -1435,10 +1454,16 @@ where
 /// Scan every watched pool for the registered `accounts` of the wallets that watch it. A pool whose
 /// scan fails keeps its error for the balances to show, and the others are still scanned. The store
 /// lock is taken once per chunk, never across a network read.
+///
+/// `kept` is asked under that lock before each chunk is written: an account whose store state was
+/// purged or re-keyed after `accounts` was read gets nothing more from this scan. The watermark
+/// check alone misses an account that had no row in the pool, so without it a re-keyed account
+/// could be given the old key's notes and a watermark past notes its new key never tried.
 pub(crate) async fn sync_token_pools<F, S>(
     source: &F,
     store: &RwLock<S>,
     accounts: &[(SubwalletId, AccountViewingKeys)],
+    kept: &StateKept<'_>,
     cancel: &CancellationToken,
 ) -> TokenPoolSyncSummary
 where
@@ -1483,6 +1508,7 @@ where
                         .map(|(_, views)| (id, views, watermark))
                 })
                 .collect(),
+            kept,
         };
         match scan_pool(source, store, scanner, cancel).await {
             Ok(outcome) => {

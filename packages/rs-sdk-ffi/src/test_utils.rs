@@ -247,6 +247,7 @@ pub mod test_utils {
             } else {
                 None
             },
+            prove_state_before_block: None,
         }
     }
 

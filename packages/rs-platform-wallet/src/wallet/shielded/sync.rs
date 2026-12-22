@@ -6,8 +6,10 @@ use std::sync::Arc;
 
 use dash_sdk::platform::shielded::notes_sync::types::ShieldedChunkBatch;
 use dash_sdk::platform::shielded::{
-    sync_shielded_notes_stream, try_decrypt_note, try_recover_outgoing_note,
+    sync_shielded_notes_stream, try_decrypt_note, try_decrypt_note_with_memo,
+    try_recover_outgoing_note, DASH_MEMO_SIZE,
 };
+use dash_sdk::query_types::ShieldedEncryptedNote;
 use dpp::serialization::PlatformDeserializableTrusted;
 use dpp::state_transition::StateTransition;
 use futures::{Stream, StreamExt};
@@ -16,7 +18,7 @@ use tokio::sync::{RwLock, RwLockWriteGuard};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
-use super::activity::ShieldedActivityStatus;
+use super::activity::{non_zero_memo, ShieldedActivityStatus};
 use super::activity_recorder::with_status;
 use super::keys::AccountViewingKeys;
 use super::operations::shielded_actions;
@@ -121,6 +123,10 @@ pub struct MultiSyncNotesResult {
     /// so every nullifier spent there, was scanned, by this pass or an earlier one, and replayed
     /// against the notes.
     pub covered_height: Option<u64>,
+    /// The memos of the notes this pass saved, by subwallet and note commitment, leaving out the
+    /// empty ones. The store keeps no memo of a received note, so the activity derived at the end
+    /// of the pass reads a receipt's memo from here.
+    pub received_memos: BTreeMap<SubwalletId, BTreeMap<[u8; 32], Vec<u8>>>,
 }
 
 impl MultiSyncNotesResult {
@@ -205,7 +211,6 @@ impl StoreEpoch {
         let mut generations = self.lock();
         generations.tree += 1;
         generations.wallets.clear();
-        generations.purges.clear();
     }
 }
 
@@ -226,8 +231,15 @@ impl EpochWatch<'_> {
     }
 
     pub(super) fn state_kept(&self, id: &SubwalletId) -> bool {
-        let now = self.epoch.lock();
-        now.tree == self.observed.tree && now.purges(id) == self.observed.purges(id)
+        self.tree_kept() && self.not_purged(id)
+    }
+
+    pub(super) fn tree_kept(&self) -> bool {
+        self.epoch.lock().tree == self.observed.tree
+    }
+
+    pub(super) fn not_purged(&self, id: &SubwalletId) -> bool {
+        self.epoch.lock().purges(id) == self.observed.purges(id)
     }
 }
 
@@ -274,6 +286,13 @@ const APPEND_SLICE: usize = 256;
 /// Scan once with the first viewing key and trial-decrypt locally for the others. Append each
 /// position once, marked if any account decrypted it. An empty registry requires no fetch.
 /// Spending authority is not needed.
+///
+/// # Where the scan starts
+///
+/// At the lowest scan position of `subwallets`, or at the end of the tree when the tree is behind
+/// it, rounded down to a chunk. The tree takes each commitment at its own position only: one it
+/// already holds is skipped, and a scan that started past the tree's end would append what it
+/// fetched at the wrong positions, which no later pass corrects.
 ///
 /// # Locking
 ///
@@ -359,27 +378,29 @@ where
             debug!("Shielded note sync cancelled while waiting for the store lock");
             return Ok(NoteSyncOutcome::Cancelled);
         };
-        let tree_size = store
-            .tree_size()
-            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
-        let tree_height = store
-            .tree_sync_height()
-            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
         let mut watermarks: BTreeMap<SubwalletId, u64> = BTreeMap::new();
         let mut min_idx: Option<u64> = None;
         for (id, _) in subwallets {
             let idx = store
                 .last_synced_note_index(*id)
                 .map_err(PlatformWalletError::shielded_store)?;
-            // Host persistence may restore a pre-rebuild watermark after a
-            // restart. Never skip commitments absent from the rebuilt tree.
-            let idx = idx.min(tree_size);
             watermarks.insert(*id, idx);
             min_idx = Some(min_idx.map_or(idx, |m| m.min(idx)));
         }
+        let tree_size = store
+            .tree_size()
+            .map_err(PlatformWalletError::shielded_store)?;
+        let tree_height = store
+            .tree_sync_height()
+            .map_err(PlatformWalletError::shielded_store)?;
         (watermarks, min_idx.unwrap_or(0), tree_size, tree_height)
     };
-    let aligned_start = (already_have / CHUNK_SIZE) * CHUNK_SIZE;
+    // A commitment is appended as the tree's next leaf, so the scan must reach the tree's end
+    // before it reads anything new: it never starts past `tree_size`. A restored
+    // position is held to the tree's size already; this holds for any other. Positions the tree
+    // holds are skipped below, and each subwallet still saves no note below its own scan position.
+    let scan_from = already_have.min(tree_size);
+    let aligned_start = (scan_from / CHUNK_SIZE) * CHUNK_SIZE;
 
     info!(
         subwallets = subwallets.len(),
@@ -502,7 +523,7 @@ where
                     // write must not leave new leaves with stale provenance.
                     guard
                         .set_tree_sync_height(height)
-                        .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+                        .map_err(PlatformWalletError::shielded_store)?;
                     tree_height = Some(height);
                 }
                 for cmx_bytes in slice {
@@ -518,6 +539,13 @@ where
             }
 
             for dn in batch.decrypted {
+                let memo = dn
+                    .position
+                    .checked_sub(batch.start_index)
+                    .and_then(|offset| batch.notes.get(usize::try_from(offset).ok()?))
+                    .map_or([0; DASH_MEMO_SIZE], |raw| {
+                        received_memo(&subwallets[0].1, raw)
+                    });
                 decrypted_by_subwallet
                     .entry(*driver_id)
                     .or_default()
@@ -526,6 +554,7 @@ where
                         cmx: dn.cmx,
                         note: dn.note,
                         block_height: batch.block_height,
+                        memo,
                     });
             }
             for (id, views) in subwallets.iter().skip(1) {
@@ -544,6 +573,7 @@ where
                                 cmx: cmx_bytes,
                                 note,
                                 block_height: batch.block_height,
+                                memo: received_memo(views, raw_note),
                             });
                     }
                 }
@@ -648,6 +678,7 @@ where
         spends_spent_elsewhere(&saved_spend_inputs(&*store, subwallets), &scanned_actions);
 
     let mut per_subwallet_new_notes: BTreeMap<SubwalletId, usize> = BTreeMap::new();
+    let mut received_memos: BTreeMap<SubwalletId, BTreeMap<[u8; 32], Vec<u8>>> = BTreeMap::new();
     let mut changeset = ShieldedChangeSet::default();
     for (id, discovered) in &decrypted_by_subwallet {
         let Some((_, views)) = subwallets.iter().find(|(s, _)| s == id) else {
@@ -659,9 +690,6 @@ where
                 continue;
             }
             let nullifier = d.note.nullifier(&views.full_viewing_key).to_bytes();
-            let known = store
-                .get_note(*id, &nullifier)
-                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
             let value = d.note.value().inner();
             debug!(
                 wallet_id = %hex::encode(id.wallet_id),
@@ -671,24 +699,33 @@ where
                 "Note DECRYPTED"
             );
             let note_data = serialize_note(&d.note);
-            let mut shielded_note = super::store::ShieldedNote {
+            let is_spent = store
+                .is_note_spent(*id, &nullifier)
+                .map_err(PlatformWalletError::shielded_store)?;
+            let held = store
+                .get_note(*id, &nullifier)
+                .map_err(PlatformWalletError::shielded_store)?;
+            let shielded_note = super::store::ShieldedNote {
                 note_data,
                 position: d.position,
                 cmx: d.cmx,
                 nullifier,
-                block_height: known.as_ref().map_or(d.block_height, |n| n.block_height),
-                // A spend may have confirmed while the pass downloaded.
-                is_spent: known.as_ref().is_some_and(|n| n.is_spent),
+                // Activity groups notes by height. A repeated scan proves them all at today's, and
+                // would hide a recovered note among the ones that already have an entry.
+                block_height: held
+                    .as_ref()
+                    .map_or(d.block_height, |note| note.block_height),
+                is_spent,
                 value,
             };
             store
                 .save_note(*id, &shielded_note)
                 .map_err(PlatformWalletError::shielded_store)?;
-            shielded_note.is_spent = store
-                .is_note_spent(*id, &nullifier)
-                .map_err(PlatformWalletError::shielded_store)?;
+            if let Some(memo) = non_zero_memo(&d.memo) {
+                received_memos.entry(*id).or_default().insert(d.cmx, memo);
+            }
             changeset.record_note(*id, shielded_note);
-            if known.is_none() {
+            if held.is_none() {
                 *per_subwallet_new_notes.entry(*id).or_default() += 1;
             }
         }
@@ -743,18 +780,11 @@ where
     );
 
     let new_index = scanned_to;
-    for (id, views) in subwallets {
-        let previous = watermarks.get(id).copied().unwrap_or(0);
-        let advanced = previous.max(new_index);
+    for (id, _) in subwallets {
+        let advanced = watermarks.get(id).copied().unwrap_or(0).max(new_index);
         store
             .set_last_synced_note_index(*id, advanced)
             .map_err(PlatformWalletError::shielded_store)?;
-        if advanced > previous || previous == 0 {
-            // Without durable coverage, restore will replay the scan.
-            if let Err(error) = store.record_rebuild_scan(*id, advanced, &views.to_fvk_bytes()) {
-                tracing::warn!(%error, "Could not record rebuilt shielded scan coverage");
-            }
-        }
         changeset.record_synced_index(*id, advanced);
     }
     drop(store);
@@ -771,6 +801,7 @@ where
         total_scanned: scanned_volume,
         changeset,
         covered_height,
+        received_memos,
     }))
 }
 
@@ -1103,6 +1134,15 @@ struct DiscoveredNote {
     cmx: [u8; 32],
     note: OrchardNote,
     block_height: u64,
+    /// The note's memo, all zero when it carries none.
+    memo: [u8; DASH_MEMO_SIZE],
+}
+
+/// The memo of a note `views` already decrypted, read with the full decryption the compact
+/// trial decryption leaves out. All zero when the full ciphertext does not decrypt.
+fn received_memo(views: &AccountViewingKeys, raw: &ShieldedEncryptedNote) -> [u8; DASH_MEMO_SIZE] {
+    try_decrypt_note_with_memo(&views.prepared_ivk, raw)
+        .map_or([0; DASH_MEMO_SIZE], |(_, _, memo)| memo)
 }
 
 /// One outgoing (sent) note recovered via OVK during a sync pass.
@@ -1110,7 +1150,7 @@ struct DiscoveredNote {
 struct RecoveredOutgoing {
     note: OrchardNote,
     recipient: PaymentAddress,
-    memo: [u8; dash_sdk::platform::shielded::DASH_MEMO_SIZE],
+    memo: [u8; DASH_MEMO_SIZE],
     block_height: u64,
 }
 

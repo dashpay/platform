@@ -245,7 +245,7 @@ export function VotingQueriesScreen({ params }: ScreenProps) {
 
       <Action
         call="votePollsByEndDate"
-        note="Uses managerId. Bounds included; empty: each SDK's own default."
+        note="Uses managerId. Bounds included; empty: no bound."
         run={() =>
           votePollsByEndDate(
             managerId,

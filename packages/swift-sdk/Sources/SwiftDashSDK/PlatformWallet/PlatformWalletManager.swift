@@ -583,11 +583,17 @@ public class PlatformWalletManager: ObservableObject {
     /// read `ordinaryBalance` for what the wallet holds and
     /// `accountBalance(_:)` for what one account can spend. A wallet with
     /// no entry has had no update yet. An update replaces the held one
-    /// only when its revision is higher. Stopping shielded sync and Clear
-    /// leave the entries to Rust (Clear's outcome arrives as an update);
-    /// shutdown empties the dictionary, because no update can arrive for
+    /// only when its revision is higher. Stopping shielded sync leaves the
+    /// entries to Rust; shutdown empties the dictionary, because no update can arrive for
     /// the native manager it released.
     @Published public internal(set) var shieldedBalances: [Data: ShieldedBalanceUpdate] = [:]
+
+    /// The pending operation Rust closed last (`on_pending_operation_resolved_fn`):
+    /// its outcome became known and is in the wallet's state, or the user
+    /// gave up on it. A signal to read `pendingOperations(walletId:)` again,
+    /// not a list: an operation closed while no manager ran is found only by
+    /// listing.
+    @Published public internal(set) var lastResolvedPendingOperation: PendingOperation?
 
     /// Cumulative number of encrypted notes scanned in the **current**
     /// in-flight shielded sync pass, published once per chunk (~every
@@ -617,14 +623,14 @@ public class PlatformWalletManager: ObservableObject {
     @Published public internal(set) var currentShieldedTreeCommitted: UInt64?
     @Published public internal(set) var currentShieldedTreeTotal: UInt64?
 
-    /// Monotonic generation for shielded sync passes. Each `stop`/`clear`
+    /// Monotonic generation for shielded sync passes. Each stop
     /// bumps it; the FFI completion callback snapshots the generation at
     /// enqueue time and `handleShieldedSyncCompleted` drops any event whose
     /// snapshot no longer matches the current generation.
     ///
-    /// The Rust quiesce barrier guarantees no persistence after stop/clear,
+    /// The Rust quiesce barrier guarantees no persistence after a stop,
     /// but the completion callback is re-dispatched onto this `@MainActor`,
-    /// so a final, already-dispatched event can land just after stop/clear
+    /// so a final, already-dispatched event can land just after the stop
     /// returns. A plain boolean gate is bypassable: a caller can stop (set
     /// the flag) and restart (clear the flag) in the same actor turn, which
     /// re-opens the gate before the stale, previously-enqueued completion
@@ -638,7 +644,7 @@ public class PlatformWalletManager: ObservableObject {
     /// it without hopping onto the main actor first.
     nonisolated let shieldedSyncGeneration = SyncGenerationCounter()
 
-    /// Clear and failed binds invalidate pending local reads without
+    /// Failed binds invalidate pending local reads without
     /// changing the existing sync callback generation semantics.
     nonisolated let shieldedLocalBalanceGeneration = SyncGenerationCounter()
 
@@ -781,6 +787,10 @@ public class PlatformWalletManager: ObservableObject {
     /// them), so no lock is needed. A shutdown before configuration remains
     /// an uncached no-op because the manager can still be configured later.
     private var shutdownTask: Task<PlatformWalletShutdownMetrics, Never>?
+    /// The store Rust keeps this manager's pending operations in, when it
+    /// was configured with a model container. Retired once the native
+    /// teardown has ended.
+    private var pendingOperationRowStore: PendingOperationRowStore?
 
     /// Set before shutdown suspends. Together with immediate public handle
     /// revocation, closes admission while already-admitted operations drain.
@@ -1088,17 +1098,12 @@ public class PlatformWalletManager: ObservableObject {
     /// can maintain it.
     var shieldedStopsInFlight = 0
 
-    /// Async shielded-tree rebuilds between admission and completion. Events
-    /// are held or dropped as for [`shieldedStopsInFlight`], so the pass that
-    /// reported the inconsistency cannot publish it over a successful repair.
-    var shieldedRebuildsInFlight = 0
-
     /// The latest shielded sync completion that reached the main actor while
-    /// an async stop or rebuild was in flight, with its generation. The last
-    /// of them to return settles it: one that drained the pass has bumped the
-    /// generation, so the completion is stale and dropped; after a timeout
-    /// or failure it is still current and published. Internal so the
-    /// shielded-sync extension can maintain it.
+    /// an async stop was in flight, with its generation. The last stop to
+    /// return settles it: a stop that drained the pass has bumped the
+    /// generation, so the completion is stale and dropped; after a timed-out
+    /// stop the pass keeps running, so its completion is published. Internal
+    /// so the shielded-sync extension can maintain it.
     var shieldedCompletionHeldByStop: (event: ShieldedSyncEvent, generation: UInt64)?
 
     // MARK: - Init
@@ -1151,8 +1156,10 @@ public class PlatformWalletManager: ObservableObject {
                 severity: .warning,
                 fields: ["fallback_teardown_scheduled": .boolean(true)]
             )
+            let rowStore = pendingOperationRowStore
             Self.destroyQueue.async {
                 _ = Self.performNativeTeardown(h, calls: calls)
+                rowStore?.retire()
             }
         }
     }
@@ -1211,6 +1218,7 @@ public class PlatformWalletManager: ObservableObject {
         // Balance updates are dropped from here on; the held ones describe
         // a native manager that is going away.
         shieldedBalances = [:]
+        lastResolvedPendingOperation = nil
         // Poll/reconcile cancellation is independent of admitted local-read
         // generations. Stop remaining reads and reconcile persistence steps
         // before the blocking shielded stop.
@@ -1229,6 +1237,8 @@ public class PlatformWalletManager: ObservableObject {
         let walletQueue = walletPollQueue
         let reconcileQueue = coreTxoReconcileQueue
         let drainTimeout = pollDrainTimeout
+        let rowStore = pendingOperationRowStore
+        pendingOperationRowStore = nil
         let task = Task {
             let shieldedStop = await withCheckedContinuation { continuation in
                 stopQueue.async {
@@ -1272,8 +1282,13 @@ public class PlatformWalletManager: ObservableObject {
             await Self.drainQueue(reconcileQueue, within: drainTimeout)
             return await withCheckedContinuation { (continuation: CheckedContinuation<PlatformWalletShutdownMetrics, Never>) in
                 Self.destroyQueue.async {
-                    continuation.resume(returning: Self.performNativeTeardown(
-                        h, calls: calls, completedShieldedStop: shieldedStop))
+                    let metrics = Self.performNativeTeardown(
+                        h, calls: calls, completedShieldedStop: shieldedStop)
+                    // A worker that missed its join budget still holds the
+                    // store. From here it is refused, so the manager
+                    // configured next has the rows to itself.
+                    rowStore?.retire()
+                    continuation.resume(returning: metrics)
                 }
             }
         }
@@ -1423,6 +1438,16 @@ public class PlatformWalletManager: ObservableObject {
     ///
     /// Spawns a background task that polls SPV sync progress every
     /// second and publishes it to [`spvProgress`].
+    ///
+    /// With a `modelContainer`, the operations Rust sent with an unknown
+    /// outcome are kept in it (`PersistentPendingOperation`, per network),
+    /// so that a restart still knows them; `PendingOperationRowStore` says
+    /// what a saved row survives. One configured manager per network uses
+    /// them at a time: shut the previous manager down before configuring
+    /// another on the same container and network. Without a container they
+    /// are kept in memory, which a restart forgets.
+    /// `pendingOperationStoreStatus()` reports which. Independent of
+    /// `configureShielded`.
     public func configure(sdk: SDK, modelContainer: ModelContainer? = nil) throws {
         try configure(sdk: sdk, modelContainer: modelContainer, p2pqkhAddressStorage: false)
     }
@@ -1495,6 +1520,11 @@ public class PlatformWalletManager: ObservableObject {
     /// together with `modelContainer`: without it the DashPay drain of a
     /// wallet that is not loaded yet has no identity signer and skips
     /// auto-accept.
+    ///
+    /// A manager configured this way keeps its pending operations in
+    /// memory, whatever container it is given: only `configure(sdk:...)`
+    /// keeps them in the container. `pendingOperationStoreStatus()` reports
+    /// which.
     public func configure(
         sdkPointer: UnsafeRawPointer,
         modelContainer: ModelContainer? = nil,
@@ -1561,15 +1591,35 @@ public class PlatformWalletManager: ObservableObject {
 
         do {
             if let sdkHandle {
-                try platform_wallet_manager_create_with_sdk(
-                    sdkHandle,
-                    &persistence,
-                    &eventHandlerCallbacks,
-                    &declaredCapabilities,
-                    &persistenceExtension,
-                    &eventHandlerExtension,
-                    &handle
-                ).check()
+                var options = PlatformWalletManagerOptionsFFI()
+                options.struct_size = UInt(MemoryLayout<PlatformWalletManagerOptionsFFI>.size)
+                options.version = UInt32(PLATFORM_WALLET_MANAGER_OPTIONS_VERSION)
+                options.reserved = 0
+                let create: (UnsafePointer<PendingOperationStoreCallbacksFFI>?) -> PlatformWalletFFIResult = { store in
+                    options.pending_operation_store = store
+                    return platform_wallet_manager_create_with_sdk_and_options(
+                        sdkHandle,
+                        &persistence,
+                        &eventHandlerCallbacks,
+                        &declaredCapabilities,
+                        &persistenceExtension,
+                        &eventHandlerExtension,
+                        &options,
+                        &handle
+                    )
+                }
+                if let modelContainer, let network {
+                    // Rust copies the table during the call and owns the
+                    // store's reference from then on, whether or not the
+                    // manager is created (`release_fn`).
+                    let rowStore = PendingOperationRowStore(
+                        modelContainer: modelContainer, network: network)
+                    var store = rowStore.makeCallbacks()
+                    try create(&store).check()
+                    pendingOperationRowStore = rowStore
+                } else {
+                    try create(nil).check()
+                }
             } else {
                 try platform_wallet_manager_create_with_extensions(
                     sdkPointer,
@@ -1665,9 +1715,12 @@ public class PlatformWalletManager: ObservableObject {
 
     // MARK: - Wallet creation
 
+    /// Whether an async native operation is admitted and has not finished.
+    var hasAdmittedNativeOp: Bool { activeNativeOpCount > 0 }
+
     /// Admission gate for the SYNCHRONOUS native entrypoints (`createWallet`,
-    /// `createWalletFromSeed`, `loadFromPersistor`, `deleteWallet`,
-    /// `clearShielded`). Rejects:
+    /// `createWalletFromSeed`, `loadFromPersistor`, `deleteWallet`).
+    /// Rejects:
     ///
     /// - once shutdown has closed admission — including the drain window,
     ///   where the captured native handle remains live for an
@@ -1688,12 +1741,6 @@ public class PlatformWalletManager: ObservableObject {
     /// permit mutation before a completed read's MainActor delivery: deletion
     /// could otherwise remove the wallet while its old snapshot is still queued.
     /// Both operations remain counted through delivery to close that window.
-    /// Whether an async native operation is admitted and has not finished.
-    /// For a synchronous entrypoint that reports that refusal by a typed
-    /// error of its own instead of [`ensureSyncNativeOpAllowed`]'s
-    /// `invalidHandle`.
-    var hasAdmittedNativeOp: Bool { activeNativeOpCount > 0 }
-
     func ensureSyncNativeOpAllowed(_ name: String) throws {
         try ensureConfigured()
         guard !shutdownRequested else {

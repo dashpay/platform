@@ -6,8 +6,8 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
-import org.dashfoundation.dashsdk.ffi.NativeWalletEventBridge
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.ffi.NativeWalletEventBridge
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -188,7 +188,7 @@ class WalletEventFanOutTest {
         val error = result.error
         assertTrue(error is DashSdkError.PlatformWallet.ShieldedTreeInconsistent)
         assertEquals("tree has 3 leaves, chain reports 2", error!!.message)
-        assertFalse("a resync cannot repair the tree; rebuild it", error.isRetryable)
+        assertFalse("another sync pass cannot repair the tree; resync the wallet", error.isRetryable)
 
         val generic = WalletSyncEvent.ShieldedResult(
             walletId, false, false, false, 0, 0, 0, 0, "transport failed", 6,

@@ -1,6 +1,6 @@
 /**
  * The identity token sync: the loop that reads the watched tokens' balances
- * of every registered identity and stores them, its registry, and (iOS) its
+ * of every registered identity and stores them, its registry, and its
  * cached rows. The reference apps register the identity on screen with the
  * token ids of the stored tokens; here the ids are typed (comma-separated
  * hex, as `calculateTokenId` gives them).
@@ -54,12 +54,12 @@ export function TokenSyncScreen() {
       />
       <Action
         call="isIdentityTokenSyncing"
-        note="Uses managerId. iOS only."
+        note="Uses managerId."
         run={() => isIdentityTokenSyncing(managerId)}
       />
       <Action
         call="setIdentityTokenSyncInterval"
-        note="Uses managerId. iOS only."
+        note="Uses managerId."
         run={() => setIdentityTokenSyncInterval(managerId, seconds)}
       >
         <TextField
@@ -94,12 +94,12 @@ export function TokenSyncScreen() {
       </Action>
       <Action
         call="unregisterIdentityForTokenSync"
-        note="Uses managerId and identityId. iOS only."
+        note="Uses managerId and identityId."
         run={() => unregisterIdentityForTokenSync(managerId, identityId)}
       />
       <Action
         call="updateWatchedTokensForTokenSync"
-        note="Uses managerId and identityId. iOS only."
+        note="Uses managerId and identityId."
         run={() =>
           updateWatchedTokensForTokenSync(
             managerId,
@@ -117,17 +117,17 @@ export function TokenSyncScreen() {
       </Action>
       <Action
         call="lastIdentityTokenSyncUnixSeconds"
-        note="Uses managerId and identityId. iOS only."
+        note="Uses managerId and identityId."
         run={() => lastIdentityTokenSyncUnixSeconds(managerId, identityId)}
       />
       <Action
         call="identityTokenSyncState"
-        note="Uses managerId and identityId. iOS only."
+        note="Uses managerId and identityId."
         run={() => identityTokenSyncState(managerId, identityId)}
       />
       <Action
         call="allIdentityTokenSyncRows"
-        note="Uses managerId. iOS only."
+        note="Uses managerId."
         run={() => allIdentityTokenSyncRows(managerId)}
       />
     </>

@@ -270,7 +270,7 @@ pub struct ShieldedSyncWalletOutcomeFFI {
     pub result: ShieldedSyncWalletResultFFI,
     /// `Success` on success and skipped wallets. On failure,
     /// `ErrorShieldedTreeInconsistent` means only
-    /// `platform_wallet_manager_shielded_rebuild_tree` repairs it;
+    /// `platform_wallet_manager_resync_wallet` repairs it;
     /// any other failure is `ErrorWalletOperation`.
     pub error_code: PlatformWalletFFIResultCode,
 }

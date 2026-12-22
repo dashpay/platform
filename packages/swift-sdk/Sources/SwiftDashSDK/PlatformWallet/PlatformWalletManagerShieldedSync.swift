@@ -74,7 +74,7 @@ public struct ShieldedWalletSyncResult: Sendable {
     public let errorCode: PlatformWalletResultCode
 
     /// The failure as a typed error, or `nil` on success and skipped wallets.
-    /// `.shieldedTreeInconsistent` means only `rebuildShieldedTree()` repairs it.
+    /// `.shieldedTreeInconsistent` means only `resyncWallet(walletId:)` repairs it.
     public var error: PlatformWalletError? {
         guard !success, !skipped else { return nil }
         return PlatformWalletError(code: errorCode, message: errorMessage)
@@ -348,20 +348,20 @@ extension PlatformWalletManager {
 
     func handleShieldedSyncCompleted(_ event: ShieldedSyncEvent, generation: UInt64) {
         // Drop a trailing event that the Rust drain already dispatched but
-        // the main actor only delivers after stop/clear returned. The FFI
+        // the main actor only delivers after the stop returned. The FFI
         // callback snapshots `shieldedSyncGeneration` at enqueue time; a
-        // stop/clear bumps the counter, so a stale event's snapshot no
+        // stop bumps the counter, so a stale event's snapshot no
         // longer matches and is dropped — even if a restart happened in the
         // same actor turn (the restart does not reset the counter). Shutdown
         // suppresses callbacks immediately, while leaving the generation
         // valid until admitted local reads finish their MainActor delivery.
         guard !shutdownRequested, generation == shieldedSyncGeneration.current() else { return }
-        // The main actor is free while an async stop or rebuild drains, so a
-        // completion of the pass being drained arrives with a current
-        // generation. Hold it for them to settle
-        // (`shieldedCompletionHeldByStop`): dropped if the pass was drained,
-        // published if it keeps running or the rebuild failed.
-        if shieldedDrainsInFlight {
+        // The main actor is free while an async stop drains, so a completion
+        // of the pass being stopped arrives with a current generation. Hold
+        // it for the stop to settle (`shieldedCompletionHeldByStop`): dropped
+        // if the stop drains that pass, published if the stop times out and
+        // the pass keeps running.
+        if shieldedStopsInFlight > 0 {
             shieldedCompletionHeldByStop = (event, generation)
             return
         }
@@ -373,32 +373,13 @@ extension PlatformWalletManager {
         resetCurrentShieldedProgress()
     }
 
-    /// An async stop or rebuild is draining the sync loop.
-    private var shieldedDrainsInFlight: Bool {
-        shieldedStopsInFlight > 0 || shieldedRebuildsInFlight > 0
-    }
-
-    /// Called by an async stop or rebuild before its in-flight count drops:
-    /// the last one settles the held completion, stale after a bump and
-    /// still current otherwise.
-    private func settleHeldShieldedCompletion() {
-        guard shieldedStopsInFlight + shieldedRebuildsInFlight == 1,
-              let held = shieldedCompletionHeldByStop else { return }
-        shieldedCompletionHeldByStop = nil
-        if !shutdownRequested, held.generation == shieldedSyncGeneration.current() {
-            lastShieldedSyncEvent = held.event
-            resetCurrentShieldedProgress()
-        }
-    }
-
     /// Clear the four per-pass live-progress mirrors so the next pass
     /// starts from nil. Routed through by every path that ends a pass:
     /// the normal completion (`handleShieldedSyncCompleted`) plus the
-    /// `stopShieldedSync()` / `clearShielded()` paths that suppress the
-    /// trailing completion event — without this, a pass stopped/cleared
-    /// mid-flight would leave the last published `currentShielded*`
-    /// values visible (stale UI) between passes. Main-actor-isolated
-    /// like every other member of this `@MainActor` class.
+    /// `stopShieldedSync()` path that suppresses the trailing completion
+    /// event — without this, a pass stopped mid-flight would leave the
+    /// last published `currentShielded*` values visible (stale UI)
+    /// between passes. Main-actor-isolated like every other member of this `@MainActor` class.
     private func resetCurrentShieldedProgress() {
         currentShieldedSyncScanned = nil
         currentShieldedSyncBlockHeight = nil
@@ -412,17 +393,17 @@ extension PlatformWalletManager {
     /// gets it through ShieldedService.
     ///
     /// Generation-guarded like `handleShieldedSyncCompleted`: a stale
-    /// progress hop delivered after a stop/clear bumped the generation
+    /// progress hop delivered after a stop bumped the generation
     /// must be dropped so it can't re-publish phantom progress over the
-    /// `resetCurrentShieldedProgress()` mirrors the stop/clear just reset.
-    /// Dropped outright while an async stop or rebuild is in flight, for the
-    /// same reason.
+    /// `resetCurrentShieldedProgress()` mirrors the stop just reset.
+    /// Dropped outright while an async stop is in flight, for the same
+    /// reason.
     func handleShieldedSyncProgress(
         cumulativeScanned: UInt64,
         blockHeight: UInt64,
         generation: UInt64
     ) {
-        guard !shutdownRequested, !shieldedDrainsInFlight,
+        guard !shutdownRequested, shieldedStopsInFlight == 0,
               generation == shieldedSyncGeneration.current() else { return }
         currentShieldedSyncScanned = cumulativeScanned
         currentShieldedSyncBlockHeight = blockHeight
@@ -436,17 +417,17 @@ extension PlatformWalletManager {
     /// publish; UI gets it through ShieldedService.
     ///
     /// Generation-guarded like `handleShieldedSyncCompleted`: a stale
-    /// tree-progress hop delivered after a stop/clear bumped the
+    /// tree-progress hop delivered after a stop bumped the
     /// generation must be dropped so it can't re-publish phantom progress
-    /// over the `resetCurrentShieldedProgress()` mirrors the stop/clear
-    /// just reset. Dropped outright while an async stop or rebuild is in
-    /// flight, for the same reason.
+    /// over the `resetCurrentShieldedProgress()` mirrors the stop
+    /// just reset. Dropped outright while an async stop is in flight, for
+    /// the same reason.
     func handleShieldedTreeProgress(
         committed: UInt64,
         total: UInt64,
         generation: UInt64
     ) {
-        guard !shutdownRequested, !shieldedDrainsInFlight,
+        guard !shutdownRequested, shieldedStopsInFlight == 0,
               generation == shieldedSyncGeneration.current() else { return }
         currentShieldedTreeCommitted = committed
         currentShieldedTreeTotal = total
@@ -744,9 +725,9 @@ extension PlatformWalletManager {
     /// requested once a shutdown has begun throws `invalidHandle` before any
     /// native work. While the stop is in flight:
     /// - [`startShieldedSync(intervalSeconds:)`], [`syncShieldedNow()`],
-    ///   [`syncShieldedWalletNow(walletId:)`], the blocking stop,
-    ///   [`clearShielded()`] and [`bindShielded(walletId:resolver:accounts:)`]
-    ///   throw `walletOperation`;
+    ///   [`syncShieldedWalletNow(walletId:)`], the blocking stop and
+    ///   [`bindShielded(walletId:resolver:accounts:)`] throw
+    ///   `walletOperation`;
     /// - the synchronous native operations that refuse to run beside an
     ///   admitted async operation (wallet create, load and delete) throw
     ///   `invalidHandle`;
@@ -788,113 +769,15 @@ extension PlatformWalletManager {
             shieldedSyncGeneration.bump()
             resetCurrentShieldedProgress()
         }
-        settleHeldShieldedCompletion()
-        if let failure {
-            throw failure
+        // The last stop in flight settles the held completion: stale after
+        // the bump above, still current after a timeout.
+        if shieldedStopsInFlight == 1, let held = shieldedCompletionHeldByStop {
+            shieldedCompletionHeldByStop = nil
+            if !shutdownRequested, held.generation == shieldedSyncGeneration.current() {
+                lastShieldedSyncEvent = held.event
+                resetCurrentShieldedProgress()
+            }
         }
-    }
-
-    /// Reset the Rust-side shielded state on this manager:
-    /// stops the background sync loop, drops every wallet
-    /// registration on the network-scoped coordinator, and
-    /// resets the caught-up cooldown stamp.
-    ///
-    /// Use this from the host's "Clear" flow before wiping
-    /// host-side persistence (e.g. SwiftData rows). The single
-    /// per-network SQLite commitment-tree file stays open —
-    /// Clear semantics are "wipe my host persistence and
-    /// re-sync from index 0 on the shared tree", not "blow
-    /// away the chain-wide cache". After Clear, the next
-    /// [`bindShielded`] call repopulates the coordinator's
-    /// registries and the next sync pass re-saves notes via
-    /// the changeset path.
-    ///
-    /// Throws `walletOperation` while an async [`stopShieldedSync()`] is in
-    /// flight: Clear quiesces the same loop and would wait on the calling
-    /// thread for the pass that stop is draining.
-    ///
-    /// Throws `PlatformWalletError.shieldedOperationInProgress` at once,
-    /// without waiting, while a shielded operation is in flight (a bind, an
-    /// account being added, a token pool transfer or unshield, a DashPay
-    /// profile write, a tip address preparation or a shielded tip being
-    /// sent, or another Clear). Rust
-    /// decides that and changed nothing: the sync loop keeps running, and
-    /// this manager keeps its sync generation, progress mirrors and any
-    /// local balance read in flight. The host must not wipe its own rows;
-    /// call again once the operation has finished.
-    ///
-    /// Throws the same error, before Rust is called, while an async native
-    /// operation is admitted on this manager (for example a shielded spend
-    /// or a wallet drain): Clear would wipe the recovery state that
-    /// operation is about to write or has armed. Nothing changed here
-    /// either.
-    public func clearShielded() throws {
-        try ensureShieldedLifecycleAllowed("clearShielded")
-        try ensureNoShieldedStopInFlight(before: "clearing shielded state")
-        guard !hasAdmittedNativeOp else {
-            // Raised here, before Rust is asked: no payment class and no
-            // retry decision, which only Rust gives (`payment` is nil).
-            throw PlatformWalletError.shieldedOperationInProgress(
-                "an async native operation is in flight; clearShielded rejected")
-        }
-        try ensureSyncNativeOpAllowed("clearShielded")
-        // Every throw, the refusal included, leaves before the bump and the
-        // progress reset below.
-        try withShieldedLocalBalanceMutation {
-            try platform_wallet_manager_shielded_clear(handle).check()
-        }
-        // The Rust drain returned; bump the generation so any trailing
-        // completion event the main actor delivers after Clear is dropped
-        // (it would otherwise briefly repopulate the mirror the host is
-        // about to wipe).
-        shieldedSyncGeneration.bump()
-        // The dropped completion would normally clear the per-pass
-        // progress mirrors; do it here so a pass cleared mid-flight
-        // doesn't leave stale `currentShielded*` values on the UI.
-        resetCurrentShieldedProgress()
-    }
-
-    /// Repair an inconsistent shielded commitment tree
-    /// (`PlatformWalletError.shieldedTreeInconsistent`): empty the tree and
-    /// rewind scan cursors so the next pass rescans the whole pool. Notes,
-    /// spent status and registrations are kept, so the host keeps its
-    /// SwiftData rows. Background shielded sync restarts by itself if it was
-    /// running, except after a quiesce timeout on top of an earlier stop's:
-    /// check `isShieldedSyncRunning()` after a successful retry. The native
-    /// call runs off the main actor, since it waits up to 10 s for an
-    /// in-flight pass to drain. Concurrent rebuilds run one at a time, so a
-    /// second caller also waits for the first to finish.
-    ///
-    /// Throws `walletOperation` while an async [`stopShieldedSync()`] is in
-    /// flight, for the same reason as [`clearShielded()`]. Admitted like the
-    /// async stop: `shutdown()` waits for an in-flight rebuild. Sync events
-    /// reaching the main actor meanwhile are held like during an async stop:
-    /// dropped after a successful repair, published after a failure.
-    public func rebuildShieldedTree() async throws {
-        try ensureShieldedLifecycleAllowed("rebuildShieldedTree")
-        try ensureNoShieldedStopInFlight(before: "rebuilding the shielded tree")
-        try admitNativeOp("rebuildShieldedTree")
-        defer { finishNativeOp() }
-        shieldedRebuildsInFlight += 1
-        defer { shieldedRebuildsInFlight -= 1 }
-        // Invalidate local balance reads before entering native code, as
-        // `withShieldedLocalBalanceMutation` does for synchronous calls.
-        shieldedLocalBalanceGeneration.bump()
-        let handle = self.handle
-        // Map the result off the main actor: the raw result's Rust-owned
-        // message never crosses the await.
-        let failure = await Task.detached(priority: .userInitiated) { () -> PlatformWalletError? in
-            let result = PlatformWalletResult(platform_wallet_manager_shielded_rebuild_tree(handle))
-            return result.isSuccess ? nil : PlatformWalletError(result: result)
-        }.value
-        // Drop completions from the pass that found the tree inconsistent,
-        // so they cannot re-surface the error after the repair. A shutdown
-        // draining admitted operations bumps the generation itself.
-        if failure == nil, !shutdownRequested {
-            shieldedSyncGeneration.bump()
-            resetCurrentShieldedProgress()
-        }
-        settleHeldShieldedCompletion()
         if let failure {
             throw failure
         }
@@ -1499,9 +1382,32 @@ extension PlatformWalletManager {
     /// wallet policy rather than globally optimized over later balances. A
     /// fragmented/no-capacity account returns `canShield == false` with
     /// meaningful numeric fields and a reason; it is not thrown as an error.
+    ///
+    /// From protocol version 16 the transition's bytes are paid for, and
+    /// `feeReserveCredits` includes their archive fee.
+    /// [`shieldedShieldPreflightWithP2pqkh`] also counts the wallet's own
+    /// P2PQKH addresses.
     public func shieldedShieldPreflight(
         walletId: Data,
         paymentAccount: UInt32 = 0
+    ) async throws -> ShieldedShieldPreflight {
+        try await shieldPreflight(
+            "shieldedShieldPreflight", walletId: walletId, paymentAccount: paymentAccount,
+            export: platform_wallet_manager_shielded_shield_preflight)
+    }
+
+    /// A shield preflight export: both have this shape.
+    typealias ShieldPreflightExport = @Sendable (
+        Handle, UnsafePointer<UInt8>?, UInt32, UnsafeMutablePointer<ShieldedShieldPreflightFFI>?
+    ) -> PlatformWalletFFIResult
+
+    /// Body of both shield preflights: run `export` admitted as `operation`
+    /// and convert what it wrote.
+    func shieldPreflight(
+        _ operation: String,
+        walletId: Data,
+        paymentAccount: UInt32,
+        export: @escaping ShieldPreflightExport
     ) async throws -> ShieldedShieldPreflight {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle(
@@ -1516,7 +1422,7 @@ extension PlatformWalletManager {
 
         // Admitted through the detached call and the result delivery, like
         // `shieldedShieldFromIdentityToRecipient`.
-        try admitNativeOp("shieldedShieldPreflight")
+        try admitNativeOp(operation)
         defer { finishNativeOp() }
         let handle = self.handle
         return try await Task.detached(priority: .userInitiated) {
@@ -1537,12 +1443,7 @@ extension PlatformWalletManager {
                     )
                 }
                 return PlatformWalletResult(
-                    platform_wallet_manager_shielded_shield_preflight(
-                        handle,
-                        walletIdPointer,
-                        paymentAccount,
-                        &out
-                    )
+                    export(handle, walletIdPointer, paymentAccount, &out)
                 )
             }
             try result.throwIfError()
@@ -1562,7 +1463,7 @@ extension PlatformWalletManager {
     /// account on `walletId` into the bound shielded sub-wallet's
     /// pool. Inputs are auto-selected from the account's addresses
     /// in lexicographic Platform-address order until they cover `amount` plus
-    /// a conservative on-chain fee buffer; the actual fee is
+    /// the fee reserve [`shieldedShieldPreflight`] reports; the actual fee is
     /// deducted from input 0 by the network via the shield
     /// transition's fee strategy.
     ///
@@ -3900,7 +3801,7 @@ func shieldedSyncCompletedCallback(
     )
 
     // Snapshot the generation now, on the FFI callback thread, BEFORE the
-    // event is enqueued onto the main actor. A subsequent stop/clear bumps
+    // event is enqueued onto the main actor. A subsequent stop bumps
     // the counter, so this trailing event is dropped when it finally runs.
     let generation = handler.manager?.shieldedSyncGeneration.current() ?? 0
 
@@ -3924,7 +3825,7 @@ func shieldedSyncProgressCallback(
         .takeUnretainedValue()
 
     // Snapshot the generation now, on the FFI callback thread, BEFORE the
-    // event is enqueued onto the main actor. A subsequent stop/clear bumps
+    // event is enqueued onto the main actor. A subsequent stop bumps
     // the counter, so this trailing event is dropped when it finally runs.
     let generation = handler.manager?.shieldedSyncGeneration.current() ?? 0
 
@@ -3954,7 +3855,7 @@ func shieldedTreeProgressCallback(
         .takeUnretainedValue()
 
     // Snapshot the generation now, on the FFI callback thread, BEFORE the
-    // event is enqueued onto the main actor. A subsequent stop/clear bumps
+    // event is enqueued onto the main actor. A subsequent stop bumps
     // the counter, so this trailing event is dropped when it finally runs.
     let generation = handler.manager?.shieldedSyncGeneration.current() ?? 0
 

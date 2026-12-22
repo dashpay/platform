@@ -26,8 +26,9 @@ use zeroize::Zeroizing;
 ///   an `ECDSA_HASH160` key whose data is the hash160 of its compressed public key.
 /// - [`Self::add_identity_key`] takes a private key with the identity key it belongs to, of
 ///   any type a private key signs for (`KeyType::signs_with_private_key`): the scalar of an
-///   ECDSA key or the 32 byte seed of an `ML_DSA_65`, `ML_DSA_65_HASH256` or
-///   `SLH_DSA_SHA2_128S` key. It is checked against the key when it is added
+///   ECDSA key (32 bytes on secp256k1, 48 on P-384), the 32 byte seed of an `ML_DSA_44`,
+///   `ML_DSA_65`, `ML_DSA_65_HASH256` or `SLH_DSA_SHA2_128S` key, or the 80 byte private key
+///   of an `ML_DSA_65_ECDSA_P384` key. It is checked against the key when it is added
 ///   (`IdentityPublicKey::check_private_key`) and signs for that key in the scheme of its type.
 ///
 /// A key added with its identity key is looked up first. The private keys are wiped from

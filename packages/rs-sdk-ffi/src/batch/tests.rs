@@ -14,8 +14,10 @@ use dash_sdk::dpp::consensus::basic::document::BatchDocumentEraseError;
 use dash_sdk::dpp::consensus::codes::ErrorWithCode;
 use dash_sdk::dpp::consensus::ConsensusError;
 use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dash_sdk::dpp::document::{Document, DocumentV0};
 use dash_sdk::dpp::identity::IdentityPublicKey;
-use dash_sdk::dpp::platform_value::string_encoding::Encoding;
+use dash_sdk::dpp::platform_value::string_encoding::{encode, Encoding};
+use dash_sdk::dpp::platform_value::Value as PlatformValue;
 use dash_sdk::dpp::prelude::{DataContract, Identifier};
 use dash_sdk::dpp::state_transition::proof_result::{
     StateTransitionProofOutcome, StateTransitionProofResult,
@@ -30,10 +32,13 @@ use dash_sdk::platform::transition::batch::{
     StateValue, VerifiedBatchFinalState, VerifiedTransactionReceipt,
 };
 use dash_sdk::platform::transition::batch::{BatchItemRequest, TokenGroupRequest};
-use dash_sdk::platform::transition::broadcast::StateTransitionWaitResult;
+use dash_sdk::platform::transition::broadcast::{
+    StateBeforeBlockVerification, StateTransitionWaitResult,
+};
 use dash_sdk::query_types::IdentityBalance;
 use dash_sdk::Error;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::ptr;
@@ -495,6 +500,7 @@ fn result(receipt: Option<VerifiedTransactionReceipt>) -> StateTransitionWaitRes
             chain_id: "dash-test-1".into(),
         },
         receipt,
+        state_before_block: StateBeforeBlockVerification::NotInResponse,
     }
 }
 
@@ -1000,4 +1006,38 @@ fn should_answer_a_host_calling_from_inside_a_tokio_runtime() {
     assert_ne!(consensus_code, 0);
     unsafe { dash_sdk_result_free(&mut result) };
     destroy_mock_sdk_handle(sdk);
+}
+
+/// A document in a batch result writes a property typed as an identifier in
+/// base58, as it writes `$id`, so a host can pass it back as an id; other
+/// byte arrays stay base64. The document's value form wrote the property in
+/// base64.
+#[test]
+fn should_write_a_documents_identifier_properties_in_base58() {
+    const DOCUMENT: [u8; 32] = [0x0a; 32];
+    const CONTRACT: [u8; 32] = [0x33; 32];
+    let mut properties = BTreeMap::new();
+    properties.insert(
+        "contractId".to_string(),
+        PlatformValue::Identifier(CONTRACT),
+    );
+    properties.insert("hash".to_string(), PlatformValue::Bytes32([0x5c; 32]));
+    let document = Document::V0(DocumentV0 {
+        id: Identifier::new(DOCUMENT),
+        owner_id: Identifier::new(OWNER),
+        properties,
+        ..Default::default()
+    });
+
+    let json = state_value_to_json(&StateValue::Document(Box::new(document)));
+
+    assert_eq!(json["type"], json!("document"));
+    let written = &json["document"];
+    assert_eq!(written["contractId"], json!(b58(CONTRACT)));
+    assert_eq!(written["$id"], json!(b58(DOCUMENT)));
+    assert_eq!(written["$ownerId"], json!(b58(OWNER)));
+    assert_eq!(
+        written["hash"],
+        json!(encode(&[0x5c; 32], Encoding::Base64))
+    );
 }

@@ -500,11 +500,10 @@ fn shielded_balance_account_longs(accounts: &[ShieldedBalanceAccountFFI]) -> Vec
 
 /// Build the full event vtable pointing at `context` (a boxed
 /// [`KotlinEventCtx`]): the two ABI-simple event / error slots, plus the
-/// shielded progress slot that marshals its payload array into per-entry flat
-/// calls on the Kotlin bridge. DPNS completion, the platform-address pass
-/// (which carries a pass id the legacy slot lacks) and shielded completion
-/// live in [`build_event_extension`]: the legacy by-value vtable never grows,
-/// and its shielded result carries no result code.
+/// shielded progress slots. DPNS completion, the platform-address pass (which
+/// carries a pass id the legacy slot lacks) and shielded completion (which
+/// carries a result code the legacy slot lacks) live in
+/// [`build_event_extension`], so the legacy by-value vtable never grows.
 pub(crate) fn build_event_vtable(context: *mut c_void) -> EventHandlerCallbacks {
     EventHandlerCallbacks {
         context,

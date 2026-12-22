@@ -239,10 +239,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ) -> Option<u64> {
         self.status_needing_a_send(out_point).await?;
         let amount = {
-            let wm = self.core.wallet_manager.read().await;
-            self.core
-                .registered_info(&wm)
-                .and_then(|info| info.tracked_asset_locks.get(out_point))
+            let info = self.core.read_info().await.ok()?;
+            info.tracked_asset_locks
+                .get(out_point)
                 .map(|lock| lock.amount)
         }?;
         if self
@@ -493,6 +492,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::PendingOperationStore(..)
         | E::PendingOperationInProgress { .. }
         | E::EarlierOperationExecuted { .. }
+        | E::PendingOperationNotAbandoned { .. }
         | E::IdentityKeysNeedNewerSdkVersion { .. }
         | E::NewIdentityClassicalDashPayKeys { .. }
         | E::IdentityFundingBelowMinimum { .. }
@@ -509,6 +509,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::InvitationClaimedByThisWallet { .. }
         | E::InvitationAlreadyClaimed { .. }
         | E::InvitationKeysAlreadyRegistered { .. }
+        | E::InvitationVoucherTooSmall { .. }
         | E::InvitationNotReady(..)
         | E::Persistence(..)
         | E::ContactRequestNotFound(..)
@@ -590,6 +591,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::ShieldedSpendTooManyNotes { .. }
         | E::ShieldedWithdrawalAmountOutOfRange { .. }
         | E::WithdrawalAmountOutOfRange { .. }
+        | E::AddressFeeAboveLimit { .. }
         | E::NetworkProtocolVersionUnsupported { .. }
         | E::PlatformShieldCapacityExceeded { .. }
         | E::ShieldedBuildError(..)
@@ -608,7 +610,6 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::ShieldedSpendNotExecuted { .. }
         | E::MasternodeWithdrawalUnconfirmed { .. }
         | E::ShieldedSyncFailed(..)
-        | E::ShieldedSyncRestartFailed(..)
         | E::ShieldedTreeInconsistent { .. }
         | E::ShutdownIncomplete(..)
         | E::ShieldedTreeUpdateFailed(..)
@@ -627,7 +628,6 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::TokenBurnFromPoolNotPermitted { .. }
         | E::TokenShieldedInsufficientBalance { .. }
         | E::TokenShieldedPoolSpendPending { .. }
-        | E::ShieldedOperationInProgress
         | E::MasternodeVotingKeyNotInWallet { .. }
         | E::KeyExchangeNoShieldedFunds { .. }
         | E::KeyExchangeSigningKeyMissing { .. }
@@ -642,6 +642,8 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::KeyExchangeSigningKeyNotHeld { .. }
         | E::KeyExchangeShieldedBalanceNotKnown { .. }
         | E::KeyExchangeKeyNoLongerInForce { .. }
+        | E::KeyExchangeSigningTurnedOff { .. }
+        | E::KeyExchangeSigningCutOffStale { .. }
         | E::KeyExchangeNotSealed(..)
         | E::KeyExchangeSecretNotReopened { .. }
         | E::KeyExchangeSecretNotYetReopened { .. }

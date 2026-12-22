@@ -3,6 +3,10 @@
 use crate::address::queries::public_keys::{
     dash_sdk_address_public_key_map_free, DashSDKAddressPublicKeyMap,
 };
+use crate::subscription::{
+    dash_sdk_subscription_destroy, dash_sdk_subscription_event_free, DashSDKSubscriptionEvent,
+    DashSDKSubscriptionHandle,
+};
 use std::os::raw::{c_char, c_void};
 
 /// Opaque handle to an SDK instance
@@ -178,6 +182,10 @@ pub enum DashSDKResultDataType {
     IdentityCreateFromAddressesResult = 15,
     /// The public keys Platform addresses have stored (`DashSDKAddressPublicKeyMap`)
     AddressPublicKeyMap = 17,
+    /// Event subscription handle (`DashSDKSubscriptionHandle`)
+    ResultSubscriptionHandle = 18,
+    /// One outcome of an event subscription (`DashSDKSubscriptionEvent`)
+    SubscriptionEvent = 19,
 }
 
 /// Binary data container for results
@@ -580,6 +588,15 @@ impl DashSDKResult {
         DashSDKResult {
             data_type: DashSDKResultDataType::AddressPublicKeyMap,
             data: Box::into_raw(Box::new(map)) as *mut c_void,
+            error: std::ptr::null_mut(),
+        }
+    }
+
+    /// Create a success result with one outcome of an event subscription
+    pub fn success_subscription_event(event: DashSDKSubscriptionEvent) -> Self {
+        DashSDKResult {
+            data_type: DashSDKResultDataType::SubscriptionEvent,
+            data: Box::into_raw(Box::new(event)) as *mut c_void,
             error: std::ptr::null_mut(),
         }
     }
@@ -1513,6 +1530,14 @@ pub unsafe extern "C" fn dash_sdk_result_free(result: *mut DashSDKResult) {
 
             DashSDKResultDataType::AddressPublicKeyMap => {
                 dash_sdk_address_public_key_map_free(res.data as *mut DashSDKAddressPublicKeyMap);
+            }
+
+            DashSDKResultDataType::ResultSubscriptionHandle => {
+                dash_sdk_subscription_destroy(res.data as *mut DashSDKSubscriptionHandle);
+            }
+
+            DashSDKResultDataType::SubscriptionEvent => {
+                dash_sdk_subscription_event_free(res.data as *mut DashSDKSubscriptionEvent);
             }
         }
 

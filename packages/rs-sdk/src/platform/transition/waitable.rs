@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use super::broadcast::{convert_proof_result, BroadcastStateTransition};
 use super::broadcast_request::TransitionSubmission;
+use super::put_identity::identity_from_create_wait;
 use super::put_settings::PutSettings;
 use crate::platform::Fetch;
 use crate::Error;
@@ -210,8 +211,14 @@ impl TransitionSubmission<'_> {
         sdk: &Sdk,
         settings: Option<PutSettings>,
     ) -> Result<Identity, Error> {
-        match self.wait_for_execution::<Identity>(sdk, settings).await {
-            Ok((identity, _)) => Ok(identity),
+        // The affected state: from protocol version 16 the proof of a create holds the keys it
+        // names, which stand for the identity with or without the receipt that proves this
+        // create executed; any other result needs that proof ([`identity_from_create_wait`])
+        match self
+            .wait_for_outcome(sdk, StateTransitionProofGuarantee::AffectedState, settings)
+            .await
+        {
+            Ok(wait) => identity_from_create_wait(sdk, wait).await,
             // TODO: We need to refactor sdk Error to be able to retrieve gRPC error code and identify conflicts
             Err(Error::AlreadyExists(_)) => {
                 let identity_id = if let StateTransition::IdentityCreate(st) = self.transition {

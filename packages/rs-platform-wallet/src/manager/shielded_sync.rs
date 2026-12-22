@@ -3,19 +3,16 @@
 //! so there is no separate nullifier-sync pass.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::RwLock;
-use tokio::task::JoinError;
 use tokio_util::sync::CancellationToken;
 
 use dash_async::ThreadRegistry;
 
 use crate::error::PlatformWalletError;
 use crate::events::PlatformEventManager;
-#[cfg(test)]
-use crate::manager::sync_loop::PassPermit;
 use crate::manager::sync_loop::{
     start_sync_loop, sync_controls, Admission, SyncCoordinator, SyncLoop,
 };
@@ -39,9 +36,9 @@ pub enum WalletShieldedOutcome {
     /// Error message from a failed sync.
     Err(String),
     /// The pass found the local commitment tree inconsistent with the chain
-    /// (see [`PlatformWalletError::ShieldedTreeInconsistent`]). Resyncing
+    /// (see [`PlatformWalletError::ShieldedTreeInconsistent`]). Another pass
     /// cannot repair it; call
-    /// [`PlatformWalletManager::rebuild_shielded_tree`](crate::PlatformWalletManager::rebuild_shielded_tree).
+    /// [`PlatformWalletManager::resync_wallet`](crate::PlatformWalletManager::resync_wallet).
     TreeInconsistent {
         /// Number of leaves in the local tree after consuming the stream.
         local_leaf_count: u64,
@@ -92,19 +89,6 @@ impl ShieldedSyncPassSummary {
     }
 }
 
-/// Typed outcome of the blocking-pool task behind
-/// [`ShieldedSyncManager::restart_off_worker_unless_stopped_since`].
-fn restart_outcome(joined: Result<(), JoinError>) -> Result<(), PlatformWalletError> {
-    joined.map_err(|join_err| {
-        let cause = if join_err.is_panic() {
-            "the restart task panicked"
-        } else {
-            "the restart task was cancelled"
-        };
-        PlatformWalletError::ShieldedSyncRestartFailed(cause.to_string())
-    })
-}
-
 /// Periodic shielded sync coordinator.
 ///
 /// Holds a handle to the same `coordinator_slot` owned by
@@ -128,12 +112,6 @@ pub struct ShieldedSyncManager {
     event_manager: Arc<PlatformEventManager>,
     coordinator_slot: Arc<RwLock<Option<Arc<NetworkShieldedCoordinator>>>>,
     sync: SyncLoop,
-
-    /// Count of stop requests ([`stop`](Self::stop), [`quiesce`](Self::quiesce),
-    /// Clear). A pausing operation restarts the loop only if this is unchanged,
-    /// so a stop issued meanwhile wins. The lock also spans that check and the
-    /// restart, so no stop can slip between them.
-    stop_intents: Mutex<u64>,
     /// Parent of the cancellation token every pass runs under. The manager owns it rather than
     /// reusing the loop's registry token so a pass dispatched directly from a host thread
     /// (`sync_now(true)`, `sync_wallet`) is cancellable too: [`stop`](Self::stop) cancels the
@@ -156,7 +134,6 @@ impl ShieldedSyncManager {
                 registry,
                 DEFAULT_SYNC_INTERVAL_SECS,
             ),
-            stop_intents: Mutex::new(0),
             pass_cancel: std::sync::Mutex::new(CancellationToken::new()),
         }
     }
@@ -174,11 +151,9 @@ impl ShieldedSyncManager {
     /// already running is a no-op.
     pub fn start(self: Arc<Self>) {
         // The registry owns the whole lifecycle under one slot lock: it
-        // refuses the start if teardown has latched `closing` OR a
-        // `clear_shielded` holds this key's clearing latch (so no fresh pass
-        // can re-persist notes into the store the clear is about to wipe),
-        // installs the cancellation token, spawns the thread, and reaps any
-        // prior generation. No check-then-spawn gap to race.
+        // refuses the start if teardown has latched `closing`, installs the
+        // cancellation token, spawns the thread, and reaps any prior
+        // generation. No check-then-spawn gap to race.
         //
         // A `quiesce` that timed out latched the gate closed. The start
         // clears it if the wedged pass has since drained; otherwise the
@@ -190,11 +165,6 @@ impl ShieldedSyncManager {
     /// Stop the background sync loop and cancel the in-flight pass, if
     /// any. Returns immediately.
     pub fn stop(&self) {
-        self.record_stop_intent();
-        self.cancel_loop();
-    }
-
-    fn cancel_loop(&self) {
         let previous = {
             let mut parent = self
                 .pass_cancel
@@ -206,86 +176,8 @@ impl ShieldedSyncManager {
         self.sync.cancel_loop();
     }
 
-    fn lock_stop_intents(&self) -> MutexGuard<'_, u64> {
-        self.stop_intents
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Record that the host wants background sync stopped, so a pausing
-    /// operation in flight does not restart it.
-    fn record_stop_intent(&self) {
-        let mut intents = self.lock_stop_intents();
-        *intents = intents.wrapping_add(1);
-    }
-
-    /// Current stop-request count, for [`restart_unless_stopped_since`](Self::restart_unless_stopped_since).
-    pub(crate) fn stop_intents(&self) -> u64 {
-        *self.lock_stop_intents()
-    }
-
-    /// [`start`](Self::start) the loop unless a stop was requested after
-    /// `stop_intents` was read, or the gate is stuck closed: a loop started
-    /// then would report running while every pass bails. Blocks briefly like
-    /// `start`.
-    ///
-    /// Lock order: `stop_intents`, then the gate's bookkeeping. Nothing takes
-    /// them the other way round. A latching drain that begins after the check
-    /// cancels the loop this starts.
-    pub(crate) fn restart_unless_stopped_since(self: &Arc<Self>, stop_intents: u64) {
-        let intents = self.lock_stop_intents();
-        if *intents != stop_intents {
-            return;
-        }
-        if self.sync.admission_stuck_closed() {
-            tracing::warn!(
-                "shielded sync gate is latched or sealed; leaving the background loop stopped"
-            );
-            return;
-        }
-        Arc::clone(self).start();
-    }
-
-    /// [`restart_unless_stopped_since`](Self::restart_unless_stopped_since) on
-    /// the blocking pool, because `start` can spin for the registry's reap
-    /// backstop and must not occupy an async worker.
-    pub(crate) async fn restart_off_worker_unless_stopped_since(
-        self: &Arc<Self>,
-        stop_intents: u64,
-    ) -> Result<(), PlatformWalletError> {
-        let this = Arc::clone(self);
-        let restart =
-            tokio::task::spawn_blocking(move || this.restart_unless_stopped_since(stop_intents));
-        restart_outcome(restart.await)
-    }
-
-    #[must_use = "None means the pass did NOT drain; the caller must fail closed"]
-    pub(crate) async fn quiesce_held(&self) -> Option<QuiesceGuard<'_>> {
-        self.quiesce_held_within(COORDINATOR_DRAIN_BUDGET).await
-    }
-
     pub(crate) async fn quiesce_held_within(&self, budget: Duration) -> Option<QuiesceGuard<'_>> {
         self.sync.drain(|| self.stop(), budget).await
-    }
-
-    /// Pause for a rebuild. A timeout releases this hold without latching
-    /// admission because the caller leaves the store intact and resumes sync.
-    pub(crate) async fn quiesce_held_releasing_within(
-        &self,
-        budget: Duration,
-    ) -> Option<QuiesceGuard<'_>> {
-        self.sync
-            .drain_releasing(|| self.cancel_loop(), budget)
-            .await
-    }
-
-    /// Occupy the pass slot as a wedged pass would, until the permit drops.
-    #[cfg(test)]
-    pub(crate) fn hold_sync_slot(&self) -> PassPermit<'_> {
-        let Admission::Admitted(permit) = self.sync.admit() else {
-            panic!("a pass already holds the slot or admission is closed");
-        };
-        permit
     }
 
     /// [`quiesce_within`](Self::quiesce_within) that **seals** the gate:
@@ -353,7 +245,7 @@ impl ShieldedSyncManager {
         &self,
         wallet_id: &WalletId,
         force: bool,
-    ) -> Result<Option<ShieldedSyncSummary>, crate::error::PlatformWalletError> {
+    ) -> Result<Option<ShieldedSyncSummary>, PlatformWalletError> {
         let pass_cancel = self.pass_token();
         let coordinator_snapshot: Option<Arc<NetworkShieldedCoordinator>> = {
             let slot = self.coordinator_slot.read().await;
@@ -419,49 +311,6 @@ impl std::fmt::Debug for ShieldedSyncManager {
             .field("interval_secs", &self.interval().as_secs())
             .field("last_sync_unix", &self.last_sync_unix_seconds())
             .finish()
-    }
-}
-
-#[cfg(test)]
-mod restart_outcome_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn should_report_a_typed_error_when_the_restart_task_panics() {
-        let joined = tokio::task::spawn_blocking(|| panic!("restart")).await;
-
-        let outcome = restart_outcome(joined);
-
-        assert!(
-            matches!(
-                &outcome,
-                Err(PlatformWalletError::ShieldedSyncRestartFailed(cause)) if cause.contains("panicked")
-            ),
-            "{outcome:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn should_report_a_typed_error_when_the_restart_task_is_cancelled() {
-        let task = tokio::spawn(std::future::pending::<()>());
-        task.abort();
-
-        let outcome = restart_outcome(task.await);
-
-        assert!(
-            matches!(
-                &outcome,
-                Err(PlatformWalletError::ShieldedSyncRestartFailed(cause)) if cause.contains("cancelled")
-            ),
-            "{outcome:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn should_report_success_when_the_restart_task_completes() {
-        let joined = tokio::task::spawn_blocking(|| {}).await;
-
-        assert!(restart_outcome(joined).is_ok());
     }
 }
 

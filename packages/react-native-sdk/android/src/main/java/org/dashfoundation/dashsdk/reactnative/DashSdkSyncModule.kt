@@ -102,6 +102,13 @@ class DashSdkSyncModule(reactContext: ReactApplicationContext) : NativeDashSdkSy
             null
         }
 
+    /** `PlatformWalletManager.resyncWallet(walletId)`. */
+    override fun resyncWallet(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
+        val wallet = walletIdBytes(walletId)
+        syncManager(managerId).resyncWallet(wallet)
+        null
+    }
+
     /** `PlatformWalletManager.addressBanInfo()`, its JSON array as `NativeAddressBanInfo[]`. */
     override fun addressBanInfo(managerId: String?, promise: Promise) = calls.run(promise) {
         array(SyncResults.banInfo(syncManager(managerId).addressBanInfo()))
@@ -134,6 +141,32 @@ class DashSdkSyncModule(reactContext: ReactApplicationContext) : NativeDashSdkSy
     /** `PlatformWalletManager.syncPlatformAddressNow()`: the pass's id, `"0"` when none ran. */
     override fun syncPlatformAddressNow(managerId: String?, promise: Promise) = calls.run(promise) {
         Marshal.decimal(syncManager(managerId).syncPlatformAddressNow())
+    }
+
+    // ── State transition watch ─────────────────────────────────────────
+
+    /** `PlatformWalletManager.isStateTransitionWatchRunning()`. */
+    override fun isStateTransitionWatchRunning(managerId: String?, promise: Promise) = calls.run(promise) {
+        syncManager(managerId).isStateTransitionWatchRunning()
+    }
+
+    /** `PlatformWalletManager.isStateTransitionWatchStreaming()`. */
+    override fun isStateTransitionWatchStreaming(managerId: String?, promise: Promise) = calls.run(promise) {
+        syncManager(managerId).isStateTransitionWatchStreaming()
+    }
+
+    /** `PlatformWalletManager.setStreamPlatformAddresses(enabled)`. */
+    override fun setStreamPlatformAddresses(managerId: String?, enabled: Boolean?, promise: Promise) =
+        calls.run(promise) {
+            Marshal.present(managerId, "managerId")
+            val on = Marshal.present(enabled, "enabled")
+            syncManager(managerId).setStreamPlatformAddresses(on)
+            null
+        }
+
+    /** `PlatformWalletManager.streamsPlatformAddresses()`. */
+    override fun streamsPlatformAddresses(managerId: String?, promise: Promise) = calls.run(promise) {
+        syncManager(managerId).streamsPlatformAddresses()
     }
 
     /** `PlatformWalletManager.resetPlatformAddressSyncState()`; no stored row is changed. */
@@ -184,12 +217,6 @@ class DashSdkSyncModule(reactContext: ReactApplicationContext) : NativeDashSdkSy
     /** `PlatformWalletManager.lastShieldedSyncUnixSeconds()`. */
     override fun lastShieldedSyncUnixSeconds(managerId: String?, promise: Promise) = calls.run(promise) {
         Marshal.decimal(syncManager(managerId).lastShieldedSyncUnixSeconds())
-    }
-
-    /** `PlatformWalletManager.clearShieldedStorage()`; no stored row is removed. */
-    override fun clearShielded(managerId: String?, promise: Promise) = calls.run(promise) {
-        syncManager(managerId).clearShieldedStorage()
-        null
     }
 
     // ── Masternodes ────────────────────────────────────────────────────

@@ -25,8 +25,7 @@ impl IdentityWallet {
         &self,
         identity_id: &Identifier,
     ) -> WalletResult<Identity> {
-        let manager = self.core.wallet_manager.read().await;
-        let info = self.core.registered_info(&manager).ok_or_else(|| {
+        let info = self.core.ledger().read().await.map_err(|_| {
             PlatformWalletError::WalletNotFound(
                 "Wallet info not found in wallet manager".to_string(),
             )
@@ -43,8 +42,7 @@ impl IdentityWallet {
         balance: Credits,
         metadata: ResponseMetadata,
     ) -> WalletResult<Credits> {
-        let mut manager = self.core.wallet_manager.write().await;
-        let info = self.core.registered_info_mut(&mut manager).ok_or_else(|| {
+        let mut info = self.core.ledger().write().await.map_err(|_| {
             PlatformWalletError::WalletNotFound(
                 "Wallet info not found in wallet manager".to_string(),
             )
@@ -156,8 +154,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     }
 
     async fn ensure_wallet_identity(&self, identity_id: &Identifier) -> WalletResult<()> {
-        let wm = self.core.wallet_manager.read().await;
-        let info = self.core.registered_info(&wm).ok_or_else(|| {
+        let info = self.core.ledger().read().await.map_err(|_| {
             PlatformWalletError::WalletNotFound("Wallet info not found".to_string())
         })?;
         info.identity_manager
@@ -185,8 +182,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         balance: Credits,
         metadata: ResponseMetadata,
     ) -> WalletResult<Credits> {
-        let mut wm = self.core.wallet_manager.write().await;
-        let info = self.core.registered_info_mut(&mut wm).ok_or_else(|| {
+        let mut info = self.core.ledger().write().await.map_err(|_| {
             PlatformWalletError::WalletNotFound("Wallet info not found".to_string())
         })?;
         let managed = info
@@ -215,8 +211,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let Some(balance) = owner_balance else {
             return;
         };
-        let mut wm = self.core.wallet_manager.write().await;
-        let Some(managed) = self.core.registered_info_mut(&mut wm).and_then(|info| {
+        let mut state = self.core.ledger().write().await;
+        let Some(managed) = state.as_mut().ok().and_then(|info| {
             info.identity_manager
                 .wallet_identity_mut(&self.core.wallet_id, owner_id)
         }) else {

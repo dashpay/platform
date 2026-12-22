@@ -17,14 +17,16 @@ use dpp::bls::{PublicKey as BlsPublicKey, SecretKey as BlsSecretKey};
 use dpp::ed25519_dalek::SigningKey;
 use dpp::identifier::MasternodeIdentifiers;
 use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::{Identity, Purpose};
+use dpp::identity::Identity;
 use dpp::prelude::Identifier;
 use zeroize::Zeroizing;
 
 use super::list::{find_in_summaries, MasternodeListQuery, MasternodeListSummary};
 use super::record::MasternodeRecord;
 use crate::spv::SpvRuntime;
+use crate::wallet::identity::network::{
+    select_owner_withdrawal_key, select_transfer_withdrawal_key,
+};
 use crate::wallet::platform_wallet::WalletId;
 
 /// A private key's job on a masternode. The discriminants are the FFI wire values and line up with
@@ -564,36 +566,24 @@ pub fn platform_roles_from_identity(
     let mut wire = id_bytes;
     wire.reverse();
 
+    let keys = identity.public_keys().values();
+    let payout = select_transfer_withdrawal_key(keys.clone(), key_id).is_some();
     if let Some(summary) = summaries.iter().find(|s| s.pro_tx_hash == wire) {
-        let mut roles = BTreeSet::new();
-        for key in identity.public_keys().values() {
-            if key.data().as_slice() != key_id {
-                continue;
-            }
-            match key.purpose() {
-                Purpose::OWNER => {
-                    roles.insert(MasternodeKeyRole::Owner);
-                }
-                Purpose::TRANSFER => {
-                    roles.insert(MasternodeKeyRole::OwnerPayout);
-                }
-                _ => {}
-            }
-        }
-        return roles
-            .into_iter()
-            .map(|role| PlatformKeyRole {
-                pro_tx_hash: summary.pro_tx_hash,
-                role,
-            })
-            .collect();
+        let owner = select_owner_withdrawal_key(keys, key_id).is_some();
+        return [
+            owner.then_some(MasternodeKeyRole::Owner),
+            payout.then_some(MasternodeKeyRole::OwnerPayout),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|role| PlatformKeyRole {
+            pro_tx_hash: summary.pro_tx_hash,
+            role,
+        })
+        .collect();
     }
 
-    if !identity
-        .public_keys()
-        .values()
-        .any(|k| k.data().as_slice() == key_id && k.purpose() == Purpose::TRANSFER)
-    {
+    if !payout {
         return Vec::new();
     }
     let id = identity.id();

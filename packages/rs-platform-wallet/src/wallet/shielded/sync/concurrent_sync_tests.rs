@@ -225,7 +225,7 @@ async fn should_reject_duplicated_commitments_after_sync() {
     assert_eq!(
         store.read().await.tree_size().unwrap(),
         5,
-        "detection must not rebuild automatically"
+        "detection must leave the tree as it is"
     );
 }
 

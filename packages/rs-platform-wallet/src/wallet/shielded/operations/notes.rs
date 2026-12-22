@@ -100,7 +100,7 @@ pub(super) async fn extract_spends_and_recorded_anchor<S: ShieldedStore>(
         .map(|(spends, anchor)| (spends, anchor, height))
 }
 
-pub(super) fn select_recorded_spends<S: ShieldedStore>(
+pub(in crate::wallet::shielded) fn select_recorded_spends<S: ShieldedStore>(
     store: &S,
     notes: &[ShieldedNote],
     recorded: &HashSet<[u8; 32]>,

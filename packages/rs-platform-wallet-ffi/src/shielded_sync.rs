@@ -11,7 +11,6 @@
 use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use platform_wallet::wallet::shielded::{
@@ -154,7 +153,7 @@ unsafe fn local_shielded_balance_snapshot_with_budget(
     let (wallet, coordinator) = unwrap_option_or_return!(lookup);
     // Only the owned Arcs cross this wait. Holding the global registry's read
     // guard while the store lock is held elsewhere (a sync pass's append
-    // slice or commit, a restore, Clear) can block an unrelated writer,
+    // slice or commit, a restore) can block an unrelated writer,
     // which then blocks the stop lookup behind it on the fair registry lock.
     let result = runtime().block_on(async {
         // A missing wallet is an API error, not a legitimate unbound state.
@@ -171,7 +170,7 @@ unsafe fn local_shielded_balance_snapshot_with_budget(
             return Ok(ShieldedLocalBalanceState::Unbound);
         };
         // Keep the wallet alive until the read completes. Coordinator
-        // lifecycle locking serializes removal/Clear against its snapshot.
+        // lifecycle locking serializes removal against its snapshot.
         tokio::time::timeout(
             wait_budget,
             coordinator.local_balance_snapshot(wallet.wallet_id()),
@@ -227,9 +226,7 @@ pub unsafe extern "C" fn platform_wallet_manager_local_shielded_balance_snapshot
 // Shielded sync coordinator FFI
 // ---------------------------------------------------------------------------
 
-/// Start the shielded sync manager in the background. After a stop whose
-/// drain timed out, passes bail while the timed-out pass still runs; the latch
-/// clears on its own once that pass releases the sync slot.
+/// Start the shielded sync manager in the background.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_manager_shielded_sync_start(
     handle: Handle,
@@ -290,8 +287,7 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_sync_stop(
     PlatformWalletFFIResult::ok()
 }
 
-/// Whether the shielded sync background loop is running. A running loop can
-/// still be doing no work: see `platform_wallet_manager_shielded_sync_start`.
+/// Whether the shielded sync background loop is running.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_manager_shielded_sync_is_running(
     handle: Handle,
@@ -719,208 +715,6 @@ pub unsafe extern "C" fn platform_wallet_manager_configure_shielded(
 }
 
 // ---------------------------------------------------------------------------
-// Clear shielded state (Rust side)
-// ---------------------------------------------------------------------------
-
-/// Reset the Rust-side shielded state on this manager: stop the
-/// background sync loop, drop every wallet registration on the
-/// network-scoped coordinator, and reset the caught-up cooldown
-/// stamp.
-///
-/// The SQLite commitment-tree file stays on disk but its contents
-/// are reset to empty — Clear semantics are "wipe my shielded
-/// state and cold-resync from index 0 on the shared tree". The
-/// host is responsible for wiping its own per-wallet persistence
-/// layer (e.g. SwiftData rows) since Rust can't reach into iOS /
-/// Android persistence; after that, the next
-/// [`platform_wallet_manager_bind_shielded`] call repopulates the
-/// coordinator's registries and the next sync pass re-saves notes
-/// via the changeset path.
-///
-/// Returns `ErrorWalletOperation` if the Rust-side store reset
-/// fails. The host **must** check this before wiping its own
-/// persistence: a silent failure would leave the shared tree
-/// populated while the host drops its rows, and the next cold
-/// resync would gate-skip every re-downloaded position against the
-/// stale tree size. An error does not prove the tree is unchanged: a reset
-/// whose post-commit durability checkpoint failed or was busy has taken effect
-/// and the tree is empty. Keep the rows and retry; a retry just resets again.
-///
-/// Errors with `ErrorWalletOperation` when no shielded coordinator is
-/// installed on this manager (the sync-loop stop still runs unconditionally
-/// first). A Clear is only reachable behind a bound, shielded-enabled host
-/// surface, so a missing coordinator means `configure_shielded` never ran on
-/// THIS manager instance — a wiring fault that must surface (and make the host
-/// fail closed) rather than report a phantom success while the on-disk tree is
-/// left untouched.
-///
-/// Returns `ErrorShieldedOperationInProgress` (84) at once, without waiting,
-/// while a shielded operation is in flight (a bind, an account being added, a
-/// token pool transfer or unshield, a DashPay profile write or a tip address
-/// preparation, or another Clear). Nothing was changed: the sync loop keeps
-/// running and no registration, note or tree leaf was touched, so the host
-/// **must not** wipe its own rows. Call again once the operation has
-/// finished.
-#[no_mangle]
-pub unsafe extern "C" fn platform_wallet_manager_shielded_clear(
-    handle: Handle,
-) -> PlatformWalletFFIResult {
-    let option = PLATFORM_WALLET_MANAGER_STORAGE.with_item(handle, |manager| {
-        // Single library call: `clear_shielded` quiesces the sync
-        // manager (cancel + drain the in-flight pass, incl. persister
-        // fan-out, so nothing re-persists after Clear) and then clears
-        // the coordinator registries + resets the shared store. Keeping
-        // the quiesce+clear sequencing in the library (not stitched
-        // here) follows the FFI's "resolve handle, call one function,
-        // marshal result" contract.
-        runtime().block_on(manager.clear_shielded())
-    });
-    let result = unwrap_option_or_return!(option);
-    if let Err(e) = result {
-        return map_clear_error(e);
-    }
-    PlatformWalletFFIResult::ok()
-}
-
-/// The result [`platform_wallet_manager_shielded_clear`] reports a failed
-/// Clear with.
-///
-/// Two failures keep their own code, because a host acts on each
-/// differently from a store failure. A drain that did not complete
-/// (`ErrorShutdownIncomplete`) means callback-capable work may still be
-/// running, so the host keeps its callback context alive instead of only
-/// retrying the wipe. A Clear refused while a shielded operation is in flight
-/// (`ErrorShieldedOperationInProgress`) changed nothing, so the host keeps
-/// everything as it was and offers the Clear again. Every other failure
-/// keeps the generic mapping.
-fn map_clear_error(error: PlatformWalletError) -> PlatformWalletFFIResult {
-    if matches!(
-        error,
-        PlatformWalletError::ShutdownIncomplete(_)
-            | PlatformWalletError::ShieldedOperationInProgress
-    ) {
-        return PlatformWalletFFIResult::from(error);
-    }
-    map_shielded_error(error, "clear_shielded")
-}
-
-// ---------------------------------------------------------------------------
-// Ordinary shielded accounts
-// ---------------------------------------------------------------------------
-
-/// Read the ordinary (non-identity) shielded accounts bound on `wallet_id`,
-/// in ascending order: the list a host passes to
-/// [`platform_wallet_manager_bind_shielded`] to bind the wallet again after
-/// [`platform_wallet_manager_shielded_clear`]. A Clear drops the
-/// coordinator's registration, not the keys the wallet handle holds, so the
-/// accounts read here are the ones bound before it. Identity accounts are
-/// left out: a bind adds them itself and refuses them from a host.
-///
-/// On success up to `accounts_capacity` entries are written to
-/// `out_accounts` and their number to `*out_count`. A wallet never bound on
-/// this manager reports `*out_count = 0`. A bind accepts at most 64
-/// accounts, so a 64-entry buffer always holds the list of a wallet bound
-/// through this FFI. A list longer than `accounts_capacity` returns
-/// `ErrorInvalidParameter` naming both numbers and writes nothing. An unknown
-/// wallet returns `ErrorWalletOperation` and leaves both outputs untouched.
-///
-/// # Safety
-/// - `wallet_id_bytes` must point at 32 readable bytes.
-/// - `out_accounts` must point at `accounts_capacity` writable `u32`s.
-/// - `out_count` must be writable.
-#[no_mangle]
-pub unsafe extern "C" fn platform_wallet_manager_shielded_ordinary_accounts(
-    handle: Handle,
-    wallet_id_bytes: *const u8,
-    out_accounts: *mut u32,
-    accounts_capacity: usize,
-    out_count: *mut usize,
-) -> PlatformWalletFFIResult {
-    check_ptr!(wallet_id_bytes);
-    check_ptr!(out_accounts);
-    check_ptr!(out_count);
-
-    let mut wallet_id = [0u8; 32];
-    std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
-
-    let option = PLATFORM_WALLET_MANAGER_STORAGE.with_item(handle, |manager| {
-        runtime().block_on(async {
-            match manager.get_wallet(&wallet_id).await {
-                Some(wallet) => Some(wallet.shielded_ordinary_account_indices().await),
-                None => None,
-            }
-        })
-    });
-    let Some(accounts) = unwrap_option_or_return!(option) else {
-        return PlatformWalletFFIResult::err(
-            PlatformWalletFFIResultCode::ErrorWalletOperation,
-            format!("wallet not found: {}", hex::encode(wallet_id)),
-        );
-    };
-    if accounts.len() > accounts_capacity {
-        return PlatformWalletFFIResult::err(
-            PlatformWalletFFIResultCode::ErrorInvalidParameter,
-            format!(
-                "the wallet has {} ordinary shielded accounts, more than the buffer's capacity of {accounts_capacity}",
-                accounts.len()
-            ),
-        );
-    }
-    std::ptr::copy_nonoverlapping(accounts.as_ptr(), out_accounts, accounts.len());
-    *out_count = accounts.len();
-    PlatformWalletFFIResult::ok()
-}
-
-// ---------------------------------------------------------------------------
-// Rebuild the shielded commitment tree
-// ---------------------------------------------------------------------------
-
-/// Repair an inconsistent shielded commitment tree
-/// (`ErrorShieldedTreeInconsistent`): empty the tree and rewind scan
-/// cursors so the next sync rescans the whole pool. Notes, spent status
-/// and wallet registrations are kept, so the host keeps its own rows.
-///
-/// Background shielded sync is paused for the reset and restarted if it
-/// was running; on success the host needs no follow-up call. The rescan
-/// downloads and trial-decrypts the entire pool. Concurrent rebuilds run one
-/// at a time, so a second caller also waits for the first to finish.
-///
-/// Returns `ErrorShutdownIncomplete` if an in-flight pass did not drain
-/// (nothing was reset; retry once sync is idle). If an earlier stop's drain
-/// had also timed out, the rebuild does not restart the loop: start it after
-/// the retry succeeds.
-///
-/// Returns `ErrorShieldedOperationInProgress` if an admitted shielded
-/// operation prevents the reset. Retry when that operation finishes.
-///
-/// Returns `ErrorWalletOperation` if no shielded coordinator is configured,
-/// or the reset fails, or the restart task dies after a successful reset. A
-/// reset whose post-commit durability checkpoint failed or was busy has taken
-/// effect; a retry just resets again.
-#[no_mangle]
-pub unsafe extern "C" fn platform_wallet_manager_shielded_rebuild_tree(
-    handle: Handle,
-) -> PlatformWalletFFIResult {
-    let lookup = PLATFORM_WALLET_MANAGER_STORAGE.with_item(handle, |entry| {
-        // Destroy cannot take the write lease until it removes this entry.
-        (
-            Arc::clone(&entry.manager),
-            Arc::clone(&entry.rebuilds).try_read_owned(),
-        )
-    });
-    let (manager, lease) = unwrap_option_or_return!(lookup);
-    let Ok(_lease) = lease else {
-        return PlatformWalletError::ShieldedOperationInProgress.into();
-    };
-    match runtime().block_on(manager.rebuild_shielded_tree()) {
-        Ok(()) => PlatformWalletFFIResult::ok(),
-        Err(e @ PlatformWalletError::ShutdownIncomplete(_))
-        | Err(e @ PlatformWalletError::ShieldedOperationInProgress) => e.into(),
-        Err(e) => map_shielded_error(e, "rebuild_shielded_tree"),
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Default Orchard payment address
 // ---------------------------------------------------------------------------
 
@@ -1183,7 +977,7 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_sync_wallet(
 
 /// Recovery errors must remain typed when opening, binding or syncing durable state,
 /// just as they do when submitting or explicitly abandoning a payment. So must an
-/// inconsistent tree, which only a rebuild repairs.
+/// inconsistent tree, which only a resync repairs.
 pub(crate) fn map_shielded_error(
     error: PlatformWalletError,
     operation: &str,
@@ -1233,36 +1027,6 @@ mod sync_result_tests {
 #[cfg(test)]
 mod recovery_error_tests {
     use super::*;
-
-    /// The exported Clear reports a refusal during a shielded operation and
-    /// an incomplete drain by their own codes, and any other failure as a
-    /// wallet operation failure. Flattening the refusal to the generic code
-    /// would lose the typed retry outcome in Swift and Kotlin.
-    #[test]
-    fn should_keep_the_typed_codes_of_a_refused_and_an_undrained_clear() {
-        for (error, expected, raw) in [
-            (
-                PlatformWalletError::ShieldedOperationInProgress,
-                PlatformWalletFFIResultCode::ErrorShieldedOperationInProgress,
-                84,
-            ),
-            (
-                PlatformWalletError::ShutdownIncomplete("a pass did not drain".into()),
-                PlatformWalletFFIResultCode::ErrorShutdownIncomplete,
-                27,
-            ),
-            (
-                PlatformWalletError::ShieldedStoreError("purge failed".into()),
-                PlatformWalletFFIResultCode::ErrorWalletOperation,
-                6,
-            ),
-        ] {
-            let mut result = map_clear_error(error);
-            assert_eq!(result.code, expected);
-            assert_eq!(result.code as u32, raw);
-            unsafe { platform_wallet_ffi_result_free(&mut result) };
-        }
-    }
 
     #[test]
     fn should_preserve_recovery_errors_when_configuring_binding_or_syncing() {
@@ -1339,7 +1103,7 @@ mod local_balance_tests {
     use std::task::Poll;
     use std::time::Instant;
 
-    pub(super) fn bound_manager() -> (
+    fn bound_manager() -> (
         Handle,
         [u8; 32],
         Arc<platform_wallet::wallet::shielded::NetworkShieldedCoordinator>,
@@ -1686,130 +1450,6 @@ mod local_balance_tests {
         assert!(ffi.accounts.is_null());
         assert_eq!(ffi.accounts_count, 0);
         unsafe { crate::platform_wallet_ffi_result_free(&mut result) };
-    }
-}
-
-#[cfg(test)]
-mod rebuild_tree_tests {
-    use super::local_balance_tests::bound_manager;
-    use super::*;
-    use platform_wallet::wallet::shielded::ShieldedStore;
-    use std::sync::mpsc;
-    use std::time::Instant;
-
-    #[test]
-    fn should_reject_rebuild_on_an_invalid_handle() {
-        let mut result = unsafe { platform_wallet_manager_shielded_rebuild_tree(NULL_HANDLE) };
-        assert_eq!(result.code, PlatformWalletFFIResultCode::NotFound);
-        unsafe { crate::platform_wallet_ffi_result_free(&mut result) };
-    }
-
-    #[test]
-    fn should_allow_a_queued_registry_writer_and_stop_during_rebuild() {
-        fn wait_for(condition: impl Fn() -> bool) -> bool {
-            let deadline = Instant::now() + Duration::from_secs(3);
-            while Instant::now() < deadline {
-                if condition() {
-                    return true;
-                }
-                std::thread::yield_now();
-            }
-            false
-        }
-
-        fn call(
-            handle: Handle,
-            f: unsafe extern "C" fn(Handle) -> PlatformWalletFFIResult,
-        ) -> PlatformWalletFFIResultCode {
-            let mut result = unsafe { f(handle) };
-            let code = result.code;
-            unsafe { crate::platform_wallet_ffi_result_free(&mut result) };
-            code
-        }
-
-        let (handle, _, coordinator, path) = bound_manager();
-        let unrelated =
-            PLATFORM_WALLET_MANAGER_STORAGE.insert(crate::test_fixtures::mock_manager());
-        let store = runtime().block_on(coordinator.store().read());
-        let rebuild =
-            std::thread::spawn(move || call(handle, platform_wallet_manager_shielded_rebuild_tree));
-        let parked = wait_for(|| coordinator.store().try_read().is_err());
-        let registry_reader = PLATFORM_WALLET_MANAGER_STORAGE.get(handle).unwrap();
-        let writer = std::thread::spawn(move || {
-            call(unrelated, crate::manager::platform_wallet_manager_destroy)
-        });
-        let writer_queued = wait_for(|| PLATFORM_WALLET_MANAGER_STORAGE.try_read_refused());
-        let (send, receive) = mpsc::channel();
-        let stop = std::thread::spawn(move || {
-            send.send(call(handle, platform_wallet_manager_shielded_sync_stop))
-                .unwrap();
-        });
-        drop(registry_reader);
-        let stopped = receive.recv_timeout(Duration::from_secs(3));
-        drop(store);
-        assert_eq!(writer.join().unwrap(), PlatformWalletFFIResultCode::Success);
-        stop.join().unwrap();
-        let rebuilt = rebuild.join().unwrap();
-        call(handle, crate::manager::platform_wallet_manager_destroy);
-        drop(coordinator);
-        std::fs::remove_file(path).unwrap();
-
-        assert!(parked && writer_queued);
-        assert_eq!(stopped, Ok(PlatformWalletFFIResultCode::Success));
-        assert_eq!(rebuilt, PlatformWalletFFIResultCode::Success);
-    }
-
-    /// The export reaches the manager's rebuild: the tree empties, the
-    /// registration survives, and background sync is running again.
-    #[test]
-    fn should_rebuild_tree_keep_registration_and_restore_background_sync() {
-        let (handle, wallet_id, coordinator, path) = bound_manager();
-        runtime().block_on(async {
-            coordinator
-                .store()
-                .write()
-                .await
-                .append_commitment(&[7; 32], true)
-                .expect("append leaf");
-        });
-        let mut start = unsafe { platform_wallet_manager_shielded_sync_start(handle) };
-        assert_eq!(start.code, PlatformWalletFFIResultCode::Success);
-
-        let mut result = unsafe { platform_wallet_manager_shielded_rebuild_tree(handle) };
-        let code = result.code;
-
-        let mut running = false;
-        let mut is_running =
-            unsafe { platform_wallet_manager_shielded_sync_is_running(handle, &mut running) };
-        let (tree_size, registered) = runtime().block_on(async {
-            (
-                coordinator
-                    .store()
-                    .read()
-                    .await
-                    .tree_size()
-                    .expect("tree size"),
-                coordinator
-                    .registered_subwallets()
-                    .await
-                    .iter()
-                    .any(|id| id.wallet_id == wallet_id),
-            )
-        });
-        unsafe {
-            crate::platform_wallet_ffi_result_free(&mut start);
-            crate::platform_wallet_ffi_result_free(&mut result);
-            crate::platform_wallet_ffi_result_free(&mut is_running);
-            let mut destroy = crate::manager::platform_wallet_manager_destroy(handle);
-            crate::platform_wallet_ffi_result_free(&mut destroy);
-        }
-        drop(coordinator);
-        std::fs::remove_file(path).expect("remove test store");
-
-        assert_eq!(code, PlatformWalletFFIResultCode::Success);
-        assert_eq!(tree_size, 0, "rebuild must empty the commitment tree");
-        assert!(registered, "rebuild must keep wallet registrations");
-        assert!(running, "rebuild must restore the running background sync");
     }
 }
 
@@ -2535,104 +2175,5 @@ mod identity_account_tests {
         assert_eq!(r.code, PlatformWalletFFIResultCode::ErrorNullPointer);
         assert_eq!(out_address, [0u8; 43]);
         unsafe { platform_wallet_ffi_result_free(&mut r) };
-    }
-
-    /// Bind `accounts` on `wallet_id` through the exported bind.
-    fn bind_through_the_export(handle: Handle, wallet_id: &[u8; 32], accounts: &[u32]) {
-        let (_vtable, mut resolver) = test_resolver();
-        let mut r = unsafe {
-            platform_wallet_manager_bind_shielded(
-                handle,
-                wallet_id.as_ptr(),
-                &mut resolver,
-                accounts.as_ptr(),
-                accounts.len(),
-            )
-        };
-        assert_eq!(r.code, PlatformWalletFFIResultCode::Success);
-        unsafe { platform_wallet_ffi_result_free(&mut r) };
-    }
-
-    /// Read the ordinary accounts into a 64-entry buffer, the size a host
-    /// passes, prefilled with a sentinel so untouched entries show.
-    fn ordinary_accounts(
-        handle: Handle,
-        wallet_id: &[u8; 32],
-        capacity: usize,
-    ) -> (PlatformWalletFFIResult, [u32; 64], usize) {
-        let mut out_accounts = [u32::MAX; 64];
-        let mut out_count = usize::MAX;
-        let r = unsafe {
-            platform_wallet_manager_shielded_ordinary_accounts(
-                handle,
-                wallet_id.as_ptr(),
-                out_accounts.as_mut_ptr(),
-                capacity,
-                &mut out_count,
-            )
-        };
-        (r, out_accounts, out_count)
-    }
-
-    /// A Clear drops the registration, not the keys the wallet handle holds,
-    /// so the export still reports the accounts bound before it, which the
-    /// host then passes back to the bind.
-    #[test]
-    fn should_return_the_ordinary_accounts_after_clear_through_the_export() {
-        let (handle, wallet_id, path) = configured_manager();
-        bind_through_the_export(handle, &wallet_id, &[2, 1]);
-
-        let mut cleared = unsafe { platform_wallet_manager_shielded_clear(handle) };
-        assert_eq!(cleared.code, PlatformWalletFFIResultCode::Success);
-        unsafe { platform_wallet_ffi_result_free(&mut cleared) };
-
-        let (mut r, out_accounts, out_count) = ordinary_accounts(handle, &wallet_id, 64);
-        assert_eq!(r.code, PlatformWalletFFIResultCode::Success);
-        assert_eq!(&out_accounts[..out_count], &[1, 2]);
-        unsafe { platform_wallet_ffi_result_free(&mut r) };
-        destroy_manager(handle, path);
-    }
-
-    #[test]
-    fn should_return_no_accounts_for_an_unbound_wallet() {
-        let (handle, wallet_id, path) = configured_manager();
-        let (mut r, out_accounts, out_count) = ordinary_accounts(handle, &wallet_id, 64);
-        assert_eq!(r.code, PlatformWalletFFIResultCode::Success);
-        assert_eq!(out_count, 0);
-        assert_eq!(out_accounts, [u32::MAX; 64]);
-        unsafe { platform_wallet_ffi_result_free(&mut r) };
-        destroy_manager(handle, path);
-    }
-
-    #[test]
-    fn should_refuse_an_unknown_wallet() {
-        let (handle, _wallet_id, path) = configured_manager();
-        let (mut r, out_accounts, out_count) = ordinary_accounts(handle, &[0x77u8; 32], 64);
-        assert_eq!(r.code, PlatformWalletFFIResultCode::ErrorWalletOperation);
-        assert!(message_of(&r).contains("wallet not found"));
-        assert_eq!(out_count, usize::MAX);
-        assert_eq!(out_accounts, [u32::MAX; 64]);
-        unsafe { platform_wallet_ffi_result_free(&mut r) };
-        destroy_manager(handle, path);
-    }
-
-    /// A list longer than the buffer is refused whole, not truncated: a
-    /// truncated list bound again would drop the accounts left out.
-    #[test]
-    fn should_refuse_a_buffer_too_small_for_the_ordinary_accounts() {
-        let (handle, wallet_id, path) = configured_manager();
-        bind_through_the_export(handle, &wallet_id, &[0, 1, 2]);
-
-        let (mut r, out_accounts, out_count) = ordinary_accounts(handle, &wallet_id, 2);
-        assert_eq!(r.code, PlatformWalletFFIResultCode::ErrorInvalidParameter);
-        let message = message_of(&r);
-        assert!(
-            message.contains("has 3 ") && message.contains("capacity of 2"),
-            "{message}"
-        );
-        assert_eq!(out_count, usize::MAX);
-        assert_eq!(out_accounts, [u32::MAX; 64]);
-        unsafe { platform_wallet_ffi_result_free(&mut r) };
-        destroy_manager(handle, path);
     }
 }

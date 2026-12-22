@@ -2,6 +2,7 @@
 
 #[cfg(feature = "shielded")]
 use crate::error::PlatformWalletFFIResultCode;
+use crate::pending_operations::PendingOperationFFI;
 use crate::platform_address_sync::{
     PlatformAddressSyncMetricsFFI, PlatformAddressSyncWalletResultFFI,
 };
@@ -22,7 +23,7 @@ use platform_wallet::wallet::shielded::{
 };
 #[cfg(feature = "shielded")]
 use platform_wallet::PlatformWalletError;
-use platform_wallet::{PlatformAddressSyncSummary, WalletSyncOutcome};
+use platform_wallet::{PendingOperationInfo, PlatformAddressSyncSummary, WalletSyncOutcome};
 use std::os::raw::{c_char, c_void};
 
 /// Current layout version of [`EventHandlerCallbacksExtension`].
@@ -79,6 +80,8 @@ pub type PlatformAddressSyncPassCompletedFn = unsafe extern "C" fn(
     sync_unix_seconds: u64,
     pass_id: u64,
 );
+pub type PendingOperationResolvedFn =
+    unsafe extern "C" fn(context: *mut c_void, operation: *const PendingOperationFFI);
 
 /// Size/version-tagged event extension. It shares the legacy event
 /// vtable's context and destructor; only callback pointers are copied.
@@ -158,6 +161,23 @@ pub struct EventHandlerCallbacksExtension {
             pass_id: u64,
         ),
     >,
+    /// Called once when a pending operation of a wallet is closed: its
+    /// outcome became known and is written to the wallet's state, or the
+    /// user gave up on it. `operation` is the row
+    /// `platform_wallet_manager_pending_operations` now lists for it, valid
+    /// only for the duration of the call; copy what you keep. No replay: an
+    /// operation closed while no manager ran is found by listing.
+    ///
+    /// Runs inside the wallet call or the resume pass that closed the
+    /// operation, which can hold the wallet's lifecycle gate: hand the row
+    /// on and return, and do not call back into this manager from it. The
+    /// host context stays valid until `release_fn` runs, as for
+    /// `on_shielded_balance_changed_fn`.
+    ///
+    /// Read only when `struct_size` covers it, so an extension built before
+    /// the slot existed keeps its earlier callbacks.
+    pub on_pending_operation_resolved_fn:
+        Option<unsafe extern "C" fn(context: *mut c_void, operation: *const PendingOperationFFI)>,
     /// Typed successor of `EventHandlerCallbacks::on_shielded_sync_completed_fn`:
     /// each element adds the failure's result code. When set, Rust calls it
     /// instead of the legacy slot. Fires only when the `shielded` feature is
@@ -165,7 +185,7 @@ pub struct EventHandlerCallbacksExtension {
     ///
     /// The results array and each `error_message` pointer are valid only
     /// until this call returns. Copy any data you keep. This runs inside the
-    /// sync pass, so schedule a rebuild after returning to let the pass drain.
+    /// sync pass, so schedule a resync after returning.
     pub on_shielded_sync_outcomes_fn: Option<
         unsafe extern "C" fn(
             context: *mut c_void,
@@ -185,6 +205,7 @@ impl Default for EventHandlerCallbacksExtension {
             on_dpns_marketplace_sync_completed_fn: None,
             on_shielded_balance_changed_fn: None,
             on_platform_address_sync_pass_completed_fn: None,
+            on_pending_operation_resolved_fn: None,
             on_shielded_sync_outcomes_fn: None,
         }
     }
@@ -202,6 +223,8 @@ pub(crate) struct EventExtensionCallbacks {
     pub(crate) shielded_balance_changed: Option<ShieldedBalanceChangedFn>,
     /// Replaces the legacy `on_platform_address_sync_completed_fn` when set.
     pub(crate) platform_address_sync_pass_completed: Option<PlatformAddressSyncPassCompletedFn>,
+    pub(crate) pending_operation_resolved: Option<PendingOperationResolvedFn>,
+    /// Replaces the legacy `on_shielded_sync_completed_fn` when set.
     #[cfg_attr(
         not(any(feature = "shielded", test)),
         expect(dead_code, reason = "shielded sync events need the `shielded` feature")
@@ -258,11 +281,6 @@ pub struct EventHandlerCallbacks {
     /// shielded support is compiled in.
     ///
     /// Runs inside the pass: copy what you keep, hand it on and return.
-    /// Do not wait in it for a shielded call on this manager (a bind, an
-    /// added account, a transfer): during
-    /// `platform_wallet_manager_shielded_clear` that call waits for the
-    /// Clear while the Clear waits for this callback, until the Clear
-    /// returns `ErrorShutdownIncomplete` with the sync loop stopped.
     pub on_shielded_sync_completed_fn: Option<
         unsafe extern "C" fn(
             context: *mut c_void,
@@ -394,6 +412,16 @@ impl EventHandler for FFIEventHandler {
 }
 
 impl PlatformEventHandler for FFIEventHandler {
+    fn on_pending_operation_resolved(&self, operation: &PendingOperationInfo) {
+        let Some(callback) = self.extension.pending_operation_resolved else {
+            return;
+        };
+        let row = PendingOperationFFI::from(operation);
+        unsafe {
+            callback(self.callbacks.context, &row);
+        }
+    }
+
     fn on_dpns_marketplace_sync_completed(&self, summary: &DpnsSyncPassSummary) {
         let Some(callback) = self.extension.dpns_marketplace_sync_completed else {
             return;
@@ -934,7 +962,6 @@ mod release_tests {
         );
     }
 
-    #[cfg(feature = "shielded")]
     fn no_legacy_callbacks(context: *mut c_void) -> EventHandlerCallbacks {
         EventHandlerCallbacks {
             context,
@@ -946,6 +973,59 @@ mod release_tests {
             on_shielded_tree_progress_fn: None,
             release_fn: None,
         }
+    }
+
+    unsafe extern "C" fn capture_resolved_operation(
+        context: *mut c_void,
+        operation: *const PendingOperationFFI,
+    ) {
+        let received = &mut *(context as *mut Vec<PendingOperationFFI>);
+        received.push(*operation);
+    }
+
+    /// The resolved operation reaches the extension callback as the row a
+    /// listing would give, and a host that supplied no callback gets nothing.
+    #[test]
+    fn should_deliver_a_resolved_operation_to_the_extension_callback() {
+        use dpp::prelude::Identifier;
+        use platform_wallet::{PendingOperationKind, PendingOperationStatus};
+
+        let operation = PendingOperationInfo {
+            id: [4; 16],
+            wallet_id: [1; 32],
+            kind: PendingOperationKind::IdentityTopUpFromAddresses {
+                identity_id: Identifier::from([6; 32]),
+            },
+            status: PendingOperationStatus::Landed { height: 77 },
+            is_open: false,
+            outcome_applied: true,
+            is_stalled: false,
+            can_abandon: false,
+            created_at: 10,
+            last_attempt_at: Some(11),
+            closed_at: Some(20),
+            rebroadcasts: 0,
+        };
+        let mut received: Vec<PendingOperationFFI> = Vec::new();
+        let handler = FFIEventHandler::new(
+            no_legacy_callbacks(&mut received as *mut Vec<PendingOperationFFI> as *mut c_void),
+            EventExtensionCallbacks {
+                pending_operation_resolved: Some(capture_resolved_operation),
+                ..EventExtensionCallbacks::default()
+            },
+        );
+
+        handler.on_pending_operation_resolved(&operation);
+        drop(handler);
+
+        assert_eq!(received, vec![PendingOperationFFI::from(&operation)]);
+        assert_eq!(received[0].height, 77);
+
+        let silent = FFIEventHandler::new(
+            no_legacy_callbacks(std::ptr::null_mut()),
+            EventExtensionCallbacks::default(),
+        );
+        silent.on_pending_operation_resolved(&operation);
     }
 
     /// What the balance callback saw, copied out during the call.

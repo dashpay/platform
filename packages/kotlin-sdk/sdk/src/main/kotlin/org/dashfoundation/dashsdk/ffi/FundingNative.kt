@@ -272,6 +272,17 @@ internal object FundingNative {
         identityId: ByteArray,
     ): ByteArray
 
+    // ── Shielded activity ─────────────────────────────────────────────
+
+    /**
+     * The text a shielded note memo carries, for display (bridges
+     * `platform_wallet_shielded_memo_text`, the rule in Rust). A pure read:
+     * no handle and no wallet. [memo] is the memo a shielded activity row
+     * stores, passed as stored. Returns null when Rust finds no text to show
+     * in it. Throws code 1 for a [memo] the JNI layer cannot read.
+     */
+    external fun shieldedMemoText(memo: ByteArray): String?
+
     // ── Shielded tips to a DashPay username ───────────────────────────
     //
     // Each is one call into `platform-wallet-ffi`'s `shielded_tip.rs`. Rust
@@ -362,7 +373,7 @@ internal object FundingNative {
      *
      * Code 1087 (`ErrorShieldedBalanceBusy`) means the read did not finish
      * within its wait budget (the wallet's state or its shielded store was
-     * held), or a shielded Clear was running: the only code of this read
+     * held): the only code of this read
      * that means read again later.
      */
     external fun shieldedIdentityBalance(

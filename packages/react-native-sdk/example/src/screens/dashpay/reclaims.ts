@@ -6,7 +6,8 @@
  * created. The reference apps mark their own stored row "reclaim in flight"
  * before the reclaim and "reclaimed" after it; this app leaves the SDK's
  * rows alone and keeps the same two marks here instead, keyed by the
- * invitation's `rawOutPoint` hex. A mark is lost when the app restarts.
+ * invitation's `outPointHex` (`<txid>:<vout>`). A mark is lost when the app
+ * restarts.
  *
  * A screen that shows the marks subscribes with {@link useReclaimMarks}, so
  * it renders again when a reclaim started elsewhere (the invitation's own
@@ -58,28 +59,22 @@ export function useReclaimMarks(): number {
 }
 
 /**
- * A stored invitation's `rawOutPoint` hex from a reclaim's two arguments:
- * the txid in wire order, then the vout as 4 little-endian bytes. The
- * inverse of `splitOutPoint`.
+ * A stored invitation's `outPointHex` from a reclaim's two arguments, which
+ * are its `outPointTxid` (display order) and `outPointVout`:
+ * `<txid>:<vout>`, the txid in lowercase as the SDKs write it.
  */
 export function joinOutPoint(outPointTxid: string, outPointVout: number): string {
-  let vout = '';
-  let value = outPointVout;
-  for (let index = 0; index < 4; index += 1) {
-    vout += (value % 256).toString(16).padStart(2, '0');
-    value = Math.floor(value / 256);
-  }
-  return `${outPointTxid.toLowerCase()}${vout}`;
+  return `${outPointTxid.toLowerCase()}:${outPointVout}`;
 }
 
 /**
- * This app's mark for the invitation of `rawOutPoint`: `reclaimed` once any
+ * This app's mark for the invitation of `outPointHex`: `reclaimed` once any
  * reclaim of it resolved, `inFlight` while one is pending or after one that
  * may have been sent, and none when every reclaim of it was refused with
  * nothing sent (or there was none).
  */
-export function reclaimMark(rawOutPoint: string): ReclaimMark | undefined {
-  const state = attempts.get(rawOutPoint.toLowerCase());
+export function reclaimMark(outPointHex: string): ReclaimMark | undefined {
+  const state = attempts.get(outPointHex.toLowerCase());
   if (state === undefined) {
     return undefined;
   }

@@ -214,7 +214,7 @@ class IdentitiesMarshalTest {
     @Test
     fun shouldWriteALockAWithdrawalAndAPreviewKey() {
         val lock = TrackedAssetLock(
-            outpointTxid = ByteArray(32) { 0xee.toByte() },
+            outpointTxid = ByteArray(32) { it.toByte() },
             outpointVout = 1,
             fundingType = TrackedAssetLock.FundingType.IDENTITY_TOP_UP_NOT_BOUND,
             status = TrackedAssetLock.Status.CHAIN_LOCKED,
@@ -225,6 +225,8 @@ class IdentitiesMarshalTest {
             identityRecipientUnassigned = true,
         )
         val lockRow = IdentitiesMarshal.trackedAssetLock(lock)
+        // The SDK's wire-order txid, in display order: what the resume calls take.
+        assertEquals((31 downTo 0).joinToString("") { "%02x".format(it) }, lockRow["outPointTxid"])
         assertEquals(2, lockRow["fundingType"])
         assertEquals(3, lockRow["status"])
         assertEquals(true, lockRow["identityRecipientUnassigned"])

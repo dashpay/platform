@@ -136,7 +136,7 @@ sealed interface WalletSyncEvent {
         /**
          * The failure as a typed error, or null on success / skipped.
          * [DashSdkError.PlatformWallet.ShieldedTreeInconsistent] means only
-         * [PlatformWalletManager.rebuildShieldedTree] repairs it.
+         * [PlatformWalletManager.resyncWallet] repairs it.
          */
         val error: DashSdkError?
             get() = if (success || skipped) {

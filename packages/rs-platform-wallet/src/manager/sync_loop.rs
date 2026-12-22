@@ -13,8 +13,6 @@ use crate::manager::{
     coordinator_worker_config, drain_pass, QuiesceGate, QuiesceGuard, SyncSlotGuard, WalletWorker,
     LATCHED_RETRY_INTERVAL,
 };
-#[cfg(feature = "shielded")]
-use crate::manager::{drain_pass_with, DrainTimeout};
 
 macro_rules! sync_controls {
     () => {
@@ -186,6 +184,11 @@ impl SyncLoop {
         Duration::from_secs(self.interval_secs.load(Ordering::Acquire))
     }
 
+    /// Whether `worker`, another worker of the same registry, is running.
+    pub(crate) fn worker_is_running(&self, worker: WalletWorker) -> bool {
+        self.registry.is_running(worker)
+    }
+
     pub(crate) fn is_running(&self) -> bool {
         self.registry.is_running(self.worker)
     }
@@ -262,35 +265,19 @@ impl SyncLoop {
         drain_pass(&self.gate, &self.is_syncing, stop, budget).await
     }
 
-    /// Drain for a mutation that leaves the store intact on timeout.
-    #[cfg(feature = "shielded")]
-    pub(crate) async fn drain_releasing(
-        &self,
-        stop: impl FnOnce(),
-        budget: Duration,
-    ) -> Option<QuiesceGuard<'_>> {
-        drain_pass_with(
-            &self.gate,
-            &self.is_syncing,
-            stop,
-            budget,
-            DrainTimeout::Release,
-        )
-        .await
-    }
-
-    /// Refresh a drained latch, then check for a live latch or terminal seal.
-    #[cfg(feature = "shielded")]
-    pub(crate) fn admission_stuck_closed(&self) -> bool {
-        self.gate.clear_latch_if_drained(&self.is_syncing);
-        self.gate.is_stuck_closed()
-    }
-
     /// [`drain`](Self::drain) that **seals** the gate: admission never reopens on this coordinator
     /// instance. Returns whether the pass drained.
     pub(crate) async fn drain_sealed(&self, stop: impl FnOnce(), budget: Duration) -> bool {
         self.seal_admission();
         self.drain(stop, budget).await.is_some()
+    }
+
+    /// Test-only: stop the loop and join its thread, leaving admission open. A drain alone waits
+    /// for a pass in flight, not for a thread that is about to start one.
+    #[cfg(test)]
+    pub(crate) async fn join_loop_for_test(&self) {
+        self.registry.quiesce(self.worker).await;
+        assert!(!self.is_syncing(), "no pass outlives the loop thread");
     }
 
     #[cfg(test)]

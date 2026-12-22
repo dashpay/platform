@@ -45,14 +45,14 @@ class NewIdentityKeysGoldenV16Test {
         Expected(KeyType.ML_DSA_65, KeyPurpose.AUTHENTICATION, SecurityLevel.CRITICAL, 1952, 32, false),
         Expected(KeyType.ML_DSA_65, KeyPurpose.TRANSFER, SecurityLevel.CRITICAL, 1952, 32, false),
         Expected(KeyType.ML_KEM_768_ECDH_P384, KeyPurpose.DECRYPTION, SecurityLevel.MEDIUM, 1233, 112, true),
-        Expected(KeyType.ML_DSA_65_ECDSA_P384, KeyPurpose.AUTHENTICATION, SecurityLevel.HIGH, 2001, 80, true),
+        Expected(KeyType.ECDSA_P384, KeyPurpose.AUTHENTICATION, SecurityLevel.MEDIUM, 49, 48, true),
     )
 
     @Test
     fun `should decode Rust's protocol version 16 key set with every role, size and bound`() {
         NewIdentityKeySet.decode(identityIndex = 0, blob = golden("new_identity_keys_v16.bin")).use { keys ->
             // A fixed figure in the fixture, not the pinned funding minimum.
-            assertEquals(514_610_140L, keys.fundingMinimumCredits)
+            assertEquals(601_350_070L, keys.fundingMinimumCredits)
             // Rust's answer: this network takes no classical DashPay pair.
             assertFalse(keys.takesClassicalDashPayKeys)
             assertEquals(6, keys.size)

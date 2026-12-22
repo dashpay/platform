@@ -7,10 +7,10 @@ final class InvitationMinimumTests: XCTestCase {
     private let maximum: UInt64 = 26_000_000
 
     func testShouldTakeAnAmountFromRustsMinimumToTheMaximum() {
-        let minimum = InvitationMinimum.loaded(duffs: 696_739)
+        let minimum = InvitationMinimum.loaded(duffs: 601_351)
         XCTAssertNil(minimum.acceptedDuffs(text: "0.003", maximumDuffs: maximum))
-        XCTAssertNil(minimum.acceptedDuffs(text: "0.0069673", maximumDuffs: maximum))
-        XCTAssertEqual(minimum.acceptedDuffs(text: "0.00696739", maximumDuffs: maximum), 696_739)
+        XCTAssertNil(minimum.acceptedDuffs(text: "0.0060135", maximumDuffs: maximum))
+        XCTAssertEqual(minimum.acceptedDuffs(text: "0.00601351", maximumDuffs: maximum), 601_351)
         XCTAssertEqual(minimum.acceptedDuffs(text: "0,03", maximumDuffs: maximum), 3_000_000)
         XCTAssertEqual(minimum.acceptedDuffs(text: "0.26", maximumDuffs: maximum), maximum)
         XCTAssertNil(minimum.acceptedDuffs(text: "0.26000001", maximumDuffs: maximum))

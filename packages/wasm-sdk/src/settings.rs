@@ -74,6 +74,8 @@ impl From<RequestSettingsInput> for RequestSettings {
             // Not a setting of the JavaScript SDK: each request keeps its own default.
             ban_busy_address: None,
             max_decoding_message_size: input.max_decoding_message_size.map(|v| v as usize),
+            // Chosen per request by the Rust code that makes it, not by JavaScript.
+            outside_active_set: None,
         }
     }
 }
@@ -232,6 +234,8 @@ impl From<PutSettingsInput> for PutSettings {
             user_fee_increase: input.user_fee_increase,
             identity_nonce_stale_time_s: input.identity_nonce_stale_time_s,
             state_transition_creation_options,
+            // The default: from protocol version 16 a wait asks for the state before the block
+            prove_state_before_block: None,
         }
     }
 }

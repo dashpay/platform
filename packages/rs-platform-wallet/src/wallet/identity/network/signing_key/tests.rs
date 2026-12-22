@@ -1035,8 +1035,8 @@ async fn should_refuse_a_credit_payment_with_no_usable_key_as_not_sent() {
             )
             .await
             .unwrap_err(),
-        identity_wallet
-            .withdraw_credits_with_external_signer(
+        wallet
+            .withdraw_identity_credits(
                 &holder_id,
                 1,
                 &DashAddress::dummy(Network::Testnet, 1),
@@ -1262,11 +1262,13 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
     let wallet = wallet_with_transfer_keys().await;
     let signer = MismatchedStoredKeys::new(&[3]);
     let error = wallet
-        .identity()
-        .withdraw_credits_with_external_signer(&owner, 1_000_000, &core_address(), &signer, None)
+        .withdraw_identity_credits(&owner, 1_000_000, &core_address(), &signer, None)
         .await
         .unwrap_err();
-    assert_sent_once_with_the_next_key(&signer, &[3], 4, &("withdrawal", error));
+    // A withdrawal is a pending operation: the broadcast the mock does not answer may
+    // have been delivered, so it goes on to wait for the result and reports it unconfirmed.
+    assert_eq!(signer.asked(), [3, 4], "{error:?}");
+    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
 
     let identity = identity(
         Purpose::TRANSFER,

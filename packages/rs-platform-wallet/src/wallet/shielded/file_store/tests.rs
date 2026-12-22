@@ -11,163 +11,6 @@ fn temp_tree_path(tag: &str) -> std::path::PathBuf {
 }
 
 #[test]
-fn should_delete_only_the_purged_wallet_and_accounts_rebuild_rows() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("tree.sqlite");
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
-    let wallet = [7; 32];
-    let other = [8; 32];
-    {
-        let conn = store.pending_conn.lock().unwrap();
-        for (wallet, account) in [(wallet, 0), (wallet, 1), (other, 0)] {
-            conn.execute(
-                "INSERT INTO shielded_scan_coverage VALUES (?1, ?2, 1, ?3)",
-                rusqlite::params![wallet.as_slice(), account, [3u8; 32].as_slice()],
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO shielded_spent_nullifiers VALUES (?1, ?2, zeroblob(32))",
-                rusqlite::params![wallet.as_slice(), account],
-            )
-            .unwrap();
-        }
-    }
-    let rows = |store: &FileBackedShieldedStore| -> Vec<(Vec<u8>, u32)> {
-        let conn = store.pending_conn.lock().unwrap();
-        let mut query = conn
-            .prepare("SELECT wallet_id, account_index FROM shielded_scan_coverage
-                      UNION ALL SELECT wallet_id, account_index FROM shielded_spent_nullifiers ORDER BY 1, 2")
-            .unwrap();
-        query
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap()
-    };
-    store.purge_subwallet(SubwalletId::new(wallet, 0)).unwrap();
-    let after_account = rows(&store);
-    store.purge_wallet(wallet).unwrap();
-    drop(store);
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
-    assert_eq!(
-        after_account,
-        vec![
-            (wallet.to_vec(), 1),
-            (wallet.to_vec(), 1),
-            (other.to_vec(), 0),
-            (other.to_vec(), 0)
-        ]
-    );
-    assert_eq!(rows(&store), vec![(other.to_vec(), 0); 2]);
-    store.purge_all_subwallets().unwrap();
-    assert!(rows(&store).is_empty());
-}
-
-#[test]
-fn should_commit_recorded_spends_and_coverage_together_on_retry() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("tree.sqlite");
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    let id = SubwalletId::new([7; 32], 0);
-    let fvk = [1; 96];
-    let note = ShieldedNote {
-        position: 0,
-        cmx: [2; 32],
-        nullifier: [3; 32],
-        block_height: 1,
-        value: 100,
-        is_spent: true,
-        note_data: vec![],
-    };
-    store.reset_commitment_tree().unwrap();
-    store.save_note(id, &note).unwrap();
-    conn.execute_batch(
-        "CREATE TRIGGER reject_coverage BEFORE INSERT ON shielded_scan_coverage
-                        BEGIN SELECT RAISE(ABORT, 'injected coverage failure'); END;",
-    )
-    .unwrap();
-    let error = store.record_rebuild_scan(id, 1, &fvk).unwrap_err();
-    assert!(
-        error.to_string().contains("injected coverage failure"),
-        "{error}"
-    );
-    assert!(!store.has_recorded_spend(id, &note.nullifier));
-    assert_eq!(
-        conn.query_row(
-            "SELECT COUNT(*) FROM shielded_spent_nullifiers",
-            [],
-            |row| row.get::<_, u32>(0)
-        )
-        .unwrap(),
-        0
-    );
-    assert!(read_rebuild_scan(&conn, id).unwrap().is_none());
-
-    conn.execute_batch("DROP TRIGGER reject_coverage").unwrap();
-    store.record_rebuild_scan(id, 1, &fvk).unwrap();
-    // Shorter coverage can replace the cursor without forgetting a spend.
-    store.record_rebuild_scan(id, 0, &fvk).unwrap();
-    drop(store);
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
-    assert!(store.has_recorded_spend(id, &note.nullifier));
-    assert_eq!(
-        read_rebuild_scan(&conn, id).unwrap(),
-        Some((0, scan_ledger_digest(&fvk, 0, &[], &[])))
-    );
-}
-
-#[test]
-fn should_keep_recorded_spends_when_token_pool_purge_fails() {
-    let purges: [fn(&mut FileBackedShieldedStore, SubwalletId) -> _; 3] = [
-        |store, _| store.purge_all_subwallets(),
-        |store, id| store.purge_wallet(id.wallet_id),
-        FileBackedShieldedStore::purge_subwallet,
-    ];
-    let mut missing_evidence = Vec::new();
-    for (scope, purge) in ["all", "wallet", "account"].into_iter().zip(purges) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("tree.sqlite");
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
-        let id = SubwalletId::new([7; 32], 0);
-        let spent = [8; 32];
-        store.reset_commitment_tree().unwrap();
-        {
-            let conn = store.pending_conn.lock().unwrap();
-            conn.execute(
-                "INSERT INTO shielded_spent_nullifiers VALUES (?1, ?2, ?3)",
-                rusqlite::params![id.wallet_id.as_slice(), id.account_index, spent],
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO shielded_token_pool_watermarks VALUES (?1, ?2, zeroblob(32), 1)",
-                rusqlite::params![id.wallet_id.as_slice(), id.account_index],
-            )
-            .unwrap();
-            conn.execute_batch(
-                "CREATE TRIGGER reject_token_pool_delete
-                 BEFORE DELETE ON shielded_token_pool_watermarks
-                 BEGIN SELECT RAISE(ABORT, 'injected token pool purge failure'); END;",
-            )
-            .unwrap();
-        }
-        let error = purge(&mut store, id).unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("injected token pool purge failure"));
-        drop(store);
-        let reopened = FileBackedShieldedStore::open_path(&path, 100).unwrap();
-        if !reopened.has_recorded_spend(id, &spent) {
-            missing_evidence.push(scope);
-        }
-    }
-    assert!(
-        missing_evidence.is_empty(),
-        "recorded spend lost after {missing_evidence:?} purge"
-    );
-}
-
-#[test]
 fn redrive_roundtrip_rehydration_and_resolution() {
     let path = temp_tree_path("redrive_roundtrip");
     let id = SubwalletId::new([7u8; 32], 0);
@@ -336,7 +179,7 @@ fn should_drop_a_private_contact_payment_with_its_record() {
             .collect::<Vec<_>>(),
         vec![(other, [4; 32])]
     );
-    store.purge_all_subwallets().unwrap();
+    store.purge_wallet(other.wallet_id).unwrap();
     assert!(store.private_contact_payments.is_empty());
     drop(store);
     let _ = std::fs::remove_file(&path);
@@ -945,7 +788,7 @@ fn purge_clears_durable_redrive_rows_but_tree_reset_does_not() {
     }
     {
         let mut store = fixtures::open_store(&path);
-        store.purge_all_subwallets().unwrap();
+        store.purge_wallet(id_b.wallet_id).unwrap();
         assert!(store.pending_redrives(id_b).unwrap().is_empty());
     }
     {
@@ -1068,6 +911,36 @@ fn tree_size_tracks_leaf_count_across_reload() {
 }
 
 #[test]
+fn should_leave_the_tree_whole_when_a_reset_fails_half_way() {
+    let path = temp_tree_path("reset_fails");
+    let mut store = fixtures::open_store(&path);
+    for leaf in 1..=6u8 {
+        store.append_commitment(&[leaf; 32], true).unwrap();
+    }
+    store.checkpoint_tree(6).unwrap();
+    let anchor = store.tree_anchor().unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER refuse BEFORE DELETE ON commitment_tree_shards
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .unwrap();
+
+    assert!(store.reset_commitment_tree().is_err());
+    drop(store);
+    let mut store = fixtures::open_store(&path);
+    assert_eq!(store.tree_size().unwrap(), 6);
+    assert_eq!(store.tree_anchor().unwrap(), anchor);
+    assert!(store.witness_at_depth(0, 0).unwrap().is_some());
+
+    conn.execute_batch("DROP TRIGGER refuse;").unwrap();
+    store.reset_commitment_tree().unwrap();
+    assert_eq!(store.tree_size().unwrap(), 0);
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn reset_commitment_tree_empties_and_allows_reappend_from_zero() {
     let path = temp_tree_path("reset");
     let mut store = fixtures::open_store(&path);
@@ -1096,39 +969,6 @@ fn reset_commitment_tree_empties_and_allows_reappend_from_zero() {
     let _ = std::fs::remove_file(&path);
 
     assert_eq!(size, 1);
-}
-
-/// SQLite reports a checkpoint blocked by a reader as a `busy=1` row, not
-/// as an error, so a reset must read that row: otherwise it reports success
-/// with the emptied state still only in the WAL. Waits out the store's
-/// 5 s busy timeout.
-#[test]
-fn should_report_a_busy_checkpoint_and_stay_applied_when_resetting_the_tree() {
-    let path = temp_tree_path("reset_busy_checkpoint");
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("open");
-    store.append_commitment(&[1u8; 32], false).expect("append");
-    store.checkpoint_tree(1).expect("checkpoint");
-
-    let reader = rusqlite::Connection::open(&path).expect("reader");
-    reader.execute_batch("BEGIN;").expect("begin read");
-    let _: i64 = reader
-        .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get(0))
-        .expect("hold a read snapshot");
-
-    let result = store.reset_commitment_tree();
-
-    assert!(
-        matches!(&result, Err(FileShieldedStoreError::Storage(reason)) if reason.contains("busy")),
-        "{result:?}"
-    );
-    assert_eq!(store.tree_size().expect("tree size"), 0, "COMMIT stands");
-
-    reader.execute_batch("COMMIT;").expect("end read");
-    store
-        .reset_commitment_tree()
-        .expect("the retry resets again");
-    drop(store);
-    std::fs::remove_file(&path).ok();
 }
 
 #[test]
@@ -1309,7 +1149,6 @@ fn should_keep_a_journal_record_until_it_is_discharged() {
     assert!(store.pending_redrives(id).unwrap().is_empty());
     store.purge_subwallet(id).unwrap();
     store.purge_wallet(wallet_id).unwrap();
-    store.purge_all_subwallets().unwrap();
     drop(store);
     let mut store = fixtures::open_store(&path);
     assert!(store
@@ -1615,7 +1454,7 @@ fn should_raise_the_balance_change_signal_on_every_balance_mutation() {
     assert_raised("mark_spent");
     store.set_last_synced_note_index(id, 7).unwrap();
     assert_raised("set_last_synced_note_index");
-    store.restore_balance_metadata(id, 9, true, false);
+    store.restore_balance_metadata(id, 9, true, false).unwrap();
     assert_raised("restore_balance_metadata");
     store.purge_subwallet(id).unwrap();
     assert_raised("purge_subwallet");
@@ -1625,8 +1464,8 @@ fn should_raise_the_balance_change_signal_on_every_balance_mutation() {
     assert_raised("purge_wallet");
     store.save_note(id, &note(3, 50)).unwrap();
     assert_raised("save_note");
-    store.purge_all_subwallets().unwrap();
-    assert_raised("purge_all_subwallets");
+    store.rewind_scan_positions();
+    assert_raised("rewind_scan_positions");
 
     let _ = store.local_account_balance(id).unwrap();
     let _ = store.get_unspent_notes(id).unwrap();

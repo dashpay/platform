@@ -1,5 +1,7 @@
 use super::*;
-use crate::test_support::{prelude::*, test_platform_wallet_manager};
+use crate::test_support::{
+    prelude::*, test_platform_wallet_manager, test_platform_wallet_manager_with, RecordingPersister,
+};
 use key_wallet::wallet::balance::WalletCoreBalance;
 
 use crate::test_support::NoopTestPersister;
@@ -8,7 +10,10 @@ use std::sync::OnceLock;
 use dash_async::WorkerStatus;
 
 #[cfg(feature = "shielded")]
-use crate::wallet::shielded::store::ShieldedStore;
+use crate::{
+    changeset::ShieldedSubwalletStartState,
+    wallet::shielded::{store::ShieldedStore, SubwalletId},
+};
 use crate::{
     changeset::{flush_ledger::FlushLedgers, FlushLedger},
     events::EventHandler,
@@ -537,13 +542,176 @@ async fn balance_snapshot_survives_wallets_map_write_contention() {
     writer.join().unwrap();
 }
 
+#[tokio::test]
+async fn should_refuse_to_resync_a_wallet_it_does_not_manage() {
+    let manager = make_manager();
+    assert_matches!(
+        manager.resync_wallet(&[0x77; 32]).await,
+        Err(PlatformWalletError::WalletNotFound(_))
+    );
+}
+
+async fn synced_height<P: PlatformWalletPersistence + 'static>(
+    manager: &PlatformWalletManager<P>,
+    wallet_id: &WalletId,
+) -> u32 {
+    let wallet = manager.registered_wallet(wallet_id).await;
+    let ledger = wallet.core().ledger().read().await.unwrap();
+    ledger.core_wallet.synced_height()
+}
+
+/// A manager with one wallet scanned past its birth height, and the height a resync goes back to.
+async fn manager_with_a_scanned_wallet() -> (
+    Arc<PlatformWalletManager<RecordingPersister>>,
+    Arc<RecordingPersister>,
+    WalletId,
+    u32,
+) {
+    let persister = Arc::new(RecordingPersister::new());
+    let (manager, wallet_id) = test_platform_wallet_manager_with(Arc::clone(&persister)).await;
+    let before_birth = {
+        let wallet = manager.registered_wallet(&wallet_id).await;
+        let mut ledger = wallet.core().ledger().write().await.unwrap();
+        let birth_height = ledger.core_wallet.birth_height();
+        ledger.core_wallet.update_synced_height(birth_height + 500);
+        birth_height.saturating_sub(1)
+    };
+    persister.clear_stored();
+    (manager, persister, wallet_id, before_birth)
+}
+
+fn stored_core_rewinds(persister: &RecordingPersister) -> Vec<Option<u32>> {
+    persister
+        .stored_changesets()
+        .into_iter()
+        .filter_map(|changeset| changeset.core)
+        .filter(|core| core.synced_height_is_rewind)
+        .map(|core| core.synced_height)
+        .collect()
+}
+
+#[tokio::test]
+async fn should_rewind_and_store_the_core_and_address_positions_on_resync() {
+    let (manager, persister, wallet_id, before_birth) = manager_with_a_scanned_wallet().await;
+
+    manager.resync_wallet(&wallet_id).await.unwrap();
+
+    assert_eq!(synced_height(&manager, &wallet_id).await, before_birth);
+    assert_eq!(stored_core_rewinds(&persister), vec![Some(before_birth)]);
+    assert!(
+        persister.buffered(&wallet_id).is_empty(),
+        "every rewind is committed when the resync returns"
+    );
+    let positions: Vec<_> = persister
+        .stored_changesets()
+        .into_iter()
+        .filter_map(|changeset| changeset.platform_addresses)
+        .map(|addresses| {
+            (
+                addresses.sync_height,
+                addresses.sync_timestamp,
+                addresses.last_known_recent_block,
+                addresses.addresses.len(),
+            )
+        })
+        .collect();
+    assert_eq!(positions, vec![(Some(0), Some(0), Some(0), 0)]);
+
+    manager.resync_wallet(&wallet_id).await.unwrap();
+    assert_eq!(
+        stored_core_rewinds(&persister),
+        vec![Some(before_birth); 2],
+        "a repeated resync stores the position again"
+    );
+}
+
+#[tokio::test]
+async fn should_restart_the_other_scans_when_one_cannot_be_stored_on_resync() {
+    let (manager, persister, wallet_id, before_birth) = manager_with_a_scanned_wallet().await;
+    persister.fail_next_store(PersistenceErrorKind::Transient);
+
+    manager.resync_wallet(&wallet_id).await.unwrap_err();
+
+    assert_eq!(synced_height(&manager, &wallet_id).await, before_birth);
+    assert!(persister
+        .stored_changesets()
+        .iter()
+        .any(|changeset| changeset.platform_addresses.is_some()));
+}
+
+/// The host holds the position of an account no coordinator has bound, as before the first bind.
 #[cfg(feature = "shielded")]
-const REFUSAL_WAIT: Duration = Duration::from_secs(10);
+#[tokio::test]
+async fn should_rewind_a_shielded_account_that_is_not_bound_on_resync() {
+    let resynced: Arc<OnceLock<WalletId>> = Arc::default();
+    let other_wallet: WalletId = [0x5A; 32];
+    let host_wallet = Arc::clone(&resynced);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.sqlite");
+    let is_restart_due = {
+        let path = path.clone();
+        move || {
+            rusqlite::Connection::open(&path)
+                .unwrap()
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM shielded_store_meta WHERE key = 'restart_due')",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )
+                .unwrap()
+        }
+    };
+    let is_due_at_load = is_restart_due.clone();
+    let persister = Arc::new(RecordingPersister::new().loading(move || {
+        let mut start = ClientStartState::default();
+        if host_wallet.get().is_some() {
+            assert!(is_due_at_load(), "due before a position is rewound");
+        }
+        for wallet_id in host_wallet.get().into_iter().chain([&other_wallet]) {
+            start.shielded.per_subwallet.insert(
+                SubwalletId::new(*wallet_id, 3),
+                ShieldedSubwalletStartState {
+                    has_sync_state: true,
+                    last_synced_index: 4096,
+                    ..Default::default()
+                },
+            );
+        }
+        start
+    }));
+    let (manager, wallet_id) = test_platform_wallet_manager_with(Arc::clone(&persister)).await;
+    manager.configure_shielded(&path).await.unwrap();
+    let coordinator = manager.shielded_coordinator().await.unwrap();
+    coordinator
+        .store()
+        .write()
+        .await
+        .append_commitment(&[7u8; 32], true)
+        .unwrap();
+    resynced.set(wallet_id).unwrap();
+
+    persister.fail_next_load(PersistenceErrorKind::Transient);
+    assert!(manager.resync_wallet(&wallet_id).await.is_err());
+    assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 1);
+    assert!(is_restart_due());
+
+    manager.resync_wallet(&wallet_id).await.unwrap();
+
+    assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 0);
+    assert!(!is_restart_due());
+    let rewound: Vec<_> = persister
+        .committed(&wallet_id)
+        .into_iter()
+        .filter_map(|changeset| changeset.shielded)
+        .flat_map(|shielded| shielded.synced_indices)
+        .collect();
+    assert_eq!(rewound, vec![(SubwalletId::new(wallet_id, 3), 0)]);
+}
 
 #[cfg(feature = "shielded")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn should_refuse_a_shielded_clear_and_keep_the_sync_loop_while_an_operation_is_admitted() {
-    let manager = make_manager();
+async fn should_empty_the_shielded_tree_and_keep_its_loop_running_on_resync() {
+    let (manager, _persister, wallet_id, _) = manager_with_a_scanned_wallet().await;
     let dir = tempfile::tempdir().unwrap();
     manager
         .configure_shielded(dir.path().join("tree.sqlite"))
@@ -557,23 +725,12 @@ async fn should_refuse_a_shielded_clear_and_keep_the_sync_loop_while_an_operatio
         .append_commitment(&[7u8; 32], true)
         .unwrap();
     manager.shielded_sync_arc().start();
-    assert!(manager.shielded_sync().is_running());
 
-    let operation = coordinator.operation_guard().await;
-    let refused = tokio::time::timeout(REFUSAL_WAIT, manager.clear_shielded())
-        .await
-        .expect("a refused Clear returns without waiting for the operation");
-    assert_matches!(
-        refused,
-        Err(PlatformWalletError::ShieldedOperationInProgress)
-    );
-    assert!(manager.shielded_sync().is_running());
-    assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 1);
+    manager.resync_wallet(&wallet_id).await.unwrap();
 
-    drop(operation);
-    manager.clear_shielded().await.unwrap();
-    assert!(!manager.shielded_sync().is_running());
+    assert!(manager.shielded_sync().is_running());
     assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 0);
+    manager.shielded_sync().stop();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -638,407 +795,6 @@ async fn dropping_the_manager_does_not_abort_the_adapter_task() {
         .await
         .unwrap()
         .unwrap();
-}
-
-/// The rebuild quiesces background shielded sync, but the host must not
-/// have to restart it: a loop that was running before keeps running after.
-#[cfg(feature = "shielded")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn should_restart_background_shielded_sync_after_rebuild_when_it_was_running() {
-    let mgr = make_manager();
-    let dir = tempfile::tempdir().expect("temp dir");
-    mgr.configure_shielded(dir.path().join("tree.sqlite"))
-        .await
-        .expect("configure shielded");
-    Arc::clone(&mgr.shielded_sync_manager).start();
-    assert!(mgr.shielded_sync_manager.is_running());
-
-    mgr.rebuild_shielded_tree().await.expect("rebuild");
-
-    assert!(
-        mgr.shielded_sync_manager.is_running(),
-        "rebuild must restart the background loop it stopped"
-    );
-    assert!(mgr.shutdown().await.all_clean());
-}
-
-/// A host that drives shielded sync manually keeps doing so: the rebuild
-/// does not start a background loop that was not running.
-#[cfg(feature = "shielded")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn should_leave_background_shielded_sync_stopped_after_rebuild_when_it_was_not_running() {
-    let mgr = make_manager();
-    let dir = tempfile::tempdir().expect("temp dir");
-    mgr.configure_shielded(dir.path().join("tree.sqlite"))
-        .await
-        .expect("configure shielded");
-
-    mgr.rebuild_shielded_tree().await.expect("rebuild");
-
-    assert!(!mgr.shielded_sync_manager.is_running());
-    assert!(mgr.shutdown().await.all_clean());
-}
-
-/// A host stop issued while a rebuild is in flight wins: the rebuild must
-/// not revive the loop the host just stopped.
-#[cfg(feature = "shielded")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn should_not_restart_background_shielded_sync_stopped_during_rebuild() {
-    let mgr = make_manager();
-    let dir = tempfile::tempdir().expect("temp dir");
-    mgr.configure_shielded(dir.path().join("tree.sqlite"))
-        .await
-        .expect("configure shielded");
-    let coordinator = mgr.shielded_coordinator().await.expect("coordinator");
-    Arc::clone(&mgr.shielded_sync_manager).start();
-
-    // Park the rebuild on the store lock, after it has quiesced the loop.
-    let store_guard = coordinator.store().write().await;
-    let rebuild = tokio::spawn({
-        let mgr = Arc::clone(&mgr);
-        async move { mgr.rebuild_shielded_tree().await }
-    });
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while mgr.shielded_sync_manager.is_running() {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("rebuild never quiesced the background loop");
-
-    mgr.shielded_sync_manager.stop();
-    drop(store_guard);
-    rebuild.await.expect("rebuild task").expect("rebuild");
-
-    assert!(
-        !mgr.shielded_sync_manager.is_running(),
-        "a stop issued during the rebuild must keep background sync stopped"
-    );
-    assert!(mgr.shutdown().await.all_clean());
-}
-
-/// Fails if the gate keeps barring passes. The loop's own first pass may
-/// hold the slot, making `sync_now` skip, so this waits for either to stamp.
-#[cfg(feature = "shielded")]
-async fn assert_a_shielded_pass_completes(sync: &ShieldedSyncManager) {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while sync.last_sync_unix_seconds().is_none() {
-            sync.sync_now(true).await;
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("no shielded pass completed: the gate still bars them");
-}
-
-/// A rebuild whose quiesce times out restarts the loop with admission
-/// open: once the wedged pass ends, passes run again, so `is_running()`
-/// reporting true is not a loop whose every pass bails.
-#[cfg(feature = "shielded")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn should_admit_passes_after_restart_when_rebuild_quiesce_times_out() {
-    let mgr = make_manager();
-    let dir = tempfile::tempdir().expect("temp dir");
-    mgr.configure_shielded(dir.path().join("tree.sqlite"))
-        .await
-        .expect("configure shielded");
-    let wedged = mgr.shielded_sync_manager.hold_sync_slot();
-    Arc::clone(&mgr.shielded_sync_manager).start();
-
-    let result = mgr
-        .rebuild_shielded_tree_within(Duration::from_millis(50))
-        .await;
-
-    assert!(
-        matches!(result, Err(PlatformWalletError::ShutdownIncomplete(_))),
-        "the wedged pass must time the quiesce out: {result:?}"
-    );
-    assert!(mgr.shielded_sync_manager.is_running());
-    drop(wedged);
-    assert_a_shielded_pass_completes(&mgr.shielded_sync_manager).await;
-    assert!(mgr.shutdown().await.all_clean());
-}
-
-/// A failed rebuild restores the loop too, so a retrying host still finds
-/// background sync in the state it left it.
-#[cfg(feature = "shielded")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn should_restart_background_shielded_sync_when_rebuild_fails() {
-    let mgr = make_manager();
-    Arc::clone(&mgr.shielded_sync_manager).start();
-
-    let result = mgr.rebuild_shielded_tree().await;
-
-    assert!(
-        matches!(result, Err(PlatformWalletError::ShieldedStoreError(_))),
-        "no coordinator is configured: {result:?}"
-    );
-    assert!(
-        mgr.shielded_sync_manager.is_running(),
-        "a failed rebuild must not leave background sync stopped"
-    );
-    assert!(mgr.shutdown().await.all_clean());
-}
-
-/// An earlier stop's timed-out drain latched the gate and the host then
-/// started the loop again. A rebuild that also times out cannot clear the
-/// latch, so it must not restart a loop whose every pass would bail. The
-/// retry that drains clears the latch, and only then does `start` run passes.
-#[cfg(feature = "shielded")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn should_not_restart_background_shielded_sync_into_a_latched_gate() {
-    let mgr = make_manager();
-    let sync = &mgr.shielded_sync_manager;
-    let wedged = sync.hold_sync_slot();
-    assert!(!sync.quiesce_within(Duration::from_millis(50)).await);
-    Arc::clone(sync).start();
-    assert!(sync.is_running(), "the latch does not stop a host start");
-
-    let result = mgr
-        .rebuild_shielded_tree_within(Duration::from_millis(50))
-        .await;
-
-    assert!(
-        matches!(result, Err(PlatformWalletError::ShutdownIncomplete(_))),
-        "the wedged pass must time the quiesce out: {result:?}"
-    );
-    assert!(
-        !sync.is_running(),
-        "the latched gate bars every pass, so the loop must not report running"
-    );
-
-    drop(wedged);
-    let retry = mgr
-        .rebuild_shielded_tree_within(Duration::from_millis(50))
-        .await;
-    assert!(
-        matches!(retry, Err(PlatformWalletError::ShieldedStoreError(_))),
-        "the retry drains and then finds no coordinator: {retry:?}"
-    );
-    assert!(!sync.is_running(), "only the host restarts a skipped loop");
-    Arc::clone(sync).start();
-    assert_a_shielded_pass_completes(sync).await;
-    assert!(mgr.shutdown().await.all_clean());
-}
-
-#[cfg(feature = "shielded")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn should_restart_background_shielded_sync_after_the_latched_pass_drains() {
-    let mgr = make_manager();
-    let sync = &mgr.shielded_sync_manager;
-    let wedged = sync.hold_sync_slot();
-    assert!(!sync.quiesce_within(Duration::ZERO).await);
-    let stop_intents = sync.stop_intents();
-    drop(wedged);
-
-    Arc::clone(sync).restart_unless_stopped_since(stop_intents);
-
-    assert!(sync.is_running());
-    assert_a_shielded_pass_completes(sync).await;
-    assert!(mgr.shutdown().await.all_clean());
-}
-
-/// The reset took effect but the restart panicked on the blocking pool:
-/// the host gets the typed error, not a phantom success, and the loop
-/// reports stopped. `start_thread` panics on a current-thread runtime,
-/// which makes the panic real rather than injected.
-#[cfg(feature = "shielded")]
-#[test]
-fn should_report_a_typed_error_when_the_restart_panics_after_a_reset() {
-    let multi_thread = tokio::runtime::Runtime::new().expect("multi-thread runtime");
-    let (mgr, _dir) = multi_thread.block_on(async {
-        let mgr = make_manager();
-        let dir = tempfile::tempdir().expect("temp dir");
-        mgr.configure_shielded(dir.path().join("tree.sqlite"))
-            .await
-            .expect("configure shielded");
-        Arc::clone(&mgr.shielded_sync_manager).start();
-        (mgr, dir)
-    });
-    let current_thread = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("current-thread runtime");
-
-    let result = current_thread.block_on(mgr.rebuild_shielded_tree());
-
-    assert!(
-        matches!(
-            result,
-            Err(PlatformWalletError::ShieldedSyncRestartFailed(_))
-        ),
-        "the restart panicked: {result:?}"
-    );
-    assert!(!mgr.shielded_sync_manager.is_running());
-    assert!(multi_thread.block_on(mgr.shutdown()).all_clean());
-}
-
-/// A sealed gate never reopens, so a rebuild outcome racing shutdown must
-/// not restart the loop.
-#[cfg(feature = "shielded")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn should_not_restart_background_shielded_sync_into_a_sealed_gate() {
-    let mgr = make_manager();
-    let sync = &mgr.shielded_sync_manager;
-    assert!(sync.quiesce_sealed_within(Duration::from_secs(1)).await);
-    // Sampled after the sealing stop, so only the seal can refuse the restart.
-    let stop_intents = sync.stop_intents();
-
-    Arc::clone(sync).restart_unless_stopped_since(stop_intents);
-
-    assert!(!sync.is_running());
-    assert!(mgr.shutdown().await.all_clean());
-}
-
-/// Without serialization, a second rebuild reads the loop as stopped
-/// because the first has quiesced it, and then its clearing latch refuses
-/// the first's restart: both return `Ok` with background sync stopped.
-#[cfg(feature = "shielded")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn should_keep_background_shielded_sync_running_across_concurrent_rebuilds() {
-    let mgr = make_manager();
-    let dir = tempfile::tempdir().expect("temp dir");
-    mgr.configure_shielded(dir.path().join("tree.sqlite"))
-        .await
-        .expect("configure shielded");
-    let coordinator = mgr.shielded_coordinator().await.expect("coordinator");
-    Arc::clone(&mgr.shielded_sync_manager).start();
-
-    // Park the first rebuild on the store lock, after it has quiesced the loop.
-    let store_guard = coordinator.store().write().await;
-    let first = tokio::spawn({
-        let mgr = Arc::clone(&mgr);
-        async move { mgr.rebuild_shielded_tree().await }
-    });
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while mgr.shielded_sync_manager.is_running() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("the first rebuild never quiesced the background loop");
-    let second = tokio::spawn({
-        let mgr = Arc::clone(&mgr);
-        async move { mgr.rebuild_shielded_tree().await }
-    });
-    // Lets the second rebuild enter; a serialized one parks at its entry.
-    tokio::time::sleep(Duration::from_millis(100)).await;
-
-    drop(store_guard);
-    first.await.expect("first task").expect("first rebuild");
-    second.await.expect("second task").expect("second rebuild");
-
-    assert!(
-        mgr.shielded_sync_manager.is_running(),
-        "both rebuilds returned Ok, so the loop that was running must still run"
-    );
-    assert!(mgr.shutdown().await.all_clean());
-}
-
-/// Parks the first shielded pass in its completion callback, on the loop
-/// thread, so that thread cannot exit until [`Self::release`] is called.
-#[cfg(feature = "shielded")]
-#[derive(Default)]
-struct WedgedCompletion {
-    entered: std::sync::atomic::AtomicBool,
-    released: std::sync::atomic::AtomicBool,
-}
-
-#[cfg(feature = "shielded")]
-impl WedgedCompletion {
-    fn release(&self) {
-        self.released
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
-#[cfg(feature = "shielded")]
-impl EventHandler for WedgedCompletion {}
-
-#[cfg(feature = "shielded")]
-impl PlatformEventHandler for WedgedCompletion {
-    fn on_shielded_sync_completed(
-        &self,
-        _summary: &crate::manager::shielded_sync::ShieldedSyncPassSummary,
-    ) {
-        self.entered
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        while !self.released.load(std::sync::atomic::Ordering::SeqCst) {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
-}
-
-/// The restart reaps the prior loop thread, spinning for up to the registry
-/// backstop while that thread is still finishing. That must not occupy an
-/// async worker. With one worker, a task can observe the restarted loop
-/// before the rebuild completes only if the reap left the worker free: a
-/// reap on the worker runs through to the rebuild's completion in one poll.
-#[cfg(feature = "shielded")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn should_not_block_an_async_worker_while_the_restart_reaps_the_prior_loop() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    let wedge = Arc::new(WedgedCompletion::default());
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
-    let mgr = Arc::new(PlatformWalletManager::new(
-        sdk,
-        Arc::new(NoopTestPersister),
-        Arc::clone(&wedge) as Arc<dyn PlatformEventHandler>,
-    ));
-    Arc::clone(&mgr.shielded_sync_manager).start();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !wedge.entered.load(Ordering::SeqCst) {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-    })
-    .await
-    .expect("the loop's first pass never reached its completion callback");
-
-    let rebuild_done = Arc::new(AtomicBool::new(false));
-    let observer = tokio::spawn({
-        let mgr = Arc::clone(&mgr);
-        let wedge = Arc::clone(&wedge);
-        let rebuild_done = Arc::clone(&rebuild_done);
-        async move {
-            let mut saw_stopped = false;
-            loop {
-                let done = rebuild_done.load(Ordering::SeqCst);
-                let running = mgr.shielded_sync_manager.is_running();
-                saw_stopped |= !running;
-                if done || (saw_stopped && running) {
-                    wedge.release();
-                    return done;
-                }
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        }
-    });
-    let rebuild = tokio::spawn({
-        let mgr = Arc::clone(&mgr);
-        let rebuild_done = Arc::clone(&rebuild_done);
-        async move {
-            let result = mgr
-                .rebuild_shielded_tree_within(Duration::from_millis(50))
-                .await;
-            rebuild_done.store(true, Ordering::SeqCst);
-            result
-        }
-    });
-
-    let done_before_observed = observer.await.expect("observer task");
-    let result = rebuild.await.expect("rebuild task");
-
-    assert!(
-        !done_before_observed,
-        "the restart's reap occupied the only async worker for its whole backstop"
-    );
-    assert!(
-        matches!(result, Err(PlatformWalletError::ShutdownIncomplete(_))),
-        "the wedged pass must time the quiesce out: {result:?}"
-    );
-    assert!(mgr.shielded_sync_manager.is_running());
-    assert!(mgr.shutdown().await.all_clean());
 }
 
 #[tokio::test]

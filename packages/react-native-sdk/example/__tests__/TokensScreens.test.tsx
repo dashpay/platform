@@ -128,7 +128,9 @@ test('a max supply change sends null when the value is empty, which removes the 
       call => (call[2] as { change: unknown }).change,
     ),
   ).toStrictEqual([
-    { kind: 'maxSupply', maxSupply: null },
+    // `$nullFields`: the package names the null field so iOS, where React
+    // Native drops it, still reads it (null-fields.ts in the package).
+    { kind: 'maxSupply', maxSupply: null, $nullFields: ['maxSupply'] },
     { kind: 'maxSupply', maxSupply: '5000' },
   ]);
 });

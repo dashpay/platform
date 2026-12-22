@@ -142,6 +142,7 @@ pub(in crate::execution::validation::state_transition) fn validate_before_proofs
             validate_identity_signed_state_transition(
                 state_transition,
                 authorization,
+                execution_input.split_transaction_len_if_split(),
                 platform.drive,
                 transaction,
                 &mut state_transition_execution_context,
@@ -534,10 +535,12 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
 
 /// The identity-signed check of `state_transition`, requesting of the identity what each kind
 /// needs, as `validate_identity_signed_state_transition` requests it, with the signature
-/// verified by `authorization`.
+/// verified by `authorization`. `split_transaction_len` is the length of the whole transaction
+/// of a transition in the split form, and `None` for one in the legacy form.
 pub(in crate::execution::validation::state_transition) fn validate_identity_signed_state_transition(
     state_transition: &StateTransition,
     authorization: &dyn IdentitySignatureAuthorization,
+    split_transaction_len: Option<usize>,
     drive: &Drive,
     transaction: TransactionArg,
     execution_context: &mut StateTransitionExecutionContext,
@@ -584,6 +587,7 @@ pub(in crate::execution::validation::state_transition) fn validate_identity_sign
         request_balance,
         request_revision,
         authorization,
+        split_transaction_len,
         transaction,
         execution_context,
         platform_version,

@@ -135,7 +135,7 @@ pub fn build_document_shielded_token_payment<P: OrchardProver>(
 /// the payment's minimum and maximum token cost. The bundle signs
 /// the split sighash of its slot, which binds through the signed part the owner, the document
 /// action with its contract, id and nonce, the payment terms and the amount; the identity key
-/// signs the signed part and must meet `document_security_level`, the security level the
+/// signs its slot message and must meet `document_security_level`, the security level the
 /// document type requires. The batch has the version `platform_version` builds. The split form
 /// must be available at `platform_version`; that is checked before proving.
 #[allow(clippy::too_many_arguments)]
