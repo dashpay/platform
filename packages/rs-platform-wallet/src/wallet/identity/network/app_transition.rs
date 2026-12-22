@@ -690,14 +690,8 @@ where
 {
     if let Err(error) = broadcast {
         tracing::info!(%error, may_have_been_sent, "app transition: broadcast not acknowledged");
-        if !may_have_been_accepted(&error) {
-            let refusal = refusal_outcome(&error);
-            match (refusal, may_have_been_sent) {
-                (refusal, false) => return refusal.unwrap_or(AppTransitionOutcome::NotSent),
-                // Nothing reached a node now, so a lookup would not either.
-                (None, true) => return AppTransitionOutcome::Pending,
-                (Some(_), true) => {}
-            }
+        if !may_have_been_sent && !may_have_been_accepted(&error) {
+            return refusal_outcome(&error).unwrap_or(AppTransitionOutcome::NotSent);
         }
     }
     let reported = match wait().await {

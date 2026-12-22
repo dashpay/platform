@@ -853,7 +853,8 @@ unless it is known to be their first submission. `.pending` means a copy may
 have landed: submit the same bytes again later, and never sign the transition a
 second time. Once a copy may have reached a node, every other outcome rests on a
 proof: that the transition executed, or that a block holds these exact bytes with
-an error.
+an error. After a confirmed identity update, call `refreshIdentity(identityId:)`,
+and again if it throws: the wallet's own copy does not follow by itself.
 
 ## BIP-39 passphrase
 
