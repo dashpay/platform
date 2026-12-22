@@ -973,7 +973,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       update or a purchase gave it, checks the document a replace, a price update, a transfer
 ///       and a purchase there leave at that revision, unlisted after a transfer or a purchase and
 ///       its `$editorId` included, and reports every write there but a create as the affected
-///       state: the proof does not say which identity signed it. Generations 0 and 1 apply the
+///       state: the proof does not say which identity signed it. A delete is reported as the
+///       affected state on every document type: its proof is the document's absence, which does
+///       not say what removed it. Generations 0 and 1 apply the
 ///       same rules to a proof whose producer writes in the owner's name. On every document
 ///       type generation 2 compares the document a create or a replace describes with the
 ///       proved one as the type stores each property, so an integer sent for a `number` is the

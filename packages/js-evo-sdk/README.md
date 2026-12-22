@@ -204,9 +204,10 @@ Only a verified receipt establishes inclusion and the execution code at its
 own block height. An absent receipt leaves merged execution unresolved.
 Strict `broadcastAndWait` and `waitForResponse` accept a result whose proof
 only authenticates the affected state (a merged snapshot, a balance transfer,
-an identity create from protocol version 16, among others) only with a verified
-receipt carrying code zero. A verified nonzero code proves a paid refusal. A V1
-transition refusal without a receipt leaves execution unresolved and raises
+an identity create or a document delete from protocol version 16, among others)
+only with a verified receipt carrying code zero. A verified nonzero code proves
+a paid refusal. A V1 transition refusal without a receipt leaves execution
+unresolved and raises
 `ExecutionNotProved`, except that `broadcastAndWait` still settles a batch's or
 a contract create's or update's refusal when a proved block shows it.
 `broadcastAndWait` returns a proved refusal as Platform's verdict only for those

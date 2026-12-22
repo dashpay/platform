@@ -630,10 +630,9 @@ impl WasmSdk {
     /// 3. Broadcasts and waits for confirmation
     ///
     /// @param options - Delete options including document (or document identifiers), identity key, and signer
-    /// @returns Promise that resolves when the document is deleted. For an indexOnly
-    ///          document type the proof shows the document's entry gone at the proof's
-    ///          block, not that this delete removed it: no stronger proof exists for
-    ///          such a document.
+    /// @returns Promise that resolves when the document is gone. The proof shows it gone
+    ///          at the proof's block, not that this delete removed it: an earlier delete,
+    ///          or a document that never existed, leaves the same proof.
     #[wasm_bindgen(js_name = "documentDelete")]
     pub async fn document_delete(
         &self,
