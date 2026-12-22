@@ -177,6 +177,50 @@ fn should_ask_for_proofs_as_the_sdk_is_set_up() {
     }
 }
 
+/// Both block queries verify for the network of the SDK: the test quorum is a local
+/// network's, so an SDK of another network refuses its blocks.
+#[tokio::test]
+async fn should_verify_blocks_for_the_network_of_the_sdk() {
+    let is_refused = |error: &Error| {
+        matches!(
+            error,
+            Error::Proof(drive_proof_verifier::Error::UnexpectedQuorumType {
+                quorum_type: QUORUM_TYPE,
+                network: Network::Testnet,
+            })
+        )
+    };
+    let testnet = || SdkBuilder::new_mock().with_network(Network::Testnet);
+
+    let query = BlocksQuery {
+        start_height: HEIGHT,
+        count: 1,
+    };
+    let response = blocks_response(vec![block_answer(HEIGHT, &block_transactions())]);
+    let error = sdk_answering(testnet(), &query, response, TestQuorum::new())
+        .await
+        .fetch_blocks_with_settings(query, no_retries())
+        .await
+        .expect_err("a block of another network");
+    assert!(is_refused(&error), "{error:?}");
+
+    let query = OwnerTransactionsInBlockQuery {
+        height: HEIGHT,
+        owner_id: ALICE,
+    };
+    let response = GetOwnerTransactionsInBlockResponse {
+        version: Some(get_owner_transactions_in_block_response::Version::V0(
+            owner_answer(HEIGHT, &block_transactions(), &[1]),
+        )),
+    };
+    let error = sdk_answering(testnet(), &query, response, TestQuorum::new())
+        .await
+        .fetch_owner_transactions_in_block_with_settings(query, no_retries())
+        .await
+        .expect_err("transactions of another network");
+    assert!(is_refused(&error), "{error:?}");
+}
+
 /// The blocks are far below the trusted height and years old: a block is what it is
 /// at any age, so no freshness tolerance applies to it.
 #[tokio::test]

@@ -1524,7 +1524,7 @@ mod tests {
     use dpp::prelude::{CoreBlockHeight, DataContract};
     use drive_proof_verifier::block_proof::fixtures::{
         header_of, quorum_public_key, signed_proof_by, subscription_checkpoint,
-        subscription_match, TestQuorum, TestTransaction, QUORUM_HASH,
+        subscription_match, TestQuorum, TestTransaction, QUORUM_HASH, QUORUM_TYPE,
     };
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use dpp::address_funds::PlatformAddress;
@@ -1637,8 +1637,13 @@ mod tests {
 
     /// A mock SDK that verifies proofs against the test quorum.
     fn verifying_sdk() -> Sdk {
+        verifying_sdk_of(Network::Regtest)
+    }
+
+    /// As [`verifying_sdk`], for `network`; the test quorum is a local network's.
+    fn verifying_sdk_of(network: Network) -> Sdk {
         let sdk = crate::SdkBuilder::new_mock()
-            .with_network(Network::Regtest)
+            .with_network(network)
             .build()
             .expect("build a mock SDK");
         sdk.set_context_provider(TestQuorum::new())
@@ -1868,6 +1873,30 @@ mod tests {
     ) -> Result<Option<SubscriptionEvent>, Refusal> {
         subscription.start_verifying(message);
         futures::executor::block_on(subscription.take_verified())
+    }
+
+    /// Checkpoints and transitions are verified for the network of the SDK.
+    #[test]
+    fn should_refuse_blocks_signed_by_another_networks_quorum_type() {
+        for message in [
+            checkpoint(50).expect("a checkpoint"),
+            Responses::StateTransition(transition(transfer())),
+        ] {
+            let mut subscription = opened(42);
+            subscription.sdk = verifying_sdk_of(Network::Testnet);
+
+            let refusal = accepted(&mut subscription, response(message));
+
+            assert!(matches!(
+                refusal,
+                Err(Refusal::NodeFault(Error::Proof(
+                    drive_proof_verifier::Error::UnexpectedQuorumType {
+                        quorum_type: QUORUM_TYPE,
+                        network: Network::Testnet,
+                    }
+                )))
+            ));
+        }
     }
 
     /// What `accept` makes of a message.
