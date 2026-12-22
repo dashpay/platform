@@ -118,15 +118,17 @@ itself stop a forged exchange.
    against the requirements above, verify the intended recipient and verify
    the signature. Ignore malformed entries, replays and
    invalid signatures. Retain historical keys needed for recovery.
-5. Reject the entry if either key's proved `disabled_at` or `expires_at`
-   is at or before the entry's `block_time_ms`. A later disablement leaves
-   earlier entries readable. Never use the query response time or a
+5. Reject the entry if either key's proved `disabled_at`, or the recipient
+   key's proved `expires_at`, is at or before the entry's `block_time_ms`.
+   Reject it if the signing key has an expiry at all. A later disablement
+   leaves earlier entries readable. Never use the query response time or a
    sender-supplied timestamp.
 
-These checks use the **currently proved expiry**. An identity can extend an
-expired signing key. If the new expiry falls after the entry time, a restored
-wallet can accept an entry that an earlier scan rejected. Current identity
-state also lacks a registration timestamp for each key. It cannot establish
+The recipient key's check uses the **currently proved expiry**. An identity
+can extend an expired recipient key. If the new expiry falls after the entry
+time, a restored wallet can accept an entry that an earlier scan rejected.
+The signing key has no such case: it must have no expiry, and Platform gives
+none to a key registered without one. Current identity state also lacks a registration timestamp for each key. It cannot establish
 when a key was added or the order of registration and append within a block.
 The reader therefore checks the keys in the proved state without claiming
 that they were eligible at the instant of append.

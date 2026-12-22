@@ -1247,19 +1247,22 @@ impl UnverifiedKeyExchange {
     /// - The recipient's key that opened it, when one did, is the one it names.
     /// - The initiator's key it names signs exchanges, its signature verifies, and
     ///   the recipient's key it names takes exchanges.
-    /// - Each of the two keys was in force at the append time: its `disabled_at` and
-    ///   `expires_at`, as the identity holds them now, are after the entry's block time. A key
-    ///   disabled or expired later leaves the entry readable; one disabled or expired at or
-    ///   before it refuses it.
+    /// - Each of the two keys was in force at the append time: its `disabled_at`, and for the
+    ///   recipient's key its `expires_at`, as the identity holds them now, are after the
+    ///   entry's block time. A key disabled or expired later leaves the entry readable; one
+    ///   disabled or expired at or before it refuses it. The initiator's key has no expiry: one
+    ///   that has is refused whenever it expires.
     ///
     /// This does not establish that the keys were eligible when the entry was appended. Only
     /// their current state is proved: their type, purpose, security level and bounds are their
     /// current ones, and Platform records when a key was disabled, not when it was added, so a
     /// key added after the entry is judged as if it had been there. Adding a key takes the
-    /// identity's master key, so a key added later still speaks for the identity's owner. A
-    /// key's expiry is the limit it carries now: an identity that extends an expired key's
-    /// expiry revives it, so an entry refused against a proof read before the extension reads
-    /// against one read after it, once the new expiry is past the entry's block time.
+    /// identity's master key, so a key added later still speaks for the identity's owner. The
+    /// recipient key's expiry is the limit it carries now: an identity that extends an expired
+    /// recipient key's expiry revives it, so an entry refused against a proof read before the
+    /// extension reads against one read after it, once the new expiry is past the entry's
+    /// block time. The initiator's key has no such case: Platform gives no expiry to a key
+    /// registered without one.
     pub fn verify(
         &self,
         initiator: &ProvedKeys,
