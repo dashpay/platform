@@ -95,7 +95,7 @@ use {
     dash_sdk::platform::key_exchange::{
         key_exchange_initiator_keys, key_exchange_recipient_key, open_key_exchange_with_secret,
         prepare_key_exchange_in_row_with, KeyExchangeEntry, KeyExchangeError, KeyExchangeProvedAt,
-        KeyExchangeRecipientKeyRead, ProvedKey,
+        KeyExchangeRecipientKeyRead, KeyExchangeSigningCutOff, ProvedKey,
     },
     dash_sdk::platform::Fetch,
     dpp::dashcore::key::rand::rngs::StdRng,
@@ -204,13 +204,18 @@ pub enum KeyExchangeSendOutcome {
     /// unlocked fails first, and nothing is lost): the exchange is kept by the next sync with
     /// the store unlocked.
     ///
-    /// It stays this way for good in two cases, which the wallet cannot tell from an entry not
-    /// served yet. The readers refuse the entry: a key it names was disabled or expired before
-    /// the block that appended it. Or the entry was never appended: the proof shows that the
-    /// notes were spent, not by which transition, and a spend of the same notes from another
-    /// device of this wallet that landed first shows the same. An app that still finds no
-    /// exchange with the identity once a later sync has read the buckets to their end may send
-    /// again: that send is not refused, and writes a new exchange to the keys in force.
+    /// It stays this way for good in three cases, which the wallet cannot tell from an entry
+    /// not served yet. The readers refuse the entry: a key it names was disabled or expired
+    /// before the block that appended it. Or the network turned ECDSA P-384 off between the
+    /// send's read of the switch and the block that appended the entry, a payment the shielded
+    /// sync broadcast again after that included: every reader refuses an entry appended from
+    /// that time on. Or the entry was never appended: the proof shows that the notes were
+    /// spent, not by which transition, and a spend of the same notes from another device of
+    /// this wallet that landed first shows the same. An app that still finds no exchange with
+    /// the identity once a later sync has read the buckets to their end may send again. That
+    /// send writes a new exchange to the keys in force, unless ECDSA P-384 is off: it is then
+    /// refused with [`PlatformWalletError::KeyExchangeSigningTurnedOff`], for good, and no
+    /// exchange can be written to the identity in this entry format.
     NotYetProved(KeyExchangeSent),
 }
 
@@ -256,6 +261,15 @@ pub(crate) trait KeyExchangeWriteSource: Send + Sync {
     async fn bucket_counts(
         &self,
     ) -> Result<([u64; KEY_EXCHANGE_BUCKETS], KeyExchangeProvedAt), PlatformWalletError>;
+
+    /// When a P-384 signature stopped proving who wrote an exchange, as the network proves it
+    /// now (`Sdk::fetch_key_exchange_signing_cut_off`).
+    async fn signing_cut_off(&self) -> Result<KeyExchangeSigningCutOff, PlatformWalletError>;
+
+    /// The height of the latest block any read through this source was proved at, the ones a
+    /// send's reading of its buckets made included (`Sdk::last_seen_height`). It reads
+    /// nothing.
+    fn latest_proved_height(&self) -> u64;
 }
 
 #[cfg(feature = "shielded")]
@@ -288,6 +302,14 @@ impl KeyExchangeWriteSource for dash_sdk::Sdk {
                 time_ms: counted.proved_at_time_ms,
             },
         ))
+    }
+
+    async fn signing_cut_off(&self) -> Result<KeyExchangeSigningCutOff, PlatformWalletError> {
+        Ok(self.fetch_key_exchange_signing_cut_off().await?)
+    }
+
+    fn latest_proved_height(&self) -> u64 {
+        self.last_seen_height()
     }
 }
 
@@ -324,6 +346,30 @@ fn refuse_stale_proof(
         });
     }
     Ok(())
+}
+
+/// The signing cut-off as `source` proves it now, refused when ECDSA P-384 is off
+/// ([`PlatformWalletError::KeyExchangeSigningTurnedOff`], final). A failed read is the error,
+/// marked as made before anything was dispatched.
+///
+/// The SDK's read never goes back (`Sdk::fetch_key_exchange_signing_cut_off`): it answers from
+/// the latest block it has read the switches at. The send's own reading of its buckets, which
+/// comes before this and reads the cut-off through the same SDK, is therefore never newer than
+/// what this gives, and a switch that reading saw off is off here.
+#[cfg(feature = "shielded")]
+async fn read_signing_cut_off(
+    source: &dyn KeyExchangeWriteSource,
+) -> Result<KeyExchangeSigningCutOff, PlatformWalletError> {
+    let cut_off = source
+        .signing_cut_off()
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
+    match cut_off.off_since_ms() {
+        Some(off_since_ms) => {
+            Err(PlatformWalletError::KeyExchangeSigningTurnedOff { off_since_ms })
+        }
+        None => Ok(cut_off),
+    }
 }
 
 /// The identity `id` holding only `keys`: what the SDK's rules, which judge a key of an
@@ -813,12 +859,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     ///
     /// | Error | Class |
     /// | --- | --- |
+    /// | [`PlatformWalletError::KeyExchangeSigningTurnedOff`] | final: the network turned ECDSA P-384 off, and no reader accepts an exchange appended after that |
     /// | [`PlatformWalletError::KeyExchangeRecipientNotFound`] | final: the recipient is proved absent |
     /// | [`PlatformWalletError::KeyExchangeRecipientKeyMissing`] | final: every key of it was read at one block, and none takes an exchange |
     /// | [`PlatformWalletError::KeyExchangeSigningKeyMissing`] | the writer holds no key that signs exchanges: it adds one first |
     /// | [`PlatformWalletError::KeyExchangeSigningKeyNotHeld`] | the writer holds such keys, and the seed derives none of them |
     /// | [`PlatformWalletError::KeyExchangeRecipientKeysUnsettled`] | cannot tell: the keys read prove nothing of the rest |
     /// | [`PlatformWalletError::KeyExchangeProofStale`] | try again: the node is behind |
+    /// | [`PlatformWalletError::KeyExchangeSigningCutOffStale`] | try again: the node that served the ECDSA P-384 switch is behind another read of the send |
     /// | [`PlatformWalletError::KeyExchangeKeyNoLongerInForce`] | try again: the recipient's key expired while the entry was signed, and the next send reads the keys again |
     /// | a failed read (the SDK's error, wrapped as [`PlatformWalletError::RefusedBeforeDispatch`]) | nothing was sent; `is_retryable()` is false for the wrapper whatever failed, so the caller decides whether to call again |
     /// | [`PlatformWalletError::KeyExchangeNotSealed`] | a wallet fault |
@@ -840,6 +888,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         C: KeyExchangeWriterCryptoProvider + Sync,
     {
         let initiator_id = initiator.id();
+        // Read first: once ECDSA P-384 is off, nothing else about the send matters.
+        let cut_off = read_signing_cut_off(source).await?;
         let (recipient_key, recipient_proved_at) = match source
             .recipient_key(*recipient_id, now())
             .await
@@ -872,6 +922,30 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 });
             }
         };
+        // A switch proved not off says nothing of a later block, and a node may serve it
+        // from the block before the latest. So it must be proved at or after the latest block
+        // anything this send has read was proved at: both identities, and every other read
+        // through the source, the bucket counts and pages of the send's own scan among them.
+        // It is read once more when it is behind, then refused, to try again. A switch that
+        // goes off after that block is not seen, so this narrows the time in which an exchange
+        // is paid for and refused by every reader, and cannot close it.
+        let needed_height = |source: &dyn KeyExchangeWriteSource| {
+            initiator_proved_at
+                .height
+                .max(recipient_proved_at.height)
+                .max(source.latest_proved_height())
+        };
+        if cut_off.decides_up_to_height() < needed_height(source) {
+            let cut_off = read_signing_cut_off(source).await?;
+            // Taken after the read: a block the second read was the first to show counts too
+            let needed_height = needed_height(source);
+            if cut_off.decides_up_to_height() < needed_height {
+                return Err(PlatformWalletError::KeyExchangeSigningCutOffStale {
+                    proved_at_height: cut_off.proved_at_height(),
+                    needed_height,
+                });
+            }
+        }
         let at_ms = now()
             .max(initiator_proved_at.time_ms)
             .max(recipient_proved_at.time_ms);
@@ -1044,7 +1118,8 @@ fn not_sealed(refusal: KeyExchangeError) -> PlatformWalletError {
         | KeyExchangeError::OtherRecipientKey { .. }
         | KeyExchangeError::IdentityNotFound(_)
         | KeyExchangeError::KeyNotRead { .. }
-        | KeyExchangeError::InvalidRow(_)) => {
+        | KeyExchangeError::InvalidRow(_)
+        | KeyExchangeError::SignedAfterCutOff { .. }) => {
             PlatformWalletError::KeyExchangeNotSealed(refusal.to_string())
         }
     }
