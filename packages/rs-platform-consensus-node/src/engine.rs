@@ -100,7 +100,7 @@ pub(crate) fn run_engine(
         let input = match item {
             Ok(Some(Item::Input(input))) => *input,
             Ok(Some(Item::Evidence(peer, evidence))) => {
-                let verdict = node.judge_evidence(&evidence)?;
+                let verdict = node.judge_evidence(&evidence, true)?;
                 outputs = match verdict {
                     Verdict::Bad(_) => vec![Output::PeerError(peer)],
                     _ => Vec::new(),
@@ -110,7 +110,7 @@ pub(crate) fn run_engine(
             Ok(Some(Item::ClientEvidence(evidence, answer))) => {
                 if !answer.is_closed() {
                     // The client can go meanwhile.
-                    let _ = answer.send(node.judge_evidence(&evidence)?);
+                    let _ = answer.send(node.judge_evidence(&evidence, false)?);
                 }
                 outputs = Vec::new();
                 continue;

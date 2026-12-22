@@ -45,8 +45,9 @@ pub(crate) fn evidence_list(evidence: &[DuplicateVoteEvidence]) -> EvidenceList 
     }
 }
 
-/// Tenderdash always encodes the fields its types cannot leave out, so they are filled in.
-fn duplicate_vote(
+/// Checks what needs no chain state in evidence. Gives it as a block holds it: Tenderdash always
+/// encodes the fields its types cannot leave out, so they are filled in.
+pub fn duplicate_vote(
     evidence: &DuplicateVoteEvidence,
 ) -> Result<DuplicateVoteEvidence, ConsensusError> {
     let (Some(vote_a), Some(vote_b)) = (&evidence.vote_a, &evidence.vote_b) else {
@@ -173,6 +174,7 @@ pub fn verify_duplicate_vote(
     time: Timestamp,
     validators: &ValidatorSet,
 ) -> Result<DuplicateVoteEvidence, ConsensusError> {
+    let evidence = duplicate_vote(evidence)?;
     let (Some(vote_a), Some(vote_b)) = (&evidence.vote_a, &evidence.vote_b) else {
         return Err(malformed("a vote is missing"));
     };
@@ -204,6 +206,6 @@ pub fn verify_duplicate_vote(
         total_voting_power: validators.total_power(),
         validator_power: validators.validators[index].voting_power,
         timestamp: Some(time),
-        ..evidence.clone()
+        ..evidence
     })
 }

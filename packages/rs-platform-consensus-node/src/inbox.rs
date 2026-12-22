@@ -25,8 +25,6 @@ pub(crate) enum Item {
 
 #[derive(Default)]
 struct Queues {
-    /// Whether transactions wait and the state machine was not told yet.
-    has_transactions: bool,
     /// What this node itself has to say, which goes first.
     own: VecDeque<Item>,
     peers: BTreeMap<u64, VecDeque<(Item, Option<Place>)>>,
@@ -35,8 +33,9 @@ struct Queues {
     is_closed: bool,
 }
 
-/// The number of the queue of clients, which no connection has.
+/// The numbers of the queues of clients and of the mempool, which no connection has.
 const CLIENTS: u64 = u64::MAX;
+const MEMPOOL: u64 = u64::MAX - 1;
 
 /// The node stops.
 pub(crate) struct Closed;
@@ -72,8 +71,14 @@ impl Inbox {
 
     pub(crate) fn push_transactions_available(&self) {
         // This is no news to a state machine that is still to hear it.
-        self.queues().has_transactions = true;
-        self.news.notify_one();
+        let is_waiting = |queues: &Queues| {
+            let queue = queues.peers.get(&MEMPOOL);
+            queue.is_some_and(|queue| !queue.is_empty())
+        };
+        if !is_waiting(&self.queues()) {
+            let item = Item::Input(Box::new(Input::TransactionsAvailable));
+            self.push(MEMPOOL, item, None);
+        }
     }
 
     pub(crate) fn push(&self, peer: u64, item: Item, place: Option<Place>) {
@@ -139,9 +144,6 @@ impl Inbox {
 }
 
 fn take(queues: &mut Queues) -> Option<Item> {
-    if std::mem::take(&mut queues.has_transactions) {
-        return Some(Item::Input(Box::new(Input::TransactionsAvailable)));
-    }
     if let Some(item) = queues.own.pop_front() {
         return Some(item);
     }
@@ -188,7 +190,7 @@ mod tests {
         inbox.push_transactions_available();
         assert_eq!(
             all(&inbox),
-            ["transactions", "0 0", "7 0", "8 0", "7 1", "7 2"]
+            ["0 0", "7 0", "8 0", "transactions", "7 1", "7 2"]
         );
         inbox.close();
         assert!(inbox.next(None).is_err());

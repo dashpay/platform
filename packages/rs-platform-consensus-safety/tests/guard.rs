@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use platform_consensus::machine::SignRequest;
 use platform_consensus::{
-    BlockId, Bls, PartSetHeader, Proposal, QuorumKey, Time, Vote, VoteType, SECOND,
+    BlockId, Bls, PartSetHeader, Proposal, QuorumKey, RoundSkipVote, Time, Vote, VoteType, SECOND,
 };
 use platform_consensus_safety::{
     CoreSigner, FileRecord, Guard, GuardError, Quorum, QuorumSigner, Record, RecordStore, Refusal,
@@ -431,8 +431,19 @@ fn should_wait_for_an_answer_of_dash_core_and_not_trust_its_signature() {
 
 #[test]
 fn should_not_wait_longer_for_an_answer_that_trickles_in() {
-    let signer = answer_slowly(200, 50).with_patience(Duration::from_secs(1));
-    let (answer, took) = ask(signer, SECOND);
-    assert!(matches!(answer, Err(Refusal::Signer(_))));
-    assert!(took < Duration::from_secs(2), "{took:?}");
+    let bench = Bench::without_record();
+    let vote = RoundSkipVote {
+        height: 1,
+        round: 0,
+        pro_tx_hash: VALIDATOR,
+        index: 0,
+        signature: Vec::new(),
+    };
+    let start = Instant::now();
+    let mut signer = answer_slowly(200, 50);
+    let answer = bench
+        .quorum
+        .sign_round_skip(&mut signer, &Bls, &vote, SECOND);
+    assert!(matches!(answer, Err(SignerError::Failed(_))));
+    assert!(start.elapsed() < Duration::from_secs(2));
 }

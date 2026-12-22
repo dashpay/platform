@@ -1,10 +1,13 @@
+use std::collections::BTreeSet;
 use std::io;
 use std::sync::Arc;
 
+use platform_consensus::proto::types as pb;
 use platform_consensus::proto::types::evidence::Sum;
 use platform_consensus::proto::types::{DuplicateVoteEvidence, Evidence, EvidenceList};
 use platform_consensus::{
-    duplicate_vote_evidence, verify_duplicate_vote, ChainState, SignatureScheme, Time, Vote,
+    duplicate_vote, duplicate_vote_evidence, verify_duplicate_vote, ChainState, SignatureScheme,
+    Time, Vote,
 };
 use prost::Message;
 use prost_types::Timestamp;
@@ -15,6 +18,15 @@ use crate::store::Store;
 
 const PENDING: &[u8] = b"ep";
 const COMMITTED: &[u8] = b"ec";
+/// The most extensions of a vote in evidence that a peer sends.
+const MAX_EXTENSIONS: usize = 32;
+
+/// The accusations that are remembered.
+const MAX_ACCUSATIONS: usize = 1024;
+
+/// What evidence says, however it is written: the height, the round, the type of the votes and the
+/// voter.
+type Accusation = (i64, i32, i32, Vec<u8>);
 
 /// The proofs that validators voted twice: those that wait for a block, and those in one.
 pub struct EvidencePool {
@@ -25,6 +37,8 @@ pub struct EvidencePool {
     conflicting: Vec<(Arc<Vote>, Arc<Vote>)>,
     /// What proved to be good and nobody was told of yet.
     validated: Vec<DuplicateVoteEvidence>,
+    /// What was proven. Peers can write one proof in many ways, and one is enough.
+    proven: BTreeSet<Accusation>,
 }
 
 /// Whether a piece of evidence is good.
@@ -62,6 +76,19 @@ fn end(prefix: &[u8]) -> Vec<u8> {
     end
 }
 
+fn accusation(evidence: &DuplicateVoteEvidence) -> Option<Accusation> {
+    let vote = evidence.vote_a.as_ref()?;
+    let voter = vote.validator_pro_tx_hash.clone();
+    Some((vote.height, vote.round, vote.r#type, voter))
+}
+
+/// Whether evidence waits for a block or is in one.
+pub(crate) fn is_held(store: &Store, evidence: &DuplicateVoteEvidence) -> io::Result<bool> {
+    let database = store.database();
+    Ok(database.get(&key(PENDING, evidence))?.is_some()
+        || database.get(&key(COMMITTED, evidence))?.is_some())
+}
+
 /// Up to `limit` pieces of evidence that wait for a block.
 pub(crate) fn pending_evidence(
     store: &Store,
@@ -86,6 +113,7 @@ impl EvidencePool {
             chain,
             conflicting: Vec::new(),
             validated: Vec::new(),
+            proven: BTreeSet::new(),
         }
     }
 
@@ -138,12 +166,34 @@ impl EvidencePool {
         Ok(true)
     }
 
-    /// Takes in evidence from a peer or a client.
-    pub(crate) fn take(&mut self, evidence: &DuplicateVoteEvidence) -> io::Result<Verdict> {
+    /// Takes in evidence from a client.
+    pub fn take(&mut self, evidence: &DuplicateVoteEvidence) -> io::Result<Verdict> {
         if !self.is_enabled() {
             return Ok(Verdict::Useless("the chain takes no evidence".to_string()));
         }
+        if let Err(error) = duplicate_vote(evidence) {
+            return Ok(Verdict::Bad(error.to_string()));
+        }
         self.judge(evidence)
+    }
+
+    /// Takes in evidence from a peer. A node that knows no members' keys cannot check it, and
+    /// must not pass it on.
+    pub fn take_from_peer(&mut self, evidence: &DuplicateVoteEvidence) -> io::Result<Verdict> {
+        if !self.chain.validators.has_public_keys {
+            let reason = "this node does not know the validators' keys".to_string();
+            return Ok(Verdict::Useless(reason));
+        }
+        let votes = [&evidence.vote_a, &evidence.vote_b];
+        let count = |vote: &pb::Vote| vote.vote_extensions.len();
+        if votes.into_iter().flatten().map(count).max() > Some(MAX_EXTENSIONS) {
+            let reason = "a vote has too many extensions".to_string();
+            return Ok(Verdict::Useless(reason));
+        }
+        if accusation(evidence).is_some_and(|accusation| self.proven.contains(&accusation)) {
+            return Ok(Verdict::Pending);
+        }
+        self.take(evidence)
     }
 
     /// Whether a piece of evidence is good. What is good waits for a block.
@@ -178,6 +228,12 @@ impl EvidencePool {
             Ok(corrected) => corrected,
             Err(error) => return Ok(Verdict::Bad(error.to_string())),
         };
+        if validators.has_public_keys {
+            self.proven.extend(accusation(&corrected));
+            while self.proven.len() > MAX_ACCUSATIONS {
+                self.proven.pop_first();
+            }
+        }
         self.add_new(&corrected)?;
         if corrected != *evidence {
             // The votes are good, so it waits in the right form.
@@ -192,10 +248,9 @@ impl EvidencePool {
         Ok(header.and_then(|header| header.time))
     }
 
-    /// Lets evidence wait for a block, unless it is in one.
+    /// Lets evidence wait for a block, unless it waits or is in one.
     fn add_new(&mut self, evidence: &DuplicateVoteEvidence) -> io::Result<()> {
-        let committed = self.store.database().get(&key(COMMITTED, evidence))?;
-        if !self.is_enabled() || committed.is_some() {
+        if !self.is_enabled() || is_held(&self.store, evidence)? {
             return Ok(());
         }
         let entry = Write::Put(key(PENDING, evidence), evidence.encode_to_vec());

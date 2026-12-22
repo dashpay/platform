@@ -356,7 +356,7 @@ pub fn start(
                     };
                     let next = follower.chain().next_height();
                     let height = follower.chain().last_height;
-                    if is_middle {
+                    if is_middle && height > 0 {
                         news.tell(News::StateSync {
                             is_complete: true,
                             height,
@@ -751,15 +751,15 @@ impl ConsensusTask {
                 // What this node did goes first: peers should hear of it before it is old.
                 biased;
                 Some(step) = steps.recv() => self.follow(step)?,
+                Some(answer) = asked.recv() => {
+                    // Whoever asked can go meanwhile.
+                    let _ = answer.send(self.report());
+                }
                 event = events.recv() => match event {
                     Some(event) => self.handle(event),
                     None => return Ok(()),
                 },
                 _ = ticks.tick() => self.tick()?,
-                Some(answer) = asked.recv() => {
-                    // Whoever asked can go meanwhile.
-                    let _ = answer.send(self.report());
-                }
             }
         }
     }
@@ -800,7 +800,9 @@ impl ConsensusTask {
             self.stored.send_replace(step.view.chain.last_height);
             self.decided.notify_one();
         }
-        self.news.tell(News::Step(Arc::new(step.outputs)));
+        if !step.outputs.is_empty() {
+            self.news.tell(News::Step(Arc::new(step.outputs)));
+        }
         self.news.tell_of_evidence(step.evidence);
         Ok(())
     }

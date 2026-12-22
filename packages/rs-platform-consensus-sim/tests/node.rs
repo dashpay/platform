@@ -6,11 +6,12 @@ use std::sync::Arc;
 use platform_consensus::machine::Config;
 use platform_consensus::proto::abci::ResponseProcessProposal;
 use platform_consensus::{
-    Block, BlockId, Bls, ChainState, Commit, ConsensusParams, PartSet, Time, Vote, VoteType,
+    duplicate_vote_evidence, Block, BlockId, Bls, ChainState, Commit, ConsensusParams, PartSet,
+    QuorumKey, Time, Vote, VoteType,
 };
 use platform_consensus_node::{
     ApplyError, EvidencePool, Follower, Genesis, MemoryDatabase, MemoryLogs, MemoryPool, Node,
-    NodeError, Parts, Store,
+    NodeError, Parts, Store, Verdict,
 };
 use platform_consensus_sim::history;
 use platform_consensus_sim::recorded::{RecordedApp, RecordedChain};
@@ -250,4 +251,80 @@ fn should_keep_the_evidence_of_the_last_height_that_took_any() {
     // Once it is in a block, the same votes are no news.
     pool.follow(chain(3, 10_000), &waiting).expect("it follows");
     assert!(pool.list(10).expect("a list").is_empty());
+}
+
+#[test]
+fn should_take_one_proof_of_each_vote_that_was_cast_twice() {
+    let history = History::read();
+    let store = Store::new(history.store(3, 3));
+    let key = QuorumKey::from_seed(&[1; 32]).expect("a key");
+    let mut chain = history.states[2].clone();
+    chain.params.evidence_max_bytes = 10_000;
+    chain.validators.validators.truncate(1);
+    chain.validators.validators[0].public_key = Some(key.public_key().to_vec());
+    chain.validators.threshold_public_key = key.public_key().to_vec();
+    chain.validators.voting_power_threshold = 100;
+    chain.validators.has_public_keys = true;
+    store.save_state(&chain).expect("it is stored");
+    let voter = chain.validators.validators[0].pro_tx_hash;
+    let vote = |block_id: BlockId| {
+        let mut vote = Vote {
+            vote_type: VoteType::Prevote,
+            height: 3,
+            round: 0,
+            block_id,
+            pro_tx_hash: voter,
+            index: 0,
+            signature: Vec::new(),
+            extensions: Vec::new(),
+        };
+        let item = vote.sign_item(&chain.chain_id);
+        vote.signature = key.sign(&chain.validators.sign_hash(&item)).to_vec();
+        vote
+    };
+    let time = store
+        .meta(3)
+        .expect("no damage")
+        .and_then(|meta| meta.header);
+    let time = time.and_then(|header| header.time).expect("a time");
+    let block_id = history.states[3].last_block_id.clone();
+    let (first, second) = (vote(block_id), vote(BlockId::default()));
+    let good = duplicate_vote_evidence(&first, &second, time, &chain.validators);
+    let good = good.expect("the voter is a validator");
+
+    let mut pool = EvidencePool::new(store, Arc::new(Bls), Arc::new(chain.clone()));
+    let mut turned = good.clone();
+    std::mem::swap(&mut turned.vote_a, &mut turned.vote_b);
+    let mut forged = good.clone();
+    if let Some(vote) = &mut forged.vote_a {
+        vote.block_signature = vec![1; 96];
+    }
+    for bad in [turned, forged] {
+        let verdict = pool.take(&bad).expect("no damage");
+        assert!(matches!(verdict, Verdict::Bad(_)), "{verdict:?}");
+    }
+    let mut early = good.clone();
+    for vote in [&mut early.vote_a, &mut early.vote_b].into_iter().flatten() {
+        vote.height = 9;
+    }
+    let verdict = pool.take_from_peer(&early).expect("no damage");
+    assert!(matches!(verdict, Verdict::Useless(_)), "{verdict:?}");
+    assert!(pool.list(10).expect("a list").is_empty());
+
+    // The votes are good, so the proof waits as it should be.
+    let mut stronger = good.clone();
+    stronger.validator_power += 1;
+    let verdict = pool.take_from_peer(&stronger).expect("no damage");
+    assert!(matches!(verdict, Verdict::Useless(_)), "{verdict:?}");
+    assert_eq!(pool.list(10).expect("a list"), std::slice::from_ref(&good));
+    for again in [&good, &stronger] {
+        let verdict = pool.take_from_peer(again).expect("no damage");
+        assert_eq!(verdict, Verdict::Pending);
+    }
+
+    // A node outside the quorum cannot check what peers say.
+    chain.validators.has_public_keys = false;
+    pool.follow(Arc::new(chain), &[]).expect("it follows");
+    let verdict = pool.take_from_peer(&good).expect("no damage");
+    assert!(matches!(verdict, Verdict::Useless(_)), "{verdict:?}");
 }

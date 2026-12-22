@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use tokio::sync::watch;
 use tokio::time::{timeout_at, Instant};
 
-use crate::calls::RpcError;
+use crate::calls::{RpcError, MAX_QUERY};
 use crate::events::Notice;
 use crate::params::Params;
 use crate::query::Query;
@@ -136,6 +136,9 @@ impl Wanted {
             },
             _ => return Err(RpcError::invalid_params("the filter has a query")),
         };
+        if text.len() > MAX_QUERY {
+            return Err(RpcError::internal("maximum query length exceeded"));
+        }
         let query =
             match text {
                 "" => None,
@@ -205,8 +208,10 @@ impl EventLog {
         let events = events.collect();
         let mut state = self.state();
         state.number = state.number.wrapping_add(1);
+        let (_, newest) = state.ends();
         let cursor = Cursor {
-            time,
+            // The clock can go back, the log cannot.
+            time: time.max(newest.time),
             number: state.number,
         };
         state.items.push_front(Item {
@@ -219,14 +224,14 @@ impl EventLog {
         self.newest.send_replace(cursor);
     }
 
-    /// The newest events of those a client wants, one more than it takes if there is one, with
-    /// the ends of the log.
-    fn scan(&self, wanted: &Wanted) -> (Vec<Item>, Cursor, Cursor) {
+    /// The newest events of those a client wants and that came after what it `saw`, one more than it
+    /// takes if there is one, with the ends of the log.
+    fn scan(&self, wanted: &Wanted, saw: Cursor) -> (Vec<Item>, Cursor, Cursor) {
         let state = self.state();
         let items = state
             .items
             .iter()
-            .take_while(|item| !item.cursor.is_before(wanted.after))
+            .take_while(|item| item.cursor != saw && !item.cursor.is_before(wanted.after))
             .filter(|item| wanted.picks(item))
             .take(wanted.most + 1);
         let (oldest, newest) = state.ends();
@@ -239,9 +244,11 @@ impl EventLog {
         let wanted = Wanted::read(params)?;
         let deadline = Instant::now() + wanted.wait;
         let mut newest = self.newest.subscribe();
+        let mut saw = Cursor::default();
         let (mut items, oldest, newest) = loop {
             newest.borrow_and_update();
-            let found = self.scan(&wanted);
+            let found = self.scan(&wanted, saw);
+            saw = found.2;
             let is_over = !found.0.is_empty() || !wanted.before.is_zero();
             if is_over || timeout_at(deadline, newest.changed()).await.is_err() {
                 break found;

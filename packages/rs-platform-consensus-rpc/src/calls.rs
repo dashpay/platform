@@ -40,9 +40,11 @@ const COMMIT_TIME: Duration = Duration::from_secs(60);
 /// The transactions that clients sent without waiting for an answer.
 const MAX_ASYNC: usize = 100;
 /// How long a call can take, how many are answered at a time, and how many of them can search.
-const LOOK_UP_TIME: Duration = Duration::from_secs(60);
+pub(crate) const LOOK_UP_TIME: Duration = Duration::from_secs(60);
 const MAX_LOOK_UPS: usize = 16;
 const MAX_SEARCHES: usize = 2;
+/// The clients that wait for the next event.
+const MAX_POLLS: usize = 100;
 
 /// Why a call failed, with JSON-RPC's codes and Tenderdash's own.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -145,6 +147,7 @@ pub(crate) struct Room {
     look_ups: Arc<Semaphore>,
     searches: Arc<Semaphore>,
     evidence: Semaphore,
+    polls: Semaphore,
 }
 
 impl Default for Room {
@@ -154,6 +157,7 @@ impl Default for Room {
             look_ups: Arc::new(Semaphore::new(MAX_LOOK_UPS)),
             searches: Arc::new(Semaphore::new(MAX_SEARCHES)),
             evidence: Semaphore::new(1),
+            polls: Semaphore::new(MAX_POLLS),
         }
     }
 }
@@ -173,6 +177,10 @@ pub(crate) type Written = Result<Box<RawValue>, RpcError>;
 
 pub(crate) fn write(answer: Answer) -> Written {
     to_raw_value(&answer?).map_err(RpcError::internal)
+}
+
+fn busy() -> RpcError {
+    RpcError::new(-32004, "Too many requests", "too_many_requests")
 }
 
 fn page<T>(all: Vec<T>, params: &Params) -> Result<Vec<T>, RpcError> {
@@ -217,10 +225,17 @@ impl Calls {
                 Ok(json::check(&answer.map_err(RpcError::internal)?))
             }
             "events" => match &self.log {
-                Some(log) => log.answer(&params).await,
+                Some(log) => {
+                    let place = self.room.polls.try_acquire();
+                    let _place = place.map_err(|_| busy())?;
+                    log.answer(&params).await
+                }
                 None => Err(RpcError::internal("the event log is not enabled")),
             },
-            "dump_consensus_state" => Ok(self.dump().await),
+            "dump_consensus_state" => {
+                let dumped = timeout(LOOK_UP_TIME, self.dump()).await;
+                dumped.map_err(|_| RpcError::internal("context deadline exceeded"))
+            }
             FLUSH => {
                 self.node.transactions().mempool().clear();
                 Ok(json!({}))
@@ -276,7 +291,7 @@ impl Calls {
             .broadcasts
             .clone()
             .try_acquire_owned()
-            .map_err(|_| RpcError::new(-32004, "Too many requests", "too_many_requests"))?;
+            .map_err(|_| busy())?;
         let hash = Sha256::digest(&transaction);
         let calls = self.clone();
         tokio::spawn(async move {
@@ -780,7 +795,8 @@ impl Calls {
         // The state machine judges it, which has other things to do.
         let _place = self.room.evidence.acquire().await;
         let verdict = timeout(COMMIT_TIME, self.node.submit_evidence(evidence)).await;
-        match verdict.ok().flatten() {
+        let verdict = verdict.map_err(|_| RpcError::internal("context deadline exceeded"))?;
+        match verdict {
             None => Err(RpcError::internal("this node does not take part yet")),
             Some(Verdict::Bad(reason) | Verdict::Useless(reason)) => Err(RpcError::internal(
                 format!("failed to add evidence: {reason}"),

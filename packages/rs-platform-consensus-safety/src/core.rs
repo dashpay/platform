@@ -12,10 +12,9 @@ use crate::guard::{QuorumSigner, SignerError, SigningRequest};
 
 /// Far more than an answer takes.
 const MAX_ANSWER: u64 = 1 << 20;
-
-/// How long to wait for a signature, whatever time there is for it. Votes that are left out can
-/// leave a round without an end, so a late one is better than none. Tenderdash sets no limit.
-const PATIENCE: Duration = Duration::from_secs(30);
+const LONGEST_WAIT: Duration = Duration::from_secs(600);
+/// The error of a Dash Core that is on its way up.
+const IN_WARMUP: i64 = -28;
 /// The pause after the first failure to reach Dash Core. Each next one is longer by as much.
 const PAUSE: Duration = Duration::from_millis(500);
 
@@ -31,10 +30,7 @@ pub struct CoreRpc {
 }
 
 /// Asks a Dash Core masternode for signatures with `quorum platformsign`.
-pub struct CoreSigner {
-    core: CoreRpc,
-    patience: Duration,
-}
+pub struct CoreSigner(CoreRpc);
 
 /// What Dash Core knows of a quorum.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +72,12 @@ struct MemberInfo {
 #[serde(rename_all = "camelCase")]
 struct MasternodeStatus {
     pro_tx_hash: String,
+}
+
+/// Whether it is worth to ask again.
+enum Failure {
+    Passing,
+    Final,
 }
 
 /// A connection whose every read and write ends at one time.
@@ -152,28 +154,39 @@ impl CoreRpc {
             "method": method,
             "params": params,
         });
-        let content = self
-            .post_until(&body.to_string(), Instant::now() + timeout)
-            .map_err(|error| error.to_string())?;
-        let answer: Answer<T> = serde_json::from_slice(&content)
-            .map_err(|_| "Dash Core's answer is not what it should be".to_string())?;
-        answer.result.ok_or_else(|| {
-            let error = answer.error.unwrap_or_default();
-            format!("Dash Core: {error}")
-        })
-    }
-
-    /// Posts again and again until there is an answer or the time is over. Dash Core can be on its
-    /// way up, and asking twice does no harm.
-    fn post_until(&self, body: &str, deadline: Instant) -> io::Result<Vec<u8>> {
+        let body = body.to_string();
+        let deadline = Instant::now() + timeout;
         let mut pause = PAUSE;
+        // Asking twice does no harm.
         loop {
-            match self.post(body, deadline) {
-                Err(_) if Instant::now() + pause < deadline => sleep(pause),
-                answer => return answer,
+            match self.ask(&body, deadline) {
+                Err((Failure::Passing, _)) if Instant::now() + pause < deadline => sleep(pause),
+                answer => return answer.map_err(|(_, reason)| reason),
             }
             pause += PAUSE;
         }
+    }
+
+    fn ask<T: DeserializeOwned>(
+        &self,
+        body: &str,
+        deadline: Instant,
+    ) -> Result<T, (Failure, String)> {
+        let content = self
+            .post(body, deadline)
+            .map_err(|error| (Failure::Passing, error.to_string()))?;
+        let answer: Answer<T> = serde_json::from_slice(&content).map_err(|_| {
+            let reason = "Dash Core's answer is not what it should be".to_string();
+            (Failure::Final, reason)
+        })?;
+        answer.result.ok_or_else(|| {
+            let error = answer.error.unwrap_or_default();
+            let failure = match error["code"].as_i64() {
+                Some(IN_WARMUP) => Failure::Passing,
+                _ => Failure::Final,
+            };
+            (failure, format!("Dash Core: {error}"))
+        })
     }
 
     fn post(&self, body: &str, deadline: Instant) -> io::Result<Vec<u8>> {
@@ -207,20 +220,12 @@ impl CoreRpc {
 impl CoreSigner {
     /// A signer that calls Dash Core's RPC at `host:port`.
     pub fn new(host: &str, user: &str, password: &str) -> io::Result<Self> {
-        Ok(Self {
-            core: CoreRpc::new(host, user, password)?,
-            patience: PATIENCE,
-        })
-    }
-
-    /// Waits this long for each signature, instead of half a minute.
-    pub fn with_patience(self, patience: Duration) -> Self {
-        Self { patience, ..self }
+        CoreRpc::new(host, user, password).map(Self)
     }
 }
 
 impl QuorumSigner for CoreSigner {
-    fn sign(&mut self, request: &SigningRequest, _: i64) -> Result<Vec<u8>, SignerError> {
+    fn sign(&mut self, request: &SigningRequest, timeout: i64) -> Result<Vec<u8>, SignerError> {
         let item = request.item();
         // `false` keeps the share here instead of handing it to the quorum's own recovery.
         let params = json!([
@@ -230,8 +235,9 @@ impl QuorumSigner for CoreSigner {
             hex::encode(request.quorum_hash()),
             false,
         ]);
-        self.core
-            .call("quorum", &params, self.patience)
+        let timeout = Duration::from_nanos(timeout.max(0) as u64).min(LONGEST_WAIT);
+        self.0
+            .call("quorum", &params, timeout)
             .and_then(|signed: Signed| bytes(&signed.signature))
             .map_err(SignerError::Failed)
     }

@@ -29,7 +29,7 @@ impl Unconfirmed {
 
 /// A budget that fills up over time.
 #[derive(Debug, Clone)]
-pub(super) struct Budget {
+pub(crate) struct Budget {
     tokens: f64,
     per_second: f64,
     most: f64,
@@ -37,7 +37,7 @@ pub(super) struct Budget {
 }
 
 impl Budget {
-    pub(super) fn new(per_second: f64, most: f64, now: i64) -> Self {
+    pub(crate) fn new(per_second: f64, most: f64, now: i64) -> Self {
         Self {
             tokens: most,
             per_second,
@@ -47,7 +47,7 @@ impl Budget {
     }
 
     /// Takes tokens, when there are enough.
-    pub(super) fn spend(&mut self, cost: f64, now: i64) -> bool {
+    pub(crate) fn spend(&mut self, cost: f64, now: i64) -> bool {
         let earned = (now - self.at).max(0) as f64 / 1000.0 * self.per_second;
         self.tokens = (self.tokens + earned).min(self.most);
         self.at = now;

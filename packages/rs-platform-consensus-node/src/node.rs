@@ -286,15 +286,18 @@ impl Node {
         &self.host.store
     }
 
-    /// Takes in evidence from a peer.
+    /// Takes in evidence from a peer or a client.
     pub(crate) fn judge_evidence(
         &mut self,
         evidence: &DuplicateVoteEvidence,
+        is_from_peer: bool,
     ) -> Result<Verdict, NodeError> {
-        self.host
-            .evidence
-            .take(evidence)
-            .map_err(|error| NodeError(Halt(format!("the evidence: {error}"))))
+        let pool = &mut self.host.evidence;
+        let verdict = match is_from_peer {
+            true => pool.take_from_peer(evidence),
+            false => pool.take(evidence),
+        };
+        verdict.map_err(|error| NodeError(Halt(format!("the evidence: {error}"))))
     }
 
     /// The evidence.

@@ -20,7 +20,8 @@ use tokio::task::{spawn_blocking, JoinHandle};
 use tokio::time::{interval, sleep, Instant, MissedTickBehavior};
 use tracing::{debug, warn};
 
-use crate::evidence::pending_evidence;
+use crate::evidence::{is_held, pending_evidence};
+use crate::gossip::Budget;
 use crate::inbox::{Inbox, Item};
 use crate::mempool::{Admission, Checker, Mempool};
 use crate::store::Store;
@@ -307,40 +308,65 @@ async fn send_transactions(gate: TransactionGate, peer: Peer) {
     }
 }
 
-/// Passes evidence on: a peer gets each piece once.
+/// The pieces of evidence that a peer, or all of them, may have checked in a second and at once.
+/// Honest peers have little to tell, and what is known here costs them nothing.
+const PEER_EVIDENCE: (f64, f64) = (0.5, 8.0);
+const ALL_EVIDENCE: (f64, f64) = (80.0, 80.0);
+/// How many seconds later a peer gets the same evidence again. It may not have had the block.
+const EVIDENCE_REST: u32 = 10;
+
+/// A peer, the evidence it has, and how much more it may have checked.
+struct EvidencePeer {
+    peer: Peer,
+    has: BTreeSet<[u8; 32]>,
+    budget: Budget,
+}
+
+/// Passes evidence on.
 pub(crate) async fn run_evidence(
     store: Store,
     inbox: Arc<Inbox>,
     mut events: mpsc::Receiver<Event>,
 ) -> io::Result<()> {
-    let mut peers: BTreeMap<u64, (Peer, BTreeSet<[u8; 32]>)> = BTreeMap::new();
+    let start = Instant::now();
+    let now = || i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX);
+    let mut budget = Budget::new(ALL_EVIDENCE.0, ALL_EVIDENCE.1, now());
+    let mut peers: BTreeMap<u64, EvidencePeer> = BTreeMap::new();
     let mut ticks = interval(Duration::from_secs(1));
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut rested = 0;
     loop {
         tokio::select! {
             _ = ticks.tick() => {
+                rested += 1;
+                if rested == EVIDENCE_REST {
+                    rested = 0;
+                    peers.values_mut().for_each(|one| one.has.clear());
+                }
                 let pending = pending_evidence(&store, MAX_EVIDENCE)?;
                 for piece in &pending {
                     let hash: [u8; 32] = Sha256::digest(piece.encode_to_vec()).into();
-                    for (peer, sent) in peers.values_mut() {
-                        if sent.contains(&hash) {
+                    for EvidencePeer { peer, has, .. } in peers.values_mut() {
+                        if has.contains(&hash) {
                             continue;
                         }
                         let message = Evidence {
                             sum: Some(EvidenceSum::DuplicateVoteEvidence(piece.clone())),
                         };
                         if peer.try_send(EVIDENCE_CHANNEL, Sum::Evidence(message)) == Sent::Queued {
-                            sent.insert(hash);
+                            has.insert(hash);
                         }
                     }
-                }
-                if pending.is_empty() {
-                    peers.values_mut().for_each(|(_, sent)| sent.clear());
                 }
             }
             event = events.recv() => match event {
                 Some(Event::Up(peer)) => {
-                    peers.insert(peer.number(), (peer, BTreeSet::new()));
+                    let one = EvidencePeer {
+                        peer: peer.clone(),
+                        has: BTreeSet::new(),
+                        budget: Budget::new(PEER_EVIDENCE.0, PEER_EVIDENCE.1, now()),
+                    };
+                    peers.insert(peer.number(), one);
                 }
                 Some(Event::Down(peer)) => {
                     peers.remove(&peer.number());
@@ -353,11 +379,17 @@ pub(crate) async fn run_evidence(
                         from.condemn(&"a message of another channel");
                         continue;
                     };
+                    let Some(one) = peers.get_mut(&from.number()) else {
+                        continue;
+                    };
                     let hash: [u8; 32] = Sha256::digest(piece.encode_to_vec()).into();
-                    let is_new = peers
-                        .get_mut(&from.number())
-                        .is_some_and(|(_, sent)| sent.insert(hash));
-                    if is_new {
+                    if is_held(&store, &piece)? {
+                        one.has.insert(hash);
+                        continue;
+                    }
+                    let is_new = !one.has.contains(&hash);
+                    if is_new && one.budget.spend(1.0, now()) && budget.spend(1.0, now()) {
+                        one.has.insert(hash);
                         let peer = MachinePeer {
                             id: from.id().to_string(),
                             connection: from.number(),

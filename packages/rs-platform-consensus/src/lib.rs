@@ -35,7 +35,7 @@ pub use block::{Block, BlockId, Commit, PartSetHeader, BLOCK_PART_SIZE};
 pub use chain::{ChainState, Changes, Outcome, VerifiedBlock};
 pub use crypto::{recover_threshold_signature, verify_signature, Bls, QuorumKey, SignatureScheme};
 pub use error::ConsensusError;
-pub use evidence::{duplicate_vote_evidence, verify_duplicate_vote};
+pub use evidence::{duplicate_vote, duplicate_vote_evidence, verify_duplicate_vote};
 pub use light::{KnownQuorum, LightBlock};
 pub use machine::abci_misbehavior;
 pub use message::Message;

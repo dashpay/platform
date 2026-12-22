@@ -1,4 +1,5 @@
 use std::io;
+use std::time::{Duration, Instant};
 
 use platform_consensus::machine::{SignRequest, Signatures};
 use platform_consensus::{
@@ -14,6 +15,11 @@ use crate::record::{Lock, Position, Record, RecordStep, RecordStore};
 const MIN_PRECISION: i64 = SECOND / 2;
 /// The committed blocks in a row that must carry times after an earlier signer stopped.
 const LATER_BLOCKS: u8 = 2;
+
+/// How long to wait for the signatures of a proposal or a vote, whatever time the round has for
+/// them. Without enough votes a round has no end, so a late one is better than none. Tenderdash
+/// sets no limit.
+const PATIENCE: Duration = Duration::from_secs(30);
 
 /// The quorum a validator signs in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -335,7 +341,10 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
         timeout: i64,
     ) -> Result<Signatures, Refusal> {
         let mut signatures = Vec::with_capacity(requests.len());
+        let deadline = Instant::now() + PATIENCE.max(Duration::from_nanos(timeout.max(0) as u64));
         for request in requests {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let timeout = i64::try_from(left.as_nanos()).unwrap_or(i64::MAX);
             signatures.push(sign(&mut self.signer, bls, quorum, request, timeout)?);
         }
         let signature = signatures.remove(0);

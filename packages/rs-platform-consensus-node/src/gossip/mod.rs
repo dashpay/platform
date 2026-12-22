@@ -20,6 +20,7 @@ use rand::rngs::StdRng;
 use rand::seq::IteratorRandom;
 use rand::SeedableRng;
 
+pub(crate) use self::peer::Budget;
 pub use self::peer::PeerRound;
 
 use self::peer::PeerState;

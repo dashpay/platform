@@ -32,7 +32,9 @@ use tokio::time::{interval, sleep, timeout, Instant, MissedTickBehavior};
 use tower::ServiceExt;
 use tracing::{debug, warn};
 
-use crate::calls::{write, AppVersion, Calls, Queries, Room, RpcError, Written, MAX_QUERY};
+use crate::calls::{
+    write, AppVersion, Calls, Queries, Room, RpcError, Written, LOOK_UP_TIME, MAX_QUERY,
+};
 use crate::event_log::{EventLog, EventLogSettings};
 use crate::events::{Announcer, Listeners, Notice};
 use crate::index::Index;
@@ -371,12 +373,15 @@ async fn answer_requests(State(server): State<Server>, body: Body) -> Response {
     }
     let mut responses = Vec::new();
     let mut size = 0;
+    let start = Instant::now();
     for request in requests {
         let Some(id) = request.id.clone() else {
             continue;
         };
         let answer = if size > MAX_ANSWERS {
             Err(RpcError::internal("the answers to the batch are too large"))
+        } else if start.elapsed() > LOOK_UP_TIME {
+            Err(RpcError::internal("context deadline exceeded"))
         } else {
             server.call(request).await
         };

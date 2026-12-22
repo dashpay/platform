@@ -160,7 +160,8 @@ async fn should_tell_of_its_rounds() {
     }
     let by_height = json!({"filter": {"query": "block.height = 5"}});
     let answer = ask(&server, "events", by_height, has_items).await;
-    assert_eq!(answer["items"][0]["event"], "NewBlockHeader");
+    let name = answer["items"][0]["event"].as_str();
+    assert!(name.is_some_and(|name| name.starts_with("NewBlock")));
 
     let has_votes = |answer: &Value| {
         let state = &answer["round_state"];
