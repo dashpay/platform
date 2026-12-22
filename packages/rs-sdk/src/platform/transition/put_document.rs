@@ -1,4 +1,4 @@
-use super::broadcast::BroadcastStateTransition;
+use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use super::broadcast_request::TransitionSubmission;
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::{
@@ -49,7 +49,7 @@ pub trait PutDocument<S: Signer<IdentityPublicKey>>: Waitable {
 
     /// Puts a document on platform and waits for the confirmation proof. The
     /// proof gives this write the guarantee Drive's proof classification gives it
-    /// (see `TransitionSubmission::wait_for_document`): for an indexOnly document
+    /// (see `waitable::wait_for_document_and_owner_balance`): for an indexOnly document
     /// type, for a write whose token cost is paid from a shielded pool, and for a
     /// replace on a document type with permissions, it shows the document at the
     /// proof's block, not that this put wrote it, since no stronger proof exists
@@ -178,8 +178,7 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<Document, Error> {
-        let state_transition = prepare_document_state_transition(
-            self,
+        self.put_to_platform_and_wait_for_response_with_wait_result(
             sdk,
             document_type,
             document_state_transition_entropy,
@@ -188,22 +187,8 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
             signer,
             settings,
         )
-        .await?;
-
-        let (submission, broadcast) =
-            TransitionSubmission::submit(&state_transition, sdk, settings).await?;
-        submission
-            .wait_after_broadcast(
-                sdk,
-                settings,
-                broadcast,
-                submission.wait_for_document(
-                    sdk,
-                    settings,
-                    StateTransitionProofGuarantee::AffectedState,
-                ),
-            )
-            .await
+        .await
+        .map(|waited| waited.value)
     }
 
     async fn put_to_platform_and_wait_for_response_with_owner_balance(
@@ -216,8 +201,7 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<(Document, Option<Credits>), Error> {
-        let state_transition = prepare_document_state_transition(
-            self,
+        self.put_to_platform_and_wait_for_response_with_wait_result(
             sdk,
             document_type,
             document_state_transition_entropy,
@@ -226,23 +210,8 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
             signer,
             settings,
         )
-        .await?;
-
-        let (submission, broadcast) =
-            TransitionSubmission::submit(&state_transition, sdk, settings).await?;
-        submission
-            .wait_after_broadcast(
-                sdk,
-                settings,
-                broadcast,
-                submission.wait_for_document_with_metadata(
-                    sdk,
-                    settings,
-                    StateTransitionProofGuarantee::AffectedState,
-                ),
-            )
-            .await
-            .map(|(document, owner_balance, _)| (document, owner_balance))
+        .await
+        .map(|waited| (waited.value, waited.owner_balance))
     }
 
     async fn put_to_platform_and_wait_for_response_with_owner_balance_and_metadata(
@@ -255,6 +224,55 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<(Document, Option<Credits>, ResponseMetadata), Error> {
+        self.put_to_platform_and_wait_for_response_with_wait_result(
+            sdk,
+            document_type,
+            document_state_transition_entropy,
+            identity_public_key,
+            token_payment_info,
+            signer,
+            settings,
+        )
+        .await
+        .map(|waited| (waited.value, waited.owner_balance, waited.metadata))
+    }
+}
+
+/// The [`PutDocument`] write that returns the confirmed document with what its wait
+/// established. Every form of
+/// [`PutDocument::put_to_platform_and_wait_for_response`] shares it: `value` is the document,
+/// `owner_balance` the credit balance of the identity that signed the write after it (from
+/// protocol version 14) and `metadata` the block it is a snapshot at.
+#[async_trait::async_trait]
+pub trait PutDocumentWithWaitResult<S: Signer<IdentityPublicKey>>: PutDocument<S> {
+    /// [`PutDocument::put_to_platform_and_wait_for_response`] that returns the document with the
+    /// guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block. The proof is taken with the guarantee it gives this write.
+    #[allow(clippy::too_many_arguments)]
+    async fn put_to_platform_and_wait_for_response_with_wait_result(
+        &self,
+        sdk: &Sdk,
+        document_type: DocumentType,
+        document_state_transition_entropy: Option<[u8; 32]>,
+        identity_public_key: IdentityPublicKey,
+        token_payment_info: Option<TokenPaymentInfo>,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Document>, Error>;
+}
+
+#[async_trait::async_trait]
+impl<S: Signer<IdentityPublicKey>> PutDocumentWithWaitResult<S> for Document {
+    async fn put_to_platform_and_wait_for_response_with_wait_result(
+        &self,
+        sdk: &Sdk,
+        document_type: DocumentType,
+        document_state_transition_entropy: Option<[u8; 32]>,
+        identity_public_key: IdentityPublicKey,
+        token_payment_info: Option<TokenPaymentInfo>,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Document>, Error> {
         let state_transition = prepare_document_state_transition(
             self,
             sdk,
@@ -274,7 +292,7 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
                 sdk,
                 settings,
                 broadcast,
-                submission.wait_for_document_with_metadata(
+                submission.wait_for_document_with_wait_result(
                     sdk,
                     settings,
                     StateTransitionProofGuarantee::AffectedState,
@@ -632,8 +650,17 @@ mod tests {
 #[cfg(all(test, feature = "mocks"))]
 mod submission_tests {
     use super::*;
-    use crate::sdk::put_test_support::PutFixture;
+    use crate::sdk::put_test_support::{
+        assert_answered_wait, batch_item_before, expect_executed, verify_receipts_of_test_quorum,
+        PutFixture, StateBefore,
+    };
     use dapi_grpc::tonic::Status;
+    use dpp::state_transition::proof_result::{
+        BatchItemKind, BatchItemResult, EntryState, StateEntry, StateKey,
+        StateTransitionProofOutcome, StateTransitionProofResult, StateValue,
+        VerifiedBatchFinalState,
+    };
+    use std::collections::BTreeMap;
 
     #[tokio::test]
     async fn should_observe_each_combined_document_api_without_changing_plain_broadcast() {
@@ -721,5 +748,151 @@ mod submission_tests {
                     .await;
             }
         }
+    }
+
+    /// The owner's balance after the put, as the stubbed proof of the put shows it.
+    const OWNER_BALANCE_AFTER: Credits = 4_000_000;
+
+    /// What the proof of the put of `document` shows: the document as put, and the owner's
+    /// balance after it.
+    fn proved_put(document: &Document) -> StateTransitionProofOutcome {
+        StateTransitionProofOutcome::affected_state(StateTransitionProofResult::VerifiedDocuments(
+            BTreeMap::from([(document.id(), Some(document.clone()))]),
+        ))
+        .with_owner_balance(Some(OWNER_BALANCE_AFTER))
+    }
+
+    /// What the proof of the state before the put's block holds, as the reader reads a batch
+    /// of one item: the document `document` replaces, at the revision before it, and the
+    /// owner's balance.
+    fn replaced(document: &Document) -> StateBefore {
+        let mut before = document.clone();
+        before.set_revision(Some(1));
+        StateBefore::with_owner_balance(StateTransitionProofResult::VerifiedBatchFinalState(
+            VerifiedBatchFinalState {
+                items: vec![BatchItemResult {
+                    item_index: 0,
+                    kind: BatchItemKind::DocumentReplace,
+                    entries: vec![StateEntry {
+                        key: StateKey::Document {
+                            contract_id: PutFixture::new_contract_id(),
+                            document_type: "preorder".to_string(),
+                            document_id: document.id(),
+                            contested: false,
+                        },
+                        state: EntryState::Value(StateValue::Document(Box::new(before))),
+                    }],
+                }],
+                batch_entries: vec![],
+            },
+        ))
+    }
+
+    /// A fixture that puts `document` and whose put is answered as a node that executed it
+    /// answers ([`expect_executed`]), carrying the state before the block when
+    /// `with_state_before`.
+    async fn answered_put(document: &Document, with_state_before: bool) -> PutFixture {
+        let mut fixture = PutFixture::new().await;
+        // The fixture's document is stamped with the time it was made
+        fixture.document = document.clone();
+        let prepared = prepare_document_state_transition(
+            &fixture.document,
+            &fixture.sdk,
+            fixture.document_type.clone(),
+            None,
+            fixture.key.clone(),
+            None,
+            &fixture.signer,
+            PutFixture::settings(),
+        )
+        .await
+        .expect("the put is prepared");
+        // A fresh nonce cache, so that the put prepares the same bytes again
+        fixture.sdk = PutFixture::new().await.sdk;
+        verify_receipts_of_test_quorum(&fixture.sdk);
+        let state_before = with_state_before.then(|| replaced(&fixture.document));
+        expect_executed(
+            &mut fixture.sdk,
+            &prepared,
+            proved_put(&fixture.document),
+            state_before,
+        )
+        .await;
+        fixture
+    }
+
+    #[tokio::test]
+    async fn should_return_the_put_document_with_the_state_before_its_block() {
+        let document = PutFixture::new().await.document;
+        let fixture = answered_put(&document, true).await;
+        let waited = fixture
+            .document
+            .put_to_platform_and_wait_for_response_with_wait_result(
+                &fixture.sdk,
+                fixture.document_type.clone(),
+                None,
+                fixture.key.clone(),
+                None,
+                &fixture.signer,
+                PutFixture::settings(),
+            )
+            .await
+            .expect("the put is confirmed");
+        let fixture = answered_put(&document, true).await;
+        let plain = fixture
+            .document
+            .put_to_platform_and_wait_for_response_with_owner_balance_and_metadata(
+                &fixture.sdk,
+                fixture.document_type.clone(),
+                None,
+                fixture.key.clone(),
+                None,
+                &fixture.signer,
+                PutFixture::settings(),
+            )
+            .await
+            .expect("the put is confirmed");
+
+        assert_eq!(waited.value, plain.0);
+        assert_eq!(waited.value, document);
+        assert_eq!(waited.owner_balance, plain.1);
+        assert_eq!(waited.owner_balance, Some(OWNER_BALANCE_AFTER));
+        assert_eq!(waited.metadata, plain.2);
+        assert_answered_wait(&waited, Some(replaced(&document)));
+        // The document as it was before the put's block, read through the typed result
+        let item = batch_item_before(&waited);
+        assert_eq!(item.kind, BatchItemKind::DocumentReplace);
+        assert!(
+            matches!(
+                item.entries.as_slice(),
+                [StateEntry {
+                    state: EntryState::Value(StateValue::Document(before)),
+                    ..
+                }] if before.id() == document.id() && before.revision() == Some(1)
+            ),
+            "{:?}",
+            item.entries
+        );
+    }
+
+    #[tokio::test]
+    async fn should_report_no_state_before_the_block_of_a_put_document_when_the_answer_has_none() {
+        let fixture = answered_put(&PutFixture::new().await.document, false).await;
+        let waited = fixture
+            .document
+            .put_to_platform_and_wait_for_response_with_wait_result(
+                &fixture.sdk,
+                fixture.document_type.clone(),
+                None,
+                fixture.key.clone(),
+                None,
+                &fixture.signer,
+                PutFixture::settings(),
+            )
+            .await
+            .expect("the put is confirmed");
+
+        assert_eq!(waited.value, fixture.document);
+        assert_answered_wait(&waited, None);
     }
 }
