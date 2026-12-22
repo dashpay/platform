@@ -681,7 +681,7 @@ impl ModerateContractUser for Identity {
 /// [`ModerateContractUser::moderate_contract_user`]: their twin is
 /// [`Self::moderate_contract_user_with_wait_result`] with that action.
 #[async_trait::async_trait]
-pub trait ModerateContractUserWithWaitResult: Waitable {
+pub trait ModerateContractUserWithWaitResult: ModerateContractUser {
     /// [`ModerateContractUser::moderate_contract_user`] that returns what it returns with the
     /// guarantee, the owner's balance, the metadata, the receipt and the state before the
     /// transition's block.

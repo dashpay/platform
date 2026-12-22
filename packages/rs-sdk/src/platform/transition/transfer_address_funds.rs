@@ -86,7 +86,9 @@ impl<S: Signer<PlatformAddress>> TransferAddressFunds<S> for Sdk {
 /// The [`TransferAddressFunds`] writes that return the proved address infos with what their
 /// wait established. The height the plain forms return is `metadata.height`.
 #[async_trait::async_trait]
-pub trait TransferAddressFundsWithWaitResult<S: Signer<PlatformAddress>> {
+pub trait TransferAddressFundsWithWaitResult<S: Signer<PlatformAddress>>:
+    TransferAddressFunds<S>
+{
     /// [`TransferAddressFunds::transfer_address_funds`] that returns the address infos with the
     /// guarantee, the metadata, the receipt and the state before the transition's block.
     async fn transfer_address_funds_with_wait_result(
@@ -185,12 +187,14 @@ impl<S: Signer<PlatformAddress>> TransferAddressFundsWithWaitResult<S> for Sdk {
 mod wait_result_tests {
     use super::*;
     use crate::sdk::put_test_support::{
-        assert_answered_wait, expect_executed, verify_receipts_of_test_quorum,
-        FixedAddressWitnesses, PutFixture,
+        assert_answered_wait, entries_before, expect_executed, verify_receipts_of_test_quorum,
+        FixedAddressWitnesses, PutFixture, StateBefore,
     };
     use crate::SdkBuilder;
     use dpp::address_funds::AddressFundsFeeStrategyStep;
-    use dpp::state_transition::proof_result::StateTransitionProofOutcome;
+    use dpp::state_transition::proof_result::{
+        EntryState, StateEntry, StateKey, StateTransitionProofOutcome, StateValue,
+    };
     use dpp::version::PlatformVersion;
 
     /// What the input address holds before the transfer.
@@ -231,6 +235,25 @@ mod wait_result_tests {
         ]))
     }
 
+    /// What the proof of the state before the transfer's block holds, as the reader reads an
+    /// address transfer's keys: the input's funds before it spent them, and the output, which
+    /// did not exist; no owner's balance is read beside them.
+    fn funds_before() -> StateBefore {
+        StateBefore::of(StateTransitionProofResult::VerifiedStateEntries(vec![
+            StateEntry {
+                key: StateKey::AddressBalance { address: from() },
+                state: EntryState::Value(StateValue::AddressFunds {
+                    nonce: 0,
+                    balance: INPUT,
+                }),
+            },
+            StateEntry {
+                key: StateKey::AddressBalance { address: to() },
+                state: EntryState::Absent,
+            },
+        ]))
+    }
+
     /// An SDK whose transfer is answered as a node that executed it answers, carrying the
     /// state before the block when `with_state_before`.
     async fn answered_transfer(with_state_before: bool) -> Sdk {
@@ -256,8 +279,7 @@ mod wait_result_tests {
                 INPUT_AFTER,
                 Some((0, SENT)),
             )),
-            // The recipient address did not exist before the block
-            with_state_before.then(|| address_infos(INPUT, None)),
+            with_state_before.then(funds_before),
         )
         .await;
         sdk
@@ -293,7 +315,28 @@ mod wait_result_tests {
         assert_eq!(waited.value, plain);
         assert_eq!(waited.metadata.height, height);
         assert_eq!(waited.value.len(), 2);
-        assert_answered_wait(&waited, Some(address_infos(INPUT, None)));
+        assert_answered_wait(&waited, Some(funds_before()));
+        // Both addresses before the transfer's block, read through the typed result
+        assert!(
+            matches!(
+                entries_before(&waited),
+                [
+                    StateEntry {
+                        key: StateKey::AddressBalance { address: spent },
+                        state: EntryState::Value(StateValue::AddressFunds {
+                            nonce: 0,
+                            balance: INPUT,
+                        }),
+                    },
+                    StateEntry {
+                        key: StateKey::AddressBalance { address: received },
+                        state: EntryState::Absent,
+                    },
+                ] if *spent == from() && *received == to()
+            ),
+            "{:?}",
+            entries_before(&waited)
+        );
     }
 
     #[tokio::test]

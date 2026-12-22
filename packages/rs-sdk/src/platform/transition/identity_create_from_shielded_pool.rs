@@ -137,16 +137,16 @@ impl IdentityCreateFromShieldedPool for Sdk {
 /// The [`IdentityCreateFromShieldedPool`] create that returns its verified result with what its
 /// wait established.
 #[async_trait::async_trait]
-pub trait IdentityCreateFromShieldedPoolWithWaitResult {
+pub trait IdentityCreateFromShieldedPoolWithWaitResult: IdentityCreateFromShieldedPool {
     /// [`IdentityCreateFromShieldedPool::identity_create_from_shielded_pool`] that returns the
     /// verified result with the guarantee, the metadata, the receipt and the state before the
     /// transition's block. From protocol version 16 the result holds the keys the create names,
     /// and `state_before_block` shows those keys as absent before its block, not a whole
-    /// identity; [`StateTransitionWaitResult::created_identity_keys`] and
-    /// [`identity_from_created_keys`] are what turn the keys into the identity, which this
-    /// create does not do.
+    /// identity. This create does not turn the keys into the identity: its caller does, with
+    /// [`TypedWaitResult::created_identity_keys`] on the returned result and then
+    /// [`identity_from_created_keys`], which reads the identity whole when the keys are not all
+    /// of it.
     ///
-    /// [`StateTransitionWaitResult::created_identity_keys`]: super::broadcast::StateTransitionWaitResult::created_identity_keys
     /// [`identity_from_created_keys`]: super::put_identity::identity_from_created_keys
     async fn identity_create_from_shielded_pool_with_wait_result(
         &self,
@@ -192,11 +192,13 @@ impl IdentityCreateFromShieldedPoolWithWaitResult for Sdk {
 #[cfg(all(test, feature = "mocks"))]
 mod wait_result_tests {
     use super::*;
+    use crate::platform::transition::put_identity::identity_from_created_keys;
     use crate::sdk::put_test_support::{
-        assert_answered_wait, expect_executed, no_identity_before, verify_receipts_of_test_quorum,
-        PutFixture,
+        assert_answered_wait, assert_no_identity_before, expect_executed, no_identity_before,
+        verify_receipts_of_test_quorum, PutFixture,
     };
     use crate::SdkBuilder;
+    use dpp::identity::accessors::IdentityGettersV0;
     use dpp::identity::{KeyType, PartialIdentity, Purpose, SecurityLevel};
     use dpp::platform_value::{BinaryData, Identifier};
     use dpp::shielded::SerializedAction;
@@ -322,6 +324,50 @@ mod wait_result_tests {
             assert_eq!(waited.value, plain, "revision {revision}");
             assert_eq!(waited.value, created(revision), "revision {revision}");
             assert_answered_wait(&waited, Some(no_identity_before(identity_id())));
+            assert_no_identity_before(&waited, identity_id());
         }
+    }
+
+    /// The caller of the create turns the typed result into the identity: the keys it holds,
+    /// with this result's evidence that the create executed, and then the identity they stand
+    /// for, built from them at revision 0 without a read. A result of another kind holds none.
+    #[tokio::test]
+    async fn should_turn_the_typed_result_into_the_created_identity() {
+        let sdk = answered_create(0).await;
+        let waited = sdk
+            .identity_create_from_shielded_pool_with_wait_result(
+                vec![master_key()],
+                DENOMINATION,
+                refund_address(),
+                bundle(),
+                PutFixture::settings(),
+            )
+            .await
+            .expect("the create is confirmed");
+
+        let created = waited
+            .created_identity_keys()
+            .expect("the result holds the created keys");
+        assert_eq!(created.id(), identity_id());
+        // The receipt of the create's inclusion with code 0 is the evidence
+        assert!(created.is_execution_proved());
+        // Built from the keys: the mock answers no read
+        let identity = identity_from_created_keys(&sdk, created)
+            .await
+            .expect("the identity is built from its keys");
+        assert_eq!(identity.id(), identity_id());
+        assert_eq!(identity.revision(), 0);
+
+        let other = TypedWaitResult::from_read(
+            StateTransitionProofResult::VerifiedPartialIdentity(PartialIdentity {
+                id: identity_id(),
+                loaded_public_keys: Default::default(),
+                balance: Some(1),
+                revision: Some(0),
+                not_found_public_keys: Default::default(),
+            }),
+            Default::default(),
+        );
+        assert_eq!(other.created_identity_keys(), None);
     }
 }

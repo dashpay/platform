@@ -124,7 +124,9 @@ impl<S: Signer<PlatformAddress>> TopUpIdentityFromAddressesWithMetadata<S> for I
 /// identity's balance with what their wait established. Each shares its twin with the
 /// `_with_metadata` form: the height those forms return is `metadata.height`.
 #[async_trait::async_trait]
-pub trait TopUpIdentityFromAddressesWithWaitResult<S: Signer<PlatformAddress>>: Waitable {
+pub trait TopUpIdentityFromAddressesWithWaitResult<S: Signer<PlatformAddress>>:
+    TopUpIdentityFromAddresses<S>
+{
     /// [`TopUpIdentityFromAddresses::top_up_from_addresses`] that returns the address infos and
     /// the identity's new balance with the guarantee, the metadata, the receipt and the state
     /// before the transition's block.

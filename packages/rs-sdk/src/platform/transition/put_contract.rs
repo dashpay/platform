@@ -121,7 +121,7 @@ impl<S: Signer<IdentityPublicKey>> PutContract<S> for DataContract {
 
 /// The [`PutContract`] write that returns the stored contract with what its wait established.
 #[async_trait::async_trait]
-pub trait PutContractWithWaitResult<S: Signer<IdentityPublicKey>>: Waitable {
+pub trait PutContractWithWaitResult<S: Signer<IdentityPublicKey>>: PutContract<S> {
     /// [`PutContract::put_to_platform_and_wait_for_response`] that returns the contract with the
     /// guarantee, the owner's balance, the metadata, the receipt and the state before the
     /// transition's block.
@@ -198,12 +198,14 @@ async fn prepare_contract_state_transition<S: Signer<IdentityPublicKey>>(
 mod submission_tests {
     use super::*;
     use crate::sdk::put_test_support::{
-        assert_answered_wait, expect_executed, verify_receipts_of_test_quorum, PutFixture,
+        assert_answered_wait, entries_before, expect_executed, verify_receipts_of_test_quorum,
+        PutFixture, StateBefore,
     };
     use dapi_grpc::tonic::Status;
     use dpp::state_transition::proof_result::{
-        StateTransitionProofOutcome, StateTransitionProofResult,
+        EntryState, StateEntry, StateKey, StateTransitionProofOutcome, StateTransitionProofResult,
     };
+    use drive::drive::RootTree;
 
     #[tokio::test]
     async fn should_wait_for_original_signed_transition_after_ambiguous_submission() {
@@ -271,6 +273,21 @@ mod submission_tests {
         fixture.assert_calls(&requests, 0, result).await;
     }
 
+    /// What the proof of the state before the create's block holds, as the reader reads a
+    /// contract create's keys: the contract's key under the contracts tree, which the reader
+    /// names `Other`, absent; and the owner's balance.
+    fn no_contract_before(contract: &DataContract) -> StateBefore {
+        StateBefore::with_owner_balance(StateTransitionProofResult::VerifiedStateEntries(vec![
+            StateEntry {
+                key: StateKey::Other {
+                    path: vec![vec![RootTree::DataContractDocuments as u8]],
+                    key: contract.id().to_vec(),
+                },
+                state: EntryState::Absent,
+            },
+        ]))
+    }
+
     /// A fixture whose create of its contract is answered as a node that executed it answers
     /// ([`expect_executed`]), carrying the state before the block when `with_state_before`.
     async fn answered_create(with_state_before: bool) -> PutFixture {
@@ -293,8 +310,7 @@ mod submission_tests {
             StateTransitionProofOutcome::affected_state(
                 StateTransitionProofResult::VerifiedDataContract(fixture.contract.clone()),
             ),
-            // Before the create, the contract's keys held nothing
-            with_state_before.then(|| StateTransitionProofResult::VerifiedStateEntries(vec![])),
+            with_state_before.then(|| no_contract_before(&fixture.contract)),
         )
         .await;
         fixture
@@ -327,9 +343,18 @@ mod submission_tests {
 
         assert_eq!(waited.value, plain);
         assert_eq!(waited.value, fixture.contract);
-        assert_answered_wait(
-            &waited,
-            Some(StateTransitionProofResult::VerifiedStateEntries(vec![])),
+        assert_answered_wait(&waited, Some(no_contract_before(&fixture.contract)));
+        // The contract's key, absent before the create's block, read through the typed result
+        assert!(
+            matches!(
+                entries_before(&waited),
+                [StateEntry {
+                    state: EntryState::Absent,
+                    ..
+                }]
+            ),
+            "{:?}",
+            entries_before(&waited)
         );
     }
 

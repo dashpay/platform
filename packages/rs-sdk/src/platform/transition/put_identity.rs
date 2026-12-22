@@ -313,7 +313,7 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentity<IS> for Identity {
 /// create, `state_before_block` shows the keys the create names as absent before its block, not
 /// a whole identity.
 #[async_trait::async_trait]
-pub trait PutIdentityWithWaitResult<IS: Signer<IdentityPublicKey>>: Waitable {
+pub trait PutIdentityWithWaitResult<IS: Signer<IdentityPublicKey>>: PutIdentity<IS> {
     /// [`PutIdentity::put_to_platform_and_wait_for_response_with_private_key`] that returns the
     /// identity with what the wait established. When the result wait reports the identity
     /// already exists, the identity is read instead, as the plain method does: the result then
@@ -554,6 +554,24 @@ impl CreatedIdentityKeys {
     }
 }
 
+impl CreatedIdentityKeys {
+    /// The keys `result` holds when it is one of the created-identity results of protocol
+    /// version 16, with `executed`, whether the wait that proved `result` proved the create
+    /// executed. The one place that reads them out of a result, for a wait and for a typed
+    /// result alike.
+    fn from_result(result: &StateTransitionProofResult, executed: bool) -> Option<Self> {
+        let keys = match result {
+            StateTransitionProofResult::VerifiedCreatedIdentity(keys)
+            | StateTransitionProofResult::VerifiedCreatedIdentityWithAddressInfos(keys, _)
+            | StateTransitionProofResult::VerifiedCreatedIdentityWithShieldedNullifiers(keys, _) => {
+                keys.clone()
+            }
+            _ => return None,
+        };
+        Some(CreatedIdentityKeys { keys, executed })
+    }
+}
+
 impl StateTransitionWaitResult {
     /// The keys the identity create this wait was for named, when its result is one of the
     /// created-identity results of protocol version 16
@@ -562,18 +580,18 @@ impl StateTransitionWaitResult {
     /// result, the address infos or the nullifiers, stays in `outcome`. `None` for any other
     /// result, the whole identity a producer before protocol version 16 proves included.
     pub fn created_identity_keys(&self) -> Option<CreatedIdentityKeys> {
-        let keys = match self.outcome.result() {
-            StateTransitionProofResult::VerifiedCreatedIdentity(keys)
-            | StateTransitionProofResult::VerifiedCreatedIdentityWithAddressInfos(keys, _)
-            | StateTransitionProofResult::VerifiedCreatedIdentityWithShieldedNullifiers(keys, _) => {
-                keys.clone()
-            }
-            _ => return None,
-        };
-        Some(CreatedIdentityKeys {
-            keys,
-            executed: self.is_execution_proved(),
-        })
+        CreatedIdentityKeys::from_result(self.outcome.result(), self.is_execution_proved())
+    }
+}
+
+impl TypedWaitResult<StateTransitionProofResult> {
+    /// [`StateTransitionWaitResult::created_identity_keys`] for a typed result whose value is
+    /// the verified result of an identity create, as the create from the shielded pool returns
+    /// it: the keys the create named, with whether this result's wait proved the create
+    /// executed ([`Self::is_execution_proved`]). [`identity_from_created_keys`] turns them into
+    /// the whole identity. `None` for any other result.
+    pub fn created_identity_keys(&self) -> Option<CreatedIdentityKeys> {
+        CreatedIdentityKeys::from_result(&self.value, self.is_execution_proved())
     }
 }
 
@@ -1473,8 +1491,9 @@ mod tests {
 mod wait_result_tests {
     use super::*;
     use crate::sdk::put_test_support::{
-        assert_answered_wait, expect_executed, no_identity_before, verify_receipts_of_test_quorum,
-        CountingSigner, FixedAddressWitnesses, PutFixture, EXECUTED_AT,
+        assert_answered_wait, assert_no_identity_before, expect_executed, no_identity_before,
+        verify_receipts_of_test_quorum, CountingSigner, FixedAddressWitnesses, PutFixture,
+        EXECUTED_AT,
     };
     use crate::SdkBuilder;
     use dpp::dashcore::Network;
@@ -1632,6 +1651,7 @@ mod wait_result_tests {
             assert_eq!(waited.value, expected(&identity, made), "{made:?}");
             assert_eq!(waited.metadata.height, EXECUTED_AT, "{made:?}");
             assert_answered_wait(&waited, Some(no_identity_before(identity.id())));
+            assert_no_identity_before(&waited, identity.id());
         }
     }
 
@@ -1704,6 +1724,7 @@ mod wait_result_tests {
             assert_eq!(waited.value.1.len(), 1, "{made:?}");
             assert_eq!(waited.metadata.height, height, "{made:?}");
             assert_answered_wait(&waited, Some(no_identity_before(identity.id())));
+            assert_no_identity_before(&waited, identity.id());
         }
     }
 }

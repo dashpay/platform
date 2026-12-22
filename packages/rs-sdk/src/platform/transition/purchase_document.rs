@@ -119,7 +119,9 @@ impl<S: Signer<IdentityPublicKey>> PurchaseDocument<S> for Document {
 /// The [`PurchaseDocument`] write that returns the purchased document with what its wait
 /// established.
 #[async_trait::async_trait]
-pub trait PurchaseDocumentWithWaitResult<S: Signer<IdentityPublicKey>>: Waitable {
+pub trait PurchaseDocumentWithWaitResult<S: Signer<IdentityPublicKey>>:
+    PurchaseDocument<S>
+{
     /// [`PurchaseDocument::purchase_document_and_wait_for_response`] that returns the document with
     /// the guarantee, the owner's balance, the metadata, the receipt and the state before the
     /// transition's block.

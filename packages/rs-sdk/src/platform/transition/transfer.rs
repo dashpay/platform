@@ -106,7 +106,7 @@ impl TransferToIdentityWithMetadata for Identity {
 /// The [`TransferToIdentity`] write that returns the sender's and the recipient's balances with
 /// what its wait established. The `_with_metadata` form shares it.
 #[async_trait::async_trait]
-pub trait TransferToIdentityWithWaitResult: Waitable {
+pub trait TransferToIdentityWithWaitResult: TransferToIdentity {
     /// [`TransferToIdentity::transfer_credits`] that returns the sender's and the recipient's
     /// balances after the transfer with the guarantee, the metadata, the receipt and the state
     /// before the transition's block, which holds both balances before it.
@@ -215,7 +215,7 @@ mod wait_result_tests {
     use super::*;
     use crate::sdk::put_test_support::{
         assert_answered_wait, expect_executed, verify_receipts_of_test_quorum, CountingSigner,
-        PutFixture,
+        PutFixture, StateBefore,
     };
     use crate::SdkBuilder;
     use dpp::identity::accessors::IdentitySettersV0;
@@ -275,6 +275,12 @@ mod wait_result_tests {
         )
     }
 
+    /// What the proof of the state before the transfer's block holds, as the reader reads a
+    /// credit transfer: both balances, and no owner's balance beside them.
+    fn balances_before() -> StateBefore {
+        StateBefore::of(balances(SENDER_BEFORE, Some(RECIPIENT_BEFORE)))
+    }
+
     /// An SDK whose transfer is answered as a node that executed it answers, carrying the
     /// state before the block when `with_state_before`.
     async fn answered_transfer(
@@ -308,7 +314,7 @@ mod wait_result_tests {
                 SENDER_AFTER,
                 Some(RECIPIENT_BEFORE + AMOUNT),
             )),
-            with_state_before.then(|| balances(SENDER_BEFORE, Some(RECIPIENT_BEFORE))),
+            with_state_before.then(balances_before),
         )
         .await;
         sdk
@@ -344,10 +350,22 @@ mod wait_result_tests {
 
         assert_eq!(waited.value, plain);
         assert_eq!(waited.value, (SENDER_AFTER, RECIPIENT_BEFORE + AMOUNT));
-        assert_answered_wait(
-            &waited,
-            Some(balances(SENDER_BEFORE, Some(RECIPIENT_BEFORE))),
+        assert_answered_wait(&waited, Some(balances_before()));
+        // Both balances before the transfer's block, read through the typed result
+        let before = waited
+            .verified_state_before_block()
+            .expect("a verified state before the block");
+        assert!(
+            matches!(
+                &before.state,
+                StateTransitionProofResult::VerifiedBalanceTransfer(sender, recipient)
+                    if sender.balance == Some(SENDER_BEFORE)
+                        && recipient.balance == Some(RECIPIENT_BEFORE)
+            ),
+            "{:?}",
+            before.state
         );
+        assert_eq!(before.owner_balance, None);
     }
 
     #[tokio::test]

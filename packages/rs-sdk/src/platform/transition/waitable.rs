@@ -1,9 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::broadcast::{
-    BroadcastStateTransition, StateBeforeBlockVerification, StateTransitionWaitResult,
-    TypedWaitResult,
-};
+use super::broadcast::{BroadcastStateTransition, StateTransitionWaitResult, TypedWaitResult};
 use super::broadcast_request::TransitionSubmission;
 use super::put_identity::identity_from_create_wait;
 use super::put_settings::PutSettings;
@@ -280,7 +277,7 @@ impl TransitionSubmission<'_> {
     /// When the result wait reports the identity already exists, the identity is read instead
     /// of waited for: the result then carries that read's metadata, the
     /// [`AffectedState`](StateTransitionProofGuarantee::AffectedState) guarantee, no receipt and
-    /// [`StateBeforeBlockVerification::NotInResponse`].
+    /// [`NotInResponse`](super::broadcast::StateBeforeBlockVerification::NotInResponse).
     pub(super) async fn wait_for_identity_with_wait_result(
         &self,
         sdk: &Sdk,
@@ -324,14 +321,7 @@ impl TransitionSubmission<'_> {
                 ))?;
                 // Read, not waited for: the read's proof shows the identity at its block, a
                 // snapshot, and there is no receipt or state before a block
-                Ok(TypedWaitResult {
-                    value: identity,
-                    guarantee: StateTransitionProofGuarantee::AffectedState,
-                    owner_balance: None,
-                    metadata,
-                    receipt: None,
-                    state_before_block: StateBeforeBlockVerification::NotInResponse,
-                })
+                Ok(TypedWaitResult::from_read(identity, metadata))
             }
             Err(e) => Err(e),
         }
@@ -367,6 +357,7 @@ impl WaitableWithWaitResult for Vote {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::transition::broadcast::StateBeforeBlockVerification;
     use dpp::document::DocumentV0;
     use dpp::state_transition::proof_result::{
         StateTransitionProofOutcome, StateTransitionProofResult,

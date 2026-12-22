@@ -92,7 +92,7 @@ impl IdentityTopUpFromShieldedPool for Sdk {
 /// The [`IdentityTopUpFromShieldedPool`] write that returns its verified result with what its wait
 /// established.
 #[async_trait::async_trait]
-pub trait IdentityTopUpFromShieldedPoolWithWaitResult {
+pub trait IdentityTopUpFromShieldedPoolWithWaitResult: IdentityTopUpFromShieldedPool {
     /// [`IdentityTopUpFromShieldedPool::identity_top_up_from_shielded_pool`] that returns the
     /// verified result with the guarantee, the metadata, the receipt and the state before the
     /// transition's block.

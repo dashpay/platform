@@ -105,7 +105,7 @@ impl TransferToAddressesWithMetadata for Identity {
 /// balance with what its wait established. The `_with_metadata` form shares it; the height the
 /// plain form returns is `metadata.height`.
 #[async_trait::async_trait]
-pub trait TransferToAddressesWithWaitResult: Waitable {
+pub trait TransferToAddressesWithWaitResult: TransferToAddresses {
     /// [`TransferToAddresses::transfer_credits_to_addresses`] that returns the address infos and
     /// the identity's new balance with the guarantee, the metadata, the receipt and the state
     /// before the transition's block.
