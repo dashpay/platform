@@ -1357,23 +1357,9 @@ mod tracked_refresh_while_catching_up {
         MasternodeListSummary, MasternodeStatus, RegistrationDetails, TrackedMasternode,
         TrackedMasternodeSnapshot,
     };
-    use crate::test_support::test_platform_wallet_manager_on;
+    use crate::test_support::{test_platform_wallet_manager_on, RecordingPersister};
 
     const REFRESHED_AT: u64 = 1_700_000_000;
-
-    /// The store of a host that tracked one node before a restart.
-    struct OneTrackedNode(TrackedMasternode);
-
-    impl PlatformWalletPersistence for OneTrackedNode {
-        noop_persistence!(store, flush, load);
-
-        fn load_tracked_masternodes(
-            &self,
-            _network: Network,
-        ) -> Result<Vec<TrackedMasternode>, PersistenceError> {
-            Ok(vec![self.0.clone()])
-        }
-    }
 
     /// The node may have changed its keys or left the list since the restored list was
     /// recorded: the refresh keeps its cached entry and `refreshed_at`, and returns the record
@@ -1430,7 +1416,7 @@ mod tracked_refresh_while_catching_up {
         });
         let (manager, _wallet_id) = rt.block_on(test_platform_wallet_manager_on(
             sdk,
-            Arc::new(OneTrackedNode(row)),
+            Arc::new(RecordingPersister::new().tracking(vec![row])),
         ));
         manager.load_tracked_masternodes_from_persistence();
         let runtime = manager.spv_arc();
