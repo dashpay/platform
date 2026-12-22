@@ -149,6 +149,9 @@ platform-consensus-safety:
 platform-consensus-node:
   - packages/rs-platform-consensus-node/**
 
+platform-consensus-p2p:
+  - packages/rs-platform-consensus-p2p/**
+
 platform-consensus-sim:
   - packages/rs-platform-consensus-sim/**
 

@@ -209,11 +209,17 @@ platform-consensus-node: &platform_consensus_node
   - *platform_consensus
   - *platform_consensus_safety
 
+platform-consensus-p2p: &platform_consensus_p2p
+  - .github/workflows/tests*
+  - packages/rs-platform-consensus-p2p/**
+  - *platform_consensus
+
 platform-consensus-sim:
   - .github/workflows/tests*
   - packages/rs-platform-consensus-sim/**
   - *platform_consensus
   - *platform_consensus_node
+  - *platform_consensus_p2p
 
 platform-encryption: &platform_encryption
   - .github/workflows/tests*

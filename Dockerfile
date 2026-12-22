@@ -395,6 +395,7 @@ COPY --parents \
     packages/rs-platform-value-convertible \
     packages/rs-platform-consensus \
     packages/rs-platform-consensus-node \
+    packages/rs-platform-consensus-p2p \
     packages/rs-platform-consensus-safety \
     packages/rs-platform-consensus-sim \
     packages/rs-platform-wallet-ffi \
@@ -536,6 +537,7 @@ COPY --parents \
     packages/rs-platform-value-convertible \
     packages/rs-platform-consensus \
     packages/rs-platform-consensus-node \
+    packages/rs-platform-consensus-p2p \
     packages/rs-platform-consensus-safety \
     packages/rs-platform-consensus-sim \
     packages/rs-platform-wallet-ffi \
@@ -715,6 +717,7 @@ COPY --parents \
     packages/rs-platform-value-convertible \
     packages/rs-platform-consensus \
     packages/rs-platform-consensus-node \
+    packages/rs-platform-consensus-p2p \
     packages/rs-platform-consensus-safety \
     packages/rs-platform-consensus-sim \
     packages/rs-platform-wallet-ffi \
@@ -992,6 +995,7 @@ COPY --parents \
     packages/rs-platform-value-convertible \
     packages/rs-platform-consensus \
     packages/rs-platform-consensus-node \
+    packages/rs-platform-consensus-p2p \
     packages/rs-platform-consensus-safety \
     packages/rs-platform-consensus-sim \
     packages/rs-platform-wallet-ffi \
