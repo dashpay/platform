@@ -137,7 +137,8 @@ pub enum Error {
 
     /// The proof names a signing quorum of a type other than the network's Platform quorum
     /// type, so its quorum key is not looked up. Every answer of a node on another network
-    /// than the SDK is set to fails this way.
+    /// than the SDK is set to fails this way, unless the SDK is set to a devnet, where another
+    /// type is not an error.
     #[error(
         "proof signed by a quorum of type {quorum_type}, which is not the Platform quorum type of {network}; check that the SDK is set to the network of the node"
     )]

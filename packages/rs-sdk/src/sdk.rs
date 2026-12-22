@@ -1690,7 +1690,8 @@ impl SdkBuilder {
     ///
     /// Defaults to Network::Mainnet which is mainnet. A proof is verified only when a quorum
     /// of this network's Platform type signed it, so an SDK set to another network than its
-    /// nodes refuses every proof.
+    /// nodes refuses every proof. Only a devnet's proofs may be signed by another type, which
+    /// is logged.
     pub fn with_network(mut self, network: Network) -> Self {
         self.network = network;
         self

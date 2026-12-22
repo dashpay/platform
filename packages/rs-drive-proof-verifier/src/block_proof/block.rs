@@ -122,8 +122,9 @@ pub fn check_block_of_state_proofs(
 /// [ContextProvider::core_height_verified]: the state id covers it, so the quorum signed it.
 ///
 /// What this does not show: that the block is recent, or that `provider`'s quorum was the
-/// validator set of that height. Any quorum of `network`'s Platform quorum type whose key
-/// `provider` returns is accepted, as for every other Platform proof.
+/// validator set of that height. Any quorum of `network`'s Platform quorum type (on a
+/// devnet, of any type) whose key `provider` returns is accepted, as for every other
+/// Platform proof.
 pub fn verify_block_proof<'a>(
     proof: &'a TenderdashBlockProof,
     network: Network,
@@ -436,8 +437,8 @@ mod tests {
         ));
     }
 
-    /// The proof is refused for its quorum type before the provider is asked for a key,
-    /// whether the provider knows the quorum or not.
+    /// Outside devnets, the proof is refused for its quorum type before the provider is asked
+    /// for a key, whether the provider knows the quorum or not.
     #[test]
     fn should_refuse_a_quorum_type_other_than_the_networks() {
         let mut other_type = proof();
@@ -451,7 +452,7 @@ mod tests {
             }
         ));
 
-        for network in [Network::Mainnet, Network::Testnet, Network::Devnet] {
+        for network in [Network::Mainnet, Network::Testnet] {
             let quorum = TestQuorum::new();
             assert!(matches!(
                 verify_block_proof(&proof(), network, &quorum),
@@ -462,6 +463,16 @@ mod tests {
             ));
             assert!(quorum.verified.lock().unwrap().is_empty());
         }
+    }
+
+    #[test]
+    fn should_verify_a_devnet_block_signed_by_a_quorum_of_another_type() {
+        let quorum = TestQuorum::new();
+
+        verify_block_proof(&proof(), Network::Devnet, &quorum)
+            .expect("a devnet can sign with another type than the SDK expects");
+
+        assert_eq!(quorum.verified.lock().unwrap().len(), 1);
     }
 
     #[test]

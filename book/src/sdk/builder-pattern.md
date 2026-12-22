@@ -78,7 +78,8 @@ let sdk = SdkBuilder::new_mainnet().build()?;
 ```
 
 The network defaults to mainnet. Set it to the network of the nodes: the SDK refuses a
-proof that is not signed by a quorum of that network's Platform type.
+proof that is not signed by a quorum of that network's Platform type. On a devnet, which
+can be configured to sign with another type, it logs a warning and verifies the proof.
 
 The key distinction: if `addresses` is `Some`, you get a real `DapiClient` that
 connects to DAPI nodes over gRPC. If `addresses` is `None` (the mock path), you get
