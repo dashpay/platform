@@ -2256,7 +2256,8 @@ mod document_permissions_tests {
                 .transfer_transition_to(who, "badge", &badge, no_identity)
                 .await;
             let result = process(&setup.platform, &setup.platform_state, &transfer);
-            assert_recipient_does_not_exist(&result, no_identity, rule);
+            let paid = assert_recipient_does_not_exist(&result, no_identity, rule);
+            assert!(paid > 0, "{rule}: the sender pays for the refusal");
             assert_eq!(
                 setup.stored("badge", badge.id()),
                 stored,
@@ -2266,6 +2267,74 @@ mod document_permissions_tests {
 
         let result = setup.transfer(Who::Author, &badge, Who::Stranger).await;
         assert_successful(&result, "ownerTrades: the stranger is an identity");
+    }
+
+    /// Check tx does not look a transfer's recipient up, but holds the sender to what the block
+    /// bills for it: the fee and the gas each check asks for are higher by that one read than
+    /// under a version whose transfer validation does not make it. The type has no permissions,
+    /// so nothing else is reserved, and a sender holding exactly what the first check asks for
+    /// pays for the transfer in the block.
+    #[tokio::test]
+    async fn should_reserve_the_lookup_of_a_transfers_recipient_when_admitting_it() {
+        let mut contract = wiki_contract();
+        contract["documentSchemas"]["plain"]["transferable"] = json!(1);
+        let mut setup = Setup::with_contract(contract).await;
+        let (plain, result) = setup
+            .create(Who::Author, "plain", &[("text", "a".into())])
+            .await;
+        assert_successful(&result, "anyone creates a plain document");
+        let transfer = setup
+            .transfer_transition(Who::Author, "plain", &plain, Who::Stranger)
+            .await;
+        let raw = transfer
+            .serialize_to_bytes()
+            .expect("expected the transition to serialize");
+        let version = PlatformVersion::latest();
+        let mut without_lookup = version.clone();
+        without_lookup
+            .drive_abci
+            .validation_and_processing
+            .state_transitions
+            .batch_state_transition
+            .document_transfer_transition_state_validation = 0;
+        // What `RetrieveIdentityInfo::only_revision` is billed
+        let lookup = version
+            .fee_version
+            .processing
+            .fetch_identity_balance_processing_cost;
+        assert!(lookup > 0);
+
+        let state = setup.platform.state.load_full();
+        let checked = |setup: &Setup, level: CheckTxLevel, version: &PlatformVersion| {
+            let platform_ref = PlatformRef {
+                drive: &setup.platform.drive,
+                state: &state,
+                config: &setup.platform.config,
+                core_rpc: &setup.platform.core_rpc,
+            };
+            let result = setup
+                .platform
+                .check_tx(&raw, level, &platform_ref, version)
+                .expect("expected to check the transaction");
+            assert!(result.is_valid(), "{:?}", result.errors);
+            let checked = result.into_data().expect("expected the check's data");
+            let required = checked
+                .fee_result
+                .expect("expected an estimated fee")
+                .total_base_fee();
+            (required, checked.gas_wanted)
+        };
+        for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
+            let (required, gas) = checked(&setup, level, version);
+            let (required_without, gas_without) = checked(&setup, level, &without_lookup);
+            assert_eq!(required - required_without, lookup, "{level:?}");
+            assert_eq!(gas - gas_without, lookup, "{level:?}");
+        }
+
+        let (required, _) = checked(&setup, CheckTxLevel::FirstTimeCheck, version);
+        setup.set_balance(Who::Author, required);
+        let result = process(&setup.platform, &setup.platform_state, &transfer);
+        assert_successful(&result, "the sender holds what check tx asked for");
     }
 
     /// Check tx reserves the fetch of another contract a role's leaf reads, without reading it:

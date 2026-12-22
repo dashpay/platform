@@ -8,7 +8,8 @@ use crate::execution::types::execution_operation::ValidationOperation;
 pub(in crate::execution) struct CheckTxReservation {
     /// Work a block bills whenever it accepts the transition: a `refersTo` lookup's key hash
     /// when the lookup is sure to be checked, and the delete of the document it consumes when
-    /// the lookup is sure to hold, a `chooseFirst` check's own hashes, an erase's refund work.
+    /// the lookup is sure to hold, a `chooseFirst` check's own hashes, an erase's refund work,
+    /// the read of a transfer's recipient.
     pub(in crate::execution) billed: Vec<ValidationOperation>,
     /// Bounds on work a block bills at most as much as: a lookup query's allowance, the key
     /// hash and the consumed delete of a lookup an expression may leave out, the `chooseFirst`

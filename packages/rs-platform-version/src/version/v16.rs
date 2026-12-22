@@ -1133,7 +1133,7 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     validation 1 (`DRIVE_ABCI_VALIDATION_VERSIONS_V12`) reads whether it is an
 ///     identity, on a document type with permissions or without, bills the read and
 ///     refuses the transfer with `RecipientIdentityDoesNotExistError` (40216) when it
-///     is not.
+///     is not. Check tx, which does not make the read, reserves its fee.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5,

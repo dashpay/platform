@@ -3316,7 +3316,10 @@ mod transfer_tests {
         let (result, before, after, paid) =
             transfer_a_card_to_no_identity(PlatformVersion::latest()).await;
 
-        assert_recipient_does_not_exist(&result, NO_IDENTITY, "a type without permissions");
+        assert_eq!(
+            assert_recipient_does_not_exist(&result, NO_IDENTITY, "a type without permissions"),
+            476140, // 10_000 of it for looking the recipient up
+        );
         assert_eq!(
             after, before,
             "the refused transfer leaves the card as it was"
