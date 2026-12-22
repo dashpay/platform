@@ -43,7 +43,7 @@ Every catalog row carries machine-filterable fields. Select rows by intersecting
 import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
 
-const { EvoSDK } = await import(process.env.EVO_SDK_BUNDLE
+const { EvoSDK, Identifier } = await import(process.env.EVO_SDK_BUNDLE
   ? pathToFileURL(process.env.EVO_SDK_BUNDLE).href
   : '@dashevo/evo-sdk');
 
@@ -52,7 +52,7 @@ await sdk.connect();
 
 const id = process.env.QA_IDENTITY_ID; // base58, as the balances map's keys are
 const secondId = process.env.QA_SECOND_IDENTITY_ID;
-const randomId = new Uint8Array(32).map(() => Math.floor(Math.random() * 256));
+const randomId = new Identifier(new Uint8Array(32).map(() => Math.floor(Math.random() * 256))).toBase58();
 const ids = [id, secondId, randomId];
 
 const balance = await sdk.identities.balance(id);
@@ -72,10 +72,11 @@ const balances = await sdk.identities.balances(ids);
 assert.equal(balances.size, 3);
 assert.equal(balances.get(id), balance);
 assert.equal(typeof balances.get(secondId), 'bigint');
-const [randomKey] = [...balances.keys()].filter((k) => k !== id && k !== secondId);
-assert.equal(balances.get(randomKey), null);
+assert.ok(balances.has(randomId));
+assert.equal(balances.get(randomId), null);
 const proved = await sdk.identities.balancesWithProof(ids);
 assert.deepEqual([...proved.data.entries()], [...balances.entries()]);
+assert.ok(BigInt(proved.metadata.height) > 0n);
 assert.equal(proved.metadata.protocolVersion, metadata.protocolVersion);
 assert.ok(proved.proof.grovedbProof.length > 0);
 
