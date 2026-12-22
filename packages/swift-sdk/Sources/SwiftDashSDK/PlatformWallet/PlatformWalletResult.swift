@@ -492,6 +492,22 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// was sent, and it is not retryable as it is. The message is JSON
     /// (`fundingDuffs`, `minimumDuffs`); the typed case decodes it.
     case errorIdentityFundingBelowMinimum = 100
+    /// An earlier operation of the wallet was sent and its outcome is not
+    /// known yet, and this request is the same operation or spends from what
+    /// the earlier one holds. Nothing was signed or sent for this request.
+    /// The message is JSON (`operationId`); the typed case decodes it.
+    case errorPendingOperationInProgress = 101
+    /// An earlier request for this same operation was found to have
+    /// executed. Nothing new was signed or sent. The message is JSON
+    /// (`operationId`); the typed case decodes it.
+    case errorEarlierOperationExecuted = 102
+    /// The store of pending operations could not be read or written. A new
+    /// request refused with it was not sent; it may have been signed first.
+    /// Listing or giving up on an operation sent earlier can fail with it
+    /// too, which says nothing of whether that operation executed.
+    case errorPendingOperationStore = 103
+    /// A pending operation was not given up on; nothing was changed.
+    case errorPendingOperationNotAbandoned = 104
     /// A new identity's keys carry the classical DashPay pair on a network
     /// with the key exchange contract (protocol version 16 on), where a new
     /// identity no longer registers it. Refused on every way the wallet
@@ -536,6 +552,11 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// take it on. The message is JSON (`outPoint`, `identityIndex`,
     /// `keyIds`); the typed case decodes it.
     case errorIdentityKeysNotDerivedAtSlot = 115
+    /// A transfer or withdrawal from Platform addresses given a fee limit
+    /// would keep more for its fee than the limit, the fee the user approved.
+    /// Refused before anything was signed: nothing was sent. The message is
+    /// JSON (`feeCredits`, `maxFeeCredits`); the typed case decodes it.
+    case errorAddressFeeAboveLimit = 116
 
     init(ffi: PlatformWalletFFIResultCode) {
         switch ffi {
@@ -715,6 +736,14 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorUnknown
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_FUNDING_BELOW_MINIMUM:
             self = .errorIdentityFundingBelowMinimum
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_OPERATION_IN_PROGRESS:
+            self = .errorPendingOperationInProgress
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_EARLIER_OPERATION_EXECUTED:
+            self = .errorEarlierOperationExecuted
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_OPERATION_STORE:
+            self = .errorPendingOperationStore
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_OPERATION_NOT_ABANDONED:
+            self = .errorPendingOperationNotAbandoned
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_NEW_IDENTITY_CLASSICAL_DASH_PAY_KEYS:
             self = .errorNewIdentityClassicalDashPayKeys
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_UPDATE_KEYS_ALREADY_HELD:
@@ -733,6 +762,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorAssetLockRegistrationSlotMismatch
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_KEYS_NOT_DERIVED_AT_SLOT:
             self = .errorIdentityKeysNotDerivedAtSlot
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ADDRESS_FEE_ABOVE_LIMIT:
+            self = .errorAddressFeeAboveLimit
         default:
             self = .errorUnknown
         }
@@ -1063,6 +1094,32 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// confirm. A lock that already has its proof is never refused for its
     /// amount.
     case identityFundingBelowMinimum(fundingDuffs: UInt64, minimumDuffs: UInt64, payment: PlatformPaymentClass? = nil)
+    /// An earlier operation of the wallet (`operationId`, the id
+    /// `PendingOperation.id` carries) was sent and its outcome is not known
+    /// yet, and this request is the same operation or spends from what the
+    /// earlier one holds (code 101). Nothing was signed or sent for this
+    /// request, and Rust classes it `.notSent`, not retryable: the request
+    /// goes through once the earlier operation has settled, which
+    /// `PlatformWalletManager.lastResolvedPendingOperation` and
+    /// `pendingOperations(walletId:)` show.
+    case pendingOperationInProgress(operationId: Data, payment: PlatformPaymentClass? = nil)
+    /// An earlier request for this same operation (`operationId`), whose
+    /// outcome was not known, was found to have executed (code 102). Nothing
+    /// new was signed or sent, and the wallet's state now shows the earlier
+    /// result. The same request made again is a new operation.
+    case earlierOperationExecuted(operationId: Data, payment: PlatformPaymentClass? = nil)
+    /// The store of pending operations could not be read or written (code
+    /// 103); the message carries the reason. A new request refused with it
+    /// was not sent; it may have been signed first, when the store failed
+    /// while its signed bytes were recorded, and the same request works
+    /// again once the store does. Listing or giving up on an operation sent
+    /// earlier can fail with it too: that says nothing of whether the
+    /// earlier operation executed.
+    case pendingOperationStore(String, payment: PlatformPaymentClass? = nil)
+    /// A pending operation was not given up on (code 104): the wallet holds
+    /// no such open operation, it is not one that can be given up on, or
+    /// the possible execution was not acknowledged. Nothing was changed.
+    case pendingOperationNotAbandoned(String, payment: PlatformPaymentClass? = nil)
     /// A new identity's keys carry the classical DashPay pair (an ENCRYPTION
     /// or a DECRYPTION secp256k1 key bound to DashPay's `contactRequest`
     /// documents, at `keyIds`) on a network with the key exchange contract,
@@ -1131,6 +1188,13 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// one. Derive the keys at `identityIndex` again and resume the lock with
     /// them.
     case identityKeysNotDerivedAtSlot(outPoint: String, identityIndex: UInt32, keyIds: [UInt32], payment: PlatformPaymentClass? = nil)
+    /// A transfer or withdrawal from Platform addresses given a fee limit
+    /// (`maxFeeCredits`) would keep `feeCredits` for its fee, more than the
+    /// limit the user approved (code 116): the inputs Rust chose, or the
+    /// network's protocol version, changed since the fee was shown. Nothing
+    /// was signed or sent. Show `feeCredits` and, once the user accepts it,
+    /// send again with it as the limit.
+    case addressFeeAboveLimit(feeCredits: UInt64, maxFeeCredits: UInt64, payment: PlatformPaymentClass? = nil)
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than
     /// the one the tracked lock recorded when it was built. Nothing was
@@ -1660,6 +1724,10 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .assetLockTooManyInputs(_, let payment),
              .assetLockFeeAboveCeiling(_, _, let payment),
              .identityFundingBelowMinimum(_, _, let payment),
+             .pendingOperationInProgress(_, let payment),
+             .earlierOperationExecuted(_, let payment),
+             .pendingOperationStore(_, let payment),
+             .pendingOperationNotAbandoned(_, let payment),
              .newIdentityClassicalDashPayKeys(_, _, let payment),
              .identityUpdateKeysAlreadyHeld(_, _, let payment),
              .p2pqkhAddressStorageUnsupported(_, let payment),
@@ -1669,6 +1737,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .pendingBatchResolution(_, let payment),
              .assetLockRegistrationSlotMismatch(_, _, _, let payment),
              .identityKeysNotDerivedAtSlot(_, _, _, let payment),
+             .addressFeeAboveLimit(_, _, let payment),
              .assetLockRecipientMismatch(_, let payment),
              .assetLockNotChainLocked(_, let payment),
              .invitationKeysAlreadyRegistered(_, _, let payment),
@@ -1792,6 +1861,10 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .identityFundingBelowMinimum: return .errorIdentityFundingBelowMinimum
         case .newIdentityClassicalDashPayKeys: return .errorNewIdentityClassicalDashPayKeys
         case .identityUpdateKeysAlreadyHeld: return .errorIdentityUpdateKeysAlreadyHeld
+        case .pendingOperationInProgress: return .errorPendingOperationInProgress
+        case .earlierOperationExecuted: return .errorEarlierOperationExecuted
+        case .pendingOperationStore: return .errorPendingOperationStore
+        case .pendingOperationNotAbandoned: return .errorPendingOperationNotAbandoned
         case .p2pqkhAddressStorageUnsupported: return .errorP2pqkhAddressStorageUnsupported
         case .pendingBatchStoreUnavailable: return .errorPendingBatchStoreUnavailable
         case .pendingBatchNotFound: return .errorPendingBatchNotFound
@@ -1799,6 +1872,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .pendingBatchResolution: return .errorPendingBatchResolution
         case .assetLockRegistrationSlotMismatch: return .errorAssetLockRegistrationSlotMismatch
         case .identityKeysNotDerivedAtSlot: return .errorIdentityKeysNotDerivedAtSlot
+        case .addressFeeAboveLimit: return .errorAddressFeeAboveLimit
         case .assetLockRecipientMismatch: return .errorAssetLockRecipientMismatch
         case .assetLockRecipientUnknown: return .errorAssetLockRecipientUnknown
         case .assetLockConsumptionUnknown: return .errorAssetLockConsumptionUnknown
@@ -1888,6 +1962,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .pendingBatchStoreUnavailable(let m, _), .pendingBatchNotFound(let m, _),
              .pendingBatchLookup(let m, _), .pendingBatchResolution(let m, _),
              .assetLockNotChainLocked(let m, _), .invitationNotReady(let m, _),
+             .pendingOperationStore(let m, _), .pendingOperationNotAbandoned(let m, _),
              .privateContactRequestNeedsPrivateReply(let m, _),
              .shieldedBuildRequired(let m, _), .protocolVersionNotActive(let m, _),
              .privateContactRequestPending(let m, _), .privateContactPaymentsNotRestored(let m, _),
@@ -1960,6 +2035,14 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .identityFundingBelowMinimum(let fundingDuffs, let minimumDuffs, _):
             return "The new identity's keys need an asset lock of at least \(minimumDuffs) duffs; "
                 + "\(fundingDuffs) duffs were asked for."
+        case .pendingOperationInProgress(let operationId, _):
+            return "An earlier operation (\(operationId.map { String(format: "%02x", $0) }.joined())) "
+                + "is still in progress and its outcome is not known yet. Nothing was sent for "
+                + "this request. Check the earlier operation's outcome before asking again."
+        case .earlierOperationExecuted(let operationId, _):
+            return "An earlier request for this operation "
+                + "(\(operationId.map { String(format: "%02x", $0) }.joined())) was found to have "
+                + "executed. Nothing new was sent; check the result before asking again."
         // Refused before anything is funded on a fresh create, but reported
         // under a resumed or already funded lock with that lock's class: say
         // nothing was sent only when the error's own class says so.
@@ -1986,6 +2069,9 @@ public enum PlatformWalletError: LocalizedError, Equatable {
             return "The keys \(keys) are not the keys this wallet derives at identity slot "
                 + "\(identityIndex), the slot asset lock \(outPoint) registers. Derive the keys "
                 + "at that slot again and resume the lock with them."
+        case .addressFeeAboveLimit(let feeCredits, let maxFeeCredits, _):
+            return "The fee would be up to \(feeCredits) credits, above the approved "
+                + "\(maxFeeCredits) credits."
         case .insufficientIdentityCredits(let identityId, let required, let available, _):
             return "Identity \(identityId) has \(available) credits but \(required) are required."
         case .invitationKeysAlreadyRegistered(let identityId, _, _):
@@ -2095,6 +2181,24 @@ public enum PlatformWalletError: LocalizedError, Equatable {
             } else {
                 self = .unknown(detail, payment: payment)
             }
+        case .errorPendingOperationInProgress:
+            // JSON detail, decoded like code 100: a malformed payload
+            // degrades to `.unknown(detail)` rather than trapping.
+            if let operationId = PendingOperationDetail.decode(detail) {
+                self = .pendingOperationInProgress(operationId: operationId, payment: payment)
+            } else {
+                self = .unknown(detail, payment: payment)
+            }
+        case .errorEarlierOperationExecuted:
+            if let operationId = PendingOperationDetail.decode(detail) {
+                self = .earlierOperationExecuted(operationId: operationId, payment: payment)
+            } else {
+                self = .unknown(detail, payment: payment)
+            }
+        case .errorPendingOperationStore:
+            self = .pendingOperationStore(detail, payment: payment)
+        case .errorPendingOperationNotAbandoned:
+            self = .pendingOperationNotAbandoned(detail, payment: payment)
         case .errorNewIdentityClassicalDashPayKeys:
             // JSON detail, decoded like code 100: a malformed payload
             // degrades to `.unknown(detail)` rather than trapping.
@@ -2142,6 +2246,15 @@ public enum PlatformWalletError: LocalizedError, Equatable {
                 self = .identityKeysNotDerivedAtSlot(
                     outPoint: d.outPoint, identityIndex: d.identityIndex, keyIds: d.keyIds,
                     payment: payment)
+            } else {
+                self = .unknown(detail, payment: payment)
+            }
+        case .errorAddressFeeAboveLimit:
+            // JSON detail, decoded like code 94: a malformed payload degrades
+            // to `.unknown(detail)` rather than trapping.
+            if let d = AddressFeeDetail.decode(detail) {
+                self = .addressFeeAboveLimit(
+                    feeCredits: d.feeCredits, maxFeeCredits: d.maxFeeCredits, payment: payment)
             } else {
                 self = .unknown(detail, payment: payment)
             }
@@ -2398,6 +2511,29 @@ private struct IdentityFundingDetail: Decodable {
     }
 }
 
+/// Decoder for the JSON detail FFI result codes 101/102 put in the result
+/// `message`: `{"operationId":"<32 hex digits>"}`, the 16-byte id of the
+/// earlier pending operation.
+private enum PendingOperationDetail {
+    struct Detail: Decodable {
+        let operationId: String
+    }
+
+    static func decode(_ message: String?) -> Data? {
+        guard let data = message?.data(using: .utf8),
+              let detail = try? JSONDecoder().decode(Detail.self, from: data) else { return nil }
+        let hex = Array(detail.operationId.utf8)
+        guard hex.count == 32 else { return nil }
+        var bytes = Data(capacity: 16)
+        for index in stride(from: 0, to: hex.count, by: 2) {
+            guard let byte = UInt8(String(decoding: hex[index..<index + 2], as: UTF8.self), radix: 16)
+            else { return nil }
+            bytes.append(byte)
+        }
+        return bytes
+    }
+}
+
 /// Decoder for the JSON detail FFI result code 105 puts in the result
 /// `message`: `{"keyIds":[<u32>,...],"networkVersion":<u32>}`.
 private struct NewIdentityClassicalDashPayKeysDetail: Decodable {
@@ -2446,6 +2582,18 @@ private struct IdentityKeysNotDerivedAtSlotDetail: Decodable {
     static func decode(_ message: String?) -> IdentityKeysNotDerivedAtSlotDetail? {
         guard let data = message?.data(using: .utf8) else { return nil }
         return try? JSONDecoder().decode(IdentityKeysNotDerivedAtSlotDetail.self, from: data)
+    }
+}
+
+/// Decoder for the JSON detail FFI result code 116 puts in the result
+/// `message`: `{"feeCredits":<u64>,"maxFeeCredits":<u64>}`.
+private struct AddressFeeDetail: Decodable {
+    let feeCredits: UInt64
+    let maxFeeCredits: UInt64
+
+    static func decode(_ message: String?) -> AddressFeeDetail? {
+        guard let data = message?.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(AddressFeeDetail.self, from: data)
     }
 }
 

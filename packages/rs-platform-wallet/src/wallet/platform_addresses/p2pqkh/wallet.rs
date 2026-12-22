@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use dash_sdk::platform::query::ProtocolRequirement;
 use dash_sdk::platform::FetchMany;
 use dash_sdk::query_types::AddressInfo;
-use dpp::address_funds::{AddressFundsFeeStrategy, AddressPublicKey, PlatformAddress};
+use dpp::address_funds::{
+    AddressFundsFeeStrategy, AddressFundsFeeStrategyStep, AddressPublicKey, PlatformAddress,
+};
 use dpp::fee::Credits;
 use dpp::identity::core_script::CoreScript;
 use dpp::identity::signer::Signer;
@@ -27,7 +29,8 @@ use crate::changeset::{Merge, PlatformAddressChangeSet};
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_addresses::transfer::amount_selection_is_withdrawal_only;
 use crate::wallet::platform_addresses::{
-    address_lookup_batches, InputSelection, PlatformAddressWallet, WithdrawalPlan,
+    address_lookup_batches, InputSelection, PlatformAddressWallet, TransferPreflight,
+    WithdrawalPlan,
 };
 
 /// The protocol version `P2pqkh` addresses exist from
@@ -663,9 +666,42 @@ impl PlatformAddressWallet {
         seed: Option<Zeroizing<[u8; 64]>>,
         other: &S,
     ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
+        self.transfer_with_p2pqkh_seed_within_fee_limit(
+            account_index,
+            inputs,
+            outputs,
+            fee_strategy,
+            None,
+            seed,
+            other,
+        )
+        .await
+    }
+
+    /// [`Self::transfer_with_p2pqkh_seed`], held to `max_fee_credits` as
+    /// [`Self::transfer_within_fee_limit`] holds a transfer to it.
+    /// [`Self::preflight_transfer_with_held_p2pqkh`] gives the figure the limit is compared with.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn transfer_with_p2pqkh_seed_within_fee_limit<S: Signer<PlatformAddress>>(
+        &self,
+        account_index: u32,
+        inputs: InputSelection,
+        outputs: BTreeMap<PlatformAddress, Credits>,
+        fee_strategy: AddressFundsFeeStrategy,
+        max_fee_credits: Option<Credits>,
+        seed: Option<Zeroizing<[u8; 64]>>,
+        other: &S,
+    ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
         let Some(seed) = seed else {
             return self
-                .transfer_while_registered(account_index, inputs, outputs, fee_strategy, other)
+                .transfer_while_registered(
+                    account_index,
+                    inputs,
+                    outputs,
+                    fee_strategy,
+                    max_fee_credits,
+                    other,
+                )
                 .await;
         };
         let p2pqkh = self.p2pqkh_signer(&seed).await?;
@@ -675,7 +711,51 @@ impl PlatformAddressWallet {
             p2pqkh: &p2pqkh,
             other,
         };
-        self.transfer_while_registered(account_index, inputs, outputs, fee_strategy, &signer)
+        self.transfer_while_registered(
+            account_index,
+            inputs,
+            outputs,
+            fee_strategy,
+            max_fee_credits,
+            &signer,
+        )
+        .await
+    }
+
+    /// What [`Self::transfer_with_p2pqkh_seed`] would spend and keep for its fee with `other`
+    /// when the wallet chooses the inputs, and the most it could send:
+    /// [`Self::preflight_transfer`] with the account's `P2pqkh` addresses among the candidates.
+    /// It needs no seed, since the wallet knows which `P2pqkh` addresses its seed signs for.
+    /// Nothing is signed or sent.
+    ///
+    /// # Errors
+    /// Those of [`Self::preflight_transfer`].
+    pub async fn preflight_transfer_with_held_p2pqkh<S: Signer<PlatformAddress>>(
+        &self,
+        account_index: u32,
+        outputs: &BTreeMap<PlatformAddress, Credits>,
+        fee_strategy: &[AddressFundsFeeStrategyStep],
+        other: &S,
+    ) -> Result<TransferPreflight, PlatformWalletError> {
+        // As the transfer: where it needs no seed, `other` signs alone and decides alone which
+        // addresses are chosen among.
+        if !self.account_holds_p2pqkh_addresses(account_index)
+            || !self.p2pqkh_addresses_active().await?
+        {
+            return self
+                .preflight_transfer(account_index, outputs, fee_strategy, other)
+                .await;
+        }
+        let signer = HeldP2pqkhAddresses {
+            held: self
+                .p2pqkh_book()
+                .records()
+                .filter(|record| record.slot.branch.account_index == account_index)
+                .map(|record| record.address())
+                .collect(),
+            other,
+        };
+        self.preflight_transfer(account_index, outputs, fee_strategy, &signer)
             .await
     }
 
@@ -685,12 +765,21 @@ impl PlatformAddressWallet {
         inputs: InputSelection,
         outputs: BTreeMap<PlatformAddress, Credits>,
         fee_strategy: AddressFundsFeeStrategy,
+        max_fee_credits: Option<Credits>,
         signer: &S,
     ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
         // Outlives the transfer, so its guard covers the recording of the new balances.
         let signer = RegisteredSigner::new(signer, self);
         let sent = self
-            .transfer(account_index, inputs, outputs, fee_strategy, None, &signer)
+            .transfer_within_fee_limit(
+                account_index,
+                inputs,
+                outputs,
+                fee_strategy,
+                max_fee_credits,
+                None,
+                &signer,
+            )
             .await;
         self.sent_unless_removed(&signer, sent)
     }
@@ -731,6 +820,33 @@ impl PlatformAddressWallet {
         seed: Option<Zeroizing<[u8; 64]>>,
         other: &S,
     ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
+        self.withdraw_with_p2pqkh_seed_within_fee_limit(
+            account_index,
+            inputs,
+            output_script,
+            core_fee_per_byte,
+            fee_strategy,
+            None,
+            seed,
+            other,
+        )
+        .await
+    }
+
+    /// [`Self::withdraw_with_p2pqkh_seed`], held to `max_fee_credits` as
+    /// [`Self::withdraw_within_fee_limit`] holds a withdrawal to it.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn withdraw_with_p2pqkh_seed_within_fee_limit<S: Signer<PlatformAddress>>(
+        &self,
+        account_index: u32,
+        inputs: InputSelection,
+        output_script: CoreScript,
+        core_fee_per_byte: u32,
+        fee_strategy: AddressFundsFeeStrategy,
+        max_fee_credits: Option<Credits>,
+        seed: Option<Zeroizing<[u8; 64]>>,
+        other: &S,
+    ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
         let Some(seed) = seed else {
             return self
                 .withdraw_while_registered(
@@ -739,6 +855,7 @@ impl PlatformAddressWallet {
                     output_script,
                     core_fee_per_byte,
                     fee_strategy,
+                    max_fee_credits,
                     other,
                 )
                 .await;
@@ -756,11 +873,13 @@ impl PlatformAddressWallet {
             output_script,
             core_fee_per_byte,
             fee_strategy,
+            max_fee_credits,
             &signer,
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn withdraw_while_registered<S: Signer<PlatformAddress>>(
         &self,
         account_index: u32,
@@ -768,17 +887,19 @@ impl PlatformAddressWallet {
         output_script: CoreScript,
         core_fee_per_byte: u32,
         fee_strategy: AddressFundsFeeStrategy,
+        max_fee_credits: Option<Credits>,
         signer: &S,
     ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
         // Outlives the withdrawal, so its guard covers the recording of the new balances.
         let signer = RegisteredSigner::new(signer, self);
         let sent = self
-            .withdraw(
+            .withdraw_within_fee_limit(
                 account_index,
                 inputs,
                 output_script,
                 core_fee_per_byte,
                 fee_strategy,
+                max_fee_credits,
                 None,
                 &signer,
             )

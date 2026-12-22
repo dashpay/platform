@@ -66,6 +66,7 @@ pub const DRIVE_IDENTITY_METHOD_VERSIONS_V1: DriveIdentityMethodVersions =
         },
         keys: DriveIdentityKeysMethodVersions {
             fetch: DriveIdentityKeysFetchMethodVersions {
+                fetch_withdrawal_destination_key: 0,
                 fetch_all_current_identity_keys: 0,
                 fetch_all_identity_keys: 0,
                 fetch_identities_all_keys: 0,

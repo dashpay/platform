@@ -14,10 +14,10 @@ class InvitationMinimumTest {
 
     @Test
     fun shouldTakeAnAmountFromRustsMinimumToTheMaximum() {
-        val minimum = InvitationMinimum.Known(696_739L)
+        val minimum = InvitationMinimum.Known(601_351L)
         assertNull(acceptedInvitationDuffs("0.003", minimum, maximum))
-        assertNull(acceptedInvitationDuffs("0.0069673", minimum, maximum))
-        assertEquals(696_739L, acceptedInvitationDuffs("0.00696739", minimum, maximum))
+        assertNull(acceptedInvitationDuffs("0.0060135", minimum, maximum))
+        assertEquals(601_351L, acceptedInvitationDuffs("0.00601351", minimum, maximum))
         assertEquals(3_000_000L, acceptedInvitationDuffs("0.03", minimum, maximum))
         assertEquals(maximum, acceptedInvitationDuffs("0.26", minimum, maximum))
         assertNull(acceptedInvitationDuffs("0.26000001", minimum, maximum))
@@ -33,8 +33,8 @@ class InvitationMinimumTest {
     @Test
     fun shouldNameRustsMinimumOrWhyThereIsNone() {
         assertTrue(
-            invitationMinimumNote(InvitationMinimum.Known(696_739L), maximum)
-                .startsWith("Between 0.00696739 and 0.26 DASH."),
+            invitationMinimumNote(InvitationMinimum.Known(601_351L), maximum)
+                .startsWith("Between 0.00601351 and 0.26 DASH."),
         )
         assertEquals(
             "The minimum could not be read from the network (offline).",

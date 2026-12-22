@@ -519,8 +519,8 @@ mod derivation {
     }
 
     /// The key `key_id` of the identity at `identity_index` of a wallet that signs the key
-    /// exchanges it writes, with its private key: an `ML_DSA_65_ECDSA_P384` key derived at
-    /// that key id, in the role `key_exchange_signing_public_key` gives it. Bound to the
+    /// exchanges it writes, with its private key: an `ECDSA_P384` key derived at that key id,
+    /// in the Dash P-384 tree, in the role `key_exchange_signing_public_key` gives it. Bound to the
     /// `keyExchange` type, it signs no state transition, only the exchanges, and the identity
     /// create that registers it.
     #[cfg(feature = "key-exchange-contract")]
@@ -530,13 +530,8 @@ mod derivation {
         identity_index: u32,
         key_id: KeyID,
     ) -> Result<IdentityKeyWithPrivateKey, Error> {
-        let derived = derive_identity_key(
-            seed,
-            network,
-            KeyType::ML_DSA_65_ECDSA_P384,
-            identity_index,
-            key_id,
-        )?;
+        let derived =
+            derive_identity_key(seed, network, KeyType::ECDSA_P384, identity_index, key_id)?;
         Ok(IdentityKeyWithPrivateKey {
             public_key: key_exchange_signing_public_key(key_id, derived.public_key_data),
             private_key: derived.private_key,
@@ -1435,7 +1430,7 @@ mod tests {
                     KeyType::ML_DSA_65,
                     KeyType::ML_DSA_65,
                     KeyType::ML_KEM_768_ECDH_P384,
-                    KeyType::ML_DSA_65_ECDSA_P384,
+                    KeyType::ECDSA_P384,
                 ]
             );
             let recipient = derive_identity_key(
@@ -1449,7 +1444,7 @@ mod tests {
             let signing = derive_identity_key(
                 &seed(),
                 Network::Testnet,
-                KeyType::ML_DSA_65_ECDSA_P384,
+                KeyType::ECDSA_P384,
                 1,
                 NEW_IDENTITY_KEY_EXCHANGE_SIGNING_KEY_ID,
             )

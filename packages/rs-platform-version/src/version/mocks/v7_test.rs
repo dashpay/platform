@@ -42,9 +42,8 @@ pub const TEST_PROTOCOL_VERSION_7: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES
 /// - `validate_shielded_proof` 3: generation 2's key checks, with the shielded bundles a
 ///   transition carries of its own, and the proofs of possession of the keys an identity create
 ///   from the shielded pool adds, verified by the authorization step;
-/// - `transform_into_action` 2 of shield from asset lock and 1 of shield from identity: the
-///   previous generation, with the asset lock signature of the former and the shielded bundle
-///   of both verified by the authorization step, a bundle that does not verify still paid for.
+/// - `transform_into_action` 1 of shield from identity verifies its bundle through authorization.
+///   Shield from asset lock already uses authorization in the production transform.
 pub const TEST_PLATFORM_V7: PlatformVersion = PlatformVersion {
     protocol_version: TEST_PROTOCOL_VERSION_7,
     dpp: DPPVersion {
@@ -148,15 +147,6 @@ pub const TEST_PLATFORM_V7: PlatformVersion = PlatformVersion {
                             .validation_and_processing
                             .state_transitions
                             .identity_create_from_addresses_state_transition
-                    },
-                shield_from_asset_lock_state_transition:
-                    DriveAbciStateTransitionValidationVersion {
-                        transform_into_action: 2,
-                        ..PLATFORM_V16
-                            .drive_abci
-                            .validation_and_processing
-                            .state_transitions
-                            .shield_from_asset_lock_state_transition
                     },
                 shield_from_identity_state_transition: DriveAbciStateTransitionValidationVersion {
                     transform_into_action: 1,
@@ -265,10 +255,6 @@ mod tests {
         validation.process_state_transition = 1;
         validation.validate_address_witnesses = 2;
         validation.validate_shielded_proof = 3;
-        validation
-            .state_transitions
-            .shield_from_asset_lock_state_transition
-            .transform_into_action = 2;
         validation
             .state_transitions
             .shield_from_identity_state_transition

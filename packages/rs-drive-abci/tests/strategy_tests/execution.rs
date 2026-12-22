@@ -69,7 +69,8 @@ pub(crate) async fn run_chain_for_strategy<'a>(
 
     let mut rng = StdRng::seed_from_u64(seed);
 
-    let any_changes_in_strategy = strategy.proposer_strategy.any_is_set();
+    let any_changes_in_strategy =
+        strategy.proposer_strategy.any_is_set() || !strategy.scheduled_masternodes.is_empty();
     let updated_proposers_in_strategy = strategy.proposer_strategy.any_kind_of_update_is_set();
 
     let core_height_increase = strategy.core_height_increase.clone();
@@ -119,7 +120,7 @@ pub(crate) async fn run_chain_for_strategy<'a>(
             None
         };
 
-        let (initial_masternodes, initial_hpmns) = masternodes::generate_test_masternodes(
+        let (mut initial_masternodes, initial_hpmns) = masternodes::generate_test_masternodes(
             strategy.extra_normal_mns,
             strategy.total_hpmns,
             generate_updates,
@@ -128,6 +129,7 @@ pub(crate) async fn run_chain_for_strategy<'a>(
             add_payout_keys_to_signer,
         );
 
+        initial_masternodes.extend(strategy.scheduled_masternodes.iter().cloned());
         let mut all_masternodes = initial_masternodes.clone();
         let mut all_hpmns = initial_hpmns.clone();
 
@@ -545,8 +547,8 @@ pub(crate) async fn run_chain_for_strategy<'a>(
             let diff = if base_block.is_none() {
                 // Core's whole list at `block`: the initial masternodes at the genesis core
                 // height, where init chain starts, and what the strategy made of them at a later
-                // height, which the first block of protocol version 15 reads to reconcile
-                // operator payouts.
+                // height, which the first blocks of versions 15 and 16 read to
+                // reconcile payout keys.
                 let added_mns = match (
                     with_extra_masternodes_with_updates.get(&block),
                     with_extra_hpmns_with_updates.get(&block),
