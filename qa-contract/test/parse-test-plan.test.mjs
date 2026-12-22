@@ -127,3 +127,18 @@ test('should include Kotlin DOC-20/DOC-21 parity and consolidated v5.2 rows', ()
   assert.ok(!protocolIds.has('SP-02'), 'SP-02 should be consolidated into SW-09');
   assert.ok(!protocolIds.has('ACL-02'), 'ACL-02 should be consolidated into ACL-01');
 });
+
+test('should keep all v5.2 and updated recovery row descriptions below the 2048-char truncation limit', () => {
+  const checkedRows = new Set(['DOC-20', 'DOC-21', 'SH-19']);
+  for (const app of APPS) {
+    const rows = parseTestPlan(testPlanFor(app.name));
+    for (const row of rows) {
+      const isV52 = /^(ACL|DM|MNP2SH|BATCH|SW|SP)-/.test(row.testId) || checkedRows.has(row.testId);
+      if (!isV52) continue;
+      assert.ok(
+        !(row.description || '').endsWith('…'),
+        `${app.name}:${row.testId} description was truncated past 2048 chars`,
+      );
+    }
+  }
+});
