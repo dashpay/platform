@@ -377,7 +377,63 @@ test('should list the transactions of the txids that created or spent the output
   expect(inputValue('storedTransactions-txids-input')).toBe('t1,t2');
   await press('storedTransactions-button');
 
-  expect(nativeCalls().storedTransactions).toStrictEqual([['m', ['t1', 't2']]]);
+  expect(nativeCalls().walletTxos).toStrictEqual([['m', WALLET]]);
+  expect(nativeCalls().storedTransactions).toStrictEqual([
+    ['m', WALLET, ['t1', 't2']],
+  ]);
+});
+
+test("should read the transactions as the screen's wallet sees them, and show an unknown side as unavailable", async () => {
+  const row = {
+    txid: 't1',
+    transactionData: '03',
+    context: 1,
+    blockHeight: 0,
+    blockHash: null,
+    blockTimestamp: 0,
+    blockPosition: null,
+    direction: 1,
+    transactionType: 'Standard',
+    transactionTypeKind: 0,
+    netAmount: '-1022600',
+    fee: '22600',
+    label: '',
+    firstSeen: '2',
+    createdAtMs: '0',
+    lastUpdatedMs: '0',
+  };
+  nativeModule.storedTransactions.mockResolvedValue([
+    row,
+    {
+      ...row,
+      txid: 't2',
+      firstSeen: '1',
+      direction: null,
+      netAmount: null,
+      fee: null,
+    },
+  ]);
+  await open('walletTransactions');
+  await type('walletTransactions-walletId-input', ORPHAN);
+  await type('storedTransactions-txids-input', 't1,t2');
+  await press('storedTransactions-button');
+
+  expect(nativeCalls().storedTransactions).toStrictEqual([
+    ['m', ORPHAN, ['t1', 't2']],
+  ]);
+  expect(text('walletTransactions-row-0')).toBe(
+    'Outgoing -0.01022600 DASHInstantSend, t1',
+  );
+  expect(text('walletTransactions-row-1')).toBe(
+    'Direction unavailable Amount unavailableInstantSend, t2',
+  );
+
+  await press('walletTransactions-row-1');
+  expect(text('walletTransactionDetail-direction')).toContain(
+    'Direction unavailable',
+  );
+  expect(text('walletTransactionDetail-amount')).toContain('unavailable');
+  expect(text('walletTransactionDetail-fee')).toContain('unknown');
 });
 
 test('should check each key with the SDK probe, and repair one that is not usable', async () => {

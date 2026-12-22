@@ -1,6 +1,7 @@
 /**
  * One stored transaction (the reference apps' transaction detail), from the
- * row the list pushes as its `row` param (JSON). No call: the list read it.
+ * row the list pushes as its `row` param (JSON), as the list's wallet sees
+ * it. No call: the list read it.
  *
  * testIDs: `walletTransactionDetail-<field>` for each shown field.
  */
@@ -39,7 +40,11 @@ export function TransactionDetailScreen({ params }: ScreenProps) {
   const fields: [string, string, string][] = [
     ['txid', 'txid (as explorers show it)', row.txid],
     ['direction', 'direction', directionName(row.direction)],
-    ['amount', 'net amount (DASH)', duffsToDash(row.netAmount)],
+    [
+      'amount',
+      'net amount (DASH)',
+      row.netAmount === null ? 'unavailable' : duffsToDash(row.netAmount),
+    ],
     ['fee', 'fee (DASH)', row.fee === null ? 'unknown' : duffsToDash(row.fee)],
     ['status', 'status', contextName(row.context)],
     ['block', 'block height', String(row.blockHeight)],
