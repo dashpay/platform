@@ -9,6 +9,7 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.AddressHistoryNative
 import org.dashfoundation.dashsdk.ffi.AddressPrivateKeyNative
+import org.dashfoundation.dashsdk.ffi.AppTransitionNative
 import org.dashfoundation.dashsdk.ffi.BatchNative
 import org.dashfoundation.dashsdk.ffi.ContractModerationNative
 import org.dashfoundation.dashsdk.ffi.ContractUpdateNative
@@ -786,6 +787,29 @@ class FfiSmokeTest {
 
         assertEquals(1, code { IdentityKeyLimitsNative.refreshIdentity(1L, ByteArray(33)) })
         assertEquals(1000 + 98, code { IdentityKeyLimitsNative.refreshIdentity(unknownWallet, id) })
+    }
+
+    /**
+     * The three `AppTransitionNative` externals bind with their descriptors and their arguments
+     * arrive in order, without touching the network or a signer: a 0 signer handle is a null
+     * pointer (3, shifted by the platform-wallet offset), and a wallet handle Rust does not
+     * know is `NotFound` (98, shifted), answered before the bytes are read.
+     */
+    @Test
+    fun appTransitionSymbolsBindAndRejectInvalidInput() {
+        NativeLoader.ensureLoaded()
+        fun code(block: () -> Unit): Int = assertThrows(DashSDKException::class.java) { block() }.code
+        val bytes = byteArrayOf(1, 2, 3)
+        val hash = ByteArray(32) { 7 }
+
+        assertEquals(1000 + 3, code { AppTransitionNative.review(0L, bytes, 0L) })
+        assertEquals(1000 + 98, code { AppTransitionNative.review(0L, bytes, 1L) })
+
+        assertEquals(1000 + 3, code { AppTransitionNative.sign(0L, bytes, 2, hash, 0L) })
+        assertEquals(1000 + 98, code { AppTransitionNative.sign(0L, bytes, 2, hash, 1L) })
+
+        assertEquals(1000 + 98, code { AppTransitionNative.submit(0L, bytes, false) })
+        assertEquals(1000 + 98, code { AppTransitionNative.submit(0L, bytes, true) })
     }
 
     /**
