@@ -228,7 +228,7 @@ mod authorization_split_tests {
     /// an identity create, an identity top up and an address funding from asset lock, generation
     /// 2 of the address witness check, generation 3 of the advanced structure of an identity
     /// create and 2 of an identity update and an identity create from addresses, generation 3 of
-    /// the shielded proof check, and generation 2 of the transform of a shield from asset lock
+    /// the shielded proof check, and generation 3 of the transform of a shield from asset lock
     /// and 1 of a shield from identity. A version that selected the processing without them would refuse
     /// every such transition, or fail on it, so every version, the test versions included, that
     /// selects the processing selects them too.
@@ -354,7 +354,7 @@ mod authorization_split_tests {
                     state_transitions
                         .shield_from_asset_lock_state_transition
                         .transform_into_action,
-                    2,
+                    3,
                 ),
                 (
                     "shield from identity",
