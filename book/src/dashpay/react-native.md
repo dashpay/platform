@@ -313,6 +313,18 @@ await stopDashPaySync(manager); // a pass already running ends by itself
   for public requests and `syncPrivateContactRequests` for private ones, then read
   `contactLists`.
 
+### Woken by a stream
+
+From protocol version 16, a running DashPay sync is also woken by an event subscription the
+manager keeps on new contact requests to the wallets' identities, and its timer then only
+runs as a backstop. `isStateTransitionWatchStreaming(manager)` says whether that stream
+works. Platform address sync can be woken the same way once
+`setStreamPlatformAddresses(manager, true)` is called, which tells the nodes which addresses
+belong together. [The Wallet's Stream Watch](../subscriptions/wallet-watch.md) explains both.
+
+An app can also subscribe to state transitions itself with `subscribeToEvents`: see
+[Subscribing from Each SDK](../subscriptions/sdks.md#react-native).
+
 ## Shielded payments
 
 ### Setting up
