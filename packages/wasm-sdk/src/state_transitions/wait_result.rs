@@ -216,6 +216,7 @@ mod tests {
         BatchItemKind, BatchItemResult, BatchRefusal, EntryState, StateEntry, StateKey, StateValue,
         VerifiedBatchFinalState,
     };
+    use dash_sdk::platform::transition::broadcast::StateBeforeBlockVerification;
     use dash_sdk::Error as SdkError;
     use wasm_dpp2::state_transitions::proof_result::BatchItemResultWasm;
 
@@ -232,6 +233,7 @@ mod tests {
                 ..Default::default()
             },
             receipt: Some(receipt(0)),
+            state_before_block: StateBeforeBlockVerification::NotInResponse,
         };
         let js = JsValue::from(StateTransitionWaitResultWasm::try_from(wait).unwrap());
         assert_eq!(
@@ -290,6 +292,7 @@ mod tests {
                 ..Default::default()
             },
             receipt: evidence,
+            state_before_block: StateBeforeBlockVerification::NotInResponse,
         }
     }
 

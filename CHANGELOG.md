@@ -2,6 +2,29 @@
 
 ### Changed
 
+- **dpp, drive, drive-abci (breaking, protocol version 16):** one
+  `PrivateDocumentCreateFromShieldedPool` of version 1 appends to up to 4
+  stores under one bundle (`max_private_document_targets_per_transition`).
+  Version 1 holds `targets: Vec<PrivateDocumentEntriesTarget>` (each a
+  contract, a private type, a bucket and its entries) in place of one
+  contract, type, bucket and entry list, and its sighash binds every target in
+  order (`private_document_create_targets_extra_sighash_data`, which replaces
+  `private_document_create_in_bucket_extra_sighash_data`). Its fee is the
+  bundle once plus each target's entries at their own size
+  (`compute_private_document_create_targets_fee`). A key exchange and the
+  first contact request under it then cost 194,940,600 credits before the
+  archive fee, where two transitions cost 309,080,600. New basic errors:
+  `InvalidPrivateDocumentTargetCountError` (10433) and
+  `DuplicatePrivateDocumentTargetError` (10434). Version 0 and protocol
+  version 15 are unchanged.
+- **dpp (breaking Rust API):** the transition's accessors
+  `data_contract_id`, `document_type_name`, `bucket`, `entries` and their
+  setters are replaced by `targets()`, which answers for both versions, and
+  `try_from_bundle_in_bucket` by `try_from_bundle_with_targets`. New builders
+  `build_private_document_create_from_shielded_pool_transition_for_targets`
+  and its split form; the `_in_bucket` builders keep their signatures. The
+  action holds `targets` too. In `wasm-dpp2` the transition's `dataContractId`,
+  `documentTypeName`, `bucket` and `entries` getters become `targets`.
 - **platform-encryption, sdk, platform-wallet (breaking, protocol version 16):**
   a key exchange entry is 1,371 bytes (was 5,120): it carries a 96 byte
   ECDSA P-384 signature in place of the composite one and no padding.

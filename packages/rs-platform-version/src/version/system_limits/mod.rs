@@ -150,6 +150,13 @@ pub struct SystemLimits {
     /// in the earlier tables, which refuse the transition before validating it. Read by the
     /// transition's basic structure 0.
     pub max_private_document_entries_per_transition: Option<u16>,
+    /// Most targets one `PrivateDocumentCreateFromShieldedPool` of version 1 may name (protocol
+    /// version 16): 4 from `SYSTEM_LIMITS_V6`, `None` in the earlier tables, where the
+    /// transition appends to one store and names none. A target is a bucket of a private
+    /// document type of a contract, and each costs a node a contract read and a store read
+    /// before the transition is paid for, so the number is kept small: a key exchange and the
+    /// first document under it take two. Read by the transition's basic structure 0.
+    pub max_private_document_targets_per_transition: Option<u16>,
     /// Most buckets a private document type may declare (`private.buckets`, protocol version
     /// 16): 256 from `SYSTEM_LIMITS_V6`, `None` in the earlier tables, where a private type has
     /// one store. A bucket is a store of its own under the type, at the one-byte key of its

@@ -865,17 +865,37 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       type: bucket 0 at `[0]`, where a type without buckets has its one store, which is
 ///       unchanged (`insert_empty_private_document_store_operations` 0, edited in place: a type
 ///       of one bucket gets the one store it got before).
-///     - `PrivateDocumentCreateFromShieldedPool` version 1 names the bucket its entries go to
-///       (`STATE_TRANSITION_SERIALIZATION_VERSIONS_V5`, which keeps version 0 the default). Its
-///       sighash binds the bucket: `29 || 1 || SHA-256(contract || type name || bucket ||
-///       entries)`, 34 bytes, so it never equals the 33-byte data of a version 0
-///       (`private_document_create_in_bucket_extra_sighash_data`). Version 1 is not active
+///     - `PrivateDocumentCreateFromShieldedPool` version 1 names the stores its entries go to
+///       (`STATE_TRANSITION_SERIALIZATION_VERSIONS_V5`, which keeps version 0 the default): a
+///       list of targets, each a contract, a private type, a bucket and the entries appended
+///       there. Its sighash binds every target in order: `29 || 1 || SHA-256(target count ||
+///       for each target: contract || type name || bucket || entries)`, 34 bytes, so it never
+///       equals the 33-byte data of a version 0
+///       (`private_document_create_targets_extra_sighash_data`). Version 1 is not active
 ///       before this version and is refused there without a fee
-///       (`PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION`). Version 0 appends to bucket 0.
-///     - The transform refuses a bucket the type does not have without a fee
-///       (`PrivateDocumentBucketNotFoundError`, 40155), as it refuses every other mismatch of
-///       the target. A version 0 transition can never fail that check, so it is judged as
-///       before (`transform_into_action` 0 of the private create, edited in place).
+///       (`PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION`). Version 0 appends to bucket 0
+///       of one type.
+///     - One version 1 transition may append to up to 4 stores
+///       (`max_private_document_targets_per_transition`, `SYSTEM_LIMITS_V6`), of one contract
+///       or of several, under one bundle: entries that belong together, such as a key exchange
+///       and the first document keyed by it, pay for one proof and one bundle and land in one
+///       block or not at all. Basic structure refuses no target or more than 4
+///       (`InvalidPrivateDocumentTargetCountError`, 10433) and two targets naming the same
+///       contract, type and bucket (`DuplicatePrivateDocumentTargetError`, 10434); each
+///       target's entries are held to what version 0 holds a transition's to, and the entries
+///       of all targets together to `max_private_document_entries_per_transition` (16).
+///       Entries of different targets may differ in size.
+///     - The fee of a version 1 transition is the bundle once and every entry at its own size
+///       (`compute_private_document_create_targets_fee`): for one target it is the fee of a
+///       version 0 with the same entries, and for several it is the fee of the transitions
+///       that append them apart, less one bundle's base fee for each target after the first.
+///     - The transform checks every target whole, in order, as it checks the one target of a
+///       version 0, and refuses the transition without a fee at the first target it refuses,
+///       whichever check refuses it: a bucket the type does not have
+///       (`PrivateDocumentBucketNotFoundError`, 40155) as every other mismatch, and last, in
+///       generation 1, a type that takes no new entries. A version 0 transition has one target
+///       and can never fail the bucket check, so it is judged as before
+///       (`transform_into_action` 0 of the private create, edited in place).
 ///     - `getPrivateDocumentEntries` accepts request V1, which names the bucket a page reads
 ///       (`DRIVE_ABCI_QUERY_VERSIONS_V4`); request V0 reads bucket 0. A bucket the type does
 ///       not have is refused as an invalid argument. A proof of a page binds the bucket's store
@@ -1130,10 +1150,10 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions, and a temporary one without a budget of at most 10 Dash (note 15); verify_p2sh_witness 1 takes exactly threshold signatures, each in its one form, so the witness of a script with distinct keys has one encoding (note 30)
         // validate_withdrawal_structure 2 defers net bounds to the shielded fee gate.
         state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13). Batch validate_base_structure 1 checks multi-item content (note 34)
-        state_transition_serialization_versions: STATE_TRANSITION_SERIALIZATION_VERSIONS_V5, // a private document create of version 1 names a bucket (note 27), and the token claim to pool builder defaults to version 1 to sign the amount (note 29)
+        state_transition_serialization_versions: STATE_TRANSITION_SERIALIZATION_VERSIONS_V5, // a private document create of version 1 names the stores it appends to, each a bucket of a private type (note 27), and the token claim to pool builder defaults to version 1 to sign the amount (note 29)
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address and whose `privateContactRequestV2` goes through key exchanges (notes 22 and 26); the key exchange contract (note 25)
-    system_limits: SYSTEM_LIMITS_V6, // changed: max_transfer_keys_read_for_withdrawal bounds destination selection (note 42); max_contract_state_transition_size is 112,000 bytes and max_state_transition_size is 65,535 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19); max_private_document_entry_size is 16,384 bytes, where protocol version 15 takes 4096 (note 24); max_private_document_buckets holds a private type to 256 buckets and max_private_document_stores_per_contract a contract's private types to 1024 stores (note 27). max_paid_rewinds_per_block: Some(4) stays unread while the item cap is 1 (note 34); max_temporary_classical_key_lifetime_ms and max_temporary_classical_key_budget bound a temporary classical key (note 15)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_transfer_keys_read_for_withdrawal bounds destination selection (note 42); max_contract_state_transition_size is 112,000 bytes and max_state_transition_size is 65,535 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19); max_private_document_entry_size is 16,384 bytes, where protocol version 15 takes 4096 (note 24); max_private_document_buckets holds a private type to 256 buckets and max_private_document_stores_per_contract a contract's private types to 1024 stores, and max_private_document_targets_per_transition one private document create to 4 stores (note 27). max_paid_rewinds_per_block: Some(4) stays unread while the item cap is 1 (note 34); max_temporary_classical_key_lifetime_ms and max_temporary_classical_key_budget bound a temporary classical key (note 15)
     ..PLATFORM_V15
 };

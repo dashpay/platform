@@ -1,4 +1,7 @@
 use super::*;
+use dash_sdk::platform::dashpay::PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME;
+use dpp::data_contracts::SystemDataContract;
+use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 
 #[allow(clippy::too_many_arguments)]
 pub(in crate::wallet::shielded) async fn settle_affected_state_spend<S: ShieldedStore>(
@@ -375,6 +378,27 @@ pub(crate) fn discharge_read_back_private_payments<S: ShieldedStore>(
     }
 }
 
+/// The entries `transition` appends to DashPay's private contact request type, in the order it
+/// appends them: the ones a private contact request payment is journaled for. A transition may
+/// append to other stores too, and nothing ever reads those entries back from DashPay's, so a
+/// record kept for one would never be discharged.
+fn private_contact_request_entries(
+    transition: &PrivateDocumentCreateFromShieldedPoolTransition,
+) -> Vec<&BinaryData> {
+    transition
+        .targets()
+        .into_iter()
+        .filter(|target| {
+            target.data_contract_id == SystemDataContract::Dashpay.id()
+                && target.document_type_name == PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME
+        })
+        .flat_map(|target| target.entries.iter())
+        .collect()
+}
+
+/// The journal's entries of a private contact request payment
+/// ([`private_contact_request_entries`]), or `None` when `state_transition` carries none or one
+/// too short to hold its commitment.
 pub(crate) fn private_document_entries(
     state_transition: &StateTransition,
 ) -> Option<Vec<PrivatePaymentEntry>> {
@@ -386,7 +410,7 @@ pub(crate) fn private_document_entries(
     Some(
         commitments
             .into_iter()
-            .zip(transition.entries())
+            .zip(private_contact_request_entries(transition))
             .map(|(commitment, entry)| PrivatePaymentEntry {
                 commitment,
                 entry_hash: Sha256::digest(entry.as_slice()).into(),
@@ -395,6 +419,7 @@ pub(crate) fn private_document_entries(
     )
 }
 
+/// The commitments of [`private_document_entries`].
 pub(crate) fn private_document_commitments(
     state_transition: &StateTransition,
 ) -> Option<Vec<[u8; 32]>> {
@@ -402,12 +427,12 @@ pub(crate) fn private_document_commitments(
     else {
         return None;
     };
-    if transition.entries().is_empty() {
+    let entries = private_contact_request_entries(transition);
+    if entries.is_empty() {
         return None;
     }
-    transition
-        .entries()
-        .iter()
+    entries
+        .into_iter()
         .map(|entry| {
             entry
                 .as_slice()
