@@ -17,7 +17,7 @@ use dapi_grpc::platform::v0::{
     WaitForStateTransitionResultResponse,
 };
 use dapi_grpc::tonic::Status;
-use dpp::address_funds::AddressWitness;
+use dpp::address_funds::{AddressWitness, PlatformAddress};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::random_document::CreateRandomDocument;
 use dpp::data_contract::document_type::DocumentType;
@@ -28,7 +28,7 @@ use dpp::identity::IdentityPublicKey;
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{DataContract, Identifier};
 use dpp::state_transition::proof_result::{
-    StateTransitionProofOutcome, StateTransitionProofResult,
+    EntryState, StateEntry, StateKey, StateTransitionProofOutcome, StateTransitionProofResult,
 };
 use dpp::state_transition::StateTransition;
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
@@ -230,6 +230,47 @@ pub(crate) async fn expect_refused_broadcast(sdk: &Sdk, request: &BroadcastState
 /// How many times the mock DAPI received `request`.
 pub(crate) async fn broadcast_count(sdk: &Sdk, request: &BroadcastStateTransitionRequest) -> usize {
     sdk.mock_dapi().lock().await.request_count(request)
+}
+
+/// Witnesses every input address with fixed bytes, a P2PKH signature, so that a test can build
+/// the exact transition the SDK sends.
+#[derive(Debug)]
+pub(crate) struct FixedAddressWitnesses;
+
+#[async_trait::async_trait]
+impl Signer<PlatformAddress> for FixedAddressWitnesses {
+    async fn sign(&self, _: &PlatformAddress, _: &[u8]) -> Result<BinaryData, ProtocolError> {
+        Ok(BinaryData::new(vec![7; 65]))
+    }
+
+    async fn sign_create_witness(
+        &self,
+        _: &PlatformAddress,
+        _: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        Ok(AddressWitness::P2pkh {
+            signature: BinaryData::new(vec![7; 65]),
+        })
+    }
+
+    fn can_sign_with(&self, _: &PlatformAddress) -> bool {
+        true
+    }
+}
+
+/// What the proof of the state before an identity create's block holds: the identity's balance
+/// and revision, absent, as no identity was there yet.
+pub(crate) fn no_identity_before(identity_id: Identifier) -> StateTransitionProofResult {
+    StateTransitionProofResult::VerifiedStateEntries(vec![
+        StateEntry {
+            key: StateKey::IdentityCreditBalance { identity_id },
+            state: EntryState::Absent,
+        },
+        StateEntry {
+            key: StateKey::IdentityRevision { identity_id },
+            state: EntryState::Absent,
+        },
+    ])
 }
 
 /// The block a wait [`expect_executed`] answers reports executed its transition.

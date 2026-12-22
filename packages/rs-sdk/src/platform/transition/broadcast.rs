@@ -64,6 +64,7 @@ use rs_dapi_client::{DapiClientError, TenderdashErrorCode};
 use rs_dapi_client::{DapiRequest, DapiRequestExecutor, InnerInto, IntoInner, RequestSettings};
 use rs_dapi_client::{ExecutionResponse, ExecutionResult};
 use std::future::Future;
+use std::mem;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use tracing::{debug, trace, warn};
@@ -151,15 +152,6 @@ pub fn default_wait_request(
     WaitPolicy::new(AffectedState, platform_version).wait_request_for(id, None)
 }
 
-/// Evidence that a wait proved its state transition executed: a verified state proof that binds
-/// the execution, or a verified receipt of its inclusion with code 0. Only
-/// [`StateTransitionWaitResult::proved_execution`] makes one, so a function that needs to know
-/// the transition executed takes this, not its caller's word.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ProvedExecution {
-    _private: (),
-}
-
 /// Everything one verified wait established about a state transition.
 #[derive(Debug, PartialEq)]
 pub struct StateTransitionWaitResult {
@@ -201,13 +193,6 @@ impl StateTransitionWaitResult {
         self.outcome.is_execution_proved() || self.receipt.is_some_and(|r| r.code == 0)
     }
 
-    /// The evidence that this wait proved its transition executed, when it did
-    /// ([`Self::is_execution_proved`]).
-    pub fn proved_execution(&self) -> Option<ProvedExecution> {
-        self.is_execution_proved()
-            .then_some(ProvedExecution { _private: () })
-    }
-
     pub fn require_execution_proved(self) -> Result<Self, Error> {
         if self.is_execution_proved() {
             Ok(self)
@@ -239,6 +224,36 @@ impl StateTransitionWaitResult {
             metadata: self.metadata,
             receipt: self.receipt,
             state_before_block: self.state_before_block,
+        })
+    }
+
+    /// The value `read` makes of this wait, beside this wait's evidence: for a value that is
+    /// not just the typed result, as the identity a create's proved keys stand for. `read` gets
+    /// the wait without its state before the block, which no such reading looks at, so that
+    /// proof is moved into the result, not copied; everything else `read` gets as it is.
+    pub(crate) async fn into_typed_with<T, F, Fut>(
+        mut self,
+        read: F,
+    ) -> Result<TypedWaitResult<T>, Error>
+    where
+        F: FnOnce(StateTransitionWaitResult) -> Fut,
+        Fut: Future<Output = Result<T, Error>>,
+    {
+        let state_before_block = mem::replace(
+            &mut self.state_before_block,
+            StateBeforeBlockVerification::NotInResponse,
+        );
+        let guarantee = self.outcome.guarantee();
+        let owner_balance = self.outcome.owner_balance();
+        let metadata = self.metadata.clone();
+        let receipt = self.receipt;
+        Ok(TypedWaitResult {
+            value: read(self).await?,
+            guarantee,
+            owner_balance,
+            metadata,
+            receipt,
+            state_before_block,
         })
     }
 }
