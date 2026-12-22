@@ -22,6 +22,7 @@ use crate::documents::document_query::DocumentQuery;
 use dapi_grpc::platform::v0::{GetDocumentsResponse, Proof, ResponseMetadata};
 use dapi_grpc::platform::VersionedGrpcResponse;
 use dash_context_provider::ContextProvider;
+use dpp::dashcore::Network;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::version::PlatformVersion;
@@ -202,6 +203,7 @@ pub(super) fn verify_count_query(
     mut request: DocumentQuery,
     response: GetDocumentsResponse,
     folds_entries: bool,
+    network: Network,
     platform_version: &PlatformVersion,
     provider: &dyn ContextProvider,
 ) -> Result<(Option<Vec<SplitCountEntry>>, ResponseMetadata, Proof), drive_proof_verifier::Error> {
@@ -276,6 +278,7 @@ pub(super) fn verify_count_query(
                 &request.document_type_name,
                 proof,
                 mtd,
+                network,
                 platform_version,
                 provider,
             )?)
@@ -284,6 +287,7 @@ pub(super) fn verify_count_query(
             &count_query(index),
             proof,
             mtd,
+            network,
             platform_version,
             provider,
         )?,
@@ -291,6 +295,7 @@ pub(super) fn verify_count_query(
             &count_query(index),
             proof,
             mtd,
+            network,
             platform_version,
             provider,
         )?),
@@ -304,6 +309,7 @@ pub(super) fn verify_count_query(
             mtd,
             limit,
             left_to_right,
+            network,
             platform_version,
             provider,
         )?,
@@ -319,6 +325,7 @@ pub(super) fn verify_count_query(
             mtd,
             limit,
             left_to_right,
+            network,
             platform_version,
             provider,
         )?,
@@ -637,6 +644,7 @@ mod tests {
             request,
             response,
             false,
+            Network::Regtest,
             platform_version(),
             &UnusedProvider,
         )

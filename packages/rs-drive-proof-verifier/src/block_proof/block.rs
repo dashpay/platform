@@ -8,6 +8,7 @@ use crate::{ContextProvider, Error};
 use dapi_grpc::platform::v0::get_blocks_response::get_blocks_response_v0::Block;
 use dapi_grpc::platform::v0::tenderdash_block_proof::{BlockId, Header};
 use dapi_grpc::platform::v0::{Proof, TenderdashBlockProof};
+use dpp::dashcore::Network;
 use tenderdash_abci::proto::types::{BlockId as SignedBlockId, Commit, PartSetHeader};
 use tenderdash_abci::signatures::Signable;
 
@@ -121,10 +122,11 @@ pub fn check_block_of_state_proofs(
 /// [ContextProvider::core_height_verified]: the state id covers it, so the quorum signed it.
 ///
 /// What this does not show: that the block is recent, or that `provider`'s quorum was the
-/// validator set of that height. Any quorum of the named type whose key `provider` returns
-/// is accepted, as for every other Platform proof.
+/// validator set of that height. Any quorum of `network`'s Platform quorum type whose key
+/// `provider` returns is accepted, as for every other Platform proof.
 pub fn verify_block_proof<'a>(
     proof: &'a TenderdashBlockProof,
+    network: Network,
     provider: &dyn ContextProvider,
 ) -> Result<&'a Header, Error> {
     let (header, block_id) = proof_parts(proof)?;
@@ -144,6 +146,7 @@ pub fn verify_block_proof<'a>(
     })?;
 
     let public_key = quorum_public_key(
+        network,
         provider,
         proof.quorum_type,
         quorum_hash,
@@ -276,7 +279,7 @@ mod tests {
     /// Verify `proof` against the test quorum, expecting no Core height to be reported.
     fn refused(proof: &TenderdashBlockProof) -> Error {
         let quorum = TestQuorum::new();
-        let error = verify_block_proof(proof, &quorum).unwrap_err();
+        let error = verify_block_proof(proof, Network::Regtest, &quorum).unwrap_err();
         assert!(quorum.verified.lock().unwrap().is_empty());
         error
     }
@@ -286,7 +289,7 @@ mod tests {
         let proof = proof();
         let quorum = TestQuorum::new();
 
-        let header = verify_block_proof(&proof, &quorum).unwrap();
+        let header = verify_block_proof(&proof, Network::Regtest, &quorum).unwrap();
 
         assert_eq!(Some(header), proof.header.as_ref());
         assert_eq!(
@@ -388,7 +391,7 @@ mod tests {
         let quorum = TestQuorum::with_another_key();
 
         assert!(matches!(
-            verify_block_proof(&proof(), &quorum),
+            verify_block_proof(&proof(), Network::Regtest, &quorum),
             Err(Error::InvalidSignature { .. })
         ));
         assert!(quorum.verified.lock().unwrap().is_empty());
@@ -431,17 +434,34 @@ mod tests {
                 ..
             } if quorum_hash == [8; 32]
         ));
+    }
 
-        let mut proof = self::proof();
-        proof.quorum_type = 100;
-        sign(&mut proof);
+    /// The proof is refused for its quorum type before the provider is asked for a key,
+    /// whether the provider knows the quorum or not.
+    #[test]
+    fn should_refuse_a_quorum_type_other_than_the_networks() {
+        let mut other_type = proof();
+        other_type.quorum_type = 100;
+        sign(&mut other_type);
         assert!(matches!(
-            refused(&proof),
-            Error::QuorumKeyUnavailable {
+            refused(&other_type),
+            Error::UnexpectedQuorumType {
                 quorum_type: 100,
-                ..
+                network: Network::Regtest,
             }
         ));
+
+        for network in [Network::Mainnet, Network::Testnet, Network::Devnet] {
+            let quorum = TestQuorum::new();
+            assert!(matches!(
+                verify_block_proof(&proof(), network, &quorum),
+                Err(Error::UnexpectedQuorumType {
+                    quorum_type: QUORUM_TYPE,
+                    network: refused_for,
+                }) if refused_for == network
+            ));
+            assert!(quorum.verified.lock().unwrap().is_empty());
+        }
     }
 
     #[test]

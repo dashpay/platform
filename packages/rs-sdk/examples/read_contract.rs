@@ -2,6 +2,7 @@ use std::{num::NonZeroUsize, str::FromStr};
 
 use clap::Parser;
 use dash_sdk::{mock::provider::GrpcContextProvider, platform::Fetch, Sdk, SdkBuilder};
+use dpp::dashcore::Network;
 use dpp::prelude::{DataContract, Identifier};
 use rs_dapi_client::{Address, AddressList};
 use zeroize::Zeroizing;
@@ -28,6 +29,10 @@ pub struct Config {
     /// Dash Platform DAPI port
     #[arg(short = 'd', long)]
     pub platform_port: u16,
+
+    /// Network of the node: mainnet, testnet, devnet or regtest
+    #[arg(short = 'n', long, default_value = "mainnet")]
+    pub network: Network,
 }
 
 /// Read data contract.
@@ -89,6 +94,7 @@ fn setup_sdk(config: &Config) -> Sdk {
 
     // Now, we create the Sdk with the wallet and context provider.
     let sdk = SdkBuilder::new(AddressList::from_iter([address]))
+        .with_network(config.network)
         .build()
         .expect("cannot build sdk");
 

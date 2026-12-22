@@ -36,6 +36,11 @@ pub fn platform_activation_height(network: Network) -> CoreBlockHeight {
 /// quorum type whose key may verify Platform proofs. A proof names its own
 /// quorum type, and a quorum of a lower-threshold type must never vouch for
 /// Platform state.
+///
+/// A devnet whose Dash Core runs with `-llmqplatform` signs with the type named there. A
+/// process that verifies its proofs has to set that type once, with
+/// `dashcore::sml::llmq_type::set_devnet_platform_type`; otherwise a devnet's type is
+/// `llmq_devnet_platform`.
 pub fn is_platform_quorum_type(network: Network, quorum_type: u32) -> bool {
     quorum_type == u32::from(u8::from(network.platform_type()))
 }

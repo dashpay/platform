@@ -35,6 +35,7 @@ use dapi_grpc::platform::v0::wait_for_state_transition_result_response::Version;
 use dapi_grpc::platform::v0::{
     BroadcastStateTransitionRequest, Proof, ResponseMetadata, WaitForStateTransitionResultResponse,
 };
+use dpp::dashcore::Network;
 use dpp::fee::Credits;
 use dpp::state_transition::proof_result::{
     StateTransitionProofOutcome, StateTransitionProofResult,
@@ -143,12 +144,14 @@ pub struct StateTransitionResultAroundBlock {
 /// proof: both sides are read as one result per item
 /// ([`StateTransitionProofResult::VerifiedBatchFinalState`]), of the same keys.
 ///
-/// The network is the one `provider` answers quorum keys for: the two blocks are checked to be
-/// of one chain, and each signature against the key `provider` gives for its quorum, so a
-/// caller scopes `provider` to the network it means, as for [`FromProof`](super::FromProof).
+/// `network` says which quorum type may sign, and `provider` answers for its quorum keys: the
+/// two blocks are checked to be of one chain, and each signature against the key `provider`
+/// gives for its quorum, so a caller scopes `provider` to `network`, as for
+/// [`FromProof`](super::FromProof).
 pub fn verify_state_transition_result_around_block<I, O>(
     request: I,
     response: O,
+    network: Network,
     provider: &dyn ContextProvider,
     platform_version: &PlatformVersion,
 ) -> Result<StateTransitionResultAroundBlock, Error>
@@ -160,8 +163,16 @@ where
     let response: WaitForStateTransitionResultResponse = response.into();
 
     // Check the receipt while both sides of any proof pair are still present.
-    let receipt = verify_wait_transaction_receipt(&request.state_transition, &response, provider)?;
-    read_around_block(request, response, receipt, provider, platform_version)
+    let receipt =
+        verify_wait_transaction_receipt(&request.state_transition, &response, network, provider)?;
+    read_around_block(
+        request,
+        response,
+        receipt,
+        network,
+        provider,
+        platform_version,
+    )
 }
 
 /// [`verify_state_transition_result_around_block`] for a caller that verified the response's
@@ -179,6 +190,7 @@ pub fn verify_state_transition_result_around_verified_inclusion<I, O>(
     request: I,
     response: O,
     inclusion: Option<VerifiedTransactionReceipt>,
+    network: Network,
     provider: &dyn ContextProvider,
     platform_version: &PlatformVersion,
 ) -> Result<StateTransitionResultAroundBlock, Error>
@@ -190,6 +202,7 @@ where
         request.into(),
         response.into(),
         inclusion,
+        network,
         provider,
         platform_version,
     )
@@ -200,6 +213,7 @@ fn read_around_block(
     request: BroadcastStateTransitionRequest,
     mut response: WaitForStateTransitionResultResponse,
     receipt: Option<VerifiedTransactionReceipt>,
+    network: Network,
     provider: &dyn ContextProvider,
     platform_version: &PlatformVersion,
 ) -> Result<StateTransitionResultAroundBlock, Error> {
@@ -251,6 +265,7 @@ fn read_around_block(
     let (outcome, metadata, _) = verify_state_transition_proof_outcome(
         &state_transition,
         &response,
+        network,
         provider,
         platform_version,
     )?;
@@ -268,6 +283,7 @@ fn read_around_block(
             proof,
             before_metadata,
             &metadata,
+            network,
             provider,
             platform_version,
         )?,
@@ -301,6 +317,7 @@ fn verify_state_before_block(
     proof: Proof,
     metadata: ResponseMetadata,
     block_metadata: &ResponseMetadata,
+    network: Network,
     provider: &dyn ContextProvider,
     platform_version: &PlatformVersion,
 ) -> Result<StateBeforeBlockVerification, Error> {
@@ -341,6 +358,7 @@ fn verify_state_before_block(
         proof,
         metadata,
         block_metadata,
+        network,
         provider,
         query_platform_version,
         platform_version,
@@ -353,11 +371,13 @@ fn verify_state_before_block(
 ///
 /// The version decides which batches are read: a batch of several items is read from a node
 /// whose merged prover takes it, and not at all from one that takes a single item per batch.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn verify_state_before_block_for_query_version(
     state_transition: &StateTransition,
     proof: Proof,
     metadata: ResponseMetadata,
     block_metadata: &ResponseMetadata,
+    network: Network,
     provider: &dyn ContextProvider,
     query_platform_version: &PlatformVersion,
     platform_version: &PlatformVersion,
@@ -377,13 +397,13 @@ pub(super) fn verify_state_before_block_for_query_version(
         )
         // A genuine state too large for this client to decode is told apart from a proof the
         // block did not sign, as for the response's own proof
-        .map_proved_budget_error(&proof, &metadata, provider)
+        .map_proved_budget_error(&proof, &metadata, network, provider)
     })?;
     let Some((root_hash, outcome)) = read else {
         return Ok(StateBeforeBlockVerification::NotReadable);
     };
 
-    verify_tenderdash_proof(&proof, &metadata, &root_hash, provider)?;
+    verify_tenderdash_proof(&proof, &metadata, &root_hash, network, provider)?;
 
     let (_, state, owner_balance) = outcome.into_parts();
     Ok(StateBeforeBlockVerification::Verified(Box::new(
@@ -500,6 +520,7 @@ mod tests {
         verify_state_transition_result_around_block(
             request,
             response,
+            Network::Regtest,
             &UnreachableContextProvider,
             PlatformVersion::latest(),
         )
@@ -590,6 +611,7 @@ mod tests {
             Proof::default(),
             metadata_at(9),
             &metadata_at(10),
+            Network::Regtest,
             &UnreachableContextProvider,
             PlatformVersion::latest(),
         )

@@ -305,7 +305,7 @@ fn verified_epoch_probe(response: GetEpochsInfoResponse, rules_version: u32) -> 
         <ExtendedEpochInfo as FromProof<GetEpochsInfoRequest>>::maybe_from_proof_with_metadata(
             epoch_probe_request(),
             response,
-            Network::Testnet,
+            Network::Regtest,
             rules(rules_version),
             &Provider,
         )
@@ -320,7 +320,7 @@ fn verified_epoch_starts(response: GetEpochsInfoResponse) -> Vec<(u16, u64)> {
         <ExtendedEpochInfos as FromProof<GetEpochsInfoRequest>>::maybe_from_proof_with_metadata(
             current_epoch_request(),
             response,
-            Network::Testnet,
+            Network::Regtest,
             rules(13),
             &Provider,
         )
@@ -358,7 +358,7 @@ fn should_verify_protocol_13_answers_to_requests_from_protocol_14_under_its_rule
         <DataContractsByRange as FromProof<GetDataContractsByRangeRequest>>::maybe_from_proof_with_metadata(
             contracts_by_range_request(),
             node.contracts_by_range(),
-            Network::Testnet,
+            Network::Regtest,
             rules(14),
             &Provider,
         )
@@ -369,7 +369,7 @@ fn should_verify_protocol_13_answers_to_requests_from_protocol_14_under_its_rule
     >>::maybe_from_proof_with_metadata(
         latest_versions_request(),
         node.latest_versions(),
-        Network::Testnet,
+        Network::Regtest,
         rules(14),
         &Provider,
     )
@@ -486,7 +486,7 @@ fn should_keep_the_recorded_protocol_gate_vectors_verifiable() {
     <DataContractsByRange as FromProof<GetDataContractsByRangeRequest>>::maybe_from_proof(
         contracts_by_range_request(),
         by_range,
-        Network::Testnet,
+        Network::Regtest,
         rules(14),
         &Provider,
     )
@@ -497,7 +497,7 @@ fn should_keep_the_recorded_protocol_gate_vectors_verifiable() {
     <DataContractsLatestVersions as FromProof<GetDataContractsLatestVersionsRequest>>::maybe_from_proof(
         latest_versions_request(),
         latest,
-        Network::Testnet,
+        Network::Regtest,
         rules(14),
         &Provider,
     )

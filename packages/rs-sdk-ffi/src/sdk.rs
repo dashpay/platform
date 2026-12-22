@@ -1051,6 +1051,9 @@ pub unsafe extern "C" fn dash_sdk_add_known_contracts(
 
 /// Create a mock SDK instance with a dump directory (for offline testing)
 ///
+/// The dumps must be recorded on a local network (regtest), which the SDK is then built for.
+/// Without them it is built for mainnet.
+///
 /// # Safety
 /// - `dump_dir` must be either null (no dumps) or a valid pointer to a NUL-terminated C string readable for the duration of the call.
 /// - The returned handle must be destroyed using the SDK destroy function to avoid leaks.
@@ -1106,7 +1109,7 @@ unsafe fn create_handle_with_mock(
             "🔵 dash_sdk_create_handle_with_mock: loading mock vectors from {}",
             path.display()
         );
-        builder = builder.with_dump_dir(&path);
+        builder = builder.with_network(Network::Regtest).with_dump_dir(&path);
     }
     if let Some(version) = initial_version {
         builder = builder.with_initial_version(version);

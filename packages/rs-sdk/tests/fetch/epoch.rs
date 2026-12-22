@@ -11,6 +11,7 @@ use dash_sdk::{
 use dpp::block::epoch::EpochIndex;
 use dpp::block::extended_epoch_info::v0::ExtendedEpochInfoV0Getters;
 use dpp::block::extended_epoch_info::ExtendedEpochInfo;
+use dpp::dashcore::Network;
 use drive_proof_verifier::types::ExtendedEpochInfos;
 use rs_dapi_client::{DapiRequestExecutor, IntoInner, RequestSettings};
 
@@ -178,7 +179,9 @@ async fn test_epoch_fetch_future() {
 async fn test_epoch_fetch_current() {
     setup_logs();
 
-    let cfg = Config::new();
+    let mut cfg = Config::new();
+    // The vectors were recorded on testnet
+    cfg.network = Network::Testnet;
     let sdk = cfg.setup_api("test_epoch_fetch_current").await;
 
     let (epoch, metadata) = ExtendedEpochInfo::fetch_current_with_metadata(&sdk)

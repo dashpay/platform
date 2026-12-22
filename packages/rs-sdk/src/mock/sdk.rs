@@ -761,7 +761,7 @@ impl MockDashPlatformSdk {
                     platform_version,
                     response.response_metadata()?.protocol_version,
                 );
-                let provider = self.context_provider()
+                let (network, provider) = self.network_and_context_provider()
                     .ok_or(ContextProviderError::InvalidQuorum(
                         "expectation not found and quorum info provider not initialized with sdk.mock().quorum_info_dir()".to_string()
                     ))?;
@@ -769,7 +769,7 @@ impl MockDashPlatformSdk {
                     O::maybe_from_proof_with_metadata(
                         request,
                         response,
-                        Network::Regtest,
+                        network,
                         platform_version,
                         &provider,
                     )?,
@@ -780,13 +780,10 @@ impl MockDashPlatformSdk {
 
         Ok(data)
     }
-    /// Return context provider implementation defined for upstream Sdk object.
-    fn context_provider(&self) -> Option<impl ContextProvider> {
-        if let Some(sdk) = self.sdk.load_full() {
-            sdk.clone().context_provider()
-        } else {
-            None
-        }
+    /// Return the network and the context provider of the upstream Sdk object.
+    fn network_and_context_provider(&self) -> Option<(Network, impl ContextProvider)> {
+        let sdk = self.sdk.load_full()?;
+        Some((sdk.network, sdk.context_provider()?))
     }
 }
 

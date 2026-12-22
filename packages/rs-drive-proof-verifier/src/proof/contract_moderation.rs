@@ -34,7 +34,7 @@ impl FromProof<GetContractModerationStatusRequest> for ContractModerationListSta
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -66,7 +66,7 @@ impl FromProof<GetContractModerationStatusRequest> for ContractModerationListSta
         )
         .map_drive_error(&proof, &metadata)?;
 
-        verify_tenderdash_proof(&proof, &metadata, &root_hash, provider)?;
+        verify_tenderdash_proof(&proof, &metadata, &root_hash, network, provider)?;
 
         // An absent entry is a status too: the identity is not on that list. Only the lists
         // queried were proved, and the verifier reports only those.
@@ -81,7 +81,7 @@ impl FromProof<GetContractModerationEntriesRequest> for ContractModerationEntrie
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -115,7 +115,7 @@ impl FromProof<GetContractModerationEntriesRequest> for ContractModerationEntrie
         )
         .map_drive_error(&proof, &metadata)?;
 
-        verify_tenderdash_proof(&proof, &metadata, &root_hash, provider)?;
+        verify_tenderdash_proof(&proof, &metadata, &root_hash, network, provider)?;
 
         // An empty list proves as an empty page, so the page itself is always the answer.
         Ok((Some(ContractModerationEntries(entries)), metadata, proof))
@@ -129,7 +129,7 @@ impl FromProof<GetContractFeePotsRequest> for ContractFeePots {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -158,7 +158,7 @@ impl FromProof<GetContractFeePotsRequest> for ContractFeePots {
         )
         .map_drive_error(&proof, &metadata)?;
 
-        verify_tenderdash_proof(&proof, &metadata, &root_hash, provider)?;
+        verify_tenderdash_proof(&proof, &metadata, &root_hash, network, provider)?;
 
         // A pot nothing was ever paid into proves as absent and reads as zero credits, so the
         // pots themselves are always the answer. The proof says nothing about the contract: a
@@ -174,7 +174,7 @@ impl FromProof<GetContractDocumentRemovalsRequest> for ContractDocumentRemovals 
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -205,7 +205,7 @@ impl FromProof<GetContractDocumentRemovalsRequest> for ContractDocumentRemovals 
         )
         .map_drive_error(&proof, &metadata)?;
 
-        verify_tenderdash_proof(&proof, &metadata, &root_hash, provider)?;
+        verify_tenderdash_proof(&proof, &metadata, &root_hash, network, provider)?;
 
         // A document type nobody moderated proves as no records at all, and an id with no
         // record is proved absent rather than missing, so the records are always the answer.
@@ -220,7 +220,7 @@ impl FromProof<GetContractTeamActionsRequest> for ContractTeamActions {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -255,7 +255,7 @@ impl FromProof<GetContractTeamActionsRequest> for ContractTeamActions {
         )
         .map_drive_error(&proof, &metadata)?;
 
-        verify_tenderdash_proof(&proof, &metadata, &root_hash, provider)?;
+        verify_tenderdash_proof(&proof, &metadata, &root_hash, network, provider)?;
 
         // A page past the last action proves as no actions at all, so the actions are always
         // the answer.
@@ -270,7 +270,7 @@ impl FromProof<GetContractTeamActionSignersRequest> for ContractTeamActionSigner
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -302,7 +302,7 @@ impl FromProof<GetContractTeamActionSignersRequest> for ContractTeamActionSigner
         )
         .map_drive_error(&proof, &metadata)?;
 
-        verify_tenderdash_proof(&proof, &metadata, &root_hash, provider)?;
+        verify_tenderdash_proof(&proof, &metadata, &root_hash, network, provider)?;
 
         // An action that is not there with that status proves as no approvals, so the approvals
         // are always the answer.
@@ -317,7 +317,7 @@ impl FromProof<GetContractModerationActionCountsRequest> for ContractModerationA
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -345,7 +345,7 @@ impl FromProof<GetContractModerationActionCountsRequest> for ContractModerationA
         )
         .map_drive_error(&proof, &metadata)?;
 
-        verify_tenderdash_proof(&proof, &metadata, &root_hash, provider)?;
+        verify_tenderdash_proof(&proof, &metadata, &root_hash, network, provider)?;
 
         // No member acted since the last payout proves as no counts, so the counts are always
         // the answer.

@@ -1119,7 +1119,7 @@ mod tests {
         let error = verify_platform_height(response)
             .await
             .expect_err("another quorum type");
-        assert!(error.contains("is not a Platform quorum"), "{error}");
+        assert!(error.contains("is not the Platform quorum type"), "{error}");
     }
 
     #[tokio::test]

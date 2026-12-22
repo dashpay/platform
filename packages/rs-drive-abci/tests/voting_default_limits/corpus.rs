@@ -74,7 +74,7 @@ fn authenticated(proof_bytes: Vec<u8>, root: [u8; 32]) -> (Proof, ResponseMetada
         signature: vec![],
         round: 1,
         block_id_hash: vec![3; 32],
-        quorum_type: 1,
+        quorum_type: 106,
     };
     let state = StateId {
         app_version: metadata.protocol_version as u64,

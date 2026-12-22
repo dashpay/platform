@@ -853,7 +853,7 @@ mod tests {
         let node: Address = "http://127.0.0.1:9000".parse().expect("node address");
 
         let mut sdk = SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
+            .with_network(Network::Regtest)
             .with_context_provider(WasmContext {})
             .with_initial_version(PlatformVersion::get(13).expect("protocol version 13"))
             // The vector is signed at height 10, mock answers start at 0.

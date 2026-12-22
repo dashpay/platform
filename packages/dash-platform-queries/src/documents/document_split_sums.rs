@@ -36,7 +36,7 @@ impl FromProof<DocumentQuery> for DocumentSplitSums {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), drive_proof_verifier::Error>
@@ -46,8 +46,14 @@ impl FromProof<DocumentQuery> for DocumentSplitSums {
         let request: Self::Request = request.into();
         assert_select_is_sum(&request)?;
         let response: Self::Response = response.into();
-        let (entries, mtd, proof) =
-            verify_sum_query(request, response, false, platform_version, provider)?;
+        let (entries, mtd, proof) = verify_sum_query(
+            request,
+            response,
+            false,
+            network,
+            platform_version,
+            provider,
+        )?;
         let split = entries.map(|es| {
             DocumentSplitSums(
                 es.into_iter()

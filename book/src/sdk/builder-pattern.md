@@ -77,6 +77,9 @@ let sdk = SdkBuilder::new_testnet().build()?;
 let sdk = SdkBuilder::new_mainnet().build()?;
 ```
 
+The network defaults to mainnet. Set it to the network of the nodes: the SDK refuses a
+proof that is not signed by a quorum of that network's Platform type.
+
 The key distinction: if `addresses` is `Some`, you get a real `DapiClient` that
 connects to DAPI nodes over gRPC. If `addresses` is `None` (the mock path), you get
 a `MockDapiClient` that responds with pre-programmed data.

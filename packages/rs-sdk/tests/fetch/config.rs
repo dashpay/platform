@@ -5,7 +5,9 @@
 
 use crate::fetch::generated_data::*;
 use dpp::{
-    dashcore::ProTxHash, data_contracts::dpns_contract, prelude::Identifier,
+    dashcore::{Network, ProTxHash},
+    data_contracts::dpns_contract,
+    prelude::Identifier,
     version::PlatformVersion,
 };
 use rs_dapi_client::{Address, AddressList};
@@ -44,6 +46,10 @@ pub struct Config {
     /// When true, use SSL for the Dash Platform node grpc interface
     #[serde(default)]
     pub platform_ssl: bool,
+    /// Network of the Dash Platform node, or the one the test vectors were recorded on:
+    /// `regtest` (a local network, the default), `devnet`, `testnet` or `mainnet`
+    #[serde(default = "Config::default_network")]
+    pub network: Network,
 
     /// When platform_ssl is true, use the PEM-encoded CA certificate from provided absolute path to verify the server certificate.
     #[serde(default)]
@@ -201,12 +207,14 @@ impl Config {
         let sdk = {
             let core_host = self.core_host.as_ref().unwrap_or(&self.platform_host);
             // Dump all traffic to disk
-            let mut builder = dash_sdk::SdkBuilder::new(self.address_list()).with_core(
-                core_host,
-                self.core_port,
-                &self.core_user,
-                &self.core_password,
-            );
+            let mut builder = dash_sdk::SdkBuilder::new(self.address_list())
+                .with_network(self.network)
+                .with_core(
+                    core_host,
+                    self.core_port,
+                    &self.core_user,
+                    &self.core_password,
+                );
             if let Some(cert_file) = &self.platform_ca_cert_path {
                 builder = builder
                     .with_ca_certificate_file(cert_file)
@@ -240,7 +248,9 @@ impl Config {
         // offline testing takes precedence over network testing
         #[cfg(feature = "offline-testing")]
         let sdk = {
-            let builder = dash_sdk::SdkBuilder::new_mock().with_dump_dir(&dump_dir);
+            let builder = dash_sdk::SdkBuilder::new_mock()
+                .with_network(self.network)
+                .with_dump_dir(&dump_dir);
             match initial_version {
                 Some(version) => builder.with_initial_version(version),
                 None => builder,
@@ -250,6 +260,10 @@ impl Config {
         };
 
         sdk
+    }
+
+    fn default_network() -> Network {
+        Network::Regtest
     }
 
     fn default_identity_id() -> Identifier {

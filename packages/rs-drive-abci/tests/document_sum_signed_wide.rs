@@ -228,7 +228,7 @@ impl Node {
         query: DocumentQuery,
     ) -> T {
         let answer = self.signed_answer(&query);
-        T::maybe_from_proof_with_metadata(query, answer, Network::Testnet, self.version, &Provider)
+        T::maybe_from_proof_with_metadata(query, answer, Network::Regtest, self.version, &Provider)
             .map(|(value, _, _)| value)
             .expect("the signed answer verifies")
             .expect("a proved value")

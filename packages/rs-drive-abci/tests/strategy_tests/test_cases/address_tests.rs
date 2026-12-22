@@ -2244,7 +2244,8 @@ mod tests {
         >>::maybe_from_proof_with_metadata(
             request,
             response,
-            Network::Testnet,
+            // The default validator set config signs with mainnet's quorum type
+            Network::Mainnet,
             platform_version,
             &context_provider,
         );

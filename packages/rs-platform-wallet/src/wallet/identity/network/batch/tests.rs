@@ -11,6 +11,7 @@ use dash_sdk::dapi_client::mock::MockResult;
 use dash_sdk::platform::types::epoch::EpochQuery;
 use dash_sdk::platform::LimitQuery;
 use dash_sdk::query_types::ExtendedEpochInfos;
+use dpp::dashcore::Network;
 use dpp::block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo};
 use dash_sdk::dapi_client::transport::{TransportError, TransportRequest};
 use dash_sdk::dapi_client::{DapiClientError, DumpData, ExecutionError, ExecutionResponse};
@@ -141,6 +142,7 @@ fn owner(keys: Vec<IdentityPublicKey>) -> Identity {
 
 async fn batch_sdk(stored: u64) -> Sdk {
     let mut sdk = SdkBuilder::new_mock()
+        .with_network(Network::Regtest)
         .with_version(batch_version())
         .build()
         .unwrap();

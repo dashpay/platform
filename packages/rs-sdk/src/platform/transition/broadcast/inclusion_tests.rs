@@ -23,6 +23,7 @@ use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
 use dapi_grpc::platform::v0::{
     Proof, ResponseMetadata, TenderdashBlockProof, WaitForStateTransitionResultResponse,
 };
+use dpp::dashcore::Network;
 use dpp::identity::PartialIdentity;
 use dpp::prelude::Identifier;
 use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
@@ -56,6 +57,7 @@ fn transfer() -> StateTransition {
 
 fn sdk() -> Sdk {
     let sdk = SdkBuilder::new_mock()
+        .with_network(Network::Regtest)
         .with_version(PlatformVersion::latest())
         .build()
         .unwrap();

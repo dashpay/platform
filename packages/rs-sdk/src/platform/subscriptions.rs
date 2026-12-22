@@ -144,6 +144,7 @@ use dash_platform_queries::subscriptions::{
 };
 use dpp::block::extended_epoch_info::ExtendedEpochInfo;
 use dpp::dashcore::hashes::sha256;
+use dpp::dashcore::Network;
 use dpp::platform_value::DEFAULT_MAX_VALUE_DECODE_DEPTH;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::StateTransition;
@@ -1190,11 +1191,18 @@ impl Source {
             .stream
             .as_ref()
             .map_or(FirstMessage::Sent, |stream| stream.first_message);
+        let network = self.sdk.network;
         let provider = self.sdk.prove().then(|| self.sdk.context_provider_arc());
         let filters = self.filters.len();
         self.verifying = Some(Box::pin(async move {
-            let verified =
-                verify_message(&response, first_message, filters, provider.as_deref()).await;
+            let verified = verify_message(
+                &response,
+                first_message,
+                filters,
+                network,
+                provider.as_deref(),
+            )
+            .await;
             (response, verified, provider.is_some())
         }));
     }
@@ -1279,6 +1287,7 @@ async fn verify_message(
     response: &SubscribeToEventsResponse,
     first_message: FirstMessage,
     filters: usize,
+    network: Network,
     provider: Option<&dyn ContextProvider>,
 ) -> Result<(), Refusal> {
     let Some(Version::V0(response)) = &response.version else {
@@ -1300,10 +1309,10 @@ async fn verify_message(
     }
     match &response.responses {
         Some(Responses::Checkpoint(checkpoint)) => {
-            verify_checkpoint(checkpoint, first_message, provider).await
+            verify_checkpoint(checkpoint, first_message, network, provider).await
         }
         Some(Responses::StateTransition(matched)) => {
-            verify_transition(matched, filters, provider).await
+            verify_transition(matched, filters, network, provider).await
         }
         None => Err(node_fault("unknown response kind").into()),
     }
@@ -1316,6 +1325,7 @@ async fn verify_message(
 async fn verify_checkpoint(
     checkpoint: &Checkpoint,
     first_message: FirstMessage,
+    network: Network,
     provider: Option<&dyn ContextProvider>,
 ) -> Result<(), Refusal> {
     let Some(provider) = provider else {
@@ -1328,7 +1338,7 @@ async fn verify_checkpoint(
         }
         return Err(node_fault("a checkpoint without the proof of its block").into());
     };
-    let header = verified_header(provider, proof).await?;
+    let header = verified_header(network, provider, proof).await?;
     check_checkpoint(header, checkpoint.block_height).map_err(block_proof_fault)
 }
 
@@ -1337,6 +1347,7 @@ async fn verify_checkpoint(
 async fn verify_transition(
     matched: &StateTransitionMatch,
     filters: usize,
+    network: Network,
     provider: Option<&dyn ContextProvider>,
 ) -> Result<(), Refusal> {
     let state_transition_hash = sha256::Hash::hash(&matched.state_transition).to_byte_array();
@@ -1358,7 +1369,7 @@ async fn verify_transition(
         .block_proof
         .as_ref()
         .ok_or_else(|| node_fault("a transition without the proof of its block"))?;
-    let header = verified_header(provider, proof).await?;
+    let header = verified_header(network, provider, proof).await?;
     check_state_transition_match(header, matched).map_err(block_proof_fault)
 }
 
@@ -1470,10 +1481,11 @@ fn node_fault(message: &str) -> Error {
 /// The key of a quorum the provider has not cached is fetched and the proof verified again,
 /// as for every other proved read.
 async fn verified_header<'a>(
+    network: Network,
     provider: &dyn ContextProvider,
     proof: &'a TenderdashBlockProof,
 ) -> Result<&'a Header, Refusal> {
-    let verify = || verify_block_proof(proof, provider);
+    let verify = || verify_block_proof(proof, network, provider);
     match verify_fetching_quorum_keys(provider, 1, verify).await {
         Ok(header) => Ok(header),
         Err(KeyFetchFailure::Refused(error)) => Err(proof_refusal(Error::from(*error))),
@@ -1625,7 +1637,10 @@ mod tests {
 
     /// A mock SDK that verifies proofs against the test quorum.
     fn verifying_sdk() -> Sdk {
-        let sdk = Sdk::new_mock();
+        let sdk = crate::SdkBuilder::new_mock()
+            .with_network(Network::Regtest)
+            .build()
+            .expect("build a mock SDK");
         sdk.set_context_provider(TestQuorum::new())
             .expect("the test provider states no requirements");
         sdk

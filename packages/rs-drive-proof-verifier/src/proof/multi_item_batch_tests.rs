@@ -350,7 +350,7 @@ fn sign_proof(
         signature: vec![],
         round: 1,
         block_id_hash: vec![6; 32],
-        quorum_type: 1,
+        quorum_type: 106,
     };
     let state_id = StateId {
         app_version: metadata.protocol_version as u64,
@@ -489,7 +489,7 @@ fn should_refuse_a_multi_item_proof_from_an_unknown_producer_version() {
         let err = StateTransitionProofOutcome::maybe_from_proof_with_metadata(
             multi_request.clone(),
             v1_response,
-            Network::Testnet,
+            Network::Regtest,
             PlatformVersion::latest(),
             &UnreachableProvider,
         )
@@ -510,7 +510,7 @@ fn should_refuse_a_multi_item_proof_from_an_unknown_producer_version() {
         let err = StateTransitionProofOutcome::maybe_from_proof_with_metadata(
             multi_request.clone(),
             v0_response,
-            Network::Testnet,
+            Network::Regtest,
             PlatformVersion::latest(),
             &UnreachableProvider,
         )
@@ -549,7 +549,7 @@ fn should_refuse_a_multi_item_proof_from_an_unknown_producer_version() {
         let err = StateTransitionProofOutcome::maybe_from_proof_with_metadata(
             single_request.clone(),
             response,
-            Network::Testnet,
+            Network::Regtest,
             PlatformVersion::latest(),
             &UnreachableProvider,
         )
@@ -597,6 +597,7 @@ fn should_verify_a_signed_multi_item_batch_proof_round_trip() {
         verify_state_transition_proof_outcome_for_query_version(
             &batch,
             &v1_response,
+            Network::Regtest,
             &provider,
             &version,
             &version,
@@ -783,7 +784,7 @@ fn should_verify_a_split_wait_proof_from_a_broadcast_request() {
         StateTransitionProofOutcome::maybe_from_proof_with_metadata(
             request,
             response,
-            Network::Testnet,
+            Network::Regtest,
             version,
             provider,
         )
@@ -794,8 +795,14 @@ fn should_verify_a_split_wait_proof_from_a_broadcast_request() {
 #[test]
 fn should_verify_a_split_wait_proof_around_the_block() {
     assert_split_wait_proof(|request, response, provider, version| {
-        verify_state_transition_result_around_block(request, response, provider, version)
-            .map(|around| around.outcome)
+        verify_state_transition_result_around_block(
+            request,
+            response,
+            Network::Regtest,
+            provider,
+            version,
+        )
+        .map(|around| around.outcome)
     });
 }
 
@@ -830,7 +837,7 @@ fn should_verify_a_receipt_with_state_at_execution_or_a_later_height() {
             StateTransitionProofOutcome::maybe_from_proof_with_metadata(
                 request.clone(),
                 response.clone(),
-                Network::Testnet,
+                Network::Regtest,
                 version,
                 &provider,
             )
@@ -838,6 +845,7 @@ fn should_verify_a_receipt_with_state_at_execution_or_a_later_height() {
         let around = verify_state_transition_result_around_block(
             request.clone(),
             response,
+            Network::Regtest,
             &provider,
             version,
         )
@@ -883,7 +891,7 @@ fn should_verify_a_signed_single_item_batch_proof_in_v1_proof() {
         StateTransitionProofOutcome::maybe_from_proof_with_metadata(
             request.clone(),
             v1_response.clone(),
-            Network::Testnet,
+            Network::Regtest,
             version,
             &provider,
         )
@@ -906,20 +914,31 @@ fn should_verify_a_signed_single_item_batch_proof_in_v1_proof() {
         StateTransitionProofOutcome::maybe_from_proof_with_metadata(
             request.clone(),
             malformed.clone(),
-            Network::Testnet,
+            Network::Regtest,
             version,
             &provider,
         ),
         Err(Error::InvalidBlockProof(_))
     ));
     assert!(matches!(
-        verify_state_transition_result_around_block(request.clone(), malformed, &provider, version),
+        verify_state_transition_result_around_block(
+            request.clone(),
+            malformed,
+            Network::Regtest,
+            &provider,
+            version
+        ),
         Err(Error::InvalidBlockProof(_))
     ));
 
-    let around_block =
-        verify_state_transition_result_around_block(request, v1_response, &provider, version)
-            .expect("single-item V1 Proof should verify via around-block");
+    let around_block = verify_state_transition_result_around_block(
+        request,
+        v1_response,
+        Network::Regtest,
+        &provider,
+        version,
+    )
+    .expect("single-item V1 Proof should verify via around-block");
     assert_eq!(around_block.metadata.height, metadata.height);
     assert_eq!(
         around_block.outcome.result(),
@@ -967,6 +986,7 @@ fn should_reject_tampered_root_v0_multi_item_and_state_before_block() {
     let err = verify_state_transition_proof_outcome_for_query_version(
         &batch,
         &tampered_response,
+        Network::Regtest,
         &provider,
         &version,
         &version,
@@ -996,6 +1016,7 @@ fn should_reject_tampered_root_v0_multi_item_and_state_before_block() {
     let err = verify_state_transition_proof_outcome_for_query_version(
         &batch,
         &v0_multi_response,
+        Network::Regtest,
         &UnreachableProvider,
         &version,
         &version,
@@ -1044,6 +1065,7 @@ fn should_reject_tampered_root_v0_multi_item_and_state_before_block() {
         let err = verify_state_transition_result_around_block(
             request.clone(),
             response_with_before,
+            Network::Regtest,
             &UnreachableProvider,
             PlatformVersion::latest(),
         )
@@ -1078,6 +1100,7 @@ fn should_reject_tampered_root_v0_multi_item_and_state_before_block() {
     let err = verify_state_transition_result_around_block(
         single_request.clone(),
         v1_wrong_chain,
+        Network::Regtest,
         &UnreachableProvider,
         PlatformVersion::latest(),
     )
@@ -1103,6 +1126,7 @@ fn should_reject_tampered_root_v0_multi_item_and_state_before_block() {
     let err = verify_state_transition_result_around_block(
         single_request,
         v1_non_adjacent,
+        Network::Regtest,
         &UnreachableProvider,
         PlatformVersion::latest(),
     )
@@ -1181,6 +1205,7 @@ impl Pair {
             before.0,
             before.1,
             &self.after.1,
+            Network::Regtest,
             &self.provider,
             &self.version,
             &self.version,
@@ -1242,6 +1267,7 @@ fn should_verify_the_state_before_and_after_the_block_of_a_multi_item_batch() {
     let (outcome, metadata, _) = verify_state_transition_proof_outcome_for_query_version(
         &pair.batch,
         &response,
+        Network::Regtest,
         &pair.provider,
         &pair.version,
         &pair.version,
@@ -1288,6 +1314,7 @@ fn should_verify_the_state_before_and_after_the_block_of_a_multi_item_batch() {
     let refused = verify_state_transition_result_around_block(
         request,
         response,
+        Network::Regtest,
         &pair.provider,
         PlatformVersion::latest(),
     )
@@ -1373,6 +1400,7 @@ fn should_not_read_the_state_before_a_multi_item_batch_from_a_node_that_proves_n
             pair.before.0.clone(),
             pair.before.1.clone(),
             &pair.after.1,
+            Network::Regtest,
             &UnreachableProvider,
             producer,
             &pair.version,
@@ -1427,6 +1455,7 @@ fn should_fail_strictly_when_a_node_returns_the_other_layout() {
     let err = verify_state_transition_proof_outcome_for_query_version(
         &batch,
         &multi_with_single_layout,
+        Network::Regtest,
         &provider,
         &active,
         &active,
@@ -1473,7 +1502,7 @@ fn should_fail_strictly_when_a_node_returns_the_other_layout() {
     let err = StateTransitionProofOutcome::maybe_from_proof_with_metadata(
         single_request,
         single_with_merged_layout,
-        Network::Testnet,
+        Network::Regtest,
         latest,
         &provider,
     )

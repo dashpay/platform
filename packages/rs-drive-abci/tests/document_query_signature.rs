@@ -135,7 +135,7 @@ fn verify(
     <Documents as FromProof<DriveDocumentQuery>>::maybe_from_proof_with_metadata(
         query(contract),
         response,
-        Network::Testnet,
+        Network::Regtest,
         platform_version,
         &Provider,
     )

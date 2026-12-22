@@ -242,7 +242,7 @@ fn verify(
             <Documents as FromProof<DriveDocumentQuery>>::maybe_from_proof_with_metadata(
                 document_query(&contract, "visit"),
                 response(mtd),
-                Network::Testnet,
+                Network::Regtest,
                 pv,
                 provider,
             )
@@ -252,90 +252,158 @@ fn verify(
             <DocumentCount as FromProof<DriveDocumentQuery>>::maybe_from_proof_with_metadata(
                 document_query(&contract, "visit"),
                 response(mtd),
-                Network::Testnet,
+                Network::Regtest,
                 pv,
                 provider,
             )
             .map(drop)
         }
-        Verifier::AggregateCount => {
-            verify_aggregate_count_proof(&count_query(&contract), proof, mtd, pv, provider)
-                .map(drop)
-        }
-        Verifier::DistinctCount => {
-            verify_distinct_count_proof(&count_query(&contract), proof, mtd, 5, true, pv, provider)
-                .map(drop)
-        }
-        Verifier::PointLookupCount => {
-            verify_point_lookup_count_proof(&count_query(&contract), proof, mtd, pv, provider)
-                .map(drop)
-        }
-        Verifier::PrimaryKeyCountTree => {
-            verify_primary_key_count_tree_proof(contract_id, "visit", proof, mtd, pv, provider)
-                .map(drop)
-        }
+        Verifier::AggregateCount => verify_aggregate_count_proof(
+            &count_query(&contract),
+            proof,
+            mtd,
+            Network::Regtest,
+            pv,
+            provider,
+        )
+        .map(drop),
+        Verifier::DistinctCount => verify_distinct_count_proof(
+            &count_query(&contract),
+            proof,
+            mtd,
+            5,
+            true,
+            Network::Regtest,
+            pv,
+            provider,
+        )
+        .map(drop),
+        Verifier::PointLookupCount => verify_point_lookup_count_proof(
+            &count_query(&contract),
+            proof,
+            mtd,
+            Network::Regtest,
+            pv,
+            provider,
+        )
+        .map(drop),
+        Verifier::PrimaryKeyCountTree => verify_primary_key_count_tree_proof(
+            contract_id,
+            "visit",
+            proof,
+            mtd,
+            Network::Regtest,
+            pv,
+            provider,
+        )
+        .map(drop),
         Verifier::CarrierAggregateCount => verify_carrier_aggregate_count_proof(
             &count_query(&contract),
             proof,
             mtd,
             Some(5),
             true,
+            Network::Regtest,
             pv,
             provider,
         )
         .map(drop),
-        Verifier::AggregateSum => {
-            verify_aggregate_sum_proof(&sum_query(&contract), proof, mtd, pv, provider).map(drop)
-        }
-        Verifier::PrimaryKeySumTree => {
-            verify_primary_key_sum_tree_proof(contract_id, "tip", proof, mtd, pv, provider)
-                .map(drop)
-        }
-        Verifier::PointLookupSum => {
-            verify_point_lookup_sum_proof(&sum_query(&contract), proof, mtd, pv, provider).map(drop)
-        }
-        Verifier::DistinctSum => {
-            verify_distinct_sum_proof(&sum_query(&contract), proof, mtd, 5, true, pv, provider)
-                .map(drop)
-        }
+        Verifier::AggregateSum => verify_aggregate_sum_proof(
+            &sum_query(&contract),
+            proof,
+            mtd,
+            Network::Regtest,
+            pv,
+            provider,
+        )
+        .map(drop),
+        Verifier::PrimaryKeySumTree => verify_primary_key_sum_tree_proof(
+            contract_id,
+            "tip",
+            proof,
+            mtd,
+            Network::Regtest,
+            pv,
+            provider,
+        )
+        .map(drop),
+        Verifier::PointLookupSum => verify_point_lookup_sum_proof(
+            &sum_query(&contract),
+            proof,
+            mtd,
+            Network::Regtest,
+            pv,
+            provider,
+        )
+        .map(drop),
+        Verifier::DistinctSum => verify_distinct_sum_proof(
+            &sum_query(&contract),
+            proof,
+            mtd,
+            5,
+            true,
+            Network::Regtest,
+            pv,
+            provider,
+        )
+        .map(drop),
         Verifier::CarrierAggregateSum => verify_carrier_aggregate_sum_proof(
             &sum_query(&contract),
             proof,
             mtd,
             Some(5),
             true,
+            Network::Regtest,
             pv,
             provider,
         )
         .map(drop),
-        Verifier::PointLookupCountAndSum => {
-            verify_point_lookup_count_and_sum_proof(&sum_query(&contract), proof, mtd, pv, provider)
-                .map(drop)
-        }
+        Verifier::PointLookupCountAndSum => verify_point_lookup_count_and_sum_proof(
+            &sum_query(&contract),
+            proof,
+            mtd,
+            Network::Regtest,
+            pv,
+            provider,
+        )
+        .map(drop),
         Verifier::DistinctCountAndSum => verify_distinct_count_and_sum_proof(
             &sum_query(&contract),
             proof,
             mtd,
             5,
             true,
+            Network::Regtest,
             pv,
             provider,
         )
         .map(drop),
-        Verifier::AggregateCountAndSum => {
-            verify_aggregate_count_and_sum_proof(&sum_query(&contract), proof, mtd, pv, provider)
-                .map(drop)
-        }
-        Verifier::PrimaryKeyCountSumTree => {
-            verify_primary_key_count_sum_tree_proof(contract_id, "tip", proof, mtd, pv, provider)
-                .map(drop)
-        }
+        Verifier::AggregateCountAndSum => verify_aggregate_count_and_sum_proof(
+            &sum_query(&contract),
+            proof,
+            mtd,
+            Network::Regtest,
+            pv,
+            provider,
+        )
+        .map(drop),
+        Verifier::PrimaryKeyCountSumTree => verify_primary_key_count_sum_tree_proof(
+            contract_id,
+            "tip",
+            proof,
+            mtd,
+            Network::Regtest,
+            pv,
+            provider,
+        )
+        .map(drop),
         Verifier::CarrierAggregateCountAndSum => verify_carrier_aggregate_count_and_sum_proof(
             &sum_query(&contract),
             proof,
             mtd,
             Some(5),
             true,
+            Network::Regtest,
             pv,
             provider,
         )
@@ -364,7 +432,7 @@ fn verify(
                 PlatformVersion::latest(),
             )
             .expect("ranked index");
-            verify_ranked_top_k_proof(&query, proof, mtd, pv, provider).map(drop)
+            verify_ranked_top_k_proof(&query, proof, mtd, Network::Regtest, pv, provider).map(drop)
         }
         Verifier::HavingRange => {
             let mode = detect_having_mode(
@@ -394,12 +462,13 @@ fn verify(
                 PlatformVersion::latest(),
             )
             .expect("having index");
-            verify_having_range_proof(&query, proof, mtd, pv, provider).map(drop)
+            verify_having_range_proof(&query, proof, mtd, Network::Regtest, pv, provider).map(drop)
         }
         Verifier::CompositeDocuments => verify_composite_documents_tenderdash_proof(
             &document_query(&contract, "visit"),
             proof,
             mtd,
+            Network::Regtest,
             pv,
             provider,
         )
@@ -408,6 +477,7 @@ fn verify(
             &document_query(&contract, "visit"),
             proof,
             mtd,
+            Network::Regtest,
             pv,
             provider,
         )

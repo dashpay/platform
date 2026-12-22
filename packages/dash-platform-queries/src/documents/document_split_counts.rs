@@ -62,7 +62,7 @@ impl FromProof<DocumentQuery> for DocumentSplitCounts {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), drive_proof_verifier::Error>
@@ -72,8 +72,14 @@ impl FromProof<DocumentQuery> for DocumentSplitCounts {
         let request: Self::Request = request.into();
         assert_select_is_count(&request)?;
         let response: Self::Response = response.into();
-        let (entries, mtd, proof) =
-            verify_count_query(request, response, false, platform_version, provider)?;
+        let (entries, mtd, proof) = verify_count_query(
+            request,
+            response,
+            false,
+            network,
+            platform_version,
+            provider,
+        )?;
         Ok((entries.map(DocumentSplitCounts::from_verified), mtd, proof))
     }
 }

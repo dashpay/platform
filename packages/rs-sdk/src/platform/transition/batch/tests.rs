@@ -37,6 +37,7 @@ use dapi_grpc::platform::v0::{
 };
 use dapi_grpc::tonic::metadata::MetadataValue;
 use dapi_grpc::tonic::{Code, Status};
+use dpp::dashcore::Network;
 use dpp::address_funds::AddressWitness;
 use dpp::block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo};
 use dpp::consensus::basic::document::BatchDocumentEraseError;
@@ -171,6 +172,7 @@ fn version() -> PlatformVersion {
 
 async fn sdk(stored: u64) -> Sdk {
     let mut sdk = SdkBuilder::new_mock()
+        .with_network(Network::Regtest)
         .with_version(PlatformVersion::latest())
         .build()
         .unwrap();
@@ -3061,6 +3063,7 @@ async fn should_replay_with_the_signing_limits_on_an_explicit_sdk_relay() {
 async fn should_wait_for_a_receipt_after_nonce_discovery_without_changing_the_signed_attempt() {
     let initial = PlatformVersion::get(15).unwrap();
     let mut sdk = SdkBuilder::new_mock()
+        .with_network(Network::Regtest)
         .with_initial_version(initial)
         .build()
         .unwrap();

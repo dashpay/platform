@@ -348,9 +348,10 @@ pub(crate) mod tests {
         }
     }
 
-    /// The round and quorum type [`signed_proof`] signs a precommit at (LLMQ_50_60)
+    /// The round [`signed_proof`] signs a precommit at
     const ROUND: u32 = 0;
-    const QUORUM_TYPE: u32 = 1;
+    /// The Platform quorum type of testnet, the network the tests verify for
+    const QUORUM_TYPE: u32 = 6;
 
     /// A deterministic, valid BLS scalar — no RNG dependency.
     pub fn quorum_secret_key() -> SecretKey {

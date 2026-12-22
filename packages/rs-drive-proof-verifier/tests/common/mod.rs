@@ -26,8 +26,9 @@ use dpp::version::PlatformVersion;
 use drive_proof_verifier::{ContextProvider, ContextProviderError};
 use serde::Deserialize;
 
-/// The network the fixture chain id (`dash-testnet-51`) belongs to.
-pub const NETWORK: Network = Network::Testnet;
+/// The network whose Platform quorum type (106) signed the fixtures. Their chain id is
+/// `dash-testnet-51`, but the fixture quorum is not a testnet one.
+pub const NETWORK: Network = Network::Regtest;
 
 #[derive(Deserialize)]
 pub struct Manifest {

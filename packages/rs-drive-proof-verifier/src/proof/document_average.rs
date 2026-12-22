@@ -25,6 +25,7 @@ use crate::error::MapGroveDbError;
 use crate::verify::{document_query_proof_bytes, verify_tenderdash_proof};
 use crate::{ContextProvider, Error};
 use dapi_grpc::platform::v0::{Proof, ResponseMetadata};
+use dpp::dashcore::Network;
 use dpp::version::PlatformVersion;
 use drive::query::drive_document_average_query::AverageEntry;
 use drive::query::drive_document_sum_query::DriveDocumentSumQuery;
@@ -46,6 +47,7 @@ pub fn verify_point_lookup_count_and_sum_proof(
     query: &DriveDocumentSumQuery,
     proof: &Proof,
     mtd: &ResponseMetadata,
+    network: Network,
     platform_version: &PlatformVersion,
     provider: &dyn ContextProvider,
 ) -> Result<Vec<AverageEntry>, Error> {
@@ -56,7 +58,7 @@ pub fn verify_point_lookup_count_and_sum_proof(
         )
         .map_drive_error(proof, mtd)?;
 
-    verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+    verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
     Ok(entries)
 }
@@ -75,12 +77,14 @@ pub fn verify_point_lookup_count_and_sum_proof(
 /// `platform_version` must be the protocol version `mtd` names, or the latest known
 /// version when `mtd` names a newer one; otherwise the answer is refused with
 /// [`Error::ProofProtocolVersionMismatch`].
+#[allow(clippy::too_many_arguments)]
 pub fn verify_distinct_count_and_sum_proof(
     query: &DriveDocumentSumQuery,
     proof: &Proof,
     mtd: &ResponseMetadata,
     limit: u16,
     left_to_right: bool,
+    network: Network,
     platform_version: &PlatformVersion,
     provider: &dyn ContextProvider,
 ) -> Result<Vec<AverageEntry>, Error> {
@@ -93,7 +97,7 @@ pub fn verify_distinct_count_and_sum_proof(
         )
         .map_drive_error(proof, mtd)?;
 
-    verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+    verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
     Ok(entries)
 }
@@ -227,6 +231,7 @@ pub fn verify_aggregate_count_and_sum_proof(
     query: &DriveDocumentSumQuery,
     proof: &Proof,
     mtd: &ResponseMetadata,
+    network: Network,
     platform_version: &PlatformVersion,
     provider: &dyn ContextProvider,
 ) -> Result<(u64, i128), Error> {
@@ -237,7 +242,7 @@ pub fn verify_aggregate_count_and_sum_proof(
         )
         .map_drive_error(proof, mtd)?;
 
-    verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+    verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
     Ok((count, sum))
 }
@@ -263,6 +268,7 @@ pub fn verify_primary_key_count_sum_tree_proof(
     document_type_name: &str,
     proof: &Proof,
     mtd: &ResponseMetadata,
+    network: Network,
     platform_version: &PlatformVersion,
     provider: &dyn ContextProvider,
 ) -> Result<(u64, i128), Error> {
@@ -274,7 +280,7 @@ pub fn verify_primary_key_count_sum_tree_proof(
     )
     .map_drive_error(proof, mtd)?;
 
-    verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+    verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
     Ok((count, sum))
 }
@@ -310,12 +316,14 @@ pub fn verify_primary_key_count_sum_tree_proof(
 /// `platform_version` must be the protocol version `mtd` names, or the latest known
 /// version when `mtd` names a newer one; otherwise the answer is refused with
 /// [`Error::ProofProtocolVersionMismatch`].
+#[allow(clippy::too_many_arguments)]
 pub fn verify_carrier_aggregate_count_and_sum_proof(
     query: &DriveDocumentSumQuery,
     proof: &Proof,
     mtd: &ResponseMetadata,
     limit: Option<u16>,
     left_to_right: bool,
+    network: Network,
     platform_version: &PlatformVersion,
     provider: &dyn ContextProvider,
 ) -> Result<Vec<AverageEntry>, Error> {
@@ -328,7 +336,7 @@ pub fn verify_carrier_aggregate_count_and_sum_proof(
         )
         .map_drive_error(proof, mtd)?;
 
-    verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+    verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
     let entries = per_key_count_sum
         .into_iter()

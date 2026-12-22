@@ -1,5 +1,6 @@
 use super::*;
 use dpp::dashcore::hashes::sha256;
+use dpp::dashcore::Network;
 use drive_proof_verifier::{
     types::{ResourceVotesByIdentity, VotePollsGroupedByTimestamp},
     FromProof,
@@ -38,6 +39,7 @@ async fn should_verify_recorded_voting_proofs_for_legacy_and_explicit_default_re
                 continue;
             }
             let original_sdk = SdkBuilder::new_mock()
+                .with_network(Network::Regtest)
                 .with_dump_dir(&directory)
                 .build()
                 .unwrap();
@@ -60,6 +62,7 @@ async fn should_verify_recorded_voting_proofs_for_legacy_and_explicit_default_re
             let filename = copied.filename().unwrap();
             copied.save(&temporary.path().join(&filename)).unwrap();
             let sdk = SdkBuilder::new_mock()
+                .with_network(Network::Regtest)
                 .with_context_provider(provider)
                 .with_dump_dir(temporary.path())
                 .build()
@@ -115,6 +118,7 @@ async fn should_verify_recorded_voting_proofs_for_legacy_and_explicit_default_re
                 continue;
             }
             let original_sdk = SdkBuilder::new_mock()
+                .with_network(Network::Regtest)
                 .with_dump_dir(&directory)
                 .build()
                 .unwrap();
@@ -139,6 +143,7 @@ async fn should_verify_recorded_voting_proofs_for_legacy_and_explicit_default_re
             let filename = copied.filename().unwrap();
             copied.save(&temporary.path().join(&filename)).unwrap();
             let sdk = SdkBuilder::new_mock()
+                .with_network(Network::Regtest)
                 .with_context_provider(provider)
                 .with_dump_dir(temporary.path())
                 .build()

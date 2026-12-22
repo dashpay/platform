@@ -4,6 +4,7 @@ use dash_sdk::dapi_client::{Address, AddressList};
 use dash_sdk::dpp::identity::accessors::IdentityGettersV0;
 use dash_sdk::platform::{Fetch, Identifier, Identity};
 use dash_sdk::SdkBuilder;
+use dpp::dashcore::Network;
 use std::env;
 use std::str::FromStr;
 
@@ -149,7 +150,8 @@ async fn main() -> Result<()> {
             Address::from_str("https://44.239.39.153:1443")?,
         ];
 
-        let mut builder = SdkBuilder::new(AddressList::from_iter(addresses));
+        let mut builder =
+            SdkBuilder::new(AddressList::from_iter(addresses)).with_network(Network::Testnet);
         if !args.no_core {
             builder =
                 builder.with_core(&args.core_host, core_port, &args.core_user, &core_password);

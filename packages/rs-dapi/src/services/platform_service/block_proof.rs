@@ -325,6 +325,7 @@ mod tests {
     use base64::engine::general_purpose::STANDARD;
     use dapi_grpc::Message;
     use dapi_grpc::platform::v0::Proof;
+    use dpp::dashcore::Network;
     use drive_proof_verifier::block_proof::fixtures::{QUORUM_HASH, QUORUM_TYPE, TestQuorum, sign};
     use drive_proof_verifier::block_proof::{
         block_id_hash, check_block_of_state_proofs, verify_block_proof, verify_transaction_proof,
@@ -473,7 +474,7 @@ mod tests {
         sign(&mut proof);
         let quorum = TestQuorum::new();
 
-        let header = verify_block_proof(&proof, &quorum).unwrap();
+        let header = verify_block_proof(&proof, Network::Regtest, &quorum).unwrap();
         let proofs = transaction_proofs(&proof, &sample_txs(), &results, &[0, 3]).unwrap();
 
         assert_eq!(header.height, 7);

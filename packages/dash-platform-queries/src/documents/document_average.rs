@@ -92,7 +92,7 @@ impl FromProof<DocumentQuery> for DocumentAverage {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), drive_proof_verifier::Error>
@@ -103,7 +103,7 @@ impl FromProof<DocumentQuery> for DocumentAverage {
         assert_select_is_avg(&request)?;
         let response: Self::Response = response.into();
         let (entries, mtd, proof) =
-            verify_average_query(request, response, true, platform_version, provider)?;
+            verify_average_query(request, response, true, network, platform_version, provider)?;
         // Fold per-branch (count, sum) into a single aggregate via
         // `fold_average_entries` — checked arithmetic on both axes,
         // see helper docstring.

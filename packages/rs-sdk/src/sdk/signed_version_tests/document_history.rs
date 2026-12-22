@@ -202,21 +202,12 @@ impl ContextProvider for Provider {
     }
 }
 
-#[test_case(Network::Mainnet, false; "mainnet revision")]
-#[test_case(Network::Mainnet, true; "mainnet cursor")]
-#[test_case(Network::Testnet, false; "testnet revision")]
-#[test_case(Network::Testnet, true; "testnet cursor")]
-#[test_case(Network::Regtest, false; "regtest revision")]
-#[test_case(Network::Regtest, true; "regtest cursor")]
-#[test_case(Network::Devnet, false; "devnet revision")]
-#[test_case(Network::Devnet, true; "devnet cursor")]
+#[test_case(false; "revision")]
+#[test_case(true; "cursor")]
 #[tokio::test]
-async fn should_fetch_history_as_the_first_proved_read_from_an_unpinned_seed(
-    network: Network,
-    cursor: bool,
-) {
+async fn should_fetch_history_as_the_first_proved_read_from_an_unpinned_seed(cursor: bool) {
     let fixture = Fixture::load(cursor);
-    let sdk = fixture.mock_sdk(network).await;
+    let sdk = fixture.mock_sdk(Network::Testnet).await;
     let (history, metadata, _) =
         DocumentHistory::fetch_with_metadata_and_proof(&sdk, fixture.query(), None)
             .await
@@ -226,21 +217,14 @@ async fn should_fetch_history_as_the_first_proved_read_from_an_unpinned_seed(
     assert_eq!(sdk.protocol_version_number(), 15);
 }
 
-#[test_case(Network::Mainnet, false; "mainnet revision")]
-#[test_case(Network::Mainnet, true; "mainnet cursor")]
-#[test_case(Network::Testnet, false; "testnet revision")]
-#[test_case(Network::Testnet, true; "testnet cursor")]
-#[test_case(Network::Regtest, false; "regtest revision")]
-#[test_case(Network::Regtest, true; "regtest cursor")]
-#[test_case(Network::Devnet, false; "devnet revision")]
-#[test_case(Network::Devnet, true; "devnet cursor")]
+#[test_case(false; "revision")]
+#[test_case(true; "cursor")]
 #[tokio::test]
 async fn should_fetch_history_proof_info_as_the_first_proved_read_from_an_unpinned_seed(
-    network: Network,
     cursor: bool,
 ) {
     let fixture = Fixture::load(cursor);
-    let sdk = fixture.mock_sdk(network).await;
+    let sdk = fixture.mock_sdk(Network::Testnet).await;
     let info = DocumentHistoryProofInfo::fetch(&sdk, fixture.query())
         .await
         .expect("first proof-info read must reach and verify PV15")
@@ -252,7 +236,7 @@ async fn should_fetch_history_proof_info_as_the_first_proved_read_from_an_unpinn
     assert_eq!(
         info.verify(
             fixture.request.clone(),
-            network,
+            Network::Testnet,
             sdk.version(),
             &fixture.provider()
         )
@@ -311,7 +295,7 @@ async fn should_fetch_signed_pv14_history_from_an_inclusive_start_time() {
         filter: DocumentHistoryFilter::StartAtTime(2000),
         limit: sent.limit,
     };
-    let sdk = fixture.mock_sdk(Network::Devnet).await;
+    let sdk = fixture.mock_sdk(Network::Testnet).await;
     sdk.mock_verified_protocol_version(14).unwrap();
 
     let history = DocumentHistory::fetch(&sdk, query.clone())
@@ -337,7 +321,7 @@ async fn should_fetch_signed_pv14_history_from_an_inclusive_start_time() {
     assert_eq!(
         info.verify(
             fixture.request.clone(),
-            Network::Devnet,
+            Network::Testnet,
             sdk.version(),
             &fixture.provider()
         )
@@ -476,11 +460,11 @@ fn should_reject_history_protocol_version_tampering(cursor: bool) {
 #[tokio::test]
 async fn should_select_signed_history_rules_before_ratchet_and_reject_forged_metadata(mock: bool) {
     let fixture = Fixture::load(true);
-    let sdk = fixture.sdk(Network::Devnet, mock);
+    let sdk = fixture.sdk(Network::Testnet, mock);
     let direct = DocumentHistory::maybe_from_proof(
         fixture.request.clone(),
         fixture.response.clone(),
-        Network::Devnet,
+        Network::Testnet,
         sdk.version(),
         &fixture.provider(),
     )

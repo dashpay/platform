@@ -461,7 +461,8 @@ public final class SDK: @unchecked Sendable {
   /// the recorded `msg_*.json` responses in `vectorsDirectory` (proofs are
   /// still verified, against its `quorum_pubkey-*.json` keys) and fails any
   /// other request. `nil` loads no vectors. The FFI builds the mock for
-  /// mainnet, which `network` reports.
+  /// regtest, where the vectors must be recorded, or for mainnet without
+  /// them; `network` reports which.
   internal init(mockVectorsDirectory vectorsDirectory: String?) throws {
     let mockHandle: OpaquePointer?
     if let vectorsDirectory {

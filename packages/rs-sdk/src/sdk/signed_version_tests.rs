@@ -325,6 +325,7 @@ async fn should_read_a_recorded_pv14_contract_first_with_an_sdk_seeded_at_13() {
         "msg_GetDataContractRequest_e87a2e6acef76975c30eb7272da71733fb6ad13495beb7ca1b6a6c4ceb30e0f7.json",
     )).expect("recorded PV14 contract").deserialize();
     let sdk = SdkBuilder::new_mock()
+        .with_network(Network::Regtest)
         .with_initial_version(PlatformVersion::get(13).expect("seed table"))
         .with_dump_dir(&directory)
         .with_height_tolerance(None)
@@ -577,6 +578,7 @@ async fn should_reject_metadata_tampering_with_the_signed_version() {
     let directory =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/test_epoch_fetch");
     let sdk = SdkBuilder::new_mock()
+        .with_network(Network::Regtest)
         .with_dump_dir(&directory)
         .with_initial_version(PlatformVersion::get(13).expect("seed"))
         .with_height_tolerance(None)
@@ -618,6 +620,7 @@ async fn should_not_warn_about_unauthenticated_protocol_versions() {
     let directory =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/test_epoch_fetch");
     let sdk = SdkBuilder::new_mock()
+        .with_network(Network::Regtest)
         .with_dump_dir(&directory)
         .with_initial_version(PlatformVersion::get(13).expect("seed"))
         .with_height_tolerance(None)
@@ -720,6 +723,7 @@ where
 
 fn epoch_vector_sdk(height_tolerance: Option<u64>, trusted_height: u64) -> Sdk {
     SdkBuilder::new_mock()
+        .with_network(Network::Regtest)
         .with_dump_dir(
             &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/test_epoch_fetch"),
         )
@@ -976,7 +980,7 @@ async fn should_verify_signed_document_outcome_layouts_without_lowering_security
         {
             let provider = DocumentOutcomeProvider::new(producer);
             let builder = SdkBuilder::new_mock()
-                .with_network(Network::Testnet)
+                .with_network(Network::Regtest)
                 .with_time_tolerance(None)
                 .with_height_tolerance(Some(1))
                 .with_trusted_initial_height(10);
@@ -1010,7 +1014,7 @@ async fn should_not_learn_document_outcome_versions_from_stale_or_tampered_respo
         // Seeded below both the signed version and the tampered one, so learning either
         // would show.
         let sdk = SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
+            .with_network(Network::Regtest)
             .with_initial_version(PlatformVersion::get(11).unwrap())
             .with_time_tolerance(None)
             .with_height_tolerance(Some(1))
@@ -1041,7 +1045,7 @@ async fn should_not_learn_document_outcome_versions_from_stale_or_tampered_respo
 #[tokio::test]
 async fn should_learn_document_outcome_versions_monotonically_from_signed_producers() {
     let sdk = SdkBuilder::new_mock()
-        .with_network(Network::Testnet)
+        .with_network(Network::Regtest)
         .with_initial_version(PlatformVersion::get(12).unwrap())
         .with_time_tolerance(None)
         .with_height_tolerance(Some(1))
@@ -1080,7 +1084,7 @@ async fn should_learn_document_outcome_versions_monotonically_from_signed_produc
 async fn should_verify_document_outcomes_signed_by_an_unknown_newer_version() {
     let latest = PlatformVersion::latest();
     let sdk = SdkBuilder::new_mock()
-        .with_network(Network::Testnet)
+        .with_network(Network::Regtest)
         .with_initial_version(latest)
         .with_time_tolerance(None)
         .with_height_tolerance(Some(1))
@@ -1115,7 +1119,7 @@ async fn should_verify_document_outcomes_signed_by_an_unknown_newer_version() {
 /// and starts at protocol `version`, pinned or seeded.
 fn document_sdk(version: u32, pinned: bool, time_tolerance_ms: Option<u64>) -> Sdk {
     let builder = SdkBuilder::new_mock()
-        .with_network(Network::Testnet)
+        .with_network(Network::Regtest)
         .with_context_provider(DocumentOutcomeProvider::new(14))
         .with_time_tolerance(time_tolerance_ms)
         .with_height_tolerance(Some(1))
@@ -1417,7 +1421,7 @@ async fn should_fail_a_single_document_fetch_matching_several_without_banning_it
 async fn should_fail_a_stale_verified_answer_as_stale_even_when_its_result_is_unusable() {
     for path in [ProofPath::Network, ProofPath::Mock] {
         let sdk = SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
+            .with_network(Network::Regtest)
             .with_context_provider(DocumentOutcomeProvider::new(14))
             .with_time_tolerance(Some(tolerance_admitting_the_signed_answer()))
             .with_height_tolerance(Some(1))
@@ -1735,7 +1739,7 @@ async fn should_record_the_verified_version_before_raising_the_stored_one() {
     let observed = Arc::new(Mutex::new(Vec::new()));
     let (verified_slot, record) = (verified.clone(), observed.clone());
     let sdk = SdkBuilder::new_mock()
-        .with_network(Network::Testnet)
+        .with_network(Network::Regtest)
         .with_initial_version(PlatformVersion::get(13).unwrap())
         .with_time_tolerance(None)
         .with_height_tolerance(Some(1))

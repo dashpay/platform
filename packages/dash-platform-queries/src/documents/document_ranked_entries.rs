@@ -182,7 +182,7 @@ impl FromProof<DocumentQuery> for DocumentRankedEntries {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), drive_proof_verifier::Error>
@@ -197,7 +197,7 @@ impl FromProof<DocumentQuery> for DocumentRankedEntries {
         // resolved mode, so it runs once, inside the helper. See
         // `ranked_proof_helpers::assert_ranked_shape`.
         let (page, mtd, proof) =
-            verify_ranked_query(request, response, platform_version, provider)?;
+            verify_ranked_query(request, response, network, platform_version, provider)?;
         Ok((page.map(DocumentRankedEntries::from_verified), mtd, proof))
     }
 }

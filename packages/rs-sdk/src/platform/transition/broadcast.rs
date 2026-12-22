@@ -1320,7 +1320,12 @@ impl TransitionSubmission<'_> {
     ) -> Result<Option<drive_proof_verifier::VerifiedTransactionReceipt>, Error> {
         let provider = sdk.context_provider_arc();
         verify_fetching_quorum_keys(provider.as_ref(), 1, || {
-            verify_wait_inclusion(&self.request().state_transition, answer, provider.as_ref())
+            verify_wait_inclusion(
+                &self.request().state_transition,
+                answer,
+                sdk.network,
+                provider.as_ref(),
+            )
         })
         .await
         .map_err(|failure| match failure {

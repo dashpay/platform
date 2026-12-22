@@ -44,7 +44,7 @@ impl FromProof<GetPrivateDocumentEntriesRequest> for PrivateDocumentEntries {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -114,7 +114,7 @@ impl FromProof<GetPrivateDocumentEntriesRequest> for PrivateDocumentEntries {
         )
         .map_drive_error(&proof, &metadata)?;
 
-        verify_tenderdash_proof(&proof, &metadata, &root_hash, provider)?;
+        verify_tenderdash_proof(&proof, &metadata, &root_hash, network, provider)?;
 
         // A page always carries the store's count, so a proved page is never absent
         Ok((Some(page), metadata, proof))

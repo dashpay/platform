@@ -232,6 +232,7 @@ impl Sdk {
                 request.clone(),
                 response.clone(),
                 inclusion.clone(),
+                self.network,
                 provider,
                 version,
             )
@@ -582,7 +583,7 @@ mod tests {
         };
         let metadata = v0.metadata.clone().expect("signed wait metadata");
         let mut sdk = SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
+            .with_network(Network::Regtest)
             .with_version(
                 PlatformVersion::get(metadata.protocol_version)
                     .expect("recorded fixture and mock response must be well formed"),
@@ -776,7 +777,7 @@ mod tests {
         };
         let metadata = v0.metadata.clone().expect("signed wait metadata");
         let mut sdk = SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
+            .with_network(Network::Regtest)
             .with_version(
                 PlatformVersion::get(metadata.protocol_version)
                     .expect("recorded fixture and mock response must be well formed"),
@@ -1309,7 +1310,10 @@ mod tests {
     #[tokio::test]
     async fn should_verify_a_mock_answer_with_a_provider_set_after_build() {
         let provider = Counting::new(CannotFetch);
-        let sdk = SdkBuilder::new_mock().build().expect("mock sdk");
+        let sdk = SdkBuilder::new_mock()
+            .with_network(Network::Regtest)
+            .build()
+            .expect("mock sdk");
         sdk.set_context_provider(Arc::clone(&provider))
             .expect("the test provider states no requirements");
         let (request, response) = recorded_epoch_fetch();
@@ -1319,6 +1323,35 @@ mod tests {
             .expect_err("the provider has no key");
 
         assert_eq!(provider.lookups.load(Ordering::SeqCst), 1);
+    }
+
+    /// A mock SDK verifies for the network it is built for: the recorded quorum is a local
+    /// network's, so an SDK of another network asks for no key.
+    #[tokio::test]
+    async fn should_refuse_a_mock_answer_signed_by_another_networks_quorum_type() {
+        let provider = Counting::new(CannotFetch);
+        let sdk = SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .with_context_provider(Arc::clone(&provider))
+            .build()
+            .expect("mock sdk");
+        let (request, response) = recorded_epoch_fetch();
+
+        let error = verify(&sdk, request, response)
+            .await
+            .expect_err("the quorum type is not the network's");
+
+        assert!(
+            matches!(
+                error,
+                Error::Proof(drive_proof_verifier::Error::UnexpectedQuorumType {
+                    quorum_type: 106,
+                    network: Network::Testnet,
+                })
+            ),
+            "got {error:?}"
+        );
+        assert_eq!(provider.lookups.load(Ordering::SeqCst), 0);
     }
 
     /// The second verification is a full one: a key that arrived does not

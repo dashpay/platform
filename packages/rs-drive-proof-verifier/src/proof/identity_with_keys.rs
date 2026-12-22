@@ -273,6 +273,7 @@ impl IdentityWithKeysQuery {
         &self,
         proof: &Proof,
         metadata: &ResponseMetadata,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &dyn ContextProvider,
     ) -> Result<Option<IdentityWithKeys>, Error> {
@@ -284,7 +285,7 @@ impl IdentityWithKeysQuery {
             platform_version,
         )
         .map_drive_error(proof, metadata)?;
-        verify_tenderdash_proof(proof, metadata, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, metadata, &root_hash, network, provider)?;
         Ok(identity)
     }
 
@@ -439,7 +440,7 @@ impl FromProof<GetIdentityRequest> for IdentityWithKeys {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -454,7 +455,7 @@ impl FromProof<GetIdentityRequest> for IdentityWithKeys {
         let proof = response.proof().or(Err(Error::NoProofInResult))?;
         let metadata = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
         require_request_version_served(metadata, 1, |queries| &queries.identity)?;
-        let identity = query.verify(proof, metadata, platform_version, provider)?;
+        let identity = query.verify(proof, metadata, network, platform_version, provider)?;
         Ok((identity, metadata.clone(), proof.clone()))
     }
 }
@@ -478,7 +479,7 @@ impl FromProof<GetIdentityByPublicKeyHashRequest> for IdentityWithKeys {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -496,7 +497,7 @@ impl FromProof<GetIdentityByPublicKeyHashRequest> for IdentityWithKeys {
         require_request_version_served(metadata, 1, |queries| {
             &queries.identity_by_unique_public_key_hash
         })?;
-        let identity = query.verify(proof, metadata, platform_version, provider)?;
+        let identity = query.verify(proof, metadata, network, platform_version, provider)?;
         Ok((identity, metadata.clone(), proof.clone()))
     }
 }
@@ -520,7 +521,7 @@ impl FromProof<GetIdentityByNonUniquePublicKeyHashRequest> for IdentityWithKeys 
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -538,7 +539,7 @@ impl FromProof<GetIdentityByNonUniquePublicKeyHashRequest> for IdentityWithKeys 
         require_request_version_served(metadata, 2, |queries| {
             &queries.identity_by_non_unique_public_key_hash
         })?;
-        let identity = query.verify(proof, metadata, platform_version, provider)?;
+        let identity = query.verify(proof, metadata, network, platform_version, provider)?;
         Ok((identity, metadata.clone(), proof.clone()))
     }
 }
@@ -563,7 +564,7 @@ impl FromProof<GetIdentityKeysRequest> for IdentityKeysPage {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -579,7 +580,7 @@ impl FromProof<GetIdentityKeysRequest> for IdentityKeysPage {
         let metadata = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
         require_request_version_served(metadata, 1, |queries| &queries.keys)?;
         let page = query
-            .verify(proof, metadata, platform_version, provider)?
+            .verify(proof, metadata, network, platform_version, provider)?
             .map(IdentityKeysPage::from_all_keys_answer);
         Ok((page, metadata.clone(), proof.clone()))
     }

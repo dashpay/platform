@@ -37,6 +37,7 @@ let context_provider = TrustedHttpContextProvider::new(
 
 // Build SDK with the trusted context provider
 let sdk = SdkBuilder::new(AddressList::default())
+    .with_network(Network::Testnet)
     .with_context_provider(context_provider)
     .build()?;
 ```
@@ -55,6 +56,7 @@ let custom_provider = TrustedHttpContextProvider::new_with_url(
 
 // Build SDK with the custom provider
 let sdk = SdkBuilder::new(AddressList::default())
+    .with_network(Network::Testnet)
     .with_context_provider(custom_provider)
     .build()?;
 ```
@@ -88,6 +90,7 @@ let trusted_provider = TrustedHttpContextProvider::new(
 
 // Build SDK with the trusted provider
 let sdk = SdkBuilder::new(AddressList::default())
+    .with_network(Network::Testnet)
     .with_context_provider(trusted_provider)
     .build()?;
 ```
@@ -113,6 +116,7 @@ let trusted_provider = TrustedHttpContextProvider::new(
 
 // Build SDK with the trusted provider
 let sdk = SdkBuilder::new(AddressList::default())
+    .with_network(Network::Testnet)
     .with_context_provider(trusted_provider)
     .build()?;
 ```

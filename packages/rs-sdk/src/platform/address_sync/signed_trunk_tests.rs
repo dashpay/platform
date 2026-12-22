@@ -6,6 +6,7 @@ use crate::sdk::{verifier_version, ProofResponseMetadata};
 use crate::SdkBuilder;
 use async_trait::async_trait;
 use dapi_grpc::platform::v0::GetAddressesTrunkStateRequest;
+use dpp::dashcore::Network;
 use dpp::version::PlatformVersion;
 use rs_dapi_client::{DumpData, RequestSettings};
 use std::collections::HashMap;
@@ -47,6 +48,7 @@ async fn should_carry_the_verified_trunk_version_into_pinned_address_branch_work
         .protocol_version;
     assert_eq!(signed_version, 12);
     let sdk = SdkBuilder::new_mock()
+        .with_network(Network::Regtest)
         .with_version(PlatformVersion::get(signed_version - 1).expect("older pin"))
         .with_dump_dir(&directory)
         .with_height_tolerance(None)

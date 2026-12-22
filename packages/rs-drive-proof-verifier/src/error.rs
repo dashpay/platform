@@ -1,5 +1,6 @@
 use crate::block_proof::BlockProofError;
 use dapi_grpc::platform::v0::{Proof, ResponseMetadata};
+use dpp::dashcore::Network;
 use dpp::ProtocolError;
 use drive::error::proof::ProofError;
 use drive::grovedb::Error as GroveError;
@@ -133,6 +134,19 @@ pub enum Error {
     /// Context provider error
     #[error("context provider error: {0}")]
     ContextProviderError(#[from] dash_context_provider::ContextProviderError),
+
+    /// The proof names a signing quorum of a type other than the network's Platform quorum
+    /// type, so its quorum key is not looked up. Every answer of a node on another network
+    /// than the SDK is set to fails this way.
+    #[error(
+        "proof signed by a quorum of type {quorum_type}, which is not the Platform quorum type of {network}; check that the SDK is set to the network of the node"
+    )]
+    UnexpectedQuorumType {
+        /// Quorum type named by the proof
+        quorum_type: u32,
+        /// The network the proof is verified for
+        network: Network,
+    },
 
     /// The context provider could not supply the public key of the quorum
     /// that signed the proof. The quorum fields come from the response, which
