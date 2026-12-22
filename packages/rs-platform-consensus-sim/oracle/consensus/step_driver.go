@@ -31,7 +31,9 @@ import (
 	"github.com/dashpay/tenderdash/dash"
 	cstypes "github.com/dashpay/tenderdash/internal/consensus/types"
 	"github.com/dashpay/tenderdash/internal/eventbus"
+	"github.com/dashpay/tenderdash/internal/eventlog"
 	"github.com/dashpay/tenderdash/internal/mempool"
+	tmpubsub "github.com/dashpay/tenderdash/internal/pubsub"
 	sm "github.com/dashpay/tenderdash/internal/state"
 	"github.com/dashpay/tenderdash/internal/store"
 	tmbytes "github.com/dashpay/tenderdash/libs/bytes"
@@ -110,6 +112,9 @@ type stepDriver struct {
 	cs      *State
 	ctx     context.Context
 	quorum  crypto.QuorumHash
+	// The lines for the events of a step, which the event bus passes on from a goroutine of its own.
+	heard  []string
+	events chan []string
 }
 
 // steps is the running driver, or nil in a node.
@@ -518,6 +523,36 @@ func (d *stepDriver) listen(event string, line func(eventemitter.EventData) stri
 	})
 }
 
+const stepEnd = types.EventDataString("the step is over")
+
+// hear waits until the bus, which runs on its own, passed on what the step published.
+func (d *stepDriver) hear() []string {
+	stepMust(d.cs.eventBus.Publish("StepEnd", stepEnd))
+	return <-d.events
+}
+
+// stepEvent is the line for what subscribers hear, or nothing for what the machine has no part in.
+func stepEvent(msg tmpubsub.Message) string {
+	name, _ := eventlog.FindType(msg.Events())
+	place := func(height int64, round int32, step string) string {
+		return fmt.Sprintf("%s %d/%d/%s", name, height, round, step)
+	}
+	switch data := msg.Data().(type) {
+	case types.EventDataRoundState:
+		return place(data.Height, data.Round, data.Step)
+	case types.EventDataNewRound:
+		return fmt.Sprintf("%s %x %d", place(data.Height, data.Round, data.Step), []byte(data.Proposer.ProTxHash), data.Proposer.Index)
+	case types.EventDataCompleteProposal:
+		return place(data.Height, data.Round, data.Step) + " " + stepID(data.BlockID)
+	case types.EventDataVote:
+		return stepMessage(name, &VoteMessage{data.Vote})
+	case types.EventDataCommit:
+		return stepMessage(name, &CommitMessage{data.Commit})
+	default:
+		return ""
+	}
+}
+
 func stepMessage(kind string, msg Message) string {
 	pb, err := MsgToProto(msg)
 	stepMust(err)
@@ -525,7 +560,7 @@ func stepMessage(kind string, msg Message) string {
 }
 
 func newStepDriver(start StepStart) *stepDriver {
-	d := &stepDriver{now: time.Unix(0, start.Now).UTC()}
+	d := &stepDriver{now: time.Unix(0, start.Now).UTC(), events: make(chan []string)}
 	steps = d
 	d.reset()
 	tmtime.Clock = func() time.Time { return d.now }
@@ -577,6 +612,17 @@ func newStepDriver(start StepStart) *stepDriver {
 	}
 	cs.SetProposedAppVersion(start.ProposedVersion)
 
+	stepMust(bus.Observe(ctx, func(msg tmpubsub.Message) error {
+		if msg.Data() == stepEnd {
+			d.events <- d.heard
+			d.heard = nil
+		} else if line := stepEvent(msg); line != "" {
+			d.heard = append(d.heard, line)
+		}
+		return nil
+	}))
+	// What came before the observer is none of the first step's.
+	d.hear()
 	d.listen(types.EventNewRoundStepValue, func(data eventemitter.EventData) string {
 		rs := data.(*cstypes.RoundState)
 		return fmt.Sprintf("step %d/%d/%d start %d last %d", rs.Height, rs.Round, rs.Step, stepNano(rs.StartTime), rs.LastCommit.GetRound())
@@ -721,7 +767,11 @@ func (d *stepDriver) step(input StepInput) StepResult {
 			d.result.Requests = append(d.result.Requests, "no request for "+d.answers[0].Kind)
 		}
 	}()
+	events := d.hear()
 	if d.result.Halt == "" {
+		for _, line := range events {
+			d.output("events", line)
+		}
 		d.drain()
 		d.result.State = d.state()
 	}

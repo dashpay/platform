@@ -7,7 +7,7 @@ use std::time::Duration;
 use platform_consensus_rpc::serve;
 use platform_consensus_sim::cluster::live::{LateStart, LiveNetwork, LiveSettings};
 use platform_consensus_sim::rpc::post;
-use serde_json::json;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use tokio::task::spawn_blocking;
@@ -102,6 +102,80 @@ async fn should_index_a_chain_from_its_first_block() {
         })
     });
     assert!(answer.await.expect("no panic").is_some());
+}
+
+/// Asks the server until the answer is good.
+async fn ask(
+    server: &str,
+    method: &str,
+    params: Value,
+    is_good: impl Fn(&Value) -> bool + Send + 'static,
+) -> Value {
+    let question = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+    let server = server.to_string();
+    let answer = spawn_blocking(move || {
+        (0..100).find_map(|_| {
+            sleep(Duration::from_millis(50));
+            let answer = post(&server, &question).expect("an answer");
+            is_good(&answer["result"]).then(|| answer["result"].clone())
+        })
+    });
+    answer
+        .await
+        .expect("no panic")
+        .unwrap_or_else(|| panic!("no good answer to {method}"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_tell_of_its_rounds() {
+    let mut network = network(4, 0, 2, LateStart::Blocks).await;
+    for index in 0..4 {
+        network.start(index).await.expect("the node starts");
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let server = listener.local_addr().expect("an address").to_string();
+    tokio::spawn(serve(network.rpc(0).expect("it runs"), listener));
+    network.reach(3, PATIENCE).await.expect("blocks");
+    let has_items = |answer: &Value| {
+        answer["items"]
+            .as_array()
+            .is_some_and(|all| !all.is_empty())
+    };
+    for (name, kind, field) in [
+        ("NewRound", "NewRound", "/proposer/pro_tx_hash"),
+        ("NewRoundStep", "RoundState", "/step"),
+        ("CompleteProposal", "CompleteProposal", "/block_id/hash"),
+        ("Polka", "RoundState", "/step"),
+        ("Lock", "RoundState", "/step"),
+        ("Vote", "Vote", "/Vote/block_signature"),
+        ("NewBlock", "NewBlock", "/block/header/height"),
+    ] {
+        let filter = json!({"filter": {"query": format!("tm.event = '{name}'")}});
+        let answer = ask(&server, "events", filter, has_items).await;
+        let item = &answer["items"][0];
+        assert_eq!(item["event"], name);
+        assert_eq!(item["data"]["type"], format!("tendermint/event/{kind}"));
+        let value = item["data"]["value"].pointer(field);
+        assert!(value.is_some_and(Value::is_string), "{item}");
+    }
+    let by_height = json!({"filter": {"query": "block.height = 5"}});
+    let answer = ask(&server, "events", by_height, has_items).await;
+    assert_eq!(answer["items"][0]["event"], "NewBlockHeader");
+
+    let has_votes = |answer: &Value| {
+        let state = &answer["round_state"];
+        let votes = state["votes"][0]["prevotes"].as_array();
+        votes.is_some_and(|votes| votes.len() == 4 && votes.iter().any(|one| one != "Vote{absent}"))
+            && answer["peers"]
+                .as_array()
+                .is_some_and(|peers| peers.len() == 3)
+    };
+    ask(&server, "dump_consensus_state", json!({}), has_votes).await;
+    ask(&server, "consensus_state", json!({}), |answer| {
+        let state = &answer["round_state"];
+        state["proposer"]["pro_tx_hash"].is_string() && state["height_vote_set"].is_array()
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

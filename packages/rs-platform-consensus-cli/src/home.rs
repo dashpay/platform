@@ -9,7 +9,7 @@ use std::time::Duration;
 use platform_consensus::machine::Config;
 use platform_consensus_node::MempoolSettings;
 use platform_consensus_p2p::PeerSettings;
-use platform_consensus_rpc::RpcSettings;
+use platform_consensus_rpc::{EventLogSettings, RpcSettings};
 use toml::{Table, Value};
 use tracing::warn;
 
@@ -261,11 +261,15 @@ fn read_rpc_settings(rpc: &Section<'_>) -> io::Result<RpcSettings> {
     }
     let limits = RpcSettings::default();
     let check_time = rpc.duration("timeout-broadcast-tx", Duration::from_secs(1))?;
+    let window = rpc.duration("event-log-window-size", Duration::from_secs(30))?;
+    let max_items = rpc.number("event-log-max-items", 0)?;
     Ok(RpcSettings {
         max_connections: rpc.number_or_zero("max-open-connections", limits.max_connections)?,
         max_listeners: rpc.number("max-subscription-clients", limits.max_listeners)?,
         max_body: rpc.number("max-body-bytes", limits.max_body)?,
         check_time: Some(check_time).filter(|time| !time.is_zero()),
+        event_log: Some(EventLogSettings { window, max_items }).filter(|log| !log.window.is_zero()),
+        is_unsafe: rpc.flag("unsafe", false)?,
     })
 }
 

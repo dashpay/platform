@@ -14,7 +14,7 @@ pub use render::{render_outputs, render_state};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use platform_consensus::machine::{Beginning, Event, Input, Machine, Output};
+use platform_consensus::machine::{Beginning, Input, Machine, Output};
 use platform_consensus::{Bls, Message};
 use prost::Message as _;
 
@@ -178,15 +178,7 @@ fn name(output: &Output) -> &'static str {
         Output::ConflictingVotes(..) => "evidence",
         Output::PeerError(_) => "peer error",
         Output::Useful(_) => "useful",
-        Output::Event(event) => match event {
-            Event::NewRound(..) => "event round",
-            Event::CompleteProposal(..) => "event proposal",
-            Event::Polka(..) => "event polka",
-            Event::Lock(..) => "event lock",
-            Event::Relock(..) => "event relock",
-            Event::TimeoutPropose(..) => "event timeout propose",
-            Event::TimeoutWait(..) => "event timeout wait",
-        },
+        Output::Event(event) => event.kind.name(),
     }
 }
 
@@ -230,6 +222,7 @@ fn differ(step: usize, input: &str, ours: &StepResult, theirs: &Theirs) -> Optio
         "evidence",
         "peer_error",
         "useful",
+        "events",
     ] {
         let empty = Vec::new();
         compare_lines(

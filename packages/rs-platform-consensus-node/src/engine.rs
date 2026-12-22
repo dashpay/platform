@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use platform_consensus::machine::{Announcement, Input, Output, Silence, SkipSignature, Timeout};
+use platform_consensus::proto::types::DuplicateVoteEvidence;
 use platform_consensus::{ProposerHeartbeat, RoundSkipVote, SignatureScheme, Time};
 use platform_consensus_safety::{Quorum, QuorumSigner, SignerError};
 use tokio::sync::mpsc::UnboundedSender;
@@ -18,6 +19,8 @@ use crate::node::{Node, NodeError};
 pub(crate) struct StepDone {
     pub(crate) view: Arc<View>,
     pub(crate) outputs: Vec<Output>,
+    /// The evidence that proved to be good in the step.
+    pub(crate) evidence: Vec<DuplicateVoteEvidence>,
 }
 
 /// Something to sign that cannot conflict with anything else.
@@ -73,6 +76,7 @@ pub(crate) fn run_engine(
         let _ = steps.send(StepDone {
             view: Arc::new(View::of(node.machine())),
             outputs,
+            evidence: node.evidence().take_validated(),
         });
 
         if is_own_turn && node.has_own() {
@@ -95,7 +99,7 @@ pub(crate) fn run_engine(
             Ok(Some(Item::Evidence(peer, evidence))) => {
                 let verdict = node.judge_evidence(&evidence)?;
                 outputs = match verdict {
-                    Verdict::Bad => vec![Output::PeerError(peer)],
+                    Verdict::Bad(_) => vec![Output::PeerError(peer)],
                     _ => Vec::new(),
                 };
                 continue;

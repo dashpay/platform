@@ -19,6 +19,7 @@ mod inbox;
 mod log;
 mod mempool;
 mod neighbours;
+mod news;
 mod node;
 mod pool;
 mod recovery;
@@ -41,17 +42,18 @@ pub use evidence::{EvidencePool, Verdict};
 pub use files::FileLogs;
 pub use follower::{ApplyError, Follower};
 pub use gossip::{
-    Fault, Gossip, GossipSettings, View, Wire, DATA_CHANNEL, STATE_CHANNEL, VOTE_CHANNEL,
-    VOTE_SET_CHANNEL,
+    Fault, Gossip, GossipSettings, PeerRound, View, Wire, DATA_CHANNEL, STATE_CHANNEL,
+    VOTE_CHANNEL, VOTE_SET_CHANNEL,
 };
 pub use host::Validator;
 pub use log::{describe_log, LogStore, MemoryLogs};
 pub use mempool::{Admission, Checker, Mempool, MempoolSettings};
+pub use news::News;
 pub use node::{Node, NodeError, Parts};
 pub use pool::{MemoryPool, Transactions};
 #[cfg(feature = "rocksdb")]
 pub use rocks::RocksDatabase;
-pub use runtime::{start, NodeHandle, RuntimeParts};
+pub use runtime::{start, NodeHandle, PeerReport, RuntimeParts};
 pub use seed::run_seed;
 pub use services::{
     SubmitError, TransactionGate, ADDRESS_CHANNEL, EVIDENCE_CHANNEL, TRANSACTION_CHANNEL,

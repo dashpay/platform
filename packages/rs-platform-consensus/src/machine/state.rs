@@ -25,6 +25,22 @@ pub enum Step {
     ApplyCommit = 8,
 }
 
+impl Step {
+    /// Its name for subscribers.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::NewHeight => "RoundStepNewHeight",
+            Self::NewRound => "RoundStepNewRound",
+            Self::Propose => "RoundStepPropose",
+            Self::Prevote => "RoundStepPrevote",
+            Self::PrevoteWait => "RoundStepPrevoteWait",
+            Self::Precommit => "RoundStepPrecommit",
+            Self::PrecommitWait => "RoundStepPrecommitWait",
+            Self::ApplyCommit => "RoundStepApplyCommit",
+        }
+    }
+}
+
 impl TryFrom<u8> for Step {
     type Error = u8;
 

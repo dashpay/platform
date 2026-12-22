@@ -1,59 +1,62 @@
-//! What subscribers hear of each decided block.
+//! What subscribers hear of each decided block, and of the rounds that lead to it.
 
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
+use platform_consensus::machine::{EventKind, Output, Step};
 use platform_consensus::proto::abci::{Event, EventAttribute, ResponseProcessProposal};
 use platform_consensus::{Block, SignatureScheme};
-use platform_consensus_node::Store;
+use platform_consensus_node::{News, Store};
 use serde_json::value::{to_raw_value, RawValue};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::runtime::Handle;
+use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{broadcast, watch};
 use tokio::time::timeout;
-use tracing::error;
+use tracing::{error, warn};
 
 use crate::calls::Decided;
+use crate::event_log::EventLog;
 use crate::index::Index;
 use crate::json;
 
-/// The names of what this node does not tell of, unlike Tenderdash.
-pub(crate) const UNTOLD: [&str; 14] = [
-    "EvidenceValidated",
-    "Commit",
-    "CompleteProposal",
-    "Lock",
-    "NewRound",
-    "NewRoundStep",
-    "Polka",
-    "Relock",
-    "TimeoutPropose",
-    "TimeoutWait",
-    "ValidBlock",
-    "Vote",
-    "BlockSyncStatus",
-    "StateSyncStatus",
-];
-
 /// Something that happened, and the events that queries pick it by.
 pub(crate) struct Notice {
+    pub(crate) name: &'static str,
     pub(crate) events: Vec<Event>,
     /// The events and the data as subscribers get them, written once for all.
     pub(crate) text: Box<RawValue>,
     pub(crate) data: Box<RawValue>,
+    /// The event of a block's height, which only the event log knows.
+    pub(crate) height: Option<Event>,
 }
 
 impl Notice {
-    fn new(events: Vec<Event>, kind: &str, value: &Value) -> io::Result<Self> {
+    fn new(
+        name: &'static str,
+        kind: &str,
+        value: &Value,
+        of_app: &[Event],
+        more: &[Event],
+    ) -> io::Result<Self> {
+        let events = [of_app, &[event("tm", "event", name)], more].concat();
         let data = json!({"type": format!("tendermint/event/{kind}"), "value": value});
         Ok(Self {
+            name,
+            height: None,
             text: to_raw_value(&json::events(&events))?,
             data: to_raw_value(&data)?,
             events,
         })
     }
+}
+
+/// Something with only a name and data.
+#[cfg(test)]
+pub(crate) fn named_notice(name: &'static str, value: &Value) -> Notice {
+    Notice::new(name, name, value, &[], &[]).expect("it can be written")
 }
 
 fn event(kind: &str, key: &str, value: &str) -> Event {
@@ -73,47 +76,45 @@ fn notices(
     response: &ResponseProcessProposal,
     validators: Option<&Value>,
 ) -> io::Result<Vec<Notice>> {
-    let of_block = |name: &str| {
-        let mut events = response.events.clone();
-        events.push(event("tm", "event", name));
-        events
-    };
     let height = block.height().to_string();
     let mut notices = vec![
         Notice::new(
-            of_block("NewBlock"),
+            "NewBlock",
             "NewBlock",
             &json!({
                 "block": json::block(block),
                 "block_id": json::block_id(&block.id),
                 "result_finalize_block": json::response(response),
             }),
+            &response.events,
+            &[],
         )?,
         Notice::new(
-            of_block("NewBlockHeader"),
+            "NewBlockHeader",
             "NewBlockHeader",
             &json!({
                 "header": json::header(&block.header),
                 "num_txs": block.transactions.len().to_string(),
                 "result_process_proposal": json::response(response),
             }),
+            &response.events,
+            &[],
         )?,
     ];
+    for notice in &mut notices {
+        notice.height = Some(event("block", "height", &height));
+    }
     for evidence in &block.evidence {
         notices.push(Notice::new(
-            vec![event("tm", "event", "NewEvidence")],
+            "NewEvidence",
             "NewEvidence",
             &json!({"evidence": json::evidence(evidence), "height": height}),
+            &[],
+            &[],
         )?);
     }
     let results = block.transactions.iter().zip(&response.tx_results);
     for (index, (transaction, result)) in results.enumerate() {
-        let mut events = result.events.clone();
-        events.extend([
-            event("tm", "event", "Tx"),
-            event("tx", "hash", &json::hex(&Sha256::digest(transaction))),
-            event("tx", "height", &height),
-        ]);
         let mut value = json!({
             "height": block.height(),
             "tx": json::base64(transaction),
@@ -122,16 +123,143 @@ fn notices(
         if index > 0 {
             value["index"] = index.into();
         }
-        notices.push(Notice::new(events, "Tx", &value)?);
+        let own = [
+            event("tx", "hash", &json::hex(&Sha256::digest(transaction))),
+            event("tx", "height", &height),
+        ];
+        notices.push(Notice::new("Tx", "Tx", &value, &result.events, &own)?);
     }
     if let Some(validators) = validators {
         notices.push(Notice::new(
-            vec![event("tm", "event", "ValidatorSetUpdate")],
+            "ValidatorSetUpdate",
             "ValidatorSetUpdates",
             validators,
+            &[],
+            &[],
         )?);
     }
     Ok(notices)
+}
+
+/// What to tell of a step of the state machine, or of something else in the node.
+fn news_notices(news: &News) -> io::Result<Vec<Notice>> {
+    let notice = |name, kind: &str, value: &Value| Notice::new(name, kind, value, &[], &[]);
+    let sync = |is_complete: bool, height: i64| json!({"complete": is_complete, "height": height.to_string()});
+    let notice = match news {
+        News::Step(outputs) => {
+            return outputs
+                .iter()
+                .filter_map(|output| {
+                    let (name, kind, value) = output_event(output)?;
+                    Some(notice(name, kind, &value))
+                })
+                .collect();
+        }
+        News::Evidence(evidence) => {
+            let height = evidence.vote_a.as_ref().map_or(0, |vote| vote.height);
+            let value = json!({"evidence": json::evidence(evidence), "height": height.to_string()});
+            notice("EvidenceValidated", "EvidenceValidated", &value)?
+        }
+        News::BlockSync {
+            is_complete,
+            height,
+        } => notice(
+            "BlockSyncStatus",
+            "FastSyncStatus",
+            &sync(*is_complete, *height),
+        )?,
+        News::StateSync {
+            is_complete,
+            height,
+        } => notice(
+            "StateSyncStatus",
+            "StateSyncStatus",
+            &sync(*is_complete, *height),
+        )?,
+    };
+    Ok(vec![notice])
+}
+
+/// The name, the type and the data of the event that an output is, for those that are one.
+fn output_event(output: &Output) -> Option<(&'static str, &'static str, Value)> {
+    let place = |height: &i64, round: &i32, step: &Step| json!({"height": height.to_string(), "round": round, "step": step.name()});
+    Some(match output {
+        Output::NewRoundStep {
+            height,
+            round,
+            step,
+            ..
+        } => ("NewRoundStep", "RoundState", place(height, round, step)),
+        Output::NewValidBlock {
+            height,
+            round,
+            step,
+            ..
+        } => ("ValidBlock", "RoundState", place(height, round, step)),
+        Output::HasVote(vote) => {
+            let vote = json::vote(Some(&vote.to_proto()));
+            ("Vote", "Vote", json!({"Vote": vote}))
+        }
+        Output::HasCommit(commit) => ("Commit", "Commit", json!({"Commit": json::commit(commit)})),
+        Output::Event(event) => {
+            let name = event.kind.name();
+            let mut value = place(&event.height, &event.round, &event.step);
+            let kind = match &event.kind {
+                EventKind::NewRound { pro_tx_hash, index } => {
+                    value["proposer"] = json::proposer(pro_tx_hash, *index);
+                    name
+                }
+                EventKind::CompleteProposal(block_id) => {
+                    value["block_id"] = json::block_id(block_id);
+                    name
+                }
+                _ => "RoundState",
+            };
+            (name, kind, value)
+        }
+        _ => return None,
+    })
+}
+
+/// Those who hear of what happens: the subscribers, and the event log if there is one.
+#[derive(Clone)]
+pub(crate) struct Listeners {
+    pub(crate) subscribers: broadcast::Sender<Arc<Notice>>,
+    pub(crate) log: Option<Arc<EventLog>>,
+}
+
+impl Listeners {
+    fn are_there(&self) -> bool {
+        self.log.is_some() || self.subscribers.receiver_count() > 0
+    }
+
+    fn tell(&self, notice: Notice) {
+        let notice = Arc::new(notice);
+        if let Some(log) = &self.log {
+            log.add(notice.clone());
+        }
+        // Nobody may be left to hear it.
+        let _ = self.subscribers.send(notice);
+    }
+
+    /// Passes on what the node tells until it is gone.
+    pub(crate) async fn follow(self, mut news: broadcast::Receiver<News>) {
+        loop {
+            let news = match news.recv().await {
+                Ok(news) if self.are_there() => news,
+                Ok(_) => continue,
+                Err(RecvError::Lagged(count)) => {
+                    warn!(count, "subscribers miss some events of the rounds");
+                    continue;
+                }
+                Err(RecvError::Closed) => return,
+            };
+            match news_notices(&news) {
+                Ok(notices) => notices.into_iter().for_each(|notice| self.tell(notice)),
+                Err(error) => warn!(%error, "cannot tell of what happened"),
+            }
+        }
+    }
 }
 
 /// Adds each block to the index and tells the subscribers of it.
@@ -140,7 +268,7 @@ pub(crate) struct Announcer {
     pub(crate) store: Store,
     pub(crate) index: Index,
     pub(crate) bls: Arc<dyn SignatureScheme>,
-    pub(crate) subscribers: broadcast::Sender<Arc<Notice>>,
+    pub(crate) listeners: Listeners,
     /// The last height when the server started. Subscribers hear only of later ones.
     pub(crate) start: i64,
 }
@@ -161,14 +289,13 @@ impl Announcer {
         };
         self.index
             .add_next(height, &block.transactions, &response)?;
-        if height <= self.start || self.subscribers.receiver_count() == 0 {
+        if height <= self.start || !self.listeners.are_there() {
             return Ok(());
         }
         let validators = self.store.validators(self.bls.as_ref(), height + 1)?;
         let validators = validators.as_ref().map(json::validator_update);
         for notice in notices(&block, &response, validators.as_ref())? {
-            // Nobody may be left to hear it.
-            let _ = self.subscribers.send(Arc::new(notice));
+            self.listeners.tell(notice);
         }
         Ok(())
     }

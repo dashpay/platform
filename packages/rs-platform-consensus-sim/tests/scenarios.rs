@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use platform_consensus::machine::{
-    Beginning, BlockAndParts, Config, Decided, Env, Event, Halt, Input, Machine, Output, Peer,
-    RoundState, SignRequest, Signatures, Silence, SkipSignature, Step, Timeout,
+    Beginning, BlockAndParts, Config, Decided, Env, Halt, Input, Machine, Output, Peer, RoundState,
+    SignRequest, Signatures, Silence, SkipSignature, Step, Timeout,
 };
 use platform_consensus::merkle;
 use platform_consensus::proto::abci::response_process_proposal::ProposalStatus;
@@ -581,8 +581,13 @@ impl Node {
         self.own_vote(VoteType::Precommit, round)
     }
 
-    fn saw(&self, event: Event) -> bool {
-        self.outputs.contains(&Output::Event(event))
+    fn saw(&self, name: &str, height: i64, round: i32) -> bool {
+        self.outputs.iter().any(|output| match output {
+            Output::Event(event) => {
+                (event.kind.name(), event.height, event.round) == (name, height, round)
+            }
+            _ => false,
+        })
     }
 
     /// The application's and the store's calls for the first height since the last time.
@@ -746,7 +751,7 @@ impl Node {
         let block = self.block();
         assert_eq!(self.own_prevote(0), block.id());
         self.prevote(&OTHERS, 0, block.id());
-        assert!(self.saw(Event::Lock(1, 0)));
+        assert!(self.saw("Lock", 1, 0));
         assert_eq!(self.own_precommit(0), block.id());
         assert_eq!(self.lock(), (0, Some(block.id().clone())));
         block
@@ -932,11 +937,11 @@ fn should_let_the_next_validator_propose_at_the_next_height() {
     let mut node = network(4).start(0);
     assert_eq!(node.proposer(0), 0);
     let block = node.block();
-    assert!(node.saw(Event::CompleteProposal(1, 0)));
+    assert!(node.saw("CompleteProposal", 1, 0));
 
     node.precommit(&OTHERS, 0, block.id());
 
-    assert!(node.saw(Event::NewRound(2, 0)));
+    assert!(node.saw("NewRound", 2, 0));
     assert_eq!(node.proposer(0), 1);
 }
 
@@ -961,7 +966,7 @@ fn should_wait_for_a_proposal_without_a_validator_key() {
     }
     .start(0);
     node.time_out(Step::Propose);
-    assert!(node.saw(Event::TimeoutPropose(1, 0)));
+    assert!(node.saw("TimeoutPropose", 1, 0));
     assert_eq!(node.state().proposal, None);
     assert!(node.cast.is_empty());
 }
@@ -982,11 +987,11 @@ fn should_propose_without_a_timeout_with_a_validator_key() {
         received: node.outside.now,
     });
     node.input(input.expect("the node's proposal"));
-    assert!(node.saw(Event::CompleteProposal(1, 0)));
+    assert!(node.saw("CompleteProposal", 1, 0));
     assert_eq!(node.height(), 2);
     node.step(Input::Timeout(late))
         .expect("the machine goes on");
-    assert!(!node.saw(Event::TimeoutPropose(1, 0)));
+    assert!(!node.saw("TimeoutPropose", 1, 0));
 }
 
 /// Has the second of two validators propose a block that is not to be prevoted, in round 1, and
@@ -1069,7 +1074,7 @@ fn propose_with_valid_block(
         node.give_up_round();
     }
     assert_eq!(node.proposer(3), 0);
-    assert!(node.saw(Event::CompleteProposal(2, 3)));
+    assert!(node.saw("CompleteProposal", 2, 3));
     (node, block)
 }
 
@@ -1143,9 +1148,9 @@ fn should_decide_alone() {
     let mut node = network(1).node();
     node.last_height = 2;
     node.start(0);
-    assert!(node.saw(Event::NewRound(1, 0)));
-    assert!(node.saw(Event::CompleteProposal(1, 0)));
-    assert!(node.saw(Event::NewRound(2, 0)));
+    assert!(node.saw("NewRound", 1, 0));
+    assert!(node.saw("CompleteProposal", 1, 0));
+    assert!(node.saw("NewRound", 2, 0));
     let decided = &node.outside.saved[0].0.id;
     assert!(node.cast[..2].iter().all(|vote| vote.block_id == *decided));
     let last_commit = node.state().last_commit.as_ref().expect("a commit");
@@ -1209,7 +1214,7 @@ fn should_keep_its_lock_while_the_other_validator_votes_for_other_blocks() {
 
     // The node's own round, in which it proposes its locked block.
     assert_eq!(node.round(), 2);
-    assert!(node.saw(Event::CompleteProposal(1, 2)));
+    assert!(node.saw("CompleteProposal", 1, 2));
     assert_eq!(node.block(), block);
     assert_eq!(node.own_prevote(2), block.id());
     node.prevote(&[1], 2, &other);
@@ -1223,7 +1228,7 @@ fn should_keep_its_lock_while_the_other_validator_votes_for_other_blocks() {
     assert_eq!(node.round(), 3);
     let second = node.make_block(1, "second");
     node.propose(3, -1, &second);
-    assert!(node.saw(Event::CompleteProposal(1, 3)));
+    assert!(node.saw("CompleteProposal", 1, 3));
     assert_eq!(*node.own_prevote(3), nil());
     node.prevote(&[1], 3, second.id());
     node.time_out(Step::PrevoteWait);
@@ -1244,7 +1249,7 @@ fn should_move_its_lock_to_a_block_with_a_majority() {
     node.propose(1, -1, &second);
     assert_eq!(*node.own_prevote(1), nil());
     node.prevote(&OTHERS, 1, second.id());
-    assert!(node.saw(Event::Lock(1, 1)));
+    assert!(node.saw("Lock", 1, 1));
     assert_eq!(node.own_precommit(1), second.id());
     assert_eq!(node.lock(), (1, Some(second.id().clone())));
 }
@@ -1259,7 +1264,7 @@ fn should_lock_on_the_same_block_again() {
     node.propose(1, 0, &block);
     assert_eq!(node.own_prevote(1), block.id());
     node.prevote(&OTHERS, 1, block.id());
-    assert!(node.saw(Event::Relock(1, 1)));
+    assert!(node.saw("Relock", 1, 1));
     assert_eq!(node.own_precommit(1), block.id());
     assert_eq!(node.lock(), (1, Some(block.id().clone())));
 }
@@ -1287,7 +1292,7 @@ fn should_prevote_nil_when_locked_on_another_block() {
 
     let second = node.make_block(1, "second");
     node.propose(1, -1, &second);
-    assert!(node.saw(Event::CompleteProposal(1, 1)));
+    assert!(node.saw("CompleteProposal", 1, 1));
     assert_eq!(*node.own_prevote(1), nil());
     node.prevote(&OTHERS, 1, &nil());
     assert_eq!(*node.own_precommit(1), nil());
@@ -1307,7 +1312,7 @@ fn should_not_unlock_when_a_majority_votes_nil() {
         assert_eq!(node.round(), round);
         let other = node.make_block(node.proposer(round), &format!("block {round}"));
         node.propose(round, -1, &other);
-        assert!(node.saw(Event::CompleteProposal(1, round)));
+        assert!(node.saw("CompleteProposal", 1, round));
         assert_eq!(*node.own_prevote(round), nil());
         node.prevote(&OTHERS, round, &nil());
         assert_eq!(*node.own_precommit(round), nil());
@@ -1409,7 +1414,7 @@ fn should_not_prevote_a_block_whose_majority_is_older_than_its_lock() {
     node.propose(2, 0, &first);
     assert_eq!(node.state().step, Step::Propose);
     node.prevote(&OTHERS, 0, first.id());
-    assert!(node.saw(Event::CompleteProposal(1, 2)));
+    assert!(node.saw("CompleteProposal", 1, 2));
     assert_eq!(*node.own_prevote(2), nil());
     assert_eq!(node.lock(), lock);
 }
@@ -1429,7 +1434,7 @@ fn should_prevote_a_block_whose_majority_is_newer_than_its_lock() {
     assert_eq!(*node.own_precommit(1), nil());
 
     node.propose(2, 1, &second);
-    assert!(node.saw(Event::CompleteProposal(1, 2)));
+    assert!(node.saw("CompleteProposal", 1, 2));
     assert_eq!(node.own_prevote(2), second.id());
     node.prevote(&OTHERS, 2, &nil());
     assert_eq!(*node.own_precommit(2), nil());
@@ -1454,7 +1459,7 @@ fn should_propose_the_valid_block_in_its_next_turn() {
     node.time_out(Step::PrecommitWait);
 
     assert_eq!(node.round(), 4);
-    assert!(node.saw(Event::CompleteProposal(1, 4)));
+    assert!(node.saw("CompleteProposal", 1, 4));
     assert_eq!(node.block(), block);
     assert_eq!(node.valid(), (0, Some(block.id().clone())));
     assert_eq!(node.proposal().pol_round, 0);
@@ -1505,7 +1510,7 @@ fn should_take_a_valid_block_from_a_late_block() {
 
     // The proposal is for another round, so only the block counts.
     node.propose(2, -1, &block);
-    assert!(node.saw(Event::CompleteProposal(1, 1)));
+    assert!(node.saw("CompleteProposal", 1, 1));
     assert_eq!(node.state().proposal, None);
     assert_eq!(node.block(), block);
     assert_eq!(node.round(), 1);
@@ -1520,7 +1525,7 @@ fn should_prevote_a_block_only_when_the_application_accepts_it() {
         let mut node = network(4).node();
         node.outside.refused_rounds = refused_rounds;
         node.start(0);
-        assert!(node.saw(Event::CompleteProposal(1, 0)));
+        assert!(node.saw("CompleteProposal", 1, 0));
         let id = if is_refused {
             nil()
         } else {
@@ -1592,7 +1597,7 @@ fn should_name_the_round_to_the_application() {
         }
         node.give_up_round();
     }
-    assert!(node.saw(Event::CompleteProposal(1, 4)));
+    assert!(node.saw("CompleteProposal", 1, 4));
     let block = node.block();
     node.prevote(&OTHERS, 4, block.id());
     assert_eq!(node.own_prevote(4), block.id());
@@ -1666,7 +1671,7 @@ fn should_give_the_last_extensions_to_the_application_that_makes_a_block() {
 
     node.precommit(&OTHERS, 3, &nil());
     assert_eq!((node.height(), node.round()), (2, 3));
-    assert!(node.saw(Event::CompleteProposal(2, 3)));
+    assert!(node.saw("CompleteProposal", 2, 3));
     let request = node.outside.prepared.last().expect("a request");
     assert_eq!((request.height, request.round), (2, 3));
     assert_eq!(contents_of(&request.local_last_commit), contents);
@@ -1679,7 +1684,7 @@ fn should_wait_for_more_precommits_before_the_next_round() {
     node.precommit(&OTHERS, 0, &nil());
     assert_eq!(node.round(), 0);
     node.time_out(Step::PrecommitWait);
-    assert!(node.saw(Event::TimeoutWait(1, 0)));
+    assert!(node.saw("TimeoutWait", 1, 0));
     assert_eq!(node.round(), 1);
 }
 
@@ -1760,7 +1765,7 @@ fn should_decide_on_precommits_of_an_earlier_round() {
     assert_eq!(node.state().commit_round, 0);
 
     node.propose(0, -1, &block);
-    assert!(node.saw(Event::CompleteProposal(1, 1)));
+    assert!(node.saw("CompleteProposal", 1, 1));
     assert_eq!((node.height(), node.round()), (2, 0));
     let last_commit = node.state().last_commit.as_ref().expect("a commit");
     assert_eq!((last_commit.round, &last_commit.block_id), (0, block.id()));
@@ -1789,7 +1794,7 @@ fn should_start_the_next_height_after_a_precommit_that_came_late() {
     node.input(Input::TransactionsAvailable);
     assert_eq!(node.place(), (2, 0, Step::Propose));
     node.time_out(Step::Propose);
-    assert!(node.saw(Event::TimeoutPropose(2, 0)));
+    assert!(node.saw("TimeoutPropose", 2, 0));
     assert!(!node.state().triggered_precommit_wait);
 }
 
@@ -1808,7 +1813,7 @@ fn should_forget_the_wait_for_precommits_at_the_next_height() {
     node.outside.now = node.outside.now.plus(SECOND);
     let second = node.make_block(1, "second");
     node.propose(0, -1, &second);
-    assert!(node.saw(Event::CompleteProposal(2, 0)));
+    assert!(node.saw("CompleteProposal", 2, 0));
     assert_eq!(node.own_prevote(0), second.id());
     assert!(!node.state().triggered_precommit_wait);
 }
@@ -1859,7 +1864,7 @@ fn should_prevote_nil_when_the_proposal_has_another_time_than_its_block() {
     let proposal = node.make_proposal(1, -1, block.id(), time);
     node.deliver(Message::Proposal(proposal));
     node.deliver_parts(&block);
-    assert!(node.saw(Event::CompleteProposal(1, 1)));
+    assert!(node.saw("CompleteProposal", 1, 1));
     node.prevote(&OTHERS, 1, block.id());
     assert_eq!(*node.own_prevote(1), nil());
     assert_eq!(*node.own_precommit(1), nil());
@@ -1872,7 +1877,7 @@ fn should_prevote_when_the_proposal_has_the_time_of_its_block() {
     let mut node = network(4).start(1);
     let block = node.make_block(1, "block");
     node.propose(1, -1, &block);
-    assert!(node.saw(Event::CompleteProposal(1, 1)));
+    assert!(node.saw("CompleteProposal", 1, 1));
     node.prevote(&OTHERS, 1, block.id());
     assert_eq!(node.own_prevote(1), block.id());
     assert_eq!(node.own_precommit(1), block.id());
@@ -1957,7 +1962,7 @@ fn should_lock_again_only_when_the_late_proposal_is_for_the_whole_block_id() {
     let (mut node, block) = node_ahead_of_the_proposal();
     node.propose(1, 0, &block);
     assert_eq!(node.own_prevote(1), block.id());
-    assert!(node.saw(Event::Relock(1, 1)));
+    assert!(node.saw("Relock", 1, 1));
     assert_eq!(node.own_precommit(1), block.id());
     assert_eq!(node.lock(), (1, Some(block.id().clone())));
     assert_eq!(node.valid(), (1, Some(block.id().clone())));
@@ -1965,11 +1970,11 @@ fn should_lock_again_only_when_the_late_proposal_is_for_the_whole_block_id() {
 }
 
 fn assert_not_locked_again(node: &Node, block: &BlockAndParts) {
-    assert!(node.saw(Event::CompleteProposal(1, 1)));
+    assert!(node.saw("CompleteProposal", 1, 1));
     assert_eq!(*node.own_prevote(1), nil());
     assert_eq!(*node.own_precommit(1), nil());
     assert_eq!(node.lock(), (0, Some(block.id().clone())));
-    assert!(!node.saw(Event::Relock(1, 1)));
+    assert!(!node.saw("Relock", 1, 1));
     assert_eq!(node.outside.extend_requests.len(), 1);
 }
 
@@ -1986,7 +1991,7 @@ fn should_have_a_late_proposal_run_before_it_locks_again() {
     node.propose(1, 0, &block);
     assert_eq!(node.calls(), []);
     node.prevote(&OTHERS, 1, block.id());
-    assert!(node.saw(Event::Relock(1, 1)));
+    assert!(node.saw("Relock", 1, 1));
     assert_eq!(node.own_precommit(1), block.id());
     assert_eq!(node.lock(), (1, Some(block.id().clone())));
     assert_eq!(node.valid(), (1, Some(block.id().clone())));
@@ -2047,7 +2052,7 @@ fn should_take_a_new_lock_on_the_same_block_in_other_parts() {
     node.prevote(&OTHERS, 1, block.id());
     let majority = node.machine.votes().prevote_majority(1);
     assert_eq!(majority, Some(block.id()));
-    assert!(node.saw(Event::Lock(1, 1)));
+    assert!(node.saw("Lock", 1, 1));
     assert_eq!(node.lock(), (1, Some(block.id().clone())));
     let locked = node.state().locked.as_ref();
     assert_eq!(
@@ -2318,7 +2323,7 @@ fn should_apply_a_waiting_commit_of_a_later_round() {
         case.node.calls(),
         [run(0), refused_first(0), run(2), applied(2)].concat()
     );
-    assert!(!case.node.saw(Event::NewRound(1, 2)));
+    assert!(!case.node.saw("NewRound", 1, 2));
 }
 
 /// TestParkedCommitRejectWithoutReplacement
@@ -2835,7 +2840,7 @@ fn should_skip_the_rounds_of_silent_proposers_until_its_own() {
     assert_eq!(node.place(), (2, 3, Step::NewRound));
 
     node.input(Input::TransactionsAvailable);
-    assert!(node.saw(Event::CompleteProposal(2, 3)));
+    assert!(node.saw("CompleteProposal", 2, 3));
 }
 
 /// TestStateRoundSkipAfterTxsReported

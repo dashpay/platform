@@ -179,6 +179,8 @@ pub enum Output {
         height: i64,
         /// The round.
         round: i32,
+        /// The step.
+        step: Step,
         /// The block's parts.
         part_set_header: PartSetHeader,
         /// The parts that are there.
@@ -225,23 +227,56 @@ pub enum Output {
     Event(Event),
 }
 
-/// A milestone subscribers can follow, with its height and round.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Event {
+/// Something for subscribers, and where the machine was then.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Event {
+    /// The height.
+    pub height: i64,
+    /// The round.
+    pub round: i32,
+    /// The step.
+    pub step: Step,
+    /// What happened.
+    pub kind: EventKind,
+}
+
+/// What can happen besides what peers hear of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EventKind {
     /// A round began.
-    NewRound(i64, i32),
+    NewRound {
+        /// The masternode that proposes.
+        pro_tx_hash: [u8; 32],
+        /// Its position among the validators.
+        index: usize,
+    },
     /// The round's block arrived.
-    CompleteProposal(i64, i32),
+    CompleteProposal(BlockId),
     /// Enough prevotes agreed.
-    Polka(i64, i32),
+    Polka,
     /// The machine locked on a block.
-    Lock(i64, i32),
+    Lock,
     /// The machine locked on the same block again.
-    Relock(i64, i32),
+    Relock,
     /// The proposal did not come in time.
-    TimeoutPropose(i64, i32),
+    TimeoutPropose,
     /// The votes that were missing did not come in time.
-    TimeoutWait(i64, i32),
+    TimeoutWait,
+}
+
+impl EventKind {
+    /// Its name for subscribers.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::NewRound { .. } => "NewRound",
+            Self::CompleteProposal(_) => "CompleteProposal",
+            Self::Polka => "Polka",
+            Self::Lock => "Lock",
+            Self::Relock => "Relock",
+            Self::TimeoutPropose => "TimeoutPropose",
+            Self::TimeoutWait => "TimeoutWait",
+        }
+    }
 }
 
 /// Why an action ended early.
@@ -554,20 +589,19 @@ impl Machine {
         if height != state.height || (round, step) < (state.round, state.step) {
             return Ok(());
         }
-        let here = (state.height, state.round);
         match step {
             Step::NewHeight => settle(self.enter_new_round(env, height, 0)),
             Step::NewRound => settle(self.enter_propose(env, height, round)),
             Step::Propose => {
-                self.event(Event::TimeoutPropose(here.0, here.1));
+                self.event(EventKind::TimeoutPropose);
                 settle(self.enter_prevote(env, height, round))
             }
             Step::PrevoteWait => {
-                self.event(Event::TimeoutWait(here.0, here.1));
+                self.event(EventKind::TimeoutWait);
                 settle(self.enter_precommit(env, height, round))
             }
             Step::PrecommitWait => {
-                self.event(Event::TimeoutWait(here.0, here.1));
+                self.event(EventKind::TimeoutWait);
                 settle(self.enter_precommit(env, height, round))?;
                 settle(self.enter_new_round(env, height, round + 1))
             }
@@ -635,8 +669,13 @@ impl Machine {
             .map_err(|error| Halt(format!("cannot choose a proposer: {error}")))
     }
 
-    fn event(&mut self, event: Event) {
-        self.outputs.push(Output::Event(event));
+    fn event(&mut self, kind: EventKind) {
+        self.outputs.push(Output::Event(Event {
+            height: self.state.height,
+            round: self.state.round,
+            step: self.state.step,
+            kind,
+        }));
     }
 
     fn publish_step(&mut self) {
@@ -662,6 +701,7 @@ impl Machine {
         self.outputs.push(Output::NewValidBlock {
             height: state.height,
             round: state.round,
+            step: state.step,
             part_set_header: parts.header().clone(),
             parts: parts.present().clone(),
             is_commit,

@@ -23,10 +23,12 @@ pub struct EvidencePool {
     chain: Arc<ChainState>,
     /// Conflicting votes from this node's own vote sets, whose block time is not known yet.
     conflicting: Vec<(Arc<Vote>, Arc<Vote>)>,
+    /// What proved to be good and nobody was told of yet.
+    validated: Vec<DuplicateVoteEvidence>,
 }
 
 /// Whether a piece of evidence is good.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     /// It is good, and was not known.
     New,
@@ -34,8 +36,10 @@ pub enum Verdict {
     Pending,
     /// It is in a block already.
     Committed,
-    /// It proves nothing, is too old, or cannot be checked.
-    Bad,
+    /// This node cannot use it, for a reason that its sender may not know.
+    Useless(String),
+    /// It proves nothing or is too old.
+    Bad(String),
 }
 
 fn height_of(evidence: &DuplicateVoteEvidence) -> i64 {
@@ -81,7 +85,13 @@ impl EvidencePool {
             bls,
             chain,
             conflicting: Vec::new(),
+            validated: Vec::new(),
         }
+    }
+
+    /// The evidence that proved to be good since the last time.
+    pub(crate) fn take_validated(&mut self) -> Vec<DuplicateVoteEvidence> {
+        std::mem::take(&mut self.validated)
     }
 
     fn is_enabled(&self) -> bool {
@@ -128,8 +138,16 @@ impl EvidencePool {
         Ok(true)
     }
 
-    /// Takes in evidence from a peer or a proposed block.
-    pub fn judge(&mut self, evidence: &DuplicateVoteEvidence) -> io::Result<Verdict> {
+    /// Takes in evidence from a peer or a client.
+    pub(crate) fn take(&mut self, evidence: &DuplicateVoteEvidence) -> io::Result<Verdict> {
+        if !self.is_enabled() {
+            return Ok(Verdict::Useless("the chain takes no evidence".to_string()));
+        }
+        self.judge(evidence)
+    }
+
+    /// Whether a piece of evidence is good. What is good waits for a block.
+    fn judge(&mut self, evidence: &DuplicateVoteEvidence) -> io::Result<Verdict> {
         let database = self.store.database();
         if database.get(&key(PENDING, evidence))?.is_some() {
             return Ok(Verdict::Pending);
@@ -139,13 +157,15 @@ impl EvidencePool {
         }
         let height = height_of(evidence);
         let Some(time) = self.block_time(height)? else {
-            return Ok(Verdict::Bad);
+            let reason = format!("there is no block at height {height} here");
+            return Ok(Verdict::Useless(reason));
         };
         if self.is_expired(height, time) {
-            return Ok(Verdict::Bad);
+            return Ok(Verdict::Bad("it is too old".to_string()));
         }
         let Some(validators) = self.store.validators(self.bls.as_ref(), height)? else {
-            return Ok(Verdict::Bad);
+            let reason = format!("there are no validators for height {height} here");
+            return Ok(Verdict::Useless(reason));
         };
         let corrected = verify_duplicate_vote(
             self.bls.as_ref(),
@@ -154,15 +174,17 @@ impl EvidencePool {
             time,
             &validators,
         );
-        let Ok(corrected) = corrected else {
-            return Ok(Verdict::Bad);
+        let corrected = match corrected {
+            Ok(corrected) => corrected,
+            Err(error) => return Ok(Verdict::Bad(error.to_string())),
         };
         self.add_new(&corrected)?;
-        Ok(if corrected == *evidence {
-            Verdict::New
-        } else {
-            Verdict::Bad
-        })
+        if corrected != *evidence {
+            // The votes are good, so it waits in the right form.
+            let reason = "its time or its voting power is not the chain's".to_string();
+            return Ok(Verdict::Useless(reason));
+        }
+        Ok(Verdict::New)
     }
 
     fn block_time(&self, height: i64) -> io::Result<Option<Timestamp>> {
@@ -171,13 +193,15 @@ impl EvidencePool {
     }
 
     /// Lets evidence wait for a block, unless it is in one.
-    fn add_new(&self, evidence: &DuplicateVoteEvidence) -> io::Result<()> {
+    fn add_new(&mut self, evidence: &DuplicateVoteEvidence) -> io::Result<()> {
         let committed = self.store.database().get(&key(COMMITTED, evidence))?;
         if !self.is_enabled() || committed.is_some() {
             return Ok(());
         }
         let entry = Write::Put(key(PENDING, evidence), evidence.encode_to_vec());
-        self.store.database().write(vec![entry], false)
+        self.store.database().write(vec![entry], false)?;
+        self.validated.push(evidence.clone());
+        Ok(())
     }
 
     /// Whether evidence is too old in both blocks and time.

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use platform_consensus::machine::{Machine, Output};
+use platform_consensus::machine::{EventKind, Machine, Output, Step};
 use platform_consensus::proto::consensus as pbc;
 use platform_consensus::{BlockId, ChainState, Message, PartSet, Time, VoteSet, VoteType};
 use prost::Message as _;
@@ -35,10 +35,48 @@ fn message(message: &Message) -> String {
     digest(&message.to_proto().encode_to_vec())
 }
 
+/// The line for what subscribers hear of an output.
+fn event(output: &Output) -> Option<String> {
+    let place =
+        |name, height, round, step: Step| format!("{name} {height}/{round}/{}", step.name());
+    Some(match output {
+        Output::NewRoundStep {
+            height,
+            round,
+            step,
+            ..
+        } => place("NewRoundStep", height, round, *step),
+        Output::NewValidBlock {
+            height,
+            round,
+            step,
+            ..
+        } => place("ValidBlock", height, round, *step),
+        Output::HasVote(vote) => format!("Vote {}", message(&Message::Vote(vote.clone()))),
+        Output::HasCommit(commit) => {
+            format!("Commit {}", message(&Message::Commit(commit.clone())))
+        }
+        Output::Event(event) => {
+            let place = place(event.kind.name(), &event.height, &event.round, event.step);
+            match &event.kind {
+                EventKind::NewRound { pro_tx_hash, index } => {
+                    format!("{place} {} {index}", hex::encode(pro_tx_hash))
+                }
+                EventKind::CompleteProposal(block_id) => format!("{place} {}", id(block_id)),
+                _ => place,
+            }
+        }
+        _ => return None,
+    })
+}
+
 /// The lines for what a step did, by group. Only the order within a group is compared.
 pub fn render_outputs(outputs: &[Output]) -> BTreeMap<String, Vec<String>> {
     let mut lines: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for output in outputs {
+        if let Some(event) = event(output) {
+            lines.entry("events".to_string()).or_default().push(event);
+        }
         let (group, line) = match output {
             Output::Enqueue(message) => ("own", hex::encode(message.to_proto().encode_to_vec())),
             Output::Schedule(timeout) => (
@@ -64,6 +102,7 @@ pub fn render_outputs(outputs: &[Output]) -> BTreeMap<String, Vec<String>> {
             Output::NewValidBlock {
                 height,
                 round,
+                step: _,
                 part_set_header,
                 parts,
                 is_commit,

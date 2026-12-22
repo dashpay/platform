@@ -23,6 +23,9 @@ const SEARCH: &[(&str, bool)] = &[
     ("order_by", false),
 ];
 
+/// The method that only some nodes have.
+pub(crate) const FLUSH: &str = "unsafe_flush_mempool";
+
 /// The methods there are.
 pub(crate) const METHODS: &[Method] = &[
     method("health", &[]),
@@ -91,6 +94,7 @@ pub(crate) const METHODS: &[Method] = &[
             ("waitTime", false),
         ],
     ),
+    method(FLUSH, &[]),
 ];
 
 const fn method(name: &'static str, parameters: &'static [(&'static str, bool)]) -> Method {

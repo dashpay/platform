@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::{halt, settle, Act, Env, Event, Locked, Machine, Output, SignRequest, Step, Stop};
+use super::{halt, settle, Act, Env, EventKind, Locked, Machine, Output, SignRequest, Step, Stop};
 use crate::proto::types::VoteExtension;
 use crate::{BlockId, ConsensusError, Message, Time, Vote, VoteType, SECOND};
 
@@ -29,7 +29,12 @@ impl Machine {
         // The next round is followed too, so that votes for it can skip this one.
         self.votes.set_round(round + 1, &self.chain.validators);
         self.state.triggered_precommit_wait = false;
-        self.event(Event::NewRound(height, round));
+        let index = self.chain.proposer_index(round)?;
+        let proposer = self.chain.validators.validators.get(index);
+        self.event(EventKind::NewRound {
+            pro_tx_hash: proposer.map_or([0; 32], |proposer| proposer.pro_tx_hash),
+            index,
+        });
         if self.state.commit.is_some() {
             self.publish_step();
             self.publish_valid_block();
@@ -231,8 +236,7 @@ impl Machine {
         let Some(block_id) = self.votes.prevote_majority(round).cloned() else {
             return self.sign_vote(env, VoteType::Precommit, BlockId::default());
         };
-        let height = self.state.height;
-        self.event(Event::Polka(height, self.state.round));
+        self.event(EventKind::Polka);
         if self.votes.last_majority_round() < Some(round) {
             return Err(halt("prevotes agreed in a round that is not followed"));
         }
@@ -266,11 +270,11 @@ impl Machine {
         });
         if is_locked {
             self.state.locked_round = round;
-            self.event(Event::Relock(height, self.state.round));
+            self.event(EventKind::Relock);
             return self.sign_vote(env, VoteType::Precommit, block_id);
         }
         self.state.locked_round = self.state.round;
-        self.event(Event::Lock(height, self.state.round));
+        self.event(EventKind::Lock);
         self.sign_vote(env, VoteType::Precommit, block_id)?;
         if self.update_valid_block(env)? {
             self.publish_valid_block();

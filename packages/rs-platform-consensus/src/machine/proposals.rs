@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::{Act, Env, Event, Machine, Output, Peer, SignRequest, Step, Stop};
+use super::{Act, Env, EventKind, Machine, Output, Peer, SignRequest, Step, Stop};
 use crate::{Block, ConsensusError, Message, Part, Proposal, Time};
 
 fn refused(reason: &'static str) -> Stop {
@@ -208,13 +208,14 @@ impl Machine {
                 self.state.drop_proposal();
             }
         }
+        let block_id = block.id.clone();
         self.state.proposal_block = Some(Arc::new(block));
         if self.state.commit.is_some() {
             if let Some(commit) = self.select_parked_commit(env)? {
                 return self.add_commit(env, &commit, from);
             }
         }
-        self.event(Event::CompleteProposal(height, self.state.round));
+        self.event(EventKind::CompleteProposal(block_id));
         Ok(())
     }
 

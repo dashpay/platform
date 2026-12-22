@@ -20,6 +20,8 @@ use rand::rngs::StdRng;
 use rand::seq::IteratorRandom;
 use rand::SeedableRng;
 
+pub use self::peer::PeerRound;
+
 use self::peer::PeerState;
 use crate::store::Store;
 
@@ -440,6 +442,7 @@ impl Gossip {
             Output::NewValidBlock {
                 height,
                 round,
+                step: _,
                 part_set_header,
                 parts,
                 is_commit,
@@ -538,12 +541,11 @@ impl Gossip {
         self.peers.iter().map(describe).collect()
     }
 
-    /// The height, round and step the peers say they are in.
-    pub fn peer_rounds(&self) -> impl Iterator<Item = (&str, i64, i32, u32)> {
-        self.peers.iter().map(|(id, peer)| {
-            let at = &peer.at;
-            (id.as_str(), at.height, at.round, at.step)
-        })
+    /// The peers' node IDs and masternodes, with what they are thought to have.
+    pub fn peers(&self) -> impl Iterator<Item = (&str, &[u8], &PeerRound)> {
+        self.peers
+            .iter()
+            .map(|(id, peer)| (id.as_str(), peer.pro_tx_hash.as_slice(), &peer.at))
     }
 }
 

@@ -33,9 +33,10 @@ use tower::ServiceExt;
 use tracing::{debug, warn};
 
 use crate::calls::{write, AppVersion, Calls, Queries, Room, RpcError, Written, MAX_QUERY};
-use crate::events::{Announcer, Notice, UNTOLD};
+use crate::event_log::{EventLog, EventLogSettings};
+use crate::events::{Announcer, Listeners, Notice};
 use crate::index::Index;
-use crate::params::{find, Params};
+use crate::params::{find, Method, Params, FLUSH};
 use crate::query::Query;
 use crate::stream::Lenient;
 
@@ -66,6 +67,10 @@ pub struct RpcSettings {
     /// How long a client waits for the check of a transaction. Without this it waits for as long
     /// as the check takes.
     pub check_time: Option<Duration>,
+    /// How much of what happened to keep for clients that ask later, if anything.
+    pub event_log: Option<EventLogSettings>,
+    /// Whether clients may drop all transactions that wait.
+    pub is_unsafe: bool,
 }
 
 impl Default for RpcSettings {
@@ -75,6 +80,11 @@ impl Default for RpcSettings {
             max_listeners: 100,
             max_body: 1_000_000,
             check_time: Some(Duration::from_secs(1)),
+            event_log: Some(EventLogSettings {
+                window: Duration::from_secs(30),
+                max_items: 0,
+            }),
+            is_unsafe: false,
         }
     }
 }
@@ -108,6 +118,7 @@ struct Server {
     listeners: Arc<Semaphore>,
     max_listeners: usize,
     max_body: usize,
+    is_unsafe: bool,
 }
 
 /// The place of a connection among those there can be.
@@ -131,11 +142,17 @@ pub fn serve(parts: RpcParts, listener: TcpListener) -> impl Future<Output = io:
     let height = node.height();
     let index = Index::new(database);
     let (notices, _) = broadcast::channel(MAX_NOTICES);
+    let log = settings.event_log.map(EventLog::new).map(Arc::new);
+    let listeners = Listeners {
+        subscribers: notices.clone(),
+        log: log.clone(),
+    };
+    let told = listeners.clone().follow(node.news());
     let announcer = Announcer {
         store: node.store().clone(),
         index: index.clone(),
         bls: bls.clone(),
-        subscribers: notices.clone(),
+        listeners,
         start: *height.borrow(),
     };
     let (open, closing) = watch::channel(());
@@ -149,6 +166,7 @@ pub fn serve(parts: RpcParts, listener: TcpListener) -> impl Future<Output = io:
             pro_tx_hash,
             bls,
             index,
+            log,
             check_time: settings.check_time,
             room: Room::default(),
         }),
@@ -156,6 +174,7 @@ pub fn serve(parts: RpcParts, listener: TcpListener) -> impl Future<Output = io:
         listeners: Arc::new(Semaphore::new(settings.max_listeners)),
         max_listeners: settings.max_listeners,
         max_body: settings.max_body,
+        is_unsafe: settings.is_unsafe,
     };
     let routes = Router::new()
         .route("/", post(answer_requests).get(say_hello))
@@ -171,7 +190,14 @@ pub fn serve(parts: RpcParts, listener: TcpListener) -> impl Future<Output = io:
         spawn_blocking(move || older.run_older(&runtime, blocks));
         let runtime = Handle::current();
         spawn_blocking(move || announcer.run(&runtime, height));
-        accept(listener, routes, settings.max_connections).await
+        let told = async {
+            told.await;
+            pending().await
+        };
+        tokio::select! {
+            result = accept(listener, routes, settings.max_connections) => result,
+            result = told => result,
+        }
     }
 }
 
@@ -234,7 +260,7 @@ async fn answer_url(
     Path(name): Path<String>,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let Some(method) = find(&name) else {
+    let Some(method) = server.find(&name) else {
         return (StatusCode::NOT_FOUND, "404 page not found\n").into_response();
     };
     let params = match Params::from_url(method, &query.unwrap_or_default()) {
@@ -292,8 +318,13 @@ fn read_request(value: Value) -> Result<Request, String> {
 }
 
 impl Server {
+    fn find(&self, name: &str) -> Option<&'static Method> {
+        find(name).filter(|_| self.is_unsafe || name != FLUSH)
+    }
+
     async fn call(&self, request: Request) -> Written {
-        let method = find(&request.method).ok_or_else(|| RpcError::no_method(&request.method))?;
+        let method = self.find(&request.method);
+        let method = method.ok_or_else(|| RpcError::no_method(&request.method))?;
         let params = Params::from_json(method, request.params)?;
         self.calls.call(method.name, params).await
     }
@@ -565,11 +596,6 @@ fn change(subscriptions: &mut Vec<Subscription>, request: &Request) -> Result<Va
             }
             let query = Query::parse(text)
                 .map_err(|error| RpcError::internal(format!("failed to parse query: {error}")))?;
-            if let Some(name) = UNTOLD.iter().find(|name| query.asks_for("tm.event", name)) {
-                return Err(RpcError::internal(format!(
-                    "this node does not tell of {name}"
-                )));
-            }
             if subscriptions.iter().any(|one| one.query == query) {
                 return Err(RpcError::internal("already subscribed"));
             }

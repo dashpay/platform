@@ -345,6 +345,11 @@ impl VoteSet {
         self.power >= self.threshold
     }
 
+    /// The power that voted, and all there is.
+    pub fn power(&self) -> (i64, i64) {
+        (self.power, self.total)
+    }
+
     /// Whether every validator voted.
     pub fn is_full(&self) -> bool {
         self.power == self.total

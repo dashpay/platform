@@ -18,7 +18,7 @@ use platform_consensus_p2p::{
 use platform_consensus_safety::QuorumSigner;
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
-use tokio::sync::{mpsc, oneshot, watch, Notify};
+use tokio::sync::{broadcast, mpsc, oneshot, watch, Notify};
 use tokio::time::{interval, sleep, MissedTickBehavior};
 use tracing::{debug, info, warn};
 
@@ -29,14 +29,15 @@ use crate::engine::{run_engine, run_liveness, StepDone};
 use crate::evidence::Verdict;
 use crate::follower::{ApplyError, Follower};
 use crate::gossip::{
-    Fault, Gossip, GossipSettings, View, Wire, DATA_CHANNEL, STATE_CHANNEL, VOTE_CHANNEL,
-    VOTE_SET_CHANNEL,
+    Fault, Gossip, GossipSettings, PeerRound, View, Wire, DATA_CHANNEL, STATE_CHANNEL,
+    VOTE_CHANNEL, VOTE_SET_CHANNEL,
 };
 use crate::host::Validator;
 use crate::inbox::{Inbox, Item};
 use crate::log::LogStore;
 use crate::mempool::{Checker, Mempool, MempoolSettings};
 use crate::neighbours::neighbours;
+use crate::news::{News, Newsroom};
 use crate::node::{Node, NodeError, Parts};
 use crate::services::{
     address_channel, evidence_channel, run_addresses, run_evidence, run_transactions,
@@ -120,6 +121,19 @@ pub struct NodeHandle {
     blocks: Arc<Mutex<BlockSync>>,
     inbox: Arc<Inbox>,
     transactions: TransactionGate,
+    news: Newsroom,
+    questions: mpsc::Sender<oneshot::Sender<Vec<PeerReport>>>,
+}
+
+/// What this node knows of a peer.
+#[derive(Debug, Clone)]
+pub struct PeerReport {
+    /// The peer's node ID.
+    pub id: String,
+    /// Its masternode, or nothing.
+    pub pro_tx_hash: Vec<u8>,
+    /// Where it is, and what it has there.
+    pub at: PeerRound,
 }
 
 impl NodeHandle {
@@ -136,6 +150,20 @@ impl NodeHandle {
     /// What the state machine has, once the node takes part.
     pub fn view(&self) -> watch::Receiver<Option<Arc<View>>> {
         self.view.clone()
+    }
+
+    /// What happens from now on. It lags when it is not read.
+    pub fn news(&self) -> broadcast::Receiver<News> {
+        self.news.subscribe()
+    }
+
+    /// What the peers have, or nothing when the node stops.
+    pub async fn peers(&self) -> Vec<PeerReport> {
+        let (sender, answer) = oneshot::channel();
+        if self.questions.send(sender).await.is_err() {
+            return Vec::new();
+        }
+        answer.await.unwrap_or_default()
     }
 
     /// The last height whose block and state are stored.
@@ -264,7 +292,11 @@ pub fn start(
         None,
         stopwatch.now(),
     )));
+    let news = Newsroom::default();
+    let (questions, asked) = mpsc::channel(1);
     let handle = NodeHandle {
+        news: news.clone(),
+        questions,
         router: router.clone(),
         store: store.clone(),
         view,
@@ -294,12 +326,13 @@ pub fn start(
         peers: BTreeMap::new(),
         own,
         quorum: None,
+        news: news.clone(),
         view: view_sender,
         stored: height_sender.clone(),
         stopwatch,
     };
     let block_task = run_block_sync(blocks.clone(), block_events, stopwatch);
-    let gossip_task = gossip.run(consensus_events, step_events);
+    let gossip_task = gossip.run(consensus_events, step_events, asked);
 
     let running = async move {
         let _closer = CloseOnDrop(inbox.clone());
@@ -309,20 +342,38 @@ pub fn start(
         engine
             .spawn(move || {
                 let place = (database.clone(), bls.clone());
+                let is_middle = matches!(origin, Origin::Middle { .. });
+                if is_middle {
+                    news.tell(News::StateSync {
+                        is_complete: false,
+                        height: genesis.chain.initial_height,
+                    });
+                }
                 let begun = origin.begin(&runtime, place, &genesis, start_events, &inbox);
                 let result = begun.and_then(|follower| {
                     let Some(follower) = follower else {
                         return Ok(());
                     };
                     let next = follower.chain().next_height();
-                    height_sender.send_replace(follower.chain().last_height);
+                    let height = follower.chain().last_height;
+                    if is_middle {
+                        news.tell(News::StateSync {
+                            is_complete: true,
+                            height,
+                        });
+                        news.tell(News::BlockSync {
+                            is_complete: false,
+                            height,
+                        });
+                    }
+                    height_sender.send_replace(height);
                     lock(&blocks).begin(next, stopwatch.now());
                     let patience = patience(&follower, own, has_peers);
                     let app = catch_up(
                         follower,
                         &blocks,
                         &inbox,
-                        &height_sender,
+                        (&height_sender, &news),
                         stopwatch,
                         patience,
                     )?;
@@ -340,6 +391,10 @@ pub fn start(
                         clock: Box::new(clock),
                     })?;
                     info!(height = node.machine().state().height, "taking part");
+                    news.tell(News::BlockSync {
+                        is_complete: true,
+                        height: node.machine().chain().last_height,
+                    });
                     let liveness = own.zip(signer).map(|(own, signer)| {
                         let (tasks, receiver) = std::sync::mpsc::channel();
                         let inbox = inbox.clone();
@@ -492,7 +547,7 @@ fn catch_up(
     mut follower: Follower,
     blocks: &Mutex<BlockSync>,
     inbox: &Inbox,
-    stored: &watch::Sender<i64>,
+    (stored, news): (&watch::Sender<i64>, &Newsroom),
     stopwatch: Stopwatch,
     patience: Option<i64>,
 ) -> Result<Option<Box<dyn Application>>, NodeError> {
@@ -535,6 +590,7 @@ fn catch_up(
                     info!(height, "catching up");
                 }
                 stored.send_replace(height);
+                news.tell_of_evidence(follower.take_validated());
                 lock(blocks).applied(stopwatch.now());
             }
             Err(ApplyError::Refused(error)) => {
@@ -627,6 +683,7 @@ struct ConsensusTask {
     own: Option<[u8; 32]>,
     /// The quorum whose members this node looks for.
     quorum: Option<[u8; 32]>,
+    news: Newsroom,
     view: watch::Sender<Option<Arc<View>>>,
     stored: watch::Sender<i64>,
     /// The height the node is at, and who wants to hear of a new one.
@@ -685,6 +742,7 @@ impl ConsensusTask {
         mut self,
         mut events: mpsc::Receiver<Event>,
         mut steps: mpsc::UnboundedReceiver<StepDone>,
+        mut asked: mpsc::Receiver<oneshot::Sender<Vec<PeerReport>>>,
     ) -> io::Result<()> {
         let mut ticks = interval(Duration::from_millis(10));
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -692,14 +750,29 @@ impl ConsensusTask {
             tokio::select! {
                 // What this node did goes first: peers should hear of it before it is old.
                 biased;
-                Some(step) = steps.recv() => self.follow(&step)?,
+                Some(step) = steps.recv() => self.follow(step)?,
                 event = events.recv() => match event {
                     Some(event) => self.handle(event),
                     None => return Ok(()),
                 },
                 _ = ticks.tick() => self.tick()?,
+                Some(answer) = asked.recv() => {
+                    // Whoever asked can go meanwhile.
+                    let _ = answer.send(self.report());
+                }
             }
         }
+    }
+
+    fn report(&self) -> Vec<PeerReport> {
+        let peers = self.gossip.peers();
+        peers
+            .map(|(id, pro_tx_hash, at)| PeerReport {
+                id: id.to_string(),
+                pro_tx_hash: pro_tx_hash.to_vec(),
+                at: at.clone(),
+            })
+            .collect()
     }
 
     fn tick(&mut self) -> io::Result<()> {
@@ -708,7 +781,7 @@ impl ConsensusTask {
             .tick(clock(), now, &mut ConsensusPeers(&self.peers))
     }
 
-    fn follow(&mut self, step: &StepDone) -> io::Result<()> {
+    fn follow(&mut self, step: StepDone) -> io::Result<()> {
         self.gossip.follow(step.view.clone());
         for output in &step.outputs {
             if let Output::PeerError(blamed) = output {
@@ -727,6 +800,8 @@ impl ConsensusTask {
             self.stored.send_replace(step.view.chain.last_height);
             self.decided.notify_one();
         }
+        self.news.tell(News::Step(Arc::new(step.outputs)));
+        self.news.tell_of_evidence(step.evidence);
         Ok(())
     }
 

@@ -322,6 +322,16 @@ impl Mempool {
         number.and_then(|number| state.remove(number)).is_some()
     }
 
+    /// Drops all transactions, and forgets what came lately.
+    pub fn clear(&self) {
+        let mut state = self.state();
+        while let Some(number) = state.waiting.keys().next().copied() {
+            state.remove(number);
+        }
+        state.known.clear();
+        state.known_order.clear();
+    }
+
     /// The limits.
     pub fn settings(&self) -> &MempoolSettings {
         &self.settings

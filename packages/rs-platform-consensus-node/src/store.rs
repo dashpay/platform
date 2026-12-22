@@ -313,7 +313,12 @@ impl Store {
 
     /// Stores what the application answered to a decided block. It is on disk when this returns.
     pub fn save_response(&self, height: i64, response: &ResponseProcessProposal) -> io::Result<()> {
-        let entry = Write::Put(key(RESPONSE, height), response.encode_to_vec());
+        // Tenderdash keeps the events of the transactions, but not those of the block itself.
+        let kept = ResponseProcessProposal {
+            events: Vec::new(),
+            ..response.clone()
+        };
+        let entry = Write::Put(key(RESPONSE, height), kept.encode_to_vec());
         self.database.write(vec![entry], true)
     }
 

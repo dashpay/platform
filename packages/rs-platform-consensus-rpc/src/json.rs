@@ -143,7 +143,7 @@ pub(crate) fn commit(commit: &Commit) -> Value {
     })
 }
 
-fn vote(vote: Option<&pb::Vote>) -> Value {
+pub(crate) fn vote(vote: Option<&pb::Vote>) -> Value {
     let Some(vote) = vote else {
         return Value::Null;
     };
@@ -338,6 +338,10 @@ pub(crate) fn validator(validator: &Validator) -> Value {
         .always("address", json!({"NodeID": "", "Hostname": "", "Port": 0}))
         .always("proposer_priority", "0")
         .done()
+}
+
+pub(crate) fn proposer(pro_tx_hash: &[u8; 32], index: usize) -> Value {
+    json!({"pro_tx_hash": hex(pro_tx_hash), "index": index})
 }
 
 pub(crate) fn validator_update(validators: &ValidatorSet) -> Value {

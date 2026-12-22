@@ -21,9 +21,11 @@ use tokio::task::spawn_blocking;
 use tokio::time::{sleep, timeout, Instant};
 use tracing::warn;
 
+use crate::dump::{peer_state, round_state, short_round_state};
+use crate::event_log::EventLog;
 use crate::index::{Index, Kind, Limit, Place};
 use crate::json;
-use crate::params::Params;
+use crate::params::{Params, FLUSH};
 use crate::query::Query;
 
 const DEFAULT_PER_PAGE: usize = 30;
@@ -130,6 +132,8 @@ pub(crate) struct Calls {
     pub(crate) pro_tx_hash: Option<[u8; 32]>,
     pub(crate) bls: Arc<dyn SignatureScheme>,
     pub(crate) index: Index,
+    /// What happened lately, on a node that keeps it.
+    pub(crate) log: Option<Arc<EventLog>>,
     /// How long to wait for the application to check a transaction, or for as long as it takes.
     pub(crate) check_time: Option<Duration>,
     pub(crate) room: Room,
@@ -211,6 +215,15 @@ impl Calls {
                 let gate = self.node.transactions();
                 let answer = gate.look_at(params.bytes("tx")?).await;
                 Ok(json::check(&answer.map_err(RpcError::internal)?))
+            }
+            "events" => match &self.log {
+                Some(log) => log.answer(&params).await,
+                None => Err(RpcError::internal("the event log is not enabled")),
+            },
+            "dump_consensus_state" => Ok(self.dump().await),
+            FLUSH => {
+                self.node.transactions().mempool().clear();
+                Ok(json!({}))
             }
             _ => {
                 let method = method.to_string();
@@ -312,6 +325,22 @@ impl Calls {
         )))
     }
 
+    async fn dump(&self) -> Value {
+        let peers = self.node.peers().await;
+        let known = self.node.router().addresses();
+        let peers: Vec<Value> = peers
+            .iter()
+            .filter_map(|peer| {
+                let address = known
+                    .iter()
+                    .find(|address| address.id.to_string() == peer.id)?;
+                Some(json!({"node_address": address.to_string(), "peer_state": peer_state(peer)}))
+            })
+            .collect();
+        let view = self.node.view().borrow().clone();
+        json!({"round_state": view.as_deref().map(round_state), "peers": peers})
+    }
+
     fn store(&self) -> &Store {
         self.node.store()
     }
@@ -408,11 +437,10 @@ impl Calls {
                     "consensus_params": json::params(&found.in_effect()),
                 }))
             }
-            "dump_consensus_state" => Ok(json!({
-                "round_state": self.round_state(),
-                "peers": [],
-            })),
-            "consensus_state" => Ok(json!({"round_state": self.short_round_state()})),
+            "consensus_state" => {
+                let view = self.node.view().borrow().clone();
+                Ok(json!({"round_state": view.as_deref().map(short_round_state)}))
+            }
             "unconfirmed_txs" => self.unconfirmed(params),
             "unconfirmed_tx" => {
                 let hash = params.hash("hash")?;
@@ -437,8 +465,6 @@ impl Calls {
                     "txs": null,
                 }))
             }
-            // Tenderdash has none either unless it is told to keep one.
-            "events" => Err(RpcError::internal("the event log is not enabled")),
             "abci_info" => self.app_info(),
             "abci_query" => self.query(params),
             _ => Err(RpcError::no_method(method)),
@@ -735,49 +761,6 @@ impl Calls {
         }))
     }
 
-    fn round_state(&self) -> Value {
-        let view = self.node.view().borrow().clone();
-        let Some(view) = view else {
-            return Value::Null;
-        };
-        let state = &view.state;
-        json!({
-            "height": state.height,
-            "round": state.round,
-            "step": state.step as u8,
-            "start_time": json::time(Some(&state.start_time.into())),
-            "validators": {
-                "validators": view
-                    .chain
-                    .validators
-                    .validators
-                    .iter()
-                    .map(json::validator)
-                    .collect::<Vec<_>>(),
-                "quorum_hash": json::hex(&view.chain.validators.quorum_hash),
-                "quorum_type": view.chain.validators.quorum_type,
-            },
-            "locked_round": state.locked_round,
-            "valid_round": state.valid_round,
-            "commit_round": state.commit_round,
-        })
-    }
-
-    fn short_round_state(&self) -> Value {
-        let view = self.node.view().borrow().clone();
-        let Some(view) = view else {
-            return Value::Null;
-        };
-        let state = &view.state;
-        let hash =
-            |block: Option<&Block>| block.map_or(String::new(), |block| json::hex(&block.id.hash));
-        json!({
-            "height/round/step": format!("{}/{}/{}", state.height, state.round, state.step as u8),
-            "start_time": json::time(Some(&state.start_time.into())),
-            "proposal_block_hash": hash(state.proposal_block.as_deref()),
-        })
-    }
-
     fn unconfirmed(&self, params: &Params) -> Answer {
         let mempool = self.node.transactions().mempool();
         let (total, bytes) = mempool.size();
@@ -799,7 +782,9 @@ impl Calls {
         let verdict = timeout(COMMIT_TIME, self.node.submit_evidence(evidence)).await;
         match verdict.ok().flatten() {
             None => Err(RpcError::internal("this node does not take part yet")),
-            Some(Verdict::Bad) => Err(RpcError::internal("failed to add evidence: it is bad")),
+            Some(Verdict::Bad(reason) | Verdict::Useless(reason)) => Err(RpcError::internal(
+                format!("failed to add evidence: {reason}"),
+            )),
             Some(_) => Ok(json!({"hash": hash})),
         }
     }

@@ -1,9 +1,9 @@
 //! Serves a node's chain as Tenderdash's JSON-RPC does: calls over HTTP by POST or by URL, and
 //! calls and event subscriptions over a WebSocket.
-//!
-//! Events of the rounds, the event log and the methods that Tenderdash calls unsafe are not there.
 
 mod calls;
+mod dump;
+mod event_log;
 mod events;
 mod index;
 mod json;
@@ -14,5 +14,6 @@ mod server;
 mod stream;
 
 pub use calls::{AppVersion, Queries};
+pub use event_log::EventLogSettings;
 pub use metrics::serve_metrics;
 pub use server::{serve, RpcParts, RpcSettings};

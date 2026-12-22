@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use platform_consensus::machine::Halt;
+use platform_consensus::proto::types::DuplicateVoteEvidence;
 use platform_consensus::{ChainState, ConsensusError, PartSet, SignatureScheme, VerifiedBlock};
 
 use crate::app::{Application, Genesis};
@@ -58,6 +59,11 @@ impl Follower {
     /// The blocks.
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    /// The evidence that proved to be good since the last time.
+    pub(crate) fn take_validated(&mut self) -> Vec<DuplicateVoteEvidence> {
+        self.evidence.take_validated()
     }
 
     /// Checks the next block and the commit for it, and has the application run it.

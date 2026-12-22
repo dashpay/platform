@@ -11,9 +11,9 @@ and consensus parameter hashes, the hashes the quorum signed, and the proposer o
 refuses, with no false rejections.
 
 **Steps:** the fraction of made-up runs in which the engine's state machine and Tenderdash's do the same after every
-input: the requests to the application, the signer and the stores, the messages and timeouts, and the state with all its
-votes. The runs mix what an honest network sends with forged and damaged messages, votes for several blocks, refused
-proposals, new validators and parameters, and silent proposers.
+input: the requests to the application, the signer and the stores, the messages and timeouts, the events for
+subscribers, and the state with all its votes. The runs mix what an honest network sends with forged and damaged
+messages, votes for several blocks, refused proposals, new validators and parameters, and silent proposers.
 
 **Logs:** the fraction of heights that a released Tenderdash node followed, on a real network, and that the engine's state
 machine decides alike when it gets the messages and timeouts of that node's write-ahead log one by one: the same block in

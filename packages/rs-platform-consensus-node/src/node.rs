@@ -293,7 +293,7 @@ impl Node {
     ) -> Result<Verdict, NodeError> {
         self.host
             .evidence
-            .judge(evidence)
+            .take(evidence)
             .map_err(|error| NodeError(Halt(format!("the evidence: {error}"))))
     }
 

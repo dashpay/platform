@@ -69,19 +69,29 @@ struct Answer {
 
 /// The height and round a peer is in, and what it has there.
 #[derive(Debug, Clone)]
-pub(super) struct PeerRound {
-    pub(super) height: i64,
-    pub(super) round: i32,
-    pub(super) step: u32,
-    pub(super) has_proposal: bool,
-    pub(super) part_set_header: PartSetHeader,
-    pub(super) parts: Option<BitArray>,
+pub struct PeerRound {
+    /// The height, or 0 before the peer told of it.
+    pub height: i64,
+    /// The round, or -1.
+    pub round: i32,
+    /// The step, by its number.
+    pub step: u32,
+    /// Whether it has the round's proposal.
+    pub has_proposal: bool,
+    /// The parts of the round's block.
+    pub part_set_header: PartSetHeader,
+    /// Those it has.
+    pub parts: Option<BitArray>,
     /// The round whose prevotes the proposal refers to, or -1.
-    pub(super) pol_round: i32,
-    pol: Option<BitArray>,
-    prevotes: Option<BitArray>,
-    precommits: Option<BitArray>,
-    pub(super) has_commit: bool,
+    pub pol_round: i32,
+    /// Which of those prevotes it has.
+    pub pol: Option<BitArray>,
+    /// Which of the round's prevotes it has.
+    pub prevotes: Option<BitArray>,
+    /// Which of the round's precommits it has.
+    pub precommits: Option<BitArray>,
+    /// Whether it has the commit of its height.
+    pub has_commit: bool,
 }
 
 /// A connected peer.
