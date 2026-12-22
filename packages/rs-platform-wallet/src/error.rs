@@ -1132,6 +1132,14 @@ pub enum PlatformWalletError {
         active_from: u32,
     },
 
+    /// Platform's rules for the keys of a new identity, at the protocol version the network
+    /// runs, refuse these keys: a key type the network does not admit yet, or a key structure
+    /// its check refuses. The message names the version and Platform's reason. Refused before
+    /// anything is funded or sent, so nothing was charged. A retry of the same keys meets the
+    /// same refusal: the host registers another set.
+    #[error("{0}")]
+    NewIdentityKeysRefused(String),
+
     /// The keys of a new identity include the classical DashPay pair (`key_ids`): an
     /// `ECDSA_SECP256K1` ENCRYPTION or DECRYPTION key bound to DashPay's `contactRequest`
     /// documents, which a new identity no longer registers where the network has the key
@@ -2143,6 +2151,7 @@ impl PlatformWalletError {
             | Self::NetworkProtocolVersionUnsupported { .. }
             | Self::IdentityKeysNeedNewerSdkVersion { .. }
             | Self::NewIdentityClassicalDashPayKeys { .. }
+            | Self::NewIdentityKeysRefused(_)
             | Self::IdentityFundingBelowMinimum { .. }
             | Self::WalletRemovedBeforeKeysStored(_)
             | Self::P2pqkhAddressStorageUnsupported
@@ -2476,6 +2485,7 @@ impl PlatformWalletError {
                 | Self::NetworkProtocolVersionUnsupported { .. }
                 | Self::IdentityKeysNeedNewerSdkVersion { .. }
                 | Self::NewIdentityClassicalDashPayKeys { .. }
+                | Self::NewIdentityKeysRefused(_)
                 | Self::IdentityFundingBelowMinimum { .. }
                 | Self::WalletRemovedBeforeKeysStored(_)
                 // A storage backend to change.

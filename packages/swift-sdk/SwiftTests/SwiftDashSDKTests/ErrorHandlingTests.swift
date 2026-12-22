@@ -396,7 +396,7 @@ final class ErrorHandlingTests: XCTestCase {
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
         var known: Set<Int> = [29, 31, 89, 90, 91, 92, 93, 94, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107]
-        known.formUnion(110...116)
+        known.formUnion(110...117)
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
@@ -1029,6 +1029,23 @@ final class ErrorHandlingTests: XCTestCase {
             return XCTFail("lost typed pinned-SDK error")
         }
         XCTAssertEqual(message, detail)
+    }
+
+    /// A new identity's keys that Platform's rules refuse have their own code
+    /// and typed case, apart from the catch-all (99) they came under before.
+    func testShouldReportRefusedNewIdentityKeysByTheirOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_NEW_IDENTITY_KEYS_REFUSED
+        )
+        XCTAssertEqual(code, .errorNewIdentityKeysRefused)
+        XCTAssertEqual(code.rawValue, 117)
+        let detail = "Platform at protocol version 16 would refuse these identity keys"
+        let error = PlatformWalletError(code: code, message: detail)
+        guard case .newIdentityKeysRefused(let message, _) = error else {
+            return XCTFail("lost typed refused-keys error")
+        }
+        XCTAssertEqual(message, detail)
+        XCTAssertEqual(error.resultCode, .errorNewIdentityKeysRefused)
     }
 
     /// A public contact request whose outcome is unconfirmed holds the pair by

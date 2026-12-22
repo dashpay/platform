@@ -557,6 +557,11 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// Refused before anything was signed: nothing was sent. The message is
     /// JSON (`feeCredits`, `maxFeeCredits`); the typed case decodes it.
     case errorAddressFeeAboveLimit = 116
+    /// Platform's rules for the keys of a new identity, at the protocol
+    /// version the network runs, refuse the keys given. Refused before
+    /// anything was funded or sent. Not retryable with the same keys. The
+    /// message names the version and Platform's reason.
+    case errorNewIdentityKeysRefused = 117
 
     init(ffi: PlatformWalletFFIResultCode) {
         switch ffi {
@@ -764,6 +769,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorIdentityKeysNotDerivedAtSlot
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ADDRESS_FEE_ABOVE_LIMIT:
             self = .errorAddressFeeAboveLimit
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_NEW_IDENTITY_KEYS_REFUSED:
+            self = .errorNewIdentityKeysRefused
         default:
             self = .errorUnknown
         }
@@ -1195,6 +1202,12 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// was signed or sent. Show `feeCredits` and, once the user accepts it,
     /// send again with it as the limit.
     case addressFeeAboveLimit(feeCredits: UInt64, maxFeeCredits: UInt64, payment: PlatformPaymentClass? = nil)
+    /// Platform's rules for the keys of a new identity, at the protocol
+    /// version the network runs, refuse the keys given (code 117): a key type
+    /// the network does not admit yet, or a key structure its check refuses.
+    /// Nothing was funded or sent. The same keys meet the same refusal;
+    /// register another set. The message names the version and the reason.
+    case newIdentityKeysRefused(String, payment: PlatformPaymentClass? = nil)
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than
     /// the one the tracked lock recorded when it was built. Nothing was
@@ -1738,6 +1751,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .assetLockRegistrationSlotMismatch(_, _, _, let payment),
              .identityKeysNotDerivedAtSlot(_, _, _, let payment),
              .addressFeeAboveLimit(_, _, let payment),
+             .newIdentityKeysRefused(_, let payment),
              .assetLockRecipientMismatch(_, let payment),
              .assetLockNotChainLocked(_, let payment),
              .invitationKeysAlreadyRegistered(_, _, let payment),
@@ -1873,6 +1887,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .assetLockRegistrationSlotMismatch: return .errorAssetLockRegistrationSlotMismatch
         case .identityKeysNotDerivedAtSlot: return .errorIdentityKeysNotDerivedAtSlot
         case .addressFeeAboveLimit: return .errorAddressFeeAboveLimit
+        case .newIdentityKeysRefused: return .errorNewIdentityKeysRefused
         case .assetLockRecipientMismatch: return .errorAssetLockRecipientMismatch
         case .assetLockRecipientUnknown: return .errorAssetLockRecipientUnknown
         case .assetLockConsumptionUnknown: return .errorAssetLockConsumptionUnknown
@@ -1968,6 +1983,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .privateContactRequestPending(let m, _), .privateContactPaymentsNotRestored(let m, _),
              .privateContactRecoveryUnsupported(let m, _),
              .privateContactStoreNotRead(let m, _), .sdkPinnedBelowProtocolVersion(let m, _),
+             .newIdentityKeysRefused(let m, _),
              .publicContactRequestUnconfirmed(let m, _), .shieldedPlanChanged(let m, _),
              .shieldedSpendTooManyNotes(let m, _), .shieldedWithdrawalAmountOutOfRange(let m, _),
              .networkProtocolVersionUnsupported(let m, _),
@@ -2258,6 +2274,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
             } else {
                 self = .unknown(detail, payment: payment)
             }
+        case .errorNewIdentityKeysRefused:
+            self = .newIdentityKeysRefused(detail, payment: payment)
         case .errorAssetLockRecipientMismatch:
             self = .assetLockRecipientMismatch(detail, payment: payment)
         case .errorAssetLockNotChainLocked:
