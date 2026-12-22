@@ -95,7 +95,7 @@ use {
     dash_sdk::platform::key_exchange::{
         key_exchange_initiator_keys, key_exchange_recipient_key, open_key_exchange_with_secret,
         prepare_key_exchange_in_row_with, KeyExchangeEntry, KeyExchangeError, KeyExchangeProvedAt,
-        KeyExchangeRecipientKeyRead, ProvedKey,
+        KeyExchangeRecipientKeyRead, KeyExchangeSigningCutOff, ProvedKey,
     },
     dash_sdk::platform::Fetch,
     dpp::dashcore::key::rand::rngs::StdRng,
@@ -256,6 +256,10 @@ pub(crate) trait KeyExchangeWriteSource: Send + Sync {
     async fn bucket_counts(
         &self,
     ) -> Result<([u64; KEY_EXCHANGE_BUCKETS], KeyExchangeProvedAt), PlatformWalletError>;
+
+    /// When a P-384 signature stopped proving who wrote an exchange, as the network proves it
+    /// now (`Sdk::fetch_key_exchange_signing_cut_off`).
+    async fn signing_cut_off(&self) -> Result<KeyExchangeSigningCutOff, PlatformWalletError>;
 }
 
 #[cfg(feature = "shielded")]
@@ -288,6 +292,10 @@ impl KeyExchangeWriteSource for dash_sdk::Sdk {
                 time_ms: counted.proved_at_time_ms,
             },
         ))
+    }
+
+    async fn signing_cut_off(&self) -> Result<KeyExchangeSigningCutOff, PlatformWalletError> {
+        Ok(self.fetch_key_exchange_signing_cut_off().await?)
     }
 }
 
@@ -813,6 +821,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     ///
     /// | Error | Class |
     /// | --- | --- |
+    /// | [`PlatformWalletError::KeyExchangeSigningTurnedOff`] | final: the network turned ECDSA P-384 off, and no reader accepts an exchange appended after that |
     /// | [`PlatformWalletError::KeyExchangeRecipientNotFound`] | final: the recipient is proved absent |
     /// | [`PlatformWalletError::KeyExchangeRecipientKeyMissing`] | final: every key of it was read at one block, and none takes an exchange |
     /// | [`PlatformWalletError::KeyExchangeSigningKeyMissing`] | the writer holds no key that signs exchanges: it adds one first |
@@ -840,6 +849,16 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         C: KeyExchangeWriterCryptoProvider + Sync,
     {
         let initiator_id = initiator.id();
+        // Read first: once ECDSA P-384 is off, nothing else about the send matters. A switch
+        // that goes off after this read is not seen, so this narrows the time in which an
+        // exchange is paid for and refused by every reader, and cannot close it.
+        let cut_off = source
+            .signing_cut_off()
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        if let Some(off_since_ms) = cut_off.off_since_ms() {
+            return Err(PlatformWalletError::KeyExchangeSigningTurnedOff { off_since_ms });
+        }
         let (recipient_key, recipient_proved_at) = match source
             .recipient_key(*recipient_id, now())
             .await
@@ -1044,7 +1063,8 @@ fn not_sealed(refusal: KeyExchangeError) -> PlatformWalletError {
         | KeyExchangeError::OtherRecipientKey { .. }
         | KeyExchangeError::IdentityNotFound(_)
         | KeyExchangeError::KeyNotRead { .. }
-        | KeyExchangeError::InvalidRow(_)) => {
+        | KeyExchangeError::InvalidRow(_)
+        | KeyExchangeError::SignedAfterCutOff { .. }) => {
             PlatformWalletError::KeyExchangeNotSealed(refusal.to_string())
         }
     }

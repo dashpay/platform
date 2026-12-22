@@ -2,6 +2,7 @@
 //! prepared and sealed by the SDK, signed by a seed-free signer that holds the test's keys,
 //! then read back by the wallet's own reader from the canned buckets.
 
+use dash_sdk::platform::emergency_switches::EmergencySwitchStatus;
 use dash_sdk::platform::key_exchange::{KeyExchangeProvedAt, KeyExchangeRecipientKeyRead};
 use platform_encryption::{key_exchange_bucket, key_exchange_recovery, KEY_EXCHANGE_RECOVERY_LEN};
 
@@ -242,6 +243,8 @@ struct WriteSource {
     first_counted_at: Mutex<Option<KeyExchangeProvedAt>>,
     /// Every read fails, as a node that does not answer fails it.
     failing: bool,
+    /// The status of the `KeyTypeEcdsaP384` switch: not off unless a test turns it off.
+    ecdsa_p384_switch: EmergencySwitchStatus,
 }
 
 impl WriteSource {
@@ -259,6 +262,7 @@ impl WriteSource {
             counted_at: PROVED_AT,
             first_counted_at: Mutex::new(None),
             failing: false,
+            ecdsa_p384_switch: EmergencySwitchStatus::default(),
         }
     }
 
@@ -329,6 +333,16 @@ impl KeyExchangeWriteSource for WriteSource {
             return Err(not_answered());
         }
         Ok(self.recipient.clone())
+    }
+
+    async fn signing_cut_off(&self) -> Result<KeyExchangeSigningCutOff, PlatformWalletError> {
+        if self.failing {
+            return Err(not_answered());
+        }
+        Ok(KeyExchangeSigningCutOff::new(
+            &self.ecdsa_p384_switch,
+            PROVED_AT.height,
+        ))
     }
 }
 
@@ -831,6 +845,41 @@ async fn should_refuse_a_send_while_an_exchange_for_the_pair_is_paid_and_unconfi
         .await
         .expect("nothing to carol is pending");
     assert_eq!(crypto.signatures(), 0);
+}
+
+/// Once the network turns ECDSA P-384 off, a send is refused before anything is signed or
+/// paid, whatever the recipient's keys show: every reader refuses an exchange appended from
+/// then on. It is final. A pause of the switch stops no send.
+#[tokio::test]
+async fn should_refuse_a_send_once_ecdsa_p384_is_off_and_not_during_a_pause() {
+    let alice = Party::new(0xA0, &[(5, 0x45)]);
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let (wallet, _) = wallet_of(&[&alice]).await;
+    let crypto = WriterCrypto::of(&[&alice]);
+    let off_since_ms = PROVED_AT.time_ms - 1;
+
+    let mut off = WriteSource::new(&alice, &bob, 5);
+    off.ecdsa_p384_switch = ecdsa_p384_off_since(off_since_ms);
+    let refusal = refused(&wallet, &off, &crypto, &alice, &bob).await;
+    assert!(
+        matches!(
+            refusal,
+            PlatformWalletError::KeyExchangeSigningTurnedOff { off_since_ms: since }
+                if since == off_since_ms
+        ),
+        "{refusal:?}"
+    );
+    assert!(!refusal.is_retryable());
+    assert_eq!(crypto.signatures(), 0, "nothing was signed");
+
+    let mut paused = WriteSource::new(&alice, &bob, 5);
+    paused.ecdsa_p384_switch = EmergencySwitchStatus::default()
+        .advance(1, 4, off_since_ms, dpp::version::PlatformVersion::latest())
+        .expect("advances");
+    assert!(paused.ecdsa_p384_switch.is_paused_at(PROVED_AT.time_ms));
+    seal(&wallet, &paused, &crypto, &alice, &bob)
+        .await
+        .expect("a pause stops no send");
 }
 
 /// What stops a send before anything is paid, each with its class. Only a proof of the
@@ -1391,6 +1440,10 @@ impl KeyExchangeSource for WhileKeysAreRead<'_> {
         }
         self.inner.identity_keys(id, key_ids).await
     }
+
+    async fn signing_cut_off(&self) -> Result<KeyExchangeSigningCutOff, PlatformWalletError> {
+        self.inner.signing_cut_off().await
+    }
 }
 
 /// The whole decision is made on one book. A writer removed and loaded again has another
@@ -1832,6 +1885,10 @@ mod whole_send {
         ) -> Result<ProvedKeys, PlatformWalletError> {
             self.0.lock().await.identity_keys(id, key_ids).await
         }
+
+        async fn signing_cut_off(&self) -> Result<KeyExchangeSigningCutOff, PlatformWalletError> {
+            self.0.lock().await.signing_cut_off().await
+        }
     }
 
     /// A wallet holding `writer` at identity index 0, bound to a shielded store under `dir`
@@ -2026,6 +2083,10 @@ mod whole_send {
                     time_ms: crate::util::now_ms(),
                 },
             ))
+        }
+
+        async fn signing_cut_off(&self) -> Result<KeyExchangeSigningCutOff, PlatformWalletError> {
+            self.reads.signing_cut_off().await
         }
     }
 

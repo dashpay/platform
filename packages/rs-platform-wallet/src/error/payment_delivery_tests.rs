@@ -20,7 +20,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 175;
+const VARIANT_COUNT: usize = 176;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -200,6 +200,7 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::AssetLockRegistrationSlotMismatch { .. } => 172,
         E::IdentityKeysNotDerivedAtSlot { .. } => 173,
         E::PendingOperationNotAbandoned { .. } => 174,
+        E::KeyExchangeSigningTurnedOff { .. } => 175,
     }
 }
 
@@ -929,6 +930,7 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::KeyExchangeScanBehind { entries_left: 1 }, NotSent),
         (E::KeyExchangeNotSealed("no".into()), NotSent),
         (E::KeyExchangeSigningKeyNotHeld { identity: id() }, NotSent),
+        (E::KeyExchangeSigningTurnedOff { off_since_ms: 1 }, NotSent),
         (
             E::KeyExchangeShieldedBalanceNotKnown { account: 0 },
             NotSent,

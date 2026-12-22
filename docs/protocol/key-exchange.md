@@ -85,13 +85,32 @@ from a proof, and the sender chooses neither. A forged exchange would have
 to be appended at the time it is forged. So an exchange appended while
 P-384 holds stays proved for as long as the chain's history does.
 
-This leaves one rule for later. Before P-384 signatures can be forged, a
-later format version carries a post-quantum signature, and readers refuse a
-version 1 entry appended after a cut-off time set then. Entries appended
-before the cut-off stay valid. Until that rule exists a reader accepts
-version 1 at any block time. The signature is checked by the two wallets,
-not by the chain, so the `KeyTypeEcdsaP384` emergency switch does not by
-itself stop a forged exchange.
+The cut-off is the `KeyTypeEcdsaP384` emergency switch. The evonodes turn
+ECDSA P-384 off with it once the scheme can no longer be trusted, and the
+switch's status records the time of the block that did, `off_since_ms`. The
+signature is checked by the two wallets, not by the chain, so the rule is the
+readers':
+
+- A reader refuses a version 1 entry whose `block_time_ms` is at or after
+  `off_since_ms`. The refusal is final.
+- An entry appended before `off_since_ms` stays valid, for a wallet restored
+  years later too.
+- Off is latched. No vote turns the switch back on and `off_since_ms` never
+  changes, so a status proved off decides every entry, whatever block the
+  proof is of.
+- A status proved not off decides only the entries appended up to the block
+  the proof is of. For a later entry the reader reads the status again, and
+  defers the entry if the proof is still older.
+- A pause of the switch refuses nothing. The status records when a pause ends
+  and not when it began, so a reader cannot prove that an entry was appended
+  during one, and a pause may end without the switch going off.
+
+The chain keeps accepting entries after the switch is off: an entry is paid
+from the shielded pool and signed inside its encrypted bytes, which no node
+reads. A writer that appends one then pays for an entry every reader refuses,
+so a writer reads the switch's status before it signs and writes nothing once
+the switch is off. A later format version with a post-quantum signature is
+what lets identities start exchanges again.
 
 ### Writing and checking an entry
 
@@ -112,7 +131,9 @@ itself stop a forged exchange.
    decryption, require a proof for **each identity** at or after that
    `block_height`. Retry or defer the entry if either proof is older or if
    a proof or key is unavailable. A proof from the preceding block can
-   miss a key change.
+   miss a key change. Read the `KeyTypeEcdsaP384` switch's status with a
+   proof as well, and apply the cut-off above before anything else: it needs
+   neither identity.
 4. Look up the exact signing and recipient key IDs from the envelope in
    those proved states. Never substitute the latest key. Check both keys
    against the requirements above, verify the intended recipient and verify
