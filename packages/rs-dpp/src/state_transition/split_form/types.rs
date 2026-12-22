@@ -47,11 +47,11 @@ pub struct SplitStateTransitionV0 {
     /// Joined transition. With a pruned witness proofs and variable-length signatures are
     /// empty, and fixed-size signatures are zeroed. P2PQSH signer positions are
     /// placeholders preserving each type's count. Only the slots retain P2SH check
-    /// bounds, so use signed_part for the exact bytes covered by the signatures.
+    /// bounds, so derive slot messages from the original signed part.
     pub transition: StateTransition,
     pub slots: Vec<SlotDeclaration>,
     pub witness_present: bool,
-    /// Exact bytes covered by signatures, including both envelope tag bytes.
+    /// Shared prefix of the slot messages, including both envelope tag bytes.
     pub signed_part: Vec<u8>,
 }
 
