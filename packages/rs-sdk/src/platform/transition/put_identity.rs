@@ -1214,6 +1214,47 @@ mod tests {
         assert!(error.is_state_transition_result_unconfirmed(), "{error:?}");
     }
 
+    /// The keys are the whole identity only when the wait proved the create executed, at
+    /// revision 0, with a balance and no key reported missing. Anything less is handed back, for
+    /// the identity to be read whole.
+    #[test]
+    fn should_build_a_whole_identity_only_from_complete_created_keys_at_revision_0() {
+        let (identity, complete) = created_keys(0);
+        let built = CreatedIdentityKeys {
+            keys: complete.clone(),
+            executed: true,
+        }
+        .into_whole_identity()
+        .expect("complete keys at revision 0 of a create that executed");
+        assert_eq!(built.id(), identity.id());
+        assert_eq!(built.public_keys(), identity.public_keys());
+        assert_eq!(built.balance(), identity.balance());
+        assert_eq!(built.revision(), 0);
+
+        let mut missing_key = complete.clone();
+        missing_key.not_found_public_keys = BTreeSet::from([9]);
+        let mut no_balance = complete.clone();
+        no_balance.balance = None;
+        let mut updated = complete.clone();
+        updated.revision = Some(1);
+        let mut no_revision = complete.clone();
+        no_revision.revision = None;
+        for (keys, executed) in [
+            (missing_key, true),
+            (no_balance, true),
+            (updated, true),
+            (no_revision, true),
+            (complete, false),
+        ] {
+            let incomplete = CreatedIdentityKeys { keys, executed };
+            assert_eq!(
+                incomplete.clone().into_whole_identity(),
+                Err(incomplete),
+                "keys that are not shown to be the whole identity must be handed back"
+            );
+        }
+    }
+
     /// From protocol version 16 the proof of a create is the affected state: the strict wait of
     /// an identity put passes on the receipt that proves the create executed, and on nothing
     /// else.
