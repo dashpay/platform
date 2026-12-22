@@ -409,8 +409,10 @@ impl DocumentGeneratedFromErrorCodeWasm {
 ///
 /// Any other refusal that needs the roles or totals a block reads is made in the block, paid
 /// with the nonce spent, and comes back while the document call waits for the result. The code
-/// is there too when the SDK obtains a verified receipt proving that the block refused this very
-/// transition with it. Without one the call ends as an unconfirmed result whose `code` is -1 and
+/// is there too when the call settles the refusal with a verified receipt proving that the block
+/// refused this very transition with it. A delete or an erase reads that receipt from the wait's
+/// answer, or else looks it up in the block; every other document call only looks it up in the
+/// block. A call that finds none there ends as an unconfirmed result whose `code` is -1 and
 /// whose message carries the node's error: that message is what the node reported, not a proved
 /// refusal. The waits that accept an affected state (`waitForAffectedState` and
 /// `broadcastAndWaitForAffectedState`) pass the node's code on with or without a receipt.
