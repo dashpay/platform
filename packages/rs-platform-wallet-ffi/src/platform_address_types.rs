@@ -542,6 +542,33 @@ pub struct WithdrawalAmountPreflightFFI {
     pub max_withdrawable: u64,
 }
 
+/// Result of a preflight for a transfer whose inputs the wallet chooses
+/// (`platform_address_wallet_preflight_transfer_with_p2pqkh`).
+///
+/// Every figure is the wallet's: the plan is the one the transfer itself
+/// makes. When the account cannot fund the outputs as given, `can_transfer`
+/// is `false`, the plan's figures are `0`, the result message carries the
+/// reason, and `max_sendable` still says what could be sent.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct TransferPreflightFFI {
+    /// `true` when the account can fund the outputs as given.
+    pub can_transfer: bool,
+    /// The most the transfer can be charged, the archive fee included: what
+    /// the row that pays the fee keeps for it. The limit a transfer is given
+    /// is compared with this figure. `0` unless `can_transfer`.
+    pub fee_reserve: u64,
+    /// How many addresses the transfer draws from. `0` unless `can_transfer`.
+    pub input_count: u32,
+    /// How many of them are P2PQKH addresses. `0` unless `can_transfer`.
+    pub p2pqkh_input_count: u32,
+    /// The largest amount found that output 0 (the lowest address) can carry
+    /// with the other outputs as given: with one output, the most that can be
+    /// sent to it. `0` when the account can fund no transfer to these outputs
+    /// or the balances could not be read.
+    pub max_sendable: u64,
+}
+
 // ---------------------------------------------------------------------------
 // Funding address entry (for top_up)
 // ---------------------------------------------------------------------------
