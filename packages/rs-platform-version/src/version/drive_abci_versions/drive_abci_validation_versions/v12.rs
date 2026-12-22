@@ -95,6 +95,7 @@ use super::{
 ///   document type with permissions the type's rules decide the action first, as they decide
 ///   a replace. The price update reads its own slot, which every earlier table sets to 0 as
 ///   it sets the transfer's.
+///   On every document type the transfer's also refuses a recipient that is no identity.
 /// - the batch `token_claim_to_pool_transition_structure_validation`, 1 rather than 0:
 ///   a version 1 claim signs an amount in `1..=i64::MAX`. Version 0 keeps its structure checks.
 /// - `validate_identity_public_keys_limits`, `Some(1)` rather than `Some(0)`: a temporary
@@ -204,7 +205,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                 document_replace_transition_state_validation: 3,     // permissions decide a replace
                 document_delete_transition_state_validation: 2,      // permissions decide a delete
                 document_erase_transition_state_validation: Some(1), // permissions decide a first erase
-                document_transfer_transition_state_validation: 1, // permissions decide a transfer
+                document_transfer_transition_state_validation: 1, // permissions decide a transfer, and its recipient is an identity
                 document_update_price_transition_state_validation: 1, // permissions decide a price update
                 document_purchase_transition_state_validation: 1, // permissions decide a purchase
                 permission_reservation: Some(0), // check tx reserves the permission reads

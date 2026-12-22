@@ -917,7 +917,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     - `validate_permissions` `Some(0)` holds the rules and the roles, under full validation,
 ///       to `max_permission_rules_per_document_type` (16), `max_contract_roles` (16),
 ///       `max_role_delegation_depth` (4) and `max_role_classification_steps` (2,000,000), in
-///       `SYSTEM_LIMITS_V6`, and a role's leaves to the limits of a `refersTo` reference.
+///       `SYSTEM_LIMITS_V6`, and a role's leaves to the limits of a `refersTo` reference. It
+///       refuses a type with permissions declaring a property under a system name.
 ///     - Config V3 carries the roles (`config` at most 3). The default stays 2: a contract
 ///       carries a V3 config where it declares one, and one that does not, a system contract
 ///       included, carries a V2 config as at protocol version 15, so a chain born at this
@@ -966,14 +967,17 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       editor, behind presence bit 2048 of document serialization format 3; one by the owner
 ///       and a purchase record none, and a moderator's change of fields keeps the stored one.
 ///       Neither indexable nor read by a rule. Only such a type sets the bit, so every document
-///       written before is serialized as before.
+///       written before is serialized as before. The estimates count its 32 bytes on such a type
+///       (`estimated_size` 1 and `max_size` 1, unchanged for every type without permissions).
 ///     - `verify_state_transition_was_executed_with_proof` 2 (`DRIVE_VERIFY_METHOD_VERSIONS_V5`)
 ///       checks a replace on a document type with permissions against the owner and the price
 ///       of the proved document, refuses a document older than the revision a transfer, a price
 ///       update or a purchase gave it, checks the document a replace, a price update, a transfer
 ///       and a purchase there leave at that revision, unlisted after a transfer or a purchase and
 ///       its `$editorId` included, and reports every write there but a create as the affected
-///       state: the proof does not say which identity signed it. Generations 0 and 1 apply the
+///       state: the proof does not say which identity signed it. A delete is reported as the
+///       affected state on every document type: its proof is the document's absence, which does
+///       not say what removed it. Generations 0 and 1 apply the
 ///       same rules to a proof whose producer writes in the owner's name. On every document
 ///       type generation 2 compares the document a create or a replace describes with the
 ///       proved one as the type stores each property, so an integer sent for a `number` is the
@@ -1128,6 +1132,12 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     identities over the limit and refuses them. A refusal after the read in a
 ///     block pays for processing and consumes the nonce when the fee is affordable.
 ///     Only a successful transformation charges for threshold signing.
+/// 43. **A document goes to an identity**. A transfer names its recipient by
+///     identifier, and earlier versions do not look it up. Document transfer state
+///     validation 1 (`DRIVE_ABCI_VALIDATION_VERSIONS_V12`) reads whether it is an
+///     identity, on a document type with permissions or without, bills the read and
+///     refuses the transfer with `RecipientIdentityDoesNotExistError` (40216) when it
+///     is not. Check tx, which does not make the read, reserves its fee.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5,

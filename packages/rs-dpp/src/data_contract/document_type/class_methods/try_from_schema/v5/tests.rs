@@ -6,6 +6,7 @@
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
 use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
+use crate::data_contract::document_type::class_methods::try_from_schema::native_schema::SYSTEM_PROPERTIES;
 use crate::data_contract::document_type::permissions::{
     DocumentAction, DocumentTypePermissionsGetters, PermissionFields, PermissionSubject,
 };
@@ -555,6 +556,35 @@ fn should_refuse_permissions_on_an_index_only_or_private_type() {
         "permissions": { "anyone": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] } }
     });
     refused(&contract, "private");
+}
+
+/// The system names are the platform's: a type with permissions declares no property under any
+/// of them, and still names them in `required`. A type without permissions is read as before.
+#[test]
+fn should_refuse_a_property_declared_under_a_system_name() {
+    for name in SYSTEM_PROPERTIES {
+        let mut contract = grants();
+        contract["documentSchemas"]["award"]["properties"][name] =
+            json!({ "type": "string", "maxLength": 8, "position": 4 });
+        refused(&contract, &format!("declare \"{name}\", a system name"));
+
+        contract["documentSchemas"]["award"]
+            .as_object_mut()
+            .expect("the type is an object")
+            .remove("permissions");
+        accepted(&contract);
+    }
+
+    let mut contract = grants();
+    contract["documentSchemas"]["award"]["required"] = json!([
+        "projectTitle",
+        "amountCredits",
+        "decision",
+        "publicReason",
+        "$createdAt",
+        "$updatedAt"
+    ]);
+    accepted(&contract);
 }
 
 /// `"onlyWhenConsumed"` says no batch delete exists, while a consume into a permission type

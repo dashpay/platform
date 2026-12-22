@@ -296,9 +296,10 @@ For an already submitted transition, including after a strict combined call
 returns `ExecutionNotProved`, use `waitForAffectedState(stateTransition)` without
 broadcasting it again. These affected-state waits retain GroveDB and trusted
 quorum verification and also accept execution-proved outcomes. Snapshot-only
-families include contract moderation and fee claims, contract updates, and
-creates and deletes of indexOnly documents; the corresponding typed moderation,
-fee-claim and indexOnly document helpers already select this policy.
+families include contract moderation and fee claims, contract updates, creates
+and deletes of indexOnly documents, and from protocol version 16 deletes of any
+document; the corresponding typed moderation, fee-claim and document helpers
+already select this policy.
 
 All four methods return a `StateTransitionWaitResult`, as does `BatchIntent.wait()`.
 Read the typed payload from `.result` and the state proof's guarantee from
