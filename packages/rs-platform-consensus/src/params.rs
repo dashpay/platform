@@ -262,7 +262,7 @@ impl ConsensusParams {
             && received <= timestamp.plus(delay << doublings).plus(precision)
     }
 
-    fn validate(&self) -> Result<(), ConsensusError> {
+    pub(crate) fn validate(&self) -> Result<(), ConsensusError> {
         let (heartbeat, silence) = self.proposer_liveness_timeouts();
         let checks = [
             (

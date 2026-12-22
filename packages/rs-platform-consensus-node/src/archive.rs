@@ -12,7 +12,6 @@ use platform_consensus::proto::statesync::{
     ParamsResponse, SnapshotsRequest, SnapshotsResponse,
 };
 use platform_consensus::proto::types::{LightBlock, SignedHeader};
-use platform_consensus::SignatureScheme;
 use platform_consensus_p2p::{Channel, Event, Letter, Peer};
 use tokio::sync::{mpsc, Semaphore};
 use tokio::task::spawn_blocking;
@@ -33,6 +32,7 @@ pub const PARAMS_CHANNEL: u8 = 0x63;
 const MAX_SNAPSHOTS: usize = 10;
 /// How many requests to work on at a time.
 const MAX_REQUESTS: usize = 8;
+const MAX_CHUNK_ID: usize = 1 << 16;
 
 /// The application's snapshots, for peers.
 pub trait SnapshotSource: Send + Sync {
@@ -77,21 +77,19 @@ pub(crate) fn archive_channels() -> Vec<Channel> {
 pub(crate) struct Archive {
     pub(crate) store: Store,
     pub(crate) snapshots: Arc<dyn SnapshotSource>,
-    pub(crate) bls: Arc<dyn SignatureScheme>,
 }
 
 impl Archive {
     /// The header of a height with its commit and its validators, unless one of them is missing.
     pub(crate) fn light_block(&self, height: i64) -> io::Result<Option<LightBlock>> {
         let header = self.store.meta(height)?.and_then(|meta| meta.header);
-        let (Some(header), Some(commit), Some(validators)) = (
+        let (Some(header), Some(commit), Some(mut validators)) = (
             header,
             self.store.commit(height)?,
-            self.store.validators(self.bls.as_ref(), height)?,
+            self.store.stored_validators(height)?,
         ) else {
             return Ok(None);
         };
-        let mut validators = validators.to_proto();
         // Tenderdash wants the proposer named, and never fills in the total.
         validators.total_voting_power = 0;
         validators.proposer = validators
@@ -115,13 +113,13 @@ impl Archive {
             .map_err(|error| error.to_string())?
             .unwrap_or((0, 0));
         let mut snapshots = self.snapshots.snapshots()?;
-        snapshots.sort_unstable_by_key(|snapshot| Reverse((snapshot.height, snapshot.version)));
-        snapshots.truncate(MAX_SNAPSHOTS);
         // Whoever restores it needs the commit for the snapshot, which the next block holds, and
         // that of the next block.
         snapshots.retain(|snapshot| {
             i64::try_from(snapshot.height).is_ok_and(|height| height.saturating_add(1) < last)
         });
+        snapshots.sort_unstable_by_key(|snapshot| Reverse((snapshot.height, snapshot.version)));
+        snapshots.truncate(MAX_SNAPSHOTS);
         Ok(snapshots)
     }
 
@@ -145,6 +143,9 @@ impl Archive {
                 version,
                 chunk_id,
             }) => {
+                if chunk_id.len() > MAX_CHUNK_ID {
+                    return Ok((CHUNK_CHANNEL, Vec::new()));
+                }
                 let chunk = self.snapshots.chunk(height, version, &chunk_id)?;
                 let response = ChunkResponse {
                     height,
@@ -214,7 +215,7 @@ async fn respond(archive: Archive, from: Peer, letter: Letter) {
 pub(crate) async fn run_archive(
     archive: Archive,
     mut events: mpsc::Receiver<Event>,
-    mut own: Option<mpsc::Sender<Event>>,
+    mut own: Option<mpsc::UnboundedSender<Event>>,
 ) -> io::Result<()> {
     let room = Arc::new(Semaphore::new(MAX_REQUESTS));
     while let Some(event) = events.recv().await {
@@ -222,7 +223,7 @@ pub(crate) async fn run_archive(
             matches!(&event, Event::Message { message, .. } if is_request(&message.body));
         if !is_for_peers {
             if let Some(listener) = &own {
-                if listener.send(event).await.is_err() {
+                if listener.send(event).is_err() {
                     own = None;
                 }
             }
@@ -237,12 +238,10 @@ pub(crate) async fn run_archive(
         else {
             continue;
         };
-        let Ok(permit) = room.clone().acquire_owned().await else {
-            return Ok(());
-        };
-        let archive = archive.clone();
+        let (archive, room) = (archive.clone(), room.clone());
+        // The peer's share of what may wait bounds how many of these there are.
         tokio::spawn(async move {
-            let _held = (permit, place);
+            let _held = (room.acquire_owned().await, place);
             respond(archive, from, *message).await;
         });
     }

@@ -146,17 +146,16 @@ impl Store {
             let bytes = bytes.ok_or_else(|| damaged("block", "an odd key"))?;
             Ok(u64::from_be_bytes(bytes) as i64)
         };
-        // There can be headers below the first block, and there are when it is still to come.
+        // Without it there are only headers.
+        let Some(last) = self.database.get(LAST)? else {
+            return Ok(None);
+        };
         let from = self.database.get(FIRST)?;
         let from = from.unwrap_or_else(|| vec![META]);
         let first = self.database.scan(&from, &[META + 1], 1)?;
-        let Some((first, _)) = first.first() else {
-            return Ok(None);
-        };
-        let last = self
-            .database
-            .get(LAST)?
-            .ok_or_else(|| damaged("block", "no last height"))?;
+        let (first, _) = first
+            .first()
+            .ok_or_else(|| damaged("block", "no first height"))?;
         Ok(Some((height(first)?, height(&last)?)))
     }
 
@@ -219,10 +218,24 @@ impl Store {
     /// Stores the state after a height whose block this node does not have, with the height's
     /// commit. It is on disk when this returns.
     pub fn begin_at(&self, state: &ChainState, commit: &Commit) -> io::Result<()> {
-        self.save_seen_commit(commit)?;
-        let first = Write::Put(FIRST.to_vec(), key(META, state.next_height()));
-        self.database.write(vec![first], true)?;
-        self.save_state(state)
+        let next = state.next_height();
+        // An earlier start may have left headers from further on.
+        loop {
+            let metas = self
+                .database
+                .scan(&key(META, next), &[META + 1], PRUNE_BATCH)?;
+            let (Some((from, _)), Some((to, _))) = (metas.first(), metas.last()) else {
+                break;
+            };
+            self.delete_metas(&metas, from, to)?;
+        }
+        let mut batch = state_batch(state);
+        batch.push(Write::Put(
+            key(SEEN_COMMIT, commit.height),
+            commit.to_proto().encode_to_vec(),
+        ));
+        batch.push(Write::Put(FIRST.to_vec(), key(META, next)));
+        self.database.write(batch, true)
     }
 
     /// What is kept of a block next to its parts.
@@ -304,13 +317,18 @@ impl Store {
         self.message(&key(RESPONSE, height), "application response")
     }
 
+    /// The validators that decide a height, as they are stored.
+    pub(crate) fn stored_validators(&self, height: i64) -> io::Result<Option<pb::ValidatorSet>> {
+        self.message(&key(VALIDATORS, height), "validator set")
+    }
+
     /// The validators that decide a height, as far as their set is known.
     pub fn validators(
         &self,
         bls: &dyn SignatureScheme,
         height: i64,
     ) -> io::Result<Option<ValidatorSet>> {
-        self.message::<pb::ValidatorSet>(&key(VALIDATORS, height), "validator set")?
+        self.stored_validators(height)?
             .map(|set| {
                 ValidatorSet::from_proto(bls, &set).map_err(|error| damaged("validator set", error))
             })
@@ -329,33 +347,7 @@ impl Store {
 
     /// Stores the state after a height. It is on disk when this returns.
     pub fn save_state(&self, state: &ChainState) -> io::Result<()> {
-        let next = state.next_height();
-        let validators = state.validators.to_proto();
-        let params = state.params.to_proto();
-        let stored = StoredState {
-            chain_id: state.chain_id.clone(),
-            initial_height: state.initial_height,
-            last_height: state.last_height,
-            last_block_id: Some(state.last_block_id.to_proto()),
-            last_block_time: Some(state.last_block_time),
-            last_core_chain_locked_height: state.last_core_chain_locked_height,
-            last_validators: Some(state.last_validators.to_proto()),
-            validators: Some(validators.clone()),
-            params: Some(params.clone()),
-            last_app_hash: state.last_app_hash.clone(),
-            last_results_hash: state.last_results_hash.clone(),
-            previous: state.previous.as_ref().map(|previous| StoredPrevious {
-                validators_hash: previous.validators_hash.to_vec(),
-                proposer: previous.proposer.to_vec(),
-                round: previous.round,
-            }),
-        };
-        let batch = vec![
-            Write::Put(key(VALIDATORS, next), validators.encode_to_vec()),
-            Write::Put(key(PARAMS, next), params.encode_to_vec()),
-            Write::Put(STATE.to_vec(), stored.encode_to_vec()),
-        ];
-        self.database.write(batch, true)
+        self.database.write(state_batch(state), true)
     }
 
     /// The state after the last height.
@@ -408,6 +400,9 @@ impl Store {
     /// Deletes the blocks below a height, and what belongs to them. The validators and parameters
     /// of a height go with its block.
     pub fn prune(&self, below: i64) -> io::Result<()> {
+        if below <= 0 {
+            return Ok(());
+        }
         // The last block stays, and its commit with it.
         let last = self.range()?.map_or(0, |(_, last)| last);
         let below = below.min(last);
@@ -418,32 +413,70 @@ impl Store {
             let Some((last, _)) = metas.last() else {
                 return Ok(());
             };
-            let mut batch: Batch = Vec::new();
-            for (_, meta) in &metas {
-                let meta = BlockMeta::decode(meta.as_slice())
-                    .map_err(|error| damaged("block meta", error))?;
-                let hash = meta.block_id.map(|id| id.hash).unwrap_or_default();
-                batch.push(Write::Delete(hash_key(&hash)));
-            }
-            let end = last.get(1..).unwrap_or_default();
-            for kind in [
-                META,
-                PART,
-                COMMIT,
-                SEEN_COMMIT,
-                VALIDATORS,
-                PARAMS,
-                RESPONSE,
-            ] {
-                // Past the last part of the last height.
-                let mut to = vec![kind];
-                to.extend(end);
-                to.extend([0xff; 5]);
-                batch.push(Write::DeleteRange(vec![kind], to));
-            }
-            self.database.write(batch, false)?;
+            self.delete_metas(&metas, &key(META, 0), last)?;
         }
     }
+
+    /// Deletes blocks with what belongs to them, given their metas and the keys of the first and
+    /// the last height.
+    fn delete_metas(&self, metas: &[(Vec<u8>, Vec<u8>)], from: &[u8], to: &[u8]) -> io::Result<()> {
+        let mut batch: Batch = Vec::new();
+        for (_, meta) in metas {
+            let meta =
+                BlockMeta::decode(meta.as_slice()).map_err(|error| damaged("block meta", error))?;
+            let hash = meta.block_id.map(|id| id.hash).unwrap_or_default();
+            batch.push(Write::Delete(hash_key(&hash)));
+        }
+        for kind in [
+            META,
+            PART,
+            COMMIT,
+            SEEN_COMMIT,
+            VALIDATORS,
+            PARAMS,
+            RESPONSE,
+        ] {
+            let of_kind = |key: &[u8]| {
+                let mut of_kind = vec![kind];
+                of_kind.extend(key.get(1..).unwrap_or_default());
+                of_kind
+            };
+            // Past the last part of the last height.
+            let mut end = of_kind(to);
+            end.extend([0xff; 5]);
+            batch.push(Write::DeleteRange(of_kind(from), end));
+        }
+        self.database.write(batch, false)
+    }
+}
+
+fn state_batch(state: &ChainState) -> Batch {
+    let next = state.next_height();
+    let validators = state.validators.to_proto();
+    let params = state.params.to_proto();
+    let stored = StoredState {
+        chain_id: state.chain_id.clone(),
+        initial_height: state.initial_height,
+        last_height: state.last_height,
+        last_block_id: Some(state.last_block_id.to_proto()),
+        last_block_time: Some(state.last_block_time),
+        last_core_chain_locked_height: state.last_core_chain_locked_height,
+        last_validators: Some(state.last_validators.to_proto()),
+        validators: Some(validators.clone()),
+        params: Some(params.clone()),
+        last_app_hash: state.last_app_hash.clone(),
+        last_results_hash: state.last_results_hash.clone(),
+        previous: state.previous.as_ref().map(|previous| StoredPrevious {
+            validators_hash: previous.validators_hash.to_vec(),
+            proposer: previous.proposer.to_vec(),
+            round: previous.round,
+        }),
+    };
+    vec![
+        Write::Put(key(VALIDATORS, next), validators.encode_to_vec()),
+        Write::Put(key(PARAMS, next), params.encode_to_vec()),
+        Write::Put(STATE.to_vec(), stored.encode_to_vec()),
+    ]
 }
 
 fn hash_key(hash: &[u8]) -> Vec<u8> {

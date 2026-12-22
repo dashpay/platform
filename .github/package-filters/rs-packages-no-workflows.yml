@@ -188,9 +188,18 @@ platform-consensus-rpc: &platform_consensus_rpc
   - *platform_consensus_node
   - *platform_consensus_p2p
 
+platform-consensus-cli: &platform_consensus_cli
+  - packages/rs-platform-consensus-cli/**
+  - *platform_consensus
+  - *platform_consensus_node
+  - *platform_consensus_p2p
+  - *platform_consensus_rpc
+  - *platform_consensus_safety
+
 platform-consensus-sim: &platform_consensus_sim
   - packages/rs-platform-consensus-sim/**
   - *platform_consensus
+  - *platform_consensus_cli
   - *platform_consensus_node
   - *platform_consensus_p2p
   - *platform_consensus_rpc
@@ -200,10 +209,8 @@ platform-consensus-drive:
   - packages/rs-platform-consensus-drive/**
   - *drive_abci
   - *platform_consensus
+  - *platform_consensus_cli
   - *platform_consensus_node
-  - *platform_consensus_p2p
-  - *platform_consensus_rpc
-  - *platform_consensus_safety
   - *platform_consensus_sim
 
 platform-encryption: &platform_encryption

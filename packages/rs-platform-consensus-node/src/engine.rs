@@ -90,6 +90,12 @@ pub(crate) fn run_engine(
                 };
                 continue;
             }
+            Ok(Some(Item::ClientEvidence(evidence, answer))) => {
+                // Nobody minds when the client is gone.
+                let _ = answer.send(node.judge_evidence(&evidence)?);
+                outputs = Vec::new();
+                continue;
+            }
             Err(Closed) => return Ok(()),
             Ok(None) => {
                 let now = Instant::now();

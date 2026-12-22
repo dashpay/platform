@@ -98,6 +98,7 @@ pub async fn serve_recorded(
                 version: "recorded".to_string(),
                 app_version: 1,
             },
+            queries: None,
             pro_tx_hash: None,
             database,
             bls,

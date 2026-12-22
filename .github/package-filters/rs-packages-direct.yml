@@ -155,6 +155,9 @@ platform-consensus-node:
 platform-consensus-rpc:
   - packages/rs-platform-consensus-rpc/**
 
+platform-consensus-cli:
+  - packages/rs-platform-consensus-cli/**
+
 platform-consensus-sim:
   - packages/rs-platform-consensus-sim/**
 

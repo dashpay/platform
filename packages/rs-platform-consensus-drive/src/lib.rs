@@ -3,4 +3,4 @@
 
 mod app;
 
-pub use app::{CoreQuorums, DriveApplication, DriveChecker};
+pub use app::{DriveApplication, DriveChecker};

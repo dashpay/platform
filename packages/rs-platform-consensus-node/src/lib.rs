@@ -25,6 +25,7 @@ mod recovery;
 #[cfg(feature = "rocksdb")]
 mod rocks;
 mod runtime;
+mod seed;
 mod services;
 mod statesync;
 mod store;
@@ -36,7 +37,7 @@ pub use archive::{
     SNAPSHOT_CHANNEL,
 };
 pub use database::{Batch, Database, MemoryDatabase, Write};
-pub use evidence::EvidencePool;
+pub use evidence::{EvidencePool, Verdict};
 pub use files::FileLogs;
 pub use follower::{ApplyError, Follower};
 pub use gossip::{
@@ -51,6 +52,7 @@ pub use pool::{MemoryPool, Transactions};
 #[cfg(feature = "rocksdb")]
 pub use rocks::RocksDatabase;
 pub use runtime::{start, NodeHandle, RuntimeParts};
+pub use seed::run_seed;
 pub use services::{
     SubmitError, TransactionGate, ADDRESS_CHANNEL, EVIDENCE_CHANNEL, TRANSACTION_CHANNEL,
 };

@@ -9,6 +9,9 @@ use std::time::Instant;
 use platform_consensus::machine::{Input, Peer};
 use platform_consensus::proto::types::DuplicateVoteEvidence;
 use platform_consensus_p2p::Place;
+use tokio::sync::oneshot;
+
+use crate::evidence::Verdict;
 
 /// What the thread of the state machine works on.
 pub(crate) enum Item {
@@ -16,6 +19,8 @@ pub(crate) enum Item {
     Input(Box<Input>),
     /// Evidence from a peer.
     Evidence(Peer, Box<DuplicateVoteEvidence>),
+    /// Evidence from a client, who wants to know what it is worth.
+    ClientEvidence(Box<DuplicateVoteEvidence>, oneshot::Sender<Verdict>),
 }
 
 #[derive(Default)]
@@ -44,6 +49,16 @@ impl Inbox {
 
     pub(crate) fn push_own(&self, input: Input) {
         self.queues().own.push_back(Item::Input(Box::new(input)));
+        self.news.notify_one();
+    }
+
+    pub(crate) fn push_client_evidence(
+        &self,
+        evidence: DuplicateVoteEvidence,
+        answer: oneshot::Sender<Verdict>,
+    ) {
+        let item = Item::ClientEvidence(Box::new(evidence), answer);
+        self.queues().own.push_back(item);
         self.news.notify_one();
     }
 

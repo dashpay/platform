@@ -3,12 +3,15 @@ use std::io;
 use platform_consensus::machine::{SignRequest, Signatures};
 use platform_consensus::{
     BlockId, ConsensusError, Proposal, ProposerHeartbeat, RoundSkipVote, SignItem, SignatureScheme,
-    Time, Vote, VoteType,
+    Time, Vote, VoteType, SECOND,
 };
 use sha2::{Digest, Sha256};
 
 use crate::record::{Lock, Position, Record, RecordStep, RecordStore};
 
+/// Clocks are not trusted to be closer than this, whatever the chain says. A node that starts from a
+/// peer's state has only the peers' word for it.
+const MIN_PRECISION: i64 = SECOND / 2;
 /// The committed blocks in a row that must carry times after an earlier signer stopped.
 const LATER_BLOCKS: u8 = 2;
 
@@ -232,6 +235,7 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
         if from.is_some() || seen.is_some_and(|(last, _)| height <= last) {
             return;
         }
+        let precision = precision.max(MIN_PRECISION);
         if time > now.plus(precision) {
             // This node's clock is behind, and so may `since` be.
             *since = (*since).max(time);

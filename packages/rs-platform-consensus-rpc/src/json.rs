@@ -3,7 +3,8 @@
 use base64::prelude::{Engine as _, BASE64_STANDARD as BASE64};
 use chrono::{DateTime, SecondsFormat, Utc};
 use platform_consensus::proto::abci::{
-    Event, ExecTxResult, ResponseCheckTx, ResponseProcessProposal, ValidatorSetUpdate,
+    Event, ExecTxResult, ResponseCheckTx, ResponseProcessProposal, ResponseQuery,
+    ValidatorSetUpdate,
 };
 use platform_consensus::proto::crypto::{public_key, PublicKey};
 use platform_consensus::proto::types as pb;
@@ -159,6 +160,110 @@ pub(crate) fn evidence(evidence: &pb::DuplicateVoteEvidence) -> Value {
             "ValidatorPower": evidence.validator_power.to_string(),
             "Timestamp": time(evidence.timestamp.as_ref()),
         },
+    })
+}
+
+fn read_number<T: TryFrom<i64>>(value: &Value) -> Option<T> {
+    let number = match value {
+        Value::String(text) => text.parse().ok()?,
+        value => value.as_i64()?,
+    };
+    number.try_into().ok()
+}
+
+fn read_hex(value: &Value) -> Option<Vec<u8>> {
+    hex::decode(value.as_str()?).ok()
+}
+
+fn read_base64(value: &Value) -> Option<Vec<u8>> {
+    match value {
+        Value::Null => Some(Vec::new()),
+        value => BASE64.decode(value.as_str()?).ok(),
+    }
+}
+
+fn read_time(value: &Value) -> Option<Timestamp> {
+    let time = DateTime::parse_from_rfc3339(value.as_str()?).ok()?;
+    Some(Timestamp {
+        seconds: time.timestamp(),
+        nanos: i32::try_from(time.timestamp_subsec_nanos()).ok()?,
+    })
+}
+
+fn read_vote(vote: &Value) -> Option<pb::Vote> {
+    let id = &vote["block_id"];
+    let parts = &id["parts"];
+    let extensions = match &vote["vote_extensions"] {
+        Value::Null => Vec::new(),
+        extensions => extensions
+            .as_array()?
+            .iter()
+            .map(|extension| {
+                let request = &extension["XSignRequestId"]["sign_request_id"];
+                Some(pb::VoteExtension {
+                    r#type: read_number(&extension["type"])?,
+                    extension: read_base64(&extension["extension"])?,
+                    signature: read_base64(&extension["signature"])?,
+                    sign_request_id: match request {
+                        Value::Null => None,
+                        request => Some(read_base64(request)?),
+                    },
+                })
+            })
+            .collect::<Option<_>>()?,
+    };
+    Some(pb::Vote {
+        r#type: read_number(&vote["type"])?,
+        height: read_number(&vote["height"])?,
+        round: read_number(&vote["round"])?,
+        block_id: Some(pb::BlockId {
+            hash: read_hex(&id["hash"])?,
+            part_set_header: Some(pb::PartSetHeader {
+                total: read_number(&parts["total"])?,
+                hash: read_hex(&parts["hash"])?,
+            }),
+            state_id: read_hex(&id["state_id"])?,
+        }),
+        validator_pro_tx_hash: read_hex(&vote["validator_pro_tx_hash"])?,
+        validator_index: read_number(&vote["validator_index"])?,
+        block_signature: read_hex(&vote["block_signature"])?,
+        vote_extensions: extensions,
+    })
+}
+
+/// Reads what [`evidence`] writes.
+pub(crate) fn read_evidence(evidence: &Value) -> Option<pb::DuplicateVoteEvidence> {
+    if evidence["type"] != "tendermint/DuplicateVoteEvidence" {
+        return None;
+    }
+    let evidence = &evidence["value"];
+    Some(pb::DuplicateVoteEvidence {
+        vote_a: Some(read_vote(&evidence["vote_a"])?),
+        vote_b: Some(read_vote(&evidence["vote_b"])?),
+        total_voting_power: read_number(&evidence["TotalVotingPower"])?,
+        validator_power: read_number(&evidence["ValidatorPower"])?,
+        timestamp: Some(read_time(&evidence["Timestamp"])?),
+    })
+}
+
+pub(crate) fn query(response: &ResponseQuery) -> Value {
+    let proof = response.proof_ops.as_ref().map(|proof| {
+        let ops = proof
+            .ops
+            .iter()
+            .map(|op| json!({"type": op.r#type, "key": base64(&op.key), "data": base64(&op.data)}));
+        json!({"ops": ops.collect::<Vec<_>>()})
+    });
+    json!({
+        "code": response.code,
+        "log": response.log,
+        "info": response.info,
+        "index": response.index.to_string(),
+        "key": base64(&response.key),
+        "value": base64(&response.value),
+        "proofOps": proof,
+        "height": response.height.to_string(),
+        "codespace": response.codespace,
     })
 }
 

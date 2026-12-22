@@ -22,7 +22,7 @@ use tokio::task::spawn_blocking;
 use tokio::time::{interval, timeout, MissedTickBehavior};
 use tracing::debug;
 
-use crate::calls::{AppVersion, Calls, RpcError, MAX_QUERY};
+use crate::calls::{AppVersion, Calls, Queries, RpcError, MAX_QUERY};
 use crate::events::{Announcer, Notice};
 use crate::index::Index;
 use crate::params::{find, Params};
@@ -47,6 +47,8 @@ pub struct RpcParts {
     pub genesis: Genesis,
     /// What the application says about itself.
     pub app: AppVersion,
+    /// The application's own queries, for one that has them.
+    pub queries: Option<Arc<dyn Queries>>,
     /// The masternode, for a node that is one.
     pub pro_tx_hash: Option<[u8; 32]>,
     /// Where to keep the index of transactions. It can be the node's own database.
@@ -68,6 +70,7 @@ pub fn serve(parts: RpcParts, listener: TcpListener) -> impl Future<Output = io:
         node,
         genesis,
         app,
+        queries,
         pro_tx_hash,
         database,
         bls,
@@ -87,6 +90,7 @@ pub fn serve(parts: RpcParts, listener: TcpListener) -> impl Future<Output = io:
             node,
             genesis,
             app,
+            queries,
             pro_tx_hash,
             bls,
             index,

@@ -120,6 +120,11 @@ impl Peer {
         self.connection.outbox.close();
     }
 
+    /// Ends the connection to make room for others.
+    pub fn part(&self) {
+        self.connection.outbox.close();
+    }
+
     /// Thinks worse of a peer that did something odd. It has to go when others need its place.
     pub fn blame(&self, reason: &dyn fmt::Display) {
         debug!(peer = %self.id(), %reason, "a peer erred");

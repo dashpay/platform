@@ -3,13 +3,17 @@
 use std::io;
 
 use base64::prelude::{Engine as _, BASE64_STANDARD as BASE64};
-use platform_consensus::{ConsensusParams, Time, MILLISECOND, SECOND};
+use platform_consensus::proto::abci::{ValidatorSetUpdate, ValidatorUpdate};
+use platform_consensus::proto::crypto::{public_key, PublicKey};
+use platform_consensus::{Bls, ConsensusParams, Time, ValidatorSet, MILLISECOND, SECOND};
 use prost_types::Timestamp;
 use serde_json::Value;
 
 use crate::app::{Chain, Genesis};
 
 const HOUR: i64 = 3600 * SECOND;
+const BLS_KEY: &str = "tendermint/PubKeyBLS12381";
+const DEFAULT_POWER: i64 = 100;
 
 fn odd(what: &str) -> io::Error {
     io::Error::new(
@@ -103,20 +107,61 @@ fn read_params(params: &Value) -> io::Result<ConsensusParams> {
     Ok(read)
 }
 
+fn read_key(key: &Value) -> io::Result<Option<PublicKey>> {
+    if key.is_null() {
+        return Ok(None);
+    }
+    let bytes = key["value"].as_str().filter(|_| key["type"] == BLS_KEY);
+    let bytes = bytes.and_then(|bytes| BASE64.decode(bytes).ok());
+    let bytes = bytes.ok_or_else(|| odd("a public key that is none"))?;
+    Ok(Some(PublicKey {
+        sum: Some(public_key::Sum::Bls12381(bytes)),
+    }))
+}
+
+fn read_hash(hash: &Value) -> io::Result<Vec<u8>> {
+    let hash = hash.as_str().and_then(|hash| hex::decode(hash).ok());
+    hash.ok_or_else(|| odd("a hash that is none"))
+}
+
+/// The validators, for a network whose application does not name them.
+fn read_validators(
+    file: &Value,
+    quorum_type: u8,
+    params: &ConsensusParams,
+) -> io::Result<Option<ValidatorSet>> {
+    let Some(validators) = file["validators"].as_array().filter(|all| !all.is_empty()) else {
+        return Ok(None);
+    };
+    let update = ValidatorSetUpdate {
+        validator_updates: validators
+            .iter()
+            .map(|validator| {
+                Ok(ValidatorUpdate {
+                    pub_key: read_key(&validator["pub_key"])?,
+                    // Tenderdash does not look at the powers here.
+                    power: DEFAULT_POWER,
+                    pro_tx_hash: read_hash(&validator["pro_tx_hash"])?,
+                    node_address: String::new(),
+                })
+            })
+            .collect::<io::Result<_>>()?,
+        threshold_public_key: read_key(&file["validator_quorum_threshold_public_key"])?,
+        quorum_hash: read_hash(&file["validator_quorum_hash"])?,
+    };
+    ValidatorSet::from_update(&Bls, &update, quorum_type, params)
+        .map(Some)
+        .map_err(|error| odd(&error.to_string()))
+}
+
 impl Genesis {
     /// Reads Tenderdash's genesis file. A chain that names no time starts `now`, unless the
-    /// application names one. The validators must come from the application, as Drive's do.
+    /// application names one.
     pub fn read(text: &str, now: Time) -> io::Result<Self> {
         let file: Value = serde_json::from_str(text)?;
         let chain_id = file["chain_id"].as_str().unwrap_or_default().to_string();
         if chain_id.is_empty() || chain_id.len() > 50 {
             return Err(odd("a chain ID has 1 to 50 letters"));
-        }
-        let has_validators = file["validators"]
-            .as_array()
-            .is_some_and(|validators| !validators.is_empty());
-        if has_validators {
-            return Err(odd("validators are not read from here"));
         }
         let time = match &file["genesis_time"] {
             Value::Null => now,
@@ -138,6 +183,7 @@ impl Genesis {
             0 => unsigned(&file, "quorum_type")?,
             quorum_type => quorum_type,
         };
+        let params = read_params(&file["consensus_params"])?;
         Ok(Self {
             chain: Chain {
                 chain_id,
@@ -145,9 +191,9 @@ impl Genesis {
             },
             time,
             core_height: unsigned(&file, "initial_core_chain_locked_height")?,
-            params: read_params(&file["consensus_params"])?,
+            validators: read_validators(&file, quorum_type, &params)?,
+            params,
             quorum_type,
-            validators: None,
             app_state,
         })
     }

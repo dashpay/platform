@@ -3,6 +3,7 @@ use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 use base64::prelude::{Engine, BASE64_STANDARD};
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -12,23 +13,60 @@ use crate::guard::{QuorumSigner, SignerError, SigningRequest};
 const MAX_ANSWER: u64 = 1 << 20;
 const LONGEST_WAIT: Duration = Duration::from_secs(600);
 
-/// Asks a Dash Core masternode for signatures with `quorum platformsign`. The password crosses the
-/// connection as it is, so Dash Core belongs on the same machine or a private network.
-pub struct CoreSigner {
+/// How long to wait for what Dash Core knows without work.
+const LOOK_UP_TIME: Duration = Duration::from_secs(10);
+
+/// Calls Dash Core. The password crosses the connection as it is, so Dash Core belongs on the same
+/// machine or a private network.
+pub struct CoreRpc {
     host: String,
     addresses: Vec<SocketAddr>,
     authorization: String,
 }
 
+/// Asks a Dash Core masternode for signatures with `quorum platformsign`.
+pub struct CoreSigner(CoreRpc);
+
+/// What Dash Core knows of a quorum.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoreQuorum {
+    /// The members that take part, each with its share of the public key when Dash Core has it.
+    pub members: Vec<([u8; 32], Option<Vec<u8>>)>,
+    /// The quorum's public key.
+    pub public_key: Vec<u8>,
+}
+
 #[derive(Deserialize)]
-struct Answer {
-    result: Option<Signed>,
+struct Answer<T> {
+    result: Option<T>,
     error: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
 struct Signed {
     signature: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QuorumInfo {
+    members: Vec<MemberInfo>,
+    quorum_public_key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MemberInfo {
+    pro_tx_hash: String,
+    valid: bool,
+    #[serde(default)]
+    pub_key_share: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MasternodeStatus {
+    pro_tx_hash: String,
 }
 
 /// A connection whose every read and write ends at one time.
@@ -52,8 +90,17 @@ impl Read for Timed {
     }
 }
 
-impl CoreSigner {
-    /// A signer that calls Dash Core's RPC at `host:port`.
+fn bytes(text: &str) -> Result<Vec<u8>, String> {
+    hex::decode(text).map_err(|_| "Dash Core's answer is not hex".to_string())
+}
+
+fn hash(text: &str) -> Result<[u8; 32], String> {
+    let hash = bytes(text)?.try_into();
+    hash.map_err(|_| "Dash Core gives a hash that is none".to_string())
+}
+
+impl CoreRpc {
+    /// A client that calls Dash Core's RPC at `host:port`.
     pub fn new(host: &str, user: &str, password: &str) -> io::Result<Self> {
         Ok(Self {
             host: host.to_string(),
@@ -62,7 +109,52 @@ impl CoreSigner {
         })
     }
 
-    fn call(&self, body: &str, deadline: Instant) -> io::Result<Vec<u8>> {
+    /// A quorum, as `quorum info` tells.
+    pub fn quorum(&self, quorum_type: u8, quorum_hash: &[u8; 32]) -> Result<CoreQuorum, String> {
+        let params = json!(["info", quorum_type, hex::encode(quorum_hash), false]);
+        let info: QuorumInfo = self.call("quorum", &params, LOOK_UP_TIME)?;
+        let members = info.members.iter().filter(|member| member.valid);
+        Ok(CoreQuorum {
+            members: members
+                .map(|member| {
+                    let share = Some(bytes(&member.pub_key_share)?).filter(|key| !key.is_empty());
+                    Ok((hash(&member.pro_tx_hash)?, share))
+                })
+                .collect::<Result<_, String>>()?,
+            public_key: bytes(&info.quorum_public_key)?,
+        })
+    }
+
+    /// The proTxHash of the masternode that Dash Core runs.
+    pub fn masternode(&self) -> Result<[u8; 32], String> {
+        let status: MasternodeStatus = self.call("masternode", &json!(["status"]), LOOK_UP_TIME)?;
+        hash(&status.pro_tx_hash)
+    }
+
+    fn call<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: &serde_json::Value,
+        timeout: Duration,
+    ) -> Result<T, String> {
+        let body = json!({
+            "jsonrpc": "1.0",
+            "id": "consensus",
+            "method": method,
+            "params": params,
+        });
+        let content = self
+            .post(&body.to_string(), Instant::now() + timeout)
+            .map_err(|error| error.to_string())?;
+        let answer: Answer<T> = serde_json::from_slice(&content)
+            .map_err(|_| "Dash Core's answer is not what it should be".to_string())?;
+        answer.result.ok_or_else(|| {
+            let error = answer.error.unwrap_or_default();
+            format!("Dash Core: {error}")
+        })
+    }
+
+    fn post(&self, body: &str, deadline: Instant) -> io::Result<Vec<u8>> {
         let address = self
             .addresses
             .first()
@@ -90,33 +182,28 @@ impl CoreSigner {
     }
 }
 
+impl CoreSigner {
+    /// A signer that calls Dash Core's RPC at `host:port`.
+    pub fn new(host: &str, user: &str, password: &str) -> io::Result<Self> {
+        CoreRpc::new(host, user, password).map(Self)
+    }
+}
+
 impl QuorumSigner for CoreSigner {
     fn sign(&mut self, request: &SigningRequest, timeout: i64) -> Result<Vec<u8>, SignerError> {
-        let failed = |error: String| SignerError::Failed(error);
         let item = request.item();
         // `false` keeps the share here instead of handing it to the quorum's own recovery.
-        let body = json!({
-            "jsonrpc": "1.0",
-            "id": "consensus",
-            "method": "quorum",
-            "params": [
-                "platformsign",
-                hex::encode(item.request_id),
-                hex::encode(item.message_hash),
-                hex::encode(request.quorum_hash()),
-                false,
-            ],
-        });
+        let params = json!([
+            "platformsign",
+            hex::encode(item.request_id),
+            hex::encode(item.message_hash),
+            hex::encode(request.quorum_hash()),
+            false,
+        ]);
         let timeout = Duration::from_nanos(timeout.max(0) as u64).min(LONGEST_WAIT);
-        let content = self
-            .call(&body.to_string(), Instant::now() + timeout)
-            .map_err(|error| failed(error.to_string()))?;
-        let answer: Answer = serde_json::from_slice(&content)
-            .map_err(|_| failed("Dash Core's answer is not JSON".to_string()))?;
-        match (answer.result, answer.error) {
-            (Some(signed), _) => hex::decode(signed.signature)
-                .map_err(|_| failed("Dash Core's signature is not hex".to_string())),
-            (None, error) => Err(failed(format!("Dash Core: {}", error.unwrap_or_default()))),
-        }
+        self.0
+            .call("quorum", &params, timeout)
+            .and_then(|signed: Signed| bytes(&signed.signature))
+            .map_err(SignerError::Failed)
     }
 }

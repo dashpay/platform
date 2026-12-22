@@ -71,6 +71,16 @@ pub(crate) const METHODS: &[Method] = &[
     method("broadcast_tx_async", TRANSACTION),
     method("broadcast_tx_commit", TRANSACTION),
     method("abci_info", &[]),
+    method(
+        "abci_query",
+        &[
+            ("path", false),
+            ("data", true),
+            ("height", false),
+            ("prove", false),
+        ],
+    ),
+    method("broadcast_evidence", &[("evidence", false)]),
 ];
 
 const fn method(name: &'static str, parameters: &'static [(&'static str, bool)]) -> Method {
@@ -216,6 +226,11 @@ impl Params {
                 .as_bool()
                 .ok_or_else(|| invalid(format!("{name} is not true or false")))
         })
+    }
+
+    /// Something with parts, or null.
+    pub(crate) fn value(&self, name: &str) -> &Value {
+        self.get(name).unwrap_or(&Value::Null)
     }
 
     /// Bytes in base 64.

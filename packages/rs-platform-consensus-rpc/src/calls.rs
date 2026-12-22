@@ -6,9 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use platform_consensus::merkle::proofs;
-use platform_consensus::proto::abci::ResponseCheckTx;
+use platform_consensus::proto::abci::{RequestQuery, ResponseCheckTx, ResponseQuery};
 use platform_consensus::{Block, SignatureScheme};
-use platform_consensus_node::{Genesis, NodeHandle, Store, SubmitError};
+use platform_consensus_node::{Genesis, NodeHandle, Store, SubmitError, Verdict};
+use prost::Message;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
@@ -106,11 +107,18 @@ pub struct AppVersion {
     pub app_version: u64,
 }
 
+/// The application's own queries.
+pub trait Queries: Send + Sync {
+    /// Answers a query.
+    fn query(&self, request: RequestQuery) -> Result<ResponseQuery, String>;
+}
+
 /// A node's answers.
 pub(crate) struct Calls {
     pub(crate) node: NodeHandle,
     pub(crate) genesis: Genesis,
     pub(crate) app: AppVersion,
+    pub(crate) queries: Option<Arc<dyn Queries>>,
     pub(crate) pro_tx_hash: Option<[u8; 32]>,
     pub(crate) bls: Arc<dyn SignatureScheme>,
     pub(crate) index: Index,
@@ -158,6 +166,7 @@ impl Calls {
             }
             "broadcast_tx_async" => self.broadcast_later(params.bytes("tx")?),
             "broadcast_tx_commit" => self.broadcast_and_wait(params.bytes("tx")?).await,
+            "broadcast_evidence" => self.broadcast_evidence(&params).await,
             _ => {
                 let calls = self.clone();
                 let method = method.to_string();
@@ -356,6 +365,7 @@ impl Calls {
                 }))
             }
             "abci_info" => self.app_info(),
+            "abci_query" => self.query(params),
             _ => Err(RpcError::no_method(method)),
         }
     }
@@ -706,6 +716,32 @@ impl Calls {
             "total_bytes": bytes.to_string(),
             "txs": json::transactions(&transactions),
         }))
+    }
+
+    async fn broadcast_evidence(&self, params: &Params) -> Answer {
+        let evidence = json::read_evidence(params.value("evidence"))
+            .ok_or_else(|| RpcError::invalid_params("this is no evidence of two votes"))?;
+        let hash = json::hex(&Sha256::digest(evidence.encode_to_vec()));
+        let verdict = timeout(COMMIT_TIME, self.node.submit_evidence(evidence)).await;
+        match verdict.ok().flatten() {
+            None => Err(RpcError::internal("this node does not take part yet")),
+            Some(Verdict::Bad) => Err(RpcError::internal("failed to add evidence: it is bad")),
+            Some(_) => Ok(json!({"hash": hash})),
+        }
+    }
+
+    fn query(&self, params: &Params) -> Answer {
+        let queries = self.queries.as_ref();
+        let queries =
+            queries.ok_or_else(|| RpcError::internal("the application has no queries"))?;
+        let response = queries.query(RequestQuery {
+            path: params.text("path")?.to_string(),
+            data: params.hash("data")?,
+            height: params.number("height")?.unwrap_or_default(),
+            prove: params.flag("prove")?,
+        });
+        let response = response.map_err(RpcError::internal)?;
+        Ok(json!({"response": json::query(&response)}))
     }
 
     fn app_info(&self) -> Answer {

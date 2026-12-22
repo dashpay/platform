@@ -6,7 +6,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
-use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,14 +17,16 @@ use platform_consensus::proto::abci::{
 };
 use platform_consensus::proto::p2p::envelope::Sum;
 use platform_consensus::proto::statesync::{
-    ChunkRequest, ChunkResponse, LightBlockRequest, LightBlockResponse, ParamsRequest,
-    ParamsResponse, SnapshotsRequest, SnapshotsResponse,
+    ChunkRequest, LightBlockRequest, LightBlockResponse, ParamsRequest, SnapshotsRequest,
+    SnapshotsResponse,
 };
 use platform_consensus::proto::types as pb;
 use platform_consensus::{
-    ChainState, ConsensusParams, KnownQuorum, LightBlock, SignatureScheme, Time,
+    BlockId, ChainState, ConsensusParams, KnownQuorum, LightBlock, SignatureScheme, Time,
+    ValidatorSet,
 };
 use platform_consensus_p2p::{Event, Letter, Peer, Sent};
+use platform_consensus_safety::CoreRpc;
 use tokio::sync::mpsc;
 use tokio::time::{timeout_at, Instant};
 use tracing::{info, warn};
@@ -43,6 +44,22 @@ pub trait QuorumSource: Send + Sync {
         quorum_type: u8,
         quorum_hash: &[u8; 32],
     ) -> Result<Option<KnownQuorum>, String>;
+}
+
+impl QuorumSource for CoreRpc {
+    fn quorum(
+        &self,
+        quorum_type: u8,
+        quorum_hash: &[u8; 32],
+    ) -> Result<Option<KnownQuorum>, String> {
+        let quorum = CoreRpc::quorum(self, quorum_type, quorum_hash)?;
+        Ok(Some(KnownQuorum {
+            quorum_type,
+            quorum_hash: *quorum_hash,
+            threshold_public_key: quorum.public_key,
+            members: quorum.members.into_iter().collect(),
+        }))
+    }
 }
 
 /// How a node without blocks starts.
@@ -74,11 +91,17 @@ impl StateSyncSettings {
 }
 
 const MAX_SNAPSHOTS: usize = 100;
-/// How often to ask for something before giving up on it.
+/// The snapshots to hear of from one peer, and the size of their hash and metadata.
+const SNAPSHOTS_PER_PEER: usize = 10;
+const MAX_DESCRIPTION: usize = 1 << 16;
+/// How often to try a chunk that the application wants again.
 const MAX_ATTEMPTS: usize = 20;
 /// The headers to ask a peer for at a time.
 const HEADERS_PER_PEER: usize = 4;
-
+/// The headers to fetch before checking that they make a chain.
+const HEADERS_AT_A_TIME: i64 = 1000;
+/// The answers a peer can fail to give, one after the other.
+const MAX_MISSED: usize = 3;
 /// How long to wait before asking again for a block that nobody has yet.
 const PAUSE: Duration = Duration::from_secs(2);
 
@@ -96,6 +119,12 @@ enum Failure {
     Stop(NodeError),
 }
 
+impl From<NodeError> for Failure {
+    fn from(error: NodeError) -> Self {
+        Self::Stop(error)
+    }
+}
+
 /// Why a header is not taken.
 enum Doubt {
     /// Dash Core cannot tell yet, which is not the peer's fault.
@@ -103,16 +132,12 @@ enum Doubt {
     Bad(String),
 }
 
-fn stop(reason: impl ToString) -> Failure {
-    Failure::Stop(NodeError(Halt(reason.to_string())))
+fn halt(reason: impl ToString) -> NodeError {
+    NodeError(Halt(reason.to_string()))
 }
 
 fn app_failed(error: String) -> NodeError {
-    NodeError(Halt(format!("the application: {error}")))
-}
-
-fn store_failed(error: io::Error) -> NodeError {
-    NodeError(Halt(error.to_string()))
+    halt(format!("the application: {error}"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -123,71 +148,168 @@ struct Offer {
     metadata: Vec<u8>,
 }
 
+/// What this node asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Wanted {
+    Header(i64),
+    Params(i64),
+    Chunk(Vec<u8>),
+}
+
+struct Asked {
+    peer: u64,
+    wanted: Wanted,
+    deadline: Instant,
+}
+
+/// What came of a request. Without a body the peer is gone or did not answer in time.
+struct Answer {
+    peer: u64,
+    wanted: Wanted,
+    body: Option<Sum>,
+}
+
 /// The connections, and what came on them.
 struct Mailbox<'a> {
-    events: &'a mut mpsc::Receiver<Event>,
+    events: &'a mut mpsc::UnboundedReceiver<Event>,
+    answer_time: Duration,
     peers: BTreeMap<u64, Peer>,
     /// The snapshots, and who has them.
     offers: BTreeMap<Offer, BTreeSet<u64>>,
-    headers: VecDeque<(u64, Option<pb::LightBlock>)>,
-    params: VecDeque<(u64, ParamsResponse)>,
-    chunks: VecDeque<(u64, ChunkResponse)>,
+    /// The open requests, by their IDs. Nothing else is kept of what peers send.
+    asked: BTreeMap<String, Asked>,
+    answers: VecDeque<Answer>,
+    /// The requests in a row that a peer did not answer.
+    missed: BTreeMap<u64, usize>,
+    turn: usize,
 }
 
 impl Mailbox<'_> {
-    /// Takes in what comes next. Gives `false` when nothing came until the deadline.
-    async fn wait(&mut self, deadline: Instant) -> Result<bool, NodeError> {
-        let event = match timeout_at(deadline, self.events.recv()).await {
-            Err(_) => return Ok(false),
-            Ok(None) => return Err(NodeError(Halt("the router is gone".to_string()))),
-            Ok(Some(event)) => event,
-        };
+    /// The next answer. Gives nothing when none came until the deadline.
+    async fn next(&mut self, until: Instant) -> Result<Option<Answer>, NodeError> {
+        loop {
+            if let Some(answer) = self.answers.pop_front() {
+                return Ok(Some(answer));
+            }
+            let now = Instant::now();
+            let first = self
+                .asked
+                .iter()
+                .min_by_key(|(_, asked)| asked.deadline)
+                .map(|(id, asked)| (id.clone(), asked.deadline));
+            if let Some((id, _)) = first.as_ref().filter(|(_, deadline)| *deadline <= now) {
+                self.miss(id);
+                continue;
+            }
+            if until <= now {
+                return Ok(None);
+            }
+            let deadline = first.map_or(until, |(_, deadline)| deadline.min(until));
+            match timeout_at(deadline, self.events.recv()).await {
+                Err(_) => {}
+                Ok(None) => return Err(halt("the router is gone")),
+                Ok(Some(event)) => self.take(event),
+            }
+        }
+    }
+
+    /// Takes in what comes until the deadline, which answers nothing.
+    async fn listen(&mut self, until: Instant) -> Result<(), NodeError> {
+        while self.next(until).await?.is_some() {}
+        Ok(())
+    }
+
+    fn take(&mut self, event: Event) {
         match event {
             Event::Up(peer) => {
-                peer.try_send(
-                    SNAPSHOT_CHANNEL,
-                    Letter::request(Sum::SnapshotsRequest(SnapshotsRequest {})),
-                );
+                self.ask_for_snapshots(&peer);
                 self.peers.insert(peer.number(), peer);
             }
             Event::Down(peer) => self.forget(peer.number()),
             Event::Message { from, message, .. } => {
                 let number = from.number();
-                match message.body {
-                    Sum::SnapshotsResponse(SnapshotsResponse {
-                        height,
-                        version,
-                        hash,
-                        metadata,
-                    }) => {
-                        let offer = Offer {
-                            height,
-                            version,
-                            hash,
-                            metadata,
-                        };
-                        if self.offers.len() < MAX_SNAPSHOTS || self.offers.contains_key(&offer) {
-                            self.offers.entry(offer).or_default().insert(number);
-                        }
-                    }
-                    Sum::LightBlockResponse(LightBlockResponse { light_block }) => {
-                        self.headers.push_back((number, light_block));
-                    }
-                    Sum::ParamsResponse(params) => self.params.push_back((number, params)),
-                    Sum::ChunkResponse(chunk) => self.chunks.push_back((number, chunk)),
-                    _ => {}
+                if let Sum::SnapshotsResponse(response) = message.body {
+                    self.take_offer(number, response);
+                    return;
+                }
+                let id = message.response_id.unwrap_or_default();
+                if self.asked.get(&id).is_none_or(|asked| asked.peer != number) {
+                    // An answer can be too late.
+                    return;
+                }
+                if let Some(Asked { wanted, .. }) = self.asked.remove(&id) {
+                    self.missed.remove(&number);
+                    self.answers.push_back(Answer {
+                        peer: number,
+                        wanted,
+                        body: Some(message.body),
+                    });
                 }
             }
         }
-        Ok(true)
+    }
+
+    fn take_offer(&mut self, peer: u64, response: SnapshotsResponse) {
+        let SnapshotsResponse {
+            height,
+            version,
+            hash,
+            metadata,
+        } = response;
+        let offer = Offer {
+            height,
+            version,
+            hash,
+            metadata,
+        };
+        let size = offer.hash.len() + offer.metadata.len();
+        let theirs = self.offers.values().filter(|peers| peers.contains(&peer));
+        let has_room = self.offers.len() < MAX_SNAPSHOTS && theirs.count() < SNAPSHOTS_PER_PEER;
+        if size <= MAX_DESCRIPTION && (has_room || self.offers.contains_key(&offer)) {
+            self.offers.entry(offer).or_default().insert(peer);
+        }
+    }
+
+    fn ask_for_snapshots(&self, peer: &Peer) {
+        let request = Letter::request(Sum::SnapshotsRequest(SnapshotsRequest {}));
+        peer.try_send(SNAPSHOT_CHANNEL, request);
+    }
+
+    /// Gives up on a request. A peer that answers nothing has to connect anew.
+    fn miss(&mut self, id: &str) {
+        let Some(Asked { peer, wanted, .. }) = self.asked.remove(id) else {
+            return;
+        };
+        self.answers.push_back(Answer {
+            peer,
+            wanted,
+            body: None,
+        });
+        let missed = self.missed.entry(peer).or_default();
+        *missed += 1;
+        if *missed >= MAX_MISSED {
+            if let Some(peer) = self.peers.get(&peer) {
+                peer.part();
+            }
+            self.forget(peer);
+        }
     }
 
     fn forget(&mut self, peer: u64) {
         self.peers.remove(&peer);
+        self.missed.remove(&peer);
         self.offers.retain(|_, peers| {
             peers.remove(&peer);
             !peers.is_empty()
         });
+        let theirs = self.asked.extract_if(.., |_, asked| asked.peer == peer);
+        for (_, asked) in theirs {
+            self.answers.push_back(Answer {
+                peer,
+                wanted: asked.wanted,
+                body: None,
+            });
+        }
     }
 
     fn condemn(&mut self, peer: u64, reason: &dyn fmt::Display) {
@@ -197,16 +319,35 @@ impl Mailbox<'_> {
         self.forget(peer);
     }
 
-    fn ask(&self, peer: u64, channel: u8, request: Sum) -> bool {
-        self.peers
+    /// Asks a peer. Gives `false` when nothing was sent.
+    fn ask(&mut self, peer: u64, channel: u8, wanted: Wanted, request: Sum) -> bool {
+        let letter = Letter::request(request);
+        let id = letter.request_id.clone().unwrap_or_default();
+        let is_sent = self
+            .peers
             .get(&peer)
-            .is_some_and(|peer| peer.try_send(channel, Letter::request(request)) == Sent::Queued)
+            .is_some_and(|peer| peer.try_send(channel, letter) == Sent::Queued);
+        if is_sent {
+            let asked = Asked {
+                peer,
+                wanted,
+                deadline: Instant::now() + self.answer_time,
+            };
+            self.asked.insert(id, asked);
+        }
+        is_sent
     }
 
-    /// The peer whose turn it is.
-    fn peer(&self, turn: usize) -> Option<u64> {
-        let count = self.peers.len().max(1);
-        self.peers.keys().nth(turn % count).copied()
+    fn count(&self, peer: u64) -> usize {
+        let theirs = self.asked.values().filter(|asked| asked.peer == peer);
+        theirs.count()
+    }
+
+    /// The peer among some whose turn it is.
+    fn pick(&mut self, peers: impl Iterator<Item = u64>) -> Option<u64> {
+        let peers: Vec<_> = peers.collect();
+        self.turn = self.turn.wrapping_add(1);
+        peers.get(self.turn % peers.len().max(1)).copied()
     }
 }
 
@@ -220,7 +361,6 @@ pub(crate) struct StateSync<'a> {
     threshold: Option<u64>,
     mailbox: Mailbox<'a>,
     quorum: Option<KnownQuorum>,
-    turn: usize,
 }
 
 impl<'a> StateSync<'a> {
@@ -230,7 +370,7 @@ impl<'a> StateSync<'a> {
         store: &'a Store,
         bls: &'a dyn SignatureScheme,
         threshold: Option<u64>,
-        events: &'a mut mpsc::Receiver<Event>,
+        events: &'a mut mpsc::UnboundedReceiver<Event>,
     ) -> Self {
         Self {
             settings,
@@ -240,14 +380,15 @@ impl<'a> StateSync<'a> {
             threshold,
             mailbox: Mailbox {
                 events,
+                answer_time: settings.answer_time,
                 peers: BTreeMap::new(),
                 offers: BTreeMap::new(),
-                headers: VecDeque::new(),
-                params: VecDeque::new(),
-                chunks: VecDeque::new(),
+                asked: BTreeMap::new(),
+                answers: VecDeque::new(),
+                missed: BTreeMap::new(),
+                turn: 0,
             },
             quorum: None,
-            turn: 0,
         }
     }
 
@@ -259,12 +400,11 @@ impl<'a> StateSync<'a> {
         for round in 0..self.settings.rounds {
             let deadline = Instant::now() + self.settings.discovery;
             if round > 0 {
-                for peer in self.mailbox.peers.keys() {
-                    let request = Sum::SnapshotsRequest(SnapshotsRequest {});
-                    self.mailbox.ask(*peer, SNAPSHOT_CHANNEL, request);
+                for peer in self.mailbox.peers.values() {
+                    self.mailbox.ask_for_snapshots(peer);
                 }
             }
-            while self.mailbox.wait(deadline).await? {}
+            self.mailbox.listen(deadline).await?;
             let mut later: BTreeSet<Offer> = BTreeSet::new();
             loop {
                 let best = self
@@ -326,182 +466,182 @@ impl<'a> StateSync<'a> {
                     | Failure::Senders(reason),
                 ) => {
                     info!(%reason, "waiting for the chain to go on");
-                    let deadline = Instant::now() + PAUSE;
-                    while self.mailbox.wait(deadline).await? {}
+                    self.mailbox.listen(Instant::now() + PAUSE).await?;
                 }
             }
         };
         if state.last_app_hash != info.app_hash {
-            return Err(NodeError(Halt(
-                "the application's state is not the one the chain has at its height".to_string(),
-            )));
+            return Err(halt(
+                "the application's state is not the one the chain has at its height",
+            ));
         }
-        self.begin(&state, &last).await
+        self.begin(app, state, &last).await
     }
 
     /// The state after a height, with the height's header.
     async fn state(&mut self, height: i64) -> Result<(ChainState, LightBlock), Failure> {
+        let next = height
+            .checked_add(1)
+            .ok_or_else(|| Failure::Snapshot("no chain is that long".to_string()))?;
+        let next = self.header(next).await?;
         let last = self.header(height).await?;
-        let next = self.header(height + 1).await?;
-        let mut failure = None;
-        for _ in 0..MAX_ATTEMPTS {
-            let Some(params) = self.params(height + 1).await? else {
-                continue;
-            };
-            match self.join(&last, &next, params) {
-                Ok(state) => return Ok((state, last)),
-                Err(error) => failure = Some(error),
-            }
-        }
-        Err(failure.map_or_else(
-            || Failure::Later("no peer tells the consensus parameters".to_string()),
-            Failure::Snapshot,
-        ))
+        // A peer that did not have the next block yet can give another commit.
+        last.leads_to(&next)
+            .map_err(|error| Failure::Later(error.to_string()))?;
+        let state = self.join(&last, &next).await?;
+        Ok((state, last))
     }
 
-    fn join(
+    /// Asks all peers for the parameters. The headers have a hash of some of them only, so for the
+    /// others the word of most peers counts.
+    async fn join(&mut self, last: &LightBlock, next: &LightBlock) -> Result<ChainState, Failure> {
+        let height = next.header.height;
+        let peers: Vec<_> = self.mailbox.peers.keys().copied().collect();
+        for peer in peers {
+            let request = Sum::ParamsRequest(ParamsRequest {
+                height: height.unsigned_abs(),
+            });
+            self.mailbox
+                .ask(peer, PARAMS_CHANNEL, Wanted::Params(height), request);
+        }
+        let deadline = Instant::now() + 2 * self.settings.answer_time;
+        let mut states: Vec<(ChainState, usize)> = Vec::new();
+        while !self.mailbox.asked.is_empty() || !self.mailbox.answers.is_empty() {
+            let Some(answer) = self.mailbox.next(deadline).await? else {
+                break;
+            };
+            let Some(Sum::ParamsResponse(response)) = answer.body else {
+                continue;
+            };
+            let Some(params) = response.consensus_params else {
+                continue;
+            };
+            match self.state_with(last, next, &params) {
+                Ok(state) => match states.iter_mut().find(|(known, _)| *known == state) {
+                    Some((_, count)) => *count += 1,
+                    None => states.push((state, 1)),
+                },
+                Err(reason) => self.mailbox.condemn(answer.peer, &reason),
+            }
+        }
+        let total: usize = states.iter().map(|(_, count)| count).sum();
+        states
+            .into_iter()
+            .find(|(_, count)| 2 * count > total)
+            .map(|(state, _)| state)
+            .ok_or_else(|| Failure::Later("no peers agree on the parameters".to_string()))
+    }
+
+    fn state_with(
         &self,
         last: &LightBlock,
         next: &LightBlock,
-        params: pb::ConsensusParams,
+        params: &pb::ConsensusParams,
     ) -> Result<ChainState, String> {
-        let params = ConsensusParams::from_proto(&params).map_err(|error| error.to_string())?;
+        let params = ConsensusParams::from_proto(params).map_err(|error| error.to_string())?;
         if params.voting_power_threshold != self.threshold {
-            return Err("a peer changed the voting threshold".to_string());
+            return Err("it changed the voting threshold".to_string());
         }
         last.state(next, params, self.genesis.chain.initial_height)
             .map_err(|error| error.to_string())
     }
 
-    /// Asks one peer after the other for a header until one is good.
     async fn header(&mut self, height: i64) -> Result<LightBlock, Failure> {
-        let mut found = Vec::new();
-        self.headers(vec![height], |header| {
-            found.push(header.clone());
-            Ok(())
-        })
-        .await?;
+        let mut found = self.headers(vec![height]).await?;
         found
-            .pop()
+            .remove(&height)
             .ok_or_else(|| Failure::Later(format!("no peer has the header of height {height}")))
     }
 
-    /// Fetches headers and hands each to `keep`, in any order. Those that nobody has are left
-    /// out.
-    async fn headers(
-        &mut self,
-        heights: Vec<i64>,
-        mut keep: impl FnMut(&LightBlock) -> Result<(), NodeError>,
-    ) -> Result<(), Failure> {
-        let mut wanted: VecDeque<(i64, usize)> =
-            heights.into_iter().map(|height| (height, 0)).collect();
-        let mut asked: Vec<(u64, i64, usize, Instant)> = Vec::new();
-        self.mailbox.headers.clear();
-        while !wanted.is_empty() || !asked.is_empty() {
-            let most = HEADERS_PER_PEER * self.mailbox.peers.len();
-            while asked.len() < most {
-                let Some((height, attempts)) = wanted.pop_front() else {
-                    break;
-                };
-                if attempts >= MAX_ATTEMPTS {
+    /// Fetches headers from one peer or another. Those that nobody has are left out.
+    async fn headers(&mut self, heights: Vec<i64>) -> Result<BTreeMap<i64, LightBlock>, Failure> {
+        let mut found = BTreeMap::new();
+        let mut wanted = VecDeque::from(heights);
+        // Each peer is asked once for a height.
+        let mut asked: BTreeMap<i64, BTreeSet<u64>> = BTreeMap::new();
+        loop {
+            while let Some(height) = wanted.pop_front() {
+                let before = asked.entry(height).or_default();
+                let mailbox = &self.mailbox;
+                let peers = mailbox.peers.keys().copied();
+                let left: Vec<_> = peers.filter(|peer| !before.contains(peer)).collect();
+                if left.is_empty() && !mailbox.peers.is_empty() {
                     continue;
                 }
-                self.turn += 1;
-                let Some(peer) = self.mailbox.peer(self.turn) else {
+                let free = |peer: &u64| mailbox.count(*peer) < HEADERS_PER_PEER;
+                let free: Vec<_> = left.into_iter().filter(free).collect();
+                let Some(peer) = self.mailbox.pick(free.into_iter()) else {
+                    wanted.push_front(height);
                     break;
                 };
+                before.insert(peer);
                 let request = Sum::LightBlockRequest(LightBlockRequest {
                     height: height.unsigned_abs(),
                 });
-                let deadline = Instant::now() + self.settings.answer_time;
-                self.mailbox.ask(peer, LIGHT_BLOCK_CHANNEL, request);
-                asked.push((peer, height, attempts + 1, deadline));
+                let wants = Wanted::Header(height);
+                if !self.mailbox.ask(peer, LIGHT_BLOCK_CHANNEL, wants, request) {
+                    wanted.push_back(height);
+                }
             }
-            let first = asked.iter().map(|(_, _, _, deadline)| *deadline).min();
-            let deadline = first.unwrap_or_else(|| Instant::now() + self.settings.answer_time);
-            if !self.mailbox.wait(deadline).await.map_err(Failure::Stop)? && asked.is_empty() {
-                // Nobody is there to ask.
-                wanted.iter_mut().for_each(|(_, attempts)| *attempts += 1);
-                wanted.retain(|(_, attempts)| *attempts < MAX_ATTEMPTS);
+            let is_waiting = !self.mailbox.asked.is_empty() || !self.mailbox.answers.is_empty();
+            if !is_waiting && wanted.is_empty() {
+                return Ok(found);
             }
-            while let Some((peer, light)) = self.mailbox.headers.pop_front() {
-                let height = light
-                    .as_ref()
-                    .and_then(|light| light.signed_header.as_ref()?.header.as_ref())
-                    .map(|header| header.height);
-                // An answer without a header does not say which height it is for.
-                let at = asked.iter().position(|(asked, wanted, _, _)| {
-                    *asked == peer && height.is_none_or(|height| height == *wanted)
-                });
-                let Some(at) = at else { continue };
-                let (_, height, attempts, _) = asked.remove(at);
-                let Some(light) = light else {
-                    wanted.push_back((height, attempts));
+            let deadline = Instant::now() + self.settings.answer_time;
+            let Some(answer) = self.mailbox.next(deadline).await? else {
+                if is_waiting {
                     continue;
-                };
-                match self.verify(height, light) {
-                    Ok(header) => keep(&header).map_err(Failure::Stop)?,
-                    Err(Doubt::Unknown(reason)) => {
-                        warn!(height, %reason, "a header cannot be checked");
-                        wanted.push_back((height, attempts));
-                    }
-                    Err(Doubt::Bad(reason)) => {
-                        warn!(height, %reason, "a peer gave a bad header");
-                        self.mailbox.condemn(peer, &reason);
-                        wanted.push_back((height, attempts));
-                    }
+                }
+                // Nobody is there to ask.
+                return Ok(found);
+            };
+            let Wanted::Header(height) = answer.wanted else {
+                continue;
+            };
+            let light = match answer.body {
+                Some(Sum::LightBlockResponse(LightBlockResponse { light_block })) => light_block,
+                _ => None,
+            };
+            let Some(light) = light else {
+                wanted.push_back(height);
+                continue;
+            };
+            match self.verify(height, light) {
+                Ok(header) => {
+                    found.insert(height, header);
+                }
+                Err(Doubt::Unknown(reason)) => {
+                    warn!(height, %reason, "a header cannot be checked");
+                    wanted.push_back(height);
+                }
+                Err(Doubt::Bad(reason)) => {
+                    warn!(height, %reason, "a peer gave a bad header");
+                    self.mailbox.condemn(answer.peer, &reason);
+                    wanted.push_back(height);
                 }
             }
-            let now = Instant::now();
-            let peers = &self.mailbox.peers;
-            asked.retain(|(peer, height, attempts, deadline)| {
-                let is_waiting = *deadline > now && peers.contains_key(peer);
-                if !is_waiting {
-                    wanted.push_back((*height, *attempts));
-                }
-                is_waiting
-            });
         }
-        Ok(())
     }
 
     fn verify(&mut self, height: i64, light: pb::LightBlock) -> Result<LightBlock, Doubt> {
         let quorum_hash = LightBlock::quorum_hash(&light)
             .ok_or_else(|| Doubt::Bad("it names no quorum".to_string()))?;
-        let known = self.quorum.take();
-        let known = match known.filter(|known| known.quorum_hash == quorum_hash) {
-            Some(known) => known,
-            None => self
-                .settings
-                .quorums
+        let known = self.quorum.as_ref();
+        if known.is_none_or(|known| known.quorum_hash != quorum_hash) {
+            let quorums = &self.settings.quorums;
+            let found = quorums
                 .quorum(self.genesis.quorum_type, &quorum_hash)
-                .map_err(Doubt::Unknown)?
-                .ok_or_else(|| Doubt::Unknown("Dash Core does not know its quorum".to_string()))?,
-        };
-        let quorum = self.quorum.insert(known);
+                .map_err(Doubt::Unknown)?;
+            let unknown = || Doubt::Unknown("Dash Core does not know its quorum".to_string());
+            self.quorum = Some(found.ok_or_else(unknown)?);
+        }
+        let quorum = self
+            .quorum
+            .as_ref()
+            .ok_or_else(|| Doubt::Unknown("there is no quorum".to_string()))?;
         let chain_id = &self.genesis.chain.chain_id;
         LightBlock::verify(self.bls, chain_id, height, light, quorum, self.threshold)
             .map_err(|error| Doubt::Bad(error.to_string()))
-    }
-
-    async fn params(&mut self, height: i64) -> Result<Option<pb::ConsensusParams>, Failure> {
-        self.mailbox.params.clear();
-        self.turn += 1;
-        let deadline = Instant::now() + self.settings.answer_time;
-        let asked = self.mailbox.peer(self.turn);
-        let height = height.unsigned_abs();
-        if let Some(peer) = asked {
-            let request = Sum::ParamsRequest(ParamsRequest { height });
-            self.mailbox.ask(peer, PARAMS_CHANNEL, request);
-        }
-        while self.mailbox.wait(deadline).await.map_err(Failure::Stop)? {
-            while let Some((peer, response)) = self.mailbox.params.pop_front() {
-                if Some(peer) == asked && response.height == height {
-                    return Ok(response.consensus_params);
-                }
-            }
-        }
-        Ok(None)
     }
 
     async fn restore_one(
@@ -509,10 +649,11 @@ impl<'a> StateSync<'a> {
         app: &mut dyn Application,
         offer: &Offer,
     ) -> Result<(), Failure> {
+        let first = self.genesis.chain.initial_height;
         let height = i64::try_from(offer.height)
             .ok()
-            .filter(|height| (1..i64::MAX).contains(height))
-            .ok_or_else(|| Failure::Snapshot("no chain is that long".to_string()))?;
+            .filter(|height| (first..i64::MAX).contains(height))
+            .ok_or_else(|| Failure::Snapshot("the chain has no such height".to_string()))?;
         // The state comes first: it is of no use to restore what does not lead anywhere.
         let (state, last) = self.state(height).await?;
         let response = app
@@ -525,7 +666,7 @@ impl<'a> StateSync<'a> {
                 }),
                 app_hash: state.last_app_hash.clone(),
             })
-            .map_err(|error| Failure::Stop(app_failed(error)))?;
+            .map_err(app_failed)?;
         let refused = || "the application does not want it".to_string();
         match response.result() {
             OfferResult::Accept => {}
@@ -533,18 +674,16 @@ impl<'a> StateSync<'a> {
             OfferResult::RejectFormat => return Err(Failure::Version(refused())),
             OfferResult::RejectSender => return Err(Failure::Senders(refused())),
             OfferResult::Abort | OfferResult::Unknown => {
-                return Err(stop("the application gives up on snapshots"))
+                return Err(halt("the application gives up on snapshots").into())
             }
         }
         while !self.apply_chunks(app, offer).await? {}
 
-        let info = app
-            .info()
-            .map_err(|error| Failure::Stop(app_failed(error)))?;
+        let info = app.info().map_err(app_failed)?;
         if info.height != height || info.app_hash != state.last_app_hash {
-            return Err(stop("the snapshot leads to another state than the chain"));
+            return Err(halt("the snapshot leads to another state than the chain").into());
         }
-        self.begin(&state, &last).await.map_err(Failure::Stop)
+        Ok(self.begin(app, state, &last).await?)
     }
 
     /// Fetches and applies the chunks of a snapshot. Gives `false` when the application wants to
@@ -555,21 +694,24 @@ impl<'a> StateSync<'a> {
         offer: &Offer,
     ) -> Result<bool, Failure> {
         let mut wanted = VecDeque::from([offer.hash.clone()]);
-        let mut asked: BTreeMap<Vec<u8>, (u64, Instant)> = BTreeMap::new();
         let mut attempts: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
-        self.mailbox.chunks.clear();
         loop {
-            while asked.len() < self.settings.fetchers.max(1) {
+            while self.mailbox.asked.len() < self.settings.fetchers.max(1) {
                 let Some(id) = wanted.pop_front() else { break };
-                if asked.contains_key(&id) {
+                let wants = Wanted::Chunk(id.clone());
+                if self
+                    .mailbox
+                    .asked
+                    .values()
+                    .any(|asked| asked.wanted == wants)
+                {
                     continue;
                 }
                 let count = attempts.entry(id.clone()).or_default();
                 *count += 1;
-                let peers = self.mailbox.offers.get(offer);
-                self.turn += 1;
-                let peer = peers.and_then(|peers| peers.iter().nth(self.turn % peers.len().max(1)));
-                let Some(peer) = peer.copied().filter(|_| *count <= MAX_ATTEMPTS) else {
+                let peers = self.mailbox.offers.get(offer).cloned().unwrap_or_default();
+                let peer = self.mailbox.pick(peers.into_iter());
+                let Some(peer) = peer.filter(|_| *count <= MAX_ATTEMPTS) else {
                     return Err(Failure::Snapshot("nobody has a chunk of it".to_string()));
                 };
                 let request = Sum::ChunkRequest(ChunkRequest {
@@ -577,68 +719,66 @@ impl<'a> StateSync<'a> {
                     version: offer.version,
                     chunk_id: id.clone(),
                 });
-                self.mailbox.ask(peer, CHUNK_CHANNEL, request);
-                asked.insert(id, (peer, Instant::now() + self.settings.answer_time));
+                if !self.mailbox.ask(peer, CHUNK_CHANNEL, wants, request) {
+                    wanted.push_back(id);
+                }
             }
-            let Some(deadline) = asked.values().map(|(_, deadline)| *deadline).min() else {
+            if self.mailbox.asked.is_empty() && self.mailbox.answers.is_empty() {
                 return Err(Failure::Snapshot(
                     "the application is not done after the last chunk".to_string(),
                 ));
-            };
-            self.mailbox.wait(deadline).await.map_err(Failure::Stop)?;
-            while let Some((sender, chunk)) = self.mailbox.chunks.pop_front() {
-                let is_wanted = chunk.height == offer.height
-                    && chunk.version == offer.version
-                    && asked.contains_key(&chunk.chunk_id);
-                if !is_wanted {
-                    continue;
-                }
-                asked.remove(&chunk.chunk_id);
-                if chunk.missing {
-                    // It is gone there, and maybe everywhere.
-                    if let Some(peers) = self.mailbox.offers.get_mut(offer) {
-                        peers.remove(&sender);
-                    }
-                    wanted.push_back(chunk.chunk_id);
-                    continue;
-                }
-                let name = self.mailbox.peers.get(&sender).map(|peer| peer.id());
-                let response = app
-                    .apply_snapshot_chunk(RequestApplySnapshotChunk {
-                        chunk_id: chunk.chunk_id.clone(),
-                        chunk: chunk.chunk,
-                        sender: name.map(|id| id.to_string()).unwrap_or_default(),
-                    })
-                    .map_err(|error| Failure::Stop(app_failed(error)))?;
-                wanted.extend(response.refetch_chunks.iter().cloned());
-                self.reject(&response.reject_senders);
-                match response.result() {
-                    ChunkResult::Accept => {
-                        attempts.remove(&chunk.chunk_id);
-                        wanted.extend(response.next_chunks);
-                    }
-                    ChunkResult::CompleteSnapshot => return Ok(true),
-                    ChunkResult::Retry => wanted.push_back(chunk.chunk_id),
-                    ChunkResult::RetrySnapshot => return Ok(false),
-                    ChunkResult::RejectSnapshot => {
-                        return Err(Failure::Snapshot(
-                            "the application finds fault with it".to_string(),
-                        ))
-                    }
-                    ChunkResult::Abort | ChunkResult::Unknown => {
-                        return Err(stop("the application gives up on snapshots"))
-                    }
-                }
             }
-            let now = Instant::now();
-            let late: Vec<_> = asked
-                .iter()
-                .filter(|(_, (_, deadline))| *deadline <= now)
-                .map(|(id, _)| id.clone())
-                .collect();
-            for id in late {
-                asked.remove(&id);
+            let deadline = Instant::now() + self.settings.answer_time;
+            let Some(answer) = self.mailbox.next(deadline).await? else {
+                continue;
+            };
+            let Wanted::Chunk(id) = answer.wanted else {
+                continue;
+            };
+            let chunk = match answer.body {
+                Some(Sum::ChunkResponse(chunk)) => chunk,
+                _ => {
+                    wanted.push_back(id);
+                    continue;
+                }
+            };
+            let is_it = chunk.height == offer.height
+                && chunk.version == offer.version
+                && chunk.chunk_id == id;
+            if chunk.missing || !is_it {
+                // It is gone there, and maybe everywhere.
+                if let Some(peers) = self.mailbox.offers.get_mut(offer) {
+                    peers.remove(&answer.peer);
+                }
                 wanted.push_back(id);
+                continue;
+            }
+            let name = self.mailbox.peers.get(&answer.peer).map(Peer::id);
+            let response = app
+                .apply_snapshot_chunk(RequestApplySnapshotChunk {
+                    chunk_id: id.clone(),
+                    chunk: chunk.chunk,
+                    sender: name.map(|id| id.to_string()).unwrap_or_default(),
+                })
+                .map_err(app_failed)?;
+            wanted.extend(response.refetch_chunks.iter().cloned());
+            self.reject(&response.reject_senders);
+            match response.result() {
+                ChunkResult::Accept => {
+                    attempts.remove(&id);
+                    wanted.extend(response.next_chunks);
+                }
+                ChunkResult::CompleteSnapshot => return Ok(true),
+                ChunkResult::Retry => wanted.push_back(id),
+                ChunkResult::RetrySnapshot => return Ok(false),
+                ChunkResult::RejectSnapshot => {
+                    return Err(Failure::Snapshot(
+                        "the application finds fault with it".to_string(),
+                    ))
+                }
+                ChunkResult::Abort | ChunkResult::Unknown => {
+                    return Err(halt("the application gives up on snapshots").into())
+                }
             }
         }
     }
@@ -658,48 +798,78 @@ impl<'a> StateSync<'a> {
     }
 
     /// Stores the state to go on from, and what evidence against validators may refer to.
-    async fn begin(&mut self, state: &ChainState, last: &LightBlock) -> Result<(), NodeError> {
-        self.store.save_light_block(last).map_err(store_failed)?;
-        let first = self.oldest(state);
-        let heights: Vec<i64> = (first..state.last_height).rev().collect();
-        let oldest = Time::from(state.last_block_time).plus(-state.params.evidence_max_age);
-        let total = heights.len();
-        info!(total, "fetching the headers that evidence may refer to");
-        let (mut kept, mut is_done) = (0, false);
-        for some in heights.chunks(1000) {
-            if is_done {
-                break;
+    async fn begin(
+        &mut self,
+        app: &mut dyn Application,
+        mut state: ChainState,
+        last: &LightBlock,
+    ) -> Result<(), NodeError> {
+        if let Some(mut update) = app.validators().map_err(app_failed)? {
+            update
+                .validator_updates
+                .retain(|validator| validator.power > 0);
+            let quorum_type = self.genesis.quorum_type;
+            let validators =
+                ValidatorSet::from_update(self.bls, &update, quorum_type, &state.params);
+            let validators = validators.map_err(halt)?;
+            if validators.hash() != state.validators.hash() {
+                return Err(halt(
+                    "the application has other validators than the chain at its height",
+                ));
             }
-            let store = self.store;
-            let fetched = self.headers(some.to_vec(), |header| {
-                store.save_light_block(header).map_err(store_failed)?;
-                kept += 1;
-                let time = header.header.time.map(Time::from);
-                is_done |= time.is_some_and(|time| time < oldest);
-                Ok(())
-            });
-            if let Err(Failure::Stop(error)) = fetched.await {
-                return Err(error);
-            }
+            state.validators = validators;
         }
-        if !is_done && kept < total {
-            let missing = total - kept;
-            warn!(
-                missing,
-                "some headers are missing, so this node may refuse evidence that others take"
-            );
-        }
+        self.store.save_light_block(last).map_err(halt)?;
+        self.fetch_older(&state, last).await?;
         // The state goes last. Without it the node starts over.
-        self.store
-            .begin_at(state, &last.commit)
-            .map_err(store_failed)?;
+        self.store.begin_at(&state, &last.commit).map_err(halt)?;
         info!(height = state.last_height, "starting from here");
         Ok(())
     }
 
-    fn oldest(&self, state: &ChainState) -> i64 {
-        let age = state.params.evidence_max_age_blocks;
-        let first = state.last_height.saturating_sub(age);
-        first.max(state.initial_height)
+    /// Fetches the headers that evidence may refer to, from the newest to the oldest.
+    async fn fetch_older(
+        &mut self,
+        state: &ChainState,
+        last: &LightBlock,
+    ) -> Result<(), NodeError> {
+        let youngest = state
+            .last_height
+            .saturating_sub(state.params.evidence_max_age_blocks);
+        let max_age = state.params.evidence_max_age.saturating_neg();
+        let latest = Time::from(state.last_block_time).plus(max_age);
+        let mut before = last.header.clone();
+        let mut to = state.last_height - 1;
+        while to >= state.initial_height {
+            info!(to, "fetching the headers that evidence may refer to");
+            let from = to
+                .saturating_sub(HEADERS_AT_A_TIME - 1)
+                .max(state.initial_height);
+            let mut headers = match self.headers((from..=to).rev().collect()).await {
+                Ok(headers) => headers,
+                Err(Failure::Stop(error)) => return Err(error),
+                Err(_) => BTreeMap::new(),
+            };
+            for height in (from..=to).rev() {
+                let expected = BlockId::from_proto(before.last_block_id.as_ref()).map_err(halt)?;
+                let header = headers.remove(&height);
+                let Some(header) = header.filter(|header| header.id == expected) else {
+                    warn!(
+                        height,
+                        "a header is missing, so this node may refuse evidence that others take"
+                    );
+                    return Ok(());
+                };
+                self.store.save_light_block(&header).map_err(halt)?;
+                before = header.header;
+                // Evidence expires when it is too old by its height and by its time.
+                let is_old = before.time.is_some_and(|time| Time::from(time) < latest);
+                if height < youngest && is_old {
+                    return Ok(());
+                }
+            }
+            to = from - 1;
+        }
+        Ok(())
     }
 }

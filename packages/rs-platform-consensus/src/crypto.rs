@@ -136,6 +136,13 @@ impl QuorumKey {
             .map_err(|_| ConsensusError::malformed("key", "no key can be derived"))
     }
 
+    /// Reads a member's share.
+    pub fn from_secret(secret: &[u8; 32]) -> Result<Self, ConsensusError> {
+        BlsSecretKey::from_bytes(secret)
+            .map(Self)
+            .map_err(|_| ConsensusError::malformed("key", "it is no secret key"))
+    }
+
     /// Derives a quorum's key from a seed, and the shares of its members. Any `threshold` of the
     /// shares make the quorum's signatures.
     pub fn split(

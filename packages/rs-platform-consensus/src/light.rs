@@ -3,12 +3,14 @@
 //! A peer can name any quorum, and a header says nothing about its members. So the quorum must be
 //! one that the node's own Dash Core knows, and its members are taken from there.
 
+use std::collections::BTreeSet;
+
 use crate::block::{check_header, BlockId, Commit};
 use crate::chain::ChainState;
 use crate::crypto::SignatureScheme;
 use crate::digest;
 use crate::error::ConsensusError;
-use crate::evidence::GO_ZERO_TIME;
+use crate::evidence::{check_vote_extensions, GO_ZERO_TIME};
 use crate::params::ConsensusParams;
 use crate::proposer::PreviousBlock;
 use crate::proto::types as pb;
@@ -113,6 +115,13 @@ impl LightBlock {
             header.validators_hash == validators.hash(),
             "validators hash",
         )?;
+        check_vote_extensions(&commit.threshold_vote_extensions)?;
+        let mut extensions = BTreeSet::new();
+        for extension in &commit.threshold_vote_extensions {
+            let request = extension.sign_request_id.as_deref();
+            let is_new = extensions.insert((extension.r#type, &extension.extension, request));
+            check(is_new, "an extension that comes twice")?;
+        }
         validators.verify_commit(bls, chain_id, &id, height, &commit)?;
         if validators.index_of(&header.proposer_pro_tx_hash).is_none() {
             return Err(ConsensusError::UnknownProposer);
@@ -125,24 +134,41 @@ impl LightBlock {
         })
     }
 
-    /// The state after this block, given the next one and the parameters that hold for it.
+    /// Whether this block and its commit are the ones that the next block builds on.
+    pub fn leads_to(&self, next: &Self) -> Result<(), ConsensusError> {
+        let is_next = self.header.height.checked_add(1) == Some(next.header.height);
+        check(is_next, "height")?;
+        let last = BlockId::from_proto(next.header.last_block_id.as_ref())?;
+        check(last == self.id, "last block ID")?;
+        // The same block can have commits of several rounds.
+        let commit = digest::commit_hash(&self.commit.threshold_block_signature);
+        check(next.header.last_commit_hash == commit, "last commit hash")?;
+        check(
+            self.header.next_validators_hash == next.header.validators_hash,
+            "next validators hash",
+        )?;
+        check(
+            self.header.next_consensus_hash == next.header.consensus_hash,
+            "next consensus hash",
+        )
+    }
+
+    /// The state after this block, given the next one and the parameters that hold for it. No
+    /// hash covers all of the parameters.
     pub fn state(
         &self,
         next: &Self,
         params: ConsensusParams,
         initial_height: i64,
     ) -> Result<ChainState, ConsensusError> {
-        check(next.header.height == self.header.height + 1, "height")?;
-        let last = BlockId::from_proto(next.header.last_block_id.as_ref())?;
-        check(last == self.id, "last block ID")?;
-        check(
-            self.header.next_validators_hash == next.header.validators_hash,
-            "next validators hash",
-        )?;
+        self.leads_to(next)?;
+        params.validate()?;
         check(
             next.header.consensus_hash == params.hash(),
             "consensus hash",
         )?;
+        let app_version = next.header.version.unwrap_or_default().app;
+        check(params.app_version == app_version, "app version")?;
         let header = &self.header;
         Ok(ChainState {
             chain_id: header.chain_id.clone(),

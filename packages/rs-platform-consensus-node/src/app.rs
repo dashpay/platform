@@ -1,9 +1,10 @@
 use platform_consensus::proto::abci::{
-    RequestApplySnapshotChunk, RequestExtendVote, RequestFinalizeBlock, RequestInitChain,
-    RequestOfferSnapshot, RequestPrepareProposal, RequestProcessProposal,
-    RequestVerifyVoteExtension, ResponseApplySnapshotChunk, ResponseExtendVote,
-    ResponseFinalizeBlock, ResponseInitChain, ResponseOfferSnapshot, ResponsePrepareProposal,
-    ResponseProcessProposal, ResponseVerifyVoteExtension,
+    response_offer_snapshot::Result as OfferResult, RequestApplySnapshotChunk, RequestExtendVote,
+    RequestFinalizeBlock, RequestInitChain, RequestOfferSnapshot, RequestPrepareProposal,
+    RequestProcessProposal, RequestVerifyVoteExtension, ResponseApplySnapshotChunk,
+    ResponseExtendVote, ResponseFinalizeBlock, ResponseInitChain, ResponseOfferSnapshot,
+    ResponsePrepareProposal, ResponseProcessProposal, ResponseVerifyVoteExtension,
+    ValidatorSetUpdate,
 };
 use platform_consensus::{ConsensusParams, Time, ValidatorSet};
 
@@ -42,9 +43,16 @@ pub trait Application: Send {
         &mut self,
         request: RequestVerifyVoteExtension,
     ) -> Result<ResponseVerifyVoteExtension, String>;
+    /// The validators of the next height, if the application can tell. No header names them all,
+    /// and Dash Core also counts those that the application left out.
+    fn validators(&mut self) -> Result<Option<ValidatorSetUpdate>, String> {
+        Ok(None)
+    }
     /// Whether to restore a snapshot that peers have.
     fn offer_snapshot(&mut self, _: RequestOfferSnapshot) -> Result<ResponseOfferSnapshot, String> {
-        Err("it restores no snapshots".to_string())
+        Ok(ResponseOfferSnapshot {
+            result: OfferResult::RejectFormat.into(),
+        })
     }
     /// Restores a part of the snapshot it accepted.
     fn apply_snapshot_chunk(

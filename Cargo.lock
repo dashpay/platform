@@ -5651,6 +5651,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "platform-consensus-cli"
+version = "5.1.1"
+dependencies = [
+ "base64 0.22.1",
+ "clap",
+ "hex",
+ "platform-consensus",
+ "platform-consensus-node",
+ "platform-consensus-p2p",
+ "platform-consensus-rpc",
+ "platform-consensus-safety",
+ "prost",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml 0.8.23",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "platform-consensus-drive"
 version = "5.1.1"
 dependencies = [
@@ -5662,10 +5683,8 @@ dependencies = [
  "drive-abci",
  "hex",
  "platform-consensus",
+ "platform-consensus-cli",
  "platform-consensus-node",
- "platform-consensus-p2p",
- "platform-consensus-rpc",
- "platform-consensus-safety",
  "platform-consensus-sim",
  "prost",
  "rand 0.8.8",
@@ -5683,6 +5702,7 @@ name = "platform-consensus-node"
 version = "5.1.1"
 dependencies = [
  "base64 0.22.1",
+ "hex",
  "platform-consensus",
  "platform-consensus-p2p",
  "platform-consensus-safety",

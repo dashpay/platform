@@ -1,18 +1,19 @@
 use std::sync::Arc;
 
-use dashcore_rpc::dashcore::QuorumHash;
-use dashcore_rpc::dashcore_rpc_json::QuorumType;
-use drive_abci::abci::app::{CheckTxAbciApplication, ConsensusAbciApplication};
+use drive_abci::abci::app::{
+    CheckTxAbciApplication, ConsensusAbciApplication, PlatformApplication,
+};
 use drive_abci::platform_types::platform::Platform;
+use drive_abci::platform_types::platform_state::PlatformStateV0Methods;
+use drive_abci::platform_types::validator_set::ValidatorSetExt;
 use drive_abci::rpc::core::CoreRPCLike;
 use platform_consensus::proto::abci::{
     RequestExtendVote, RequestFinalizeBlock, RequestInitChain, RequestPrepareProposal,
     RequestProcessProposal, RequestVerifyVoteExtension, ResponseCheckTx, ResponseExtendVote,
     ResponseFinalizeBlock, ResponseInitChain, ResponsePrepareProposal, ResponseProcessProposal,
-    ResponseVerifyVoteExtension,
+    ResponseVerifyVoteExtension, ValidatorSetUpdate,
 };
-use platform_consensus::KnownQuorum;
-use platform_consensus_node::{AppInfo, Application, Checker, QuorumSource};
+use platform_consensus_node::{AppInfo, Application, Checker};
 use prost::Message;
 use tenderdash_abci::proto::abci::abci_application_server::AbciApplication;
 use tenderdash_abci::proto::abci::{CheckTxType, RequestCheckTx, RequestInfo, ResponseException};
@@ -61,35 +62,6 @@ impl<C: CoreRPCLike + Send + Sync + 'static> Checker for DriveChecker<C> {
             .block_on(self.0.check_tx(request))
             .map_err(|status| status.message().to_string())?;
         convert(&response.into_inner())
-    }
-}
-
-/// The quorums that Dash Core knows.
-pub struct CoreQuorums<C>(pub Arc<C>);
-
-impl<C: CoreRPCLike + Send + Sync> QuorumSource for CoreQuorums<C> {
-    fn quorum(
-        &self,
-        quorum_type: u8,
-        quorum_hash: &[u8; 32],
-    ) -> Result<Option<KnownQuorum>, String> {
-        let hash = QuorumHash::from_byte_array(*quorum_hash);
-        let info = self
-            .0
-            .get_quorum_info(QuorumType::from(u32::from(quorum_type)), &hash, None)
-            .map_err(|error| error.to_string())?;
-        let members = info.members.into_iter().filter(|member| member.valid);
-        Ok(Some(KnownQuorum {
-            quorum_type,
-            quorum_hash: *quorum_hash,
-            threshold_public_key: info.quorum_public_key,
-            members: members
-                .map(|member| {
-                    let key = member.pub_key_share.filter(|key| !key.is_empty());
-                    (member.pro_tx_hash.to_byte_array(), key)
-                })
-                .collect(),
-        }))
     }
 }
 
@@ -152,6 +124,14 @@ impl<C: CoreRPCLike + Send + Sync> Application for DriveApplication<C> {
         request: RequestVerifyVoteExtension,
     ) -> Result<ResponseVerifyVoteExtension, String> {
         call(&request, |request| self.0.verify_vote_extension(request))
+    }
+
+    fn validators(&mut self) -> Result<Option<ValidatorSetUpdate>, String> {
+        let state = self.0.platform().state.load();
+        let validators = state
+            .current_validator_set()
+            .map_err(|error| error.to_string())?;
+        convert(&validators.to_update()).map(Some)
     }
 
     fn finalize_block(

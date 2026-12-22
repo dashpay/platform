@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use platform_consensus::machine::{Config, Halt, Input, Output, Peer as MachinePeer};
 use platform_consensus::proto::consensus::message::Sum as ConsensusSum;
 use platform_consensus::proto::p2p::envelope::Sum;
+use platform_consensus::proto::types::DuplicateVoteEvidence;
 use platform_consensus::{SignatureScheme, Time};
 use platform_consensus_p2p::{
     Channel, Event, Letter, NodeInfo, NodeKey, Peer, Router, RouterBuilder, RouterSettings, Sent,
@@ -25,6 +26,7 @@ use crate::app::{Application, Genesis};
 use crate::archive::{archive_channels, run_archive, Archive, SnapshotSource};
 use crate::database::Database;
 use crate::engine::{run_engine, run_liveness, StepDone};
+use crate::evidence::Verdict;
 use crate::follower::{ApplyError, Follower};
 use crate::gossip::{
     Fault, Gossip, GossipSettings, View, Wire, DATA_CHANNEL, STATE_CHANNEL, VOTE_CHANNEL,
@@ -151,6 +153,15 @@ impl NodeHandle {
         &self.transactions
     }
 
+    /// Hands in a proof that a validator voted twice. Gives nothing when the node does not take
+    /// part yet, or stops.
+    pub async fn submit_evidence(&self, evidence: DuplicateVoteEvidence) -> Option<Verdict> {
+        self.view.borrow().as_ref()?;
+        let (sender, verdict) = oneshot::channel();
+        self.inbox.push_client_evidence(evidence, sender);
+        verdict.await.ok()
+    }
+
     /// Stops the node.
     pub fn stop(&self) {
         self.inbox.close();
@@ -269,9 +280,8 @@ pub fn start(
     let archive = Archive {
         store: store.clone(),
         snapshots,
-        bls: bls.clone(),
     };
-    let (own_start, start_events) = mpsc::channel(256);
+    let (own_start, start_events) = mpsc::unbounded_channel();
     let own_start = matches!(origin, Origin::Middle { .. }).then_some(own_start);
     let archive_task = run_archive(archive, archive_events, own_start);
     let gossip = ConsensusTask {
@@ -376,12 +386,16 @@ impl Origin {
             let follower = Follower::open(app, database, bls, genesis)?;
             return Ok(Self::Blocks(follower));
         };
-        let has_state = store.state(bls.as_ref()).map_err(failed)?.is_some();
-        if !has_state && app.info().map_err(failed)?.height > 0 {
+        // An earlier start may have ended when the application had the snapshot.
+        let state = store.state(bls.as_ref()).map_err(failed)?;
+        let has_state = state.as_ref().is_some_and(|state| state.last_height > 0);
+        let has_blocks = has_state || store.range().map_err(failed)?.is_some();
+        if !has_blocks && app.info().map_err(failed)?.height > 0 {
+            let params = state.map_or_else(|| genesis.params.clone(), |state| state.params);
             return Ok(Self::Middle {
                 app,
                 settings,
-                threshold: genesis.params.voting_power_threshold,
+                threshold: params.voting_power_threshold,
             });
         }
         let follower = Follower::open(app, database, bls, genesis)?;
@@ -402,7 +416,7 @@ impl Origin {
         runtime: &Handle,
         (database, bls): Place,
         genesis: &Genesis,
-        mut events: mpsc::Receiver<Event>,
+        mut events: mpsc::UnboundedReceiver<Event>,
         inbox: &Inbox,
     ) -> Result<Option<Follower>, NodeError> {
         let (mut app, settings, threshold) = match self {
