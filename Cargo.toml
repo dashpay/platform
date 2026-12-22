@@ -60,6 +60,9 @@ members = [
     "packages/rs-unified-sdk-ffi",
     "packages/rs-unified-sdk-jni",
     "packages/rs-scripts",
+    "packages/rs-dashvm-abi",
+    "packages/rs-dashvm-validation",
+    "packages/rs-dashvm",
 ]
 
 [workspace.dependencies]

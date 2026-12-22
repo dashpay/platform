@@ -1,0 +1,28 @@
+[package]
+name = "dashvm"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+authors = ["Dash Core Team"]
+license = "MIT"
+description = "The deterministic WebAssembly runtime of DashVM contracts. No storage, no consensus state."
+
+[dependencies]
+blake3 = "1.5"
+dashvm-abi = { path = "../rs-dashvm-abi" }
+dashvm-validation = { path = "../rs-dashvm-validation" }
+platform-version = { path = "../rs-platform-version" }
+stacker = "0.1"
+tempfile = "3"
+thiserror = "2.0"
+tracing = { version = "0.1.41", default-features = false }
+# A long-term support release. Only the runtime and the optimizing compiler are built in: no
+# other backend, no component model, no async, no WASI.
+wasmtime = { version = "=48.0.12", default-features = false, features = [
+  "runtime",
+  "cranelift",
+  "std",
+] }
+
+[dev-dependencies]
+wat = "=1.254.2"
