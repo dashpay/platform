@@ -5288,7 +5288,7 @@ async fn alice_bound_at_her_slot() -> (
 }
 
 /// A signer that, the first time it signs, binds Bob's seed's keys as the keys of Alice's identity
-/// shielded account, as a Clear and a bind with another seed would while the request is signed:
+/// shielded account, as a bind with another seed would while the request is signed:
 /// after the address is derived and before the request leaves the wallet.
 #[cfg(feature = "shielded")]
 struct RekeyingSigner {
@@ -5457,7 +5457,7 @@ async fn should_refuse_a_private_request_whose_address_keys_were_replaced_before
 
 #[cfg(feature = "shielded")]
 #[tokio::test]
-async fn should_refuse_a_clear_while_a_private_contact_request_is_paid_for_from_the_pool() {
+async fn should_hold_removal_while_a_private_contact_request_is_paid_for_from_the_pool() {
     use dpp::shielded::builder::OrchardProver;
     use grovedb_commitment_tree::ProvingKey;
 
@@ -5507,26 +5507,18 @@ async fn should_refuse_a_clear_while_a_private_contact_request_is_paid_for_from_
         NoProver,
     ));
     let deadline = tokio::time::Instant::now() + REACHED;
-    while !coordinator.has_admitted_operation() {
+    while !pending_to(&alice_wallet, ALICE, &bob).await {
         assert!(tokio::time::Instant::now() < deadline);
         if let Ok(sent) = tokio::time::timeout(Duration::from_millis(5), &mut send).await {
             panic!("the send returned before its payment was admitted: {sent:?}");
         }
     }
-    assert!(pending_to(&alice_wallet, ALICE, &bob).await);
     assert!(tokio::time::timeout(
         Duration::from_millis(100),
         alice_wallet.generation().teardown_guard(),
     )
     .await
     .is_err());
-    let refused = tokio::time::timeout(REACHED, coordinator.clear())
-        .await
-        .unwrap();
-    assert_matches!(
-        refused,
-        Err(PlatformWalletError::ShieldedOperationInProgress)
-    );
 
     let mut bind = Box::pin(futures::future::maybe_done(alice_wallet.bind_shielded(
         &alice_seed,
@@ -5557,8 +5549,6 @@ async fn should_refuse_a_clear_while_a_private_contact_request_is_paid_for_from_
     bind.as_mut().take_output().unwrap().unwrap();
     removed.unwrap();
     assert!(!coordinator.registered_wallets().await.contains(&wallet_id));
-    assert!(!coordinator.has_admitted_operation());
-    coordinator.clear().await.unwrap();
 }
 
 #[cfg(feature = "shielded")]

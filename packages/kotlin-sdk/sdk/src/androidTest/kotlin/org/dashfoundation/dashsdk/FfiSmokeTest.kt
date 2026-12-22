@@ -925,6 +925,24 @@ class FfiSmokeTest {
     }
 
     /**
+     * `DashpayNative.invitationAmountCheck` and `invitationClaimStatusForThisWallet` bind
+     * with their descriptors: an unknown wallet handle is `NotFound` (98), and
+     * a malformed link is refused before the wallet is looked up, so neither
+     * reaches the network.
+     */
+    @Test
+    fun invitationClaimChecksBindAndRejectBadArguments() {
+        NativeLoader.ensureLoaded()
+        val unknown = assertThrows(DashSDKException::class.java) {
+            DashpayNative.invitationAmountCheck(Long.MAX_VALUE, 300_000L)
+        }
+        assertEquals(1000 + 98, unknown.code)
+        assertThrows(DashSDKException::class.java) {
+            DashpayNative.invitationClaimStatusForThisWallet(Long.MAX_VALUE, "https://not-an-invite")
+        }
+    }
+
+    /**
      * The live-wallet identity removal binds, and an unknown manager handle
      * throws the mapped [DashSDKException] instead of crashing. The removal
      * itself is covered by the platform-wallet and platform-wallet-ffi tests.

@@ -94,17 +94,16 @@ pub struct CoreChangeSet {
     /// checkpoint to this value. Monotonic-max on merge.
     pub synced_height: Option<u32>,
 
-    /// Whether [`synced_height`](Self::synced_height) is a REWIND rather than an advance. The
-    /// DashPay rescan reconcile lowers the durable cursor deliberately and stores the lowered value
-    /// with the backfill record that vouches for it; that value must replace whatever the round is
+    /// Whether [`synced_height`](Self::synced_height) is a REWIND rather than an advance. A wallet
+    /// resync and the DashPay rescan reconcile lower the durable cursor deliberately; the lowered value must replace whatever the round is
     /// merged behind instead of losing to the ordinary monotonic max.
     ///
     /// Merge is an ordered reset/advance composition — `advance(a)·advance(b) = advance(max)`,
     /// `x·rewind(b) = rewind(b)`, `rewind(a)·advance(b) = rewind(max(a, b))` — which is
     /// associative, so how a backend groups rounds into accumulations never changes the result.
     /// Meaningless while `synced_height` is `None`. Hosts that write the cursor they are handed
-    /// honour it directly; the SQLite backend keeps its monotonic max and does not store the
-    /// backfill record, so it neither needs nor sees it.
+    /// honour it directly; the SQLite backend replaces its stored height with a rewind and
+    /// otherwise keeps the maximum.
     #[cfg_attr(feature = "serde", serde(default))]
     pub synced_height_is_rewind: bool,
 
@@ -1076,9 +1075,9 @@ pub struct PlatformAddressBalanceEntry {
 /// pass fetch more, but its timestamp replaces a newer zero, and the scan that zero asked for is
 /// not made.
 ///
-/// The wallet's own writes carry the whole cursor, with a height above zero, or none of it. That is
-/// also all the FFI persister can hand a host: its callback takes three numbers, a missing part as
-/// zero, and is not called when all three are zero.
+/// The wallet's own writes carry the whole cursor or none of it: a pass writes a height above zero,
+/// a resync writes zero in all three parts. The FFI persister calls its host whenever a part is
+/// `Some`, with a missing part as zero.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PlatformAddressChangeSet {

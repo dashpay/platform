@@ -102,6 +102,13 @@ class DashSdkSyncModule(reactContext: ReactApplicationContext) : NativeDashSdkSy
             null
         }
 
+    /** `PlatformWalletManager.resyncWallet(walletId)`. */
+    override fun resyncWallet(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
+        val wallet = walletIdBytes(walletId)
+        syncManager(managerId).resyncWallet(wallet)
+        null
+    }
+
     /** `PlatformWalletManager.addressBanInfo()`, its JSON array as `NativeAddressBanInfo[]`. */
     override fun addressBanInfo(managerId: String?, promise: Promise) = calls.run(promise) {
         array(SyncResults.banInfo(syncManager(managerId).addressBanInfo()))
@@ -210,12 +217,6 @@ class DashSdkSyncModule(reactContext: ReactApplicationContext) : NativeDashSdkSy
     /** `PlatformWalletManager.lastShieldedSyncUnixSeconds()`. */
     override fun lastShieldedSyncUnixSeconds(managerId: String?, promise: Promise) = calls.run(promise) {
         Marshal.decimal(syncManager(managerId).lastShieldedSyncUnixSeconds())
-    }
-
-    /** `PlatformWalletManager.clearShieldedStorage()`; no stored row is removed. */
-    override fun clearShielded(managerId: String?, promise: Promise) = calls.run(promise) {
-        syncManager(managerId).clearShieldedStorage()
-        null
     }
 
     // ── Masternodes ────────────────────────────────────────────────────

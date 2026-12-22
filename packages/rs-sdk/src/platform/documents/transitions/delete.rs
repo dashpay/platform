@@ -392,11 +392,13 @@ impl Sdk {
     /// Deletes an existing document from the platform.
     ///
     /// This method broadcasts a document deletion transition to permanently remove
-    /// a document from the platform. The result confirms the deletion. For an
-    /// indexOnly document type, a document type with permissions, or a delete whose
-    /// token cost is paid from a shielded pool, the proof shows the document gone at
-    /// the proof's block, not that this delete removed it: no stronger proof exists
-    /// for such a write.
+    /// a document from the platform. The result confirms that the document is gone at
+    /// the proof's block, not that this delete removed it: an earlier delete, or a
+    /// document that never existed, leaves the same proof. A caller that needs proof
+    /// that this delete executed signs it with
+    /// [`DocumentDeleteTransitionBuilder::sign`] and waits with
+    /// [`BroadcastStateTransition::broadcast_and_wait`], which from protocol version 16
+    /// accepts it only with the verified receipt of its execution.
     ///
     /// # Arguments
     ///

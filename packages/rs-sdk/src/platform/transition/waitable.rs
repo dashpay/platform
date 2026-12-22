@@ -131,7 +131,7 @@ impl WaitableWithWaitResult for Document {
 /// write, as the typed document waits do. The proof of a write to an indexOnly
 /// type, of a write whose token cost is paid from a shielded pool, and, on a
 /// document type with permissions, of any write but a create shows the state
-/// the write leaves; every other document write is proved executed.
+/// the write leaves; every other write that leaves a document is proved executed.
 pub async fn wait_for_document_and_owner_balance(
     sdk: &Sdk,
     state_transition: StateTransition,

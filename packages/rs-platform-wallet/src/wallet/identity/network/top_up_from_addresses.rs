@@ -388,7 +388,7 @@ impl IdentityWallet {
 
     /// With the balance to report, whether nothing of it is left to store: the cache write of a
     /// managed identity went through durably, or the manager does not hold the identity.
-    pub(crate) async fn record_top_up_balance(
+    pub(crate) async fn record_proved_balance(
         &self,
         identity_id: &Identifier,
         new_balance: Credits,

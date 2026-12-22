@@ -556,7 +556,7 @@ fn should_keep_unloaded_a_transfer_whose_row_lost_its_note_list() {
 }
 
 #[test]
-fn should_keep_confirmed_recipients_across_a_restart_and_a_clear_until_the_wallet_is_removed() {
+fn should_keep_confirmed_recipients_across_a_restart_and_a_resync_until_the_wallet_is_removed() {
     let (mut store, path) = store_at("tip_confirmed_recipients");
     let (first, second) = (([1u8; 32], [4u8; 43]), ([2u8; 32], [5u8; 43]));
     assert_eq!(
@@ -585,8 +585,7 @@ fn should_keep_confirmed_recipients_across_a_restart_and_a_clear_until_the_walle
         Some(second)
     );
 
-    store.purge_all_subwallets().unwrap();
-    store.reset_commitment_tree().unwrap();
+    store.restart_trees().unwrap();
     assert_eq!(
         store.confirmed_tip_recipient(WALLET, "a11ce").unwrap(),
         Some(second)
@@ -814,14 +813,13 @@ async fn should_refuse_a_zero_tip_before_confirming_its_recipient() {
 }
 
 #[tokio::test]
-async fn should_not_refuse_a_clear_while_a_balance_read_waits_for_the_store() {
+async fn should_wait_for_the_store_in_a_balance_read_unless_told_not_to() {
     let (wallet, seed, id, coordinator) = tip_race_fixture("tip_balance_read_and_clear").await;
     wallet
         .prepare_shielded_identity_address(&seed[..], &id, &coordinator)
         .await
         .unwrap();
     let account = shielded_identity_account_index(2).unwrap();
-    assert!(!coordinator.clear_in_progress());
 
     let scan = coordinator.store().write().await;
     let busy = wallet
@@ -830,38 +828,13 @@ async fn should_not_refuse_a_clear_while_a_balance_read_waits_for_the_store() {
     assert_matches!(busy, Err(PlatformWalletError::ShieldedBalanceBusy));
     let mut waiting = Box::pin(wallet.shielded_identity_balance(&coordinator, &id));
     assert!(futures::poll!(&mut waiting).is_pending());
-    let admission = coordinator.try_admit_clear().unwrap();
-    assert!(coordinator.clear_in_progress());
     drop(scan);
-    let during = tokio::time::timeout(Duration::from_secs(5), waiting)
-        .await
-        .unwrap();
-    assert_matches!(during, Err(PlatformWalletError::ShieldedBalanceBusy));
-
-    drop(admission);
-    assert!(!coordinator.clear_in_progress());
     assert_eq!(
-        wallet
-            .shielded_identity_balance(&coordinator, &id)
+        tokio::time::timeout(Duration::from_secs(5), waiting)
             .await
+            .unwrap()
             .unwrap(),
         ShieldedIdentityBalance::Unavailable { account }
-    );
-    drop(coordinator.try_admit_clear().unwrap());
-
-    coordinator
-        .try_admit_clear()
-        .unwrap()
-        .clear()
-        .await
-        .unwrap();
-    assert!(!coordinator.clear_in_progress());
-    assert_eq!(
-        wallet
-            .shielded_identity_balance(&coordinator, &id)
-            .await
-            .unwrap(),
-        ShieldedIdentityBalance::Unverified
     );
     assert_matches!(
         wallet

@@ -15,7 +15,9 @@ struct ResolvedPendingOperationBanner: View {
     @State private var shown: PendingOperation?
 
     var body: some View {
-        Group {
+        // A stack, not a `Group`: it exists while it shows nothing, so the
+        // observers below are attached before the first notice.
+        VStack(spacing: 0) {
             if let shown, let notice = PendingOperationsView.resolvedNotice(shown) {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "checkmark.seal")
@@ -38,6 +40,7 @@ struct ResolvedPendingOperationBanner: View {
                 .cornerRadius(10)
                 .padding(.horizontal)
                 .padding(.top, 4)
+                .padding(.bottom, 4)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("pendingOperations.resolved.banner")
             }

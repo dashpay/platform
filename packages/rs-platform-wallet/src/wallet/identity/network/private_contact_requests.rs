@@ -1299,10 +1299,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         //
         // Nothing is held across this call, and nothing may be: a payment
         // from the shielded pool (`PlatformWallet::pay_private_contact_request`)
-        // takes the wallet generation's lifecycle gate and the shielded
-        // coordinator's operation admission itself, in the order a shielded
-        // bind takes them, before the shielded store and the wallet manager
-        // lock. The gate is write-preferring and not reentrant, so holding
+        // takes the wallet generation's lifecycle gate itself, before the
+        // shielded store and the wallet manager lock. The gate is write-preferring and not reentrant, so holding
         // it here would deadlock with a removal queued between the two
         // acquisitions; holding the wallet manager lock here would reverse a
         // bind's order. The sections of this send that take either have

@@ -22,8 +22,8 @@ use super::*;
 mod document_permissions_tests {
     use super::super::gas_sponsorship::gas_sponsorship_tests::IDENTITY_INSUFFICIENT_BALANCE;
     use super::super::reference_test_setup::{
-        assert_successful, create_document, create_transition, process_and_commit,
-        process_and_commit_at,
+        assert_recipient_does_not_exist, assert_successful, create_document, create_transition,
+        process_and_commit, process_and_commit_at,
     };
     use super::*;
     use super::super::gas_sponsorship::gas_sponsorship_tests::signed_pair;
@@ -53,6 +53,7 @@ mod document_permissions_tests {
     use dpp::consensus::codes::ErrorWithCode;
     use dpp::consensus::state::document::document_action_not_permitted_error::DocumentActionRefusal;
     use dpp::data_contract::accessors::v0::DataContractV0Setters;
+    use dpp::data_contract::accessors::v1::DataContractV1Getters;
     use dpp::data_contract::config::moderation::ContractModerationReason;
     use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
     use dpp::data_contract::document_type::property_constraints::DocumentSystemValues;
@@ -73,6 +74,9 @@ mod document_permissions_tests {
     use dpp::tests::fixtures::document_permissions::{
         base58, contract_json, find_by_identity, membership_type, versioned_role,
     };
+    use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
+    use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
+    use dpp::tokens::token_payment_info::TokenPaymentInfo;
     use serde_json::json;
     use simple_signer::signer::SimpleSigner;
     use std::collections::BTreeMap;
@@ -722,6 +726,18 @@ mod document_permissions_tests {
             recipient: Who,
         ) -> StateTransition {
             let recipient_id = self.member(recipient).id;
+            self.transfer_transition_to(who, type_name, document, recipient_id)
+                .await
+        }
+
+        /// [`Setup::transfer_transition`] to any identifier, an identity's or not.
+        async fn transfer_transition_to(
+            &mut self,
+            who: Who,
+            type_name: &str,
+            document: &Document,
+            recipient_id: Identifier,
+        ) -> StateTransition {
             let type_name = type_name.to_string();
             let mut transferred = document.clone();
             transferred.properties_mut().remove("$price");
@@ -869,6 +885,78 @@ mod document_permissions_tests {
                     )
                     .expect("expected to raise the balance");
             }
+        }
+
+        /// The balance of each of the wiki's identities.
+        fn balances(&self) -> BTreeMap<Identifier, Credits> {
+            [
+                &self.contract_owner,
+                &self.author,
+                &self.editor,
+                &self.stranger,
+            ]
+            .into_iter()
+            .map(|member| {
+                let balance = self
+                    .platform
+                    .drive
+                    .fetch_identity_balance(member.id.to_buffer(), None, PlatformVersion::latest())
+                    .expect("expected to fetch the balance")
+                    .expect("expected a balance");
+                (member.id, balance)
+            })
+            .collect()
+        }
+
+        /// The fee of the write `result` executed and what it refunded each identity, after
+        /// checking that it moved the balances from `before` by that fee, which `payer` paid,
+        /// and by those refunds alone.
+        fn settled(
+            &mut self,
+            before: &BTreeMap<Identifier, Credits>,
+            payer: Who,
+            result: &StateTransitionsProcessingResult,
+            because: &str,
+        ) -> (FeeResult, BTreeMap<Identifier, Credits>) {
+            let payer_id = self.member(payer).id;
+            let fee_result = match result.execution_results().as_slice() {
+                [StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. }] => {
+                    fee_result.clone()
+                }
+                other => panic!("{because}: expected the write to execute, got {other:?}"),
+            };
+            let refunds: BTreeMap<Identifier, Credits> = before
+                .keys()
+                .filter_map(|id| {
+                    fee_result
+                        .fee_refunds
+                        .calculate_refunds_amount_for_identity(*id)
+                        .map(|refund| (*id, refund))
+                })
+                .collect();
+            assert_eq!(
+                refunds.len(),
+                fee_result.fee_refunds.0.len(),
+                "{because}: every refund is due to one of the wiki's identities"
+            );
+            let expected: BTreeMap<Identifier, Credits> = before
+                .iter()
+                .map(|(id, balance)| {
+                    let charged = if *id == payer_id {
+                        fee_result.total_base_fee()
+                    } else {
+                        0
+                    };
+                    let refunded = refunds.get(id).copied().unwrap_or_default();
+                    (*id, balance + refunded - charged)
+                })
+                .collect();
+            assert_eq!(
+                self.balances(),
+                expected,
+                "{because}: one identity pays the fee, and each is credited its refund"
+            );
+            (fee_result, refunds)
         }
 
         /// Puts `who` on the contract's banlist.
@@ -1293,10 +1381,11 @@ mod document_permissions_tests {
         assert_eq!(stored.get("normalizedName"), Some(&Value::from("gold")));
     }
 
-    /// `transition` with its document's `normalizedName` set to `value`, signed again with `key`.
-    async fn sending_normalized_name(
+    /// `transition` with its document's `property` set to `value`, signed again with `key`.
+    async fn sending(
         mut transition: StateTransition,
-        value: &str,
+        property: &str,
+        value: Value,
         key: &IdentityPublicKey,
         signer: &SimpleSigner,
     ) -> StateTransition {
@@ -1312,7 +1401,7 @@ mod document_permissions_tests {
             document_transition
                 .data_mut()
                 .expect("the transition carries data")
-                .insert("normalizedName".to_string(), Value::from(value));
+                .insert(property.to_string(), value);
         }
         transition
             .sign_external(key, signer, Some(|_, _| Ok(SecurityLevel::HIGH)))
@@ -1353,8 +1442,14 @@ mod document_permissions_tests {
             PlatformVersion::latest(),
         )
         .await;
-        let transition =
-            sending_normalized_name(transition, "GOLD", &author.key, &author.signer).await;
+        let transition = sending(
+            transition,
+            "normalizedName",
+            "GOLD".into(),
+            &author.key,
+            &author.signer,
+        )
+        .await;
         let result = process(&setup.platform, &setup.platform_state, &transition);
         assert_not_generated(&result, "the author's create");
 
@@ -1386,13 +1481,78 @@ mod document_permissions_tests {
         )
         .await
         .expect("expected the replace transition");
-        let transition =
-            sending_normalized_name(transition, "SILVER", &stranger.key, &stranger.signer).await;
+        let transition = sending(
+            transition,
+            "normalizedName",
+            "SILVER".into(),
+            &stranger.key,
+            &stranger.signer,
+        )
+        .await;
         let result = process(&setup.platform, &setup.platform_state, &transition);
         assert_not_generated(&result, "a grantee's rename");
         let stored = setup.stored("tag", tag.id()).expect("the tag is stored");
         assert_eq!(stored.get("name"), Some(&Value::from("Gold")));
         assert_eq!(stored.get("normalizedName"), Some(&Value::from("gold")));
+    }
+
+    /// No type with permissions declares a property under a system name, so a create or a
+    /// replace sending a value under one is refused by the type's schema, whoever signs it, and
+    /// the stored document keeps its values and its price.
+    #[tokio::test]
+    async fn should_refuse_a_write_sending_a_value_under_a_system_name() {
+        let mut setup = Setup::new().await;
+        let (item, result) = setup
+            .create(
+                Who::Author,
+                "item",
+                &[("name", "Lamp".into()), ("notes", "new".into())],
+            )
+            .await;
+        assert_successful(&result, "anyoneLists");
+        let result = setup.update_price(Who::Author, &item, 500).await;
+        assert_successful(&result, "ownerPrices");
+        let listed = setup.stored("item", item.id()).expect("the item");
+
+        let refused_by_the_schema =
+            |result: &StateTransitionsProcessingResult, because: &str| match result
+                .execution_results()
+                .as_slice()
+            {
+                [StateTransitionExecutionResult::PaidConsensusError {
+                    error: ConsensusError::BasicError(BasicError::JsonSchemaError(_)),
+                    ..
+                }] => {}
+                other => panic!("{because}: expected the schema to refuse it, got {other:?}"),
+            };
+        for name in ["$updatedAt", "$revision", "$ownerId", "$price"] {
+            let author = &mut setup.author;
+            let nonce = author.next_nonce();
+            let (_, create) = create_transition(
+                &setup.contract,
+                "item",
+                &[("name", "Lamp".into()), ("notes", "new".into())],
+                author.id,
+                &author.key,
+                nonce,
+                &author.signer,
+                &mut setup.rng,
+                PlatformVersion::latest(),
+            )
+            .await;
+            let create = sending(create, name, 7u64.into(), &author.key, &author.signer).await;
+            let result = process(&setup.platform, &setup.platform_state, &create);
+            refused_by_the_schema(&result, &format!("a create sending {name}"));
+
+            let replace = setup
+                .replace_transition(Who::Editor, "item", &listed, &[("notes", "checked".into())])
+                .await;
+            let editor = &setup.editor;
+            let replace = sending(replace, name, 7u64.into(), &editor.key, &editor.signer).await;
+            let result = process(&setup.platform, &setup.platform_state, &replace);
+            refused_by_the_schema(&result, &format!("a grantee's replace sending {name}"));
+            assert_eq!(setup.stored("item", item.id()), Some(listed.clone()));
+        }
     }
 
     /// An editor's annotation keeps the item listed, since the editor may not reprice it; the
@@ -2227,6 +2387,102 @@ mod document_permissions_tests {
                 .owner_id(),
             setup.editor.id
         );
+    }
+
+    /// Who may transfer a badge does not matter once the rules permit it: a transfer to an
+    /// identifier that is no identity is refused, paid, whether its owner or an editor sends
+    /// it, and the badge stays with its owner, who can still give it to an identity.
+    #[tokio::test]
+    async fn should_refuse_a_permitted_transfer_to_a_recipient_that_is_no_identity() {
+        let mut setup = Setup::new().await;
+        let badge = authors_badge(&mut setup).await;
+        let stored = setup.stored("badge", badge.id());
+        let no_identity = Identifier::from([7u8; 32]);
+
+        for (who, rule) in [(Who::Author, "ownerTrades"), (Who::Editor, "editorsBroker")] {
+            let transfer = setup
+                .transfer_transition_to(who, "badge", &badge, no_identity)
+                .await;
+            let result = process(&setup.platform, &setup.platform_state, &transfer);
+            let paid = assert_recipient_does_not_exist(&result, no_identity, rule);
+            assert!(paid > 0, "{rule}: the sender pays for the refusal");
+            assert_eq!(
+                setup.stored("badge", badge.id()),
+                stored,
+                "{rule}: the refused transfer leaves the badge as it was"
+            );
+        }
+
+        let result = setup.transfer(Who::Author, &badge, Who::Stranger).await;
+        assert_successful(&result, "ownerTrades: the stranger is an identity");
+    }
+
+    /// Check tx does not look a transfer's recipient up, but holds the sender to what the block
+    /// bills for it: the fee and the gas each check asks for are higher by that one read than
+    /// under a version whose transfer validation does not make it. The type has no permissions,
+    /// so nothing else is reserved, and a sender holding exactly what the first check asks for
+    /// pays for the transfer in the block.
+    #[tokio::test]
+    async fn should_reserve_the_lookup_of_a_transfers_recipient_when_admitting_it() {
+        let mut contract = wiki_contract();
+        contract["documentSchemas"]["plain"]["transferable"] = json!(1);
+        let mut setup = Setup::with_contract(contract).await;
+        let (plain, result) = setup
+            .create(Who::Author, "plain", &[("text", "a".into())])
+            .await;
+        assert_successful(&result, "anyone creates a plain document");
+        let transfer = setup
+            .transfer_transition(Who::Author, "plain", &plain, Who::Stranger)
+            .await;
+        let raw = transfer
+            .serialize_to_bytes()
+            .expect("expected the transition to serialize");
+        let version = PlatformVersion::latest();
+        let mut without_lookup = version.clone();
+        without_lookup
+            .drive_abci
+            .validation_and_processing
+            .state_transitions
+            .batch_state_transition
+            .document_transfer_transition_state_validation = 0;
+        // What `RetrieveIdentityInfo::only_revision` is billed
+        let lookup = version
+            .fee_version
+            .processing
+            .fetch_identity_balance_processing_cost;
+        assert!(lookup > 0);
+
+        let state = setup.platform.state.load_full();
+        let checked = |setup: &Setup, level: CheckTxLevel, version: &PlatformVersion| {
+            let platform_ref = PlatformRef {
+                drive: &setup.platform.drive,
+                state: &state,
+                config: &setup.platform.config,
+                core_rpc: &setup.platform.core_rpc,
+            };
+            let result = setup
+                .platform
+                .check_tx(&raw, level, &platform_ref, version)
+                .expect("expected to check the transaction");
+            assert!(result.is_valid(), "{:?}", result.errors);
+            let checked = result.into_data().expect("expected the check's data");
+            let required = checked
+                .fee_result
+                .expect("expected an estimated fee")
+                .total_base_fee();
+            (required, checked.gas_wanted)
+        };
+        for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
+            let (required, gas) = checked(&setup, level, version);
+            let (required_without, gas_without) = checked(&setup, level, &without_lookup);
+            assert_eq!(required - required_without, lookup, "{level:?}");
+            assert_eq!(gas - gas_without, lookup, "{level:?}");
+        }
+
+        let (required, _) = checked(&setup, CheckTxLevel::FirstTimeCheck, version);
+        setup.set_balance(Who::Author, required);
+        let result = process(&setup.platform, &setup.platform_state, &transfer);
+        assert_successful(&result, "the sender holds what check tx asked for");
     }
 
     /// Check tx reserves the fetch of another contract a role's leaf reads, without reading it:
@@ -3683,5 +3939,228 @@ mod document_permissions_tests {
             4 * allowance,
             "the erase reserves the leaf of @editors and three totals"
         );
+    }
+
+    /// A text of 200 characters, one byte each.
+    fn long_text() -> String {
+        "t".repeat(200)
+    }
+
+    async fn author_page_of(setup: &mut Setup, text: &str) -> Document {
+        let (page, result) = setup
+            .create(
+                Who::Author,
+                "page",
+                &[("title", "Home".into()), ("text", text.into())],
+            )
+            .await;
+        assert_successful(&result, "anyone writes a page");
+        page
+    }
+
+    /// The author's page is stored at the author's expense. An editor who shortens its text pays
+    /// the fee of the write, and the storage it frees is refunded to the author.
+    #[tokio::test]
+    async fn should_refund_the_owner_for_the_storage_a_grantees_shrinking_replace_frees() {
+        let mut setup = Setup::new().await;
+        let page = author_page_of(&mut setup, &long_text()).await;
+
+        let before = setup.balances();
+        let result = setup
+            .replace(Who::Editor, "page", &page, &[("text", "s".into())])
+            .await;
+        let (_, refunds) = setup.settled(&before, Who::Editor, &result, "the editor's shortening");
+
+        assert_eq!(
+            refunds.keys().collect::<Vec<_>>(),
+            vec![&setup.author.id],
+            "the freed storage was the author's, and the editor who freed it is refunded nothing"
+        );
+        assert!(refunds[&setup.author.id] > 0);
+    }
+
+    /// An editor who lengthens the author's page pays for the bytes it adds, and hands them to
+    /// the author with the page: nobody is refunded by the write, and once an editor deletes the
+    /// page the author's refund covers the added bytes too.
+    #[tokio::test]
+    async fn should_charge_a_grantee_for_the_storage_it_adds_and_leave_it_to_the_owner() {
+        let mut setup = Setup::new().await;
+        let grown = author_page_of(&mut setup, "s").await;
+        let fixed = author_page_of(&mut setup, "s").await;
+        // An identity's first write on a contract also stores its nonce there
+        let first = author_page_of(&mut setup, "s").await;
+        let result = setup
+            .replace(Who::Editor, "page", &first, &[("text", "f".into())])
+            .await;
+        assert_successful(&result, "editorsFixText");
+
+        // Both writes record the editor as `$editorId`; only the second adds text
+        let mut added_storage = vec![];
+        for (page, text) in [(&fixed, "f".to_string()), (&grown, long_text())] {
+            let before = setup.balances();
+            let result = setup
+                .replace(Who::Editor, "page", page, &[("text", text.into())])
+                .await;
+            let (fee, refunds) = setup.settled(&before, Who::Editor, &result, "the editor's fix");
+            assert_eq!(refunds, BTreeMap::new(), "the fix frees no storage");
+            added_storage.push(fee.storage_fee);
+        }
+        let per_byte = PlatformVersion::latest()
+            .fee_version
+            .storage
+            .storage_disk_usage_credit_per_byte;
+        assert_eq!(
+            added_storage[0],
+            32 * per_byte,
+            "a fix of the same length stores the `$editorId` alone, not the page again"
+        );
+        let added_bytes = (added_storage[1] - added_storage[0]) / per_byte;
+        assert!(
+            (199..=207).contains(&added_bytes),
+            "the editor pays for the 199 characters it adds and their longer length prefixes, \
+             and for nothing the page already held: {added_bytes} bytes"
+        );
+
+        let mut refunded = vec![];
+        for page in [&fixed, &grown] {
+            let before = setup.balances();
+            let result = setup.delete(Who::Editor, "page", page).await;
+            let (_, refunds) = setup.settled(&before, Who::Editor, &result, "the editor's delete");
+            assert_eq!(
+                refunds.keys().collect::<Vec<_>>(),
+                vec![&setup.author.id],
+                "the storage is the author's, whoever paid for part of it"
+            );
+            refunded.push(refunds[&setup.author.id]);
+        }
+        assert!(
+            refunded[1] > refunded[0],
+            "the author's refund covers the text the editor added: {refunded:?}"
+        );
+    }
+
+    /// Whoever a rule lets delete the author's page, the author is refunded its storage, the
+    /// same amount as by its own delete, and the deleter pays the fee and is refunded nothing.
+    #[tokio::test]
+    async fn should_refund_the_owner_in_full_whoever_a_rule_lets_delete_its_document() {
+        let mut setup = Setup::new().await;
+        let mut refunded = vec![];
+        for deleter in [Who::Author, Who::Editor, Who::ContractOwner] {
+            let page = author_page_of(&mut setup, &long_text()).await;
+            let before = setup.balances();
+            let result = setup.delete(deleter, "page", &page).await;
+            let (_, refunds) = setup.settled(&before, deleter, &result, "the delete");
+            assert_eq!(
+                refunds.keys().collect::<Vec<_>>(),
+                vec![&setup.author.id],
+                "the page's storage is the author's"
+            );
+            refunded.push(refunds[&setup.author.id]);
+        }
+        assert!(refunded[0] > 0);
+        assert_eq!(
+            refunded,
+            vec![refunded[0]; 3],
+            "the refund does not depend on who deletes the page"
+        );
+    }
+
+    /// The wiki whose `page` costs its author one gold to create, the contract owner paying the
+    /// gas of a create that asks for it.
+    fn wiki_sponsoring_pages() -> serde_json::Value {
+        let mut contract = wiki_contract();
+        contract["tokens"] = json!({ "0": {
+            "$formatVersion": "0",
+            "conventions": {
+                "$formatVersion": "0",
+                "localizations": { "en": {
+                    "$formatVersion": "0",
+                    "shouldCapitalize": true,
+                    "singularForm": "gold",
+                    "pluralForm": "gold"
+                } },
+                "decimals": 0
+            },
+            "maxSupply": null
+        } });
+        contract["documentSchemas"]["page"]["tokenCost"] = json!({
+            "create": { "tokenPosition": 0, "amount": 1, "gasFeesPaidBy": 1 }
+        });
+        contract
+    }
+
+    /// The refund follows the storage, not the ownership of the document: a page whose create
+    /// the contract owner sponsored is the author's, its storage the contract owner's, and what
+    /// an editor's shortening and then its delete free is refunded to the contract owner.
+    #[tokio::test]
+    async fn should_refund_the_sponsor_for_the_storage_a_grantee_frees_of_a_sponsored_document() {
+        let mut setup = Setup::with_contract(wiki_sponsoring_pages()).await;
+        let gold = setup.contract.token_id(0).expect("the wiki's gold");
+        add_tokens_to_identity(&setup.platform, gold, setup.author.id, 1);
+
+        let platform_version = PlatformVersion::latest();
+        let page_type = setup
+            .contract
+            .document_type_for_name("page")
+            .expect("the page type");
+        let entropy = Bytes32::random_with_rng(&mut setup.rng);
+        let nonce = setup.author.next_nonce();
+        let mut page = page_type
+            .random_document_with_identifier_and_entropy(
+                &mut setup.rng,
+                setup.author.id,
+                entropy,
+                DocumentFieldFillType::DoNotFillIfNotRequired,
+                DocumentFieldFillSize::AnyDocumentFillSize,
+                platform_version,
+            )
+            .expect("expected a random page");
+        page.set("title", "Home".into());
+        page.set("text", long_text().into());
+        page.set_id_for_creation(page_type, &entropy.0, nonce, platform_version)
+            .expect("expected the creation id");
+        let create = BatchTransition::new_document_creation_transition_from_document(
+            page.clone(),
+            page_type,
+            entropy.0,
+            &setup.author.key,
+            nonce,
+            0,
+            Some(TokenPaymentInfo::V0(TokenPaymentInfoV0 {
+                payment_token_contract_id: None,
+                token_contract_position: 0,
+                minimum_token_cost: None,
+                maximum_token_cost: Some(1),
+                gas_fees_paid_by: GasFeesPaidBy::ContractOwner,
+            })),
+            &setup.author.signer,
+            platform_version,
+            None,
+        )
+        .await
+        .expect("expected the sponsored create");
+        let before = setup.balances();
+        let result = process(&setup.platform, &setup.platform_state, &create);
+        let (_, refunds) =
+            setup.settled(&before, Who::ContractOwner, &result, "the sponsored create");
+        assert_eq!(refunds, BTreeMap::new(), "a create frees no storage");
+
+        let before = setup.balances();
+        let result = setup
+            .replace(Who::Editor, "page", &page, &[("text", "s".into())])
+            .await;
+        let (_, shortened) =
+            setup.settled(&before, Who::Editor, &result, "the editor's shortening");
+        let before = setup.balances();
+        let result = setup.delete(Who::Editor, "page", &page).await;
+        let (_, deleted) = setup.settled(&before, Who::Editor, &result, "the editor's delete");
+        for (refunds, write) in [(shortened, "shortening"), (deleted, "delete")] {
+            assert_eq!(
+                refunds.keys().collect::<Vec<_>>(),
+                vec![&setup.contract_owner.id],
+                "the {write} frees storage the contract owner paid for"
+            );
+            assert!(refunds[&setup.contract_owner.id] > 0);
+        }
     }
 }

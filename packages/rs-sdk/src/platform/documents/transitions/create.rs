@@ -176,6 +176,10 @@ impl DocumentCreateTransitionBuilder {
 
     /// Signs the document create transition
     ///
+    /// Only the document's owner signs a create: creation options naming another signer, the
+    /// builder's own or those the put settings carry, are refused before anything is read or a
+    /// nonce is reserved.
+    ///
     /// # Arguments
     ///
     /// * `sdk` - The SDK instance
@@ -204,6 +208,19 @@ impl DocumentCreateTransitionBuilder {
             .document_type_for_name(&self.document_type_name)
             .map_err(|e| Error::Protocol(e.into()))?;
 
+        // Each is asked: the fee agreement and contest fund setters keep what they are given in
+        // options of the builder's own, which name no signer, beside settings that may
+        let owner_id = self.document.owner_id();
+        let settings_options = self
+            .settings
+            .and_then(|settings| settings.state_transition_creation_options);
+        for options in [self.state_transition_creation_options, settings_options]
+            .into_iter()
+            .flatten()
+        {
+            options.create_batch_owner_id(owner_id)?;
+        }
+
         // A contested create states the most it pays to join its contest
         let state_transition_creation_options = with_contest_fund_to_join(
             sdk,
@@ -213,7 +230,7 @@ impl DocumentCreateTransitionBuilder {
         )
         .await?;
 
-        let (owner_id, contract_id) = (self.document.owner_id(), self.data_contract.id());
+        let contract_id = self.data_contract.id();
         sdk.sign_with_identity_contract_nonce(
             owner_id,
             contract_id,

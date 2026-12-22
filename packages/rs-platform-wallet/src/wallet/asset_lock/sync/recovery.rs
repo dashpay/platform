@@ -112,6 +112,7 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::InvitationClaimedByThisWallet { .. }
             | PlatformWalletError::InvitationAlreadyClaimed { .. }
             | PlatformWalletError::InvitationKeysAlreadyRegistered { .. }
+            | PlatformWalletError::InvitationVoucherTooSmall { .. }
             | PlatformWalletError::InvitationNotReady(..)
             | PlatformWalletError::Persistence(..)
             | PlatformWalletError::ContactRequestNotFound(..)
@@ -243,7 +244,6 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::TokenBurnFromPoolNotPermitted { .. }
             | PlatformWalletError::TokenShieldedInsufficientBalance { .. }
             | PlatformWalletError::TokenShieldedPoolSpendPending { .. }
-            | PlatformWalletError::ShieldedOperationInProgress
             | PlatformWalletError::MasternodeVotingKeyNotInWallet { .. }
             | PlatformWalletError::KeyExchangeNoShieldedFunds { .. }
             | PlatformWalletError::KeyExchangeSigningKeyMissing { .. }

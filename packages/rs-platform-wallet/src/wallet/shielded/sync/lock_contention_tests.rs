@@ -353,7 +353,7 @@ async fn should_supersede_pass_when_a_lifecycle_change_lands_mid_download() {
 
 #[tokio::test]
 async fn should_supersede_pass_when_tree_is_reset_before_commit() {
-    let (store, epoch, _tree) = open_store("superseded_clear");
+    let (store, epoch, _tree) = open_store("superseded_restart");
     let (tx, mut progress, pass) = start_pass(&store, &epoch);
     tx.unbounded_send(Ok(batch(0, 2048))).unwrap();
     assert_eq!(progress.next().await, Some(2048));
@@ -362,7 +362,7 @@ async fn should_supersede_pass_when_tree_is_reset_before_commit() {
         let mut guard = mid_pass_write(&store).await;
         epoch.bump_all(&mut guard);
         guard.reset_commitment_tree().unwrap();
-        guard.purge_all_subwallets().unwrap();
+        guard.rewind_scan_positions();
     }
     drop(tx);
 
@@ -373,12 +373,12 @@ async fn should_supersede_pass_when_tree_is_reset_before_commit() {
 }
 
 #[tokio::test]
-async fn should_compact_generations_on_clear_without_reviving_older_watches() {
-    let (store, epoch, _tree) = open_store("compact_on_clear");
+async fn should_keep_purges_on_a_restart_without_reviving_older_watches() {
+    let (store, epoch, _tree) = open_store("purges_on_restart");
     let views = fixtures::orchard_keys(&[0x42; 64], 0).viewing_keys();
     let subwallets = vec![(subwallet(), views)];
 
-    let before_clear = epoch.watch();
+    let before_restart = epoch.watch();
     {
         let mut guard = store.write().await;
         epoch.bump_wallet(&mut guard, WALLET);
@@ -387,16 +387,17 @@ async fn should_compact_generations_on_clear_without_reviving_older_watches() {
     }
     {
         let generations = epoch.lock();
-        assert!(generations.wallets.is_empty() && generations.purges.is_empty());
+        assert!(generations.wallets.is_empty());
     }
-    assert!(!before_clear.still_current(&subwallets));
-    assert!(!before_clear.state_kept(&subwallet()));
+    assert!(!before_restart.still_current(&subwallets));
+    assert!(!before_restart.state_kept(&subwallet()));
+    assert!(!before_restart.not_purged(&subwallet()));
 
-    let after_clear = epoch.watch();
-    assert!(after_clear.still_current(&subwallets));
+    let after_restart = epoch.watch();
+    assert!(after_restart.still_current(&subwallets));
     epoch.bump_wallet(&mut store.write().await, WALLET);
-    assert!(!after_clear.still_current(&subwallets));
-    assert!(!before_clear.still_current(&subwallets));
+    assert!(!after_restart.still_current(&subwallets));
+    assert!(!before_restart.still_current(&subwallets));
 }
 
 #[tokio::test]
