@@ -128,7 +128,8 @@ fn rt4_consumed_excluded_from_rehydration_feed() {
 
 /// A snapshot taken before the lock was marked `RecoveredFromChain`, stored after that mark, does
 /// not come back from the store as a pending lock: neither from its own write nor folded with the
-/// mark in one flush. A later snapshot at the same status still lands, as does a consumed one.
+/// mark in one flush. The operation, recipients and minimum payout it records are added to the row.
+/// A later snapshot at the same status still lands, as does a consumed one.
 #[test]
 fn should_reload_a_chain_recovered_lock_when_a_stale_snapshot_was_stored_after_it() {
     let out_point = op(0x20);
@@ -142,8 +143,12 @@ fn should_reload_a_chain_recovered_lock_when_a_stale_snapshot_was_stored_after_i
         });
         row
     };
-    let recovered = || at(AssetLockStatus::RecoveredFromChain, Some(77));
-    let reload_after = |mode, rows: Vec<AssetLockEntry>| {
+    let recovered = || {
+        let mut row = at(AssetLockStatus::RecoveredFromChain, Some(77));
+        row.minimum_recipient_credits = Some(500);
+        row
+    };
+    let reload_after = |(mode, flush_between), rows: Vec<AssetLockEntry>| {
         let (persister, _tmp, path) = fresh_persister_with_mode(mode);
         let w = wid(0xA5);
         ensure_wallet_meta(&persister, &w);
@@ -159,6 +164,9 @@ fn should_reload_a_chain_recovered_lock_when_a_stale_snapshot_was_stored_after_i
                     },
                 )
                 .unwrap();
+            if flush_between {
+                persister.flush(w).unwrap();
+            }
         }
         persister.flush(w).unwrap();
         drop(persister);
@@ -170,28 +178,64 @@ fn should_reload_a_chain_recovered_lock_when_a_stale_snapshot_was_stored_after_i
         feed.get_mut(&0).and_then(|locks| locks.remove(&out_point))
     };
 
-    for mode in [FlushMode::Immediate, FlushMode::Manual] {
+    for writes in [
+        (FlushMode::Immediate, false),
+        (FlushMode::Manual, true),
+        (FlushMode::Manual, false),
+    ] {
         for stale in [
             AssetLockStatus::Built,
             AssetLockStatus::Broadcast,
             AssetLockStatus::InstantSendLocked,
             AssetLockStatus::ChainLocked,
         ] {
-            let context = format!("{mode:?}, {stale:?}");
-            let row = reload_after(mode, vec![recovered(), at(stale, Some(70))]).expect(&context);
+            let context = format!("{writes:?}, {stale:?}");
+            let mut snapshot = at(stale, Some(70));
+            snapshot.operation_id = Some([42; 16]);
+            snapshot.shielded_recipient = Some([0x81; SHIELDED_RECIPIENT_SIZE]);
+            snapshot.identity_recipient = Some(Identifier::from([0x83; 32]));
+            snapshot.minimum_recipient_credits = Some(900);
+            let mut bare = at(AssetLockStatus::Broadcast, None);
+            bare.minimum_recipient_credits = Some(100);
+
+            let row =
+                reload_after(writes, vec![recovered(), snapshot.clone(), bare]).expect(&context);
+
             assert_eq!(row.status, AssetLockStatus::RecoveredFromChain, "{context}");
             assert_eq!(row.proof, recovered().proof, "{context}");
+            assert_eq!(
+                (
+                    row.operation_id,
+                    row.shielded_recipient,
+                    row.identity_recipient,
+                    row.minimum_recipient_credits,
+                ),
+                (
+                    snapshot.operation_id,
+                    snapshot.shielded_recipient,
+                    snapshot.identity_recipient,
+                    snapshot.minimum_recipient_credits,
+                ),
+                "{context}"
+            );
         }
 
         let cleared = at(AssetLockStatus::RecoveredFromChain, None);
-        let row = reload_after(mode, vec![recovered(), cleared]).expect("still tracked");
-        assert_eq!(row.status, AssetLockStatus::RecoveredFromChain, "{mode:?}");
-        assert_eq!(row.proof, None, "{mode:?}: a rejected proof stays cleared");
+        let row = reload_after(writes, vec![recovered(), cleared]).expect("still tracked");
+        assert_eq!(
+            row.status,
+            AssetLockStatus::RecoveredFromChain,
+            "{writes:?}"
+        );
+        assert_eq!(
+            row.proof, None,
+            "{writes:?}: a rejected proof stays cleared"
+        );
 
         let consumed = at(AssetLockStatus::Consumed, Some(77));
         assert!(
-            reload_after(mode, vec![recovered(), consumed]).is_none(),
-            "{mode:?}: a consumed lock leaves the feed"
+            reload_after(writes, vec![recovered(), consumed]).is_none(),
+            "{writes:?}: a consumed lock leaves the feed"
         );
     }
 }
