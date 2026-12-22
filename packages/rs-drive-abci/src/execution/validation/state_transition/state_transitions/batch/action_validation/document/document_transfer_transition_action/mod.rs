@@ -81,8 +81,8 @@ impl DocumentTransferTransitionActionValidation for DocumentTransferTransitionAc
                 transaction,
                 platform_version,
             ),
-            // V1 lets a document type's permissions decide the transfer first (protocol
-            // version 16)
+            // V1 lets a document type's permissions decide the transfer first, and refuses a
+            // recipient that is no identity (protocol version 16)
             1 => self.validate_state_v1(
                 platform,
                 owner_id,

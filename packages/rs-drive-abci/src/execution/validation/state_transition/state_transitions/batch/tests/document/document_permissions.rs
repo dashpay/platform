@@ -22,8 +22,8 @@ use super::*;
 mod document_permissions_tests {
     use super::super::gas_sponsorship::gas_sponsorship_tests::IDENTITY_INSUFFICIENT_BALANCE;
     use super::super::reference_test_setup::{
-        assert_successful, create_document, create_transition, process_and_commit,
-        process_and_commit_at,
+        assert_recipient_does_not_exist, assert_successful, create_document, create_transition,
+        process_and_commit, process_and_commit_at,
     };
     use super::*;
     use super::super::gas_sponsorship::gas_sponsorship_tests::signed_pair;
@@ -722,6 +722,18 @@ mod document_permissions_tests {
             recipient: Who,
         ) -> StateTransition {
             let recipient_id = self.member(recipient).id;
+            self.transfer_transition_to(who, type_name, document, recipient_id)
+                .await
+        }
+
+        /// [`Setup::transfer_transition`] to any identifier, an identity's or not.
+        async fn transfer_transition_to(
+            &mut self,
+            who: Who,
+            type_name: &str,
+            document: &Document,
+            recipient_id: Identifier,
+        ) -> StateTransition {
             let type_name = type_name.to_string();
             let mut transferred = document.clone();
             transferred.properties_mut().remove("$price");
@@ -2227,6 +2239,33 @@ mod document_permissions_tests {
                 .owner_id(),
             setup.editor.id
         );
+    }
+
+    /// Who may transfer a badge does not matter once the rules permit it: a transfer to an
+    /// identifier that is no identity is refused, paid, whether its owner or an editor sends
+    /// it, and the badge stays with its owner, who can still give it to an identity.
+    #[tokio::test]
+    async fn should_refuse_a_permitted_transfer_to_a_recipient_that_is_no_identity() {
+        let mut setup = Setup::new().await;
+        let badge = authors_badge(&mut setup).await;
+        let stored = setup.stored("badge", badge.id());
+        let no_identity = Identifier::from([7u8; 32]);
+
+        for (who, rule) in [(Who::Author, "ownerTrades"), (Who::Editor, "editorsBroker")] {
+            let transfer = setup
+                .transfer_transition_to(who, "badge", &badge, no_identity)
+                .await;
+            let result = process(&setup.platform, &setup.platform_state, &transfer);
+            assert_recipient_does_not_exist(&result, no_identity, rule);
+            assert_eq!(
+                setup.stored("badge", badge.id()),
+                stored,
+                "{rule}: the refused transfer leaves the badge as it was"
+            );
+        }
+
+        let result = setup.transfer(Who::Author, &badge, Who::Stranger).await;
+        assert_successful(&result, "ownerTrades: the stranger is an identity");
     }
 
     /// Check tx reserves the fetch of another contract a role's leaf reads, without reading it:

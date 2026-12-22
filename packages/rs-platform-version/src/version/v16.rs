@@ -1128,6 +1128,12 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     identities over the limit and refuses them. A refusal after the read in a
 ///     block pays for processing and consumes the nonce when the fee is affordable.
 ///     Only a successful transformation charges for threshold signing.
+/// 43. **A document goes to an identity**. A transfer names its recipient by
+///     identifier, and earlier versions do not look it up. Document transfer state
+///     validation 1 (`DRIVE_ABCI_VALIDATION_VERSIONS_V12`) reads whether it is an
+///     identity, on a document type with permissions or without, bills the read and
+///     refuses the transfer with `RecipientIdentityDoesNotExistError` (40216) when it
+///     is not.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5,
