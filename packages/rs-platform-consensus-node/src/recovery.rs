@@ -78,7 +78,8 @@ pub(crate) fn synchronize(
     }
     if last_block == state.next_height() {
         let committed = (app_height == last_block).then_some(info.app_hash.as_slice());
-        state = finish(app, store, bls, &state, committed)?;
+        let stored = load(store, bls, &state.chain_id, &state.validators, last_block)?;
+        state = finish(app, store, bls, &state, &stored, committed)?;
     } else if info.app_hash != state.last_app_hash {
         return Err(halt(
             "the application's state is not the one the last block led to",
@@ -139,9 +140,10 @@ fn start_chain(
     })
 }
 
-struct Stored {
-    block: Arc<Block>,
-    commit: Commit,
+/// A block in the store, with the commit that decided it.
+pub(crate) struct Stored {
+    pub(crate) block: Arc<Block>,
+    pub(crate) commit: Commit,
 }
 
 /// Loads a block and the commit that decided it, which is checked again: its round decides who
@@ -189,17 +191,17 @@ fn run_again(
     Ok(response.app_hash)
 }
 
-/// Finishes the decision of the last block. `committed` is the application's state hash when it
-/// committed the block already.
-fn finish(
+/// Finishes the decision of a block that is in the store. `committed` is the application's state
+/// hash when it committed the block already.
+pub(crate) fn finish(
     app: &mut dyn Application,
     store: &Store,
     bls: &dyn SignatureScheme,
     state: &ChainState,
+    stored: &Stored,
     committed: Option<&[u8]>,
 ) -> Result<ChainState, Halt> {
     let height = state.next_height();
-    let stored = load(store, bls, &state.chain_id, &state.validators, height)?;
     let response = match committed {
         Some(app_hash) => {
             let response = store.response(height).map_err(halt)?;
@@ -207,7 +209,7 @@ fn finish(
                 .filter(|response| response.app_hash == app_hash)
                 .ok_or_else(|| halt("the application committed something else"))?
         }
-        None => process(app, &stored, state.initial_height, &state.validators)?,
+        None => process(app, stored, state.initial_height, &state.validators)?,
     };
     let outcome = state.outcome(bls, Changes::from(&response)).map_err(halt)?;
     state
@@ -215,7 +217,7 @@ fn finish(
         .map_err(halt)?;
     if committed.is_none() {
         store.save_response(height, &response).map_err(halt)?;
-        commit(app, &stored)?;
+        commit(app, stored)?;
     }
     let next = state
         .next(&stored.block, stored.commit.round, outcome)

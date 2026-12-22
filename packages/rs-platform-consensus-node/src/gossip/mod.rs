@@ -532,6 +532,12 @@ impl Gossip {
         Ok(())
     }
 
+    /// What the peers are thought to have, to look into a network that is stuck.
+    pub fn describe_peers(&self) -> Vec<String> {
+        let describe = |(id, peer): (&String, &PeerState)| format!("{id}: {}", peer.describe());
+        self.peers.iter().map(describe).collect()
+    }
+
     /// The height, round and step the peers say they are in.
     pub fn peer_rounds(&self) -> impl Iterator<Item = (&str, i64, i32, u32)> {
         self.peers.iter().map(|(id, peer)| {
@@ -625,12 +631,15 @@ impl Turn<'_> {
         Ok(())
     }
 
-    /// Sends a vote of the round a peer is stuck in, whatever it is thought to have: with rounds
-    /// that are skipped, it can have missed the message that would lead it on.
+    /// Sends a vote of the round a peer is stuck in or of a later one, whatever it is thought to
+    /// have. It can have missed a round skip certificate, or be unable to count the precommits of
+    /// its round, as the application only checks extensions of a block it ran.
     fn repeat_round_votes(&mut self) {
         let view = self.view;
         let at = &self.peer.at;
-        if !view.skips_rounds() || at.height != view.state.height || at.round < 0 {
+        let is_far_behind = at.round + 1 < view.state.round;
+        let may_be_stuck = view.skips_rounds() || is_far_behind;
+        if !may_be_stuck || at.height != view.state.height || at.round < 0 {
             return;
         }
         let (round, step) = (at.round, at.step);

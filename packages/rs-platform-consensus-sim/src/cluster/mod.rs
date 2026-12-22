@@ -311,21 +311,34 @@ impl Cluster {
 
     fn describe_stall(&self, goal: i64) -> Failure {
         let mut lines = vec![format!("no progress to height {goal} without faults")];
-        for (index, member) in self.members.iter().enumerate() {
-            if let Some(node) = &member.node {
-                let record = lock(&member.disk.record).clone();
-                let position = record.as_ref().map(|record| record.position);
-                let stopped = record.and_then(|record| record.stopped);
-                lines.push(format!("node {index} signed {position:?}, {stopped:?}:"));
-                let round = node.machine().state().round;
-                let is_old = |line: &str| {
-                    (0..round - 1).any(|round| {
-                        line.starts_with(&format!("prevotes {round} "))
-                            || line.starts_with(&format!("precommits {round} "))
-                    })
-                };
-                let state = render_state(node.machine());
-                lines.extend(state.into_iter().filter(|line| !is_old(line)));
+        let nodes = || {
+            let nodes = self.members.iter().enumerate();
+            nodes.filter_map(|(index, member)| Some((index, member, member.node.as_ref()?)))
+        };
+        // Whoever is behind may lack votes that the others have.
+        let first_round = nodes().map(|(_, _, node)| node.machine().state().round);
+        let first_round = first_round.min().unwrap_or(0);
+        for (index, member, node) in nodes() {
+            let record = lock(&member.disk.record).clone();
+            let position = record.as_ref().map(|record| record.position);
+            let stopped = record.and_then(|record| record.stopped);
+            lines.push(format!("node {index} signed {position:?}, {stopped:?}:"));
+            let round = node.machine().state().round;
+            let state = render_state(node.machine()).into_iter();
+            lines.extend(state.filter(|line| {
+                let mut words = line.split(' ');
+                match words.next() {
+                    Some("prevotes" | "precommits") => words
+                        .next()
+                        .and_then(|number| number.parse().ok())
+                        .is_some_and(|number: i32| number == first_round || number >= round - 1),
+                    _ => ["at ", "block ", "locked ", "valid "]
+                        .iter()
+                        .any(|start| line.starts_with(start)),
+                }
+            }));
+            if let Some(gossip) = &member.gossip {
+                lines.extend(gossip.describe_peers());
             }
         }
         lines.join("\n  ")

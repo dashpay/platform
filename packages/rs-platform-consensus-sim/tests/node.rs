@@ -14,8 +14,8 @@ use platform_consensus::{
     decode, Block, BlockId, Bls, ChainState, Commit, ConsensusParams, PartSet, Time, Vote, VoteType,
 };
 use platform_consensus_node::{
-    AppInfo, Application, Chain, EvidencePool, Genesis, MemoryDatabase, MemoryLogs, MemoryPool,
-    Node, NodeError, Parts, Store,
+    AppInfo, Application, ApplyError, Chain, EvidencePool, Follower, Genesis, MemoryDatabase,
+    MemoryLogs, MemoryPool, Node, NodeError, Parts, Store,
 };
 use platform_consensus_sim::{corpus, history};
 
@@ -204,6 +204,35 @@ fn should_bring_application_blocks_and_state_together() {
             }
         }
     }
+}
+
+#[test]
+fn should_follow_the_chain_by_its_blocks() {
+    let history = Arc::new(History::read());
+    let height = Arc::new(Mutex::new(0));
+    let app = Box::new(Replayed {
+        history: history.clone(),
+        height: height.clone(),
+    });
+    let database = Arc::new(MemoryDatabase::default());
+    let mut follower = Follower::open(app, database.clone(), Arc::new(Bls), &history.genesis())
+        .expect("the follower starts");
+    for (index, record) in history.records.iter().enumerate() {
+        // The next block does not do, nor does this one with another commit.
+        if let Some(next) = history.records.get(index + 1) {
+            for (block, commit) in [(&next.block, &next.commit), (&record.block, &next.commit)] {
+                let result = follower.apply(block, commit);
+                assert!(matches!(result, Err(ApplyError::Refused(_))), "{result:?}");
+            }
+        }
+        follower
+            .apply(&record.block, &record.commit)
+            .expect("the block fits");
+        assert_eq!(**follower.chain(), history.states[index + 1]);
+    }
+    let blocks = history.records.len();
+    assert_eq!(*height.lock().expect("a height"), blocks);
+    open(&history, history.genesis(), database, blocks).expect("the node takes over");
 }
 
 #[test]

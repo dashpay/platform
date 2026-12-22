@@ -9,6 +9,7 @@ mod app;
 mod database;
 mod evidence;
 mod files;
+mod follower;
 mod gossip;
 mod host;
 mod log;
@@ -21,6 +22,7 @@ pub use app::{AppInfo, Application, Chain, Genesis};
 pub use database::{Batch, Database, MemoryDatabase, Write};
 pub use evidence::EvidencePool;
 pub use files::FileLogs;
+pub use follower::{ApplyError, Follower};
 pub use gossip::{
     Fault, Gossip, GossipSettings, View, Wire, DATA_CHANNEL, STATE_CHANNEL, VOTE_CHANNEL,
     VOTE_SET_CHANNEL,

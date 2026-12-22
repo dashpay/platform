@@ -189,6 +189,31 @@ impl PeerState {
         }
     }
 
+    pub(super) fn describe(&self) -> String {
+        let bits = |bits: &Option<BitArray>| match bits {
+            Some(bits) => (0..bits.size())
+                .map(|index| if bits.get(index) { 'x' } else { '_' })
+                .collect(),
+            None => "none".to_string(),
+        };
+        let at = &self.at;
+        format!(
+            "at {}/{}/{} proposal {} parts {} pol {} {} prevotes {} precommits {} commit {} \
+             unconfirmed {:?}",
+            at.height,
+            at.round,
+            at.step,
+            at.has_proposal,
+            bits(&at.parts),
+            at.pol_round,
+            bits(&at.pol),
+            bits(&at.prevotes),
+            bits(&at.precommits),
+            at.has_commit,
+            self.unconfirmed_votes,
+        )
+    }
+
     /// Follows the peer to a new step. Gives whether that is news.
     pub(super) fn enter(&mut self, height: i64, round: i32, step: Step) -> bool {
         let step = step as u32;
