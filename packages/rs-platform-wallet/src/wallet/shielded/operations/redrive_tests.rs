@@ -3519,7 +3519,11 @@ async fn await_identity_create_at_revision(
 ) -> Result<(Identifier, Identity), SpendFailure> {
     let transition = identity_create_spending(&[spend_note()]);
     let node: dash_sdk::sdk::Address = ENDPOINT.parse().unwrap();
-    let mut sdk = fixtures::latest_sdk();
+    let mut sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_network(Network::Regtest)
+        .with_version(PlatformVersion::latest())
+        .build()
+        .unwrap();
     sdk.set_context_provider(TestQuorum::new()).unwrap();
     sdk.mock()
         .expect_fetch(Identifier::from(CREATED_IDENTITY), read)
