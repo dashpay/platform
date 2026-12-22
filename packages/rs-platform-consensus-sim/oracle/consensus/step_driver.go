@@ -111,6 +111,7 @@ type stepDriver struct {
 	result  StepResult
 	cs      *State
 	ctx     context.Context
+	stop    context.CancelFunc
 	quorum  crypto.QuorumHash
 	// The lines for the events of a step, which the event bus passes on from a goroutine of its own.
 	heard  []string
@@ -561,10 +562,15 @@ func stepMessage(kind string, msg Message) string {
 
 func newStepDriver(start StepStart) *stepDriver {
 	d := &stepDriver{now: time.Unix(0, start.Now).UTC(), events: make(chan []string)}
+	if steps != nil {
+		// Its event bus would run on and keep the last run in memory.
+		steps.stop()
+	}
 	steps = d
 	d.reset()
 	tmtime.Clock = func() time.Time { return d.now }
-	ctx := context.Background()
+	ctx, stop := context.WithCancel(context.Background())
+	d.stop = stop
 	if len(start.ProTxHash) > 0 {
 		d.ctx = dash.ContextWithProTxHash(ctx, crypto.ProTxHash(start.ProTxHash))
 	} else {

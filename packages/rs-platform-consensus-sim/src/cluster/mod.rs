@@ -194,10 +194,11 @@ impl Cluster {
         };
         let quorum = world.quorum(0).map_err(|error| error.to_string())?;
         let start = Time(1_700_000_000_000_000_000);
+        // The versions that networks use today.
         let consensus_version = if settings.quiet {
             2
         } else {
-            random.below(4).min(2)
+            random.below(4).clamp(1, 2)
         };
         let genesis = Genesis {
             chain: Chain {
@@ -792,7 +793,11 @@ impl Cluster {
         let others = self.settings.others as u64 + 1;
         let transaction = match self.random.below(20) {
             0 if others > 1 => format!("quorum{}", self.random.draw() % others),
-            1 => format!("params{}", self.random.below(60)),
+            1 => {
+                // The multiples of three stand for a version that no network uses any more.
+                let number = self.random.below(40);
+                format!("params{}", number + number / 2 + 1)
+            }
             2 => format!("drop {number}"),
             _ => format!("transaction {number}"),
         };
