@@ -846,8 +846,8 @@ checks and signs with the reviewed key or throws `.keyChanged`.
 `submitAppTransition` sends exactly those bytes. Pass `mayHaveBeenSent: true`
 unless it is known to be their first submission. `.pending` means a copy may
 have landed: submit the same bytes again later, and never sign the transition a
-second time. `.stale`, `.insufficientCredits` and `.rejected` are only reported
-when no copy can have taken effect.
+second time. Once a copy may have reached a node, every other outcome rests on a
+proof: that these exact bytes executed, or that a block holds them with an error.
 
 ## BIP-39 passphrase
 

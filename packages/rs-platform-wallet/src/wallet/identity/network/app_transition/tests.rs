@@ -1,6 +1,7 @@
 use super::*;
 use crate::broadcast_outcome::test_sdks;
 use crate::test_support::prelude::*;
+use crate::test_support::test_platform_wallet_manager;
 use crate::wallet::identity::network::signing_key::tests::wallet_with_identity_on;
 use crate::wallet::identity::network::StateTransitionSummaryKind;
 use dash_sdk::dapi_grpc::tonic::Status;
@@ -195,7 +196,11 @@ fn chosen_by(
 ) -> Result<KeyID, AppTransitionError> {
     let identity = identity(identifier(1), keys);
     let contracts = [(SystemDataContract::DPNS.id(), Arc::new(dpns_contract()))].into();
-    choose_key(transition, &identity, &identity, &contracts, signer).map(|key| key.id())
+    let stopped = StoppedKeyTypes::none();
+    choose_key(
+        transition, &identity, &identity, &contracts, &stopped, signer,
+    )
+    .map(|key| key.id())
 }
 
 #[test]
@@ -341,7 +346,7 @@ async fn should_review_and_sign_the_vector_as_published() {
     );
     assert_matches!(
         wallet.submit_app_transition(&unsigned, false).await,
-        Err(AppTransitionError::Invalid(_))
+        Err(PlatformWalletError::InvalidParameter(_))
     );
 }
 
@@ -468,10 +473,34 @@ fn should_skip_a_key_the_wallet_already_knows_is_disabled() {
             &fetched,
             &held,
             &contracts,
+            &StoppedKeyTypes::none(),
             &HoldsAllBut::default()
         ),
         Err(AppTransitionError::NoEligibleKey)
     );
+}
+
+#[test]
+fn should_choose_a_key_of_a_stopped_type_only_when_no_other_key_can_sign() {
+    let documents = batch(vec![dpns_preorder()]);
+    let mut stopped_high = auth(1, SecurityLevel::HIGH);
+    let IdentityPublicKey::V0(v0) = &mut stopped_high else {
+        panic!("a version 0 key");
+    };
+    v0.key_type = KeyType::ML_DSA_65;
+    let contracts = [(SystemDataContract::DPNS.id(), Arc::new(dpns_contract()))].into();
+    let stopped = StoppedKeyTypes::new([KeyType::ML_DSA_65]);
+    let chosen = |keys: Vec<IdentityPublicKey>| {
+        let identity = identity(identifier(1), keys);
+        let signer = HoldsAllBut::default();
+        choose_key(
+            &documents, &identity, &identity, &contracts, &stopped, &signer,
+        )
+        .map(|key| key.id())
+    };
+    let critical = auth(2, SecurityLevel::CRITICAL);
+    assert_eq!(chosen(vec![stopped_high.clone(), critical]), Ok(2));
+    assert_eq!(chosen(vec![stopped_high]), Ok(1));
 }
 
 fn used_nonce() -> ConsensusError {
@@ -530,19 +559,29 @@ fn grpc(code: Code) -> dash_sdk::Error {
     )))
 }
 
-/// The outcome, and whether the result was looked up.
+/// The outcome, and how far the search for a result went: 0 when nothing was asked, 1 after
+/// the wait, 2 after the lookup of the block.
 async fn settled(
     broadcast: Result<(), dash_sdk::Error>,
     may_have_been_sent: bool,
-    result: Result<(), dash_sdk::Error>,
-) -> (AppTransitionOutcome, bool) {
-    let looked_up = Cell::new(false);
-    let outcome = settle(broadcast, may_have_been_sent, || {
-        looked_up.set(true);
-        async { result }
-    })
+    result: Result<bool, dash_sdk::Error>,
+    proved_code: Option<u32>,
+) -> (AppTransitionOutcome, u8) {
+    let asked = Cell::new(0);
+    let outcome = settle(
+        broadcast,
+        may_have_been_sent,
+        || {
+            asked.set(1);
+            async { result }
+        },
+        || {
+            asked.set(2);
+            async move { proved_code }
+        },
+    )
     .await;
-    (outcome, looked_up.get())
+    (outcome, asked.get())
 }
 
 #[tokio::test]
@@ -563,29 +602,32 @@ async fn should_settle_a_first_refusal_without_a_lookup() {
         (other_refusal(), rejected),
     ] {
         let broadcast = Err(refused_by_a_node(refusal));
-        assert_eq!(settled(broadcast, false, Ok(())).await, (outcome, false));
+        assert_eq!(
+            settled(broadcast, false, Ok(true), Some(0)).await,
+            (outcome, 0)
+        );
     }
     assert_eq!(
-        settled(Err(grpc(Code::InvalidArgument)), false, Ok(())).await,
+        settled(Err(grpc(Code::InvalidArgument)), false, Ok(true), Some(0)).await,
         (
             Rejected {
                 message: "refused".to_string()
             },
-            false
+            0
         )
     );
     let undecodable = ProtocolError::PlatformDeserializationError("new error".to_string());
     assert_matches!(
-        settled(Err(undecodable.into()), false, Ok(())).await,
-        (Rejected { message }, false) if message.contains("new error")
+        settled(Err(undecodable.into()), false, Ok(true), Some(0)).await,
+        (Rejected { message }, 0) if message.contains("new error")
     );
     for not_taken in [
         dash_sdk::Error::DapiClientError(DapiClientError::NoAvailableAddresses),
         grpc(Code::ResourceExhausted),
     ] {
         assert_eq!(
-            settled(Err(not_taken), false, Ok(())).await,
-            (NotSent, false)
+            settled(Err(not_taken), false, Ok(true), Some(0)).await,
+            (NotSent, 0)
         );
     }
 }
@@ -595,24 +637,24 @@ async fn should_look_up_a_refusal_when_a_copy_may_have_been_sent() {
     use AppTransitionOutcome::{Confirmed, Pending};
 
     for refusal in [used_nonce, old_revision, no_credits, other_refusal] {
-        let broadcast = || Err(refused_by_a_node(refusal()));
-        assert_eq!(
-            settled(broadcast(), true, Ok(())).await,
-            (Confirmed, true),
-            "{}",
-            refusal()
-        );
-        assert_eq!(
-            settled(broadcast(), true, Err(no_answer())).await,
-            (Pending, true),
-            "{}",
-            refusal()
-        );
+        for (result, proved_code, settled_as) in [
+            (Ok(true), None, (Confirmed, 1)),
+            (Err(no_answer()), Some(0), (Confirmed, 2)),
+            (Err(no_answer()), None, (Pending, 2)),
+        ] {
+            let broadcast = Err(refused_by_a_node(refusal()));
+            assert_eq!(
+                settled(broadcast, true, result, proved_code).await,
+                settled_as,
+                "{}",
+                refusal()
+            );
+        }
     }
     let unreachable = dash_sdk::Error::DapiClientError(DapiClientError::NoAvailableAddresses);
     assert_eq!(
-        settled(Err(unreachable), true, Ok(())).await,
-        (Pending, false)
+        settled(Err(unreachable), true, Ok(true), Some(0)).await,
+        (Pending, 0)
     );
 }
 
@@ -635,14 +677,14 @@ async fn should_look_up_a_broadcast_a_node_may_have_accepted() {
             },
         ] {
             assert_eq!(
-                settled(broadcast(), may_have_been_sent, Ok(())).await,
-                (Confirmed, true),
+                settled(broadcast(), may_have_been_sent, Ok(true), None).await,
+                (Confirmed, 1),
                 "{:?}",
                 broadcast()
             );
             assert_eq!(
-                settled(broadcast(), may_have_been_sent, Err(no_answer())).await,
-                (Pending, true),
+                settled(broadcast(), may_have_been_sent, Err(no_answer()), None).await,
+                (Pending, 2),
                 "{:?}",
                 broadcast()
             );
@@ -651,45 +693,135 @@ async fn should_look_up_a_broadcast_a_node_may_have_accepted() {
 }
 
 #[tokio::test]
-async fn should_read_only_a_consensus_refusal_in_the_block_as_final() {
-    use AppTransitionOutcome::{InsufficientCredits, Pending, Rejected, Stale};
+async fn should_confirm_a_snapshot_only_by_the_block_that_holds_the_transition() {
+    use AppTransitionOutcome::{Confirmed, Pending, Rejected};
 
-    let rejected = Rejected {
-        message: other_refusal().to_string(),
-    };
-    for (result, outcome) in [
-        (refused_in_its_block(Some(old_revision())), Stale),
+    assert_eq!(
+        settled(Ok(()), false, Ok(false), Some(0)).await,
+        (Confirmed, 2)
+    );
+    assert_eq!(settled(Ok(()), false, Ok(false), None).await, (Pending, 2));
+    assert_matches!(
+        settled(Ok(()), false, Ok(false), Some(40100)).await,
+        (Rejected { message }, 2) if message.contains("40100")
+    );
+}
+
+#[tokio::test]
+async fn should_read_a_reported_refusal_only_as_the_name_of_a_proved_code() {
+    use AppTransitionOutcome::{Confirmed, InsufficientCredits, Pending, Rejected, Stale};
+
+    for (refusal, outcome) in [
+        (old_revision(), Stale),
+        (no_credits(), InsufficientCredits),
         (
-            refused_in_its_block(Some(no_credits())),
-            InsufficientCredits,
+            other_refusal(),
+            Rejected {
+                message: other_refusal().to_string(),
+            },
         ),
-        (refused_in_its_block(Some(other_refusal())), rejected),
-        (refused_in_its_block(Some(used_nonce())), Pending),
-        (refused_in_its_block(None), Pending),
-        (refused_by_a_node(other_refusal()), Pending),
-        (grpc(Code::Unavailable), Pending),
+        (used_nonce(), Pending),
     ] {
+        let code = refusal.code();
+        let reported = || Err(refused_in_its_block(Some(refusal.clone())));
         for may_have_been_sent in [false, true] {
             assert_eq!(
-                settled(Ok(()), may_have_been_sent, Err(copy(&result))).await,
-                (outcome.clone(), true),
-                "{result:?}"
+                settled(Ok(()), may_have_been_sent, reported(), Some(code)).await,
+                (outcome.clone(), 2),
+                "{refusal}"
+            );
+            assert_eq!(
+                settled(Ok(()), may_have_been_sent, reported(), None).await,
+                (Pending, 2),
+                "{refusal}"
+            );
+            assert_eq!(
+                settled(Ok(()), may_have_been_sent, reported(), Some(0)).await,
+                (Confirmed, 2),
+                "{refusal}"
+            );
+            assert_matches!(
+                settled(Ok(()), may_have_been_sent, reported(), Some(code + 1)).await,
+                (Rejected { message }, 2) if message.contains(&(code + 1).to_string()),
+                "{refusal}"
             );
         }
     }
+    for unnamed in [
+        refused_in_its_block(None),
+        refused_by_a_node(other_refusal()),
+        grpc(Code::Unavailable),
+    ] {
+        assert_matches!(
+            settled(Ok(()), false, Err(unnamed), Some(other_refusal().code())).await,
+            (Rejected { message }, 2) if message.contains("error code")
+        );
+    }
 }
 
-fn copy(error: &dash_sdk::Error) -> dash_sdk::Error {
-    match error {
-        dash_sdk::Error::StateTransitionBroadcastError(refusal) => refusal.clone().into(),
-        dash_sdk::Error::Protocol(ProtocolError::ConsensusError(refusal)) => {
-            refused_by_a_node((**refusal).clone())
-        }
-        dash_sdk::Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
-            status,
-        ))) => grpc(status.code()),
-        other => panic!("no copy of {other:?}"),
+#[tokio::test(start_paused = true)]
+async fn should_look_for_the_block_again_until_a_node_has_it() {
+    let lookups = Cell::new(0);
+    let found_at = async |found: usize| {
+        lookups.set(0);
+        find_proved_code(|| {
+            lookups.set(lookups.get() + 1);
+            let answer = match lookups.get() {
+                n if n == found => Ok(Some(0)),
+                1 => Err(grpc(Code::Unavailable)),
+                _ => Ok(None),
+            };
+            async move { answer }
+        })
+        .await
+    };
+    assert_eq!(found_at(3).await, Some(0));
+    assert_eq!(lookups.get(), 3);
+    assert_eq!(found_at(usize::MAX).await, None);
+    assert_eq!(lookups.get(), RECEIPT_RETRY_DELAYS.len() + 1);
+
+    let started = tokio::time::Instant::now();
+    assert_eq!(find_proved_code(std::future::pending).await, None);
+    assert_eq!(started.elapsed(), RECEIPT_WAIT);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_not_ask_again_when_the_network_does_not_serve_the_lookup() {
+    let not_served = || dash_sdk::Error::ProtocolVersionNotActive {
+        method: "get_recent_state_transition_status",
+        required: 15,
+        feature: None,
+        network: 14,
+        pinned: false,
+        cause: None,
+    };
+    for error in [not_served, || {
+        dash_sdk::Error::Config("proofs are off".to_string())
+    }] {
+        let lookups = Cell::new(0);
+        let found = find_proved_code(|| {
+            lookups.set(lookups.get() + 1);
+            async { Err(error()) }
+        })
+        .await;
+        assert_eq!((found, lookups.get()), (None, 1));
     }
+}
+
+#[tokio::test]
+async fn should_send_nothing_for_a_removed_wallet() {
+    let (manager, wallet_id) = test_platform_wallet_manager().await;
+    let wallet = manager.registered_wallet(&wallet_id).await;
+    let bytes = signed_vector();
+    assert_matches!(
+        wallet.identity().submit_app_transition(&bytes, false).await,
+        Ok(_)
+    );
+    manager.remove_wallet(&wallet_id).await.unwrap();
+    assert_matches!(
+        wallet.identity().submit_app_transition(&bytes, false).await,
+        Err(PlatformWalletError::WalletRemovedBeforeSend(_))
+    );
 }
 
 #[tokio::test]
@@ -700,13 +832,11 @@ async fn should_report_a_submission_no_node_could_be_reached_for_as_not_sent() {
         (false, AppTransitionOutcome::NotSent),
         (true, AppTransitionOutcome::Pending),
     ] {
-        assert_eq!(
-            wallet
-                .identity()
-                .submit_app_transition(&signed_vector(), may_have_been_sent)
-                .await,
-            Ok(outcome)
-        );
+        let settled = wallet
+            .identity()
+            .submit_app_transition(&signed_vector(), may_have_been_sent)
+            .await;
+        assert_eq!(settled.unwrap(), outcome);
     }
 }
 

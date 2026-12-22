@@ -228,3 +228,59 @@ fn should_refuse_null_pointers_and_an_unknown_wallet() {
         platform_wallet_app_transition_outcome_free(ptr::null_mut());
     }
 }
+
+#[test]
+fn should_refuse_to_block_inside_a_tokio_runtime() {
+    let bytes = [6u8, 0];
+    let mut review = AppTransitionReviewFFI::default();
+    let mut signed = SignedAppTransitionFFI::default();
+    let mut outcome = AppTransitionOutcomeFFI::default();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let results = runtime.block_on(async {
+        unsafe {
+            [
+                platform_wallet_review_app_transition(
+                    Handle::MAX,
+                    bytes.as_ptr(),
+                    2,
+                    unreachable_signer(),
+                    &mut review,
+                ),
+                platform_wallet_sign_app_transition(
+                    Handle::MAX,
+                    bytes.as_ptr(),
+                    2,
+                    0,
+                    unreachable_signer(),
+                    &mut signed,
+                ),
+                platform_wallet_submit_app_transition(
+                    Handle::MAX,
+                    bytes.as_ptr(),
+                    2,
+                    false,
+                    &mut outcome,
+                ),
+            ]
+        }
+    });
+    for result in results {
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorWalletOperation
+        );
+    }
+}
+
+#[test]
+fn should_report_a_removed_wallet_apart_from_bytes_that_do_not_decode() {
+    let removed = submit_error(PlatformWalletError::WalletRemovedBeforeSend("00".into()));
+    assert_eq!(removed.code, PlatformWalletFFIResultCode::NotFound);
+    let undecodable = submit_error(PlatformWalletError::InvalidParameter("bad".into()));
+    assert_eq!(
+        undecodable.code,
+        PlatformWalletFFIResultCode::ErrorDeserialization
+    );
+}
