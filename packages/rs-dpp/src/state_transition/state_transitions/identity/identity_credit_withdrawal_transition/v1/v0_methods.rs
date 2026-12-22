@@ -1,8 +1,9 @@
 #[cfg(feature = "state-transition-signing")]
 use crate::{
     identity::{
-        accessors::IdentityGettersV0, core_script::CoreScript, signer::Signer, Identity,
-        IdentityPublicKey, KeyType, Purpose, SecurityLevel,
+        accessors::IdentityGettersV0, core_script::CoreScript,
+        identity_public_key::accessors::v0::IdentityPublicKeyGettersV0, signer::Signer, Identity,
+        IdentityPublicKey, Purpose,
     },
     prelude::{IdentityNonce, UserFeeIncrease},
     state_transition::{
@@ -34,7 +35,7 @@ impl IdentityCreditWithdrawalTransitionMethodsV0 for IdentityCreditWithdrawalTra
         signing_withdrawal_key_to_use: Option<&IdentityPublicKey>,
         preferred_key_purpose_for_signing_withdrawal: PreferredKeyPurposeForSigningWithdrawal,
         nonce: IdentityNonce,
-        _platform_version: &PlatformVersion,
+        platform_version: &PlatformVersion,
         _version: Option<FeatureVersion>,
     ) -> Result<StateTransition, ProtocolError> {
         let identity_public_key = match signing_withdrawal_key_to_use {
@@ -51,67 +52,44 @@ impl IdentityCreditWithdrawalTransitionMethodsV0 for IdentityCreditWithdrawalTra
                 }
             }
             None => {
-                // Disabled keys are never offered: Platform refuses a withdrawal signed with
-                // one at every protocol version (`PublicKeyIsDisabledError`), and
-                // `sign_external` refuses one before the signer is asked. Nor is an OWNER key
-                // offered for a withdrawal to a chosen address, which Platform refuses it for
-                // (`validate_withdrawal_output_script`).
-                let owner_key = || {
-                    identity
-                        .get_first_public_key_matching(
-                            Purpose::OWNER,
-                            SecurityLevel::full_range().into(),
-                            KeyType::all_key_types().into(),
-                            false,
-                        )
-                        .filter(|key| {
-                            validate_withdrawal_output_script(key, output_script.as_ref()).is_ok()
-                        })
+                // A signer can report holding a key whose type cannot sign a transition.
+                // A masternode payout to a script is one example.
+                let can_sign = |key: &IdentityPublicKey| {
+                    !key.is_disabled()
+                        && key.key_type().signs_state_transitions()
+                        && key.key_type().initial_protocol_version()
+                            <= platform_version.protocol_version
+                        && signer.can_sign_with(key)
                 };
-                let mut key: Option<&IdentityPublicKey>;
-
-                match preferred_key_purpose_for_signing_withdrawal {
+                let owner_key = || {
+                    identity.public_keys().values().find(|key| {
+                        key.purpose() == Purpose::OWNER
+                            && can_sign(key)
+                            && validate_withdrawal_output_script(key, output_script.as_ref())
+                                .is_ok()
+                    })
+                };
+                let transfer_key = || {
+                    identity
+                        .public_keys()
+                        .values()
+                        .find(|key| key.purpose() == Purpose::TRANSFER && can_sign(key))
+                };
+                let key = match preferred_key_purpose_for_signing_withdrawal {
                     PreferredKeyPurposeForSigningWithdrawal::OwnerPreferred => {
-                        key = owner_key();
-
-                        if key.is_none() || !signer.can_sign_with(key.unwrap()) {
-                            key = identity.get_first_public_key_matching(
-                                Purpose::TRANSFER,
-                                SecurityLevel::full_range().into(),
-                                KeyType::all_key_types().into(),
-                                false,
-                            );
-                        }
+                        owner_key().or_else(transfer_key)
                     }
                     PreferredKeyPurposeForSigningWithdrawal::TransferPreferred
                     | PreferredKeyPurposeForSigningWithdrawal::Any => {
-                        key = identity.get_first_public_key_matching(
-                            Purpose::TRANSFER,
-                            SecurityLevel::full_range().into(),
-                            KeyType::all_key_types().into(),
-                            false,
-                        );
-
-                        if key.is_none() || !signer.can_sign_with(key.unwrap()) {
-                            key = owner_key();
-                        }
+                        transfer_key().or_else(owner_key)
                     }
-                    PreferredKeyPurposeForSigningWithdrawal::OwnerOnly => {
-                        key = owner_key();
-                    }
-                    PreferredKeyPurposeForSigningWithdrawal::TransferOnly => {
-                        key = identity.get_first_public_key_matching(
-                            Purpose::TRANSFER,
-                            SecurityLevel::full_range().into(),
-                            KeyType::all_key_types().into(),
-                            false,
-                        );
-                    }
-                }
+                    PreferredKeyPurposeForSigningWithdrawal::OwnerOnly => owner_key(),
+                    PreferredKeyPurposeForSigningWithdrawal::TransferOnly => transfer_key(),
+                };
 
                 key.ok_or_else(|| {
                     ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(
-                        "no withdrawal public key".to_string(),
+                        "no withdrawal public key the signer can sign with".to_string(),
                     )
                 })?
             }
