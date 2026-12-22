@@ -116,6 +116,14 @@ RCT_EXPORT_MODULE(DashSdkSync)
   [_impl rescanSpvFilters:managerId walletId:walletId fromHeight:fromHeight resolve:resolve reject:reject];
 }
 
+- (void)resyncWallet:(NSString *)managerId
+            walletId:(NSString *)walletId
+             resolve:(RCTPromiseResolveBlock)resolve
+              reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl resyncWallet:managerId walletId:walletId resolve:resolve reject:reject];
+}
+
 - (void)addressBanInfo:(NSString *)managerId
                resolve:(RCTPromiseResolveBlock)resolve
                 reject:(RCTPromiseRejectBlock)reject
@@ -256,11 +264,6 @@ RCT_EXPORT_MODULE(DashSdkSync)
                              reject:(RCTPromiseRejectBlock)reject
 {
   [_impl lastShieldedSyncUnixSeconds:managerId resolve:resolve reject:reject];
-}
-
-- (void)clearShielded:(NSString *)managerId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
-{
-  [_impl clearShielded:managerId resolve:resolve reject:reject];
 }
 
 // MARK: - Masternodes

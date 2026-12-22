@@ -596,7 +596,7 @@ do {
 ## Shielded balances pushed by Rust
 
 Rust reads each wallet's shielded balance state at points such as a first
-bind, a scan ending (also when it fails), a spend, a rebind, a Clear or
+bind, a scan ending (also when it fails), a spend, a rebind or
 unregister, and emits an update when what it read differs from what it last
 emitted. Rust counts an update as emitted once it has called the host
 callback; it does not know whether the host accepted it, and it does not
@@ -622,8 +622,7 @@ snapshot accounts.
   one account shows this.
 - `unbound` means Rust read nothing for the wallet; it is not a known zero.
 
-Stopping shielded sync and Clear do not touch the dictionary (Clear's outcome
-arrives as an update). Shutdown empties it and drops any update still queued.
+Stopping shielded sync does not touch the dictionary. Shutdown empties it and drops any update still queued.
 
 ## Local shielded balance snapshots
 
@@ -637,8 +636,8 @@ provenance. A `noHistory` zero does not establish that the wallet has no funds.
 If a successful bind overlaps Swift delivery, the call throws
 `ShieldedLocalBalanceReadError.bindingChanged`. The host owns whether and when
 to request another snapshot, including its launch retry budget. This error is
-specific to a read and does not report a failed transaction. Clear, stop,
-failed bind, and task cancellation discard obsolete delivery with
+specific to a read and does not report a failed transaction. A stop, a
+failed bind and task cancellation discard obsolete delivery with
 `CancellationError`; native failures retain their existing error mapping.
 Retain the last usable amount when a read fails. Starting shutdown rejects
 new reads, including caller-requested retries, and drains admitted reads before
@@ -716,9 +715,9 @@ state instead of summing notes: `.unverified` until
 `.unavailable(account:)` while the account's ledger is not established (not
 known, which is not zero), and `.available(account:credits:)`. The read is
 local and is given 100 ms as a whole. `shieldedBalanceBusy` means it did not
-finish in that time (the wallet's state or its shielded store was held), or a
-shielded Clear was running: it is the only error that means keep the last state
-and read again later. Any other error is a failure to show.
+finish in that time (the wallet's state or its shielded store was held): it
+is the only error that means keep the last state and read again later. Any other
+error is a failure to show.
 
 ## Identity-funded shield recovery
 

@@ -5,8 +5,11 @@ use dash_sdk::platform::dashpay::InvitationError;
 use dash_sdk::platform::private_document_seal::PrivateDocumentSealError;
 use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus;
 use dpp::address_funds::PlatformAddress;
+use dpp::balances::credits::CREDITS_PER_DUFF;
+use dpp::consensus::basic::BasicError;
 use dpp::consensus::state::address_funds::AddressInvalidNonceError;
 use dpp::consensus::state::identity::invalid_identity_revision_error::InvalidIdentityRevisionError;
+use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::fee::Credits;
 use dpp::identifier::Identifier;
@@ -153,6 +156,22 @@ pub enum PlatformWalletError {
         identity_id: Option<Identifier>,
         #[source]
         rejection: Option<dash_sdk::Error>,
+    },
+
+    /// Platform refused the claim because the voucher does not pay for the identity it would
+    /// create: it holds `amount_duffs` and the create needs `required_duffs`, both Platform's
+    /// figures (rounded down and up to whole duffs). Platform charges nothing for this refusal
+    /// and does not consume the voucher. An earlier attempt may already have reduced its
+    /// balance. The invitee needs a larger one. `rejection` is the refusal, kept for its consensus code.
+    #[error(
+        "the invitation holds {amount_duffs} duffs but the identity it would create needs \
+         {required_duffs} duffs"
+    )]
+    InvitationVoucherTooSmall {
+        amount_duffs: u64,
+        required_duffs: u64,
+        #[source]
+        rejection: dash_sdk::Error,
     },
 
     /// The claim's identity lookups could not be verified yet (the trusted
@@ -1355,11 +1374,9 @@ pub enum PlatformWalletError {
     )]
     ShieldedTipPending,
 
-    /// A shielded balance could not be read now. Either a bounded read did not finish within its
-    /// wait (the wallet's state or its shielded store was held, by a scan for instance), or a
-    /// shielded Clear was admitted and had not finished, so the ledger read may be the one it
-    /// wipes. Which is not told. Nothing failed and nothing changed: the caller keeps the state it
-    /// last read and reads again later.
+    /// A bounded shielded balance read did not finish within its wait: the wallet's state or its
+    /// shielded store was held, by a scan for instance. Nothing failed and nothing changed: the
+    /// caller keeps the state it last read and reads again later.
     #[error(
         "The shielded balance could not be read now: the wallet was busy; nothing was read. \
          Read it again later"
@@ -1464,8 +1481,8 @@ pub enum PlatformWalletError {
     ShieldedSyncFailed(String),
 
     /// A background sync pass did not drain within its quiesce budget, so the operation that
-    /// required a "no more persister stores" barrier (manager shutdown, `clear_shielded`, a
-    /// sync-state reset) aborted fail-closed. The wedged pass may still fire persistence / event
+    /// required a "no more persister stores" barrier (manager shutdown, a sync-state
+    /// reset) aborted fail-closed. The wedged pass may still fire persistence / event
     /// callbacks; the host must keep its callback context alive and must not commit any wipe it was
     /// about to pair with this call. Also returned by SPV start, stop and storage clear while an
     /// SPV teardown is still running: stop SPV again. And by a platform address sync-state reset
@@ -1486,7 +1503,8 @@ pub enum PlatformWalletError {
 
     /// No checkpoint of the local commitment tree covers a note selected for a
     /// shielded spend yet: the note's position was appended after the latest
-    /// checkpoint (a sync pass that appended and stopped before checkpointing).
+    /// checkpoint (a sync pass that appended and stopped before checkpointing),
+    /// or a restarted scan has not reached it.
     #[error("Shielded Merkle witness unavailable: {0}")]
     ShieldedMerkleWitnessUnavailable(String),
 
@@ -1613,18 +1631,6 @@ pub enum PlatformWalletError {
          it once the spend settles"
     )]
     TokenShieldedPoolSpendPending { token_id: Identifier },
-
-    /// A shielded Clear was refused because a shielded operation is admitted on the coordinator: a
-    /// bind, an account being added, a payment from a shielded pool (a credit pool spend, a token
-    /// pool transfer, unshield or purchase, the payment for a private contact request or a private
-    /// document), a DashPay profile write or a tip address preparation, from its first step to its
-    /// result, or another Clear. Clear does not wait for it. It returned at once and changed
-    /// nothing: the sync loop keeps running, and no registration, note, watermark or tree leaf was
-    /// touched, so the host must not wipe its own rows. Retryable: Clear goes through once the
-    /// operation has finished. FFI mirror:
-    /// `PlatformWalletFFIResultCode::ErrorShieldedOperationInProgress`.
-    #[error("A shielded operation is in progress; clear the shielded state once it has finished")]
-    ShieldedOperationInProgress,
 
     /// A masternode vote was refused because none of this wallet's `ProviderVotingKeys` has the
     /// hash the masternode registered as its voting key. Raised before anything is signed or sent,
@@ -1859,6 +1865,35 @@ pub enum PlatformWalletError {
          signed; nothing was sent"
     )]
     KeyExchangeKeyNoLongerInForce { identity: Identifier, key_id: KeyID },
+
+    /// A key exchange was not written: the network turned ECDSA P-384 off
+    /// (the `KeyTypeEcdsaP384` emergency switch) in a block of time
+    /// `off_since_ms`, and every reader refuses an exchange appended from
+    /// that time on, so the entry would be paid for and never accepted.
+    /// Raised before anything is sealed or sent. Not retryable: off is
+    /// latched, and exchanges start again only with a later entry format.
+    #[error(
+        "ECDSA P-384 was turned off at {off_since_ms}, and no reader accepts a key exchange \
+         appended after that; nothing was signed or sent"
+    )]
+    KeyExchangeSigningTurnedOff { off_since_ms: u64 },
+
+    /// A key exchange was not written: the `KeyTypeEcdsaP384` emergency
+    /// switch was proved, not off, only at `proved_at_height`, a block before
+    /// `needed_height`, the latest block anything the send read was proved
+    /// at (its identities, and its reading of the key exchange buckets). The
+    /// switch may have gone off in between, and an exchange written then is
+    /// refused by every reader. The switch was read once more first. Raised
+    /// before anything is sealed or sent. Retryable: the node that served the
+    /// switch is behind.
+    #[error(
+        "The ECDSA P-384 switch was proved at height {proved_at_height}, before height \
+         {needed_height} the send's other reads were proved at; nothing was signed or sent"
+    )]
+    KeyExchangeSigningCutOffStale {
+        proved_at_height: u64,
+        needed_height: u64,
+    },
 }
 
 /// Which read of a lost key exchange copy was behind its block: the owner's identity proof, at
@@ -2016,6 +2051,7 @@ impl PlatformWalletError {
                 rejection: Some(source),
                 ..
             } => source.consensus_error(),
+            Self::InvitationVoucherTooSmall { rejection, .. } => claim_verdict(rejection),
             _ => None,
         }
     }
@@ -2175,7 +2211,9 @@ impl PlatformWalletError {
             | Self::KeyExchangeNotSealed(_)
             | Self::KeyExchangeSigningKeyNotHeld { .. }
             | Self::KeyExchangeShieldedBalanceNotKnown { .. }
-            | Self::KeyExchangeKeyNoLongerInForce { .. } => NotSent,
+            | Self::KeyExchangeKeyNoLongerInForce { .. }
+            | Self::KeyExchangeSigningTurnedOff { .. }
+            | Self::KeyExchangeSigningCutOffStale { .. } => NotSent,
             Self::KeyExchangeSecretNotReopened { .. }
             | Self::KeyExchangeSecretNotYetReopened { .. }
             | Self::KeyExchangeNotKept { .. } => NotSent,
@@ -2192,8 +2230,7 @@ impl PlatformWalletError {
             | Self::TokenMintToPoolNotPermitted { .. }
             | Self::TokenBurnFromPoolNotPermitted { .. }
             | Self::TokenShieldedInsufficientBalance { .. }
-            | Self::TokenShieldedPoolSpendPending { .. }
-            | Self::ShieldedOperationInProgress => NotSent,
+            | Self::TokenShieldedPoolSpendPending { .. } => NotSent,
             Self::ShieldedTipPending => NotSent,
             Self::ShieldedSpendNotExecuted { .. } => NotSent,
             Self::TransactionBroadcast(_) | Self::ShieldedBroadcastFailed(_) => NotSent,
@@ -2234,6 +2271,7 @@ impl PlatformWalletError {
             | Self::DocumentNotForSale { .. }
             | Self::DocumentPriceChanged { .. }
             | Self::InsufficientIdentityCredits { .. }
+            | Self::InvitationVoucherTooSmall { .. }
             | Self::InvitationKeysAlreadyRegistered {
                 rejection: Some(_), ..
             } => MaybeSent,
@@ -2370,12 +2408,12 @@ impl PlatformWalletError {
                 Self::BalanceHistoryInconsistentHeights { .. }
                 | Self::ShieldedBalanceBusy
                 | Self::PlatformAddressStateBusy
-                | Self::ShieldedOperationInProgress
                 | Self::TokenConfigurationUnavailable { .. } => true,
                 Self::KeyExchangeProofStale { .. }
                 | Self::KeyExchangeScanBehind { .. }
                 | Self::KeyExchangeShieldedBalanceNotKnown { .. }
-                | Self::KeyExchangeKeyNoLongerInForce { .. } => true,
+                | Self::KeyExchangeKeyNoLongerInForce { .. }
+                | Self::KeyExchangeSigningCutOffStale { .. } => true,
                 Self::KeyExchangeRecipientKeysUnsettled { more_keys, .. } => !more_keys,
                 Self::KeyExchangeSecretNotYetReopened { .. } | Self::KeyExchangeNotKept { .. } => {
                     true
@@ -2410,6 +2448,7 @@ impl PlatformWalletError {
                 | Self::NoUsableSigningKey { .. }
                 | Self::InvitationNetworkMismatch { .. }
                 | Self::InvitationKeysAlreadyRegistered { .. }
+                | Self::InvitationVoucherTooSmall { .. }
                 | Self::ContactRequestNotFound(_)
                 | Self::IdentityIndexNotSet(_)
                 | Self::IdentityDiscoveryIncomplete { .. }
@@ -2509,6 +2548,7 @@ impl PlatformWalletError {
                 | Self::KeyExchangeAlreadyEstablished { .. }
                 | Self::KeyExchangeNotSealed(_)
                 | Self::KeyExchangeSigningKeyNotHeld { .. }
+                | Self::KeyExchangeSigningTurnedOff { .. }
                 | Self::KeyExchangeSecretNotReopened { .. }
                 | Self::TransactionBroadcast(_)
                 | Self::Sdk(_)
@@ -2790,6 +2830,51 @@ pub fn promote_identity_insufficient_balance(
             })
         }
         _ => None,
+    }
+}
+
+/// Platform's verdict on an invitation claim, read also through an unconfirmed wrapper, where
+/// [`dash_sdk::Error::consensus_error`] gives none because an earlier attempt may have landed.
+///
+/// Only for a verdict that the voucher is too small. It holds for the earlier attempt too: that
+/// one spent the same voucher on the same keys, and had it landed, Platform would answer that the
+/// voucher is consumed.
+fn claim_verdict(error: &dash_sdk::Error) -> Option<&ConsensusError> {
+    match error {
+        dash_sdk::Error::StateTransitionResultUnconfirmed(inner)
+        | dash_sdk::Error::NoAvailableAddressesToRetry(inner) => claim_verdict(inner),
+        other => other.consensus_error(),
+    }
+}
+
+/// The wallet error for an invitation claim the SDK could not land: Platform's refusal of a
+/// voucher that does not pay for the new identity as
+/// [`PlatformWalletError::InvitationVoucherTooSmall`], anything else unchanged.
+///
+/// Platform says so in two ways: the voucher is below the flat floor of an identity create
+/// (`IdentityAssetLockTransactionOutPointNotEnoughBalanceError`), or covers that and not the
+/// metered fee (`IdentityInsufficientBalanceError`, whose balance is the voucher's, as the
+/// identity does not exist yet).
+///
+/// The verdict counts also when it arrives as unconfirmed, as a ChainLock fallback's always does
+/// ([`claim_verdict`]).
+pub(crate) fn invitation_claim_sdk_error(error: dash_sdk::Error) -> PlatformWalletError {
+    let credits = match claim_verdict(&error) {
+        Some(ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(e))) => {
+            Some((e.balance(), e.required_balance()))
+        }
+        Some(ConsensusError::BasicError(
+            BasicError::IdentityAssetLockTransactionOutPointNotEnoughBalanceError(e),
+        )) => Some((e.credits_left(), e.credits_required())),
+        _ => None,
+    };
+    match credits {
+        Some((held, required)) => PlatformWalletError::InvitationVoucherTooSmall {
+            amount_duffs: held / CREDITS_PER_DUFF,
+            required_duffs: required.div_ceil(CREDITS_PER_DUFF),
+            rejection: error,
+        },
+        None => PlatformWalletError::Sdk(error),
     }
 }
 

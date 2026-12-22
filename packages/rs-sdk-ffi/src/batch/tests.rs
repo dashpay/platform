@@ -32,7 +32,9 @@ use dash_sdk::platform::transition::batch::{
     StateValue, VerifiedBatchFinalState, VerifiedTransactionReceipt,
 };
 use dash_sdk::platform::transition::batch::{BatchItemRequest, TokenGroupRequest};
-use dash_sdk::platform::transition::broadcast::StateTransitionWaitResult;
+use dash_sdk::platform::transition::broadcast::{
+    StateBeforeBlockVerification, StateTransitionWaitResult,
+};
 use dash_sdk::query_types::IdentityBalance;
 use dash_sdk::Error;
 use serde_json::{json, Value};
@@ -498,6 +500,7 @@ fn result(receipt: Option<VerifiedTransactionReceipt>) -> StateTransitionWaitRes
             chain_id: "dash-test-1".into(),
         },
         receipt,
+        state_before_block: StateBeforeBlockVerification::NotInResponse,
     }
 }
 

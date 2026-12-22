@@ -75,7 +75,7 @@ impl RecordingPersistence {
             for (id, index) in changeset.synced_indices {
                 let sub = per_subwallet.entry(id).or_default();
                 sub.has_sync_state = true;
-                sub.last_synced_index = sub.last_synced_index.max(index);
+                sub.last_synced_index = index;
             }
             for (id, entries) in changeset.activity_entries {
                 per_subwallet
@@ -238,7 +238,7 @@ pub(super) async fn chunked_pool(leading: &[Vec<ShieldedEncryptedNote>]) -> (Arc
     (Arc::new(sdk), count)
 }
 
-async fn coordinator_at(
+pub(super) async fn coordinator_at(
     sdk: Arc<Sdk>,
     path: &std::path::Path,
     keys: &AccountViewingKeys,

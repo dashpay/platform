@@ -271,7 +271,7 @@ pub enum PlatformWalletFFIResultCode {
     /// restart (#6773).
     ErrorTransactionBroadcastRejected = 26,
     /// A quiesce/drain barrier did not complete within its budget: an
-    /// in-flight sync pass was still running when a Clear / reset /
+    /// in-flight sync pass was still running when a reset or
     /// sync-stop needed it provably drained. The operation failed closed
     /// (no state was wiped) and the host should retry once sync is idle.
     /// Also returned by SPV start, stop and storage clear while an SPV
@@ -950,18 +950,6 @@ pub enum PlatformWalletFFIResultCode {
     /// branches hold 77 to 82 (see `ERROR_CODE_REGISTRY.md`).
     ErrorBalanceHistoryInconsistentHeights = 83,
 
-    /// Maps `PlatformWalletError::ShieldedOperationInProgress`: a shielded
-    /// Clear was refused because a shielded operation (a bind, an account
-    /// being added, a token pool transfer or unshield, a DashPay profile
-    /// write, a tip address preparation or a shielded tip being sent, or
-    /// another Clear) is in flight.
-    /// Clear does not wait for it: it returned at once and changed nothing,
-    /// so the sync loop keeps running and the host must not wipe its own
-    /// rows. Retryable once the operation has finished. Returned by
-    /// `platform_wallet_manager_shielded_clear`. Not the reverse case, an
-    /// operation refused because a Clear holds the wallet.
-    ErrorShieldedOperationInProgress = 84,
-
     /// Maps `PlatformWalletError::ShieldedTipPending`: a shielded tip was
     /// refused before anything was selected, built or sent, because another
     /// tip from this wallet is being sent or an earlier shielded payment to
@@ -982,9 +970,8 @@ pub enum PlatformWalletFFIResultCode {
 
     /// A local shielded balance read did not finish within its wait budget
     /// (the wallet's state or its shielded store was held, by a scan for
-    /// instance), or a shielded Clear was running. Nothing failed and
-    /// nothing changed: keep the last state shown and read again later.
-    /// The only code of that read that means retry. Maps
+    /// instance). Nothing failed and nothing changed: keep the last state
+    /// shown and read again later. The only code of that read that means retry. Maps
     /// `PlatformWalletError::ShieldedBalanceBusy`, which the wallet's bounded
     /// read (`PlatformWallet::shielded_identity_balance_now`) returns.
     /// Returned by `platform_wallet_manager_shielded_identity_balance`;
@@ -999,11 +986,12 @@ pub enum PlatformWalletFFIResultCode {
     /// while the spend is assembled, before any proof is built or anything
     /// broadcast, and the note reservations are released, so nothing left the
     /// wallet: RETRYABLE. For a credit pool note, the next shielded sync
-    /// checkpoints the tree at its size. For a token pool note, a sync gets
+    /// checkpoints the tree at its size; after a wallet resync, once the scan
+    /// has reached the note again. For a token pool note, a sync gets
     /// past it only when its scan reads the missing positions: the scan
     /// resumes from the lowest account watermark rounded down to a chunk
     /// boundary, so a gap before that point returns 88 after every sync until
-    /// a scan starts at or before it (a shielded Clear restarts the scan from
+    /// a scan starts at or before it (a wallet resync restarts the scan from
     /// position 0). Only those cases: a store that cannot produce the path
     /// (unreadable, poisoned, a covered position the tree cannot witness, or a
     /// token pool tree that does not build) is `ShieldedStoreError`, which
@@ -1219,6 +1207,22 @@ pub enum PlatformWalletFFIResultCode {
     /// Numbered 107 because 101 to 106 are held by proposed codes
     /// (`ERROR_CODE_REGISTRY.md`).
     ErrorP2pqkhAddressStorageUnsupported = 107,
+
+    /// Maps `PlatformWalletError::InvitationVoucherTooSmall`: Platform refused
+    /// a DashPay invitation claim because the voucher does not pay for the
+    /// identity it would create. Platform charges nothing for this refusal and
+    /// does not consume the voucher. An earlier attempt may have reduced
+    /// its balance. The invitee needs a larger invitation. Not retryable,
+    /// classed `MaybeSent`, as every refusal a node answers is. The
+    /// result carries Platform's consensus error.
+    ///
+    /// Message: a STABLE JSON detail object —
+    /// `{"amountDuffs":<u64>,"requiredDuffs":<u64>}`, Platform's figures.
+    /// Swift mirror: `PlatformWalletError.invitationVoucherTooSmall`.
+    ///
+    /// Numbered 109 because 108 is held by a proposed code
+    /// (`ERROR_CODE_REGISTRY.md`).
+    ErrorInvitationVoucherTooSmall = 109,
 
     /// The wallet has no durable pending-batch store.
     ErrorPendingBatchStoreUnavailable = 110,
@@ -1735,6 +1739,18 @@ fn error_json_detail(error: &PlatformWalletError) -> Option<(PlatformWalletFFIRe
             PlatformWalletFFIResultCode::ErrorInvitationKeysAlreadyRegistered,
             serde_json::json!({
                 "identityId": identity_id.map(|id| id.to_string(Encoding::Base58)),
+            })
+            .to_string(),
+        )),
+        PlatformWalletError::InvitationVoucherTooSmall {
+            amount_duffs,
+            required_duffs,
+            ..
+        } => Some((
+            PlatformWalletFFIResultCode::ErrorInvitationVoucherTooSmall,
+            serde_json::json!({
+                "amountDuffs": amount_duffs,
+                "requiredDuffs": required_duffs,
             })
             .to_string(),
         )),
@@ -2278,11 +2294,6 @@ impl PlatformWalletFFIResult {
             PlatformWalletError::BalanceHistoryInconsistentHeights { .. } => {
                 PlatformWalletFFIResultCode::ErrorBalanceHistoryInconsistentHeights
             }
-            // A Clear refused while a shielded operation is in flight changed
-            // nothing: the host keeps its rows and offers the Clear again.
-            PlatformWalletError::ShieldedOperationInProgress => {
-                PlatformWalletFFIResultCode::ErrorShieldedOperationInProgress
-            }
             // A shielded tip refused with nothing sent while an earlier
             // payment to the recipient is unresolved: pending, not failed and
             // not unconfirmed.
@@ -2559,6 +2570,8 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::KeyExchangeSigningKeyNotHeld { .. }
             | PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { .. }
             | PlatformWalletError::KeyExchangeKeyNoLongerInForce { .. }
+            | PlatformWalletError::KeyExchangeSigningTurnedOff { .. }
+            | PlatformWalletError::KeyExchangeSigningCutOffStale { .. }
             | PlatformWalletError::KeyExchangeNotSealed(..)
             | PlatformWalletError::KeyExchangeSecretNotReopened { .. }
             | PlatformWalletError::KeyExchangeSecretNotYetReopened { .. }
@@ -2575,6 +2588,7 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::ContestedNameNotTradable { .. }
             | PlatformWalletError::InvitationKeysAlreadyRegistered { .. }
             | PlatformWalletError::InvitationClaimedByThisWallet { .. }
+            | PlatformWalletError::InvitationVoucherTooSmall { .. }
             | PlatformWalletError::IdentityFundingBelowMinimum { .. }
             | PlatformWalletError::PendingOperationInProgress { .. }
             | PlatformWalletError::EarlierOperationExecuted { .. }
@@ -2946,6 +2960,8 @@ pub(crate) fn catch_funding_panic(
 mod tests {
     use super::*;
     use dash_sdk::error::StateTransitionBroadcastError;
+    use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
+    use dpp::consensus::state::state_error::StateError;
 
     /// A failure a host detects after a reported success crosses back with
     /// the class Rust gives its own handback failures, under the host's code
@@ -5138,6 +5154,43 @@ mod tests {
         );
     }
 
+    /// Platform's refusal of a claim whose voucher is too small has its own code, 109 (ABI,
+    /// mirrored by hand in the host enums), with both amounts as JSON and the refusal's
+    /// consensus code beside them.
+    #[test]
+    fn should_carry_both_amounts_of_a_voucher_too_small_to_claim() {
+        let refusal = ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(
+            IdentityInsufficientBalanceError::new(
+                Identifier::from([1u8; 32]),
+                300_000_000,
+                465_676_660,
+            ),
+        ));
+        let consensus_code = refusal.code();
+        let result: PlatformWalletFFIResult = PlatformWalletError::InvitationVoucherTooSmall {
+            amount_duffs: 300_000,
+            required_duffs: 465_677,
+            rejection: broadcast_rejection(refusal),
+        }
+        .into();
+
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorInvitationVoucherTooSmall
+        );
+        assert_eq!(result.code as i32, 109);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&message_of(&result)).expect("JSON detail"),
+            serde_json::json!({"amountDuffs": 300_000, "requiredDuffs": 465_677})
+        );
+        assert_eq!(result.consensus_code, consensus_code);
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::MaybeSent
+        );
+        assert!(!result.retryable);
+    }
+
     /// The wait-stream shape a state rejection arrives in: accepted by
     /// CheckTx, rejected at block execution.
     fn broadcast_rejection(cause: ConsensusError) -> dash_sdk::Error {
@@ -5510,27 +5563,6 @@ mod private_contact_request_error_tests {
             .to_owned();
         assert!(message.contains("height 11"), "{message}");
         assert!(message.contains("height 12"), "{message}");
-        unsafe { platform_wallet_ffi_result_free(&mut result) };
-    }
-
-    /// A shielded Clear refused while an operation is in flight reaches the
-    /// host by its own code with its message, so the host can tell "nothing
-    /// changed, retry" apart from a failed store reset.
-    #[test]
-    fn should_report_a_clear_refused_during_a_shielded_operation_by_its_own_code() {
-        let mut result =
-            PlatformWalletFFIResult::from(PlatformWalletError::ShieldedOperationInProgress);
-
-        assert_eq!(
-            result.code,
-            PlatformWalletFFIResultCode::ErrorShieldedOperationInProgress
-        );
-        assert_eq!(result.code as u32, 84);
-        let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
-            .to_str()
-            .expect("UTF-8 message")
-            .to_owned();
-        assert!(message.contains("in progress"), "{message}");
         unsafe { platform_wallet_ffi_result_free(&mut result) };
     }
 

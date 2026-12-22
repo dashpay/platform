@@ -20,7 +20,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 176;
+const VARIANT_COUNT: usize = 178;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -146,7 +146,7 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::TokenConfigurationUnavailable { .. } => 118,
         E::TokenShieldedInsufficientBalance { .. } => 119,
         E::TokenShieldedPoolSpendPending { .. } => 120,
-        E::ShieldedOperationInProgress => 121,
+        E::KeyExchangeSigningCutOffStale { .. } => 121,
         E::InvitationClaimedByThisWallet { .. } => 122,
         E::InvitationAlreadyClaimed { .. } => 123,
         E::InvitationKeysAlreadyRegistered { .. } => 124,
@@ -201,6 +201,8 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::IdentityKeysNotDerivedAtSlot { .. } => 173,
         E::PendingOperationNotAbandoned { .. } => 174,
         E::AddressFeeAboveLimit { .. } => 175,
+        E::KeyExchangeSigningTurnedOff { .. } => 176,
+        E::InvitationVoucherTooSmall { .. } => 177,
     }
 }
 
@@ -867,7 +869,6 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             NotSent,
         ),
         (E::TokenShieldedPoolSpendPending { token_id: id() }, NotSent),
-        (E::ShieldedOperationInProgress, NotSent),
         (
             E::InvitationClaimedByThisWallet { identity_id: id() },
             MaybeSent,
@@ -884,6 +885,14 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             E::InvitationKeysAlreadyRegistered {
                 identity_id: None,
                 rejection: Some(dash_sdk::Error::Generic(s())),
+            },
+            MaybeSent,
+        ),
+        (
+            E::InvitationVoucherTooSmall {
+                amount_duffs: 1,
+                required_duffs: 2,
+                rejection: dash_sdk::Error::Generic(s()),
             },
             MaybeSent,
         ),
@@ -937,6 +946,14 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::KeyExchangeScanBehind { entries_left: 1 }, NotSent),
         (E::KeyExchangeNotSealed("no".into()), NotSent),
         (E::KeyExchangeSigningKeyNotHeld { identity: id() }, NotSent),
+        (E::KeyExchangeSigningTurnedOff { off_since_ms: 1 }, NotSent),
+        (
+            E::KeyExchangeSigningCutOffStale {
+                proved_at_height: 1,
+                needed_height: 2,
+            },
+            NotSent,
+        ),
         (
             E::KeyExchangeShieldedBalanceNotKnown { account: 0 },
             NotSent,
@@ -1023,7 +1040,6 @@ fn retryable_when_not_sent(error: &PlatformWalletError) -> bool {
             | PlatformWalletError::BalanceHistoryInconsistentHeights { .. }
             | PlatformWalletError::ShieldedBalanceBusy
             | PlatformWalletError::PlatformAddressStateBusy
-            | PlatformWalletError::ShieldedOperationInProgress
             | PlatformWalletError::TokenConfigurationUnavailable { .. }
             | PlatformWalletError::ShieldedSpendNotExecuted { .. }
             // A key exchange's reads: a node that was behind, buckets not
@@ -1035,6 +1051,8 @@ fn retryable_when_not_sent(error: &PlatformWalletError) -> bool {
             // A paying account no scan of this process has read yet.
             | PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { .. }
             | PlatformWalletError::KeyExchangeKeyNoLongerInForce { .. }
+            // A node behind on the switch: the next send reads it again.
+            | PlatformWalletError::KeyExchangeSigningCutOffStale { .. }
             | PlatformWalletError::KeyExchangeRecipientKeysUnsettled {
                 more_keys: false,
                 ..

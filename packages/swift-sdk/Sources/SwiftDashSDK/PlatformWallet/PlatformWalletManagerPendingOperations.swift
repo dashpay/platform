@@ -66,6 +66,8 @@ public struct PendingOperation: Sendable, Equatable, Identifiable {
 public enum PendingOperationKind: Sendable, Equatable {
     /// A top-up of an identity from Platform addresses.
     case identityTopUpFromAddresses(identityId: Data)
+    /// A withdrawal of an identity's credits to a Core address.
+    case identityCreditWithdrawal(identityId: Data)
     /// A kind this build does not know, stored under `tag`.
     case unknown(tag: UInt16)
 }
@@ -113,6 +115,9 @@ extension PendingOperation {
         switch ffi.kind {
         case PENDING_OPERATION_KIND_FFI_IDENTITY_TOP_UP_FROM_ADDRESSES:
             kind = .identityTopUpFromAddresses(
+                identityId: withUnsafeBytes(of: ffi.identity_id) { Data($0) })
+        case PENDING_OPERATION_KIND_FFI_IDENTITY_CREDIT_WITHDRAWAL:
+            kind = .identityCreditWithdrawal(
                 identityId: withUnsafeBytes(of: ffi.identity_id) { Data($0) })
         case PENDING_OPERATION_KIND_FFI_UNKNOWN:
             kind = .unknown(tag: ffi.kind_tag)

@@ -22,6 +22,8 @@ final class ErrorResultCodeTests: XCTestCase {
             return "{\"identityId\":null}"
         case .errorInvitationClaimedByThisWallet:
             return "{\"identityId\":\"id\"}"
+        case .errorInvitationVoucherTooSmall:
+            return #"{"amountDuffs":1,"requiredDuffs":2}"#
         case .errorAssetLockFeeAboveCeiling:
             return "{\"feeDuffs\":2,\"maxFeeDuffs\":1}"
         case .errorIdentityFundingBelowMinimum:
