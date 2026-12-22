@@ -1487,6 +1487,53 @@ fn should_hold_a_role_no_type_names_to_the_index_it_finds_its_members_through() 
     accepted(&with_unnamed_role(json!({ "identityId": "$actorId" })));
 }
 
+/// An index may name a property twice: one of as many properties as `findBy` has keys, which
+/// leaves a key out, is no index a role finds its members through, named by a type or not. One
+/// over every key beside it is.
+#[test]
+fn should_refuse_a_role_whose_index_names_a_property_twice_and_leaves_a_key_out() {
+    let with_seats = |indices: Value, named: bool| {
+        let mut contract = tasks();
+        contract["config"]["roles"]["seated"] = versioned_role(json!({
+            "documentType": "seat",
+            "findBy": { "identityId": "$actorId", "teamId": "teamId" }
+        }));
+        contract["documentSchemas"]["seat"] = json!({
+            "type": "object",
+            "documentsMutable": false,
+            "canBeDeleted": true,
+            "indices": indices,
+            "properties": {
+                "identityId": { "type": "identifier", "position": 0 },
+                "teamId": { "type": "identifier", "position": 1 }
+            },
+            "required": ["identityId", "teamId"],
+            "additionalProperties": false,
+            "permissions": {
+                "ownerSeats": { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] }
+            }
+        });
+        if named {
+            contract["documentSchemas"]["task"]["permissions"]["seatedCreate"] =
+                json!({ "roles": "@seated", "actions": ["create"], "fields": ["*"] });
+        }
+        contract
+    };
+    let twice = json!({ "name": "a", "properties": [{ "identityId": "asc" }, { "identityId": "asc" }], "unique": true });
+    let over_both = json!({ "name": "b", "properties": [{ "teamId": "asc" }, { "identityId": "asc" }], "unique": true });
+    for named in [false, true] {
+        refused(
+            &with_seats(json!([twice.clone()]), named),
+            "config.roles role \"seated\" findBy: \"seat\" has no unique index over exactly \
+             (identityId, teamId)",
+        );
+        accepted(&with_seats(
+            json!([twice.clone(), over_both.clone()]),
+            named,
+        ));
+    }
+}
+
 // ---- open and closed roles --------------------------------------------------------------------
 
 /// Both club roles are closed, `member` through `admin`, so `adminsCancel` acts on others'

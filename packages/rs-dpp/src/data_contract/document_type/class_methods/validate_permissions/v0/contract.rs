@@ -871,11 +871,8 @@ impl<'a> Classifier<'a> {
             .collect();
         let mut best: Option<u16> = None;
         for source_key in bound_keys {
-            let key_holds = !may_be_absent(source, source_key)
-                && is_frozen(source, source_key)
-                && !source
-                    .moderator_changeable_fields
-                    .contains(source_key.split('.').next().unwrap_or(source_key));
+            // A field the source's moderators change is never frozen
+            let key_holds = !may_be_absent(source, source_key) && is_frozen(source, source_key);
             if !key_holds {
                 continue;
             }
