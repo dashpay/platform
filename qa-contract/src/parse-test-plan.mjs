@@ -1,8 +1,10 @@
-// Parse the §4 catalog tables of SwiftExampleApp/TEST_PLAN.md into testCase rows.
+// Parse the §4 catalog tables of an app's TEST_PLAN.md into testCase rows.
 //
-// Each catalog row looks like:
+// Standard 7-column catalog rows look like:
 //   | CORE-05 | Send Core L1 transaction | Core | Essential | ✅ |  | `SendTransactionView` ... |
 // Columns: ID | Action(title) | Layer | Tier | Status(implStatus) | Tags | Entry point & notes
+// Dual-platform 8-column rows (ReactNativeExampleApp) split Status into iOS | Android:
+//   | CORE-05 | **Send Core L1 transaction** | Core | Essential | ✅ | ✅ |  | ... |
 // Tags is a comma-separated, lowercase cell (often empty); attached to the row only when non-empty.
 // The Category/Domain is NOT a column — it comes from the section header, e.g.
 //   ### 4.1 Core / Wallet — `Domain=Core`
@@ -25,9 +27,13 @@ export const DEFAULT_TEST_PLAN = join(
 // Each app's own test plan. seed.mjs reads the plan of the app it seeds, so
 // `--app KotlinExampleApp` can never store the Swift catalog under the Kotlin
 // app code.
-const APP_TEST_PLANS = {
+export const APP_TEST_PLANS = {
   SwiftExampleApp: DEFAULT_TEST_PLAN,
   KotlinExampleApp: join(REPO_ROOT, 'packages', 'kotlin-sdk', 'KotlinExampleApp', 'TEST_PLAN.md'),
+  ReactNativeExampleApp: join(REPO_ROOT, 'packages', 'react-native-sdk', 'example', 'TEST_PLAN.md'),
+  PlatformProtocol: join(QA_DIR, 'plans', 'PLATFORM_PROTOCOL_TEST_PLAN.md'),
+  Dashmate: join(REPO_ROOT, 'packages', 'dashmate', 'TEST_PLAN.md'),
+  DashEvoTool: join(QA_DIR, 'plans', 'DASH_EVO_TOOL_TEST_PLAN.md'),
 };
 
 export function testPlanFor(appName) {
@@ -85,6 +91,12 @@ function truncate(s, max) {
   return `${str.slice(0, max - 1)}…`;
 }
 
+function stripOuterBold(raw) {
+  const s = (raw || '').trim();
+  const m = s.match(/^\*\*(.+)\*\*$/);
+  return m ? m[1].trim() : s;
+}
+
 export function parseTestPlan(planPath = DEFAULT_TEST_PLAN, planCommit) {
   if (!existsSync(planPath)) throw new Error(`TEST_PLAN not found at ${planPath}`);
   const lines = readFileSync(planPath, 'utf8').split('\n');
@@ -92,6 +104,7 @@ export function parseTestPlan(planPath = DEFAULT_TEST_PLAN, planCommit) {
   const rows = [];
   let inCatalog = false;
   let currentCategory;
+  let dualPlatform = false;
 
   for (const line of lines) {
     const trimmed = line.trim();
@@ -103,18 +116,35 @@ export function parseTestPlan(planPath = DEFAULT_TEST_PLAN, planCommit) {
 
     // Track the current Domain/Category from section headers.
     const dom = trimmed.match(/Domain\s*=\s*([A-Za-z]+)/);
-    if (dom) { currentCategory = dom[1]; continue; }
-    if (trimmed.startsWith('#')) continue;
+    if (dom) { currentCategory = dom[1]; dualPlatform = false; continue; }
+    if (trimmed.startsWith('#')) { dualPlatform = false; continue; }
 
     if (!trimmed.startsWith('|')) continue;
     const cells = splitRow(trimmed);
-    // Catalog rows are 7 cells: ID | Action | Layer | Tier | Status | Tags | Notes.
-    // Require all 7 so a short row can't shift Notes into the Tags cell.
+    // Catalog rows are 7 cells (single Status) or 8 cells (iOS | Android status).
+    // Require at least 7 so a short row can't shift Notes into the Tags cell.
     if (cells.length < 7) continue;
     if (isSeparator(cells)) continue;
 
-    const [testId, title, layer, tier, status, tagsCell, ...rest] = cells;
-    if (testId === 'ID') continue; // header row
+    if (cells[0] === 'ID') {
+      dualPlatform = cells.length >= 8
+        && cells[4].toLowerCase() === 'ios'
+        && cells[5].toLowerCase() === 'android';
+      continue; // header row
+    }
+
+    let testId; let rawTitle; let layer; let tier; let status; let tagsCell; let rest;
+    if (dualPlatform) {
+      if (cells.length < 8) continue;
+      let iosStatus; let androidStatus;
+      [testId, rawTitle, layer, tier, iosStatus, androidStatus, tagsCell, ...rest] = cells;
+      status = iosStatus === androidStatus
+        ? iosStatus
+        : `iOS:${iosStatus} Android:${androidStatus}`;
+    } else {
+      [testId, rawTitle, layer, tier, status, tagsCell, ...rest] = cells;
+    }
+
     // A row left out here would never be seeded, and its runs would be refused
     // with "No testCase", so an id of an unknown shape stops the parse.
     if (!ID_RE.test(testId)) {
@@ -122,6 +152,7 @@ export function parseTestPlan(planPath = DEFAULT_TEST_PLAN, planCommit) {
         + 'Expected a form like CORE-05 or DC-11a.');
     }
 
+    const title = stripOuterBold(rawTitle);
     const tags = (tagsCell || '')
       .split(',')
       .map((s) => s.trim().toLowerCase())
