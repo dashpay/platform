@@ -92,10 +92,12 @@ data class BatchStateBeforeBlock(
 data class IdentityStateBeforeBlock(val identityId: String, val balance: ULong?, val revision: ULong?)
 
 /**
- * The evidence of a typed write's wait: what Rust verified beside the value
- * the write returns (`dash_sdk_*_with_wait_result`). [executionProved] is true
- * when the proof binds the execution or a verified receipt reports code 0.
- * Rust verifies every part; this type only carries it.
+ * The evidence of a typed write's wait: what Rust established beside the
+ * value the write returns (`dash_sdk_*_with_wait_result`). [executionProved]
+ * is true when the proof binds the execution or a verified receipt reports
+ * code 0. Rust verifies the proofs and the receipt; the metadata's `epoch` is
+ * reported by the node and is not covered by the quorum signature. This type
+ * only carries it.
  */
 data class WaitEvidence(
     val guarantee: ProofGuarantee,
@@ -109,6 +111,11 @@ data class WaitEvidence(
 /** A typed write's value with the evidence of its wait, as Rust's `TypedWaitResult` returns it. */
 data class TypedWaitResult<T>(val value: T, val evidence: WaitEvidence)
 
+/**
+ * The response metadata of a proof. The quorum signature binds its height,
+ * time, protocol version, Core chain locked height and chain id; `epoch` is
+ * reported by the node and is not covered by it.
+ */
 @Serializable
 data class BatchResponseMetadata(
     val height: ULong,

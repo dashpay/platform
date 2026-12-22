@@ -1632,7 +1632,11 @@ export interface BatchItemResult {
   entries: BatchStateEntry[];
 }
 
-/** The response metadata the quorum signature binds. */
+/**
+ * The response metadata of a proof. The quorum signature binds its height,
+ * time, protocol version, Core chain locked height and chain id; `epoch` is
+ * reported by the node and is not covered by it.
+ */
 export interface BatchResponseMetadata {
   /** The height the final state speaks for. */
   height: UInt64String;
@@ -1710,8 +1714,9 @@ export type BatchStateBeforeBlock =
 
 /**
  * The evidence of a typed write's wait (`WaitEvidence`): what the native SDK
- * verified beside the value the write returns. The `...WithWaitResult`
- * calls return it.
+ * established beside the value the write returns. The proofs and the receipt
+ * are verified; the metadata's `epoch` is reported by the node and is not
+ * covered by the quorum signature. The `...WithWaitResult` calls return it.
  */
 export interface WaitEvidence {
   /** What the proof of the write's value establishes. */

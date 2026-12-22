@@ -387,7 +387,9 @@ pub fn receipt_to_json(receipt: &Option<VerifiedTransactionReceipt>) -> Value {
     }
 }
 
-/// The response metadata the quorum signature binds.
+/// The response metadata of a proof. The quorum signature binds its height, time, protocol
+/// version, Core chain locked height and chain id; `epoch` is what the node reports, not
+/// signed.
 pub fn metadata_to_json(metadata: &ResponseMetadata) -> Value {
     json!({
         "height": metadata.height,

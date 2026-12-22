@@ -1,9 +1,10 @@
 import Foundation
 
-/// The evidence of a typed write's wait: what Rust verified beside the value
-/// the write returns, as a `dash_sdk_*_with_wait_result` call writes it to
-/// `wait_result_json_out`. Rust verifies every part; this type only carries
-/// it.
+/// The evidence of a typed write's wait: what Rust established beside the
+/// value the write returns, as a `dash_sdk_*_with_wait_result` call writes it
+/// to `wait_result_json_out`. Rust verifies the proofs and the receipt; the
+/// metadata's `epoch` is reported by the node and is not covered by the quorum
+/// signature. This type only carries it.
 public struct WaitEvidence: Sendable, Equatable {
     /// What the proof of the write's value establishes.
     public let guarantee: ProofGuarantee

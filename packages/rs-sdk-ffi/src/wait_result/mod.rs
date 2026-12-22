@@ -4,8 +4,10 @@
 //! result: `dash_sdk_x` and `dash_sdk_x_with_wait_result`, which takes one more argument,
 //! `wait_result_json_out`. Both call one inner function; the plain form discards the evidence.
 //! On success the second form writes one JSON object to `wait_result_json_out`, freed with
-//! `dash_sdk_string_free`; on failure it leaves it null. The object is what the SDK verified
-//! beside the typed value (`TypedWaitResult` without its `value`):
+//! `dash_sdk_string_free`; on failure it leaves it null. The object is what the SDK established
+//! beside the typed value (`TypedWaitResult` without its `value`). The proofs and the receipt
+//! are verified; the metadata's `epoch` is what the node reports, not covered by the quorum
+//! signature:
 //!
 //! ```json
 //! {"guarantee": {"type": "affected_state", "tag": 1},

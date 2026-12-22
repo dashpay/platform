@@ -16,7 +16,9 @@ import Foundation
 /// Beside them, `stateBeforeBlock` holds what the same keys held at the block
 /// before, when the node proved it.
 ///
-/// Rust verifies every part; this type only carries them.
+/// Rust verifies the proofs and the receipt; the metadata's `epoch` is
+/// reported by the node and is not covered by the quorum signature. This type
+/// only carries them.
 public struct BatchResult: Sendable, Equatable {
     /// One result per item, in wire order. Each names its kind, so a new kind
     /// of item adds results here and never a new field.
@@ -28,8 +30,8 @@ public struct BatchResult: Sendable, Equatable {
     public let guarantee: ProofGuarantee
     /// The signer's credit balance the proof shows.
     public let ownerBalance: UInt64?
-    /// The response metadata the quorum signature binds; `height` is the
-    /// height the final state speaks for.
+    /// The response metadata of the proof; `height` is the height the final
+    /// state speaks for. The quorum signature binds every field but `epoch`.
     public let metadata: BatchResponseMetadata
     /// The proof of execution: the block that holds the batch and its result
     /// code. `nil` when the answer carried no receipt, which is never a
@@ -214,7 +216,9 @@ public struct VerifiedTransactionReceipt: Sendable, Equatable {
     }
 }
 
-/// The response metadata the quorum signature binds.
+/// The response metadata of a proof. The quorum signature binds its height,
+/// time, protocol version, Core chain locked height and chain id; `epoch` is
+/// reported by the node and is not covered by it.
 public struct BatchResponseMetadata: Sendable, Equatable {
     public let height: UInt64
     public let coreChainLockedHeight: UInt32
