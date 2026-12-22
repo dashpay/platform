@@ -1,5 +1,6 @@
 //! What waits for the state machine: each peer has a queue of its own, and they take turns, so
-//! that a busy peer does not hold up the others.
+//! that a busy peer does not hold up the others. How much of a peer's waits is up to its
+//! connection: each item keeps its [`Place`].
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
@@ -7,9 +8,7 @@ use std::time::Instant;
 
 use platform_consensus::machine::{Input, Peer};
 use platform_consensus::proto::types::DuplicateVoteEvidence;
-
-/// The inputs that wait for a peer. Older ones go first when there are more.
-const PEER_CAPACITY: usize = 512;
+use platform_consensus_p2p::Place;
 
 /// What the thread of the state machine works on.
 pub(crate) enum Item {
@@ -23,7 +22,7 @@ pub(crate) enum Item {
 struct Queues {
     /// What this node itself has to say, which goes first.
     own: VecDeque<Item>,
-    peers: BTreeMap<u64, VecDeque<Item>>,
+    peers: BTreeMap<u64, VecDeque<(Item, Option<Place>)>>,
     /// The peers with something in their queues, in the order of their turns.
     turns: VecDeque<u64>,
     is_closed: bool,
@@ -52,13 +51,10 @@ impl Inbox {
         self.push_own(Input::TransactionsAvailable);
     }
 
-    pub(crate) fn push(&self, peer: u64, item: Item) {
+    pub(crate) fn push(&self, peer: u64, item: Item, place: Option<Place>) {
         let mut queues = self.queues();
         let queue = queues.peers.entry(peer).or_default();
-        if queue.len() >= PEER_CAPACITY {
-            queue.pop_front();
-        }
-        queue.push_back(item);
+        queue.push_back((item, place));
         if queue.len() == 1 {
             queues.turns.push_back(peer);
         }
@@ -120,7 +116,7 @@ fn take(queues: &mut Queues) -> Option<Item> {
     if !queue.is_empty() {
         queues.turns.push_back(peer);
     }
-    item
+    item.map(|(item, _)| item)
 }
 
 #[cfg(test)]
@@ -146,24 +142,13 @@ mod tests {
     fn should_let_peers_take_turns_after_its_own() {
         let inbox = Inbox::default();
         for number in 0..3 {
-            inbox.push(7, Item::Input(Box::new(input(7, number))));
+            inbox.push(7, Item::Input(Box::new(input(7, number))), None);
         }
-        inbox.push(8, Item::Input(Box::new(input(8, 0))));
-        inbox.push(9, Item::Input(Box::new(input(9, 0))));
+        inbox.push(8, Item::Input(Box::new(input(8, 0))), None);
+        inbox.push(9, Item::Input(Box::new(input(9, 0))), None);
         inbox.push_own(input(0, 0));
         inbox.forget(9);
         assert_eq!(all(&inbox), ["0 0", "7 0", "8 0", "7 1", "7 2"]);
-    }
-
-    #[test]
-    fn should_forget_the_oldest_of_too_many() {
-        let inbox = Inbox::default();
-        for number in 0..=PEER_CAPACITY as i32 {
-            inbox.push(1, Item::Input(Box::new(input(1, number))));
-        }
-        let names = all(&inbox);
-        assert_eq!(names.len(), PEER_CAPACITY);
-        assert_eq!(names[0], "1 1");
         inbox.close();
         assert!(inbox.next(None).is_err());
     }

@@ -85,14 +85,25 @@ pub enum Sent {
     Nowhere,
 }
 
+/// A queue takes no more messages once it holds this many bytes.
+const MAX_WAITING: usize = 8 << 20;
+
 struct Queue {
     priority: u32,
     capacity: usize,
     messages: VecDeque<Vec<u8>>,
+    /// The bytes of the messages.
+    waiting: usize,
     /// How much of the first message was sent.
     sent: usize,
     /// The bytes sent lately, which count less as time goes by.
     recent: f64,
+}
+
+impl Queue {
+    fn has_room(&self) -> bool {
+        self.messages.len() < self.capacity && self.waiting < MAX_WAITING
+    }
 }
 
 #[derive(Default)]
@@ -120,6 +131,7 @@ impl Outbox {
                     priority: channel.priority.max(1),
                     capacity: channel.send_capacity.max(1),
                     messages: VecDeque::new(),
+                    waiting: 0,
                     sent: 0,
                     recent: 0.0,
                 };
@@ -149,9 +161,10 @@ impl Outbox {
         let Some(queue) = queues.channels.get_mut(&channel) else {
             return (Sent::Nowhere, message);
         };
-        if queue.messages.len() >= queue.capacity {
+        if !queue.has_room() {
             return (Sent::Full, message);
         }
+        queue.waiting += message.len();
         queue.messages.push_back(message);
         drop(queues);
         self.work.notify_one();
@@ -181,11 +194,7 @@ impl Outbox {
     /// Whether a message on this channel would be queued.
     pub(crate) fn has_room(&self, channel: u8) -> bool {
         let queues = self.queues();
-        !queues.is_closed
-            && queues
-                .channels
-                .get(&channel)
-                .is_some_and(|queue| queue.messages.len() < queue.capacity)
+        !queues.is_closed && queues.channels.get(&channel).is_some_and(Queue::has_room)
     }
 
     pub(crate) fn close(&self) {
@@ -227,6 +236,7 @@ impl Outbox {
         }));
         queue.recent += packet.encoded_len() as f64;
         if is_last {
+            queue.waiting -= end;
             queue.messages.pop_front();
             queue.sent = 0;
             drop(queues);

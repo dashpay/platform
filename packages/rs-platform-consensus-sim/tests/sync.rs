@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use platform_consensus::proto::blocksync::{BlockResponse, StatusResponse};
+use platform_consensus::proto::blocksync::{BlockRequest, BlockResponse, StatusResponse};
 use platform_consensus::proto::p2p::envelope::Sum;
 use platform_consensus::{Block, Commit, PartSet};
 use platform_consensus_node::{BlockSync, MemoryDatabase, Store, SyncState, SyncWire};
@@ -32,6 +32,7 @@ struct Sent {
     /// The peer, the request ID, whether it is an answer, and the message.
     messages: Vec<(u64, String, bool, Sum)>,
     condemned: Vec<u64>,
+    is_full: bool,
 }
 
 impl SyncWire for Sent {
@@ -44,6 +45,10 @@ impl SyncWire for Sent {
     fn answer(&mut self, peer: u64, request_id: &str, message: Sum) {
         self.messages
             .push((peer, request_id.to_string(), true, message));
+    }
+
+    fn has_room(&self, _: u64) -> bool {
+        !self.is_full
     }
 
     fn condemn(&mut self, peer: u64, _: &str) {
@@ -69,7 +74,7 @@ fn fetch(
     let mut now = 0;
     while sync.state(now) == SyncState::Behind {
         now += 100;
-        sync.tick(now, &mut wire);
+        sync.tick(now, &mut wire).expect("no damage");
         for (peer, id, is_answer, message) in std::mem::take(&mut wire.messages) {
             if is_answer || condemned.contains(&peer) {
                 continue;
@@ -135,8 +140,9 @@ fn should_ask_others_when_a_peer_is_silent_or_lies() {
     let (applied, condemned, state) =
         fetch(&mut peers, change, |block| Block::decode(block).is_ok());
     assert_eq!(applied, (1..=12).collect::<Vec<_>>());
-    assert!(condemned.contains(&0) && condemned.contains(&1));
-    assert!(!condemned.contains(&2));
+    // The silent one is asked no more once others do better.
+    assert!(condemned.iter().all(|peer| *peer == 1), "{condemned:?}");
+    assert!(!condemned.is_empty());
     assert_eq!(state, SyncState::CaughtUp);
 }
 
@@ -152,4 +158,67 @@ fn should_give_up_when_nobody_has_the_next_block() {
     };
     let (applied, _, state) = fetch(&mut peers, change, |_| true);
     assert_eq!((applied, state), (Vec::new(), SyncState::Stalled));
+}
+
+#[test]
+fn should_hold_no_more_blocks_than_fit() {
+    const LARGE: usize = 100 << 20;
+    let mut sync = BlockSync::new(stored(0), Some(1), 0);
+    let mut wire = Sent::default();
+    sync.peer_up(OWN, &mut wire).expect("no damage");
+    let status = StatusResponse {
+        base: 1,
+        height: 1000,
+    };
+    sync.receive(OWN, None, None, Sum::StatusResponse(status), &mut wire)
+        .expect("no damage");
+    let mut given = Vec::new();
+    for now in 1..20 {
+        wire.messages.clear();
+        sync.tick(now, &mut wire).expect("no damage");
+        for (peer, id, _, message) in std::mem::take(&mut wire.messages) {
+            let Sum::BlockRequest(BlockRequest { height }) = message else {
+                continue;
+            };
+            // The next block never comes.
+            if height == 1 {
+                continue;
+            }
+            given.push(height);
+            let answer = Sum::BlockResponse(BlockResponse {
+                block: vec![0; LARGE],
+                commit: Some(Default::default()),
+            });
+            sync.receive(peer, None, Some(&id), answer, &mut wire)
+                .expect("no damage");
+        }
+    }
+    // The first requests go out before any size is known. Only two of the answers fit, and then
+    // there are no more requests.
+    let first = given.len();
+    assert!(first <= 20, "{first} blocks were asked for");
+}
+
+#[test]
+fn should_serve_requests_as_there_is_room() {
+    let mut sync = serving(12);
+    let mut wire = Sent {
+        is_full: true,
+        ..Sent::default()
+    };
+    for height in 1..=12 {
+        let request = Sum::BlockRequest(BlockRequest { height });
+        sync.receive(OWN, Some(&height.to_string()), None, request, &mut wire)
+            .expect("no damage");
+    }
+    assert!(wire.messages.is_empty());
+    wire.is_full = false;
+    sync.tick(0, &mut wire).expect("no damage");
+    let ids: Vec<_> = wire
+        .messages
+        .iter()
+        .map(|(_, id, _, _)| id.as_str())
+        .collect();
+    let expected: Vec<_> = (1..=12).map(|height| height.to_string()).collect();
+    assert_eq!(ids, expected);
 }

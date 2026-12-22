@@ -14,7 +14,7 @@ use platform_consensus::proto::types::Evidence;
 use platform_consensus_p2p::{Channel, Event, Letter, NodeId, Peer, Router, Sent};
 use prost::Message;
 use sha2::{Digest, Sha256};
-use tokio::sync::{mpsc, Notify, Semaphore};
+use tokio::sync::{mpsc, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::{spawn_blocking, JoinHandle};
 use tokio::time::{interval, sleep, Instant, MissedTickBehavior};
 use tracing::{debug, warn};
@@ -37,6 +37,8 @@ const BETWEEN_ADDRESS_REQUESTS: Duration = Duration::from_millis(100);
 /// How often this node asks one of its peers.
 const ADDRESS_REQUEST_INTERVAL: Duration = Duration::from_secs(10);
 const MAX_EVIDENCE: usize = 100;
+/// Tenderdash puts one transaction in a message.
+const MAX_TRANSACTIONS: usize = 100;
 
 pub(crate) fn address_channel() -> Channel {
     Channel {
@@ -126,7 +128,12 @@ impl TransactionGate {
         transaction: Vec<u8>,
     ) -> Result<platform_consensus::proto::abci::ResponseCheckTx, String> {
         match self.mempool.admit(&transaction, None) {
-            Admission::Check => self.check(transaction, None).await,
+            Admission::Check => {
+                // The semaphore is never closed.
+                let place = self.room.clone().acquire_owned().await;
+                let place = place.map_err(|error| error.to_string())?;
+                self.check(transaction, None, place).await
+            }
             Admission::Known => Err("tx already exists in cache".to_string()),
             Admission::Refused(answer) => Ok(*answer),
             Admission::TooLarge => Err("Tx too large".to_string()),
@@ -137,15 +144,11 @@ impl TransactionGate {
         &self,
         transaction: Vec<u8>,
         peer: Option<u64>,
+        place: OwnedSemaphorePermit,
     ) -> Result<platform_consensus::proto::abci::ResponseCheckTx, String> {
-        // The semaphore is never closed.
-        let _place = self
-            .room
-            .acquire()
-            .await
-            .map_err(|error| error.to_string())?;
         let gate = self.clone();
         let checked = spawn_blocking(move || {
+            let _place = place;
             let answer = gate.checker.check(&transaction, false);
             let is_in = gate
                 .mempool
@@ -208,10 +211,10 @@ pub(crate) async fn run_transactions(
                         from.condemn(&"a message of another channel");
                         continue;
                     };
-                    if txs.is_empty() {
-                        from.blame(&"a message without transactions");
+                    if txs.is_empty() || txs.len() > MAX_TRANSACTIONS {
+                        from.blame(&"a message without transactions, or with too many");
                     }
-                    for transaction in txs {
+                    for transaction in txs.into_iter().take(MAX_TRANSACTIONS) {
                         let peer = from.number();
                         match gate.mempool.admit(&transaction, Some(peer)) {
                             Admission::Check => {}
@@ -225,9 +228,8 @@ pub(crate) async fn run_transactions(
                         let Ok(place) = gate.room.clone().acquire_owned().await else {
                             return Ok(());
                         };
-                        drop(place);
                         let gate = gate.clone();
-                        tokio::spawn(async move { gate.check(transaction, Some(peer)).await });
+                        tokio::spawn(async move { gate.check(transaction, Some(peer), place).await });
                     }
                 }
                 None => return Ok(()),
@@ -294,7 +296,7 @@ pub(crate) async fn run_evidence(
                 Some(Event::Down(peer)) => {
                     peers.remove(&peer.number());
                 }
-                Some(Event::Message { from, message, .. }) => {
+                Some(Event::Message { from, message, place, .. }) => {
                     let Sum::Evidence(Evidence {
                         sum: Some(EvidenceSum::DuplicateVoteEvidence(piece)),
                     }) = message.body
@@ -311,7 +313,7 @@ pub(crate) async fn run_evidence(
                             id: from.id().to_string(),
                             connection: from.number(),
                         };
-                        inbox.push(from.number(), Item::Evidence(peer, Box::new(piece)));
+                        inbox.push(from.number(), Item::Evidence(peer, Box::new(piece)), Some(place));
                     }
                 }
                 None => return Ok(()),

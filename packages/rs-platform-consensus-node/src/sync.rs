@@ -4,7 +4,7 @@
 //! goes through a [`SyncWire`]. Whoever applies the blocks takes them with
 //! [`BlockSync::next_block`] and reports back.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
 
 use platform_consensus::proto::blocksync::{
@@ -24,6 +24,8 @@ const MAX_HELD: usize = 256 << 20;
 /// How many requests one peer answers at a time. Tenderdash drops more than that.
 const MAX_REQUESTS: usize = 20;
 const MAX_FAILURES: u32 = 5;
+/// How many of a peer's requests wait for room in its queue.
+const MAX_WAITING: usize = 100;
 const HIGHEST: i64 = 1 << 60;
 
 // Times are in milliseconds.
@@ -38,6 +40,8 @@ pub trait SyncWire {
     fn ask(&mut self, peer: u64, request_id: &str, message: Sum) -> bool;
     /// Answers a peer's request.
     fn answer(&mut self, peer: u64, request_id: &str, message: Sum);
+    /// Whether an answer would be sent.
+    fn has_room(&self, peer: u64) -> bool;
     /// Tells of a peer that misbehaves.
     fn condemn(&mut self, peer: u64, reason: &str);
 }
@@ -50,6 +54,8 @@ struct SyncPeer {
     failures: u32,
     /// The blocks it said it does not have after all.
     lacks: Vec<i64>,
+    /// The blocks it asked for, by the IDs of the requests.
+    waiting: VecDeque<(String, i64)>,
 }
 
 #[derive(Debug)]
@@ -92,6 +98,8 @@ pub struct BlockSync {
     /// The requests by their IDs.
     requests: BTreeMap<String, Request>,
     fetched: BTreeMap<i64, FetchedBlock>,
+    /// The size of the largest block so far.
+    largest: usize,
     /// The block that is being applied.
     applying: Option<FetchedBlock>,
     /// The peers whose blocks were refused, with the reasons.
@@ -111,6 +119,7 @@ impl BlockSync {
             peers: BTreeMap::new(),
             requests: BTreeMap::new(),
             fetched: BTreeMap::new(),
+            largest: 0,
             applying: None,
             refused: Vec::new(),
             count: 0,
@@ -157,8 +166,15 @@ impl BlockSync {
                 wire.answer(peer, request_id.unwrap_or_default(), self.status()?);
             }
             Sum::BlockRequest(BlockRequest { height }) => {
-                let response = self.block_response(height)?;
-                wire.answer(peer, request_id.unwrap_or_default(), response);
+                let Some(state) = self.peers.get_mut(&peer) else {
+                    return Ok(());
+                };
+                // A peer that asks for more asks again later.
+                if state.waiting.len() < MAX_WAITING {
+                    let id = request_id.unwrap_or_default().to_string();
+                    state.waiting.push_back((id, height));
+                }
+                self.serve(peer, wire)?;
             }
             Sum::StatusResponse(StatusResponse { height, base }) => {
                 let is_fit = base >= 0 && (base..=HIGHEST).contains(&height);
@@ -176,6 +192,18 @@ impl BlockSync {
                 }
             }
             _ => wire.condemn(peer, "a message of another channel"),
+        }
+        Ok(())
+    }
+
+    /// Sends a peer the blocks it waits for, while there is room for them.
+    fn serve(&mut self, peer: u64, wire: &mut dyn SyncWire) -> io::Result<()> {
+        while wire.has_room(peer) {
+            let state = self.peers.get_mut(&peer);
+            let Some((id, height)) = state.and_then(|state| state.waiting.pop_front()) else {
+                break;
+            };
+            wire.answer(peer, &id, self.block_response(height)?);
         }
         Ok(())
     }
@@ -226,7 +254,11 @@ impl BlockSync {
         if let Some(state) = self.peers.get_mut(&peer) {
             state.failures = 0;
         }
-        if self.next.is_some_and(|next| height >= next) {
+        // The next block is worth any space. Another one that does not fit is fetched again.
+        let fits = self.held() + response.block.len() <= MAX_HELD;
+        let is_wanted = |next| height == next || (height > next && fits);
+        if self.next.is_some_and(is_wanted) {
+            self.largest = self.largest.max(response.block.len());
             self.fetched.entry(height).or_insert(FetchedBlock {
                 height,
                 peer,
@@ -236,12 +268,27 @@ impl BlockSync {
         }
     }
 
-    /// Asks for more blocks and gives up on answers that take too long.
-    pub fn tick(&mut self, now: i64, wire: &mut dyn SyncWire) {
+    /// The bytes of the blocks that wait to be applied.
+    fn held(&self) -> usize {
+        self.fetched.values().map(|block| block.block.len()).sum()
+    }
+
+    /// Sends what peers wait for, asks for more blocks and gives up on answers that take too long.
+    pub fn tick(&mut self, now: i64, wire: &mut dyn SyncWire) -> io::Result<()> {
+        let waiting = self
+            .peers
+            .iter()
+            .filter(|(_, peer)| !peer.waiting.is_empty());
+        let waiting: Vec<u64> = waiting.map(|(peer, _)| *peer).collect();
+        for peer in waiting {
+            self.serve(peer, wire)?;
+        }
         for (peer, reason) in std::mem::take(&mut self.refused) {
             wire.condemn(peer, &reason);
         }
-        let Some(next) = self.next else { return };
+        let Some(next) = self.next else {
+            return Ok(());
+        };
         if now >= self.next_status {
             self.next_status = now + STATUS_INTERVAL;
             for peer in self.peers.keys() {
@@ -266,9 +313,9 @@ impl BlockSync {
                 }
             }
         }
-        let mut held: usize = self.fetched.values().map(|block| block.block.len()).sum();
+        // The blocks that were asked for may be as large as any so far.
+        let mut held = self.held() + self.requests.len() * self.largest;
         for height in next..next + AHEAD {
-            // The next block is worth any space.
             if held > MAX_HELD && height > next {
                 break;
             }
@@ -288,8 +335,9 @@ impl BlockSync {
             if !self.request(height, now, wire) {
                 break;
             }
-            held += 1;
+            held += self.largest;
         }
+        Ok(())
     }
 
     /// Asks the least busy peer that has a block. Gives `false` when there is none.

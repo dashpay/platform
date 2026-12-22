@@ -367,9 +367,14 @@ impl SyncWire for BlockPeers {
 
     fn answer(&mut self, peer: u64, request_id: &str, message: Sum) {
         if let Some(peer) = self.0.get(&peer) {
-            // A peer that asks for more than its queue holds asks again later.
             peer.try_send(BLOCK_CHANNEL, Letter::response(request_id, message));
         }
+    }
+
+    fn has_room(&self, peer: u64) -> bool {
+        self.0
+            .get(&peer)
+            .is_some_and(|peer| peer.has_room(BLOCK_CHANNEL))
     }
 
     fn condemn(&mut self, peer: u64, reason: &str) {
@@ -411,7 +416,7 @@ async fn run_block_sync(
                 }
                 None => return Ok(()),
             },
-            _ = ticks.tick() => lock(&blocks).tick(stopwatch.now(), &mut peers),
+            _ = ticks.tick() => lock(&blocks).tick(stopwatch.now(), &mut peers)?,
         }
     }
 }
@@ -560,7 +565,12 @@ impl ConsensusTask {
                 self.inbox.forget(peer.number());
                 self.inbox.push_own(Input::PeerDisconnected(id));
             }
-            Event::Message { from, message, .. } => {
+            Event::Message {
+                from,
+                message,
+                place,
+                ..
+            } => {
                 let Some(message) = from_envelope(message.body) else {
                     from.condemn(&"a message of another channel");
                     return;
@@ -577,7 +587,10 @@ impl ConsensusTask {
                     &mut ConsensusPeers(&self.peers),
                 );
                 match heard {
-                    Ok(Some(input)) => self.inbox.push(from.number(), Item::Input(Box::new(input))),
+                    Ok(Some(input)) => {
+                        let item = Item::Input(Box::new(input));
+                        self.inbox.push(from.number(), item, Some(place));
+                    }
                     Ok(None) => {}
                     Err(fault @ Fault::Invalid(_)) => from.condemn(&fault),
                     Err(fault @ Fault::Odd(_)) => from.blame(&fault),

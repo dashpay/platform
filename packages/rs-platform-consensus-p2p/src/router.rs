@@ -11,7 +11,7 @@ use platform_consensus::decode;
 use platform_consensus::proto::p2p::{envelope, Envelope, NodeInfo as NodeInfoMessage, PeerInfo};
 use prost::Message;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{mpsc, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout, Instant};
 use tracing::{debug, info, warn};
@@ -29,6 +29,11 @@ const MAX_ATTRIBUTE_BYTES: usize = 512;
 /// The connections from one address, and the time between two of them.
 const MAX_FROM_ADDRESS: usize = 100;
 const BETWEEN_CALLS: Duration = Duration::from_millis(10);
+
+/// The bytes of a peer's messages to hold until they are dealt with, and what each counts for at
+/// least. A larger message has to be the only one.
+const PEER_BUDGET: u32 = 2 << 20;
+const MIN_WEIGHT: u32 = 1 << 10;
 
 /// How a node connects.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -194,6 +199,13 @@ impl Letter {
     }
 }
 
+/// A message's share of what a peer may have waiting. Whoever queues the message keeps this with
+/// it: the peer is held up until the queue moves on.
+#[derive(Debug)]
+pub struct Place {
+    _permit: OwnedSemaphorePermit,
+}
+
 /// What happens to the peers. For each peer, [`Event::Up`] comes first and [`Event::Down`] last.
 #[derive(Debug)]
 pub enum Event {
@@ -209,6 +221,8 @@ pub enum Event {
         channel: u8,
         /// The message.
         message: Box<Letter>,
+        /// What holds the peer up until it is dropped.
+        place: Place,
     },
 }
 
@@ -320,7 +334,7 @@ impl RouterBuilder {
 pub struct Router(Arc<Shared>);
 
 impl Router {
-    /// Accepts and makes connections until it is dropped, which ends them all.
+    /// Accepts and makes connections, for as long as this future lives. Dropping it ends them all.
     pub async fn run(self, listener: Option<TcpListener>) {
         let mut tasks = JoinSet::new();
         loop {
@@ -582,10 +596,12 @@ async fn talk(router: Arc<Shared>, greeted: Greeted, address: Option<&NodeAddres
     info!(peer = %id, outgoing = address.is_some(), "a peer connected");
     router.tell_all(|| Event::Up(peer.clone())).await;
 
+    let budget = Arc::new(Semaphore::new(PEER_BUDGET as usize));
     let receive = async {
         loop {
             let error = match inbox.next().await {
-                Ok((channel, bytes)) => match route(&router, &peer, channel, &bytes).await {
+                Ok((channel, bytes)) => match route(&router, &peer, &budget, channel, &bytes).await
+                {
                     Ok(()) => continue,
                     Err(error) => error,
                 },
@@ -612,9 +628,16 @@ async fn talk(router: Arc<Shared>, greeted: Greeted, address: Option<&NodeAddres
 async fn route(
     router: &Shared,
     from: &Peer,
+    budget: &Arc<Semaphore>,
     channel: u8,
     bytes: &[u8],
 ) -> Result<(), ConnectionError> {
+    let weight = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+    let permit = budget
+        .clone()
+        .acquire_many_owned(weight.clamp(MIN_WEIGHT, PEER_BUDGET))
+        .await
+        .map_err(broken)?;
     let mut envelope: Envelope = decode(bytes).map_err(broken)?;
     let attributes = &envelope.attributes;
     let size: usize = attributes
@@ -644,6 +667,7 @@ async fn route(
                     request_id,
                     response_id,
                 }),
+                place: Place { _permit: permit },
             })
             .await;
     }

@@ -11,7 +11,7 @@ use platform_consensus_p2p::{
 use tokio::net::TcpListener;
 use tokio::sync::mpsc::Receiver;
 use tokio::task::JoinHandle;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 const CHANNEL: u8 = 0x30;
 
@@ -184,8 +184,20 @@ async fn should_not_talk_to_another_chain_or_the_wrong_node() {
         ..one.address.clone()
     };
     let third = start(3, "chain", call(&wrong)).await;
-    let event = timeout(Duration::from_millis(1500), one.events.recv()).await;
-    assert!(event.is_err(), "{event:?}");
+    // The node that is called cannot know that the third one looks for another, and may see it
+    // come and go.
+    let until = sleep(Duration::from_millis(1500));
+    tokio::pin!(until);
+    loop {
+        let event = tokio::select! {
+            () = &mut until => break,
+            event = one.events.recv() => event.expect("the router is there"),
+        };
+        let (Event::Up(peer) | Event::Down(peer)) = event else {
+            panic!("no message comes, not {event:?}");
+        };
+        assert_eq!(peer.id(), third.router.id());
+    }
     assert!(other.router.connected().is_empty() && third.router.connected().is_empty());
 }
 
@@ -207,4 +219,31 @@ async fn should_hold_a_peer_up_instead_of_dropping_messages() {
         assert_eq!(other.message().await[0], number.to_le_bytes());
     }
     sender.await.expect("all are sent");
+}
+
+#[tokio::test]
+async fn should_hold_up_a_peer_whose_messages_wait() {
+    let mut one = start(1, "chain", PeerSettings::default()).await;
+    let mut other = start(2, "chain", call(&one.address)).await;
+    one.up().await;
+    let to_one = other.up().await;
+    let sender = tokio::spawn(async move {
+        for _ in 0..40 {
+            to_one
+                .send(CHANNEL, transactions(vec![vec![7; 99_000]]))
+                .await;
+        }
+    });
+    let mut waiting = Vec::new();
+    while let Ok(Some(event)) = timeout(Duration::from_secs(1), one.events.recv()).await {
+        waiting.push(event);
+    }
+    assert_eq!(waiting.len(), (2 << 20) / 99_010);
+    // Every message comes once the ones before it are dealt with.
+    let waited = waiting.len();
+    drop(waiting);
+    for _ in waited..40 {
+        one.message().await;
+    }
+    sender.await.expect("it ends");
 }
