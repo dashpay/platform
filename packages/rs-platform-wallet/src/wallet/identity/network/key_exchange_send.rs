@@ -794,10 +794,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// ([`PlatformWalletError::KeyExchangeProofStale`]): a node that is behind is asked again
     /// later, never written from. Both keys are then judged at the latest of the clock and the
     /// two block times, so a key disabled or expired by any of the three is not used. Both
-    /// proofs are checked against the clock once more when the entry is sealed, and so are the
-    /// two keys: a key expires at a time its proof already names, and a signer may take
-    /// minutes. The entry is appended at a later block still, which nothing here can know, so
-    /// this narrows the time in which a key stops being in force and cannot close it: see
+    /// proofs are checked against the clock once more when the entry is sealed, and so is the
+    /// recipient's key: it may expire at a time its proof already names, and a signer may take
+    /// minutes. The signing key has no expiry, so it is not judged again. The entry is appended
+    /// at a later block still, which nothing here can know, so this narrows the time in which
+    /// a key stops being in force and cannot close it: see
     /// [`KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS`] for what that leaves.
     ///
     /// **The keys.** The recipient's is the one `Sdk::fetch_key_exchange_recipient_key` gives.
@@ -951,7 +952,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             // Nor to a key that stopped being in force meanwhile: the recipient's key may
             // expire at a time its proof already names, and it was judged before the signer
             // was asked. The signing key has no expiry (a key with one signs no exchange),
-            // so it cannot run out here.
+            // so it cannot run out here. Neither key is read again: one disabled since its
+            // proof is not seen here (`KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS`).
             let at_handoff = now()
                 .max(initiator_proved_at.time_ms)
                 .max(recipient_proved_at.time_ms);
