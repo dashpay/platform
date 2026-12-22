@@ -53,6 +53,10 @@ const MAX_RETRY: i64 = 30 * 60_000;
 const MAX_RETRY_RESERVED: i64 = 5 * 60_000;
 /// The rest after a connection ended, before the next try.
 const COOLDOWN: i64 = 2_000;
+/// A connection that ends sooner was of little use. A seed has few places and hangs up when they are
+/// taken, so a node that has other peers leaves it to those that need it.
+const BRIEF: i64 = 10_000;
+const MAX_BRIEF: i64 = 10;
 
 /// How a connection came about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +88,8 @@ struct Known {
     is_unfit: bool,
     pro_tx_hash: Vec<u8>,
     last_connected: Option<i64>,
+    /// How many connections in a row were brief.
+    brief: i64,
     rests_until: i64,
 }
 
@@ -360,8 +366,20 @@ impl Peers {
     /// Counts a connection that ended.
     pub(crate) fn disconnected(&mut self, id: NodeId, now: i64) {
         self.connected.remove(&id);
+        let is_alone = self.connected.is_empty();
         if let Some(known) = self.known.get_mut(&id) {
-            known.rests_until = now + COOLDOWN;
+            let is_brief = known
+                .last_connected
+                .is_some_and(|start| now - start < BRIEF);
+            known.brief = match is_brief {
+                true => (known.brief + 1).min(MAX_BRIEF),
+                false => 0,
+            };
+            let pauses = match is_alone || known.is_reserved() {
+                true => 1,
+                false => 1 + known.brief,
+            };
+            known.rests_until = now + COOLDOWN * pauses;
         }
     }
 
@@ -523,6 +541,31 @@ mod tests {
             assert!((RETRY_STEP * failures..RETRY_STEP * failures + RETRY_JITTER).contains(&wait));
             now += wait;
         }
+    }
+
+    #[test]
+    fn should_leave_a_seed_that_hangs_up_to_others() {
+        let mut peers = peers(PeerSettings {
+            bootstrap: vec![address(1)],
+            ..PeerSettings::default()
+        });
+        let mut now = 0;
+        let mut visit = |peers: &mut Peers| {
+            assert_eq!(peers.next_dial(now), Dial::Now(address(1)));
+            let connected = peers.connected(address(1).id, Some(&address(1)), &[], now);
+            assert_eq!(connected, Ok(None));
+            peers.disconnected(address(1).id, now + 1);
+            let Dial::Later(Some(wait)) = peers.next_dial(now + 1) else {
+                panic!("the call comes later");
+            };
+            now += 1 + wait.as_millis() as i64;
+            wait.as_millis() as i64
+        };
+        // Without other peers it needs the seed.
+        assert_eq!([visit(&mut peers), visit(&mut peers)], [COOLDOWN; 2]);
+        assert_eq!(peers.connected(address(2).id, None, &[], 0), Ok(None));
+        assert_eq!(visit(&mut peers), 4 * COOLDOWN);
+        assert_eq!(visit(&mut peers), 5 * COOLDOWN);
     }
 
     #[test]
