@@ -37,7 +37,7 @@ describe('apt hook verifier', () => {
   const line = (version = '5.2.1-1', file = deb, direction = '<', old = '5.2.0-1 amd64 none') => (
     `dashmate ${old} ${direction} ${version} amd64 none ${file}`);
   const input = (...lines) => Buffer.from(lines.map((entry) => `${entry}\n`).join(''));
-  const release = (version, files, signed = { alice: ['good', 'good'], bob: ['good', 'good'] }) => {
+  const release = (version, files, signed = { alice: ['good', 'good'] }) => {
     for (const url of Object.keys(assets)) {
       if (url.startsWith(`${GITHUB}/v${version}/`)) { delete assets[url]; }
     }
@@ -105,7 +105,7 @@ describe('apt hook verifier', () => {
   });
   afterEach(() => fs.rmSync(base, { recursive: true, force: true }));
 
-  it('should accept a package that two maintainers signed, and read its control fields only afterwards', async () => {
+  it('should accept one complete hybrid signature and only then read the package control fields', async () => {
     const result = await check(input(line()));
     assert.deepEqual(result, { version: '5.2.1-1', hash: sha256(bytes) });
     const order = calls.map(([kind]) => kind);
@@ -127,14 +127,14 @@ describe('apt hook verifier', () => {
 
   it('should refuse a tampered package before dpkg-deb reads it', async () => {
     fs.writeFileSync(deb, 'tampered dashmate 5.2.1');
-    await refused(input(line()), /dashmate 5\.2\.1-1 was not installed: its SHA-256 is not in the release manifest that two maintainers signed\. Nothing was changed\. Do not install this file by other means; report it\. To install your other packages now, run sudo apt-mark hold dashmate, retry, then run sudo apt-mark unhold dashmate\.$/);
+    await refused(input(line()), /dashmate 5\.2\.1-1 was not installed: its SHA-256 is not in the signed release manifest\. Nothing was changed\. Do not install this file by other means; report it\. To install your other packages now, run sudo apt-mark hold dashmate, retry, then run sudo apt-mark unhold dashmate\.$/);
     assert.equal(parsed().length, 0);
   });
 
   it('should refuse an older signed package that the index announces under a newer version', async () => {
     // The file is the genuine 5.2.1 package; the index calls it 5.2.2-1.
     release('5.2.2', { 'dashmate_5.2.2-1_amd64.deb': 'e'.repeat(64) });
-    await refused(input(line('5.2.2-1')), /SHA-256 is not in the release manifest/);
+    await refused(input(line('5.2.2-1')), /SHA-256 is not in the signed release manifest/);
     // and under a version no release carries
     await refused(input(line('9.9.9-1')), /no dashmate release 9\.9\.9 with a signed manifest exists/);
     assert.equal(parsed().length, 0);
@@ -142,7 +142,7 @@ describe('apt hook verifier', () => {
 
   it('should refuse a manifest that verifies but does not name the announced asset', async () => {
     release('5.2.3', { 'dashmate_5.2.3-2_amd64.deb': sha256(bytes) });
-    await refused(input(line('5.2.3-1')), /does not name dashmate_5\.2\.3-1_amd64\.deb/);
+    await refused(input(line('5.2.3-1')), /the signed release manifest does not name dashmate_5\.2\.3-1_amd64\.deb/);
     assert.equal(parsed().length, 0);
   });
 
@@ -160,14 +160,14 @@ describe('apt hook verifier', () => {
   });
 
   [
-    ['one signer', { alice: ['good', 'good'] }],
-    ['an OpenPGP half without its SLH-DSA half', { alice: ['good', 'good'], bob: ['good', null] }],
-    ['an SLH-DSA half without its OpenPGP half', { alice: ['good', 'good'], bob: [null, 'good'] }],
-    ['a bad second signature', { alice: ['good', 'good'], bob: ['good', 'bad'] }],
+    ['no signatures', {}],
+    ['an OpenPGP half without its SLH-DSA half', { alice: ['good', null] }],
+    ['an SLH-DSA half without its OpenPGP half', { alice: [null, 'good'] }],
+    ['an invalid SLH-DSA signature', { alice: ['good', 'bad'] }],
   ].forEach(([name, signed]) => {
     it(`should refuse a manifest with ${name}`, async () => {
       release('5.2.1', { 'dashmate_5.2.1-1_amd64.deb': sha256(bytes) }, signed);
-      await refused(input(line()), /two maintainers did not sign the manifest of release 5\.2\.1 \(Insufficient hybrid release signatures\)/);
+      await refused(input(line()), /no enrolled maintainer signed the manifest of release 5\.2\.1 \(Insufficient hybrid release signatures\)/);
       assert.equal(parsed().length, 0);
     });
   });
@@ -175,7 +175,7 @@ describe('apt hook verifier', () => {
   it('should refuse every package when the installed policy enrolls no signers', async () => {
     services.signers = [];
     services.verify = verifyRelease;
-    await refused(input(line()), /two maintainers did not sign/);
+    await refused(input(line()), /no enrolled maintainer signed/);
     assert.equal(parsed().length, 0);
   });
 
@@ -190,7 +190,7 @@ describe('apt hook verifier', () => {
     };
     await refused(
       input(line('5.2.0~~dev.1-1', dev, '<', '5.2.0~~dev.0-1 amd64 none')),
-      /dev and alpha builds are never signed by two maintainers.*sudo dpkg --install/,
+      /dev and alpha builds are never signed by an enrolled maintainer.*sudo dpkg --install/,
     );
     assert.equal(parsed().length, 0);
   });
@@ -379,10 +379,8 @@ describe('apt hook verifier', () => {
       }
       const write = (file, contents) => fs.writeFileSync(path.join(directory, file), contents, { mode: 0o600 });
       write('SHA256SUMS', assets[`${GITHUB}/v5.2.1/SHA256SUMS`]);
-      for (const id of ['alice', 'bob']) {
-        write(`SHA256SUMS.${id}.asc`, 'good');
-        write(`SHA256SUMS.${id}.slhdsa`, 'good');
-      }
+      write('SHA256SUMS.alice.asc', 'good');
+      write('SHA256SUMS.alice.slhdsa', 'good');
       return directory;
     };
     const offline = () => {
@@ -406,15 +404,15 @@ describe('apt hook verifier', () => {
     });
 
     it('should not take staged evidence on trust', async () => {
-      fs.writeFileSync(path.join(staged, 'SHA256SUMS.bob.slhdsa'), 'bad');
-      await refused(input(line()), /two maintainers did not sign the manifest of release 5\.2\.1 \(Insufficient hybrid release signatures\); GitHub fallback failed \(could not fetch the release signatures from GitHub \(connect ECONNREFUSED\)\)/);
+      fs.writeFileSync(path.join(staged, 'SHA256SUMS.alice.slhdsa'), 'bad');
+      await refused(input(line()), /no enrolled maintainer signed the manifest of release 5\.2\.1 \(Insufficient hybrid release signatures\); GitHub fallback failed \(could not fetch the release signatures from GitHub \(connect ECONNREFUSED\)\)/);
       assert.equal(parsed().length, 0);
     });
 
     [
       ['an unfinished .new- directory', () => fs.renameSync(staged, path.join(path.dirname(staged), '.new-abc'))],
       ['another layout', () => fs.renameSync(path.dirname(staged), path.join(stateDir, 'evidence', 'v2'))],
-      ['a missing signer file', () => fs.rmSync(path.join(staged, 'SHA256SUMS.bob.asc'))],
+      ['a missing signer file', () => fs.rmSync(path.join(staged, 'SHA256SUMS.alice.asc'))],
       ['a missing manifest', () => fs.rmSync(path.join(staged, 'SHA256SUMS'))],
       ['a readable file', () => fs.chmodSync(path.join(staged, 'SHA256SUMS.alice.asc'), 0o644)],
       ['a readable directory', () => fs.chmodSync(staged, 0o755)],
@@ -445,7 +443,7 @@ describe('apt hook verifier', () => {
       });
 
       it('should keep the digest refusal when GitHub cannot be reached', async () => {
-        await refused(input(line()), /dashmate 5\.2\.1-1 was not installed: its SHA-256 is not in the release manifest that two maintainers signed; GitHub fallback failed \(could not fetch the release signatures from GitHub \(connect ECONNREFUSED\)\)\. Nothing was changed\. Do not install this file by other means; report it\./);
+        await refused(input(line()), /dashmate 5\.2\.1-1 was not installed: its SHA-256 is not in the signed release manifest; GitHub fallback failed \(could not fetch the release signatures from GitHub \(connect ECONNREFUSED\)\)\. Nothing was changed\. Do not install this file by other means; report it\./);
         assert.equal(calls.filter(([kind]) => kind === 'fetch').length, 1);
         assert.equal(parsed().length, 0);
       });
@@ -463,7 +461,7 @@ describe('apt hook verifier', () => {
     });
 
     it('should fall back to GitHub when the staged evidence does not verify', async () => {
-      fs.writeFileSync(path.join(staged, 'SHA256SUMS.bob.asc'), 'bad');
+      fs.writeFileSync(path.join(staged, 'SHA256SUMS.alice.asc'), 'bad');
       services.fetch = async (url, options) => {
         calls.push(['fetch', url, options]);
         if (!assets[url]) { throw notFound(); }

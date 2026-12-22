@@ -138,9 +138,9 @@ for (const name of ['SHA256SUMS.signer-0.slhdsa', 'SHA256SUMS.signer-1.slhdsa'])
   fs.rmSync(path.join(releases, 'v1.0.1', name));
 }
 signRelease(path.join(releases, 'v1.0.1'), [[true, true], [true, true]]);
-publish('1.0.2', deb('1.0.2-1'));
-publish('1.0.3', deb('1.0.3-1'), [[true, true]]);
-publish('1.0.4', deb('1.0.4-1'), [[true, true], [true, false]]);
+publish('1.0.2', deb('1.0.2-1'), [[true, true]]);
+publish('1.0.3', deb('1.0.3-1'), []);
+publish('1.0.4', deb('1.0.4-1'), [[true, false]]);
 publish('1.0.5', deb('1.0.5-1'));
 
 // Dashmate's own install, through its real entry point, purges what a crashed run left, stages
@@ -212,12 +212,12 @@ reset();
   bytes[bytes.length - 1] ^= 1;
   fs.writeFileSync(tampered, bytes);
   index([{ file: tampered }]);
-  refused(['install', '--only-upgrade', 'dashmate'], /dashmate 1\.0\.2-1 was not installed: its SHA-256 is not in the release manifest that two maintainers signed/);
-  refused(['dist-upgrade'], /dashmate 1\.0\.2-1 was not installed: its SHA-256 is not in the release manifest/);
+  refused(['install', '--only-upgrade', 'dashmate'], /dashmate 1\.0\.2-1 was not installed: its SHA-256 is not in the signed release manifest/);
+  refused(['dist-upgrade'], /dashmate 1\.0\.2-1 was not installed: its SHA-256 is not in the signed release manifest/);
 
   // A mixed run stops for every package, and holding dashmate lets the others through.
   index([{ file: tampered }, { file: other('2') }]);
-  refused(['upgrade'], /its SHA-256 is not in the release manifest/);
+  refused(['upgrade'], /its SHA-256 is not in the signed release manifest/);
   assert.equal(installed('dashmate-hook-other'), '1');
   must('/usr/bin/apt-mark', ['hold', 'dashmate']);
   must('/usr/bin/apt-get', [...sources, '-y', 'upgrade']);
@@ -229,7 +229,7 @@ reset();
 // An older signed package announced as a newer version, and an epoch over a genuine one.
 {
   index([{ file: deb('1.0.2-1'), version: '1.0.5-1' }]);
-  refused(['install', 'dashmate'], /dashmate 1\.0\.5-1 was not installed: its SHA-256 is not in the release manifest/);
+  refused(['install', 'dashmate'], /dashmate 1\.0\.5-1 was not installed: its SHA-256 is not in the signed release manifest/);
   index([{ file: deb('1.0.2-1'), version: '9.9.9-1' }]);
   refused(['install', 'dashmate'], /dashmate 9\.9\.9-1 was not installed: no dashmate release 9\.9\.9 with a signed manifest exists/);
   index([{ file: deb('1.0.2-1'), version: '1:1.0.2-1' }]);
@@ -253,12 +253,12 @@ reset();
   assert.equal(installed('dashmate-hook-other'), '2');
 }
 
-// One signer, and an OpenPGP half without its SLH-DSA half.
+// No signatures, and an OpenPGP half without its SLH-DSA half.
 {
   index([{ file: deb('1.0.3-1') }]);
-  refused(['install', 'dashmate'], /dashmate 1\.0\.3-1 was not installed: two maintainers did not sign the manifest of release 1\.0\.3/);
+  refused(['install', 'dashmate'], /dashmate 1\.0\.3-1 was not installed: no enrolled maintainer signed the manifest of release 1\.0\.3/);
   index([{ file: deb('1.0.4-1') }]);
-  refused(['install', 'dashmate'], /dashmate 1\.0\.4-1 was not installed: two maintainers did not sign the manifest of release 1\.0\.4/);
+  refused(['install', 'dashmate'], /dashmate 1\.0\.4-1 was not installed: no enrolled maintainer signed the manifest of release 1\.0\.4/);
 }
 
 // Protocols without package identity, and a package any user could replace.
@@ -357,7 +357,7 @@ reset();
       // an unfinished directory
       () => stage(`.new-${hash.slice(0, 8)}`),
       // a file another user owns
-      () => fs.chownSync(path.join(stage(), 'SHA256SUMS.signer-1.asc'), 65534, 65534),
+      () => fs.chownSync(path.join(stage(), 'SHA256SUMS.signer-0.asc'), 65534, 65534),
       // a symlinked component
       () => {
         stage();
@@ -365,7 +365,7 @@ reset();
         fs.symlinkSync(path.join(STATE, 'evidence', 'real'), layout);
       },
       // a signer file missing
-      () => fs.rmSync(path.join(stage(), 'SHA256SUMS.signer-1.slhdsa')),
+      () => fs.rmSync(path.join(stage(), 'SHA256SUMS.signer-0.slhdsa')),
       () => fs.rmSync(path.join(stage(), 'SHA256SUMS.signer-0.asc')),
       // a directory other users can read
       () => fs.chmodSync(stage(), 0o755),

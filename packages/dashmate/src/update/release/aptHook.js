@@ -12,8 +12,8 @@ import { METADATA_LIMIT } from './manifest.js';
 
 // apt runs this check for every package file it is about to hand to dpkg, through the hook
 // registered in /etc/apt/apt.conf.d/90dashmate-verify. It accepts a dashmate package only when
-// two maintainers signed a release manifest that names the file's SHA-256 under the name apt
-// announced, and it reads nothing from the file before that holds.
+// an enrolled maintainer signed the release manifest with both OpenPGP and SLH-DSA and the
+// manifest lists the file's SHA-256 under the name apt announced. Only then is the file parsed.
 
 export const HOOK_BUDGET = 60000;
 export const HOOK_INPUT_LIMIT = 65536;
@@ -413,9 +413,9 @@ export async function verifyAptInstall(input, {
           failure = refusal(`the signature verifier failed (${oneLine(error.message)})`, `${GUIDE}. ${HOLD}`, announced);
         } else {
           const unsigned = ['dev', 'alpha'].includes(semver.prerelease(release)?.[0]);
-          const why = unsigned ? '; dev and alpha builds are never signed by two maintainers, so apt cannot install them' : '';
+          const why = unsigned ? '; dev and alpha builds are never signed by an enrolled maintainer, so apt cannot install them' : '';
           failure = refusal(
-            `two maintainers did not sign the manifest of release ${release} (${oneLine(error.message)})${why}`,
+            `no enrolled maintainer signed the manifest of release ${release} (${oneLine(error.message)})${why}`,
             unsigned ? `Install a dev or alpha build with sudo dpkg --install after checking it by hand. ${HOLD}` : REPORT,
             announced,
           );
@@ -427,8 +427,8 @@ export async function verifyAptInstall(input, {
         break;
       }
       failure = refusal(files.has(name)
-        ? 'its SHA-256 is not in the release manifest that two maintainers signed'
-        : `the release manifest that two maintainers signed does not name ${name}`, REPORT, announced);
+        ? 'its SHA-256 is not in the signed release manifest'
+        : `the signed release manifest does not name ${name}`, REPORT, announced);
     }
     if (!matched) { throw failure; }
     // Only a file whose digest a signed manifest names is parsed.

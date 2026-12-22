@@ -76,15 +76,15 @@ To preview a tick, run `sudo dashmate auto-update --user <user> --dry-run --form
 
 ## The apt hook
 
-The Debian package registers a check with apt in `/etc/apt/apt.conf.d/90dashmate-verify`. Before apt hands a dashmate package to dpkg, through `apt upgrade`, `apt install`, unattended-upgrades or Dashmate's own installs, the installed dashmate checks the package. Two distinct maintainers out of three must each have approved, with OpenPGP and SLH-DSA, a release manifest that names the package's SHA-256 under the version apt announced. Only then does the check read the package, and its control fields must match that version exactly. Whoever signs the apt index cannot upgrade a host that runs the hook to a package the maintainers did not sign, nor relabel an older signed package as a newer one.
+The Debian package registers a check with apt in `/etc/apt/apt.conf.d/90dashmate-verify`. Before apt hands a dashmate package to dpkg, through `apt upgrade`, `apt install`, unattended-upgrades or Dashmate's own installs, the installed dashmate checks the package. At least one maintainer enrolled in the [release policy](../src/update/release/policy.js) must sign the same release manifest with both OpenPGP and SLH-DSA. That manifest must list the package's SHA-256 under the version apt announced. Only then does the hook parse the package's control fields, which must match that version exactly. The apt index signature alone cannot authorize a different package or pass off an older signed package as a newer one.
 
 For a plain apt run, the check downloads the release signatures from GitHub and gives up after 60 seconds. Dashmate's own installs leave the signatures they verified for the check, so it needs no network for them.
 
 The check refuses:
 
-- a package whose SHA-256 is not in a manifest that two maintainers signed, or a manifest with fewer than two complete approvals;
+- a package whose SHA-256 is missing from the signed release manifest, or a manifest without both signatures from the same enrolled maintainer;
 - a downgrade. To roll back on purpose, check the older package by hand with the `gpgv` steps of the [installation guide](installation.md#debian-package-from-the-github-releases-page) and install it with `sudo dpkg --install`;
-- dev and alpha builds: they are never signed by two maintainers, so the check has no exception for them. Install them with `sudo dpkg --install` after checking them by hand;
+- dev and alpha builds: they are never signed by an enrolled maintainer, so the check has no exception for them. Install them with `sudo dpkg --install` after checking them by hand;
 - a package file that a user other than root owns, or that its group or other users can write, even when the group is root's, or a package file in a directory that a user other than root can write or owns, such as a download under `/tmp`. dpkg opens the file again after the check, so only root may be able to replace it. Copy a downloaded package into a directory that only root can write and install it from there:
 
   ```bash
