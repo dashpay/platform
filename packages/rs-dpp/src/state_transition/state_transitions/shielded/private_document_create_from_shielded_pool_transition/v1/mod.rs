@@ -39,6 +39,23 @@ pub struct PrivateDocumentEntriesTarget {
     pub entries: Vec<BinaryData>,
 }
 
+impl PrivateDocumentEntriesTarget {
+    /// What the fee of the transition takes of this target
+    /// (`compute_private_document_create_targets_fee`): how many entries it appends, and the
+    /// size of its first one, which basic structure holds every entry of the target to and the
+    /// transform holds to its type's `entrySize`. The one reading of a target's size: the
+    /// builder prices a transition with it and a node checks the fee paid with it.
+    pub fn fee_input(&self) -> (usize, u32) {
+        (
+            self.entries.len(),
+            // Basic structure caps an entry at a u32 size.
+            self.entries
+                .first()
+                .map_or(0, |entry| entry.len().min(u32::MAX as usize) as u32),
+        )
+    }
+}
+
 /// Entries appended to one or more stores of private document types, paid from the credit
 /// shielded pool by one bundle, version 1 (protocol version 16).
 ///

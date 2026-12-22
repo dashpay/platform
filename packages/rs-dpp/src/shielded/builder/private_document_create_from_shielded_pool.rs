@@ -19,6 +19,7 @@ use crate::state_transition::private_document_create_from_shielded_pool_transiti
 use crate::state_transition::split_form::RawStateTransition;
 use crate::state_transition::state_transitions::shielded::common_validation::ENCRYPTED_NOTE_SIZE;
 use crate::state_transition::{validate_state_transition_size, StateTransition};
+use crate::validation::SimpleConsensusValidationResult;
 use crate::ProtocolError;
 use platform_value::{BinaryData, Identifier};
 use platform_version::version::PlatformVersion;
@@ -79,20 +80,43 @@ impl Appended {
 
     /// The first error of the checks basic structure makes of what is appended, so that
     /// nothing is proved for entries or targets consensus refuses.
+    ///
+    /// Consensus judges the entries of each target as it judges a transition of version 0, so
+    /// its error for them counts entries within their target and does not say which target
+    /// that is. For targets the message here says it: whether consensus refuses is still its
+    /// own check's to say (`validate_private_document_create_targets`), and this only looks
+    /// for the target that check refused.
     fn refusal(&self, platform_version: &PlatformVersion) -> Option<String> {
-        let result = match self {
-            Self::ToType { entries, .. } => {
-                validate_private_document_create_entries(entries, platform_version)
-            }
-            Self::ToTargets(targets) => {
-                validate_private_document_create_targets(targets, platform_version)
-            }
+        let first_error = |result: SimpleConsensusValidationResult| {
+            result
+                .errors
+                .into_iter()
+                .next()
+                .map(|error| error.to_string())
         };
-        result
-            .errors
-            .into_iter()
-            .next()
-            .map(|error| error.to_string())
+        match self {
+            Self::ToType { entries, .. } => first_error(validate_private_document_create_entries(
+                entries,
+                platform_version,
+            )),
+            Self::ToTargets(targets) => {
+                let refusal = first_error(validate_private_document_create_targets(
+                    targets,
+                    platform_version,
+                ))?;
+                let of_target = targets.iter().position(|target| {
+                    first_error(validate_private_document_create_entries(
+                        &target.entries,
+                        platform_version,
+                    ))
+                    .is_some_and(|of_entries| of_entries == refusal)
+                });
+                Some(match of_target {
+                    Some(target_index) => format!("target {target_index}: {refusal}"),
+                    None => refusal,
+                })
+            }
+        }
     }
 
     /// The fee before the archive charge: the bundle once, and every entry at its size.
@@ -115,7 +139,7 @@ impl Appended {
             Self::ToTargets(targets) => {
                 let sizes: Vec<(usize, u32)> = targets
                     .iter()
-                    .map(|target| (target.entries.len(), size_of(&target.entries)))
+                    .map(PrivateDocumentEntriesTarget::fee_input)
                     .collect();
                 compute_private_document_create_targets_fee(num_actions, &sizes, platform_version)
             }
@@ -1020,17 +1044,28 @@ mod tests {
             .collect();
         let mut mixed_sizes = two_targets();
         mixed_sizes[1].entries.push(BinaryData::new(vec![4u8; 783]));
-        for (name, targets) in [
-            ("no target", vec![]),
-            ("the same store twice", same_store),
-            ("more targets than the limit", too_many),
-            ("entries of two sizes in one target", mixed_sizes),
+        for (name, targets, of_target) in [
+            ("no target", vec![], None),
+            ("the same store twice", same_store, None),
+            ("more targets than the limit", too_many, None),
+            // The entries of a target are refused with the target they are in
+            ("entries of two sizes in one target", mixed_sizes, Some(1)),
         ] {
             let refused = build_for_targets(targets, &UnreachableProver, platform_version);
-            assert!(
-                matches!(refused, Err(ProtocolError::ShieldedBuildError(_))),
-                "{name}: {refused:?}"
+            let Err(ProtocolError::ShieldedBuildError(message)) = refused else {
+                panic!("{name}: {refused:?}");
+            };
+            assert_eq!(
+                message.starts_with("target "),
+                of_target.is_some(),
+                "{name}: {message}"
             );
+            if let Some(target_index) = of_target {
+                assert!(
+                    message.starts_with(&format!("target {target_index}: ")),
+                    "{name}: {message}"
+                );
+            }
         }
         let before = PlatformVersion::get(15).expect("expected protocol version 15");
         assert!(build_for_targets(two_targets(), &UnreachableProver, before).is_err());

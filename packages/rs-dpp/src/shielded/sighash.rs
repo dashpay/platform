@@ -16,6 +16,7 @@ use crate::identity::state_transition::asset_lock_proof::AssetLockProof;
 use crate::prelude::AddressNonce;
 use crate::shielded::{serialized_actions_digest, SerializedAction};
 use crate::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
+use crate::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentEntriesTargetRef;
 use crate::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
 use crate::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use crate::withdrawal::Pooling;
@@ -661,17 +662,12 @@ pub fn private_document_create_from_shielded_pool_extra_sighash_data_v0(
     data
 }
 
-/// One target of a private document create of version 1, as its sighash data takes it: the
-/// contract id, the private document type's name, the bucket and the entries.
-pub type PrivateDocumentCreateTargetSighashData<'a> =
-    (&'a [u8; 32], &'a str, u16, &'a [BinaryData]);
-
 /// Extra sighash data of a private document create of version 1, which names the stores its
 /// entries go to (protocol version 16): every target in order, with its contract, type name,
 /// bucket and every entry, so a relay can move the payment neither to other entries nor to
 /// another store, and can neither drop a target nor reorder them.
 pub fn private_document_create_targets_extra_sighash_data(
-    targets: &[PrivateDocumentCreateTargetSighashData<'_>],
+    targets: &[PrivateDocumentEntriesTargetRef<'_>],
     platform_version: &PlatformVersion,
 ) -> Result<Vec<u8>, ProtocolError> {
     match platform_version.dpp.methods.shielded_extra_sighash_data {
@@ -695,17 +691,17 @@ pub fn private_document_create_targets_extra_sighash_data(
 /// (`private_document_create_from_shielded_pool_extra_sighash_data_v0`, 33 bytes), so the two
 /// never commit to the same bytes and neither can be passed off as the other.
 pub fn private_document_create_targets_extra_sighash_data_v0(
-    targets: &[PrivateDocumentCreateTargetSighashData<'_>],
+    targets: &[PrivateDocumentEntriesTargetRef<'_>],
 ) -> Vec<u8> {
     let mut hasher = Sha256::new();
     hasher.update((targets.len() as u32).to_le_bytes());
-    for (data_contract_id, document_type_name, bucket, entries) in targets {
-        hasher.update(data_contract_id);
-        hasher.update((document_type_name.len() as u32).to_le_bytes());
-        hasher.update(document_type_name.as_bytes());
-        hasher.update(bucket.to_le_bytes());
-        hasher.update((entries.len() as u32).to_le_bytes());
-        for entry in entries.iter() {
+    for target in targets {
+        hasher.update(target.data_contract_id.to_buffer());
+        hasher.update((target.document_type_name.len() as u32).to_le_bytes());
+        hasher.update(target.document_type_name.as_bytes());
+        hasher.update(target.bucket.to_le_bytes());
+        hasher.update((target.entries.len() as u32).to_le_bytes());
+        for entry in target.entries {
             hasher.update((entry.len() as u32).to_le_bytes());
             hasher.update(entry.as_slice());
         }

@@ -9,66 +9,81 @@ use dpp::block::epoch::Epoch;
 use dpp::version::PlatformVersion;
 
 impl DriveHighLevelOperationConverter for PrivateDocumentCreateFromShieldedPoolTransitionAction {
+    /// The pool's operations, then the entries appended:
+    ///
+    /// - generation 0 (protocol version 15) appends to the one store a transition of version 0
+    ///   names. An action of more than one target cannot reach it: a transition naming several
+    ///   is version 1, which is not active before protocol version 16, whose table selects
+    ///   generation 1. One that did is refused as a corrupted action;
+    /// - generation 1 (protocol version 16) appends to every store the transition names, in
+    ///   its order.
     fn into_high_level_drive_operations<'a>(
         self,
         _epoch: &Epoch,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<DriveOperation<'a>>, Error> {
-        match platform_version
+        let generation = platform_version
             .drive
             .methods
             .state_transitions
             .convert_to_high_level_operations
-            .private_document_create_from_shielded_pool_transition
-        {
-            0 => match self {
-                PrivateDocumentCreateFromShieldedPoolTransitionAction::V0(v0) => {
-                    let mut ops: Vec<DriveOperation<'a>> = Vec::new();
-
-                    // 1. The spent nullifiers, known not to exist after validation
-                    insert_nullifiers(&mut ops, &v0.notes);
-
-                    // 2. The change notes
-                    insert_notes(&mut ops, &v0.notes);
-
-                    // 3. The pool loses the fee, the whole value balance, to the fee pools
-                    let new_total_balance = v0
-                        .current_total_balance
-                        .checked_sub(v0.fee_amount)
-                        .ok_or_else(|| {
-                            Error::Drive(DriveError::CorruptedDriveState(
-                                "shielded pool total balance underflow when subtracting the \
-                                 private document create fee"
-                                    .to_string(),
-                            ))
-                        })?;
-                    update_balance(&mut ops, new_total_balance);
-
-                    // 4. The entries, in order, one append for each store the transition
-                    // names. The transformer read each store and checked every entry takes
-                    // its type's entry size, so no append can fail.
-                    for target in v0.targets {
-                        ops.push(DriveOperation::PrivateDocumentOperation(
-                            PrivateDocumentOperationType::AppendEntries {
-                                contract: target.data_contract,
-                                document_type_name: target.document_type_name,
-                                bucket: target.bucket,
-                                entries: target.entries,
-                                chunk_power: target.store_chunk_power,
-                            },
-                        ));
-                    }
-
-                    Ok(ops)
-                }
-            },
-            version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
-                method: "PrivateDocumentCreateFromShieldedPoolTransitionAction::into_high_level_drive_operations"
-                    .to_string(),
-                known_versions: vec![0],
-                received: version,
-            })),
+            .private_document_create_from_shielded_pool_transition;
+        let PrivateDocumentCreateFromShieldedPoolTransitionAction::V0(v0) = self;
+        match generation {
+            0 if v0.targets.len() != 1 => {
+                return Err(Error::Drive(DriveError::CorruptedCodeExecution(
+                    "a private document create appending to more than one store reached the \
+                     conversion of protocol version 15, which appends to one",
+                )))
+            }
+            0 | 1 => {}
+            version => {
+                return Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                    method: "PrivateDocumentCreateFromShieldedPoolTransitionAction::into_high_level_drive_operations"
+                        .to_string(),
+                    known_versions: vec![0, 1],
+                    received: version,
+                }))
+            }
         }
+
+        let mut ops: Vec<DriveOperation<'a>> = Vec::new();
+
+        // 1. The spent nullifiers, known not to exist after validation
+        insert_nullifiers(&mut ops, &v0.notes);
+
+        // 2. The change notes
+        insert_notes(&mut ops, &v0.notes);
+
+        // 3. The pool loses the fee, the whole value balance, to the fee pools
+        let new_total_balance = v0
+            .current_total_balance
+            .checked_sub(v0.fee_amount)
+            .ok_or_else(|| {
+                Error::Drive(DriveError::CorruptedDriveState(
+                    "shielded pool total balance underflow when subtracting the private \
+                     document create fee"
+                        .to_string(),
+                ))
+            })?;
+        update_balance(&mut ops, new_total_balance);
+
+        // 4. The entries, in order, one append for each store: the one store of generation 0,
+        // every store the transition names in generation 1. The transformer read each store
+        // and checked every entry takes its type's entry size, so no append can fail.
+        for target in v0.targets {
+            ops.push(DriveOperation::PrivateDocumentOperation(
+                PrivateDocumentOperationType::AppendEntries {
+                    contract: target.data_contract,
+                    document_type_name: target.document_type_name,
+                    bucket: target.bucket,
+                    entries: target.entries,
+                    chunk_power: target.store_chunk_power,
+                },
+            ));
+        }
+
+        Ok(ops)
     }
 }
 
@@ -251,6 +266,65 @@ mod tests {
             }
             other => panic!("expected AppendEntries, got {other:?}"),
         }
+    }
+
+    /// Generation 0, which protocol version 15 selects, appends to the one store a transition
+    /// of version 0 names, with the operations generation 1 gives for one target, and refuses
+    /// an action naming several stores: only a transition of version 1 names several, and
+    /// protocol version 16 converts those with generation 1.
+    #[test]
+    fn should_append_to_one_store_in_generation_0_and_refuse_an_action_naming_several() {
+        let v15 = PlatformVersion::get(15).expect("protocol version 15");
+        let versions = |platform_version: &PlatformVersion| {
+            platform_version
+                .drive
+                .methods
+                .state_transitions
+                .convert_to_high_level_operations
+                .private_document_create_from_shielded_pool_transition
+        };
+        assert_eq!(versions(v15), 0);
+        assert_eq!(versions(PlatformVersion::latest()), 1);
+        let at = |action: PrivateDocumentCreateFromShieldedPoolTransitionAction,
+                  platform_version: &PlatformVersion| {
+            action.into_high_level_drive_operations(&Epoch::new(0).unwrap(), platform_version)
+        };
+
+        let one = || {
+            action(
+                contract(24),
+                11,
+                vec![note(1), note(2)],
+                vec![vec![1u8; 24], vec![2u8; 24]],
+                500,
+                10_000,
+            )
+        };
+        let in_generation_0 = at(one(), v15).expect("one store in generation 0");
+        let in_generation_1 = at(one(), PlatformVersion::latest()).expect("one store");
+        assert_eq!(
+            format!("{in_generation_0:?}"),
+            format!("{in_generation_1:?}")
+        );
+
+        let two = || {
+            action_for(
+                vec![
+                    target(contract(24), 0, 11, vec![vec![1u8; 24]]),
+                    target(contract(24), 1, 11, vec![vec![2u8; 24]]),
+                ],
+                vec![note(1), note(2)],
+                500,
+                10_000,
+            )
+        };
+        assert!(at(two(), v15).is_err(), "several stores in generation 0");
+        assert_eq!(
+            at(two(), PlatformVersion::latest())
+                .expect("several stores in generation 1")
+                .len(),
+            6
+        );
     }
 
     #[test]

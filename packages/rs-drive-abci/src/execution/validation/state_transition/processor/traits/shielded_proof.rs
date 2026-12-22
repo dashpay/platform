@@ -29,6 +29,7 @@ use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyI
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::state_transitions::shielded::identity_create_from_shielded_pool_transition::IdentityCreateFromShieldedPoolTransition;
 use dpp::state_transition::identity_top_up_from_shielded_pool_transition::IdentityTopUpFromShieldedPoolTransition;
+use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentEntriesTarget;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 use dpp::state_transition::token_purchase_from_shielded_pool_transition::TokenPurchaseFromShieldedPoolTransition;
 use dpp::state_transition::token_shielded_transfer_with_shielded_fee_transition::TokenShieldedTransferWithShieldedFeeTransition;
@@ -594,17 +595,7 @@ impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
                             let sizes: Vec<(usize, u32)> = v1
                                 .targets
                                 .iter()
-                                .map(|target| {
-                                    (
-                                        target.entries.len(),
-                                        // Basic structure caps an entry at a u32 size.
-                                        target
-                                            .entries
-                                            .first()
-                                            .map(|entry| entry.len().min(u32::MAX as usize) as u32)
-                                            .unwrap_or(0),
-                                    )
-                                })
+                                .map(PrivateDocumentEntriesTarget::fee_input)
                                 .collect();
                             (
                                 v1.value_balance as i64,

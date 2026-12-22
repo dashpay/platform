@@ -123,7 +123,9 @@ use {
     dpp::platform_value::BinaryData,
     dpp::serialization::PlatformDeserializableTrusted,
     dpp::shielded::builder::OrchardProver,
-    dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0,
+    dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::{
+        PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0, PrivateDocumentEntriesTargetRef,
+    },
     dpp::state_transition::StateTransition,
     dpp::system_data_contracts::key_exchange_contract,
     sha2::{Digest, Sha256},
@@ -1689,21 +1691,29 @@ fn associated_payment_commitments(
             )))
         }
     };
-    // Every store the payment appends to must be DashPay's: a transition may name several,
-    // and one of another type is no private contact request payment.
+    // A transition may append to several stores. The private contact requests it pays for are
+    // the entries of DashPay's type, whatever else it appends to: the caller selects a payment
+    // that appends to that type at all, so this reads it the same way. One that appends to no
+    // store of that type is no private contact request payment.
     let targets = transition.targets();
-    if let Some(other) = targets.iter().find(|target| {
-        target.data_contract_id != dashpay_id
-            || target.document_type_name != PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME
-    }) {
+    let is_private_contact_request = |target: &PrivateDocumentEntriesTargetRef<'_>| {
+        target.data_contract_id == dashpay_id
+            && target.document_type_name == PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME
+    };
+    if !targets.iter().any(is_private_contact_request) {
+        let named = targets
+            .iter()
+            .map(|target| format!("{} {}", target.data_contract_id, target.document_type_name))
+            .collect::<Vec<_>>()
+            .join(", ");
         return Err(corrupted(format!(
-            "a saved private contact request payment appends to {} {}, not DashPay's \
-             {PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME}",
-            other.data_contract_id, other.document_type_name
+            "a saved private contact request payment appends to {named}, not DashPay's \
+             {PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME}"
         )));
     }
     let entries: Vec<&BinaryData> = targets
         .iter()
+        .filter(|target| is_private_contact_request(target))
         .flat_map(|target| target.entries.iter())
         .collect();
     if entries.is_empty() {

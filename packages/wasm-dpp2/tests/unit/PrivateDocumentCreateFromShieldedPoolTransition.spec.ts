@@ -93,6 +93,10 @@ describe('PrivateDocumentCreateFromShieldedPoolTransition', () => {
       const t = createTransition();
       const obj = t.toObject();
       expect(obj.$formatVersion).to.equal('0');
+      // The assertion does not narrow the union for the compiler: version 1 names targets
+      if (obj.$formatVersion !== '0') {
+        throw new Error('expected a transition of version 0');
+      }
       expect(obj.dataContractId).to.be.instanceOf(Uint8Array);
       expect(obj.dataContractId.length).to.equal(32);
       expect(obj.documentTypeName).to.equal('privateContactRequest');
@@ -115,6 +119,9 @@ describe('PrivateDocumentCreateFromShieldedPoolTransition', () => {
       const t = createTransition();
       const json = t.toJSON();
       expect(json.$formatVersion).to.equal('0');
+      if (json.$formatVersion !== '0') {
+        throw new Error('expected a transition of version 0');
+      }
       expect(json.dataContractId).to.equal(dataContractId);
       expect(json.documentTypeName).to.equal('privateContactRequest');
       expect(json.entries).to.deep.equal([

@@ -37,8 +37,10 @@ use crate::serialization::ValueConvertible;
 #[cfg(feature = "state-transitions")]
 use crate::shielded::{
     private_document_create_from_shielded_pool_extra_sighash_data,
-    private_document_create_targets_extra_sighash_data, PrivateDocumentCreateTargetSighashData,
+    private_document_create_targets_extra_sighash_data,
 };
+#[cfg(feature = "state-transitions")]
+use crate::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0;
 use crate::ProtocolError;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use derive_more::From;
@@ -120,27 +122,10 @@ impl PrivateDocumentCreateFromShieldedPoolTransition {
                 &v0.entries,
                 platform_version,
             ),
-            Self::V1(v1) => {
-                let contract_ids: Vec<[u8; 32]> = v1
-                    .targets
-                    .iter()
-                    .map(|target| target.data_contract_id.to_buffer())
-                    .collect();
-                let targets: Vec<PrivateDocumentCreateTargetSighashData<'_>> = v1
-                    .targets
-                    .iter()
-                    .zip(&contract_ids)
-                    .map(|(target, contract_id)| {
-                        (
-                            contract_id,
-                            target.document_type_name.as_str(),
-                            target.bucket,
-                            target.entries.as_slice(),
-                        )
-                    })
-                    .collect();
-                private_document_create_targets_extra_sighash_data(&targets, platform_version)
-            }
+            Self::V1(_) => private_document_create_targets_extra_sighash_data(
+                &self.targets(),
+                platform_version,
+            ),
         }
     }
 }

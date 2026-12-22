@@ -389,10 +389,28 @@ pub fn compute_private_document_create_from_shielded_pool_fee_v0(
     entry_size: u32,
     platform_version: &PlatformVersion,
 ) -> Result<Credits, ProtocolError> {
+    let base_fee = compute_minimum_shielded_fee_v0(num_actions, platform_version)?;
+    let entries_fee = private_document_entries_fee_v0(entry_count, entry_size, platform_version)?;
+    base_fee
+        .checked_add(entries_fee)
+        .ok_or(ProtocolError::Overflow(
+            "private document create fee overflow",
+        ))
+}
+
+/// What `entry_count` entries of `entry_size` bytes pay, beside the bundle that appends them:
+/// `entry_count × ((entry_size + entry_overhead_bytes) × (disk + processing) credits/byte +
+/// entry_processing_fee)`. The entries' term of both formulas, of a transition appending to
+/// one store and of one appending to several, so the two price an entry the same by
+/// construction. These are the lines `compute_private_document_create_from_shielded_pool_fee_v0`
+/// held, moved here unchanged.
+fn private_document_entries_fee_v0(
+    entry_count: usize,
+    entry_size: u32,
+    platform_version: &PlatformVersion,
+) -> Result<Credits, ProtocolError> {
     let storage = &platform_version.fee_version.storage;
     let private_document = &platform_version.fee_version.private_document;
-
-    let base_fee = compute_minimum_shielded_fee_v0(num_actions, platform_version)?;
 
     let per_byte_rate = storage
         .storage_disk_usage_credit_per_byte
@@ -411,16 +429,10 @@ pub fn compute_private_document_create_from_shielded_pool_fee_v0(
         .ok_or(ProtocolError::Overflow(
             "private document entry fee overflow",
         ))?;
-    let entries_fee =
-        (entry_count as u64)
-            .checked_mul(entry_fee)
-            .ok_or(ProtocolError::Overflow(
-                "private document entries fee overflow",
-            ))?;
-    base_fee
-        .checked_add(entries_fee)
+    (entry_count as u64)
+        .checked_mul(entry_fee)
         .ok_or(ProtocolError::Overflow(
-            "private document create fee overflow",
+            "private document entries fee overflow",
         ))
 }
 
@@ -433,10 +445,10 @@ pub fn compute_private_document_create_from_shielded_pool_fee_v0(
 ///                                            + entry_processing_fee)`
 ///
 /// The bundle is paid for once, however many stores it appends to, and every entry pays what
-/// it pays in a transition of its own
-/// ([`compute_private_document_create_from_shielded_pool_fee_v0`]): for one target the two
-/// formulas give the same fee. `targets` holds, for each target, how many entries it appends
-/// and the bytes each takes. All arithmetic is checked.
+/// it pays in a transition of its own (`private_document_entries_fee_v0`, the term
+/// [`compute_private_document_create_from_shielded_pool_fee_v0`] adds too): for one target the
+/// two formulas give the same fee. `targets` holds, for each target, how many entries it
+/// appends and the bytes each takes. All arithmetic is checked.
 pub fn compute_private_document_create_targets_fee_v0(
     num_actions: usize,
     targets: &[(usize, u32)],
@@ -446,19 +458,8 @@ pub fn compute_private_document_create_targets_fee_v0(
     targets
         .iter()
         .try_fold(base_fee, |fee, (entry_count, entry_size)| {
-            // What these entries add to a bundle's fee: a transition of no action pays for
-            // nothing but its entries, at the same rates.
-            let with_entries = compute_private_document_create_from_shielded_pool_fee_v0(
-                num_actions,
-                *entry_count,
-                *entry_size,
-                platform_version,
-            )?;
-            let entries_fee = with_entries
-                .checked_sub(base_fee)
-                .ok_or(ProtocolError::Overflow(
-                    "private document entries fee underflow",
-                ))?;
+            let entries_fee =
+                private_document_entries_fee_v0(*entry_count, *entry_size, platform_version)?;
             fee.checked_add(entries_fee).ok_or(ProtocolError::Overflow(
                 "private document create fee overflow",
             ))
