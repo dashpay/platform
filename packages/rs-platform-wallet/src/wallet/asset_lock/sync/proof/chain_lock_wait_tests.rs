@@ -2728,17 +2728,19 @@ async fn should_still_probe_with_a_zero_timeout_after_the_waits_are_cancelled() 
     assert_matches!(proof, AssetLockProof::Instant(_));
 }
 
-/// The message names the cancelled wait and its lock, and says the wait is
-/// not retried and the lock is still tracked.
+/// The message names the cancelled wait and its lock, says the wait is not
+/// retried and touched no reservation, and sends the host to the delivery
+/// class and the tracked list: the row can be gone by then.
 #[test]
-fn should_describe_a_cancelled_wait_and_the_lock_it_keeps() {
+fn should_describe_a_cancelled_wait_without_promising_the_lock_is_tracked() {
     let out_point = OutPoint::new(Txid::from([0x11; 32]), 1);
     assert_eq!(
         PlatformWalletError::FinalityCancelled { out_point }.to_string(),
         format!(
             "Stopped waiting for the confirmation of asset lock {out_point}: the wallet's \
-             confirmation waits were cancelled, and this wait is not retried. The wallet still \
-             tracks the lock, so a later resume can finish it."
+             confirmation waits were cancelled, and this wait is not retried. The cancellation \
+             itself touched no reservations. Before resuming the lock, check this failure's \
+             delivery class and that the wallet still lists the lock as tracked."
         )
     );
 }

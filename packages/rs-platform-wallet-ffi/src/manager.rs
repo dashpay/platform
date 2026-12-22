@@ -804,11 +804,13 @@ pub unsafe extern "C" fn platform_wallet_manager_sync_fault_detected(
 /// A host closing the manager calls this after it stops admitting new
 /// operations and before it waits for the in-flight ones, so a funding call
 /// waiting for a confirmation returns instead of holding the close. A wait it
-/// ends fails with `ErrorWalletOperation`, and its asset lock stays tracked
-/// with its inputs reserved; the result's payment class says whether the call
-/// holds a lock, as a call that failed at another step reports that step's.
-/// The wait writes and flushes nothing: a host whose store buffers writes
-/// flushes it before closing it, so a restart finds the lock.
+/// ends fails with `ErrorWalletOperation`; the cancellation itself leaves its
+/// asset lock's row and input reservations as they were. The result's payment
+/// class says whether the call holds a lock: a call that failed at another step
+/// reports that step's, and a lock whose transaction was swept is not held.
+/// Check the class and the tracked asset-lock list before resuming.
+/// A wait that ends cancelled writes and flushes nothing: a host whose store
+/// buffers writes flushes it before closing it, so a restart finds the lock.
 /// Takes a shared hold on the handle only; destroy still runs the rest of the
 /// shutdown.
 #[no_mangle]

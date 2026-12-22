@@ -36,6 +36,7 @@ use dpp::version::{PlatformVersion, PLATFORM_VERSIONS};
 use crate::wallet::asset_lock::funding_account::funding_account_type;
 
 use crate::changeset::AssetLockRecipient;
+use crate::wallet::asset_lock::sync::reconstruction::remove_tracked_asset_locks_for_swept;
 use crate::wallet::asset_lock::HeldLifecycleGate;
 use crate::wallet::core::WalletGeneration;
 
@@ -2307,6 +2308,54 @@ async fn should_keep_a_sent_locks_row_and_input_when_its_proof_wait_is_cancelled
         .await;
     assert!(second.is_err(), "the reserved input funded a second lock");
     assert_eq!(broadcaster.calls(), 1);
+}
+
+/// The sweep of a sent lock's transaction removes its row while the call waits
+/// for the proof, and the manager then cancels the wait: the call names no held
+/// lock, and its message leaves the lock's state to the class and the tracked
+/// list.
+#[tokio::test]
+async fn should_not_promise_a_swept_lock_is_still_tracked_when_its_proof_wait_is_cancelled() {
+    let broadcaster = Arc::new(CountingOkBroadcaster::default());
+    let (manager, signer, _persistence) = funded_asset_lock_manager(broadcaster).await;
+    let (_path, out_point) = manager
+        .broadcast_funded_asset_lock(
+            1_000_000,
+            0,
+            AssetLockFundingType::IdentityRegistration,
+            0,
+            &signer,
+        )
+        .await
+        .expect("the send is accepted");
+    let mut wait = Box::pin(manager.wait_for_funded_asset_lock_proof(&out_point, 0));
+    assert!(wait.as_mut().now_or_never().is_none(), "the wait parks");
+
+    let swept = remove_tracked_asset_locks_for_swept(
+        &manager.core.wallet_manager,
+        &manager.core.wallet_id,
+        &[out_point.txid],
+    )
+    .await;
+    assert!(swept.removed.contains(&out_point));
+    manager.core.finality_cancel.cancel();
+
+    let error = wait
+        .await
+        .expect_err("the cancelled wait ends without a proof");
+    assert!(
+        matches!(
+            error.dispatched_source(),
+            PlatformWalletError::FinalityCancelled { out_point: cancelled }
+                if *cancelled == out_point
+        ),
+        "{error:?}"
+    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_eq!(error.held_asset_lock(), None);
+    let message = error.to_string();
+    assert!(message.contains(&out_point.to_string()), "{message}");
+    assert!(!message.contains("still tracks"), "{message}");
 }
 
 /// A caller cancelled while an abandon's generation check waits on the

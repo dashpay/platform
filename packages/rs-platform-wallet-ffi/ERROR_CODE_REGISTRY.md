@@ -127,8 +127,9 @@ reach. A result with no class is never retried automatically.
 
 The held-lock errors are `FinalityTimeout` (folded into code 6 or 99),
 `FinalityCancelled` (6, the manager cancelled its confirmation waits, and the
-wait is not retried; it writes and flushes nothing, so the host flushes its
-store before closing it), `AssetLockInputContested` (48) and
+wait is not retried; the host checks the class and the tracked asset-lock list
+before resuming, as a swept lock is not held; the wait writes and flushes
+nothing, so the host flushes its store before closing it), `AssetLockInputContested` (48) and
 `AssetLockRecipientMismatch` (61, resumed with the recorded recipient). A funded payment is `LockHeld` only where
 resuming the lock can finish it: the lock is tracked and resumable (not
 consumed, not consumption-unknown), an invitation voucher's row is durably

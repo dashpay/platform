@@ -1057,8 +1057,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// How a wait for `out_point` ends once the manager cancelled it: from a proof the lock's
     /// row holds for the same transaction (`held`), which another resume can attach while the
     /// wait runs, and otherwise with [`PlatformWalletError::FinalityCancelled`]. It reads the row
-    /// once and writes nothing: the lock stays tracked and its inputs stay reserved, so a later
-    /// resume can finish it.
+    /// once and writes nothing: the row, if the lock still has one, and its inputs' reservations
+    /// stay as they are.
     pub(super) async fn end_cancelled_wait<T>(
         &self,
         out_point: &OutPoint,

@@ -1987,7 +1987,8 @@ impl PlatformWalletFFIResult {
                 PlatformWalletFFIResultCode::ErrorWalletOperation
             }
             // A finality wait the manager cancelled while closing: the
-            // message names the lock, which stays tracked for a resume.
+            // message names the lock, and the result's payment class says
+            // whether the wallet still holds it for a resume.
             PlatformWalletError::FinalityCancelled { .. } => {
                 PlatformWalletFFIResultCode::ErrorWalletOperation
             }
@@ -6029,6 +6030,44 @@ mod payment_delivery_tests {
         assert_eq!(
             (result.held_asset_lock.txid, result.held_asset_lock.vout),
             (out_point().txid.to_byte_array(), out_point().vout)
+        );
+        assert!(!result.retryable);
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
+    }
+
+    /// A cancelled finality wait whose lock's row is gone, its transaction
+    /// swept, reaches the host as maybe sent with no held lock, and its message
+    /// sends the host to that class and the tracked list.
+    #[test]
+    fn should_not_promise_a_tracked_lock_for_a_cancelled_wait_that_holds_none() {
+        let mut result =
+            PlatformWalletFFIResult::from(PlatformWalletError::PaymentAlreadyDispatched {
+                held_lock: None,
+                source: Box::new(PlatformWalletError::FinalityCancelled {
+                    out_point: out_point(),
+                }),
+            });
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorWalletOperation
+        );
+        let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(message.contains(&out_point().to_string()), "{message}");
+        assert!(!message.contains("still tracks"), "{message}");
+        assert!(
+            message.contains("check this failure's delivery class"),
+            "{message}"
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::MaybeSent
+        );
+        assert_eq!(
+            (result.held_asset_lock.txid, result.held_asset_lock.vout),
+            ([0; 32], 0)
         );
         assert!(!result.retryable);
         unsafe { platform_wallet_ffi_result_free(&mut result) };
