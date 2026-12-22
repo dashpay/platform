@@ -663,3 +663,47 @@ async fn should_hold_a_sponsored_batch_with_a_bundle_to_the_unsponsored_floor() 
         assert_eq!(BUNDLE_CHECKS.get(), 0);
     }
 }
+
+/// A signer who holds the floor of a batch with a bundle, and no more, could not pay for a refusal
+/// of it, so its state is validated in check tx: the pool's side against the state, the bundle
+/// where check tx verifies every bundle
+#[tokio::test]
+async fn should_admit_a_sponsored_bundle_whose_signer_could_not_pay_for_a_refusal() {
+    let mut platforms = [
+        platform_with_latest_version(),
+        platform_with_latest_version(),
+    ];
+    let [(buyer, contract, id), _] = platforms.each_mut().map(|p| {
+        let owner = Wallet::new(p, 251);
+        let buyer = Wallet::new(p, 252);
+        let (contract, id) = sponsoring_card_game_contract(p, owner.id, VERSION);
+        add_tokens_to_identity(p, id, buyer.id, SHIELDED);
+        (buyer, contract, id)
+    });
+    let split = split_card_payment(
+        &platforms,
+        &buyer,
+        &contract,
+        id,
+        GasFeesPaidBy::ContractOwner,
+        CARD_COST,
+    )
+    .await;
+    let v = batch_version();
+    let floor = compute_shielded_verification_fee(2, &v).unwrap()
+        + v.fee_version
+            .state_transition_min_fees
+            .document_batch_sub_transition;
+    set_balance(&platforms[0], &buyer, floor);
+    for level in [FirstTimeCheck, Recheck] {
+        let result = check(
+            &platforms[0],
+            &split.transaction,
+            split.witness.as_ref().unwrap(),
+            level,
+            &v,
+        )
+        .unwrap();
+        assert!(result.is_valid(), "{level:?}: {result:?}");
+    }
+}

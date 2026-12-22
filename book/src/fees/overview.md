@@ -342,6 +342,16 @@ the contract) is held to the fee minimum an unsponsored batch meets, and a
 signer under it is refused with the pre-check's own error: the state of a batch
 only its signer can pay for is never validated for free.
 
+For a signer over the fee minimum, check tx decides once the fee of a sponsored
+batch is estimated. It leaves the state to the block only when the signer's
+balance covers that estimate, which is what an unsponsored signer has to hold,
+plus an allowance for the reads no reservation covers:
+`lookup_query_credits_reserved` for the action and for each reference
+(`refersTo`) the document type lets a created or replaced document carry,
+raised by the signer's fee increase. Otherwise it validates the batch against
+the state, on the first check and on every recheck. This only decides how much
+check tx validates: a valid batch is admitted whatever its signer holds.
+
 ### Optional token costs
 
 A token cost may declare `optional: true` (v3 meta-schema, protocol version

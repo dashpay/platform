@@ -7,6 +7,7 @@ use dpp::fee::archive_fee::ArchiveBytes;
 use dpp::block::block_info::BlockInfo;
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::check_tx_reservation::CheckTxReservation;
+use crate::execution::validation::state_transition::check_tx_verification::sponsored_refusal::unreserved_reads;
 use crate::execution::validation::state_transition::check_tx_verification::CheckTxExecutionEvent;
 use crate::execution::validation::state_transition::transformer::StateTransitionSignerAwareActionTransformer;
 use crate::execution::validation::state_transition::shield_from_asset_lock::StateTransitionShieldFromAssetLockTransitionActionTransformer;
@@ -827,10 +828,13 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
             // Work a block bills for state check tx did not validate is reserved on top of the
             // estimate: an erase's refund work is inert before protocol version 15, where basic
             // structure validation above refuses the erase kind
-            let reservation = if validates_state {
-                CheckTxReservation::default()
+            let (reservation, unreserved_reads) = if validates_state {
+                (CheckTxReservation::default(), None)
             } else {
-                reserve_unvalidated_state_work(&action, platform, platform_version)?
+                (
+                    reserve_unvalidated_state_work(&action, platform, platform_version)?,
+                    unreserved_reads(&action, platform_version)?,
+                )
             };
             let reserved_bounds = reservation.bounds.clone();
             state_transition_execution_context.add_operations(reservation.into_operations());
@@ -847,6 +851,7 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                 CheckTxExecutionEvent {
                     event,
                     reserved_bounds,
+                    unreserved_reads,
                 },
             )))
         }
@@ -1159,10 +1164,13 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                 }
 
                 // As on the first check, for a batch whose state was not validated
-                let reservation = if relies_on_gas_sponsor_to_pay {
-                    CheckTxReservation::default()
+                let (reservation, unreserved_reads) = if relies_on_gas_sponsor_to_pay {
+                    (CheckTxReservation::default(), None)
                 } else {
-                    reserve_unvalidated_state_work(&action, platform, platform_version)?
+                    (
+                        reserve_unvalidated_state_work(&action, platform, platform_version)?,
+                        unreserved_reads(&action, platform_version)?,
+                    )
                 };
                 let reserved_bounds = reservation.bounds.clone();
                 state_transition_execution_context.add_operations(reservation.into_operations());
@@ -1179,6 +1187,7 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                     CheckTxExecutionEvent {
                         event,
                         reserved_bounds,
+                        unreserved_reads,
                     },
                 )))
             }
