@@ -155,7 +155,7 @@ extension PlatformWalletManager {
     /// store holding the data, else the item labelled with the data's hex.
     /// Unlike signing, every key type Rust's check covers is answered,
     /// including types the signer does not sign with (EdDSA, BLS, ML-KEM,
-    /// ECDSA P-384). The private key is read once and reset before returning.
+    /// ML-KEM-768 ECDH P-384). The private key is read once and reset before returning.
     /// Reads neither the recovery phrase nor a derivation breadcrumb, so a key
     /// that signs only by derivation and has no stored copy is `false`.
     ///

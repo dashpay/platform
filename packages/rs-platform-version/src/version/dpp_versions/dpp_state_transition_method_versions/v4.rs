@@ -6,7 +6,8 @@ use crate::version::dpp_versions::dpp_state_transition_method_versions::{
 /// V4 is protocol version 16's table. `validate_identity_public_keys_structure` 1 -> 2: a key
 /// of a classical type, one a quantum computer breaks, may no longer be added to an identity or
 /// registered with a new one, except as a temporary key (an ECDSA_SECP256K1 or ECDSA_P384 key
-/// with an expiry), as an ECDSA_P384 key at the MEDIUM security level, and as an
+/// with an expiry, and a total budget of at most `max_temporary_classical_key_budget`), as an
+/// ECDSA_P384 key at the MEDIUM security level, and as an
 /// ECDSA_SECP256K1 key for ENCRYPTION or DECRYPTION. Keys already registered keep working.
 /// `verify_p2sh_witness` 0 -> 1: a P2SH witness carries exactly `threshold` signatures, each a
 /// 65-byte compact signature in the one form its signer makes, so nobody can pad a signed

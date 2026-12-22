@@ -69,6 +69,7 @@ pub unsafe extern "C" fn platform_address_wallet_transfer(
         fee_strategy_count,
         signer_address_handle,
         None,
+        None,
         out_changeset,
     )
 }
@@ -136,6 +137,7 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed(
         fee_strategy,
         fee_strategy_count,
         signer_address_handle,
+        None,
         None,
         out_changeset,
     )
@@ -259,6 +261,7 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed_with_mnemonic_re
                 fee_strategy_count,
                 signer_address_handle,
                 Some(mnemonic_resolver_handle),
+                None,
                 out_changeset,
             )
         },
@@ -267,19 +270,21 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed_with_mnemonic_re
 
 /// What a host does after a transfer panicked: the panic may have come after
 /// the broadcast.
-const TRANSFER_PANIC_GUIDANCE: &str = "The transfer may have been sent. Do not retry it: sync \
+pub(super) const TRANSFER_PANIC_GUIDANCE: &str =
+    "The transfer may have been sent. Do not retry it: sync \
      the platform addresses and check their balances first.";
 
 /// Body of the transfer exports; `decode_inputs` and `decode_outputs` marshal
 /// the export's inputs and outputs into what the wallet takes. With a
 /// `mnemonic_resolver_handle` the transfer also signs for the `P2pqkh`
-/// addresses the wallet holds.
+/// addresses the wallet holds, and with `max_fee_credits` it is refused
+/// before anything is signed when it would keep more than that for its fee.
 ///
 /// # Safety
 /// As [`platform_address_wallet_transfer`], and a `mnemonic_resolver_handle`
 /// as on [`platform_address_wallet_transfer_typed_with_mnemonic_resolver`].
 #[allow(clippy::too_many_arguments)]
-unsafe fn transfer(
+pub(super) unsafe fn transfer(
     handle: Handle,
     account_index: u32,
     decode_inputs: impl FnOnce() -> Result<InputSelection, PlatformWalletFFIResult>,
@@ -288,6 +293,7 @@ unsafe fn transfer(
     fee_strategy_count: usize,
     signer_address_handle: *mut SignerHandle,
     mnemonic_resolver_handle: Option<*mut MnemonicResolverHandle>,
+    max_fee_credits: Option<Credits>,
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_changeset);
@@ -354,22 +360,24 @@ unsafe fn transfer(
         let address_signer: &VTableSigner = unsafe { &*(signer_addr as *const VTableSigner) };
         if signs_for_p2pqkh {
             return wallet
-                .transfer_with_p2pqkh_seed(
+                .transfer_with_p2pqkh_seed_within_fee_limit(
                     account_index,
                     input_selection,
                     output_map,
                     fee,
+                    max_fee_credits,
                     seed,
                     address_signer,
                 )
                 .await;
         }
         wallet
-            .transfer(
+            .transfer_within_fee_limit(
                 account_index,
                 input_selection,
                 output_map,
                 fee,
+                max_fee_credits,
                 None, // platform_version -> wallet SDK version
                 address_signer,
             )

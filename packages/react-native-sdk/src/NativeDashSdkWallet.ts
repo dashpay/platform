@@ -87,7 +87,7 @@ export type NativeStoredCoreAddress = {
 
 /** Plain shape of `StoredTxo`. */
 export type NativeStoredTxo = {
-  outpoint: string;
+  outPointHex: string;
   txid: string | null;
   vout: number;
   amount: string;
@@ -112,10 +112,10 @@ export type NativeStoredTransaction = {
   blockHash: string | null;
   blockTimestamp: number;
   blockPosition: number | null;
-  direction: number;
+  direction: number | null;
   transactionType: string;
   transactionTypeKind: number;
-  netAmount: string;
+  netAmount: string | null;
   fee: string | null;
   label: string;
   firstSeen: string;
@@ -236,7 +236,11 @@ export interface Spec extends TurboModule {
   walletAccounts(managerId: string, walletId: string): Promise<Array<NativeStoredAccount>>;
   walletCoreAddresses(managerId: string, walletId: string): Promise<Array<NativeStoredCoreAddress>>;
   walletTxos(managerId: string, walletId: string): Promise<Array<NativeStoredTxo>>;
-  storedTransactions(managerId: string, txids: Array<string>): Promise<Array<NativeStoredTransaction>>;
+  storedTransactions(
+    managerId: string,
+    walletId: string,
+    txids: Array<string>,
+  ): Promise<Array<NativeStoredTransaction>>;
   walletIdentityKeys(managerId: string, walletId: string): Promise<Array<NativeWalletIdentityKey>>;
 
   // Balances and unlock

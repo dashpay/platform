@@ -231,13 +231,12 @@ impl PlatformAddressWallet {
         result: &AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress>,
         p2pqkh: &P2pqkhPass,
     ) -> WalletResult<()> {
-        let wm = self.wallet_manager.read().await;
-        if !self.is_registered(&wm) {
-            return Err(PlatformWalletError::WalletNotFound(format!(
+        let state = self.ledger.read().await.map_err(|_| {
+            PlatformWalletError::WalletNotFound(format!(
                 "{}: removed while its platform address sync ran; nothing was stored",
                 hex::encode(self.wallet_id)
-            )));
-        }
+            ))
+        })?;
 
         let mut cs = PlatformAddressChangeSet {
             addresses: compute_address_balance_diff(
@@ -260,7 +259,7 @@ impl PlatformAddressWallet {
 
         if !cs.is_empty() {
             let rows: Vec<_> = cs.p2pqkh_addresses.iter().map(|entry| entry.hash).collect();
-            match self.store_registered(&wm, |persister| persister.store(cs.into())) {
+            match self.store_registered(&state, |persister| persister.store(cs.into())) {
                 Ok(Ok(())) => {
                     let mut awaiting = self.p2pqkh_unstored();
                     for hash in &rows {
@@ -274,7 +273,7 @@ impl PlatformAddressWallet {
                 Err(_) => {}
             }
         }
-        drop(wm);
+        drop(state);
         Ok(())
     }
 }

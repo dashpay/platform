@@ -1,9 +1,9 @@
 /**
  * Settings > Data > Wallet memory explorer (`WalletMemoryExplorerView`,
  * `WalletMemoryExplorerScreen.kt`): what the Rust wallet manager holds in
- * memory now, for the manager and for the session's wallet. Most manager
- * snapshots exist in the Swift SDK only; the identity states in the Kotlin
- * SDK only.
+ * memory now, for the manager and for the session's wallet. Both SDKs
+ * make every call here except the identity states (`inMemoryIdentityStates`),
+ * which only the Kotlin SDK has.
  */
 import React from 'react';
 import {

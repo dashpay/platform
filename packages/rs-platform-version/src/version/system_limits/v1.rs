@@ -1,6 +1,7 @@
 use crate::version::system_limits::{EmergencySwitchPauseTier, SystemLimits};
 
 pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
+    max_transfer_keys_read_for_withdrawal: None,
     max_document_revisions_erased_per_transition: None,
     max_enum_violation_listed_values: None,
     max_enum_violation_listed_bytes: None,
@@ -162,4 +163,6 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     max_role_delegation_depth: 4,       // read only by validate_permissions 0
     max_role_classification_steps: 2_000_000, // read only by validate_permissions 0
     max_p2pqsh_keys: None,              // read only from protocol version 16
+    max_temporary_classical_key_lifetime_ms: None, // read only from protocol version 16
+    max_temporary_classical_key_budget: None, // read only from protocol version 16
 };

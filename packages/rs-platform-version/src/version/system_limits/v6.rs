@@ -21,11 +21,20 @@ use crate::version::system_limits::SystemLimits;
 /// * Post-quantum platform addresses: a `P2pqsh` address is the hash of a set of at most 16
 ///   keys (`max_p2pqsh_keys`, `None` before). A witness that spends from one lists every key
 ///   of its set, and one listing more is refused as a witness that does not verify.
+/// * Temporary classical keys: an ECDSA_SECP256K1 or ECDSA_P384 key that may be added only
+///   because it has an expiry lasts at most 14 days from the block that adds it or moves its
+///   expiry later (`max_temporary_classical_key_lifetime_ms`, `None` before), and carries a
+///   total budget of at most 10 Dash (`max_temporary_classical_key_budget`, `None` before).
+///   Before protocol version 16 any expiry after the block time is accepted and a budget is
+///   optional.
 /// * Withdrawals: one withdrawal pays out at most 4000 Dash (`max_withdrawal_amount`, 500 Dash
 ///   before), on the identity, the address and the shielded path alike. Protocol version 16
 ///   applies the limit after the Core fee (`max_withdrawal_amount_with_core_fee` `Some(0)`),
 ///   so a withdrawal of 4000 Dash plus that fee pays out exactly 4000 Dash, the collateral of
 ///   an evonode; up to protocol version 15 it limits the amount before the fee.
+/// * Withdrawal destination: an identity withdrawing without an output script may hold
+///   up to 256 TRANSFER keys (`max_transfer_keys_read_for_withdrawal`, `None` before).
+///   The lookup reads one extra key to detect and refuse identities above the limit.
 /// * Pooling: the Core-anchored limit admits a withdrawal larger than
 ///   `core_credit_pool_unlock_limit_percent` (15) of Core's credit pool, and than
 ///   `core_credit_pool_unlock_limit_floor` (1500 Dash, which may not rise above Core's 2000),
@@ -62,12 +71,15 @@ use crate::version::system_limits::SystemLimits;
 /// * Paid batch rewinds (`max_paid_rewinds_per_block`, `None` before) are limited to four
 ///   per block. The limit stays unused while multi-item execution is disabled.
 pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
+    max_transfer_keys_read_for_withdrawal: Some(256), // changed: bound the TRANSFER keys considered for a withdrawal without an output script
     max_state_transition_size: 65_535, // changed: the largest length a 16-bit number holds, where every earlier version takes 20,480
     max_witness_size: None,
     max_contract_state_transition_size: 112_000,
     max_expanded_definitions_size: Some(262_144), // changed: a contract's document types expand to at most 256 KiB, every reference to a definition written out
     max_elected_moderated_field_value_size: Some(64_000), // changed: a value of a document an elected team may delete takes up to 64,000 bytes
     max_p2pqsh_keys: Some(16), // changed: a P2pqsh address is the hash of at most 16 keys
+    max_temporary_classical_key_lifetime_ms: Some(14 * 24 * 60 * 60 * 1000), // changed: a temporary classical key lasts at most 14 days from the block that sets its expiry
+    max_temporary_classical_key_budget: Some(1_000_000_000_000), // changed: a temporary classical key carries a total budget of at most 10 Dash
     max_batch_proof_keys: 46,
     max_batch_proof_bytes: 16 * 1024 * 1024,
     max_withdrawal_amount: 400_000_000_000_000, // changed: 4000 Dash (500 Dash before)

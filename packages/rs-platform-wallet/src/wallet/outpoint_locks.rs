@@ -2,7 +2,6 @@
 
 use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
 use dashcore::{OutPoint, Transaction, Txid};
@@ -12,7 +11,6 @@ use key_wallet_manager::WalletManager;
 use tokio::sync::RwLock;
 
 use crate::changeset::{CoreChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence};
-use crate::error::PlatformWalletError;
 use crate::wallet::platform_wallet::{PlatformWallet, PlatformWalletInfo, WalletId};
 
 pub(crate) fn registration_collateral(tx: &Transaction) -> Option<OutPoint> {
@@ -199,11 +197,7 @@ impl PlatformWallet {
     /// the masternode registrations the wallet has processed (see the module docs for when), and
     /// every outpoint locked with [`Self::lock_outpoint`].
     pub async fn locked_outpoints(&self) -> WalletResult<Vec<OutPoint>> {
-        let wm = self.wallet_manager().read().await;
-        let info = wm
-            .get_wallet_info(&self.wallet_id())
-            .filter(|info| Arc::ptr_eq(&info.generation, self.generation()))
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id())))?;
+        let info = self.ledger().read().await?;
         Ok(info
             .core_wallet
             .locked_outpoints()
@@ -223,8 +217,9 @@ impl PlatformWallet {
     ///
     /// # Errors
     ///
-    /// [`PlatformWalletError::WalletNotFound`] when the wallet is no longer registered (a wallet
-    /// created again under the same id is another wallet), or the store's error when persisting
+    /// [`PlatformWalletError::WalletNotFound`](crate::PlatformWalletError::WalletNotFound) when
+    /// the wallet is no longer registered (a wallet created again under the same id is another
+    /// wallet), or the store's error when persisting
     /// fails. After that error the wallet still holds the lock in memory, and whether it survives a
     /// restart is not known: a write still buffered may reach the disk later. Calling again stores
     /// the lock again.
@@ -251,11 +246,7 @@ impl PlatformWallet {
     }
 
     async fn set_outpoint_lock(&self, outpoint: OutPoint, locked: bool) -> WalletResult<bool> {
-        let mut wm = self.wallet_manager().write().await;
-        let info = wm
-            .get_wallet_info_mut(&self.wallet_id())
-            .filter(|info| Arc::ptr_eq(&info.generation, self.generation()))
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id())))?;
+        let mut info = self.ledger().write().await?;
         let changed = if locked {
             info.core_wallet.lock_outpoint(outpoint)
         } else {

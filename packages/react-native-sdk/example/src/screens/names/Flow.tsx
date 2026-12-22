@@ -7,10 +7,11 @@
  * on some screen (`Action`).
  */
 import React, { ReactNode, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { Button, Section } from '../../components/fields';
 import { failureText, successText } from '../../format';
 import { monospace, usePalette } from '../../theme';
+import { IdText } from '../../components/identified';
 
 export function Flow<T>({
   name,
@@ -59,11 +60,11 @@ export function Flow<T>({
       {children}
       <View style={styles.row}>
         <Button testID={`${name}-button`} title={title} onPress={press} />
-        <Text testID={`${name}-status`} style={[styles.status, { color: palette.muted }]}>
+        <IdText testID={`${name}-status`} style={[styles.status, { color: palette.muted }]}>
           {status}
-        </Text>
+        </IdText>
       </View>
-      <Text
+      <IdText
         testID={`${name}-output`}
         selectable
         style={[
@@ -73,7 +74,7 @@ export function Flow<T>({
         ]}
       >
         {last?.text ?? ''}
-      </Text>
+      </IdText>
     </Section>
   );
 }

@@ -1,6 +1,7 @@
 //! Claim (withdraw) Platform credits from a masternode's owner identity.
 
 use crate::WalletResult;
+use std::cmp::Reverse;
 use std::fmt;
 
 use async_trait::async_trait;
@@ -9,12 +10,14 @@ use dashcore::hashes::{hash160, sha256d};
 use dashcore::{Address as DashAddress, AddressType, Network, ScriptBuf};
 use dpp::address_funds::AddressWitness;
 use dpp::identity::accessors::IdentityGettersV0;
+use dpp::identity::hash::IdentityPublicKeyHashMethodsV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer as IdentitySigner;
-use dpp::identity::{Identity, IdentityPublicKey, KeyType};
+use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
 use dpp::ProtocolError;
+use integer_encoding::VarInt;
 use key_wallet::account::AccountType;
 use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
@@ -74,6 +77,27 @@ pub struct MasternodeWithdrawalKeys {
 }
 
 impl MasternodeWithdrawalKeys {
+    fn registered_address(&self, network: Network) -> WalletResult<DashAddress> {
+        let payout = self.payout_address.as_deref().ok_or_else(|| {
+            PlatformWalletError::InvalidParameter(
+                "masternode has no payout address on record".to_string(),
+            )
+        })?;
+        payout
+            .parse::<DashAddress<dashcore::address::NetworkUnchecked>>()
+            .map_err(|e| {
+                PlatformWalletError::InvalidParameter(format!(
+                    "payout address is not a valid Dash address: {e}"
+                ))
+            })?
+            .require_network(network)
+            .map_err(|e| {
+                PlatformWalletError::InvalidParameter(format!(
+                    "payout address is for another network: {e}"
+                ))
+            })
+    }
+
     /// True when at least one wallet-held key can sign a withdrawal.
     pub fn can_withdraw(&self) -> bool {
         self.owner_key.is_some() || self.transfer_key.is_some()
@@ -106,6 +130,38 @@ pub struct MasternodeWithdrawalRequest {
     /// payout address. MUST be `None` for [`MasternodeWithdrawalKey::Owner`]
     /// — Platform rejects an output script signed with the owner key.
     pub destination: Option<DashAddress>,
+}
+
+const DRIVE_FALLBACK_WINDOW: usize = 5;
+
+/// Mirror `IdentityCreditWithdrawalTransitionActionV0::try_from_identity_credit_withdrawal_v1`
+/// for an owner withdrawal without an output script. Through protocol version 15,
+/// `KeyRequestType::RecentWithdrawalKeys` reads one key, then a bounded fallback
+/// window only if the first key is disabled.
+pub(crate) fn drive_payout_script(identity: &Identity) -> Option<CoreScript> {
+    // RecentWithdrawalKeys reads the TRANSFER tree in descending byte order.
+    // Varint key IDs stop sorting numerically after 255.
+    let mut keys: Vec<_> = identity
+        .public_keys()
+        .values()
+        .filter(|key| key.purpose() == Purpose::TRANSFER)
+        .collect();
+    keys.sort_by_cached_key(|key| Reverse(key.id().encode_var_vec()));
+    let mut keys = keys.into_iter();
+    let first = keys.next()?;
+    let key = if first.is_disabled() {
+        // Drive puts the fallback results into a BTreeMap keyed by numeric ID.
+        keys.take(DRIVE_FALLBACK_WINDOW)
+            .filter(|key| !key.is_disabled())
+            .max_by_key(|key| key.id())?
+    } else {
+        first
+    };
+    match key.key_type() {
+        KeyType::ECDSA_HASH160 => Some(CoreScript::new_p2pkh(key.public_key_hash().ok()?)),
+        KeyType::BIP13_SCRIPT_HASH => Some(CoreScript::new_p2sh(key.public_key_hash().ok()?)),
+        _ => None,
+    }
 }
 
 const PROVIDER_KEY_WINDOW: u32 = 20;
@@ -143,10 +199,7 @@ impl PlatformWallet {
         });
 
         let (owner_scan_max, transfer_key) = {
-            let wm = self.wallet_manager().blocking_read();
-            let info = wm.get_wallet_info(&self.wallet_id()).ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id()))
-            })?;
+            let info = self.ledger().blocking_read()?;
 
             let owner_scan_max = info
                 .core_wallet
@@ -239,6 +292,7 @@ impl PlatformWallet {
     ///
     /// Guards (all fail WITHOUT broadcasting):
     /// - owner path with a destination, or a key the wallet doesn't hold;
+    /// - the owner path has no single registered payout address or Platform would pay elsewhere;
     /// - the identity is missing, or doesn't carry the expected
     ///   `OWNER` / `TRANSFER` key for the wallet's hash160.
     ///
@@ -255,7 +309,7 @@ impl PlatformWallet {
         keys: &MasternodeWithdrawalKeys,
         signer: &S,
     ) -> WalletResult<u64> {
-        let (path, expected_hash160, destination) = match request.signing_key {
+        let (path, expected_hash160, destination, expected_payout) = match request.signing_key {
             MasternodeWithdrawalKey::Owner => {
                 if request.destination.is_some() {
                     return Err(PlatformWalletError::InvalidParameter(
@@ -274,7 +328,8 @@ impl PlatformWallet {
                         "this wallet does not hold the masternode's owner key".to_string(),
                     )
                 })?;
-                (path, owner_hash, None)
+                let payout = keys.registered_address(self.network())?.script_pubkey();
+                (path, owner_hash, None, Some(payout))
             }
             MasternodeWithdrawalKey::Transfer => {
                 let path = keys.transfer_key.clone().ok_or_else(|| {
@@ -290,28 +345,9 @@ impl PlatformWallet {
                 })?;
                 let destination = match request.destination {
                     Some(address) => address,
-                    None => {
-                        let payout = keys.payout_address.as_deref().ok_or_else(|| {
-                            PlatformWalletError::InvalidParameter(
-                                "masternode has no payout address on record".to_string(),
-                            )
-                        })?;
-                        payout
-                            .parse::<DashAddress<dashcore::address::NetworkUnchecked>>()
-                            .map_err(|e| {
-                                PlatformWalletError::InvalidParameter(format!(
-                                    "payout address is not a valid Dash address: {e}"
-                                ))
-                            })?
-                            .require_network(self.network())
-                            .map_err(|e| {
-                                PlatformWalletError::InvalidParameter(format!(
-                                    "payout address is for another network: {e}"
-                                ))
-                            })?
-                    }
+                    None => keys.registered_address(self.network())?,
                 };
-                (path, payout_hash, Some(destination))
+                (path, payout_hash, Some(destination), None)
             }
         };
 
@@ -323,6 +359,7 @@ impl PlatformWallet {
             expected_hash160,
             path,
             destination,
+            expected_payout.as_ref().map(|script| script.as_bytes()),
             signer,
         )
         .await
@@ -338,6 +375,7 @@ pub(crate) async fn execute_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>
     expected_hash160: [u8; 20],
     path: DerivationPath,
     destination: Option<DashAddress>,
+    expected_payout: Option<&[u8]>,
     signer: &S,
 ) -> WalletResult<u64> {
     // Nothing reached the network before the broadcast: every error of the
@@ -351,6 +389,7 @@ pub(crate) async fn execute_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>
         expected_hash160,
         path,
         destination,
+        expected_payout,
         signer,
     )
     .await
@@ -367,6 +406,7 @@ async fn sign_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>(
     expected_hash160: [u8; 20],
     path: DerivationPath,
     destination: Option<DashAddress>,
+    expected_payout: Option<&[u8]>,
     signer: &S,
 ) -> WalletResult<(StateTransition, Identifier)> {
     if amount_credits == 0 {
@@ -413,6 +453,30 @@ async fn sign_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>(
     })?;
 
     check_withdrawal_destination(destination.as_ref(), Some(&identity_key))?;
+
+    if signing_key == MasternodeWithdrawalKey::Owner {
+        // The owner cannot commit to a destination in the transition. Compare the
+        // whole script because the same hash can represent a pubkey or a script.
+        let expected = expected_payout
+            .filter(|script| !script.is_empty())
+            .ok_or_else(|| {
+                PlatformWalletError::InvalidParameter(
+                    "cannot verify an owner withdrawal without a single registered payout script"
+                        .to_string(),
+                )
+            })?;
+        let actual = drive_payout_script(&identity).ok_or_else(|| {
+            PlatformWalletError::InvalidIdentityData(
+                "Platform has no usable payout key for this masternode".to_string(),
+            )
+        })?;
+        if actual.as_bytes() != expected {
+            return Err(PlatformWalletError::InvalidIdentityData(
+                "Platform would pay a different script than the registered masternode payout"
+                    .to_string(),
+            ));
+        }
+    }
 
     let identity_signer = DerivedKeyIdentitySigner {
         signer,

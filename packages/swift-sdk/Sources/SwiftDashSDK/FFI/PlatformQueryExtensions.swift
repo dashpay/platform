@@ -738,12 +738,23 @@ extension SDK {
     }
 
     /// Get data contract history
+    ///
+    /// The stored versions of the keep-history contract `id` (base58): the
+    /// newest `limit` versions stored after `startAtMs`, listed oldest first,
+    /// each `["time_ms": ..., "version": ..., "contract": ["id": ..., "owner_id": ...]]`:
+    /// `time_ms` is when that version was stored (milliseconds since the Unix
+    /// epoch) and `version` is the contract's version. A nil `limit` leaves
+    /// the count to Platform (10, also the most it accepts); a nil
+    /// `startAtMs` is 0 (no time filter). `offset` must be nil or 0: the read
+    /// asks for proofs, and Platform refuses an offset on a proved read. An
+    /// empty array is a verified empty history, for example of a contract
+    /// that does not keep history.
     public func dataContractGetHistory(id: String, limit: UInt32?, offset: UInt32?, startAtMs: UInt64? = nil) async throws -> [[String: Any]] {
         guard let handle = handle else {
             throw SDKError.invalidState("SDK not initialized")
         }
 
-        let result = dash_sdk_data_contract_fetch_history(handle, id, limit ?? 100, offset ?? 0, startAtMs ?? 0)
+        let result = dash_sdk_data_contract_fetch_history(handle, id, limit ?? 0, offset ?? 0, startAtMs ?? 0)
 
         // The result is a JSON object with an "entries" field containing the array
         let jsonObject = try processJSONResult(result)
@@ -2235,7 +2246,10 @@ extension SDK {
         }
     }
 
-    /// Get vote polls by end date
+    /// Get vote polls by end date.
+    ///
+    /// Both bounds are included. An omitted (`nil`) `startTimeMs` or
+    /// `endTimeMs` is no bound on that side.
     public func getVotePollsByEndDate(
         startTimeMs: UInt64?,
         endTimeMs: UInt64?,
@@ -2247,17 +2261,32 @@ extension SDK {
             throw SDKError.invalidState("SDK not initialized")
         }
 
+        let bounds = Self.votePollsByEndDateFFIBounds(startTimeMs: startTimeMs, endTimeMs: endTimeMs)
         let result = dash_sdk_voting_get_vote_polls_by_end_date(
             handle,
-            startTimeMs ?? 0,
+            bounds.startTimeMs,
             true, // start_time_included
-            endTimeMs ?? UInt64.max,
+            bounds.endTimeMs,
             true, // end_time_included
             limit ?? 100,
             offset ?? 0,
             orderAscending
         )
         return try processJSONArrayResult(result)
+    }
+
+    /// The start and end of ``getVotePollsByEndDate(startTimeMs:endTimeMs:limit:offset:orderAscending:)``
+    /// as the FFI's `start_time_ms` and `end_time_ms`. An omitted bound is 0,
+    /// which is how the FFI reads "no bound". `UInt64.max` is not "no bound":
+    /// Drive's key for a time flips its top bit, so the key for `UInt64.max`
+    /// sorts below every real time and an end of `UInt64.max` matches nothing.
+    ///
+    /// `nonisolated`: the unit tests call it off the main actor.
+    nonisolated static func votePollsByEndDateFFIBounds(
+        startTimeMs: UInt64?,
+        endTimeMs: UInt64?
+    ) -> (startTimeMs: UInt64, endTimeMs: UInt64) {
+        (startTimeMs ?? 0, endTimeMs ?? 0)
     }
 
 
@@ -2291,12 +2320,15 @@ extension SDK {
     }
 
     /// Get protocol version upgrade vote status
+    ///
+    /// A nil `count` asks for the SDK's default page (100 entries); the FFI
+    /// reads a count of 0 as "not given".
     public func getProtocolVersionUpgradeVoteStatus(startProTxHash: String?, count: UInt32?) async throws -> [[String: Any]] {
         guard let handle = handle else {
             throw SDKError.invalidState("SDK not initialized")
         }
 
-        let result = dash_sdk_protocol_version_get_upgrade_vote_status(handle, startProTxHash, count ?? 100)
+        let result = dash_sdk_protocol_version_get_upgrade_vote_status(handle, startProTxHash, count ?? 0)
         return try processJSONArrayResult(result)
     }
 
@@ -2310,10 +2342,13 @@ extension SDK {
     // MARK: - Epoch & Block Queries
 
     /// Get epochs info
+    ///
+    /// A nil `count` asks for the SDK's default page (100 entries); the FFI
+    /// reads a count of 0 as "not given".
     public func getEpochsInfo(startEpoch: UInt32?, count: UInt32?, ascending: Bool) async throws -> [[String: Any]] {
         let startEpochString = startEpoch.map { String($0) }
         let json = try await performBlockingQuery { handle in
-            let result = dash_sdk_system_get_epochs_info(handle, startEpochString, count ?? 100, ascending)
+            let result = dash_sdk_system_get_epochs_info(handle, startEpochString, count ?? 0, ascending)
             if result.error == nil && result.data == nil {
                 return "[]"
             }
@@ -2626,20 +2661,15 @@ extension SDK {
 
         let result = dash_sdk_token_get_perpetual_distribution_last_claim(handle, tokenId, identityId)
 
-        // Special handling for this query - null means no claim found
         if let error = result.error {
-            let errorMessage = error.pointee.message != nil ? String(cString: error.pointee.message!) : "Unknown error"
+            let sdkError = SDKError.fromDashSDKError(error.pointee)
             dash_sdk_error_free(error)
-            throw SDKError.internalError(errorMessage)
+            throw sdkError
         }
 
         guard let dataPtr = result.data else {
-            // No claim found - return empty dictionary
-            return [:]
-        }
-
-        // Check if the pointer is null (no claim found)
-        if dataPtr == UnsafeMutableRawPointer(bitPattern: 0) {
+            // Null data and no error means no claim found: Platform proved
+            // the identity has made no claim, returned as an empty dictionary.
             return [:]
         }
 

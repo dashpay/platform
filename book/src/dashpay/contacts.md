@@ -150,9 +150,13 @@ every request recorded today, with a post-quantum one. The pieces:
   directions and for every application. The format is in the repository's
   [`docs/protocol/key-exchange.md`](https://github.com/dashpay/platform/blob/v5.2-dev/docs/protocol/key-exchange.md).
 - **Two more identity keys.** An identity is written exchanges at an `ML_KEM_768_ECDH_P384`
-  key with purpose `DECRYPTION`, and signs the ones it sends with an `ML_DSA_65_ECDSA_P384`
-  key with purpose `AUTHENTICATION`. Both are bound to the key exchange contract's
-  `keyExchange` type. From version 16 the SDKs' key set for a new identity holds six keys,
+  key with purpose `DECRYPTION`, and signs the ones it sends with an `ECDSA_P384` key with
+  purpose `AUTHENTICATION` at the `MEDIUM` level, with no expiry. Both are bound to the key exchange
+  contract's `keyExchange` type. The shared secret is post-quantum. The signature, which
+  says who sent the exchange, is classical and 96 bytes; an exchange carries its block
+  time, so one appended while P-384 holds stays proved. Once the evonodes turn the
+  `KeyTypeEcdsaP384` [emergency switch](../architecture/emergency-switches.md) off, wallets
+  refuse every exchange appended from that block's time on and keep the earlier ones. From version 16 the SDKs' key set for a new identity holds six keys,
   these two among them
   (see [Wallet Utilities](../evo-sdk/wallet-utilities.md#post-quantum-identity-keys)), and
   an identity created earlier adds them with an identity update.
@@ -163,10 +167,10 @@ every request recorded today, with a post-quantum one. The pieces:
 
 ### What stays
 
-- `contactRequest` and `privateContactRequest` are unchanged in DashPay version 4, and the
-  network still admits the secp256k1 key pair they need. Contacts made before the upgrade
-  keep working: the keys they exchanged still derive addresses, and paying them is a Core
-  transaction.
+- Every `contactRequest` and `privateContactRequest` sent before the upgrade stays on
+  chain and reads as before: DashPay version 4 keeps both types with the properties and
+  indices they had. Contacts made before the upgrade keep working: the keys they exchanged
+  still derive addresses, and paying them is a Core transaction.
 - An identity that holds the classical pair keeps it.
 
 ### What changes for a wallet
@@ -176,6 +180,12 @@ every request recorded today, with a post-quantum one. The pieces:
   refuse to add the secp256k1 pair at creation (`takesClassicalDashPayKeys` tells a host
   which applies). Such an identity holds no key a `contactRequest` can be encrypted with or
   to, so its contacts are made through key exchanges.
+- **No new request of the earlier types.** DashPay version 4 closes `contactRequest` and
+  `privateContactRequest` to new ones (`creationRestrictionMode` 2), for every identity,
+  the ones that still hold the classical pair included. The network refuses a create of
+  either with consensus error 10416. A new contact, a reply to a request that is still
+  pending, and a new request to an existing contact all go through a key exchange and a
+  `privateContactRequestV2`.
 - **Two writes for a first contact, both from the shielded pool**: the exchange, then the
   request. A wallet needs shielded funds to make a contact, and an identity balance alone
   does not pay for either.

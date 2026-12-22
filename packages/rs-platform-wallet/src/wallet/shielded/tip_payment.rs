@@ -631,10 +631,7 @@ impl PlatformWallet {
                 self.verified_identity_account(seed, &identity_id).await
             }
             ShieldedTipSource::Account(account) if is_shielded_identity_account(account) => {
-                let wm = self.wallet_manager().read().await;
-                let info = wm.get_wallet_info(&self.wallet_id()).ok_or_else(|| {
-                    PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id()))
-                })?;
+                let info = self.ledger().read().await?;
                 let occupant = info
                     .identity_manager
                     .wallet_identities
@@ -667,10 +664,9 @@ impl PlatformWallet {
     }
 
     async fn ensure_wallet_identity(&self, identity_id: &Identifier) -> WalletResult<()> {
-        let wm = self.wallet_manager().read().await;
-        self.core()
-            .registered_info(&wm)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id())))?
+        self.ledger()
+            .read()
+            .await?
             .identity_manager
             .managed_identity(identity_id)
             .filter(|identity| identity.wallet_id == Some(self.wallet_id()))

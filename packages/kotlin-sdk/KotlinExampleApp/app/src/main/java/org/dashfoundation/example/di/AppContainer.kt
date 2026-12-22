@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.example.services.shielded.asWalletDrainWallet
@@ -194,6 +195,9 @@ class AppContainer(private val context: Context) {
                 val activatedManager = walletManagerStore.activate(sdk.network, sdk)
                 // The manager now serves the SDK its SPV quorum keys.
                 appState.refreshQuorumSource()
+                // Rust starts every manager with streaming off: apply the
+                // saved preference before its sync loops start the watch.
+                applyStreamPlatformAddresses(activatedManager)
                 // Open the shielded store before any wallet is loaded or
                 // created: this app's persister keeps the private contact
                 // request scan state, so Rust holds every wallet published
@@ -258,6 +262,41 @@ class AppContainer(private val context: Context) {
                         isSyncing = p.isSyncing,
                     ).takeIf { p.isSyncing },
                 )
+            }
+        }
+    }
+
+    /**
+     * Held while the stream preference is applied to a manager, so the last
+     * change is the one each manager keeps.
+     */
+    private val streamPreferenceLock = kotlinx.coroutines.sync.Mutex()
+
+    /**
+     * Save the Sync tab's "Stream platform addresses" preference and apply
+     * it to the active manager.
+     */
+    fun setStreamPlatformAddresses(enabled: Boolean) {
+        appState.setStreamPlatformAddresses(enabled)
+        val manager = walletManagerStore.activeManager.value ?: return
+        applicationScope.launch { applyStreamPlatformAddresses(manager) }
+    }
+
+    /**
+     * Set [manager]'s platform address streaming to the saved preference,
+     * read under [streamPreferenceLock] so the latest pick wins. A failure is
+     * logged: the manager keeps polling, which is the default.
+     */
+    private suspend fun applyStreamPlatformAddresses(
+        manager: org.dashfoundation.dashsdk.wallet.PlatformWalletManager,
+    ) {
+        streamPreferenceLock.withLock {
+            try {
+                manager.setStreamPlatformAddresses(appState.streamPlatformAddresses.value)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w(TAG, "Failed to apply the platform address streaming preference", e)
             }
         }
     }

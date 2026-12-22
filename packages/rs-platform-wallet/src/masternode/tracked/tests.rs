@@ -1,6 +1,9 @@
 use super::super::list::test_support::{evonode, masternode};
 use super::*;
 use crate::test_support::prelude::*;
+use crate::test_support::{test_platform_wallet_manager_on, NoopTestPersister};
+use dpp::identity::core_script::CoreScript;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -17,7 +20,7 @@ fn snapshot_full() -> TrackedMasternodeSnapshot {
             owner_key_hash: [1u8; 20],
             voting_key_hash: [2u8; 20],
             operator_public_key: [3u8; 48],
-            payout_script: p2pkh_script(&[4u8; 20]),
+            payout_script: CoreScript::new_p2pkh([4; 20]).to_bytes(),
             service_address: Some("1.2.3.4:9999".to_string()),
             is_evonode: true,
             platform_node_id: Some([5u8; 20]),
@@ -25,6 +28,7 @@ fn snapshot_full() -> TrackedMasternodeSnapshot {
         }),
         platform: Some(PlatformKeySnapshot {
             owner_key_hash: Some([1u8; 20]),
+            payout_script: Some(CoreScript::new_p2pkh([6; 20]).to_bytes()),
             payout_key_hash: Some([6u8; 20]),
             operator_payout_key_hash: Some([7u8; 20]),
             owner_identity_balance: Some(123_456_789_000),
@@ -47,6 +51,28 @@ fn snapshot_json_round_trips() {
         let encoded = snapshot_to_json(&snapshot);
         assert_eq!(snapshot_from_json(&encoded), snapshot);
     }
+}
+
+#[test]
+fn should_not_infer_a_payout_script_from_a_legacy_untyped_hash() {
+    let mut row = tracked();
+    row.snapshot.registration.as_mut().unwrap().payout_script =
+        CoreScript::new_p2sh([6; 20]).to_bytes();
+    let mut json: Value = serde_json::from_str(&snapshot_to_json(&row.snapshot)).unwrap();
+    json["platform"]
+        .as_object_mut()
+        .unwrap()
+        .remove("payoutScript");
+    row.snapshot = snapshot_from_json(&json.to_string());
+    let platform = row.snapshot.platform.as_ref().unwrap();
+    assert!(platform.owner_identity_balance.is_some());
+    assert_eq!(platform.payout_key_hash, Some([6; 20]));
+    assert_eq!(platform.payout_script, None);
+    assert_eq!(row.record(None).payout_script, None);
+    assert_eq!(
+        snapshot_from_json(&snapshot_to_json(&row.snapshot)),
+        row.snapshot
+    );
 }
 
 #[test]
@@ -303,7 +329,10 @@ fn record_prefers_live_list_then_snapshot_then_registration() {
     assert_eq!(record.platform_http_port, Some(1443));
     assert_eq!(record.source, MasternodeSource::Tracked);
     assert_eq!(record.label.as_deref(), Some("my node"));
-    assert_eq!(record.payout_script, Some(p2pkh_script(&[6u8; 20])));
+    assert_eq!(
+        record.payout_script,
+        Some(CoreScript::new_p2pkh([6; 20]).to_bytes())
+    );
     assert_eq!(record.owner_key_hash, Some([1u8; 20]));
     assert!(record.has_registration);
     assert_eq!(record.registration_height, 1000);
@@ -458,4 +487,176 @@ fn registration_details_lift_from_a_core_v24_proregtx() {
         Some("68.67.122.237:20001")
     );
     assert_eq!(details.platform_http_port, Some(1443));
+}
+
+fn payout_identity(ids: impl IntoIterator<Item = u32>, enabled: &[u32]) -> Identity {
+    let mut identity = bare_identity(identifier(7));
+    for id in ids {
+        identity.public_keys_mut().insert(
+            id,
+            IdentityPublicKeyV0 {
+                id,
+                purpose: Purpose::TRANSFER,
+                security_level: SecurityLevel::CRITICAL,
+                contract_bounds: None,
+                key_type: KeyType::ECDSA_HASH160,
+                read_only: true,
+                data: BinaryData::new(vec![id as u8; 20]),
+                disabled_at: (!enabled.contains(&id)).then_some(1),
+            }
+            .into(),
+        );
+    }
+    identity
+}
+
+#[test]
+fn should_keep_an_explicit_payout_key_outside_the_default_withdrawal_window() {
+    let mut row = tracked();
+    let identity = payout_identity([0, 2, 3, 4, 5, 6, 7], &[0]);
+    let platform = row.snapshot.platform.as_mut().unwrap();
+    platform.update_owner(&identity);
+    platform.update_operator(&identity);
+    assert_eq!(platform.payout_script, None);
+    assert_eq!(platform.payout_key_hash, Some([0; 20]));
+    assert_eq!(platform.operator_payout_key_hash, Some([0; 20]));
+    assert_eq!(row.key_reference().payout_key_hash, Some([0; 20]));
+    assert_eq!(row.record(None).payout_script, None);
+}
+
+#[test]
+fn should_select_the_highest_numeric_transfer_id_for_signing() {
+    let identity = payout_identity([255, 256], &[255, 256]);
+    let mut platform = PlatformKeySnapshot::default();
+    platform.update_owner(&identity);
+    assert_eq!(platform.payout_key_hash, Some([0; 20]));
+    assert_eq!(
+        platform.payout_script,
+        Some(CoreScript::new_p2pkh([255; 20]).to_bytes())
+    );
+}
+
+#[test]
+fn should_refresh_payout_hashes_from_only_the_active_p2pkh_key() {
+    let mut row = tracked();
+    let platform = row.snapshot.platform.as_mut().unwrap();
+    let mut identity = payout_identity(1..=3, &[2]);
+    platform.update_owner(&identity);
+    platform.update_operator(&identity);
+    assert_eq!(platform.payout_key_hash, Some([2; 20]));
+    assert_eq!(platform.operator_payout_key_hash, Some([2; 20]));
+
+    identity
+        .public_keys_mut()
+        .get_mut(&2)
+        .unwrap()
+        .set_key_type(KeyType::BIP13_SCRIPT_HASH);
+    platform.update_owner(&identity);
+    platform.update_operator(&identity);
+    assert_eq!(platform.payout_key_hash, None);
+    assert_eq!(platform.operator_payout_key_hash, None);
+    assert_eq!(row.key_reference().payout_key_hash, None);
+    let payout = CoreScript::new_p2sh([2; 20]).to_bytes();
+    assert_eq!(row.record(None).payout_script.as_ref(), Some(&payout));
+    row.snapshot.registration.as_mut().unwrap().payout_script =
+        CoreScript::new_p2sh([4; 20]).to_bytes();
+    assert_eq!(row.record(None).payout_script.as_ref(), Some(&payout));
+    row.snapshot.registration = None;
+    row.snapshot = snapshot_from_json(&snapshot_to_json(&row.snapshot));
+    assert_eq!(row.record(None).payout_script, Some(payout));
+}
+
+#[test]
+fn should_stop_showing_the_registration_payout_after_an_owner_fetch_without_a_payout() {
+    let mut row = tracked();
+    let old = CoreScript::new_p2sh([4; 20]).to_bytes();
+    row.snapshot.registration.as_mut().unwrap().payout_script = old.clone();
+    row.snapshot.platform = Some(PlatformKeySnapshot::default());
+    assert_eq!(row.record(None).payout_script, Some(old));
+    row.snapshot
+        .platform
+        .as_mut()
+        .unwrap()
+        .update_owner(&bare_identity(identifier(7)));
+    assert_eq!(row.record(None).payout_script, None);
+}
+
+async fn tracked_owner_withdrawal_error(
+    payout_type: KeyType,
+    registration_script: Option<Vec<u8>>,
+) -> PlatformWalletError {
+    let secret = [0x42; 32];
+    let owner = RawSecretCoreSigner::from_bytes(&secret)
+        .unwrap()
+        .public_key_hash160();
+    let mut row = tracked();
+    let hash = row.pro_tx_hash;
+    let platform = row.snapshot.platform.as_mut().unwrap();
+    let payout = [6; 20];
+    match registration_script {
+        Some(script) => row.snapshot.registration.as_mut().unwrap().payout_script = script,
+        None => row.snapshot.registration = None,
+    }
+
+    let mut identity = bare_identity(Identifier::from(hash));
+    for (id, purpose, key_type, data) in [
+        (0, Purpose::OWNER, KeyType::ECDSA_HASH160, owner),
+        (1, Purpose::TRANSFER, payout_type, payout),
+    ] {
+        identity.public_keys_mut().insert(
+            id,
+            IdentityPublicKeyV0 {
+                id,
+                purpose,
+                security_level: SecurityLevel::CRITICAL,
+                contract_bounds: None,
+                key_type,
+                read_only: true,
+                data: BinaryData::new(data.to_vec()),
+                disabled_at: None,
+            }
+            .into(),
+        );
+    }
+    platform.update_owner(&identity);
+    let mut sdk = mock_testnet();
+    sdk.mock()
+        .expect_fetch::<Identity, Identifier>(identity.id(), Some(identity))
+        .await
+        .unwrap();
+    let (manager, _) = test_platform_wallet_manager_on(sdk, Arc::new(NoopTestPersister)).await;
+    let service = manager.tracked_masternodes_service();
+    service.registry.rows.write().unwrap().insert(hash, row);
+    let error = service
+        .withdraw(&hash, 1_000_000, MasternodeKeyRole::Owner, &secret, None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
+    error
+}
+
+#[tokio::test]
+async fn should_check_the_registered_payout_even_when_the_tracked_platform_cache_disagrees() {
+    let payout = CoreScript::new_p2sh([6; 20]).to_bytes();
+    let error = tracked_owner_withdrawal_error(KeyType::ECDSA_HASH160, Some(payout)).await;
+    assert_matches!(error.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
+        if message.contains("different script"));
+}
+
+#[tokio::test]
+async fn should_request_a_nonce_for_a_matching_tracked_p2sh_payout() {
+    let payout = CoreScript::new_p2sh([6; 20]).to_bytes();
+    let error = tracked_owner_withdrawal_error(KeyType::BIP13_SCRIPT_HASH, Some(payout)).await;
+    // The mock has no nonce response. Reaching the request means the guard passed.
+    assert_matches!(error.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
+        if message.contains("GetIdentityNonce"));
+}
+
+#[tokio::test]
+async fn should_refuse_a_tracked_owner_withdrawal_without_a_registered_payout() {
+    for script in [None, Some(Vec::new())] {
+        let error = tracked_owner_withdrawal_error(KeyType::BIP13_SCRIPT_HASH, script).await;
+        assert_matches!(error.dispatched_source(), PlatformWalletError::InvalidParameter(message)
+            if message.contains("registered payout script"));
+    }
 }

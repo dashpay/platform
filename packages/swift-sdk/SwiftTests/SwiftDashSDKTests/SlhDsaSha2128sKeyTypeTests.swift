@@ -331,20 +331,21 @@ final class SlhDsaSha2128sKeyTypeTests: XCTestCase {
 
     /// Rust decides which identity key types a stored private key signs. A
     /// stored row of any other type (BLS, BIP13 script hash, EdDSA, ML-KEM,
-    /// ML-KEM-768 ECDH P-384, ECDSA P-384) is neither reported signable nor
+    /// ML-KEM-768 ECDH P-384) is neither reported signable nor
     /// signed, whichever type the request names; a stored row of a type Rust
-    /// signs (ML-DSA-65 ECDSA P-384 among them) preflights as signable. A
+    /// signs (ECDSA P-384 and ML-DSA-65 ECDSA P-384 among them) preflights
+    /// as signable. A
     /// byte that names no key type is refused, and the platform-address tag
     /// is not taken for an identity key type: it reaches the platform-address
     /// branch.
     func testSignerRefusesStoredKeysOfExactlyTheTypesRustDoesNotSign() throws {
         let refused: [KeyType] = [
-            .bls12_381, .bip13ScriptHash, .eddsa25519Hash160, .mlKem768, .mlKem1024, .ecdsaP384,
+            .bls12_381, .bip13ScriptHash, .eddsa25519Hash160, .mlKem768, .mlKem1024,
             .mlKem768EcdhP384,
         ]
         let signed: [KeyType] = [
             .ecdsaSecp256k1, .ecdsaHash160, .mlDsa65, .slhDsaSha2128s, .mlDsa65Hash256, .mlDsa44,
-            .mlDsa65EcdsaP384,
+            .ecdsaP384, .mlDsa65EcdsaP384,
         ]
         XCTAssertEqual(Set(refused + signed), Set(KeyType.allCases), "every key type is placed")
 

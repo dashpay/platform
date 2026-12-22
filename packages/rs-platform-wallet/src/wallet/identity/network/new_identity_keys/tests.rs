@@ -288,7 +288,7 @@ async fn should_return_the_keys_of_the_version_the_network_proves() {
             .iter()
             .map(|key| key.key.key_type())
             .collect::<Vec<_>>(),
-        vec![KeyType::ML_KEM_768_ECDH_P384, KeyType::ML_DSA_65_ECDSA_P384]
+        vec![KeyType::ML_KEM_768_ECDH_P384, KeyType::ECDSA_P384]
     );
 
     let sdk = sdk_at(latest(), before_post_quantum_keys());
@@ -620,14 +620,14 @@ fn should_not_price_the_classical_dashpay_pair_where_the_network_has_key_exchang
 
 /// The funding minimum hosts quote for a new identity at the latest protocol version, pinned:
 /// the six keys a new identity registers there (the composite MASTER, the ML-DSA-44 HIGH, the
-/// two type 5 CRITICAL keys, and the two keys for key exchanges), whatever the seed and with
+/// two type 5 CRITICAL keys, and the two keys for key exchanges, the second a 49 byte P-384 key), whatever the seed and with
 /// or without `include_dashpay_keys`, in credits and in the whole duffs a host asks a lock to
 /// hold (rounded up). A fee or key set change that moves it fails here, so the figure the
 /// hosts show moves with it.
 #[test]
 fn should_pin_the_funding_minimum_of_the_six_keys_at_the_latest_protocol_version() {
-    const SIX_KEYS_FUNDING_MINIMUM_CREDITS: Credits = 696_738_640;
-    const SIX_KEYS_FUNDING_MINIMUM_DUFFS: u64 = 696_739;
+    const SIX_KEYS_FUNDING_MINIMUM_CREDITS: Credits = 601_350_070;
+    const SIX_KEYS_FUNDING_MINIMUM_DUFFS: u64 = 601_351;
 
     let version = latest();
     let keys = new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, version).expect("keys");
@@ -674,9 +674,9 @@ fn should_pin_the_funding_minimum_of_the_six_keys_at_the_latest_protocol_version
             ),
             (
                 5,
-                KeyType::ML_DSA_65_ECDSA_P384,
+                KeyType::ECDSA_P384,
                 Purpose::AUTHENTICATION,
-                SecurityLevel::HIGH
+                SecurityLevel::MEDIUM
             ),
         ],
         "the six keys at protocol version {version}"

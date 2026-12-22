@@ -298,9 +298,11 @@ enum DashSdkPlatformMarshal {
         ] as [String: Any]
     }
 
+    /// `TrackedAssetLockSnapshot`; the SDK's wire-order txid is written in
+    /// display order (`DashSdkMarshal.displayHex`).
     static func trackedAssetLock(_ lock: PlatformWalletManager.TrackedAssetLockSnapshot) -> [String: Any] {
         [
-            "outpointTxid": DashSdkMarshal.hex(lock.outpointTxid),
+            "outpointTxid": DashSdkMarshal.displayHex(lock.outpointTxid),
             "outpointVout": NSNumber(value: lock.outpointVout),
             "lockType": NSNumber(value: lock.lockType),
             "status": NSNumber(value: lock.status),

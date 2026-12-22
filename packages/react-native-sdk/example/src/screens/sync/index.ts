@@ -48,7 +48,7 @@ export const screens: readonly ScreenEntry[] = [
     tab: 'identities',
     section: 'Masternodes',
     key: 'masternodes',
-    title: 'Masternodes (iOS)',
+    title: 'Masternodes',
     Component: MasternodesScreen,
   },
   {

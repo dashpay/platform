@@ -118,6 +118,13 @@ export const cases: ForwardCase[] = [
   forward('lastPlatformAddressSyncEvent', [M], 'lastPlatformAddressSyncEvent', [M], platformEvent),
   forward('lastPlatformAddressSyncEvent', [M], 'lastPlatformAddressSyncEvent', [M], null, 'before the first pass'),
 
+  // State transition watch
+  forward('isStateTransitionWatchRunning', [M], 'isStateTransitionWatchRunning', [M], true),
+  forward('isStateTransitionWatchStreaming', [M], 'isStateTransitionWatchStreaming', [M], false),
+  forward('setStreamPlatformAddresses', [M, true], 'setStreamPlatformAddresses', [M, true], undefined, 'on'),
+  forward('setStreamPlatformAddresses', [M, false], 'setStreamPlatformAddresses', [M, false], undefined, 'off'),
+  forward('streamsPlatformAddresses', [M], 'streamsPlatformAddresses', [M], false),
+
   // DashPay sync status
   forward('isDashPaySyncRunning', [M], 'isDashPaySyncRunning', [M], true),
   forward('isDashPaySyncing', [M], 'isDashPaySyncing', [M], false),
