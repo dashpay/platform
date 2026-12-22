@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses},
     test_support::{prelude::*, test_platform_wallet_manager_on, NoopTestPersister},
+    BlockTime,
 };
 use dash_sdk::{
     dapi_client::{transport::TransportError, DapiClientError},
@@ -53,17 +54,28 @@ fn wait_timeout() -> dash_sdk::Error {
     dash_sdk::Error::TimeoutReached(Duration::from_secs(80), "waiting".to_string())
 }
 
-fn proved_balance(balance: Option<u64>) -> StateTransitionProofResult {
-    StateTransitionProofResult::VerifiedPartialIdentity(PartialIdentity {
+/// The block a result proof is answered at.
+fn proving_block() -> ResponseMetadata {
+    ResponseMetadata {
+        height: 1234,
+        core_chain_locked_height: 42,
+        time_ms: 1_700_000_000_000,
+        ..Default::default()
+    }
+}
+
+fn proved_balance(balance: Option<u64>) -> (StateTransitionProofResult, ResponseMetadata) {
+    let result = StateTransitionProofResult::VerifiedPartialIdentity(PartialIdentity {
         id: Identifier::from(WITHDRAWN_FROM),
         loaded_public_keys: Default::default(),
         balance,
         revision: None,
         not_found_public_keys: Default::default(),
-    })
+    });
+    (result, proving_block())
 }
 
-fn is_unconfirmed(settled: &WalletResult<u64>) -> bool {
+fn is_unconfirmed(settled: &WalletResult<WithdrawalOutcome>) -> bool {
     matches!(
         settled,
         Err(PlatformWalletError::MasternodeWithdrawalUnconfirmed {
@@ -163,7 +175,13 @@ async fn should_return_a_masternode_withdrawal_s_proved_balance() {
             || std::future::ready(Ok(proved_balance(Some(7)))),
         )
         .await;
-        assert_matches!(settled, Ok(7));
+        assert_eq!(
+            settled.ok(),
+            Some(WithdrawalOutcome {
+                remaining_credits: 7,
+                proved_at: BlockTime::new(1234, 42, 1_700_000_000_000),
+            })
+        );
     }
     let settled = settle_masternode_withdrawal(
         Identifier::from(WITHDRAWN_FROM),
@@ -464,7 +482,7 @@ async fn should_refuse_a_withdrawal_key_platform_would_refuse() {
     };
     // Every refusal here happens before dispatch: assert that class, then
     // judge the error it wraps.
-    fn refused(result: &WalletResult<u64>) -> Option<&PlatformWalletError> {
+    fn refused(result: &WalletResult<WithdrawalOutcome>) -> Option<&PlatformWalletError> {
         let error = result.as_ref().err()?;
         assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
         assert_matches!(error, PlatformWalletError::RefusedBeforeDispatch { .. });
