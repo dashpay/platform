@@ -142,9 +142,13 @@ impl Load {
             let Some(height) = found["blockheight"].as_u64() else {
                 continue;
             };
-            let header = self.ask(&self.nodes[0], "header", json!({}))?;
-            let locked = header["header"]["core_chain_locked_height"].as_u64();
-            if locked.is_some_and(|locked| locked >= height) {
+            let mut every = true;
+            for node in &self.nodes {
+                let header = self.ask(node, "header", json!({}))?;
+                let locked = header["header"]["core_chain_locked_height"].as_u64();
+                every &= locked.is_some_and(|locked| locked >= height);
+            }
+            if every {
                 return Ok(AssetLockProof::Chain(ChainAssetLockProof {
                     core_chain_locked_height: u32::try_from(height)?,
                     out_point: OutPoint::new(sent, 0),

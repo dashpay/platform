@@ -4,6 +4,7 @@
 
 pub mod live;
 mod parts;
+mod snapshots;
 mod socket;
 mod tenderdash;
 

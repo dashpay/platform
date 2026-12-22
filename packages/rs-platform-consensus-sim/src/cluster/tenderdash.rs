@@ -30,6 +30,8 @@ pub(super) struct Setup<'a> {
     /// The port of its application.
     pub(super) app_port: u16,
     pub(super) rpc_port: u16,
+    /// Whether to start from a snapshot.
+    pub(super) state_sync: bool,
 }
 
 /// A running Tenderdash, which is killed when this goes.
@@ -181,13 +183,19 @@ flush-throttle-timeout = "10ms"
 peer-gossip-sleep-duration = "10ms"
 peer-query-maj23-sleep-duration = "500ms"
 
+[statesync]
+enable = {}
+use-p2p = true
+discovery-time = "5s"
+
 [tx-index]
 indexer = ["null"]
 "#,
         setup.app_port,
         setup.rpc_port,
         setup.address.port,
-        peers.join(",")
+        peers.join(","),
+        setup.state_sync,
     );
     fs::write(config.join("config.toml"), settings).map_err(failed)?;
     let log = File::options()

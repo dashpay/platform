@@ -10,8 +10,8 @@ use platform_consensus::machine::Config;
 use platform_consensus::proto::abci::ResponseCheckTx;
 use platform_consensus::{Bls, ConsensusParams, Time, SECOND};
 use platform_consensus_node::{
-    start, Chain, Checker, Genesis, GossipSettings, MempoolSettings, NoSnapshots, NodeHandle,
-    RuntimeParts, Validator,
+    start, Chain, Checker, Genesis, GossipSettings, MemoryLogs, MempoolSettings, NodeHandle,
+    RuntimeParts, StateSyncSettings, Validator,
 };
 use platform_consensus_p2p::{
     NodeAddress, NodeInfo, NodeKey, PeerSettings, RouterSettings, P2P_VERSION,
@@ -23,6 +23,7 @@ use tokio::task::JoinHandle;
 use super::parts::{
     check_signatures, lock, Committed, Disk, Disks, Fate, Signed, Signer, SimulatedApp,
 };
+use super::snapshots::{Quorums, Snapshots};
 use super::socket::serve;
 use super::tenderdash::{run, Setup, Tenderdash};
 use crate::world::{genesis_params, App, World};
@@ -45,6 +46,17 @@ pub struct LiveSettings {
     pub program: PathBuf,
     /// Where Tenderdash nodes keep their files.
     pub directory: PathBuf,
+    /// How a node starts that has no blocks yet when others do.
+    pub late_start: LateStart,
+}
+
+/// How a node starts that has no blocks yet when others do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LateStart {
+    /// From the first block.
+    Blocks,
+    /// From a snapshot. The first node of the network gives wrong ones.
+    Snapshot,
 }
 
 struct Member {
@@ -147,6 +159,13 @@ impl LiveNetwork {
         })
     }
 
+    /// Forgets a node's blocks and state, but not what its application has.
+    pub fn forget_blocks(&mut self, index: usize) {
+        let disk = &mut self.members[index].disk;
+        disk.database = Arc::default();
+        disk.logs = MemoryLogs::default();
+    }
+
     /// Starts a node where it stopped.
     pub async fn start(&mut self, index: usize) -> Result<(), String> {
         if self.members[index].is_tenderdash {
@@ -177,10 +196,15 @@ impl LiveNetwork {
         let peers = peers.enumerate().filter(|(other, _)| *other != index);
         let peers = peers.map(|(_, address)| address).collect();
         let failed = |error: io::Error| error.to_string();
+        let has_blocks = !lock(&self.committed).is_empty();
         // The application outlives the program, as Drive would.
         self.members[index].life += 1;
         let app = self.application(index, &Fate::default());
-        let app_port = serve(Box::new(app)).map_err(failed)?;
+        let snapshots = Snapshots {
+            disk: self.members[index].disk.app.clone(),
+            lies: false,
+        };
+        let app_port = serve(Box::new(app), snapshots).map_err(failed)?;
         let rpc = TcpListener::bind("127.0.0.1:0").await.map_err(failed)?;
         let rpc_port = rpc.local_addr().map_err(failed)?.port();
         drop(rpc);
@@ -197,6 +221,7 @@ impl LiveNetwork {
             quorums: world.quorums().map(Arc::as_ref).collect(),
             app_port,
             rpc_port,
+            state_sync: self.settings.late_start == LateStart::Snapshot && has_blocks,
         })?;
         drop(world);
         self.members[index].running = Some(Running::Tenderdash(running));
@@ -209,6 +234,7 @@ impl LiveNetwork {
             .iter()
             .map(|member| member.address.clone())
             .collect();
+        let has_blocks = !lock(&self.committed).is_empty();
         self.members[index].life += 1;
         let fate = Fate::default();
         let app = self.application(index, &fate);
@@ -243,6 +269,14 @@ impl LiveNetwork {
             guard,
         };
         let validator = Some((validator, Box::new(signer()) as Box<_>));
+        let state_sync =
+            (self.settings.late_start == LateStart::Snapshot && has_blocks).then(|| {
+                StateSyncSettings {
+                    discovery: Duration::from_secs(1),
+                    answer_time: Duration::from_secs(1),
+                    ..StateSyncSettings::new(Arc::new(Quorums(self.world.clone())))
+                }
+            });
         let listener = TcpListener::bind(("127.0.0.1", member.address.port))
             .await
             .map_err(|error| error.to_string())?;
@@ -287,7 +321,11 @@ impl LiveNetwork {
             validator,
             mempool: MempoolSettings::default(),
             checker: Arc::new(AcceptAll),
-            snapshots: Arc::new(NoSnapshots),
+            snapshots: Arc::new(Snapshots {
+                disk: disk.app.clone(),
+                lies: index == 0,
+            }),
+            state_sync,
             bls: Arc::new(Bls),
         };
         let (handle, running) = start(parts, Some(listener)).map_err(|error| error.to_string())?;
@@ -308,7 +346,7 @@ impl LiveNetwork {
         task.await.map_err(|error| error.to_string())??;
         if crash {
             member.disk.database.crash(0);
-            platform_consensus_node::MemoryLogs::crash(&member.disk.logs, 0);
+            MemoryLogs::crash(&member.disk.logs, 0);
         }
         Ok(())
     }

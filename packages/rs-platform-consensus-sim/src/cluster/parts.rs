@@ -8,10 +8,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use platform_consensus::proto::abci::response_process_proposal::ProposalStatus;
 use platform_consensus::proto::abci::response_verify_vote_extension::VerifyStatus;
 use platform_consensus::proto::abci::{
-    ExecTxResult, RequestExtendVote, RequestFinalizeBlock, RequestInitChain,
-    RequestPrepareProposal, RequestProcessProposal, RequestVerifyVoteExtension, ResponseExtendVote,
-    ResponseFinalizeBlock, ResponseInitChain, ResponsePrepareProposal, ResponseProcessProposal,
-    ResponseVerifyVoteExtension,
+    ExecTxResult, RequestApplySnapshotChunk, RequestExtendVote, RequestFinalizeBlock,
+    RequestInitChain, RequestOfferSnapshot, RequestPrepareProposal, RequestProcessProposal,
+    RequestVerifyVoteExtension, ResponseApplySnapshotChunk, ResponseExtendVote,
+    ResponseFinalizeBlock, ResponseInitChain, ResponseOfferSnapshot, ResponsePrepareProposal,
+    ResponseProcessProposal, ResponseVerifyVoteExtension,
 };
 use platform_consensus::{BlockId, Proposal, Time, Vote, VoteType};
 use platform_consensus_node::{
@@ -22,6 +23,7 @@ use platform_consensus_safety::{
     QuorumSigner, Record, RecordStep, RecordStore, SignerError, SigningRequest,
 };
 
+use super::snapshots::{self, Restoring};
 use crate::mutate::Random;
 use crate::world::{App, World};
 
@@ -87,6 +89,18 @@ pub struct Disk {
 pub struct AppDisk {
     pub height: i64,
     pub app_hash: Vec<u8>,
+    /// The state after each height that it committed or restored.
+    pub past: Vec<(i64, Vec<u8>)>,
+    /// The snapshot that it restores.
+    pub restoring: Option<Restoring>,
+}
+
+impl AppDisk {
+    pub(super) fn commit(&mut self, height: i64, app_hash: Vec<u8>) {
+        self.past.push((height, app_hash.clone()));
+        self.height = height;
+        self.app_hash = app_hash;
+    }
 }
 
 impl Disk {
@@ -370,6 +384,22 @@ impl Application for SimulatedApp {
         self.fate.run(|| self.app.verify(&request))
     }
 
+    fn offer_snapshot(
+        &mut self,
+        request: RequestOfferSnapshot,
+    ) -> Result<ResponseOfferSnapshot, String> {
+        self.fate
+            .run(|| snapshots::offer(&mut lock(&self.disk), &request))
+    }
+
+    fn apply_snapshot_chunk(
+        &mut self,
+        request: RequestApplySnapshotChunk,
+    ) -> Result<ResponseApplySnapshotChunk, String> {
+        self.fate
+            .run(|| snapshots::apply(&mut lock(&self.disk), &request))
+    }
+
     fn finalize_block(
         &mut self,
         request: RequestFinalizeBlock,
@@ -382,7 +412,7 @@ impl Application for SimulatedApp {
         }
         self.fate.run(|| {
             lock(&self.committed).push((height, hash));
-            *lock(&self.disk) = AppDisk { height, app_hash };
+            lock(&self.disk).commit(height, app_hash);
             self.app.finalize(&request)
         })
     }

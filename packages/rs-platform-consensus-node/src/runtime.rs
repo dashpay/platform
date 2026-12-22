@@ -16,8 +16,9 @@ use platform_consensus_p2p::{
 };
 use platform_consensus_safety::QuorumSigner;
 use tokio::net::TcpListener;
+use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch, Notify};
-use tokio::time::{interval, MissedTickBehavior};
+use tokio::time::{interval, sleep, MissedTickBehavior};
 use tracing::{debug, info, warn};
 
 use crate::app::{Application, Genesis};
@@ -39,6 +40,7 @@ use crate::services::{
     address_channel, evidence_channel, run_addresses, run_evidence, run_transactions,
     transaction_channel, TransactionGate,
 };
+use crate::statesync::{StateSync, StateSyncSettings};
 use crate::store::Store;
 use crate::sync::{BlockSync, FetchedBlock, SyncState, SyncWire, BLOCK_CHANNEL};
 
@@ -99,6 +101,9 @@ pub struct RuntimeParts {
     pub checker: Arc<dyn Checker>,
     /// The application's snapshots, for peers.
     pub snapshots: Arc<dyn SnapshotSource>,
+    /// How to start in the middle of the chain when there are no blocks yet. Without this a node
+    /// fetches all blocks.
+    pub state_sync: Option<StateSyncSettings>,
     /// The signature scheme.
     pub bls: Arc<dyn SignatureScheme>,
 }
@@ -213,6 +218,7 @@ pub fn start(
         mempool,
         checker,
         snapshots,
+        state_sync,
         bls,
     } = parts;
     let mut builder = RouterBuilder::new(key, info, router);
@@ -225,22 +231,25 @@ pub fn start(
     let archive_events = builder.open(archive_channels(), 32);
     let router = builder.build();
 
-    let follower = Follower::open(app, database.clone(), bls.clone(), &genesis)?;
-    let store = follower.store().clone();
+    let origin = Origin::find(app, database.clone(), bls.clone(), &genesis, state_sync)?;
+    let store = Store::new(database.clone());
+    let last_height = match &origin {
+        Origin::Blocks(follower) => follower.chain().last_height,
+        Origin::Middle { .. } => 0,
+    };
     let inbox = Arc::new(Inbox::default());
-    let mempool = Mempool::new(mempool, follower.chain().last_height);
+    let mempool = Mempool::new(mempool, last_height);
     let transactions = TransactionGate::new(mempool.clone(), checker, inbox.clone());
     let (view_sender, view) = watch::channel(None);
-    let (height_sender, height) = watch::channel(follower.chain().last_height);
+    let (height_sender, height) = watch::channel(last_height);
     let stopwatch = Stopwatch(Instant::now());
     let own = validator
         .as_ref()
         .map(|(validator, _)| validator.pro_tx_hash);
 
-    let next = Some(follower.chain().next_height());
     let blocks = Arc::new(Mutex::new(BlockSync::new(
         store.clone(),
-        next,
+        None,
         stopwatch.now(),
     )));
     let handle = NodeHandle {
@@ -262,7 +271,9 @@ pub fn start(
         snapshots,
         bls: bls.clone(),
     };
-    let archive_task = run_archive(archive, archive_events);
+    let (own_start, start_events) = mpsc::channel(256);
+    let own_start = matches!(origin, Origin::Middle { .. }).then_some(own_start);
+    let archive_task = run_archive(archive, archive_events, own_start);
     let gossip = ConsensusTask {
         gossip: Gossip::new(gossip, own, store, rand::random()),
         height: 0,
@@ -281,12 +292,21 @@ pub fn start(
 
     let running = async move {
         let _closer = CloseOnDrop(inbox.clone());
+        let runtime = Handle::current();
         let (done, ended) = oneshot::channel();
         let engine = thread::Builder::new().name("consensus".to_string());
         engine
             .spawn(move || {
-                let result = catch_up(follower, &blocks, &inbox, &height_sender, stopwatch);
-                let result = result.and_then(|app| {
+                let place = (database.clone(), bls.clone());
+                let begun = origin.begin(&runtime, place, &genesis, start_events, &inbox);
+                let result = begun.and_then(|follower| {
+                    let Some(follower) = follower else {
+                        return Ok(());
+                    };
+                    let next = follower.chain().next_height();
+                    height_sender.send_replace(follower.chain().last_height);
+                    lock(&blocks).begin(next, stopwatch.now());
+                    let app = catch_up(follower, &blocks, &inbox, &height_sender, stopwatch)?;
                     let Some(app) = app else { return Ok(()) };
                     let (validator, signer) = validator.unzip();
                     let (node, outputs) = Node::open(Parts {
@@ -326,6 +346,102 @@ pub fn start(
         }
     };
     Ok((handle, running))
+}
+
+/// Where a node goes on.
+enum Origin {
+    /// After the blocks it has, or before the first one.
+    Blocks(Follower),
+    /// In the middle of the chain, whose state it has to find.
+    Middle {
+        app: Box<dyn Application>,
+        settings: StateSyncSettings,
+        /// The threshold that the chain's parameters set for votes.
+        threshold: Option<u64>,
+    },
+}
+
+type Place = (Arc<dyn Database>, Arc<dyn SignatureScheme>);
+
+impl Origin {
+    fn find(
+        mut app: Box<dyn Application>,
+        database: Arc<dyn Database>,
+        bls: Arc<dyn SignatureScheme>,
+        genesis: &Genesis,
+        settings: Option<StateSyncSettings>,
+    ) -> Result<Self, NodeError> {
+        let store = Store::new(database.clone());
+        let Some(settings) = settings else {
+            let follower = Follower::open(app, database, bls, genesis)?;
+            return Ok(Self::Blocks(follower));
+        };
+        let has_state = store.state(bls.as_ref()).map_err(failed)?.is_some();
+        if !has_state && app.info().map_err(failed)?.height > 0 {
+            return Ok(Self::Middle {
+                app,
+                settings,
+                threshold: genesis.params.voting_power_threshold,
+            });
+        }
+        let follower = Follower::open(app, database, bls, genesis)?;
+        let chain = follower.chain().clone();
+        if chain.last_height > 0 || store.range().map_err(failed)?.is_some() {
+            return Ok(Self::Blocks(follower));
+        }
+        Ok(Self::Middle {
+            app: follower.into_app(),
+            settings,
+            threshold: chain.params.voting_power_threshold,
+        })
+    }
+
+    /// Finds the state to go on from. Gives nothing when the node is to stop.
+    fn begin(
+        self,
+        runtime: &Handle,
+        (database, bls): Place,
+        genesis: &Genesis,
+        mut events: mpsc::Receiver<Event>,
+        inbox: &Inbox,
+    ) -> Result<Option<Follower>, NodeError> {
+        let (mut app, settings, threshold) = match self {
+            Self::Blocks(follower) => return Ok(Some(follower)),
+            Self::Middle {
+                app,
+                settings,
+                threshold,
+            } => (app, settings, threshold),
+        };
+        let store = Store::new(database.clone());
+        let begun = async {
+            let events = &mut events;
+            let mut sync =
+                StateSync::new(&settings, genesis, &store, bls.as_ref(), threshold, events);
+            if app.info().map_err(failed)?.height > 0 {
+                return sync.adopt(app.as_mut()).await;
+            }
+            if !sync.restore(app.as_mut()).await? {
+                warn!("no peer has a snapshot, so this node fetches all blocks");
+            }
+            Ok(())
+        };
+        let closed = async {
+            while !inbox.is_closed() {
+                sleep(Duration::from_millis(100)).await;
+            }
+        };
+        let is_done = runtime.block_on(async {
+            tokio::select! {
+                result = begun => result.map(|()| true),
+                () = closed => Ok(false),
+            }
+        })?;
+        if !is_done {
+            return Ok(None);
+        }
+        Follower::open(app, database, bls, genesis).map(Some)
+    }
 }
 
 /// Applies the blocks that peers have until there are no more. Gives the application back, or

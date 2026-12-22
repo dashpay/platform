@@ -3,11 +3,16 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use platform_consensus_sim::cluster::live::{LiveNetwork, LiveSettings};
+use platform_consensus_sim::cluster::live::{LateStart, LiveNetwork, LiveSettings};
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
-async fn network(validators: usize, others: usize, consensus_version: i32) -> LiveNetwork {
+async fn network(
+    validators: usize,
+    others: usize,
+    consensus_version: i32,
+    late_start: LateStart,
+) -> LiveNetwork {
     let settings = LiveSettings {
         seed: 7,
         validators,
@@ -16,13 +21,14 @@ async fn network(validators: usize, others: usize, consensus_version: i32) -> Li
         tenderdash: 0,
         program: PathBuf::new(),
         directory: PathBuf::new(),
+        late_start,
     };
     LiveNetwork::new(settings).await.expect("a network")
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn should_decide_blocks_and_let_a_late_node_catch_up() {
-    let mut network = network(5, 1, 1).await;
+    let mut network = network(5, 1, 1, LateStart::Blocks).await;
     for index in 0..5 {
         network.start(index).await.expect("the node starts");
     }
@@ -59,7 +65,7 @@ async fn should_decide_blocks_and_let_a_late_node_catch_up() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn should_go_on_while_nodes_crash_and_come_back() {
-    let mut network = network(5, 0, 2).await;
+    let mut network = network(5, 0, 2, LateStart::Blocks).await;
     for index in 0..5 {
         network.start(index).await.expect("the node starts");
     }
@@ -78,4 +84,34 @@ async fn should_go_on_while_nodes_crash_and_come_back() {
     }
     network.check().expect("one chain");
     assert_eq!(network.transactions(0).len(), 5);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_start_from_a_snapshot_or_from_what_the_application_has() {
+    let mut network = network(5, 1, 2, LateStart::Snapshot).await;
+    for index in 0..5 {
+        network.start(index).await.expect("the node starts");
+    }
+    network.reach(12, PATIENCE).await.expect("blocks");
+    network.start(5).await.expect("the node starts");
+    let height = network.height(1) + 5;
+    network.reach(height, PATIENCE).await.expect("blocks");
+    let blocks = network.node(5).expect("it runs").store().range();
+    let (first, _) = blocks.expect("no damage").expect("some blocks");
+    assert!(first > 1, "it fetched the first blocks");
+
+    // Its headers go back to the first one, for evidence.
+    let store = network.node(5).expect("it runs").store().clone();
+    assert!(store.meta(1).expect("no damage").is_some());
+    assert!(store.block(1).expect("no damage").is_none());
+
+    // It loses its blocks and its state, but the application goes on.
+    network.stop(5, false).await.expect("the node stops");
+    network.forget_blocks(5);
+    let height = network.height(1) + 5;
+    network.reach(height, PATIENCE).await.expect("blocks");
+    network.start(5).await.expect("the node starts");
+    let height = height + 5;
+    network.reach(height, PATIENCE).await.expect("blocks");
+    network.check().expect("one chain");
 }

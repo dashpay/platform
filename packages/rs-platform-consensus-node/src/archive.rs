@@ -209,13 +209,25 @@ async fn respond(archive: Archive, from: Peer, letter: Letter) {
     }
 }
 
-/// Answers peers that start from a snapshot.
+/// Answers peers that start from a snapshot. What else comes goes to this node's own start, for as
+/// long as that listens.
 pub(crate) async fn run_archive(
     archive: Archive,
     mut events: mpsc::Receiver<Event>,
+    mut own: Option<mpsc::Sender<Event>>,
 ) -> io::Result<()> {
     let room = Arc::new(Semaphore::new(MAX_REQUESTS));
     while let Some(event) = events.recv().await {
+        let is_for_peers =
+            matches!(&event, Event::Message { message, .. } if is_request(&message.body));
+        if !is_for_peers {
+            if let Some(listener) = &own {
+                if listener.send(event).await.is_err() {
+                    own = None;
+                }
+            }
+            continue;
+        }
         let Event::Message {
             from,
             message,
@@ -225,10 +237,6 @@ pub(crate) async fn run_archive(
         else {
             continue;
         };
-        // This node asked nobody, so there is no use for answers.
-        if !is_request(&message.body) {
-            continue;
-        }
         let Ok(permit) = room.clone().acquire_owned().await else {
             return Ok(());
         };

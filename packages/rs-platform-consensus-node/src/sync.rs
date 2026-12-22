@@ -422,6 +422,13 @@ impl BlockSync {
         SyncState::Behind
     }
 
+    /// Fetches the blocks from a height on.
+    pub fn begin(&mut self, next: i64, now: i64) {
+        self.next = Some(next);
+        self.advanced = now;
+        self.next_status = now;
+    }
+
     /// Stops fetching. Peers still get the blocks they ask for.
     pub fn stop(&mut self) {
         self.next = None;

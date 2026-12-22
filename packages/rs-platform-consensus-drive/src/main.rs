@@ -17,10 +17,10 @@ use drive_abci::rpc::core::DefaultCoreRPC;
 use platform_consensus::machine::Config;
 use platform_consensus::proto::abci::ResponseProcessProposal;
 use platform_consensus::{decode, Bls, Time, SECOND};
-use platform_consensus_drive::{DriveApplication, DriveChecker};
+use platform_consensus_drive::{CoreQuorums, DriveApplication, DriveChecker};
 use platform_consensus_node::{
     start, Application, FileLogs, Follower, Genesis, GossipSettings, MempoolSettings, NoSnapshots,
-    RocksDatabase, RuntimeParts, Validator,
+    QuorumSource, RocksDatabase, RuntimeParts, StateSyncSettings, Validator,
 };
 use platform_consensus_p2p::{
     NodeAddress, NodeInfo, NodeKey, PeerSettings, RouterSettings, P2P_VERSION,
@@ -73,6 +73,10 @@ struct NodeArguments {
     /// Where to listen for peers.
     #[arg(long)]
     listen: SocketAddr,
+    /// Starts a node that has no blocks with the state that Drive has, as after Tenderdash ran it,
+    /// or with a snapshot. Without this it fetches all blocks.
+    #[arg(long)]
+    state_sync: bool,
     /// Where to answer Tenderdash's RPC calls. This takes no credentials.
     #[arg(long)]
     rpc: Option<SocketAddr>,
@@ -137,6 +141,12 @@ impl Drive {
             core.password.clone(),
         )?);
         Ok(DriveChecker::new(self.platform.clone(), core))
+    }
+
+    fn quorums(&self) -> Result<Arc<dyn QuorumSource>, Box<dyn Error>> {
+        let core = &self.config.core.consensus_rpc;
+        let core = DefaultCoreRPC::open(&core.url(), core.username.clone(), core.password.clone())?;
+        Ok(Arc::new(CoreQuorums(Arc::new(core))))
     }
 
     fn signer(&self) -> io::Result<CoreSigner> {
@@ -323,6 +333,10 @@ async fn run_node(
         mempool: MempoolSettings::default(),
         checker: Arc::new(drive.checker()?),
         snapshots: Arc::new(NoSnapshots),
+        state_sync: node
+            .state_sync
+            .then(|| drive.quorums().map(StateSyncSettings::new))
+            .transpose()?,
         bls: Arc::new(Bls),
     };
     let listener = TcpListener::bind(node.listen).await?;

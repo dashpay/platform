@@ -1,0 +1,170 @@
+//! Headers that a quorum signed, for a node that does not follow the chain from its start.
+//!
+//! A peer can name any quorum, and a header says nothing about its members. So the quorum must be
+//! one that the node's own Dash Core knows, and its members are taken from there.
+
+use crate::block::{check_header, BlockId, Commit};
+use crate::chain::ChainState;
+use crate::crypto::SignatureScheme;
+use crate::digest;
+use crate::error::ConsensusError;
+use crate::evidence::GO_ZERO_TIME;
+use crate::params::ConsensusParams;
+use crate::proposer::PreviousBlock;
+use crate::proto::types as pb;
+use crate::validator_set::{Validator, ValidatorSet, VALIDATOR_POWER};
+
+/// A quorum as Dash Core knows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownQuorum {
+    /// The quorum's type, a Dash Core `LLMQType`.
+    pub quorum_type: u8,
+    /// The quorum, as Dash Core prints its hash.
+    pub quorum_hash: [u8; 32],
+    /// The key that its threshold signatures verify with.
+    pub threshold_public_key: Vec<u8>,
+    /// The members that take part, with their shares of the key where Dash Core knows them.
+    pub members: Vec<([u8; 32], Option<Vec<u8>>)>,
+}
+
+/// A header with its commit and the validators that made it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LightBlock {
+    /// The header.
+    pub header: pb::Header,
+    /// The block's ID.
+    pub id: BlockId,
+    /// The commit.
+    pub commit: Commit,
+    /// The validators.
+    pub validators: ValidatorSet,
+}
+
+fn check(matches: bool, what: &'static str) -> Result<(), ConsensusError> {
+    if matches {
+        Ok(())
+    } else {
+        Err(ConsensusError::Mismatch(what))
+    }
+}
+
+impl KnownQuorum {
+    /// The quorum as a set of validators.
+    fn validators(
+        &self,
+        bls: &dyn SignatureScheme,
+        threshold: Option<u64>,
+    ) -> Result<ValidatorSet, ConsensusError> {
+        let has_public_keys = self.members.iter().all(|(_, key)| key.is_some());
+        let mut validators: Vec<Validator> = self
+            .members
+            .iter()
+            .map(|(pro_tx_hash, key)| Validator {
+                pro_tx_hash: *pro_tx_hash,
+                public_key: key.clone().filter(|_| has_public_keys),
+                voting_power: VALIDATOR_POWER,
+                node_address: String::new(),
+            })
+            .collect();
+        validators.sort_unstable_by_key(|validator| validator.pro_tx_hash);
+        let set = ValidatorSet {
+            validators,
+            threshold_public_key: self.threshold_public_key.clone(),
+            quorum_hash: self.quorum_hash,
+            quorum_type: self.quorum_type,
+            voting_power_threshold: threshold.unwrap_or(0),
+            has_public_keys,
+        };
+        set.validate(bls)?;
+        Ok(set)
+    }
+}
+
+impl LightBlock {
+    /// The quorum a peer's light block names. Nothing about it is checked.
+    pub fn quorum_hash(light: &pb::LightBlock) -> Option<[u8; 32]> {
+        let commit = light.signed_header.as_ref()?.commit.as_ref()?;
+        commit.quorum_hash.as_slice().try_into().ok()
+    }
+
+    /// Checks a peer's light block of a height against the quorum it names.
+    pub fn verify(
+        bls: &dyn SignatureScheme,
+        chain_id: &str,
+        height: i64,
+        light: pb::LightBlock,
+        quorum: &KnownQuorum,
+        threshold: Option<u64>,
+    ) -> Result<Self, ConsensusError> {
+        let missing = |what| ConsensusError::malformed("light block", what);
+        let signed = light.signed_header.ok_or_else(|| missing("no header"))?;
+        let mut header = signed.header.ok_or_else(|| missing("no header"))?;
+        header.time.get_or_insert(GO_ZERO_TIME);
+        check_header(&header)?;
+        let commit = Commit::from_proto(&signed.commit.ok_or_else(|| missing("no commit"))?)?;
+        check(header.chain_id == chain_id, "chain ID")?;
+        check(header.height == height, "height")?;
+        let id = commit.block_id.clone();
+        check(id.hash == digest::header_hash(&header)?, "block hash")?;
+        check(id.state_id == digest::state_id_hash(&header), "state ID")?;
+
+        let validators = quorum.validators(bls, threshold)?;
+        check(
+            header.validators_hash == validators.hash(),
+            "validators hash",
+        )?;
+        validators.verify_commit(bls, chain_id, &id, height, &commit)?;
+        if validators.index_of(&header.proposer_pro_tx_hash).is_none() {
+            return Err(ConsensusError::UnknownProposer);
+        }
+        Ok(Self {
+            header,
+            id,
+            commit,
+            validators,
+        })
+    }
+
+    /// The state after this block, given the next one and the parameters that hold for it.
+    pub fn state(
+        &self,
+        next: &Self,
+        params: ConsensusParams,
+        initial_height: i64,
+    ) -> Result<ChainState, ConsensusError> {
+        check(next.header.height == self.header.height + 1, "height")?;
+        let last = BlockId::from_proto(next.header.last_block_id.as_ref())?;
+        check(last == self.id, "last block ID")?;
+        check(
+            self.header.next_validators_hash == next.header.validators_hash,
+            "next validators hash",
+        )?;
+        check(
+            next.header.consensus_hash == params.hash(),
+            "consensus hash",
+        )?;
+        let header = &self.header;
+        Ok(ChainState {
+            chain_id: header.chain_id.clone(),
+            initial_height,
+            last_height: header.height,
+            last_block_id: self.id.clone(),
+            last_block_time: header.time.unwrap_or(GO_ZERO_TIME),
+            last_core_chain_locked_height: header.core_chain_locked_height,
+            last_validators: self.validators.clone(),
+            validators: next.validators.clone(),
+            params,
+            last_app_hash: header.app_hash.clone(),
+            last_results_hash: header.results_hash.clone(),
+            previous: Some(PreviousBlock {
+                validators_hash: self.validators.hash(),
+                proposer: header
+                    .proposer_pro_tx_hash
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| ConsensusError::UnknownProposer)?,
+                round: self.commit.round,
+            }),
+        })
+    }
+}

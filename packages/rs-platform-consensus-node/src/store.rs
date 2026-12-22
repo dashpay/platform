@@ -5,7 +5,7 @@ use platform_consensus::machine::Decided;
 use platform_consensus::proto::abci::ResponseProcessProposal;
 use platform_consensus::proto::types as pb;
 use platform_consensus::{
-    Block, BlockId, ChainState, Commit, ConsensusParams, Part, PartSet, PreviousBlock,
+    Block, BlockId, ChainState, Commit, ConsensusParams, LightBlock, Part, PartSet, PreviousBlock,
     SignatureScheme, ValidatorSet,
 };
 use prost::Message;
@@ -34,6 +34,9 @@ pub struct BlockMeta {
     /// Whether the block holds a chain lock of Dash Core.
     #[prost(bool, tag = "6")]
     pub has_core_chain_lock: bool,
+    /// Whether the block itself is not here, because this node started later.
+    #[prost(bool, tag = "7")]
+    pub is_header: bool,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -103,6 +106,8 @@ fn part_key(height: i64, index: u32) -> Vec<u8> {
 const STATE: &[u8] = b"S";
 /// The key of the last block meta.
 const LAST: &[u8] = b"L";
+/// The first height a node that started in the middle of the chain has a block of.
+const FIRST: &[u8] = b"F";
 const META: u8 = b'm';
 const PART: u8 = b'p';
 /// The commit the next block holds, and the one this node saw itself.
@@ -141,7 +146,10 @@ impl Store {
             let bytes = bytes.ok_or_else(|| damaged("block", "an odd key"))?;
             Ok(u64::from_be_bytes(bytes) as i64)
         };
-        let first = self.database.scan(&[META], &[META + 1], 1)?;
+        // There can be headers below the first block, and there are when it is still to come.
+        let from = self.database.get(FIRST)?;
+        let from = from.unwrap_or_else(|| vec![META]);
+        let first = self.database.scan(&from, &[META + 1], 1)?;
         let Some((first, _)) = first.first() else {
             return Ok(None);
         };
@@ -162,6 +170,7 @@ impl Store {
             transactions: block.transactions.len() as i64,
             round: commit.round,
             has_core_chain_lock: block.core_chain_lock.is_some(),
+            is_header: false,
         };
         let mut batch: Batch = vec![
             Write::Put(key(META, height), meta.encode_to_vec()),
@@ -183,6 +192,37 @@ impl Store {
             ));
         }
         self.database.write(batch, true)
+    }
+
+    /// Stores a header with its commit and its validators, without the block.
+    pub fn save_light_block(&self, light: &LightBlock) -> io::Result<()> {
+        let height = light.header.height;
+        let meta = BlockMeta {
+            block_id: Some(light.id.to_proto()),
+            header: Some(light.header.clone()),
+            round: light.commit.round,
+            is_header: true,
+            ..BlockMeta::default()
+        };
+        let batch = vec![
+            Write::Put(key(META, height), meta.encode_to_vec()),
+            Write::Put(hash_key(&light.id.hash), key(META, height)),
+            Write::Put(key(COMMIT, height), light.commit.to_proto().encode_to_vec()),
+            Write::Put(
+                key(VALIDATORS, height),
+                light.validators.to_proto().encode_to_vec(),
+            ),
+        ];
+        self.database.write(batch, false)
+    }
+
+    /// Stores the state after a height whose block this node does not have, with the height's
+    /// commit. It is on disk when this returns.
+    pub fn begin_at(&self, state: &ChainState, commit: &Commit) -> io::Result<()> {
+        self.save_seen_commit(commit)?;
+        let first = Write::Put(FIRST.to_vec(), key(META, state.next_height()));
+        self.database.write(vec![first], true)?;
+        self.save_state(state)
     }
 
     /// What is kept of a block next to its parts.
@@ -212,7 +252,7 @@ impl Store {
 
     /// A block with its parts.
     pub fn block(&self, height: i64) -> io::Result<Option<(Arc<Block>, Arc<PartSet>)>> {
-        let Some(meta) = self.meta(height)? else {
+        let Some(meta) = self.meta(height)?.filter(|meta| !meta.is_header) else {
             return Ok(None);
         };
         let block_id = BlockId::from_proto(meta.block_id.as_ref())

@@ -81,6 +81,7 @@ pub async fn serve_recorded(
             mempool: MempoolSettings::default(),
             checker: Arc::new(AcceptNone),
             snapshots: Arc::new(NoSnapshots),
+            state_sync: None,
             bls: bls.clone(),
         },
         None,
@@ -226,13 +227,12 @@ pub fn questions(height: i64, block: &Value, has_index: bool) -> Vec<Value> {
                 ("tx_search", json!({"query": format!("tx.hash = '{hash}'")})),
             ]);
         }
-        let of_height = format!("tx.height = {height}");
-        let orders = ["asc", "desc"];
-        calls.extend(orders.map(|order| {
-            let query = json!({"query": of_height, "order_by": order, "per_page": 5});
-            ("tx_search", query)
-        }));
-        // Tenderdash answers a range of heights with one block over and over.
+        // Tenderdash repeats one result when several fit.
+        if transactions.is_some_and(|all| all.len() < 2) {
+            let of_height = format!("tx.height = {height}");
+            let query = json!({"query": of_height, "order_by": "asc", "per_page": 5});
+            calls.push(("tx_search", query));
+        }
         calls.push((
             "block_search",
             json!({"query": format!("block.height = {height}")}),

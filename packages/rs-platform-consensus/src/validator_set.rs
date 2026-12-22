@@ -274,7 +274,7 @@ impl ValidatorSet {
         Ok(())
     }
 
-    fn validate(&self, bls: &dyn SignatureScheme) -> Result<(), ConsensusError> {
+    pub(crate) fn validate(&self, bls: &dyn SignatureScheme) -> Result<(), ConsensusError> {
         if self.validators.is_empty() {
             return Err(malformed("no members"));
         }

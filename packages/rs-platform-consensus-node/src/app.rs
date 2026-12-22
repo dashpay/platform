@@ -1,8 +1,9 @@
 use platform_consensus::proto::abci::{
-    RequestExtendVote, RequestFinalizeBlock, RequestInitChain, RequestPrepareProposal,
-    RequestProcessProposal, RequestVerifyVoteExtension, ResponseExtendVote, ResponseFinalizeBlock,
-    ResponseInitChain, ResponsePrepareProposal, ResponseProcessProposal,
-    ResponseVerifyVoteExtension,
+    RequestApplySnapshotChunk, RequestExtendVote, RequestFinalizeBlock, RequestInitChain,
+    RequestOfferSnapshot, RequestPrepareProposal, RequestProcessProposal,
+    RequestVerifyVoteExtension, ResponseApplySnapshotChunk, ResponseExtendVote,
+    ResponseFinalizeBlock, ResponseInitChain, ResponseOfferSnapshot, ResponsePrepareProposal,
+    ResponseProcessProposal, ResponseVerifyVoteExtension,
 };
 use platform_consensus::{ConsensusParams, Time, ValidatorSet};
 
@@ -41,6 +42,17 @@ pub trait Application: Send {
         &mut self,
         request: RequestVerifyVoteExtension,
     ) -> Result<ResponseVerifyVoteExtension, String>;
+    /// Whether to restore a snapshot that peers have.
+    fn offer_snapshot(&mut self, _: RequestOfferSnapshot) -> Result<ResponseOfferSnapshot, String> {
+        Err("it restores no snapshots".to_string())
+    }
+    /// Restores a part of the snapshot it accepted.
+    fn apply_snapshot_chunk(
+        &mut self,
+        _: RequestApplySnapshotChunk,
+    ) -> Result<ResponseApplySnapshotChunk, String> {
+        Err("it restores no snapshots".to_string())
+    }
     /// Commits a decided block, for good when this returns.
     fn finalize_block(
         &mut self,

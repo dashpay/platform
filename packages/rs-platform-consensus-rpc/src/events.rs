@@ -100,7 +100,7 @@ fn notices(
         }
     }));
     notices.extend(validators.map(|validators| Notice {
-        events: vec![event("tm", "event", "ValidatorSetUpdates")],
+        events: vec![event("tm", "event", "ValidatorSetUpdate")],
         data: data("ValidatorSetUpdates", validators),
     }));
     notices

@@ -26,6 +26,7 @@ mod recovery;
 mod rocks;
 mod runtime;
 mod services;
+mod statesync;
 mod store;
 mod sync;
 
@@ -53,5 +54,6 @@ pub use runtime::{start, NodeHandle, RuntimeParts};
 pub use services::{
     SubmitError, TransactionGate, ADDRESS_CHANNEL, EVIDENCE_CHANNEL, TRANSACTION_CHANNEL,
 };
+pub use statesync::{QuorumSource, StateSyncSettings};
 pub use store::{BlockMeta, Store};
 pub use sync::{BlockSync, FetchedBlock, SyncState, SyncWire, BLOCK_CHANNEL};

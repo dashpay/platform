@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::Parser;
-use platform_consensus_sim::cluster::live::{LiveNetwork, LiveSettings};
+use platform_consensus_sim::cluster::live::{LateStart, LiveNetwork, LiveSettings};
 
 #[derive(Parser)]
 #[command(about)]
@@ -33,6 +33,9 @@ struct Arguments {
     /// How often to stop and start every validator, one after the other.
     #[arg(long, default_value_t = 1)]
     restarts: usize,
+    /// Nodes that come late start from a snapshot.
+    #[arg(long)]
+    snapshots: bool,
     /// Picks the keys.
     #[arg(long, default_value_t = 1)]
     seed: u64,
@@ -54,6 +57,10 @@ async fn main() -> Result<(), String> {
         tenderdash: arguments.tenderdash_validators,
         program: arguments.tenderdash,
         directory: arguments.directory,
+        late_start: match arguments.snapshots {
+            true => LateStart::Snapshot,
+            false => LateStart::Blocks,
+        },
     })
     .await?;
     let count = arguments.validators + arguments.others;

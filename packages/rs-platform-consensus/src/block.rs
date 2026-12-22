@@ -320,7 +320,7 @@ impl Block {
     }
 }
 
-fn check_header(header: &pb::Header) -> Result<BlockId, ConsensusError> {
+pub(crate) fn check_header(header: &pb::Header) -> Result<BlockId, ConsensusError> {
     let malformed = |reason: &str| ConsensusError::malformed("header", reason);
     if header.version.unwrap_or_default().block != BLOCK_PROTOCOL {
         return Err(malformed("unsupported block protocol"));
