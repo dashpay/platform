@@ -204,13 +204,18 @@ pub enum KeyExchangeSendOutcome {
     /// unlocked fails first, and nothing is lost): the exchange is kept by the next sync with
     /// the store unlocked.
     ///
-    /// It stays this way for good in two cases, which the wallet cannot tell from an entry not
-    /// served yet. The readers refuse the entry: a key it names was disabled or expired before
-    /// the block that appended it. Or the entry was never appended: the proof shows that the
-    /// notes were spent, not by which transition, and a spend of the same notes from another
-    /// device of this wallet that landed first shows the same. An app that still finds no
-    /// exchange with the identity once a later sync has read the buckets to their end may send
-    /// again: that send is not refused, and writes a new exchange to the keys in force.
+    /// It stays this way for good in three cases, which the wallet cannot tell from an entry
+    /// not served yet. The readers refuse the entry: a key it names was disabled or expired
+    /// before the block that appended it. Or the network turned ECDSA P-384 off between the
+    /// send's read of the switch and the block that appended the entry, a payment the shielded
+    /// sync broadcast again after that included: every reader refuses an entry appended from
+    /// that time on. Or the entry was never appended: the proof shows that the notes were
+    /// spent, not by which transition, and a spend of the same notes from another device of
+    /// this wallet that landed first shows the same. An app that still finds no exchange with
+    /// the identity once a later sync has read the buckets to their end may send again. That
+    /// send writes a new exchange to the keys in force, unless ECDSA P-384 is off: it is then
+    /// refused with [`PlatformWalletError::KeyExchangeSigningTurnedOff`], for good, and no
+    /// exchange can be written to the identity in this entry format.
     NotYetProved(KeyExchangeSent),
 }
 
