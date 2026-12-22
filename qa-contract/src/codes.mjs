@@ -8,13 +8,19 @@
 // codes are STABLE — append new entries with the next id; never renumber an
 // existing one (it would orphan already-stored references).
 
+// App lookups are immutable and cannot be deleted once stored, so every entry
+// here must match the document already stored under its code. Codes 2 and 3
+// were stored on testnet on 2026-12-21 for the React Native example app's first
+// recorded run: one app per platform, because each platform gets its own result.
 export const APPS = [
   { code: 0, name: 'SwiftExampleApp', platform: 'iOS', description: 'Dash Platform iOS example wallet (Core SPV + Platform).' },
   { code: 1, name: 'KotlinExampleApp', platform: 'Android', description: 'Dash Platform Android example wallet (Core SPV + Platform).' },
-  { code: 2, name: 'ReactNativeExampleApp', platform: 'iOS/Android', description: 'Dash Platform React Native example wallet (iOS + Android).' },
-  { code: 3, name: 'PlatformProtocol', platform: 'Cross', description: 'Dash Platform Drive, ABCI, Tenderdash, DAPI, and Rust/WASM SDK protocol verification.' },
-  { code: 4, name: 'Dashmate', platform: 'Linux', description: 'Dashmate node manager CLI, Debian package, and update/signing pipeline.' },
-  { code: 5, name: 'DashEvoTool', platform: 'Desktop', description: 'Dash Evo Tool desktop/CLI wallet and operator workflows.' },
+  { code: 2, name: 'ReactNativeExampleApp-iOS', platform: 'iOS', description: 'React Native example app (@dashevo/react-native-sdk over the Swift SDK), iOS build.' },
+  { code: 3, name: 'ReactNativeExampleApp-Android', platform: 'Android', description: 'React Native example app (@dashevo/react-native-sdk over the Kotlin SDK), Android build.' },
+  { code: 4, name: 'PlatformProtocol', platform: 'Network', description: 'Dash Platform protocol behaviour (Drive ABCI, Tenderdash, DAPI) checked on a local network, a devnet or testnet, including protocol version upgrades.' },
+  { code: 5, name: 'Dashmate', platform: 'Linux', description: 'Dashmate node manager CLI, Debian package, and update/signing pipeline.' },
+  { code: 6, name: 'DashEvoTool', platform: 'Desktop', description: 'Dash Evo Tool desktop/CLI wallet and operator workflows.' },
+  { code: 7, name: 'JSEvoSDK', platform: 'Node.js / browser', description: 'The JavaScript Evo SDK (@dashevo/evo-sdk, over wasm-sdk) driven from Node.js scripts or a browser.' },
 ];
 
 export const TIERS = [
@@ -75,6 +81,7 @@ export const TAGS = [
   'apt',           // Debian packaging, APT keyring rotation, APT pool fallback, and DPkg::Pre-Install-Pkgs hook
   'docker-image',  // Docker image lock, Core seed, and registry signature verification
   'negative',      // security refusals, tamper/downgrade checks, CheckTx rejections, and malformed inputs
+  'streaming',     // live subscriptions: state transition and event streams, address streaming, resume from a height
 ];
 
 // v4 -> v5 testId remap. MultiWallet (MW-*) and Group (GRP-*) ids were folded into

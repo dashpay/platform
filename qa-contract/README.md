@@ -73,7 +73,13 @@ stable code table, so a `code` referenced by an immutable testRun can't be
 orphaned *or relabeled*; owner-only creation — add a new tier/category/app by
 creating a doc with the next `code`, **no contract update needed**. Canonical codes:
 
-- **app**: `0`=SwiftExampleApp, `1`=KotlinExampleApp, `2`=ReactNativeExampleApp, `3`=PlatformProtocol, `4`=Dashmate, `5`=DashEvoTool
+- **app**: `0`=SwiftExampleApp, `1`=KotlinExampleApp, `2`=ReactNativeExampleApp-iOS, `3`=ReactNativeExampleApp-Android, `4`=PlatformProtocol, `5`=Dashmate, `6`=DashEvoTool, `7`=JSEvoSDK
+
+Because an `app` document can never change or be deleted, `src/codes.mjs` must
+name exactly what is stored under each code; the parser test pins the codes
+already stored on testnet. The React Native example is two apps because each
+platform gets its own result: both read the one React Native plan, each its own
+status column.
 - **tier**: `0`=Essential, `1`=Common, `2`=Thorough, `3`=Uncommon, `4`=Manual, `5`=Unspecified
 - **category**: `0`=Core, `1`=Identity, `2`=Address, `3`=DPNS, `4`=Voting, `5`=Contract, `6`=Document, `7`=Token, `8`=Shielded, `9`=DashPay, `10`=System
 
@@ -242,10 +248,12 @@ node src/register.mjs                 # --force to re-register a fresh contract
 # 2. Seed testCases from each app's TEST_PLAN.md (idempotent; skips existing)
 node src/seed.mjs                                # all rows of SwiftExampleApp
 node src/seed.mjs --app KotlinExampleApp         # packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md
-node src/seed.mjs --app ReactNativeExampleApp    # packages/react-native-sdk/example/TEST_PLAN.md
+node src/seed.mjs --app ReactNativeExampleApp-iOS      # packages/react-native-sdk/example/TEST_PLAN.md, iOS column
+node src/seed.mjs --app ReactNativeExampleApp-Android  # the same plan, Android column
 node src/seed.mjs --app PlatformProtocol         # qa-contract/plans/PLATFORM_PROTOCOL_TEST_PLAN.md
 node src/seed.mjs --app Dashmate                 # packages/dashmate/TEST_PLAN.md
 node src/seed.mjs --app DashEvoTool              # qa-contract/plans/DASH_EVO_TOOL_TEST_PLAN.md
+node src/seed.mjs --app JSEvoSDK                 # packages/js-evo-sdk/TEST_PLAN.md
 node src/seed.mjs --ids CORE-01,ID-04            # a subset
 node src/seed.mjs --tier Essential               # filter by tier / --category / --limit
 node src/seed.mjs --update                       # push changed rows (replace)
@@ -273,12 +281,12 @@ qa-contract/
 ├── schema/qa-contract.documents.json   # the six document types (the contract schema)
 ├── contract-id.testnet.json            # committed: live contract ID per network
 ├── plans/
-│   ├── PLATFORM_PROTOCOL_TEST_PLAN.md   # PlatformProtocol v5.2 / PV16 test plan
+│   ├── PLATFORM_PROTOCOL_TEST_PLAN.md   # PlatformProtocol test plan, protocol versions 14 to 16
 │   └── DASH_EVO_TOOL_TEST_PLAN.md       # DashEvoTool v5.2 / PV16 test plan
 ├── src/
 │   ├── sdk.mjs                          # SDK load, connect, signer, identity-key, networkId, config
 │   ├── codes.mjs                        # canonical app/tier/category integer codes + tags
-│   ├── parse-test-plan.mjs              # TEST_PLAN.md §4 catalog parser (7-col & dual-platform 8-col)
+│   ├── parse-test-plan.mjs              # TEST_PLAN.md §4 catalog parser (7-col, and 8-col with one status column per platform)
 │   ├── register.mjs                     # register the contract
 │   ├── seed.mjs                         # seed lookups + testCases from the plan (idempotent)
 │   ├── admin.mjs                        # list / add / remove the admins who record runs
@@ -367,9 +375,9 @@ previous contract stays readable; nothing is deleted from it.
 `seed.mjs` first ensures the `app`/`tier`/`category` lookup docs exist (codes from
 [`src/codes.mjs`](src/codes.mjs)), then parses the §4 catalog tables of
 `TEST_PLAN.md` — `ID`, `Action`, `Layer`, `Tier`, `Status` columns plus the
-section's `Domain=` (→ `category`) — and creates one `testCase` per row (126 rows
-at the current plan commit) under app `SwiftExampleApp`, mapping tier/category
-names to their integer codes. Seed another app's plan with `--app <name>` (add the
-app to `src/codes.mjs` first). The `simulator-control` QA runs then post results
+section's `Domain=` (→ `category`) — and creates one `testCase` per row under
+app `SwiftExampleApp`, mapping tier/category names to their integer codes. Seed
+another app's plan with `--app <name>` (add the app to `src/codes.mjs` and its
+plan to `APP_TEST_PLANS` in `src/parse-test-plan.mjs` first). The `simulator-control` QA runs then post results
 with `submit-run.mjs` (`--app` defaults to SwiftExampleApp), so the on-chain
 `testRun` log mirrors what the automated QA agent actually executed.

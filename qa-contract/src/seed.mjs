@@ -9,6 +9,7 @@
 //   QA_IDENTITY_ID=... QA_PRIVATE_KEY=... node src/seed.mjs
 //   ... node src/seed.mjs --app SwiftExampleApp --ids CORE-01,ID-04 --update
 //   ... node src/seed.mjs --app KotlinExampleApp   # reads the Kotlin app's own TEST_PLAN.md
+//   ... node src/seed.mjs --app ReactNativeExampleApp-iOS   # the iOS status column of the React Native plan
 //   ... node src/seed.mjs --tier Essential --category Identity --limit 10
 
 import { parseArgs } from 'node:util';
@@ -102,7 +103,8 @@ async function main() {
 
   const appName = values.app || DEFAULT_APP;
   const app = appCode(appName);
-  const planPath = values.plan || testPlanFor(APPS.find((a) => a.code === app).name);
+  const appPlan = testPlanFor(APPS.find((a) => a.code === app).name);
+  const planPath = values.plan || appPlan.path;
 
   const { sdk, mod, network } = await connect();
   const cfg = readConfig(network);
@@ -116,7 +118,7 @@ async function main() {
   await seedLookups(sdk, Document, contractId, ownerId, signer, identityKey);
 
   const planCommit = resolvePlanCommit(planPath);
-  let rows = parseTestPlan(planPath, planCommit);
+  let rows = parseTestPlan(planPath, planCommit, { platform: appPlan.platform });
 
   // Apply selection filters first so retired-cleanup and seeding act on the same scope.
   const idFilter = csv(values.ids);

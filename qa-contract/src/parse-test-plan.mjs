@@ -3,8 +3,11 @@
 // Standard 7-column catalog rows look like:
 //   | CORE-05 | Send Core L1 transaction | Core | Essential | ✅ |  | `SendTransactionView` ... |
 // Columns: ID | Action(title) | Layer | Tier | Status(implStatus) | Tags | Entry point & notes
-// Dual-platform 8-column rows (ReactNativeExampleApp) split Status into iOS | Android:
+// Dual-platform 8-column rows (the React Native plan) split Status into iOS | Android:
 //   | CORE-05 | **Send Core L1 transaction** | Core | Essential | ✅ | ✅ |  | ... |
+// Each platform is its own app on chain (ReactNativeExampleApp-iOS and
+// ReactNativeExampleApp-Android), so the parser reads one platform's column when
+// it is given a platform, and joins both only when it is not.
 // Tags is a comma-separated, lowercase cell (often empty); attached to the row only when non-empty.
 // The Category/Domain is NOT a column — it comes from the section header, e.g.
 //   ### 4.1 Core / Wallet — `Domain=Core`
@@ -26,16 +29,22 @@ export const DEFAULT_TEST_PLAN = join(
 
 // Each app's own test plan. seed.mjs reads the plan of the app it seeds, so
 // `--app KotlinExampleApp` can never store the Swift catalog under the Kotlin
-// app code.
+// app code. The React Native plan carries an iOS and an Android status column;
+// `platform` says which one an app reads.
+const REACT_NATIVE_TEST_PLAN = join(REPO_ROOT, 'packages', 'react-native-sdk', 'example', 'TEST_PLAN.md');
 export const APP_TEST_PLANS = {
-  SwiftExampleApp: DEFAULT_TEST_PLAN,
-  KotlinExampleApp: join(REPO_ROOT, 'packages', 'kotlin-sdk', 'KotlinExampleApp', 'TEST_PLAN.md'),
-  ReactNativeExampleApp: join(REPO_ROOT, 'packages', 'react-native-sdk', 'example', 'TEST_PLAN.md'),
-  PlatformProtocol: join(QA_DIR, 'plans', 'PLATFORM_PROTOCOL_TEST_PLAN.md'),
-  Dashmate: join(REPO_ROOT, 'packages', 'dashmate', 'TEST_PLAN.md'),
-  DashEvoTool: join(QA_DIR, 'plans', 'DASH_EVO_TOOL_TEST_PLAN.md'),
+  SwiftExampleApp: { path: DEFAULT_TEST_PLAN },
+  KotlinExampleApp: { path: join(REPO_ROOT, 'packages', 'kotlin-sdk', 'KotlinExampleApp', 'TEST_PLAN.md') },
+  'ReactNativeExampleApp-iOS': { path: REACT_NATIVE_TEST_PLAN, platform: 'iOS' },
+  'ReactNativeExampleApp-Android': { path: REACT_NATIVE_TEST_PLAN, platform: 'Android' },
+  PlatformProtocol: { path: join(QA_DIR, 'plans', 'PLATFORM_PROTOCOL_TEST_PLAN.md') },
+  Dashmate: { path: join(REPO_ROOT, 'packages', 'dashmate', 'TEST_PLAN.md') },
+  DashEvoTool: { path: join(QA_DIR, 'plans', 'DASH_EVO_TOOL_TEST_PLAN.md') },
+  JSEvoSDK: { path: join(REPO_ROOT, 'packages', 'js-evo-sdk', 'TEST_PLAN.md') },
 };
 
+// The plan an app is seeded from: `{ path, platform }`, where `platform` is set
+// only for an app that reads one status column of a dual-platform plan.
 export function testPlanFor(appName) {
   const plan = APP_TEST_PLANS[appName];
   if (!plan) {
@@ -97,7 +106,12 @@ function stripOuterBold(raw) {
   return m ? m[1].trim() : s;
 }
 
-export function parseTestPlan(planPath = DEFAULT_TEST_PLAN, planCommit) {
+// `platform` ('iOS' or 'Android') picks that status column of a dual-platform
+// table; without it both are kept as `iOS:<a> Android:<b>` when they differ.
+export function parseTestPlan(planPath = DEFAULT_TEST_PLAN, planCommit, { platform } = {}) {
+  if (platform !== undefined && platform !== 'iOS' && platform !== 'Android') {
+    throw new Error(`Unknown platform '${platform}' (expected iOS or Android).`);
+  }
   if (!existsSync(planPath)) throw new Error(`TEST_PLAN not found at ${planPath}`);
   const lines = readFileSync(planPath, 'utf8').split('\n');
 
@@ -138,9 +152,13 @@ export function parseTestPlan(planPath = DEFAULT_TEST_PLAN, planCommit) {
       if (cells.length < 8) continue;
       let iosStatus; let androidStatus;
       [testId, rawTitle, layer, tier, iosStatus, androidStatus, tagsCell, ...rest] = cells;
-      status = iosStatus === androidStatus
-        ? iosStatus
-        : `iOS:${iosStatus} Android:${androidStatus}`;
+      if (platform === 'iOS') status = iosStatus;
+      else if (platform === 'Android') status = androidStatus;
+      else {
+        status = iosStatus === androidStatus
+          ? iosStatus
+          : `iOS:${iosStatus} Android:${androidStatus}`;
+      }
     } else {
       [testId, rawTitle, layer, tier, status, tagsCell, ...rest] = cells;
     }

@@ -1,6 +1,6 @@
 # DashEvoTool — Dash Platform v5.2 (PV16) QA Test Plan
 
-Unified, deduplicated Dash Evo Tool desktop/CLI QA catalog for **Dash Platform v5.2 (Protocol Version 16)**, wired into [`qa-contract`](../README.md) under app `DashEvoTool` (`code: 5`).
+Unified, deduplicated Dash Evo Tool desktop/CLI QA catalog for **Dash Platform v5.2 (Protocol Version 16)**, wired into [`qa-contract`](../README.md) under app `DashEvoTool` (`code: 6`).
 
 Consolidates all Dash Evo Tool rows from the v5.2 tracks:
 
