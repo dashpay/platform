@@ -11,6 +11,10 @@
 export const APPS = [
   { code: 0, name: 'SwiftExampleApp', platform: 'iOS', description: 'Dash Platform iOS example wallet (Core SPV + Platform).' },
   { code: 1, name: 'KotlinExampleApp', platform: 'Android', description: 'Dash Platform Android example wallet (Core SPV + Platform).' },
+  { code: 2, name: 'ReactNativeExampleApp', platform: 'iOS/Android', description: 'Dash Platform React Native example wallet (iOS + Android).' },
+  { code: 3, name: 'PlatformProtocol', platform: 'Cross', description: 'Dash Platform Drive, ABCI, Tenderdash, DAPI, and Rust/WASM SDK protocol verification.' },
+  { code: 4, name: 'Dashmate', platform: 'Linux', description: 'Dashmate node manager CLI, Debian package, and update/signing pipeline.' },
+  { code: 5, name: 'DashEvoTool', platform: 'Desktop', description: 'Dash Evo Tool desktop/CLI wallet and operator workflows.' },
 ];
 
 export const TIERS = [
@@ -57,6 +61,20 @@ export const TAGS = [
   'masternode',    // requires a masternode key
   'restart',       // kills and relaunches the app mid-flow to check recovery
   'proposal',      // decision proposals (create / vote / tally)
+  'devnet',        // local or DevNet execution (including protocol-upgrade rehearsals)
+  'testnet',       // live Testnet end-to-end execution
+  'upgrade',       // protocol-version signaling, lock-in, activation boundary, and state migration
+  'permissions',   // data contract permissions rules, config.roles, $actorId, $editorId, and grantee writes
+  'batch',         // atomic multi-item document/token batches, Wait V1 receipts, and pending-batch recovery
+  'segwit',        // split-form wire format, witness sidecars/pruning, HashedParamsV2, and -32008 fallback
+  'post-quantum',  // ML-DSA / SLH-DSA / P2PQKH / P2PQSH post-quantum cryptography coverage
+  'fees',          // fee schedule, archive fee settlement, wallet fee reserves, and pool credit conservation
+  'p2sh',          // P2SH (BIP13_SCRIPT_HASH) payout destination and script-hash withdrawal coverage
+  'signing',       // release manifests (OpenPGP + SLH-DSA), Cosign P-384 image verification, and slot-bound signatures
+  'auto-update',   // unattended dashmate auto-update timer, policy, waiting window, and lock-in gate
+  'apt',           // Debian packaging, APT keyring rotation, APT pool fallback, and DPkg::Pre-Install-Pkgs hook
+  'docker-image',  // Docker image lock, Core seed, and registry signature verification
+  'negative',      // security refusals, tamper/downgrade checks, CheckTx rejections, and malformed inputs
 ];
 
 // v4 -> v5 testId remap. MultiWallet (MW-*) and Group (GRP-*) ids were folded into
