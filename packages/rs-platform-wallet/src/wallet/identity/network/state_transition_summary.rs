@@ -252,7 +252,7 @@ pub fn check_document_type_name(name: &str) -> Result<(), PlatformWalletError> {
     }
 }
 
-fn summarize(
+pub(super) fn summarize(
     transition: &StateTransition,
     serialized: Vec<u8>,
 ) -> Result<StateTransitionSummary, PlatformWalletError> {

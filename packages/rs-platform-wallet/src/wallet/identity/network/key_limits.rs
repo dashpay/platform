@@ -158,7 +158,7 @@ impl IdentityWallet {
         )
     }
 
-    async fn held_identity(
+    pub(super) async fn held_identity(
         &self,
         identity_id: &Identifier,
     ) -> Result<(Identity, Option<TimestampMillis>), PlatformWalletError> {
