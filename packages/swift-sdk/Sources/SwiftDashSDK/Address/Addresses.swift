@@ -1580,6 +1580,43 @@ public class Addresses: @unchecked Sendable {
         output: AddressTransferOutput?,
         identityPrivateKey: Data
     ) async throws -> (identityHandle: OpaquePointer, addressInfos: PlatformAddressInfosResult) {
+        try await createIdentityFromAddresses(
+            identityId: identityId, inputs: inputs, output: output,
+            identityPrivateKey: identityPrivateKey, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``createIdentityFromAddresses(identityId:inputs:output:identityPrivateKey:)``
+    /// with the evidence of its wait: what Rust verified beside the created
+    /// identity and the address balances. For a create, the evidence's
+    /// `stateBeforeBlock` shows the keys the create names as absent before its
+    /// block (`.verifiedEntries`), not a whole identity. The caller frees the
+    /// returned identity handle with `dash_sdk_identity_destroy`, as for the
+    /// plain method.
+    @MainActor
+    public func createIdentityFromAddressesWithWaitResult(
+        identityId: String,
+        inputs: [AddressTransferInput],
+        output: AddressTransferOutput?,
+        identityPrivateKey: Data
+    ) async throws -> TypedWaitResult<(identityHandle: OpaquePointer, addressInfos: PlatformAddressInfosResult)> {
+        let (value, evidence) = try await createIdentityFromAddresses(
+            identityId: identityId, inputs: inputs, output: output,
+            identityPrivateKey: identityPrivateKey, waitEvidence: .keep)
+        return TypedWaitResult(value: value, evidence: evidence)
+    }
+
+    @MainActor
+    private func createIdentityFromAddresses<Evidence>(
+        identityId: String,
+        inputs: [AddressTransferInput],
+        output: AddressTransferOutput?,
+        identityPrivateKey: Data,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (
+        value: (identityHandle: OpaquePointer, addressInfos: PlatformAddressInfosResult),
+        evidence: Evidence
+    ) {
         guard let sdk = sdk, let handle = sdk.handle else {
             throw SDKError.invalidState("SDK not initialized")
         }
@@ -1649,17 +1686,22 @@ public class Addresses: @unchecked Sendable {
 
         // Call FFI: every address, key and the optional output stay pinned
         // for the whole call.
-        let result = AddressTransitionMarshalling.withInputRows(inputs) { inputsBuffer -> DashSDKResult in
-            AddressTransitionMarshalling.withOptionalOutputRow(output) { outputPtr -> DashSDKResult in
-                dash_sdk_identity_create_from_addresses(
-                    handle,
-                    identityHandle,
-                    inputsBuffer.baseAddress,
-                    UInt(inputsBuffer.count),
-                    outputPtr,
-                    OpaquePointer(signer),
-                    nil // put_settings
-                )
+        var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+        defer { dash_sdk_string_free(waitEvidenceJSON) }
+        let result = waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+            AddressTransitionMarshalling.withInputRows(inputs) { inputsBuffer -> DashSDKResult in
+                AddressTransitionMarshalling.withOptionalOutputRow(output) { outputPtr -> DashSDKResult in
+                    dash_sdk_identity_create_from_addresses_with_wait_result(
+                        handle,
+                        identityHandle,
+                        inputsBuffer.baseAddress,
+                        UInt(inputsBuffer.count),
+                        outputPtr,
+                        OpaquePointer(signer),
+                        nil, // put_settings
+                        waitResultOut
+                    )
+                }
             }
         }
 
@@ -1713,6 +1755,16 @@ public class Addresses: @unchecked Sendable {
         // Free the result (but keep the identity handle - caller must free it)
         dash_sdk_identity_create_from_addresses_result_free(resultPtr)
 
-        return (identityHandlePtr, PlatformAddressInfosResult(infos: infos))
+        // The caller owns the identity handle only once this returns, so an
+        // evidence that cannot be read destroys it here rather than leak it.
+        let evidence: Evidence
+        do {
+            evidence = try waitEvidence.read(waitEvidenceJSON)
+        } catch {
+            dash_sdk_identity_destroy(identityHandlePtr)
+            throw error
+        }
+
+        return ((identityHandlePtr, PlatformAddressInfosResult(infos: infos)), evidence)
     }
 }

@@ -159,6 +159,36 @@ final class WaitEvidenceTests: XCTestCase {
         ], ownerBalance: 900, metadata: Self.metadata(41)))
     }
 
+    func testShouldReadTheStateBeforeAnIdentityCreateAsItsKeysAbsent() throws {
+        // A create names keys that did not exist before its block, so the
+        // state before is those keys, each absent, not a whole identity.
+        let evidence = try WaitEvidence.decode(json: Self.evidenceJSON(stateBeforeBlock: """
+        {"type": "verified_entries", "tag": 5,
+         "entries": [
+           {"key": {"type": "identity_credit_balance", "tag": 10, "identity_id": "\(Self.b58(Self.identity))"},
+            "state": {"type": "absent", "tag": 1}},
+           {"key": {"type": "identity_revision", "tag": 11, "identity_id": "\(Self.b58(Self.identity))"},
+            "state": {"type": "absent", "tag": 1}},
+           {"key": {"type": "other", "tag": 255, "path": ["20", "\(Self.id(Self.identity).toHexString())"], "key": "01"},
+            "state": {"type": "absent", "tag": 1}}
+         ],
+         "owner_balance": null,
+         "metadata": \(Self.metadataJSON(41))}
+        """))
+        XCTAssertEqual(evidence.stateBeforeBlock, .verifiedEntries([
+            StateEntry(key: .identityCreditBalance(identityId: Self.id(Self.identity)), state: .absent),
+            StateEntry(key: .identityRevision(identityId: Self.id(Self.identity)), state: .absent),
+            StateEntry(
+                key: .other(BatchOtherValue(type: "other", tag: 255, fields: [
+                    "path": ["20", .string(Self.id(Self.identity).toHexString())], "key": "01",
+                ])),
+                state: .absent),
+        ], ownerBalance: nil, metadata: Self.metadata(41)))
+        // The rest of the evidence reads as for any other write.
+        XCTAssertEqual(evidence.metadata.height, 42)
+        XCTAssertEqual(evidence.receipt, VerifiedTransactionReceipt(blockHeight: 42, code: 0, gasUsed: 123))
+    }
+
     func testShouldReadAStateBeforeTheBlockOfAnUnknownShapeAsOther() throws {
         // Rust's own `other` (tag 255) keeps its debug form.
         XCTAssertEqual(
