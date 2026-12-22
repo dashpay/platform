@@ -52,6 +52,11 @@ async function main() {
   if (!RESULTS.includes(result)) {
     throw new Error(`--result must be one of: ${RESULTS.join(', ')} (got '${result}').`);
   }
+  // A run can never be changed or deleted, so an empty --ranOn is refused
+  // rather than read as "where the run is written".
+  if (values.ranOn !== undefined && !values.ranOn.trim()) {
+    throw new Error('--ranOn needs the network the test ran on (devnet, local or testnet).');
+  }
 
   // --network selects the target network (so the connection, the loaded contract
   // config, and the stamped properties.network all agree), defaulting to $NETWORK.
@@ -73,6 +78,19 @@ async function main() {
     throw new Error(`${ownerId} is not listed as an admin of ${contractId} on ${network}, so it cannot record runs. `
       + `Ask the contract owner (${cfg.ownerId ?? 'see contract-id file'}) to run: node src/admin.mjs add ${ownerId}. `
       + 'If it was listed a moment ago, run this again in a few seconds.');
+  }
+
+  // App lookups can never change, so a run filed under a code this contract
+  // stores for another app stays wrong for good: refuse when codes.mjs and the
+  // contract disagree.
+  const appRes = await sdk.documents.query({
+    dataContractId: contractId, documentTypeName: 'app', where: [['code', '==', app]], limit: 1,
+  });
+  let storedAppName;
+  for (const d of appRes.values()) if (d) storedAppName = d.toJSON().name;
+  if (storedAppName !== undefined && storedAppName.toLowerCase() !== appName.toLowerCase()) {
+    throw new Error(`App code ${app} is stored as '${storedAppName}' on ${contractId}, but codes.mjs gives it to '${appName}'. `
+      + 'Fix codes.mjs to match the contract; nothing was recorded.');
   }
 
   // testRun is immutable + non-deletable, so a typo'd testId would create a

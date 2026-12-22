@@ -38,7 +38,19 @@ async function seedLookups(sdk, Document, contractId, ownerId, signer, identityK
   let created = 0; let skipped = 0;
   for (const [type, rows] of [['app', APPS], ['tier', TIERS], ['category', CATEGORIES]]) {
     for (const row of rows) {
-      if (await findOne(sdk, contractId, type, [['code', '==', row.code]])) { skipped += 1; continue; }
+      const stored = await findOne(sdk, contractId, type, [['code', '==', row.code]]);
+      if (stored) {
+        // A lookup can never change, so a code stored under another name means
+        // codes.mjs disagrees with this contract: stop before a row is filed
+        // under the wrong name.
+        const storedName = stored.toJSON().name;
+        if (storedName !== row.name) {
+          throw new Error(`${type} code ${row.code} is stored as '${storedName}' on ${contractId}, `
+            + `but codes.mjs names it '${row.name}'. Fix codes.mjs to match the contract.`);
+        }
+        skipped += 1;
+        continue;
+      }
       const props = { code: row.code, name: row.name };
       if (row.platform) props.platform = row.platform;
       if (row.description) props.description = row.description;
