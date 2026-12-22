@@ -249,7 +249,9 @@ if (before) {
 per item as a `VerifiedBatchFinalState`). `before.ownerBalance` is the owner's
 balance in that block for the kinds whose proof carries it. A missing state
 before the block (`notInResponse`) is normal: a node proves it only when the
-wait reached it before that block was finalized, and within its limits.
+wait reached it before that block was finalized, and within its limits. It
+comes only beside the transition's receipt in that block, so `wait.receipt` is
+set whenever `stateBeforeBlock.type` is not `notInResponse`.
 `notReadable` means this SDK cannot read the one the node sent. One that the
 node sent and that does not verify fails the whole wait. Pass
 `{ proveStateBeforeBlock: false }` in the settings to not ask for it. The

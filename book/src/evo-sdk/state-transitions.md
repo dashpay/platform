@@ -327,7 +327,9 @@ if (before) {
 `.stateBeforeBlock.type` is `verified`, `notInResponse` or `notReadable`. The
 state before the block is often missing (`notInResponse`), and that is an
 ordinary result: a node proves it only when the wait reached it before the block
-was finalized, and within its limits. `notReadable` means the SDK cannot read
+was finalized, and within its limits. It comes only beside the transition's
+receipt in that block, so `.receipt` is set whenever `.stateBeforeBlock.type` is
+not `notInResponse`. `notReadable` means the SDK cannot read
 the one the node sent. One that the node sent and that does not verify fails the
 wait as a whole, so `.result` is never returned beside a bad one. The pair
 shows the change of the whole block, so another transition of the same block

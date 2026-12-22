@@ -51,7 +51,9 @@ pub struct StateTransitionWaitResultWasm {
     pub execution_proved: bool,
     /// The state of the transition's keys at the block before the one that executed it, when
     /// the node proved it. Often absent: a node proves it only when the wait reached it before
-    /// that block was finalized. One that was carried and did not verify fails the wait.
+    /// that block was finalized, and sends it only beside the transition's receipt in that
+    /// block, so `receipt` is set whenever this is not `notInResponse`. One that was carried
+    /// and did not verify fails the wait.
     #[wasm_bindgen(readonly, js_name = stateBeforeBlock)]
     pub state_before_block: StateBeforeBlockVerificationWasm,
 }
@@ -110,8 +112,9 @@ pub struct StateBeforeBlockVerificationWasm(StateBeforeBlockCase);
 #[wasm_bindgen(js_class = StateBeforeBlockVerification)]
 impl StateBeforeBlockVerificationWasm {
     /// `verified`: read `verified`. `notInResponse`: the answer does not carry it (the wait
-    /// reached the node after the block was finalized, the node was at its limits, the network
-    /// runs a protocol version before 16, or the settings said `proveStateBeforeBlock: false`).
+    /// reached the node after the block was finalized, the node was at its limits or could not
+    /// build the receipt it goes with, the network runs a protocol version before 16, or the
+    /// settings said `proveStateBeforeBlock: false`).
     /// `notReadable`: the answer carries it, but this SDK has no reader for that kind of
     /// transition or for the protocol version of the node that proved it. Both are ordinary
     /// results.

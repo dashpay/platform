@@ -3,15 +3,20 @@ import init, * as sdk from '../../dist/sdk.compressed.js';
 import vectors from '../fixtures/state-transition-waits/signed-responses.json' with { type: 'json' };
 
 // The state before a transition's block, as a JS caller reads it from a wait. The recorded
-// answers carry none, so they show the ordinary `notInResponse` result and the request flag
-// the settings give. The Rust tests of `wait_result.rs` cover a verified one.
+// `pair` answers the note create with the note's keys at block 99 beside its own proof of
+// block 100 and the create's receipt in block 100; the other recorded answers carry no state
+// before the block, so they show the ordinary `notInResponse` result and the request flag the
+// settings give. A pair that does not verify is covered by state-transition-waits.spec.ts.
 
 const DAPI_URL = 'https://dapi.test:1443';
 const QUORUM_URL = 'https://quorums.test:22444';
 // The transport joins the address and the RPC path with a single slash.
 const RPC_PATH = '/org.dash.platform.dapi.v0.Platform';
 
-type Recorded = typeof vectors.execution;
+interface Recorded {
+  transition_bytes: number[];
+  response_bytes: number[];
+}
 
 function frame(flag: number, bytes: Uint8Array): Uint8Array {
   const result = new Uint8Array(5 + bytes.length);
@@ -156,6 +161,53 @@ describe('The state before the transition\'s block', () => {
           result.free();
           metadata.free();
           wait.free();
+        }
+      });
+    });
+  }
+
+  for (const method of ['waitForResponse', 'broadcastAndWait', 'waitForRawStateTransition'] as const) {
+    it(`should return the verified state before the block beside the block's own result through ${method}`, async () => {
+      await withRecordedWait(vectors.pair, async (client, transition) => {
+        const raw = new sdk.RawStateTransition(transition.toBytes());
+        const wait = method === 'waitForRawStateTransition'
+          ? await client.waitForRawStateTransition(raw)
+          : await client[method](transition);
+        const {
+          result, metadata, receipt, stateBeforeBlock,
+        } = wait;
+        const before = stateBeforeBlock.verified;
+        try {
+          // The block's own result and receipt, as without it
+          expect(result).to.be.instanceOf(sdk.VerifiedDocuments);
+          expect(metadata.height).to.equal(100n);
+          expect(receipt?.blockHeight).to.equal(100n);
+          expect(stateBeforeBlock.type).to.equal('verified');
+          if (before === undefined) {
+            throw new Error('Expected a verified state before the block');
+          }
+          expect(before).to.be.instanceOf(sdk.StateBeforeBlock);
+          expect(before.metadata.height).to.equal(99n);
+          // The owner already held its balance in block 99
+          expect(before.ownerBalance).to.equal(1000000n);
+          if (!(before.result instanceof sdk.VerifiedBatchFinalState)) {
+            throw new Error('Expected the batch read per item');
+          }
+          const { items } = before.result;
+          expect(items).to.have.lengthOf(1);
+          expect(items[0].kind.type).to.equal('documentCreate');
+          // The note is absent before the block that creates it
+          expect(items[0].entries).to.not.have.lengthOf(0);
+          expect(items[0].entries.map((entry) => entry.state.type))
+            .to.deep.equal(items[0].entries.map(() => 'absent'));
+        } finally {
+          before?.free();
+          stateBeforeBlock.free();
+          receipt?.free();
+          result.free();
+          metadata.free();
+          wait.free();
+          raw.free();
         }
       });
     });
