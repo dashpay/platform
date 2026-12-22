@@ -283,6 +283,7 @@ Here is a simplified view of every Rust workspace member, grouped by role:
 | **iOS/FFI** | `rs-sdk-ffi` |
 | **System contracts** | `dpns-contract`, `dashpay-contract`, `withdrawals-contract`, `masternode-reward-shares-contract`, `wallet-utils-contract`, `token-history-contract`, `keyword-search-contract`, `document-history-contract`, `app-connect-contract`, `moderation-charters-contract`, `decision-proposals-contract`, `token-market-contract`, `key-exchange-contract`, `data-contracts` |
 | **Tooling** | `dashmate` (JS), `strategy-tests`, `simple-signer`, `check-features`, `json-schema-compatibility-validator` |
+| **Smart contracts** | `dashvm-abi`, `dashvm-validation`, `dashvm`, `drive-contracts` run them; `dash-sdk-contract`, `dash-contract-macros`, `dash-contract-build`, `dash-contract-test`, `cargo-dash-contract` make them |
 | **Other** | `dash-platform-macros`, `rs-dash-event-bus`, `rs-platform-wallet`, `dash-platform-balance-checker`, `rs-dapi` |
 
 ## Rules

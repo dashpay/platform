@@ -61,6 +61,7 @@ run time: which switches exist at a protocol version is
 | `KeyTypeMlDsa65EcdsaP384` | State transitions signed with an `ML_DSA_65_ECDSA_P384` identity key, adding one, and spending from a P2PQKH or a P2PQSH platform address with an `ML_DSA_65_ECDSA_P384` key. |
 | `KeyTypeMlDsa44` | State transitions signed with an `ML_DSA_44` identity key, and adding one. `KeyTypeMlDsa65` does not reach it. |
 | `KeyTypeMlKem768EcdhP384` | Adding an `ML_KEM_768_ECDH_P384` key (it signs nothing). Keys already registered stay readable, and encrypting to one is done by clients. `KeyTypeMlKem768` and `KeyTypeEcdsaP384` do not reach it. |
+| `SmartContracts` | Everything that runs the code of a [contract](../smart-contracts/overview.md): calls, scheduled calls, which wait, and the writes a predicate judges, which are refused. From protocol version 17. Deploying, managing and paying into contracts stays allowed. |
 
 What a switch gates is decided in one function,
 `StateTransition::gating_emergency_switches`.

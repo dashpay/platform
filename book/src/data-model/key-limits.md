@@ -319,12 +319,13 @@ This mirrors the identity balance so closely on purpose. `BalanceChange::RemoveF
 
 ## What a Limited Key May Not Sign
 
-The budget rule counts what the transitions *signed with the key* take from the identity, and an expiry ends the key's signing. Two kinds of transition reach past both, and a key with a budget or an expiry is refused on them at signature validation, unpaid:
+The budget rule counts what the transitions *signed with the key* take from the identity, and an expiry ends the key's signing. These transitions reach past both, and a key with a budget or an expiry is refused on them at signature validation, unpaid:
 
 | Transition | From | Error | Why |
 |---|---|---|---|
 | `IdentityKeyLimitsUpdate` | protocol version 14 | `PublicKeyWithLimitsCannotUpdateKeyLimitsError` 20017 | a limited key must not top itself up |
 | `DataContractCreate`, `DataContractUpdate` | protocol version 15 | `PublicKeyWithLimitsCannotSignDataContractTransitionError` 20018 | a data contract commits its owner beyond the transition that sets it up or changes it |
+| `SmartContract` that stores code, deploys a version, takes a waiting one back or changes the status of one | protocol version 17 | `PublicKeyWithLimitsCannotSignDataContractTransitionError` 20018 | code goes on running after the key has expired. Calls, deposits and the like are allowed |
 
 `validate_state_transition_identity_signed` 2 makes the second refusal. It wraps v1 and adds one question: is this a contract create or update, and does the key that signed carry limits? The rule is about the transition kind and not about what the contract says, so it does not have to follow the contract keywords.
 
