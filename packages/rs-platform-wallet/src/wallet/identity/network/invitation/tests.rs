@@ -523,14 +523,14 @@ mod durability_gate {
     }
 
     /// A voucher is sized by what a claim registers: a new identity's keys, paid from the voucher
-    /// alone. At the latest version that is the six keys, 696,739 duffs. A network still at
+    /// alone. At the latest version that is the six keys, 601,351 duffs. A network still at
     /// version 15 asks the same, although the 300,000-duff floor covers its own keys: the invitee
     /// may claim after it upgrades.
     #[test]
     fn should_size_the_voucher_minimum_by_the_keys_a_claim_registers() {
         for version in [15, PlatformVersion::latest().protocol_version] {
             let minimum = invitation_minimum_duffs(Network::Testnet, version).expect("a minimum");
-            assert_eq!(minimum, 696_739, "network at version {version}");
+            assert_eq!(minimum, 601_351, "network at version {version}");
             assert!(minimum < MAX_INVITATION_DUFFS);
         }
         assert!(
@@ -570,15 +570,15 @@ mod durability_gate {
         for (amount, too_small) in [
             (MIN_INVITATION_DUFFS, true),
             (480_000, true),
-            (696_738, true),
-            (696_739, false),
+            (601_350, true),
+            (601_351, false),
         ] {
             let check = check(amount, latest);
-            assert_eq!(check.estimated_duffs, 696_739);
+            assert_eq!(check.estimated_duffs, 601_351);
             assert_eq!(check.may_be_too_small, too_small, "{amount} duffs");
         }
         let unknown = latest + 1;
-        assert!(invitation_amount_check(Network::Testnet, 696_739, unknown).is_err());
+        assert!(invitation_amount_check(Network::Testnet, 601_351, unknown).is_err());
     }
 
     /// Before and after the upgrade, every amount below the minimum a screen shows is refused
@@ -606,7 +606,7 @@ mod durability_gate {
                 .invitation_minimum_duffs_now()
                 .await
                 .expect("a minimum");
-            assert_eq!(minimum, 696_739);
+            assert_eq!(minimum, 601_351);
 
             for amount in [0, 299_999, 300_000, 450_000, minimum - 1] {
                 let error = identity
@@ -671,7 +671,7 @@ mod durability_gate {
             error.dispatched_source(),
             PlatformWalletError::IdentityFundingBelowMinimum {
                 funding_duffs: 450_000,
-                minimum_duffs: 696_739,
+                minimum_duffs: 601_351,
             }
         );
     }

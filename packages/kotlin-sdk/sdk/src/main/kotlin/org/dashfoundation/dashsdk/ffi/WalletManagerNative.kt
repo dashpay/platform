@@ -932,6 +932,20 @@ internal object WalletManagerNative {
     /** Unix seconds of the last completed platform-address sync pass, or 0 if none ran. */
     external fun platformAddressSyncLastSyncUnixSeconds(managerHandle: Long): Long
 
+    // ── State transition watch (`state_transition_watch.rs`) ──────────
+
+    /** Bridges `platform_wallet_manager_state_transition_watch_is_running`. */
+    external fun stateTransitionWatchIsRunning(managerHandle: Long): Boolean
+
+    /** Bridges `platform_wallet_manager_state_transition_watch_is_streaming`. */
+    external fun stateTransitionWatchIsStreaming(managerHandle: Long): Boolean
+
+    /** Bridges `platform_wallet_manager_state_transition_watch_set_stream_platform_addresses`. */
+    external fun stateTransitionWatchSetStreamPlatformAddresses(managerHandle: Long, enabled: Boolean)
+
+    /** Bridges `platform_wallet_manager_state_transition_watch_streams_platform_addresses`. */
+    external fun stateTransitionWatchStreamsPlatformAddresses(managerHandle: Long): Boolean
+
     external fun identitySyncStart(managerHandle: Long)
     external fun identitySyncStop(managerHandle: Long)
     external fun identitySyncIsRunning(managerHandle: Long): Boolean

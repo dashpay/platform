@@ -66,8 +66,7 @@ impl IdentityWallet {
         transition: &str,
     ) -> WalletResult<IdentityPublicKey> {
         let identity = {
-            let wm = self.core.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
+            let info = self.core.ledger().read().await.map_err(|_| {
                 PlatformWalletError::WalletNotFound(
                     "Wallet info not found in wallet manager".to_string(),
                 )

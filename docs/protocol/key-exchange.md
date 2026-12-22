@@ -12,13 +12,13 @@ its owner is the all-zero system identity, and its registry entry is
 ## What the chain stores
 
 The contract has one document type, `keyExchange`, with 256 private stores
-numbered 0 through 255. Each entry is 5,120 bytes before Drive adds its block
+numbered 0 through 255. Each entry is 1,371 bytes before Drive adds its block
 header. Entries are append-only. There is no public document ID, owner,
 recipient, pair index or reference to an exchange. The bucket, block, number
 of entries and encrypted bytes are public. An observer can correlate these
 with other activity, including a public document identifying the parties.
 
-A sender uses the hybrid exchange writer and `PrivateDocumentCreateFromShieldedPool`
+A sender uses the exchange writer and `PrivateDocumentCreateFromShieldedPool`
 version 1 to name the bucket. The generic wallet writer supports only
 single-bucket types. It uses a different envelope and version 0, which
 always appends to bucket 0. A regular document Batch is
@@ -52,21 +52,46 @@ entry or choose a signing key on the parties' behalf.
 
 | Party | Required identity key | Use |
 | --- | --- | --- |
-| Initiator | `ML_DSA_65_ECDSA_P384` (11), `AUTHENTICATION`, level `HIGH` or `CRITICAL` | Sign the exchange. Prefer `HIGH`. Both signature components must verify. |
+| Initiator | `ECDSA_P384` (10), `AUTHENTICATION`, level `MEDIUM`, no expiry | Sign the exchange. The signature must verify. |
 | Recipient | `ML_KEM_768_ECDH_P384` (13), `DECRYPTION`, bound to this contract's `keyExchange` type | Decapsulate the shared secret. |
 
-An existing base authentication key qualifies if it meets the signing
+An existing authentication key qualifies if it meets the signing
 requirements. It may be unbound. If it has bounds, verify that they authorize
-this contract and type. Never use a master key or accept a standalone ML-DSA
-or ECDSA signature. An initiator without an eligible composite key must add
-one before sending. Receiving alone requires no signing key.
+this contract and type. Never accept a signature of another key type, a
+composite key's included: the entry holds a 96-byte signature and no other.
+An `ECDSA_P384` key above `MEDIUM` is a temporary key, made to be handed out
+for days, and a `MEDIUM` key may carry an expiry too. Neither signs an
+exchange, because an exchange outlasts the key that signed it. A budget
+alone does not rule a key out: it bounds no time, and an exchange spends
+nothing. An initiator without an eligible key must add one before sending.
+Receiving alone requires no signing key.
 
-For example, protocol version 16 permits six keys at identity creation.
-The SDK's four default base keys are `ML_DSA_65`. Choosing type 11 for the
-base `HIGH` authentication key instead would leave two slots for a legacy
-DashPay pair. The wallet could then add type 13 in an identity update. If
-it keeps all four defaults and the legacy pair, both hybrid keys must be
-added later. This example leaves the SDK's registration defaults unchanged.
+Protocol version 16 permits six keys at identity creation. The SDK's new
+identity registers four post-quantum base keys, then the type 13 key bound
+to `keyExchange` at key ID 4 and the type 10 signing key, bound to
+`keyExchange` too, at key ID 5.
+
+### A classical signature beside a post-quantum secret
+
+The shared secret comes from the hybrid encapsulation, so an entry recorded
+today cannot be read by a later quantum computer. The signature says who
+sent the exchange, and it is classical: 96 bytes, where the smallest
+standard post-quantum signature takes 2,420 and a composite one 3,405. An
+entry is paid for by the byte, so this is most of what an exchange costs.
+
+A signature cannot be forged into the past. Drive stamps every entry with
+the height and time of the block that appended it, the reader takes both
+from a proof, and the sender chooses neither. A forged exchange would have
+to be appended at the time it is forged. So an exchange appended while
+P-384 holds stays proved for as long as the chain's history does.
+
+This leaves one rule for later. Before P-384 signatures can be forged, a
+later format version carries a post-quantum signature, and readers refuse a
+version 1 entry appended after a cut-off time set then. Entries appended
+before the cut-off stay valid. Until that rule exists a reader accepts
+version 1 at any block time. The signature is checked by the two wallets,
+not by the chain, so the `KeyTypeEcdsaP384` emergency switch does not by
+itself stop a forged exchange.
 
 ### Writing and checking an entry
 
@@ -81,7 +106,7 @@ added later. This example leaves the SDK's registration defaults unchanged.
 2. Encapsulate to the recipient's key. The initiator and recipient obtain
    the same 32-byte secret `ss` by encapsulation and decapsulation. Authenticate
    the parties, their key IDs, the encapsulation, the format, the bucket and
-   the exchange ID derived from `ss` with the composite signature.
+   the exchange ID derived from `ss` with the signature.
 3. A verified `getPrivateDocumentEntries` page proves the entry's
    `block_height` and `block_time_ms` in Drive's 16-byte header. After
    decryption, require a proof for **each identity** at or after that
@@ -91,23 +116,25 @@ added later. This example leaves the SDK's registration defaults unchanged.
 4. Look up the exact signing and recipient key IDs from the envelope in
    those proved states. Never substitute the latest key. Check both keys
    against the requirements above, verify the intended recipient and verify
-   both halves of the signature. Ignore malformed entries, replays and
+   the signature. Ignore malformed entries, replays and
    invalid signatures. Retain historical keys needed for recovery.
-5. Reject the entry if either key's proved `disabled_at` or `expires_at`
-   is at or before the entry's `block_time_ms`. A later disablement leaves
-   earlier entries readable. Never use the query response time or a
+5. Reject the entry if either key's proved `disabled_at`, or the recipient
+   key's proved `expires_at`, is at or before the entry's `block_time_ms`.
+   Reject it if the signing key has an expiry at all. A later disablement
+   leaves earlier entries readable. Never use the query response time or a
    sender-supplied timestamp.
 
-These checks use the **currently proved expiry**. An identity can extend an
-expired signing key. If the new expiry falls after the entry time, a restored
-wallet can accept an entry that an earlier scan rejected. Current identity
-state also lacks a registration timestamp for each key. It cannot establish
+The recipient key's check uses the **currently proved expiry**. An identity
+can extend an expired recipient key. If the new expiry falls after the entry
+time, a restored wallet can accept an entry that an earlier scan rejected.
+The signing key has no such case: it must have no expiry, and Platform gives
+none to a key registered without one. Current identity state also lacks a registration timestamp for each key. It cannot establish
 when a key was added or the order of registration and append within a block.
 The reader therefore checks the keys in the proved state without claiming
 that they were eligible at the instant of append.
 
 A private DashPay request uses a separate encrypted entry. Legacy requests
-remain readable, with no public fallback for new hybrid requests.
+remain readable, with no public fallback for new requests.
 
 ### Entry layout, format version 1
 
@@ -122,24 +149,26 @@ seal, starting at offset 0.
 | 0 | 1 | Format version, `1`, in clear |
 | 1 | 1,137 | `kem_ciphertext`, in clear |
 | 1,138 | 48 | `recovery` = ChaCha20-Poly1305(`rk`, nonce 0, first 1,138 bytes, `ss`) |
-| 1,186 | 3,934 | `body` = ChaCha20-Poly1305(`ek`, nonce 0, first 1,186 bytes, plaintext) |
+| 1,186 | 185 | `body` = ChaCha20-Poly1305(`ek`, nonce 0, first 1,186 bytes, plaintext) |
 
 ```text
 rk = H("Dash/KeyExchange/v1/recovery" || recovery secret || version || kem_ciphertext)
 ek = H("Dash/KeyExchange/v1/entry" || ss || version)
 ```
 
-The plaintext of `body` occupies 3,918 bytes. Offsets start at its first byte.
+The plaintext of `body` occupies 169 bytes. Offsets start at its first byte.
 
 | Offset | Length | Field |
 | --- | --- | --- |
 | 0 | 32 | Initiator identity ID |
 | 32 | 32 | Recipient identity ID |
-| 64 | 4 | Initiator key ID (type 11), u32 little endian |
+| 64 | 4 | Initiator key ID (type 10), u32 little endian |
 | 68 | 4 | Recipient key ID (type 13), u32 little endian |
 | 72 | 1 | Bucket |
-| 73 | 3,405 | Composite signature over `m` |
-| 3,478 | 440 | Zero padding |
+| 73 | 96 | ECDSA P-384 signature over `m`: `r \|\| s`, 48 bytes each, `s` in the lower half of its range |
+
+Every field has one length, so every entry has the same size, and the body
+carries no padding.
 
 The initiator signs `m` as an identity key signs data. Use the raw 32-byte
 contract and identity IDs and the UTF-8 bytes of `keyExchange` for `type`.
@@ -156,14 +185,14 @@ includes it in `m` when verifying the signature. This binds the signature
 to the shared secret without transmitting the ID.
 
 The clear version byte is authenticated by both seals and the signature.
-Reject an unknown version, nonzero padding or a bucket different from the one
-the entry was read from. Use fresh encapsulation randomness for every entry,
+Reject an entry of another size, an unknown version or a bucket different from
+the one the entry was read from. Use fresh encapsulation randomness for every entry,
 including retries, so each key is used only once with the zero nonce.
 
 Enumerate the recipient's type-13 keys bound to `keyExchange` in the proved
 identity. The current contract-key reference can miss older keys. Apply the
 proof-height and key-status checks above. Each candidate can cost one
-decapsulation and one authentication check of the 3,934-byte body per entry.
+decapsulation and one authentication check of the 185-byte body per entry.
 Decapsulation alone cannot identify the right key. The key that authenticates
 the body must match the recipient key ID inside it.
 
@@ -210,17 +239,17 @@ The following fixed inputs reproduce a version 1 entry.
 | Initiator ID | 32 × `0x22` |
 | Recipient ID | 32 × `0x33` |
 | Recipient type-13 private key | 112 × `0x44` (64-byte ML-KEM seed, then the P-384 scalar), key ID 3, bound to `keyExchange` |
-| Initiator type-11 private key | 80 × `0x55` (32-byte ML-DSA-65 seed, then the P-384 scalar), key ID 2, `AUTHENTICATION` `HIGH` |
+| Initiator type-10 private key | 48 × `0x55` (the P-384 scalar), key ID 2, `AUTHENTICATION` `MEDIUM` |
 | Encapsulation randomness | 80 × `0x77` |
 
-Both signature components are deterministic. The recipient and the recovering
+The signature is deterministic (RFC 6979). The recipient and the recovering
 initiator obtain the same secret and ID. The application key below uses this
 contract, type `keyExchange` and the initiator as writer.
 
 | Output | Value |
 | --- | --- |
 | Bucket | 108 |
-| SHA-256 of the 5,120-byte entry | `36cd3a154bbc70219e4158c9efa7fada6f109b2c1517c68cfb16eff5757840b2` |
+| SHA-256 of the 1,371-byte entry | `792868c7a8c42002db23fe127ffa5520b8376a22e2d8f96f726b6e2900f93c31` |
 | `ss` | `df890bcc4bf27de883432d92c362298276f458ce4780a33321e1fc743237450f` |
 | `exchangeId` | `6a0691df6d5ffb49d4faa87885ffe1479bf01802848030b213112808f93fd17c` |
 | Application key | `d332263f2af89f9cef08047edf1b6e1fbd2a94fcee802b4fdf543b8ff7dd7514` |

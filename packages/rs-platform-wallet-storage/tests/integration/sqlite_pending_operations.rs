@@ -211,6 +211,52 @@ fn should_keep_an_unreadable_rows_intent_key_and_gates_held() {
 }
 
 #[test]
+fn should_list_and_give_up_on_a_row_this_build_cannot_read() {
+    let (persister, _directory, _path) = fresh_persister();
+    let store = store_of(&persister);
+    let id = dispatched(&*store, WALLET, probe(Attribution::Unknown));
+    persister
+        .lock_conn_for_test()
+        .execute(
+            "UPDATE outbox_operations SET kind = 65535 WHERE op_id = ?1",
+            params![id.0.as_slice()],
+        )
+        .expect("update kind");
+
+    // Listed by its plain columns.
+    let listed = store.summaries(WALLET).expect("listed");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, id);
+    assert!(!listed[0].readable && listed[0].open);
+    assert_eq!((listed[0].kind_tag, &listed[0].kind), (u16::MAX, &None));
+    assert_eq!(listed[0].state, Some(OperationState::Dispatched));
+
+    // Given up on, it holds nothing; a second time there is nothing open.
+    assert!(matches!(
+        store.abandon(OTHER_WALLET, id, CREATED_AT + 9),
+        Err(OutboxStoreError::NotFound(_))
+    ));
+    store
+        .abandon(WALLET, id, CREATED_AT + 9)
+        .expect("abandoned");
+    let listed = store.summaries(WALLET).expect("listed");
+    assert!(!listed[0].open);
+    assert_eq!(listed[0].state, Some(OperationState::Abandoned));
+    assert_eq!(listed[0].closed_at, Some(CREATED_AT + 9));
+    assert_eq!(store.gate_holder(WALLET, &[gate(1)]).expect("holder"), None);
+    assert!(matches!(
+        store
+            .insert(operation(WALLET, "intent", &[gate(1)]))
+            .expect("insert"),
+        InsertOutcome::Inserted(_)
+    ));
+    assert!(matches!(
+        store.abandon(WALLET, id, CREATED_AT + 10),
+        Err(OutboxStoreError::Unreadable(_))
+    ));
+}
+
+#[test]
 fn should_not_read_an_attempt_whose_bytes_are_not_the_ones_its_hash_names() {
     let (persister, _directory, _path) = fresh_persister();
     let store = store_of(&persister);

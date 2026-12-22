@@ -31,6 +31,13 @@ pub use address_paths::{
 pub use dash_sdk::platform::private_document_seal::PrivateDocumentSenderAuth;
 pub(crate) type WalletResult<T> = Result<T, PlatformWalletError>;
 
+pub use manager::pending_operations::PendingOperationsManager;
+pub use outbox::conformance::check_operation_row_store;
+pub use outbox::row::{host_outbox_store, OperationRow, OperationRowStore, RowInsert};
+pub use outbox::view::{
+    PendingOperationInfo, PendingOperationKind, PendingOperationStatus, PendingOperationStoreStatus,
+};
+
 pub use error::{
     handback_failure_payment_class, panicked_payment_class,
     pending_batch_recovery_failure_payment_class, PaymentDelivery, PlatformWalletError,

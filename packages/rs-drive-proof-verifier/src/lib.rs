@@ -99,7 +99,9 @@ pub use proof::state_before_block::{
     verify_state_transition_result_around_block, StateBeforeBlock, StateBeforeBlockVerification,
     StateTransitionResultAroundBlock,
 };
-pub use proof::wait_receipt::{verify_wait_transaction_receipt, VerifiedTransactionReceipt};
+pub use proof::wait_receipt::{
+    verify_wait_inclusion, verify_wait_transaction_receipt, VerifiedTransactionReceipt,
+};
 pub use proof::{FromProof, Length};
 
 use dpp::state_transition::StateTransition;

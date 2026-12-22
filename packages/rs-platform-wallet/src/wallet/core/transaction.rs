@@ -22,6 +22,7 @@ use key_wallet::{DerivationPath, ReservationToken, Utxo};
 use super::fee::core_fee_rate;
 use super::{CoreWallet, WalletGeneration};
 use crate::broadcaster::TransactionBroadcaster;
+use crate::wallet::ledger::Refusal;
 use crate::wallet::reservations::reservation_expired;
 use crate::PlatformWalletError;
 
@@ -306,10 +307,12 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         sources: &[AccountTypePreference],
         source_index: u32,
     ) -> WalletResult<u64> {
-        let manager = self.wallet_manager.read().await;
-        let (wallet, info) = manager
-            .get_wallet_and_info(&self.wallet_id)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound("wallet not found".into()))?;
+        let state = self
+            .ledger()
+            .read()
+            .await
+            .map_err(|_| PlatformWalletError::WalletNotFound("wallet not found".into()))?;
+        let (wallet, info) = state.wallet_and_info();
         let height = info.core_wallet.last_processed_height();
 
         let resolved = resolved_funding_accounts(
@@ -350,10 +353,12 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         let empty = estimate_tx_size(0, 1, false);
         let per_input = estimate_tx_size(1, 1, false).saturating_sub(empty);
 
-        let manager = self.wallet_manager.read().await;
-        let (wallet, info) = manager
-            .get_wallet_and_info(&self.wallet_id)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound("wallet not found".into()))?;
+        let state = self
+            .ledger()
+            .read()
+            .await
+            .map_err(|_| PlatformWalletError::WalletNotFound("wallet not found".into()))?;
+        let (wallet, info) = state.wallet_and_info();
         let height = info.core_wallet.last_processed_height();
 
         let resolved = resolved_funding_accounts(
@@ -454,15 +459,19 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         let strict = sources.len() == 1;
 
         let (unsigned, fee, selected, paths, height, reservation_token, funding_accounts) = {
-            let mut manager = self.wallet_manager.write().await;
-            let (wallet, info) = manager
-                .get_wallet_and_info_mut(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound("wallet not found".into()))?;
-            if !Arc::ptr_eq(&info.generation, self.generation()) {
-                return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
-                    self.wallet_id,
-                )));
-            }
+            let mut state =
+                self.ledger()
+                    .write_or_refusal()
+                    .await
+                    .map_err(|refusal| match refusal {
+                        Refusal::Removed => {
+                            PlatformWalletError::WalletNotFound("wallet not found".into())
+                        }
+                        Refusal::Replaced => PlatformWalletError::WalletRemovedBeforeSend(
+                            hex::encode(self.wallet_id),
+                        ),
+                    })?;
+            let (wallet, info) = state.wallet_and_info_mut();
 
             let height = info.core_wallet.last_processed_height();
 
@@ -698,24 +707,26 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         transaction: &Transaction,
         token: Option<ReservationToken>,
     ) {
-        let manager = self.wallet_manager.read().await;
-        let Some(info) = manager.get_wallet_info(&self.wallet_id) else {
-            tracing::warn!(
-                wallet_id = %hex::encode(self.wallet_id),
-                ?accounts,
-                "could not release finalized Core transaction reservation: wallet not found"
-            );
-            return;
+        let info = match self.ledger().read_or_refusal().await {
+            Ok(info) => info,
+            Err(Refusal::Removed) => {
+                tracing::warn!(
+                    wallet_id = %hex::encode(self.wallet_id),
+                    ?accounts,
+                    "could not release finalized Core transaction reservation: wallet not found"
+                );
+                return;
+            }
+            Err(Refusal::Replaced) => {
+                tracing::warn!(
+                    wallet_id = %hex::encode(self.wallet_id),
+                    ?accounts,
+                    "skipping reservation release: wallet was re-created under the same id \
+                     (different generation) since the token was minted"
+                );
+                return;
+            }
         };
-        if !Arc::ptr_eq(&info.generation, self.generation()) {
-            tracing::warn!(
-                wallet_id = %hex::encode(self.wallet_id),
-                ?accounts,
-                "skipping reservation release: wallet was re-created under the same id \
-                 (different generation) since the token was minted"
-            );
-            return;
-        }
         for at in accounts {
             match info.core_wallet.accounts.funds_account(at) {
                 Some(managed) => match token {

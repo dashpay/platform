@@ -43,3 +43,6 @@ pub use helpers::{
     convert_gas_fees_paid_by, convert_state_transition_creation_options, convert_token_payment_info,
 };
 pub(crate) use json::document_to_json;
+
+// The where clause reader of the document queries, which the subscription filters share.
+pub(crate) use queries::count::{json_to_platform_value, parse_where_operator, WhereClauseJson};

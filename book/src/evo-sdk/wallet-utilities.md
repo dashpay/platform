@@ -106,7 +106,7 @@ const { publicKeys, signer } = await wallet.newIdentityKeys({
 });
 // publicKeys: AUTHENTICATION MASTER (id 0, ML_DSA_65_ECDSA_P384), AUTHENTICATION HIGH
 // (1, ML_DSA_44), AUTHENTICATION CRITICAL (2, ML_DSA_65), TRANSFER CRITICAL (3, ML_DSA_65),
-// DECRYPTION MEDIUM (4, ML_KEM_768_ECDH_P384) and AUTHENTICATION HIGH (5, ML_DSA_65_ECDSA_P384),
+// DECRYPTION MEDIUM (4, ML_KEM_768_ECDH_P384) and AUTHENTICATION MEDIUM (5, ECDSA_P384),
 // both bound to the key exchange contract's keyExchange type. Key 4 signs nothing, so the
 // signer holds 0-3 and 5. With protocolVersion: 15, the first four keys only.
 ```

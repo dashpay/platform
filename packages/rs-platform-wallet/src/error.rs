@@ -1272,6 +1272,18 @@ pub enum PlatformWalletError {
         operation: String,
     },
 
+    /// A pending operation could not be abandoned: the wallet holds no such open operation,
+    /// the operation is not one that can be given up on (it is being signed now, or its
+    /// outcome is already known), or the caller did not acknowledge that the operation may
+    /// have executed or may still execute. Nothing was changed.
+    #[error("pending operation {operation} was not abandoned: {reason}")]
+    PendingOperationNotAbandoned {
+        /// The id of the operation.
+        operation: String,
+        /// Why it was not abandoned.
+        reason: String,
+    },
+
     /// A Platform Payment-account shield cannot be represented from the
     /// wallet's deterministic address-input set at the requested amount.
     #[error("Platform shield capacity exceeded: available {available}, required {required}")]
@@ -1700,7 +1712,7 @@ pub enum PlatformWalletError {
     },
 
     /// A key exchange was not written: `identity`, the wallet's identity that
-    /// would write it, holds no `ML_DSA_65_ECDSA_P384` key that signs
+    /// would write it, holds no `ECDSA_P384` key that signs
     /// exchanges, as the network proves it (or is proved not to exist).
     /// Raised before anything is sealed or sent. Not retryable as it is: add
     /// the key with an identity update first
@@ -1842,11 +1854,11 @@ pub enum PlatformWalletError {
     )]
     KeyExchangeShieldedBalanceNotKnown { account: u32 },
 
-    /// A key exchange was not written: key `key_id` of `identity`, the key
-    /// the entry was signed with (the writer's) or written to (the
-    /// recipient's), stopped being in force while the entry was signed. It
-    /// expired, at a time its proof already named: an entry with it would be
-    /// refused by its readers. Raised once the entry is sealed and before
+    /// A key exchange was not written: key `key_id` of `identity`, the
+    /// recipient's key the entry was written to, stopped being in force while
+    /// the entry was signed. It expired, at a time its proof already named: an
+    /// entry with it would be refused by its readers. The writer's signing key
+    /// has no expiry, so it is never the key named. Raised once the entry is sealed and before
     /// anything is paid or sent. Retryable: the next send reads the keys
     /// again and uses those in force.
     #[error(
@@ -2144,6 +2156,7 @@ impl PlatformWalletError {
             | Self::PendingOperationStore(_)
             | Self::PendingOperationInProgress { .. }
             | Self::EarlierOperationExecuted { .. }
+            | Self::PendingOperationNotAbandoned { .. }
             | Self::PlatformShieldCapacityExceeded { .. }
             | Self::ShieldedMerkleWitnessUnavailable(_)
             | Self::ShieldedNoRecordedAnchor(_)
@@ -2480,6 +2493,8 @@ impl PlatformWalletError {
                 // same refusal, or would pay twice.
                 | Self::PendingOperationInProgress { .. }
                 | Self::EarlierOperationExecuted { .. }
+                // Giving up on an operation is asked for once, by the user.
+                | Self::PendingOperationNotAbandoned { .. }
                 | Self::PlatformShieldCapacityExceeded { .. }
                 | Self::ShieldedKeyDerivation(_)
                 | Self::ShieldedNotBound

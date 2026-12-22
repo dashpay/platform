@@ -925,10 +925,7 @@ where
         .expect("wallet present in manager");
     let target = stamped + crate::wallet::reservations::RESERVATION_MAX_AGE_BLOCKS + 2;
     {
-        let mut wm = core.wallet_manager.write().await;
-        let (_, info) = wm
-            .get_wallet_and_info_mut(&core.wallet_id())
-            .expect("wallet present in manager");
+        let mut info = core.write_info().await.expect("wallet present in manager");
         info.core_wallet.update_last_processed_height(target);
     }
     target

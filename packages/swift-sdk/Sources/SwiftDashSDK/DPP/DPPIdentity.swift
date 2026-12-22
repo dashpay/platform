@@ -34,8 +34,11 @@ public enum KeyType: UInt8, CaseIterable, Codable, Sendable {
     case mlDsa65Hash256 = 9
     /// ECDSA on NIST P-384 with SHA-384, an authentication key. The 49-byte
     /// compressed public key is stored; the private key is the 48-byte
-    /// scalar, and a signature is 96 bytes (`r || s`). The wallet cannot
-    /// derive or sign with this type yet.
+    /// scalar, and a signature is 96 bytes (`r || s`). The wallet derives
+    /// it in the P-384 tree, and `KeychainSigner` signs with it through
+    /// Rust, from the key the wallet derives at its breadcrumb or from a
+    /// stored private key. The key that signs an identity's key exchanges
+    /// is of this type.
     case ecdsaP384 = 10
     /// Post-quantum composite of ML-DSA-65 and ECDSA P-384 (RFC 10073); a
     /// signature is valid only when both halves verify. The 2,001-byte

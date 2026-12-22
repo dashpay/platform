@@ -88,6 +88,7 @@ fn wait_response(result: WaitResult) -> WaitForStateTransitionResultResponse {
                 ..Default::default()
             }),
             state_before_block: None,
+            transaction_receipt: None,
         })),
     }
 }

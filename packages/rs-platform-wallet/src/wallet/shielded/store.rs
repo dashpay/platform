@@ -782,6 +782,10 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// Double-append corrupts the shardtree's internal nodes and makes per-position witnesses
     /// resolve against inconsistent roots ("Anchor not found in the recorded anchors tree" at spend
     /// time).
+    ///
+    /// It also bounds where a scan starts: a watermark may be ahead of the tree (a Clear empties
+    /// the tree, and a host that kept its rows restores the watermark it stored), and a scan that
+    /// started there would append the commitments it fetched at the wrong positions.
     fn tree_size(&self) -> Result<u64, Self::Error>;
 
     /// Sync watermark for `id`: the count of note positions already scanned, i.e. the next global

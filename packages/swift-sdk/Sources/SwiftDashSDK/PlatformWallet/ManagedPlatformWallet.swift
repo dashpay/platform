@@ -2563,7 +2563,7 @@ extension ManagedPlatformWallet {
     /// identity, as the network holds it now, lacks an enabled key of either
     /// role, the key an exchange is written to (an `ML_KEM_768_ECDH_P384`
     /// DECRYPTION key of MEDIUM level) and the key that signs the exchanges
-    /// it writes (an `ML_DSA_65_ECDSA_P384` AUTHENTICATION key of HIGH level),
+    /// it writes (an `ECDSA_P384` AUTHENTICATION key of MEDIUM level),
     /// whichever it lacks. Where none is needed this returns `[]`, and neither
     /// the resolver nor the persister is called: `[]` means no update is
     /// needed, so do not call `updateIdentity` with no keys.
@@ -5272,6 +5272,13 @@ extension ManagedPlatformWallet {
     /// identity; check `isSigned` and `ownerId` before showing the
     /// sheet, then sign `serialized` after approval.
     public func parseStateTransition(_ bytes: Data) throws -> ParsedStateTransition {
+        try Self.parseStateTransition(bytes)
+    }
+
+    /// ``parseStateTransition(_:)`` without a wallet: the parse reads only
+    /// the bytes. ``StateTransitionEvent/parsedStateTransition()`` decodes
+    /// a subscription's transitions with it.
+    public static func parseStateTransition(_ bytes: Data) throws -> ParsedStateTransition {
         guard !bytes.isEmpty else {
             throw PlatformWalletError.deserialization(
                 "State transition bytes are empty"

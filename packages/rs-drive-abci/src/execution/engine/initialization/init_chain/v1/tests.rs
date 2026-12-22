@@ -239,3 +239,22 @@ fn should_refuse_cv4_activation_with_a_legacy_genesis() {
         None
     );
 }
+
+#[test]
+fn should_refuse_a_complete_genesis_below_the_required_consensus_version() {
+    let platform = platform();
+    let tx = platform.drive.grove.start_transaction();
+    let mut version = TEST_PLATFORM_V8;
+    version.consensus.tenderdash_consensus_version = 4;
+    let mut request = static_init_chain_request(&platform.config, version.protocol_version);
+    request.initial_core_height = 1;
+    request.consensus_params = Some(complete_consensus_params(0));
+    let error = platform.init_chain_v1(request, &tx, &version).unwrap_err();
+    assert!(error.to_string().contains("expected 4"), "{error}");
+    assert_eq!(
+        platform
+            .fetch_consensus_params(Some(&tx), &version)
+            .unwrap(),
+        None
+    );
+}
