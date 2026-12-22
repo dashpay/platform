@@ -1580,6 +1580,11 @@ export type BatchStateKey =
     }
   | { type: 'groupActionStatus'; contractId: Hex; groupPosition: number; actionId: Hex }
   | { type: 'identityCreditBalance'; identityId: IdentityId }
+  | { type: 'identityRevision'; identityId: IdentityId }
+  /** A Platform address in its storage form: the type byte, then the hash, hex. */
+  | { type: 'addressBalance'; address: Hex }
+  /** A nullifier of the shielded credit pool: present once its note is spent. */
+  | { type: 'creditPoolNullifier'; nullifier: Hex }
   | BatchOtherValue;
 
 /** A token's direct purchase price as the proof shows it. */
@@ -1600,6 +1605,9 @@ export type BatchStateValue =
   | { type: 'groupSignerPower'; memberPower: number; totalPower: number | null }
   | { type: 'groupActionStatus'; status: BatchGroupActionStatus }
   | { type: 'rawBytes'; bytes: Hex }
+  | { type: 'revision'; revision: UInt64String }
+  /** What a Platform address holds: the nonce of its last spend and its credits. */
+  | { type: 'addressFunds'; nonce: number; balance: UInt64String }
   | BatchOtherValue;
 
 /** What the proof shows at an entry's key (`EntryState`). */
@@ -1636,8 +1644,20 @@ export interface BatchResponseMetadata {
 }
 
 /**
- * What the node's answer says of the state the batch's keys held at the
- * block before the one `BatchResult.metadata` names
+ * An identity's balance and revision at the block before, as the state
+ * before a credit transfer, a top-up or a credit withdrawal holds them;
+ * `null` when the identity had no balance yet, or the kind does not read its
+ * revision.
+ */
+export interface BatchIdentityStateBeforeBlock {
+  identityId: IdentityId;
+  balance: UInt64String | null;
+  revision: UInt64String | null;
+}
+
+/**
+ * What the node's answer says of the state the transition's keys held at
+ * the block before the one the outcome's `metadata` names
  * (`StateBeforeBlockVerification`). The native SDK verified it; a missing or
  * unread before side is an ordinary result.
  *
@@ -1646,9 +1666,16 @@ export interface BatchResponseMetadata {
  *   asked for, or the protocol version is before 16).
  * - `notReadable`: the answer carried a proof the native SDK has no reader
  *   for; nothing of it was verified.
- * - `verified`: verified against its own block's quorum signature, in the
- *   shape of the outcome's final state. `metadata` is of that block: its
- *   height is one below `BatchResult.metadata.height`.
+ * - `verified`: a batch of document and token items, in the shape of the
+ *   batch outcome's final state.
+ * - `verifiedBalanceTransfer`: a credit transfer between two identities.
+ * - `verifiedIdentity`: a top-up or a credit withdrawal of an identity.
+ * - `verifiedEntries`: every other kind read, one entry per key the proof
+ *   names.
+ *
+ * Each verified shape is verified against its own block's quorum
+ * signature; its `metadata` is of that block, whose height is one below the
+ * outcome's.
  */
 export type BatchStateBeforeBlock =
   | { type: 'notInResponse' }
@@ -1660,7 +1687,46 @@ export type BatchStateBeforeBlock =
       ownerBalance: UInt64String | null;
       metadata: BatchResponseMetadata;
     }
+  | {
+      type: 'verifiedBalanceTransfer';
+      sender: BatchIdentityStateBeforeBlock;
+      recipient: BatchIdentityStateBeforeBlock;
+      ownerBalance: UInt64String | null;
+      metadata: BatchResponseMetadata;
+    }
+  | {
+      type: 'verifiedIdentity';
+      identity: BatchIdentityStateBeforeBlock;
+      ownerBalance: UInt64String | null;
+      metadata: BatchResponseMetadata;
+    }
+  | {
+      type: 'verifiedEntries';
+      entries: BatchStateEntry[];
+      ownerBalance: UInt64String | null;
+      metadata: BatchResponseMetadata;
+    }
   | BatchOtherValue;
+
+/**
+ * The evidence of a typed write's wait (`WaitEvidence`): what the native SDK
+ * verified beside the value the write returns. The `...WithWaitResult`
+ * calls return it.
+ */
+export interface WaitEvidence {
+  /** What the proof of the write's value establishes. */
+  guarantee: { type: 'executionProved' } | { type: 'affectedState' } | BatchOtherValue;
+  /** The proof binds the execution, or a verified receipt reports code 0. */
+  executionProved: boolean;
+  /** The owner's credit balance at `metadata`'s block, when the proof carries it. */
+  ownerBalance: UInt64String | null;
+  /** The block the proof of the write's value authenticates. */
+  metadata: BatchResponseMetadata;
+  /** The receipt of the block holding the transition, `null` when the node sent none. */
+  receipt: BatchReceipt | null;
+  /** What the transition's keys held at the block before `metadata`'s. */
+  stateBeforeBlock: BatchStateBeforeBlock;
+}
 
 /**
  * The verified outcome of an executed batch (`BatchResult`), in two parts

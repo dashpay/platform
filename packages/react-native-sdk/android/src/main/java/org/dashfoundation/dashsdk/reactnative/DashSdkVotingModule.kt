@@ -194,16 +194,38 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         choice: String?,
         voter: ReadableMap?,
         promise: Promise,
-    ) = calls.run(promise) {
+    ) = calls.run(promise) { castDecisionProposalVote(managerId, proposalId, choice, voter, wantWaitResult = false) }
+
+    /** [castDecisionProposalVote] with `Sdk.decisionProposals.castVoteWithWaitResult`: `WaitEvidence`. */
+    override fun castDecisionProposalVoteWithWaitResult(
+        managerId: String?,
+        proposalId: String?,
+        choice: String?,
+        voter: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { castDecisionProposalVote(managerId, proposalId, choice, voter, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.castDecisionProposalVote(
+        managerId: String?,
+        proposalId: String?,
+        choice: String?,
+        voter: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
         val id = Marshal.present(proposalId, "proposalId")
         val answer = VotingMarshal.yesNoChoice(Marshal.present(choice, "choice"), "choice")
         val masternode = VotingMarshal.voter(VotingArgs.of(voter, "voter"))
         val identifier = masternode.requireIdentifier()
         val entry = entry(managerId)
-        entry.manager.withStoredMasternodeVotingKey(identifier) { signer ->
-            entry.sdk.decisionProposals.castVote(id, answer, masternode.proTxHash, signer)
+        val evidence = entry.manager.withStoredMasternodeVotingKey(identifier) { signer ->
+            if (wantWaitResult) {
+                entry.sdk.decisionProposals.castVoteWithWaitResult(id, answer, masternode.proTxHash, signer)
+            } else {
+                entry.sdk.decisionProposals.castVote(id, answer, masternode.proTxHash, signer)
+                null
+            }
         }
-        null
+        return evidence?.let { map(BatchMarshal.waitEvidence(it)) }
     }
 
     // ── Multiple choice proposals ──────────────────────────────────────
@@ -368,16 +390,38 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         choice: ReadableMap?,
         voter: ReadableMap?,
         promise: Promise,
-    ) = calls.run(promise) {
+    ) = calls.run(promise) { castMultipleChoiceProposalVote(managerId, proposalId, choice, voter, wantWaitResult = false) }
+
+    /** [castMultipleChoiceProposalVote] with `Sdk.multipleChoiceProposals.castVoteWithWaitResult`: `WaitEvidence`. */
+    override fun castMultipleChoiceProposalVoteWithWaitResult(
+        managerId: String?,
+        proposalId: String?,
+        choice: ReadableMap?,
+        voter: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { castMultipleChoiceProposalVote(managerId, proposalId, choice, voter, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.castMultipleChoiceProposalVote(
+        managerId: String?,
+        proposalId: String?,
+        choice: ReadableMap?,
+        voter: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
         val id = Marshal.present(proposalId, "proposalId")
         val answer = VotingMarshal.multipleChoiceVote(VotingArgs.of(choice, "choice"))
         val masternode = VotingMarshal.voter(VotingArgs.of(voter, "voter"))
         val identifier = masternode.requireIdentifier()
         val entry = entry(managerId)
-        entry.manager.withStoredMasternodeVotingKey(identifier) { signer ->
-            entry.sdk.multipleChoiceProposals.castVote(id, answer, masternode.proTxHash, signer)
+        val evidence = entry.manager.withStoredMasternodeVotingKey(identifier) { signer ->
+            if (wantWaitResult) {
+                entry.sdk.multipleChoiceProposals.castVoteWithWaitResult(id, answer, masternode.proTxHash, signer)
+            } else {
+                entry.sdk.multipleChoiceProposals.castVote(id, answer, masternode.proTxHash, signer)
+                null
+            }
         }
-        null
+        return evidence?.let { map(BatchMarshal.waitEvidence(it)) }
     }
 
     // ── Contested resources (DPNS contests) ────────────────────────────
@@ -409,15 +453,23 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
 
     /** Inside `withStoredMasternodeVotingKey(identifier)`, `PlatformWalletManager.voteCasting.castVote(sdk, ..., voter)`. */
     override fun castContestedResourceVote(managerId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val given = VotingArgs.of(args, "args")
-            val poll = VotingMarshal.poll(given)
-            val choice = VotingMarshal.contestedChoice(given.obj("choice"))
-            val masternode = VotingMarshal.voter(given.obj("voter"))
-            val identifier = masternode.requireIdentifier()
-            val entry = entry(managerId)
-            entry.manager.withStoredMasternodeVotingKey(identifier) { signer ->
-                entry.manager.voteCasting.castVote(
+        calls.run(promise) { castContestedResourceVote(managerId, args, wantWaitResult = false) }
+
+    /** [castContestedResourceVote] with `PlatformWalletManager.voteCasting.castVoteWithWaitResult`: `WaitEvidence`. */
+    override fun castContestedResourceVoteWithWaitResult(managerId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) { castContestedResourceVote(managerId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.castContestedResourceVote(managerId: String?, args: ReadableMap?, wantWaitResult: Boolean): Any? {
+        val given = VotingArgs.of(args, "args")
+        val poll = VotingMarshal.poll(given)
+        val choice = VotingMarshal.contestedChoice(given.obj("choice"))
+        val masternode = VotingMarshal.voter(given.obj("voter"))
+        val identifier = masternode.requireIdentifier()
+        val entry = entry(managerId)
+        val evidence = entry.manager.withStoredMasternodeVotingKey(identifier) { signer ->
+            val voting = entry.manager.voteCasting
+            if (wantWaitResult) {
+                voting.castVoteWithWaitResult(
                     entry.sdk,
                     poll.dataContractId,
                     poll.documentTypeName,
@@ -427,9 +479,22 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
                     masternode.proTxHash,
                     signer,
                 )
+            } else {
+                voting.castVote(
+                    entry.sdk,
+                    poll.dataContractId,
+                    poll.documentTypeName,
+                    poll.indexName,
+                    poll.indexValues,
+                    choice,
+                    masternode.proTxHash,
+                    signer,
+                )
+                null
             }
-            null
         }
+        return evidence?.let { map(BatchMarshal.waitEvidence(it)) }
+    }
 
     /**
      * `PlatformWalletManager.castMasternodeContestedResourceVote(walletId, proTxHash, ..., votingKeyIndexHint)`:

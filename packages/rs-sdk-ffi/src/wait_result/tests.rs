@@ -304,7 +304,7 @@ fn should_write_the_evidence_only_for_a_successful_call() {
         dash_sdk_result_free(&mut result);
 
         // A failure after the wait leaves the output null, even with the evidence kept.
-        let mut out: *mut c_char = 1 as *mut c_char;
+        let mut out: *mut c_char = ptr::NonNull::dangling().as_ptr();
         let mut result = with_wait_result(&mut out, |evidence| {
             evidence.keep(wait());
             DashSDKResult::error(DashSDKError::new(
@@ -345,7 +345,7 @@ unsafe fn assert_same_refusal(
     plain: impl FnOnce() -> DashSDKResult,
     with_wait_result: impl FnOnce(*mut *mut c_char) -> DashSDKResult,
 ) {
-    let mut out: *mut c_char = 1 as *mut c_char;
+    let mut out: *mut c_char = ptr::NonNull::dangling().as_ptr();
     let expected = failure(plain());
     assert_eq!(failure(with_wait_result(&mut out)), expected);
     assert!(out.is_null());

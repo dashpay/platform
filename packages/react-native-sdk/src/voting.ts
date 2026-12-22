@@ -45,6 +45,7 @@
 import NativeDashSdkVoting from './NativeDashSdkVoting';
 import { call } from './internal/call';
 import type { Credits, Hex, IdentityId, ManagerId, UInt64String, WalletId } from './types';
+import type { WaitEvidence } from './tokens';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -732,6 +733,30 @@ export function castDecisionProposalVote(
   return call(() => NativeDashSdkVoting.castDecisionProposalVote(managerId, proposalId, choice, voter));
 }
 
+/**
+ * {@link castDecisionProposalVote}, returning what the native SDK verified
+ * of the vote's wait: the receipt, the proof's guarantee and the state
+ * before the vote's block.
+ *
+ * iOS: `SDK.castDecisionProposalVoteWithWaitResult`. Android:
+ * `Sdk.castDecisionProposalVoteWithWaitResult`.
+ */
+export function castDecisionProposalVoteWithWaitResult(
+  managerId: ManagerId,
+  proposalId: Base58Id,
+  choice: YesNoAbstainVoteChoice,
+  voter: MasternodeVoter,
+): Promise<WaitEvidence> {
+  return call(
+    () => NativeDashSdkVoting.castDecisionProposalVoteWithWaitResult(
+        managerId,
+        proposalId,
+        choice,
+        voter,
+      ) as Promise<WaitEvidence>,
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Multiple choice proposals
 // ---------------------------------------------------------------------------
@@ -946,6 +971,29 @@ export function castMultipleChoiceProposalVote(
   return call(() => NativeDashSdkVoting.castMultipleChoiceProposalVote(managerId, proposalId, choice, voter));
 }
 
+/**
+ * {@link castMultipleChoiceProposalVote}, returning what the native SDK
+ * verified of the vote's wait.
+ *
+ * iOS: `SDK.castMultipleChoiceProposalVoteWithWaitResult`. Android:
+ * `Sdk.castMultipleChoiceProposalVoteWithWaitResult`.
+ */
+export function castMultipleChoiceProposalVoteWithWaitResult(
+  managerId: ManagerId,
+  proposalId: Base58Id,
+  choice: MultipleChoiceVoteChoice,
+  voter: MasternodeVoter,
+): Promise<WaitEvidence> {
+  return call(
+    () => NativeDashSdkVoting.castMultipleChoiceProposalVoteWithWaitResult(
+        managerId,
+        proposalId,
+        choice,
+        voter,
+      ) as Promise<WaitEvidence>,
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Contested resources (DPNS contests)
 // ---------------------------------------------------------------------------
@@ -1006,6 +1054,22 @@ export function fetchContestVoteState(
  */
 export function castContestedResourceVote(managerId: ManagerId, args: CastContestedResourceVoteArgs): Promise<void> {
   return call(() => NativeDashSdkVoting.castContestedResourceVote(managerId, args));
+}
+
+/**
+ * {@link castContestedResourceVote}, returning what the native SDK verified
+ * of the vote's wait.
+ *
+ * iOS: `SDK.castContestedResourceVoteWithWaitResult`. Android:
+ * `Sdk.castContestedResourceVoteWithWaitResult`.
+ */
+export function castContestedResourceVoteWithWaitResult(
+  managerId: ManagerId,
+  args: CastContestedResourceVoteArgs,
+): Promise<WaitEvidence> {
+  return call(
+    () => NativeDashSdkVoting.castContestedResourceVoteWithWaitResult(managerId, args) as Promise<WaitEvidence>,
+  );
 }
 
 /**

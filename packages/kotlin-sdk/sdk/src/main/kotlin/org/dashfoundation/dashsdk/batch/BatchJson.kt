@@ -77,7 +77,28 @@ internal object BatchJson {
                 metadata = field("metadata"),
             ),
         )
+        3 to "verified_balance_transfer" -> StateBeforeBlockVerification.VerifiedBalanceTransfer(
+            field("sender"), field("recipient"), field("owner_balance"), field("metadata"),
+        )
+        4 to "verified_identity" -> StateBeforeBlockVerification.VerifiedIdentity(
+            field("identity"), field("owner_balance"), field("metadata"),
+        )
+        5 to "verified_entries" -> StateBeforeBlockVerification.VerifiedEntries(
+            stateEntries("entries"), field("owner_balance"), field("metadata"),
+        )
         else -> StateBeforeBlockVerification.Other(id.first, this)
+    }
+
+    /** The evidence a `dash_sdk_*_with_wait_result` call wrote. */
+    fun waitEvidence(text: String): WaitEvidence = with(json.parseToJsonElement(text).jsonObject) {
+        WaitEvidence(
+            guarantee = field<JsonObject>("guarantee").guarantee(),
+            executionProved = field("execution_proved"),
+            ownerBalance = field("owner_balance"),
+            metadata = field("metadata"),
+            receipt = field("receipt"),
+            stateBeforeBlock = field<JsonObject>("state_before_block").stateBeforeBlock(),
+        )
     }
 
     // Even with no intent, BatchException.underlying.delivery == MAYBE_SENT
@@ -218,6 +239,9 @@ internal object BatchJson {
             field("contract_id"), field("group_position"), field("action_id"),
         )
         10 to "identity_credit_balance" -> StateKey.IdentityCreditBalance(field("identity_id"))
+        11 to "identity_revision" -> StateKey.IdentityRevision(field("identity_id"))
+        12 to "address_balance" -> StateKey.AddressBalance(field("address"))
+        13 to "credit_pool_nullifier" -> StateKey.CreditPoolNullifier(field("nullifier"))
         else -> StateKey.Other(id.first, this)
     }
 
@@ -244,6 +268,8 @@ internal object BatchJson {
         6 to "group_action_status" -> groupStatus()?.let { StateValue.GroupStatus(it) }
             ?: StateValue.Other(id.first, this)
         7 to "raw_bytes" -> StateValue.RawBytes(field("bytes"))
+        8 to "revision" -> StateValue.Revision(field("revision"))
+        9 to "address_funds" -> StateValue.AddressFunds(field("nonce"), field("balance"))
         else -> StateValue.Other(id.first, this)
     }
 }

@@ -148,6 +148,7 @@ unsafe fn identity_transfer_credits_to_addresses(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn dash_sdk_identity_transfer_credits_to_addresses_inner(
     sdk_handle: *const SDKHandle,
     identity_handle: *const IdentityHandle,

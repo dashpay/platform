@@ -37,8 +37,33 @@ sealed interface StateBeforeBlockVerification {
     /** The answer carried a proof this build has no reader for. Nothing of it was verified. */
     data object NotReadable : StateBeforeBlockVerification
 
-    /** Verified against its own block's quorum signature. */
+    /**
+     * A batch of document and token items, verified against its own block's
+     * quorum signature, in the shape of the batch outcome's final state.
+     */
     data class Verified(val state: BatchStateBeforeBlock) : StateBeforeBlockVerification
+
+    /** A credit transfer between two identities: both balances. */
+    data class VerifiedBalanceTransfer(
+        val sender: IdentityStateBeforeBlock,
+        val recipient: IdentityStateBeforeBlock,
+        val ownerBalance: ULong?,
+        val metadata: BatchResponseMetadata,
+    ) : StateBeforeBlockVerification
+
+    /** A top-up or a credit withdrawal of an identity. */
+    data class VerifiedIdentity(
+        val identity: IdentityStateBeforeBlock,
+        val ownerBalance: ULong?,
+        val metadata: BatchResponseMetadata,
+    ) : StateBeforeBlockVerification
+
+    /** Every other kind read: one entry per key the proof names. */
+    data class VerifiedEntries(
+        val entries: List<StateEntry>,
+        val ownerBalance: ULong?,
+        val metadata: BatchResponseMetadata,
+    ) : StateBeforeBlockVerification
 
     /** A value this SDK version does not model, with its whole native object. */
     data class Other(val tag: Int, val payload: JsonObject) : StateBeforeBlockVerification
@@ -56,6 +81,33 @@ data class BatchStateBeforeBlock(
     val ownerBalance: ULong?,
     val metadata: BatchResponseMetadata,
 )
+
+/**
+ * An identity's balance and revision at the block before, as the state before
+ * a credit transfer, a top-up or a credit withdrawal holds them. Null when the
+ * identity had no balance yet, or the kind does not read its revision. The id
+ * is base58.
+ */
+@Serializable
+data class IdentityStateBeforeBlock(val identityId: String, val balance: ULong?, val revision: ULong?)
+
+/**
+ * The evidence of a typed write's wait: what Rust verified beside the value
+ * the write returns (`dash_sdk_*_with_wait_result`). [executionProved] is true
+ * when the proof binds the execution or a verified receipt reports code 0.
+ * Rust verifies every part; this type only carries it.
+ */
+data class WaitEvidence(
+    val guarantee: ProofGuarantee,
+    val executionProved: Boolean,
+    val ownerBalance: ULong?,
+    val metadata: BatchResponseMetadata,
+    val receipt: VerifiedTransactionReceipt?,
+    val stateBeforeBlock: StateBeforeBlockVerification,
+)
+
+/** A typed write's value with the evidence of its wait, as Rust's `TypedWaitResult` returns it. */
+data class TypedWaitResult<T>(val value: T, val evidence: WaitEvidence)
 
 @Serializable
 data class BatchResponseMetadata(
@@ -156,6 +208,13 @@ sealed interface StateKey {
     ) : StateKey
 
     data class IdentityCreditBalance(val identityId: String) : StateKey
+    data class IdentityRevision(val identityId: String) : StateKey
+
+    /** A Platform address in its storage form: the type byte, then the hash, hex. */
+    data class AddressBalance(val address: String) : StateKey
+
+    /** A nullifier of the shielded credit pool, hex: present once its note is spent. */
+    data class CreditPoolNullifier(val nullifier: String) : StateKey
     data class Other(val tag: Int, val payload: JsonObject) : StateKey
 }
 
@@ -175,5 +234,9 @@ sealed interface StateValue {
     data class GroupSignerPower(val memberPower: UInt, val totalPower: UInt?) : StateValue
     data class GroupStatus(val status: GroupActionStatus) : StateValue
     data class RawBytes(val bytes: String) : StateValue
+    data class Revision(val revision: ULong) : StateValue
+
+    /** What a Platform address holds: the nonce of its last spend and its credits. */
+    data class AddressFunds(val nonce: UInt, val balance: ULong) : StateValue
     data class Other(val tag: Int, val payload: JsonObject) : StateValue
 }
