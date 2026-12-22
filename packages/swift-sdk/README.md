@@ -353,6 +353,7 @@ var settings = swift_dash_put_settings_default()
 settings.connect_timeout_ms = 30000      // Connection timeout
 settings.timeout_ms = 60000              // Request timeout
 settings.wait_timeout_ms = 120000        // Wait for confirmation timeout
+settings.skip_state_before_block = false // false (default): ask for the state before the block
 
 // Retry behavior
 settings.retries = 3                     // Number of retries

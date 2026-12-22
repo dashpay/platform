@@ -1,5 +1,6 @@
 //! Document put-to-platform operations
 
+use crate::wait_result::{with_wait_result, WaitEvidence};
 use dash_sdk::dpp::document::Document;
 use dash_sdk::dpp::platform_value::string_encoding::Encoding;
 use dash_sdk::dpp::prelude::{Identifier, UserFeeIncrease};
@@ -196,6 +197,73 @@ pub unsafe extern "C" fn dash_sdk_document_put_to_platform_and_wait(
     put_settings: *const DashSDKPutSettings,
     state_transition_creation_options: *const DashSDKStateTransitionCreationOptions,
 ) -> DashSDKResult {
+    document_put_to_platform_and_wait(
+        sdk_handle,
+        document_handle,
+        data_contract_id,
+        document_type_name,
+        entropy,
+        identity_public_key_handle,
+        signer_handle,
+        token_payment_info,
+        put_settings,
+        state_transition_creation_options,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// The same as [`dash_sdk_document_put_to_platform_and_wait`], and on success it also writes the evidence of the wait
+/// (`crate::wait_result`) to `wait_result_json_out`, to be freed with
+/// `dash_sdk_string_free`. On failure `wait_result_json_out` is left null.
+///
+/// # Safety
+/// - As for [`dash_sdk_document_put_to_platform_and_wait`].
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_document_put_to_platform_and_wait_with_wait_result(
+    sdk_handle: *mut SDKHandle,
+    document_handle: *const DocumentHandle,
+    data_contract_id: *const c_char,
+    document_type_name: *const c_char,
+    entropy: *const [u8; 32],
+    identity_public_key_handle: *const crate::types::IdentityPublicKeyHandle,
+    signer_handle: *const SignerHandle,
+    token_payment_info: *const DashSDKTokenPaymentInfo,
+    put_settings: *const DashSDKPutSettings,
+    state_transition_creation_options: *const DashSDKStateTransitionCreationOptions,
+    wait_result_json_out: *mut *mut c_char,
+) -> DashSDKResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        document_put_to_platform_and_wait(
+            sdk_handle,
+            document_handle,
+            data_contract_id,
+            document_type_name,
+            entropy,
+            identity_public_key_handle,
+            signer_handle,
+            token_payment_info,
+            put_settings,
+            state_transition_creation_options,
+            evidence,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn document_put_to_platform_and_wait(
+    sdk_handle: *mut SDKHandle,
+    document_handle: *const DocumentHandle,
+    data_contract_id: *const c_char,
+    document_type_name: *const c_char,
+    entropy: *const [u8; 32],
+    identity_public_key_handle: *const crate::types::IdentityPublicKeyHandle,
+    signer_handle: *const SignerHandle,
+    token_payment_info: *const DashSDKTokenPaymentInfo,
+    put_settings: *const DashSDKPutSettings,
+    state_transition_creation_options: *const DashSDKStateTransitionCreationOptions,
+    evidence: &mut WaitEvidence,
+) -> DashSDKResult {
     // Validate required parameters
     if sdk_handle.is_null()
         || document_handle.is_null()
@@ -276,9 +344,10 @@ pub unsafe extern "C" fn dash_sdk_document_put_to_platform_and_wait(
 
             let result = wrapper
                 .sdk
-                .document_create(builder, identity_public_key, signer)
+                .document_create_with_wait_result(builder, identity_public_key, signer)
                 .await
                 .map_err(|e| FFIError::sdk_call_failed("Failed to create document and wait", e))?;
+            let result = evidence.keep(result);
 
             match result {
                 dash_sdk::platform::documents::transitions::DocumentCreateResult::Document(doc) => {
@@ -311,9 +380,10 @@ pub unsafe extern "C" fn dash_sdk_document_put_to_platform_and_wait(
 
             let result = wrapper
                 .sdk
-                .document_replace(builder, identity_public_key, signer)
+                .document_replace_with_wait_result(builder, identity_public_key, signer)
                 .await
                 .map_err(|e| FFIError::sdk_call_failed("Failed to replace document and wait", e))?;
+            let result = evidence.keep(result);
 
             match result {
                 dash_sdk::platform::documents::transitions::DocumentReplaceResult::Document(

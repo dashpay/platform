@@ -706,6 +706,10 @@ pub struct DashSDKPutSettings {
     pub allow_signing_with_any_purpose: bool,
     /// Wait timeout in milliseconds, 0 means use default
     pub wait_timeout_ms: u64,
+    /// Do not ask the node for the state the transition's keys held at the block before the
+    /// one that executed it. `false`, the default, asks from protocol version 16; `true` does
+    /// not, and a result that reports it says it is not in the response.
+    pub skip_state_before_block: bool,
 }
 
 /// Gas fees payer option

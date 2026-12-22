@@ -4,6 +4,7 @@ use super::required_switch;
 use crate::decision_proposal::sdk_wrapper;
 use crate::types::{FFINetwork, SDKHandle, SignerHandle};
 use crate::voting::masternode_vote::MasternodeVoter;
+use crate::wait_result::{with_wait_result, WaitEvidence};
 use crate::{DashSDKResult, FFIError};
 use dash_sdk::dpp::identity::signer::Signer;
 use dash_sdk::dpp::prelude::IdentityPublicKey;
@@ -52,7 +53,57 @@ pub unsafe extern "C" fn dash_sdk_emergency_switch_vote(
     voting_private_key: *const u8,
     network: FFINetwork,
 ) -> DashSDKResult {
-    match vote_inner(sdk_handle, switch_name, flipped, || {
+    emergency_switch_vote(
+        sdk_handle,
+        switch_name,
+        flipped,
+        voter_pro_tx_hash,
+        voting_private_key,
+        network,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// The same as [`dash_sdk_emergency_switch_vote`], and on success it also writes the evidence of the wait
+/// (`crate::wait_result`) to `wait_result_json_out`, to be freed with
+/// `dash_sdk_string_free`. On failure `wait_result_json_out` is left null.
+///
+/// # Safety
+/// - As for [`dash_sdk_emergency_switch_vote`].
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_emergency_switch_vote_with_wait_result(
+    sdk_handle: *const SDKHandle,
+    switch_name: *const c_char,
+    flipped: bool,
+    voter_pro_tx_hash: *const u8,
+    voting_private_key: *const u8,
+    network: FFINetwork,
+    wait_result_json_out: *mut *mut c_char,
+) -> DashSDKResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        emergency_switch_vote(
+            sdk_handle,
+            switch_name,
+            flipped,
+            voter_pro_tx_hash,
+            voting_private_key,
+            network,
+            evidence,
+        )
+    })
+}
+
+unsafe fn emergency_switch_vote(
+    sdk_handle: *const SDKHandle,
+    switch_name: *const c_char,
+    flipped: bool,
+    voter_pro_tx_hash: *const u8,
+    voting_private_key: *const u8,
+    network: FFINetwork,
+    evidence: &mut WaitEvidence,
+) -> DashSDKResult {
+    match vote_inner(sdk_handle, switch_name, flipped, evidence, || {
         MasternodeVoter::from_raw(voter_pro_tx_hash, voting_private_key, network)
     }) {
         Ok(()) => DashSDKResult::success(std::ptr::null_mut()),
@@ -99,7 +150,57 @@ pub unsafe extern "C" fn dash_sdk_emergency_switch_vote_with_signer(
     voting_address: *const u8,
     signer_handle: *const SignerHandle,
 ) -> DashSDKResult {
-    match vote_inner(sdk_handle, switch_name, flipped, || {
+    emergency_switch_vote_with_signer(
+        sdk_handle,
+        switch_name,
+        flipped,
+        voter_pro_tx_hash,
+        voting_address,
+        signer_handle,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// The same as [`dash_sdk_emergency_switch_vote_with_signer`], and on success it also writes the evidence of the wait
+/// (`crate::wait_result`) to `wait_result_json_out`, to be freed with
+/// `dash_sdk_string_free`. On failure `wait_result_json_out` is left null.
+///
+/// # Safety
+/// - As for [`dash_sdk_emergency_switch_vote_with_signer`].
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_emergency_switch_vote_with_signer_with_wait_result(
+    sdk_handle: *const SDKHandle,
+    switch_name: *const c_char,
+    flipped: bool,
+    voter_pro_tx_hash: *const u8,
+    voting_address: *const u8,
+    signer_handle: *const SignerHandle,
+    wait_result_json_out: *mut *mut c_char,
+) -> DashSDKResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        emergency_switch_vote_with_signer(
+            sdk_handle,
+            switch_name,
+            flipped,
+            voter_pro_tx_hash,
+            voting_address,
+            signer_handle,
+            evidence,
+        )
+    })
+}
+
+unsafe fn emergency_switch_vote_with_signer(
+    sdk_handle: *const SDKHandle,
+    switch_name: *const c_char,
+    flipped: bool,
+    voter_pro_tx_hash: *const u8,
+    voting_address: *const u8,
+    signer_handle: *const SignerHandle,
+    evidence: &mut WaitEvidence,
+) -> DashSDKResult {
+    match vote_inner(sdk_handle, switch_name, flipped, evidence, || {
         MasternodeVoter::from_signer_handle(voter_pro_tx_hash, voting_address, signer_handle)
     }) {
         Ok(()) => DashSDKResult::success(std::ptr::null_mut()),
@@ -114,6 +215,7 @@ unsafe fn vote_inner<S, F>(
     sdk_handle: *const SDKHandle,
     switch_name: *const c_char,
     flipped: bool,
+    evidence: &mut WaitEvidence,
     read_voter: F,
 ) -> Result<(), FFIError>
 where
@@ -125,7 +227,7 @@ where
     let voter = read_voter()?;
     wrapper.runtime.block_on(async {
         let vote = wrapper.sdk.emergency_switch_vote(switch, flipped).await?;
-        voter.put_vote(&wrapper.sdk, &vote).await
+        voter.put_vote(&wrapper.sdk, &vote, evidence).await
     })
 }
 

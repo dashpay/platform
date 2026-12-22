@@ -124,7 +124,7 @@ class FfiSmokeTest {
         NativeLoader.ensureLoaded()
         val error = arrayOfNulls<String>(1)
         val sdk = assertThrows(DashSDKException::class.java) {
-            BatchNative.executeSdk(0L, ByteArray(32), "[]", 0L, 0L, 0, error)
+            BatchNative.executeSdk(0L, ByteArray(32), "[]", 0L, 0L, 0, true, error)
         }
         assertEquals(1, sdk.code)
         val short = assertThrows(DashSDKException::class.java) {
