@@ -137,7 +137,7 @@ impl<'a> SplitStateTransitionAuthorization<'a> {
         let mut positions = split.slots.iter().enumerate().filter_map(|(index, slot)| {
             matches!(slot, SlotDeclaration::ProofOfPossession { .. }).then_some(index)
         });
-        let mut messages = SlotMessageBuffer::new(&split.signed_part);
+        let mut messages = None;
         split
             .transition
             .public_keys_in_creation()
@@ -150,6 +150,7 @@ impl<'a> SplitStateTransitionAuthorization<'a> {
                     return true;
                 };
                 messages
+                    .get_or_insert_with(|| SlotMessageBuffer::new(&split.signed_part))
                     .verify_proof_of_possession_entry(
                         index,
                         key.key_type(),
