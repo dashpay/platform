@@ -338,11 +338,20 @@ Handle `other` using its original tag or raw path, key or bytes. A singleton
 retains its ordinary proof under `result`. A `VerifiedTransactionReceipt`
 independently authenticates `blockHeight`, `code` and `gasUsed`. Merged execution is
 unresolved without it.
-Strict `broadcastAndWait` and `waitForResponse` accept a merged snapshot only
-with a verified receipt carrying code zero. A verified nonzero code proves a
-paid refusal. A V1 error without a receipt raises `ExecutionNotProved`.
-Check the original transaction before resubmitting. Use `waitForAffectedState`
-or `broadcastAndWaitForAffectedState` to accept a verified snapshot alone.
+From protocol version 16 every wait uses V1, which carries a receipt when the
+node can supply one. Strict `broadcastAndWait` and `waitForResponse` accept a
+result whose proof only authenticates the affected state (a merged snapshot, a
+balance transfer, an identity create from protocol version 16, among others)
+only with a verified receipt carrying code zero. A verified nonzero code proves
+a paid refusal. A V1 transition refusal without a receipt raises
+`ExecutionNotProved`, except that `broadcastAndWait` still settles a batch's or
+a contract create's or update's refusal when a proved block shows it.
+`broadcastAndWait` returns a proved refusal as Platform's verdict only for those
+kinds and leaves any other kind's unconfirmed, as an asset-lock or
+address-funded flow cannot account for its charge. A node
+that reports it could not build the proof is a node failure: the wait asks
+another node. Check the original transaction before resubmitting. Use `waitForAffectedState` or
+`broadcastAndWaitForAffectedState` to accept a verified snapshot alone.
 
 Both the local floor and a higher node reserve can produce a `BatchError`
 with kind `InsufficientBalance` and `required` and `found` credits. An app can
@@ -437,6 +446,38 @@ classification for raw sends. To let Rust handle a legacy retry for a
 transition with one identity signature, use `signIdentityTransition` and
 `submitWithBeforeFallbackSend`. Pass `0n` for `verifiedMaxWitnessBytes` only
 when the network's verified limit is zero.
+
+### Subscribing to state transitions
+
+From protocol version 16, `subscribeToEvents(filters, options?)` streams the committed state transitions that match any of 1 to 16 filters, block by block. It resolves once the first stream is open, to a `StateTransitionSubscription`:
+
+```js
+const subscription = await client.subscribeToEvents([
+  { type: 'documents', dataContractId, documentTypeName: 'note', actions: [{ action: 'create' }] },
+  { type: 'addresses', addresses: [platformAddress], role: 'sender' },
+], { fromBlockHeight: savedResumeHeight }); // a bigint, or leave it out for a live start
+
+try {
+  for (;;) {
+    const event = await subscription.next();
+    if (event === undefined) break; // closed
+    if (event.type === 'stateTransition') {
+      handle(event.blockHeight, event.stateTransitionHash, event.stateTransition, event.stateTransitionBytes);
+    } else if (event.type === 'checkpoint') {
+      save(subscription.resumeHeight); // event.blockHeight + 1
+    } // 'interrupted': read what you watch another way until 'resumed'
+  }
+} finally {
+  save(subscription.resumeHeight);
+  subscription.free();
+}
+```
+
+- `next()` resolves `undefined` once the subscription is closed, by `close()` or by freeing it, including a `next()` that was waiting. It rejects with a `WasmSdkError` when the subscription cannot continue, and every later call rejects too. Calls made while one waits settle in the order they were made.
+- `resumeHeight` (a bigint) is the height to pass as `fromBlockHeight` after a restart. It never goes down and stays readable after a close or an error, until the object is freed.
+- Filters and options are plain objects and are checked before anything is sent; their full TypeScript types are `StateTransitionFilter` and `SubscribeToEventsOptions`. Where clauses take the format `getDocuments` takes. Options left out keep the Rust SDK's defaults.
+- Only transitions that executed successfully are delivered. With proofs on (the default) each executed in the block the quorum signed at `blockHeight`; `matchedFilters` and `matchedBatchPositions` are the node's word, not proved. Delivery is at least once: key what you do by `blockHeight` and `stateTransitionHash`.
+- Until the network is proven to run protocol version 16, `subscribeToEvents` rejects with a `ProtocolVersionNotActive` error and opens no stream.
 
 ### Giving up a DPNS name
 

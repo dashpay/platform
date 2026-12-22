@@ -1325,6 +1325,13 @@ impl NetworkShieldedCoordinator {
     /// re-bind report caught-up and never re-emit notes to the host (it would only work after a
     /// process restart that drops the in-memory state). Clearing it here closes that gap.
     ///
+    /// A host that keeps its own rows through the Clear hands the old scan positions back at the
+    /// next bind. The tree is then still rebuilt from its first leaf, because a scan never starts
+    /// past the tree's end (see [`sync_notes_across`]); what such a host does not get is its notes
+    /// emitted again, which it still holds.
+    ///
+    /// [`sync_notes_across`]: super::sync::sync_notes_across
+    ///
     /// Returns an error if either store reset (subwallet purge or commitment-tree reset) fails. The
     /// caller **must** surface this: the host only wipes its own per-wallet persistence (e.g.
     /// SwiftData rows) after `clear()` succeeds. If a reset fails silently the host could drop its

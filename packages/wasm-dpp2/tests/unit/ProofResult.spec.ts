@@ -1,6 +1,9 @@
 import { expect } from './helpers/chai.ts';
 import { initWasm, wasm } from '../../dist/dpp.compressed.js';
 import { identifier } from './mocks/Identity/index.js';
+import {
+  keyId, purpose, securityLevel, keyType, binaryData,
+} from './mocks/PublicKey/index.js';
 
 const testIdentifier2 = 'AV2kvu8V5epFNxXJSqSN1gXaqgrBL3cfSLafDH7w3fEP';
 
@@ -217,6 +220,51 @@ describe('StateTransitionProofResult types', () => {
   // Serde round-trip tests — types with PartialIdentity
   // =========================================================================
 
+  // The keys a protocol 16 identity create names, with the identity's balance and revision:
+  // one loaded key, so that the map of loaded keys goes through every conversion.
+  const createdIdentity = () => new wasm.PartialIdentity({
+    id: identifier,
+    loadedPublicKeys: {
+      [keyId]: new wasm.IdentityPublicKey({
+        keyId, purpose, securityLevel, keyType, isReadOnly: false, data: binaryData,
+      }),
+    },
+    balance: BigInt(1000),
+    revision: BigInt(0),
+  });
+
+  // The created identity in a wrapper's `toObject()` output: Uint8Array id, BigInt balance
+  // and revision, the loaded key under its id.
+  const expectCreatedIdentityObject = (partialIdentity: Record<string, unknown>) => {
+    expect(partialIdentity.id).to.be.instanceOf(Uint8Array);
+    expect(new wasm.Identifier(partialIdentity.id as Uint8Array).toBase58()).to.equal(identifier);
+    expect(partialIdentity.balance).to.equal(BigInt(1000));
+    expect(partialIdentity.revision).to.equal(BigInt(0));
+    const keys = partialIdentity.loadedPublicKeys as Record<string, Record<string, unknown>>;
+    expect(Object.keys(keys)).to.deep.equal([String(keyId)]);
+    expect(keys[String(keyId)].id).to.equal(keyId);
+    expect(keys[String(keyId)].data).to.be.instanceOf(Uint8Array);
+  };
+
+  // The same in `toJSON()` output: base58 id, u64s as safe integers or strings, base64 key data.
+  const expectCreatedIdentityJson = (partialIdentity: Record<string, unknown>) => {
+    expect(partialIdentity.id).to.equal(identifier);
+    expect(String(partialIdentity.balance)).to.equal('1000');
+    expect(String(partialIdentity.revision)).to.equal('0');
+    const keys = partialIdentity.loadedPublicKeys as Record<string, Record<string, unknown>>;
+    expect(Object.keys(keys)).to.deep.equal([String(keyId)]);
+    expect(keys[String(keyId)].id).to.equal(keyId);
+    expect(keys[String(keyId)].data).to.equal(binaryData.toString('base64'));
+  };
+
+  // The created identity a wrapper holds, as read back through its getter.
+  const expectCreatedIdentity = (partialIdentity: InstanceType<typeof wasm.PartialIdentity>) => {
+    expect(partialIdentity.id.toBase58()).to.equal(identifier);
+    expect(partialIdentity.balance).to.equal(BigInt(1000));
+    expect(partialIdentity.revision).to.equal(BigInt(0));
+    expect(Object.keys(partialIdentity.toObject().loadedPublicKeys)).to.deep.equal([String(keyId)]);
+  };
+
   describe('VerifiedPartialIdentity', () => {
     it('should round-trip with minimal PartialIdentity', () => {
       // PartialIdentity.id is raw Identifier (expects bytes, not string)
@@ -237,6 +285,15 @@ describe('StateTransitionProofResult types', () => {
       const obj = result.toObject();
       const roundtrip = wasm.VerifiedPartialIdentity.fromObject(obj);
       expect(roundtrip.partialIdentity).to.not.be.null();
+    });
+
+    // The ids of loaded keys are text in toObject() output, as every JS object key is
+    it('should round-trip a loaded key through toObject/fromObject', () => {
+      const result = wasm.VerifiedPartialIdentity.fromObject({
+        partialIdentity: createdIdentity().toObject(),
+      });
+      const roundtrip = wasm.VerifiedPartialIdentity.fromObject(result.toObject());
+      expectCreatedIdentity(roundtrip.partialIdentity);
     });
   });
 
@@ -295,74 +352,79 @@ describe('StateTransitionProofResult types', () => {
   });
 
   describe('VerifiedCreatedIdentity', () => {
-    it('should round-trip the keys a create names with the balance and revision', () => {
-      // PartialIdentity.id is raw Identifier (expects bytes, not string)
-      const idBytes = new wasm.Identifier(identifier).toBytes();
-      const data = {
-        partialIdentity: {
-          id: idBytes,
-          loadedPublicKeys: {},
-          balance: BigInt(1000),
-          revision: BigInt(0),
-          notFoundPublicKeys: [],
-        },
-      };
-      const result = wasm.VerifiedCreatedIdentity.fromObject(data);
+    const build = () => wasm.VerifiedCreatedIdentity.fromObject({
+      partialIdentity: createdIdentity().toObject(),
+    });
 
-      expect(result.partialIdentity.id.toBase58()).to.equal(identifier);
-      expect(result.partialIdentity.balance).to.equal(BigInt(1000));
-      expect(result.partialIdentity.revision).to.equal(BigInt(0));
+    it('should hold the created keys with the balance and revision', () => {
+      expectCreatedIdentity(build().partialIdentity);
+    });
 
-      const roundtrip = wasm.VerifiedCreatedIdentity.fromObject(result.toObject());
-      expect(roundtrip.partialIdentity.id.toBase58()).to.equal(identifier);
-      expect(roundtrip.partialIdentity.balance).to.equal(BigInt(1000));
+    it('should write every property in toObject()', () => {
+      expectCreatedIdentityObject(build().toObject().partialIdentity);
+    });
+
+    it('should write every property in toJSON()', () => {
+      expectCreatedIdentityJson(build().toJSON().partialIdentity);
+    });
+
+    it('should round-trip through toObject/fromObject', () => {
+      expectCreatedIdentity(wasm.VerifiedCreatedIdentity.fromObject(build().toObject()).partialIdentity);
+    });
+
+    it('should round-trip through toJSON/fromJSON as JSON text', () => {
+      const json = JSON.parse(JSON.stringify(build().toJSON()));
+      expectCreatedIdentity(wasm.VerifiedCreatedIdentity.fromJSON(json).partialIdentity);
     });
   });
 
   describe('VerifiedCreatedIdentityWithShieldedNullifiers', () => {
     const spent = 'aa'.repeat(32);
 
-    const build = () => {
-      const partialIdentity = new wasm.PartialIdentity({
-        id: identifier,
-        loadedPublicKeys: {},
-        balance: BigInt(1000),
-        revision: BigInt(0),
-      });
-      return wasm.VerifiedCreatedIdentityWithShieldedNullifiers.fromObject(
-        {
-          partialIdentity: partialIdentity.toObject(),
-          nullifiers: new Map([[spent, true]]),
-        },
-        wasm.PlatformVersion.latest(),
-      );
-    };
+    const build = () => wasm.VerifiedCreatedIdentityWithShieldedNullifiers.fromObject(
+      {
+        partialIdentity: createdIdentity().toObject(),
+        nullifiers: new Map([[spent, true]]),
+      },
+      wasm.PlatformVersion.latest(),
+    );
 
     const expectTheCreate = (result: ReturnType<typeof build>) => {
-      expect(result.partialIdentity.id.toBase58()).to.equal(identifier);
-      expect(result.partialIdentity.balance).to.equal(BigInt(1000));
-      expect(result.partialIdentity.revision).to.equal(BigInt(0));
+      expectCreatedIdentity(result.partialIdentity);
       expect(result.nullifiers.size).to.equal(1);
       expect(result.nullifiers.get(spent)).to.equal(true);
     };
 
+    it('should hold the created keys and every nullifier', () => {
+      expectTheCreate(build());
+    });
+
+    it('should write every property in toObject()', () => {
+      const obj = build().toObject();
+      expectCreatedIdentityObject(obj.partialIdentity);
+      expect(obj.nullifiers).to.be.instanceOf(Map);
+      expect(obj.nullifiers.get(spent)).to.equal(true);
+    });
+
+    it('should write every property in toJSON()', () => {
+      const json = JSON.parse(JSON.stringify(build().toJSON()));
+      expectCreatedIdentityJson(json.partialIdentity);
+      expect(json.nullifiers).to.deep.equal({ [spent]: true });
+    });
+
     it('should round-trip through toObject/fromObject', () => {
-      const roundtrip = wasm.VerifiedCreatedIdentityWithShieldedNullifiers.fromObject(
+      expectTheCreate(wasm.VerifiedCreatedIdentityWithShieldedNullifiers.fromObject(
         build().toObject(),
         wasm.PlatformVersion.latest(),
-      );
-
-      expectTheCreate(roundtrip);
+      ));
     });
 
     it('should round-trip through toJSON/fromJSON as JSON text', () => {
       const json = JSON.parse(JSON.stringify(build().toJSON()));
-      const roundtrip = wasm.VerifiedCreatedIdentityWithShieldedNullifiers.fromJSON(
+      expectTheCreate(wasm.VerifiedCreatedIdentityWithShieldedNullifiers.fromJSON(
         json,
         wasm.PlatformVersion.latest(),
-      );
-
-      expectTheCreate(roundtrip);
+      ));
     });
   });
 
@@ -709,32 +771,58 @@ describe('StateTransitionProofResult types', () => {
     });
   });
 
+  describe('VerifiedIdentityWithAddressInfos with a loaded key', () => {
+    it('should round-trip a loaded key through toObject/fromObject', () => {
+      const result = wasm.VerifiedIdentityWithAddressInfos.fromObject({
+        partialIdentity: createdIdentity().toObject(),
+        addressInfos: new Map([['cafebabe', null]]),
+      });
+      const roundtrip = wasm.VerifiedIdentityWithAddressInfos.fromObject(result.toObject());
+      expectCreatedIdentity(roundtrip.partialIdentity);
+    });
+  });
+
   describe('VerifiedCreatedIdentityWithAddressInfos', () => {
-    it('should construct from object with the created keys + addressInfos', () => {
-      // PartialIdentity.id is raw Identifier (expects bytes, not string)
-      const idBytes = new wasm.Identifier(identifier).toBytes();
-      const piData = {
-        id: idBytes,
-        loadedPublicKeys: {},
-        balance: BigInt(1000),
-        revision: BigInt(0),
-        notFoundPublicKeys: [],
-      };
+    const build = () => {
       const infosMap = new Map();
       infosMap.set('cafebabe', null);
-
-      const result = wasm.VerifiedCreatedIdentityWithAddressInfos.fromObject({
-        partialIdentity: piData,
+      return wasm.VerifiedCreatedIdentityWithAddressInfos.fromObject({
+        partialIdentity: createdIdentity().toObject(),
         addressInfos: infosMap,
       });
+    };
 
-      expect(result.partialIdentity.balance).to.equal(BigInt(1000));
+    const expectTheCreate = (result: ReturnType<typeof build>) => {
+      expectCreatedIdentity(result.partialIdentity);
       expect(result.addressInfos).to.be.instanceOf(Map);
       expect(result.addressInfos.size).to.equal(1);
+      expect(result.addressInfos.get('cafebabe')).to.equal(null);
+    };
 
-      const parsed = JSON.parse(JSON.stringify(result.toJSON()));
-      expect(parsed).to.have.property('partialIdentity');
-      expect(parsed.addressInfos).to.have.property('cafebabe');
+    it('should hold the created keys and the address infos', () => {
+      expectTheCreate(build());
+    });
+
+    it('should write every property in toObject()', () => {
+      const obj = build().toObject();
+      expectCreatedIdentityObject(obj.partialIdentity);
+      expect(obj.addressInfos).to.be.instanceOf(Map);
+      expect(obj.addressInfos.get('cafebabe')).to.equal(null);
+    });
+
+    it('should write every property in toJSON()', () => {
+      const json = JSON.parse(JSON.stringify(build().toJSON()));
+      expectCreatedIdentityJson(json.partialIdentity);
+      expect(json.addressInfos).to.deep.equal({ cafebabe: null });
+    });
+
+    it('should round-trip through toObject/fromObject', () => {
+      expectTheCreate(wasm.VerifiedCreatedIdentityWithAddressInfos.fromObject(build().toObject()));
+    });
+
+    it('should round-trip through toJSON/fromJSON as JSON text', () => {
+      const json = JSON.parse(JSON.stringify(build().toJSON()));
+      expectTheCreate(wasm.VerifiedCreatedIdentityWithAddressInfos.fromJSON(json));
     });
   });
 });

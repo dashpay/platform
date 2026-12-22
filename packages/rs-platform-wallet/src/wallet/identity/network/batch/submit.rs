@@ -572,9 +572,8 @@ impl IdentityWallet {
         S: Signer<IdentityPublicKey>,
     {
         let identity = {
-            let wm = self.core.wallet_manager.read().await;
-            self.current_wallet_info(&wm)?
-                .identity_manager
+            let info = self.core.ledger().read().await?;
+            info.identity_manager
                 .wallet_identity(self.wallet_id(), identity_id)
                 .map(|managed| managed.identity.clone())
                 .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?

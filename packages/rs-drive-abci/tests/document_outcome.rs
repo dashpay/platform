@@ -297,6 +297,7 @@ fn fixture_signed_as_for_document(
             result: Some(WaitResult::Proof(signed(bytes, &metadata, root))),
             metadata: Some(metadata),
             state_before_block: None,
+            transaction_receipt: None,
         })),
     };
     (

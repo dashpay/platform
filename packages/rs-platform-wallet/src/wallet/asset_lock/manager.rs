@@ -143,28 +143,30 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// Uses `tokio::sync::RwLock::blocking_read` — must NOT be called from
     /// within a tokio async context.
     pub fn list_tracked_locks_blocking(&self) -> Vec<TrackedAssetLock> {
-        let wm = self.core.wallet_manager.blocking_read();
         self.core
-            .registered_info(&wm)
+            .ledger()
+            .blocking_read()
             .map(|info| info.tracked_asset_locks.values().cloned().collect())
             .unwrap_or_default()
     }
 
     /// List all tracked asset locks (async version).
     pub async fn list_tracked_locks(&self) -> Vec<TrackedAssetLock> {
-        let wm = self.core.wallet_manager.read().await;
         self.core
-            .registered_info(&wm)
+            .read_info()
+            .await
             .map(|info| info.tracked_asset_locks.values().cloned().collect())
             .unwrap_or_default()
     }
 
     #[cfg(feature = "shielded")]
     pub(crate) async fn tracked_lock_amount(&self, out_point: &OutPoint) -> Option<u64> {
-        let wm = self.core.wallet_manager.read().await;
         self.core
-            .registered_info(&wm)
-            .and_then(|info| info.tracked_asset_locks.get(out_point))
+            .read_info()
+            .await
+            .ok()?
+            .tracked_asset_locks
+            .get(out_point)
             .map(|lock| lock.amount)
     }
 }

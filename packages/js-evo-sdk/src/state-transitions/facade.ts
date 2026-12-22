@@ -79,9 +79,11 @@ export class StateTransitionsFacade {
   }
 
   /**
-   * Broadcasts once and requires proof of execution. A merged batch needs
-   * a verified success receipt alongside its state proof. After
-   * `ExecutionNotProved`, reconcile the original transition before resubmitting.
+   * Broadcasts once and requires proof of execution. A transition whose proof
+   * only authenticates the affected state (a merged batch, a balance transfer,
+   * an identity create from protocol version 16, among others) needs a verified
+   * success receipt alongside its state proof. After `ExecutionNotProved`,
+   * reconcile the original transition before resubmitting.
    */
   async broadcastAndWait(
     stateTransition: wasm.StateTransition,

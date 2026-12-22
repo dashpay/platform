@@ -315,7 +315,9 @@ pub(super) fn wait_request(id: [u8; 32]) -> WaitForStateTransitionResultRequest 
             // A proof of an owned, fee-paying transition carries the owner's balance itself.
             request_user_balance: false,
             // The SDK waits with version 0 only below protocol version 16, where no node
-            // proves the state before a block.
+            // proves the state before a block, so it does not ask for it. A node sends that
+            // state only beside the receipt that proves the transition is in the block, and
+            // `wait_with_verifier` refuses an answer that carries the state without the receipt.
             prove_state_before_block: false,
         })),
     }

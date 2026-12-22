@@ -239,10 +239,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ) -> Option<u64> {
         self.status_needing_a_send(out_point).await?;
         let amount = {
-            let wm = self.core.wallet_manager.read().await;
-            self.core
-                .registered_info(&wm)
-                .and_then(|info| info.tracked_asset_locks.get(out_point))
+            let info = self.core.read_info().await.ok()?;
+            info.tracked_asset_locks
+                .get(out_point)
                 .map(|lock| lock.amount)
         }?;
         if self
@@ -493,6 +492,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::PendingOperationStore(..)
         | E::PendingOperationInProgress { .. }
         | E::EarlierOperationExecuted { .. }
+        | E::PendingOperationNotAbandoned { .. }
         | E::IdentityKeysNeedNewerSdkVersion { .. }
         | E::NewIdentityClassicalDashPayKeys { .. }
         | E::IdentityFundingBelowMinimum { .. }

@@ -84,7 +84,9 @@ use dpp::tokens::token_payment_info::{v0::TokenPaymentInfoV0, TokenPaymentInfo};
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use drive_proof_verifier::block_proof::fixtures::CHAIN_ID;
-use drive_proof_verifier::block_proof::fixtures::{block_answer, owner_answer, TestQuorum};
+use drive_proof_verifier::block_proof::fixtures::{
+    block_answer, owner_answer, state_proofs_around, TestQuorum,
+};
 use drive_proof_verifier::types::{
     IdentityContractNonceFetcher, IdentityNonceFetcher, ShieldedNullifierStatus, ShieldedNullifierStatuses,
     TokenShieldedNullifiersQuery,
@@ -548,6 +550,56 @@ fn assert_execution_not_proved(error: &Error, combined: bool) -> &str {
         panic!("expected missing execution evidence, got {cause:?}");
     };
     message
+}
+
+/// A strict wait after a send whose refusal came without a receipt still settles it from a
+/// proved block holding these bytes with the reported code, as a reported refusal is settled
+/// ([`TransitionSubmission::wait_failure`]): receipts are best effort, and the block proves the
+/// paid refusal as well. A block that holds them with another code settles nothing.
+#[test_case::test_case(10431, true; "the block proves the reported refusal")]
+#[test_case::test_case(10432, false; "the block holds another code")]
+#[tokio::test]
+async fn should_settle_a_strict_refusal_without_a_receipt_from_its_block(code: u32, settled: bool) {
+    let sdk = sdk(0).await;
+    let version = version();
+    let (key, signer) = signer();
+    let intent = two(u64::MAX)
+        .build_at(&sdk, &key, &signer, None, &version)
+        .await
+        .unwrap();
+    let attempt = &intent.attempts()[0];
+    let st = attempt.transition();
+    let request = st.broadcast_request_for_state_transition().unwrap();
+    sdk.mock_dapi()
+        .lock()
+        .await
+        .expect(&request, &Ok(response(BroadcastStateTransitionResponse {})))
+        .unwrap();
+    // The node reports the refusal without the receipt that would prove it
+    answer(&sdk, attempt, refusal(attempt, false)).await;
+    expect_inclusion_with_code(&sdk, attempt, code).await;
+
+    let error = st
+        .broadcast_and_wait::<StateTransitionProofResult>(&sdk, None)
+        .await
+        .unwrap_err();
+
+    if settled {
+        assert!(
+            matches!(&error, Error::StateTransitionBroadcastError(refusal) if refusal.code == 10431),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.consensus_error(),
+            Some(&BatchDocumentEraseError::new(1).into())
+        );
+    } else {
+        let message = assert_execution_not_proved(&error, true);
+        assert!(message.contains("unverified node hint: node hint"));
+    }
+    let dapi = sdk.mock_dapi().lock().await;
+    assert_eq!(dapi.request_count(&request), 1);
+    assert_eq!(dapi.request_count(&status_request(attempt)), 1);
 }
 
 #[test_case::test_case(true; "verified paid refusal")]
@@ -1262,10 +1314,17 @@ async fn wait_for_snapshot(
         protocol_version: PlatformVersion::latest().protocol_version,
         ..Default::default()
     };
+    let receipt = included.then(|| receipt(attempt.raw(), 0));
+    // A proof of the receipt's own block is signed under its block id
+    let proof = receipt
+        .as_ref()
+        .and_then(|receipt| receipt.block_proof.as_ref())
+        .map(|block| state_proofs_around(block).1)
+        .unwrap_or_default();
     let wire = WaitForStateTransitionResultResponseV1 {
         metadata: Some(metadata.clone()),
-        result: Some(WaitResult::Proof(Default::default())),
-        transaction_receipt: included.then(|| receipt(attempt.raw(), 0)),
+        result: Some(WaitResult::Proof(proof)),
+        transaction_receipt: receipt,
         ..Default::default()
     };
     answer(sdk, attempt, wire).await;
@@ -1284,7 +1343,7 @@ async fn wait_for_snapshot(
             sdk,
             None,
             WaitPolicy::for_intent(sdk.version()),
-            |request, response| async move {
+            |request, response, inclusion, _arrival| async move {
                 assert_eq!(
                     request,
                     attempt
@@ -1296,7 +1355,9 @@ async fn wait_for_snapshot(
                     panic!()
                 };
                 assert!(matches!(result.result, Some(WaitResult::Proof(_))));
-                assert!(result.transaction_receipt.is_none());
+                // The answer as it arrived, beside the receipt verified once over the exact
+                // submitted bytes
+                assert_eq!(result.transaction_receipt.is_some(), inclusion.is_some());
                 Ok(StateTransitionResultAroundBlock {
                     outcome: StateTransitionProofOutcome::affected_state(
                         StateTransitionProofResult::VerifiedBatchFinalState(snapshot()),
@@ -1304,6 +1365,7 @@ async fn wait_for_snapshot(
                     .with_owner_balance(Some(456)),
                     metadata: result.metadata.unwrap(),
                     state_before_block: StateBeforeBlockVerification::NotInResponse,
+                    receipt: inclusion,
                 })
             },
         )
@@ -1673,6 +1735,11 @@ fn status_request(attempt: &BatchAttempt) -> GetRecentStateTransitionStatusReque
 }
 
 async fn expect_inclusion(sdk: &Sdk, attempt: &BatchAttempt) {
+    expect_inclusion_with_code(sdk, attempt, 0).await
+}
+
+/// A node reports `attempt` committed at height 42, and the proved block holds it with `code`.
+async fn expect_inclusion_with_code(sdk: &Sdk, attempt: &BatchAttempt, code: u32) {
     let committed = GetRecentStateTransitionStatusResponse {
         version: Some(StatusResponseVersion::V0(
             GetRecentStateTransitionStatusResponseV0 {
@@ -1684,7 +1751,7 @@ async fn expect_inclusion(sdk: &Sdk, attempt: &BatchAttempt) {
             },
         )),
     };
-    let block = block_answer(42, &[(attempt.raw().transaction.clone(), 0, vec![], 5)]);
+    let block = block_answer(42, &[(attempt.raw().transaction.clone(), code, vec![], 5)]);
     let mut dapi = sdk.mock_dapi().lock().await;
     dapi.expect(&status_request(attempt), &Ok(response(committed)))
         .unwrap();

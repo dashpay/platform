@@ -27,6 +27,7 @@ Evo SDK provides a high-level, strongly-typed interface for interacting with [Da
 - [Chained queries (provable semi-join)](#chained-queries-provable-semi-join)
 - [Composite queries (a page plus its sub-queries)](#composite-queries-a-page-plus-its-sub-queries)
 - [Giving up a DPNS name](#giving-up-a-dpns-name)
+- [Subscribing to state transitions](#subscribing-to-state-transitions)
 - [Contributing](#contributing)
 - [License](#license)
 
@@ -141,6 +142,7 @@ The SDK organises its API into domain-specific facades, each accessible as a pro
 | [`sdk.tokens`](src/tokens/facade.ts) | Mint, burn, transfer, freeze tokens and query balances |
 | [`sdk.dpns`](src/dpns/facade.ts) | Register and resolve Dash Platform names; delete or tombstone a name its owner gives up |
 | [`sdk.epoch`](src/epoch/facade.ts) | Query epoch information and evonode proposed blocks |
+| [`sdk.events`](src/events/facade.ts) | Subscribe to committed state transitions that match filters, as an async iterable |
 | [`sdk.protocol`](src/protocol/facade.ts) | Protocol version upgrade state and voting |
 | [`sdk.stateTransitions`](src/state-transitions/facade.ts) | Broadcast and wait for state transitions |
 | [`sdk.system`](src/system/facade.ts) | System status, quorum info, and total credits |
@@ -200,13 +202,21 @@ and key. A single item keeps its ordinary proof under `result`.
 The `AffectedState` guarantee remains the same with or without a receipt.
 Only a verified receipt establishes inclusion and the execution code at its
 own block height. An absent receipt leaves merged execution unresolved.
-Strict `broadcastAndWait` and `waitForResponse` accept a merged snapshot only
-with a verified receipt carrying code zero. A verified nonzero code proves a
-paid refusal. A V1 error without a receipt leaves execution unresolved and
-raises `ExecutionNotProved`. Check the original transaction before resubmitting.
-Use `waitForAffectedState` or `broadcastAndWaitForAffectedState` to accept
-a verified snapshot alone. From protocol version 16 every wait uses V1, which
-carries a receipt when the node has one. Below it single-item waits use V0.
+Strict `broadcastAndWait` and `waitForResponse` accept a result whose proof
+only authenticates the affected state (a merged snapshot, a balance transfer,
+an identity create from protocol version 16, among others) only with a verified
+receipt carrying code zero. A verified nonzero code proves a paid refusal. A V1
+transition refusal without a receipt leaves execution unresolved and raises
+`ExecutionNotProved`, except that `broadcastAndWait` still settles a batch's or
+a contract create's or update's refusal when a proved block shows it.
+`broadcastAndWait` returns a proved refusal as Platform's verdict only for those
+kinds and leaves any other kind's unconfirmed, as an asset-lock or
+address-funded flow cannot account for its charge. A node
+that reports it could not build the proof is a node failure: the wait asks
+another node. Check the original transaction before resubmitting. Use `waitForAffectedState` or
+`broadcastAndWaitForAffectedState` to accept a verified snapshot alone. From
+protocol version 16 every wait, a batch intent's included, uses V1 and asks for
+a receipt; below it, every wait uses V0.
 
 A `BatchError` with kind `InsufficientBalance` gives `required` and `found` in
 credits. The local check covers the fee floor. The node may require a higher
@@ -1035,6 +1045,51 @@ await sdk.dpns.isNameAvailable('alice');       // false: a tombstoned name is no
 - **A tombstone can not be undone by anyone.** Neither its owner nor anybody else can delete a tombstone. The DPNS contract says only that a tombstoned name may later be brought back and redistributed through a direct or indirect will of the DAO. Ask the user to confirm before calling `tombstoneName`.
 
 Before protocol version 15 both calls are refused, and no name is tombstoned: `isNameTombstoned` answers false when its read succeeds. At any protocol version a read that fails rejects; it is never answered as false.
+
+## Subscribing to state transitions
+
+`sdk.events.subscribe(filters, options?)` streams the committed state transitions that match any of 1 to 16 filters, block by block, from protocol version 16. It returns an `EventSubscription`, an async iterable of `SubscriptionEvent`s told apart by `type`:
+
+```ts
+const saved = loadResumeHeight(); // a bigint, or undefined for a live start
+const subscription = sdk.events.subscribe([
+  {
+    type: 'documents',
+    dataContractId: dashpayContractId,
+    documentTypeName: 'contactRequest',
+    actions: [{ action: 'create', newDocumentWhere: [['toUserId', '==', myIdentityId]] }],
+  },
+  { type: 'addresses', addresses: [myPlatformAddress], role: 'recipient' },
+], { fromBlockHeight: saved });
+
+try {
+  for await (const event of subscription) {
+    switch (event.type) {
+      case 'stateTransition':
+        // Key what you do by (blockHeight, stateTransitionHash): delivery is at least once.
+        handle(event.blockHeight, event.stateTransitionHash, event.stateTransition);
+        break;
+      case 'checkpoint':
+        saveResumeHeight(subscription.resumeHeight); // blockHeight + 1
+        break;
+      case 'interrupted':
+        startPolling(); // read what you watch with proved queries until 'resumed'
+        break;
+      case 'resumed':
+        stopPolling();
+        break;
+    }
+  }
+} finally {
+  // Set once the subscription opened, even after an error ended it.
+  if (subscription.resumeHeight !== undefined) saveResumeHeight(subscription.resumeHeight);
+}
+```
+
+- A filter is told apart by `type`: `{ type: 'documents', dataContractId, documentTypeName?, batchOwnerId?, actions? }` or `{ type: 'addresses', addresses, role? }`. An action is `create`, `replace`, `delete`, `transfer`, `updatePrice` or `purchase`, optionally narrowed by `newDocumentWhere` and `originalDocumentWhere` (where clauses in the format `sdk.documents.query` takes), `ownerIds` (the transfer recipient or buyer) and `price` (`[operator, value]`). `role` is `any` (default), `sender` or `recipient`. Unknown keys and values are refused.
+- `options` are `fromBlockHeight`, `sources` (streams read at once, 1 to 4), `idleTimeoutMs`, `maxBackoffMs` and `interruptedAfterFailures`. Each one left out keeps the Rust SDK's default; without `fromBlockHeight` the subscription starts after the newest block a proved read shows.
+- Only transitions that executed successfully are delivered. With proofs on (the default) each one executed in the block the quorum signed at `blockHeight`. `matchedFilters` and `matchedBatchPositions` are the node's word and not proved. `stateTransitionBytes` are the bytes `stateTransitionHash` is the hash of.
+- Leaving the loop, or `subscription.close()`, releases the streams; a `close()` while a read waits ends the loop without an error. An error that ends the subscription (a refused request, such as a network not yet proven at protocol version 16) is thrown by the loop.
 
 ## Contributing
 

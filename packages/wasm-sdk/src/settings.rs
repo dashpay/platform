@@ -74,6 +74,8 @@ impl From<RequestSettingsInput> for RequestSettings {
             // Not a setting of the JavaScript SDK: each request keeps its own default.
             ban_busy_address: None,
             max_decoding_message_size: input.max_decoding_message_size.map(|v| v as usize),
+            // Chosen per request by the Rust code that makes it, not by JavaScript.
+            outside_active_set: None,
         }
     }
 }

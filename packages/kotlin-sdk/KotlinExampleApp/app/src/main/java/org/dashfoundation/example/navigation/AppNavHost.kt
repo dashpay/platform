@@ -37,6 +37,7 @@ import org.dashfoundation.example.ui.diagnostics.RecentAddressBalanceChangesScre
 import org.dashfoundation.example.ui.wallet.PlatformAddressBalanceHistoryScreen
 import org.dashfoundation.example.ui.diagnostics.BannedAddressesScreen
 import org.dashfoundation.example.ui.diagnostics.DiagnosticsScreen
+import org.dashfoundation.example.ui.diagnostics.LiveEventsScreen
 import org.dashfoundation.example.ui.diagnostics.KeystoreExplorerScreen
 import org.dashfoundation.example.ui.diagnostics.WalletMemoryExplorerScreen
 import org.dashfoundation.example.ui.identity.AddIdentityKeyScreen
@@ -606,6 +607,8 @@ fun AppNavHost(
         composable<BlockExplorer> { PlatformBlocksScreen(navController) }
 
         composable<TransitionStatusCheck> { TransitionStatusCheckScreen(navController) }
+
+        composable<LiveEvents> { LiveEventsScreen(navController) }
 
         composable<Diagnostics> { DiagnosticsScreen(navController) }
 

@@ -666,8 +666,7 @@ impl IdentityWallet {
         &self,
         identity_id: Option<&Identifier>,
     ) -> WalletResult<Vec<DpnsNameStateEntry>> {
-        let wm = self.core.wallet_manager.read().await;
-        let info = self.current_wallet_info(&wm)?;
+        let info = self.core.ledger().read().await?;
         Ok(info
             .dpns_name_states
             .values()
@@ -739,8 +738,7 @@ impl IdentityWallet {
             cs.names.insert(entry.document_id, entry);
         }
         cs.removed.extend(removed);
-        let mut wm = self.core.wallet_manager.write().await;
-        let Ok(info) = self.current_wallet_info_mut(&mut wm) else {
+        let Ok(mut info) = self.core.ledger().write().await else {
             return;
         };
         info.dpns_name_states.extend(cs.names.clone());
@@ -758,8 +756,7 @@ impl IdentityWallet {
         label: &str,
         acquired_at: Option<u64>,
     ) {
-        let mut wm = self.core.wallet_manager.write().await;
-        let Ok(info) = self.current_wallet_info_mut(&mut wm) else {
+        let Ok(mut info) = self.core.ledger().write().await else {
             return;
         };
         let Some(managed) = info
@@ -781,8 +778,7 @@ impl IdentityWallet {
     }
 
     async fn remove_dpns_label(&self, identity_id: &Identifier, label: &str) {
-        let mut wm = self.core.wallet_manager.write().await;
-        let Ok(info) = self.current_wallet_info_mut(&mut wm) else {
+        let Ok(mut info) = self.core.ledger().write().await else {
             return;
         };
         let Some(managed) = info
@@ -807,8 +803,10 @@ impl IdentityWallet {
     }
 
     async fn is_wallet_identity(&self, identity_id: &Identifier) -> bool {
-        let wm = self.core.wallet_manager.read().await;
-        self.current_wallet_info(&wm)
+        self.core
+            .ledger()
+            .read()
+            .await
             .map(|info| {
                 info.identity_manager
                     .wallet_identity(&self.core.wallet_id, identity_id)
@@ -1041,8 +1039,7 @@ impl IdentityWallet {
         }
         preflight_purchase_price(&state, name, expected_price)?;
         let available = {
-            let wm = self.core.wallet_manager.read().await;
-            let info = self.current_wallet_info(&wm)?;
+            let info = self.core.ledger().read().await?;
             info.identity_manager
                 .wallet_identity(&self.core.wallet_id, purchaser_identity_id)
                 .map(|m| m.balance())
@@ -1217,8 +1214,7 @@ impl IdentityWallet {
     pub async fn sync_dpns_marketplace(&self) -> WalletResult<DpnsMarketplaceSyncSummary> {
         let _operation = self.operations.dpns_operation_gate.lock().await;
         let (identity_ids, labels_by_identity, previous_rows) = {
-            let wm = self.core.wallet_manager.read().await;
-            let info = self.current_wallet_info(&wm)?;
+            let info = self.core.ledger().read().await?;
             let ids = info
                 .identity_manager
                 .wallet_identity_ids(&self.core.wallet_id);
@@ -1404,8 +1400,7 @@ impl IdentityWallet {
                 .await;
         }
         {
-            let wm = self.core.wallet_manager.read().await;
-            self.current_wallet_info(&wm)?;
+            self.core.ledger().read().await?;
         }
         summary.sync_unix_ms = now_ms();
         Ok(summary)

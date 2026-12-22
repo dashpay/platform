@@ -1688,6 +1688,10 @@ struct WalletStorageDetailView: View {
                 FieldRow(label: "Birth Height", value: "\(record.birthHeight)")
                 FieldRow(label: "Synced Height", value: "\(record.syncedHeight)")
                 FieldRow(label: "Imported", value: record.isImported ? "Yes" : "No")
+                FieldRow(
+                    label: "Accounting Backfilled",
+                    value: record.transactionAccountingBackfilled ? "Yes" : "No"
+                )
             }
             Section("Relationships") {
                 FieldRow(label: "Accounts", value: "\(record.accounts.count)")
@@ -2125,11 +2129,14 @@ struct TransactionStorageDetailView: View {
         Form {
             Section("Core") {
                 FieldRow(label: "TXID", value: record.txidHex)
-                FieldRow(label: "Direction", value: record.displayDirection)
                 FieldRow(label: "Type", value: record.transactionType)
-                FieldRow(label: "Net Amount", value: record.formattedAmount)
-                if let fee = record.fee {
-                    FieldRow(label: "Fee", value: "\(fee) duffs")
+            }
+            ForEach(record.walletAccounting) { entry in
+                Section("Wallet accounting") {
+                    FieldRow(label: "Wallet", value: entry.walletId.map { String(format: "%02x", $0) }.joined())
+                    FieldRow(label: "Net Amount", value: WalletTransaction.format(duffs: entry.netAmount))
+                    FieldRow(label: "Direction", value: "\(entry.direction)")
+                    FieldRow(label: "Fee", value: entry.fee.map { "\($0) duffs" } ?? "None")
                 }
             }
             Section("Block") {
@@ -2340,6 +2347,40 @@ struct TxoStorageDetailView: View {
             }
         }
         .navigationTitle("TXO")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - PersistentTransactionAccounting
+
+struct TransactionAccountingStorageDetailView: View {
+    let record: PersistentTransactionAccounting
+
+    var body: some View {
+        Form {
+            Section("Accounting") {
+                FieldRow(label: "Net Amount", value: WalletTransaction.format(duffs: record.netAmount))
+                FieldRow(label: "Direction", value: "\(record.direction)")
+                FieldRow(label: "Fee", value: record.fee.map { "\($0) duffs" } ?? "—")
+            }
+            Section("Keys") {
+                FieldRow(label: "Wallet ID", value: hexString(record.walletId))
+                FieldRow(label: "TXID", value: record.txid.reversed().map { String(format: "%02x", $0) }.joined())
+            }
+            Section("Relationships") {
+                if let transaction = record.transaction {
+                    NavigationLink(destination: TransactionStorageDetailView(record: transaction)) {
+                        FieldRow(label: "Transaction", value: transaction.txidHex)
+                    }
+                } else {
+                    FieldRow(label: "Transaction", value: "— (unlinked)")
+                }
+            }
+            Section("Timestamps") {
+                FieldRow(label: "Last Updated", value: dateString(record.lastUpdated))
+            }
+        }
+        .navigationTitle("Transaction Accounting")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

@@ -63,7 +63,7 @@ public final class PersistentTransaction {
     public var blockPosition: UInt32 = 0
     public var hasBlockPosition: Bool = false
     /// Direction: 0=incoming, 1=outgoing, 2=internal, 3=coinJoin.
-    public var direction: UInt32
+    var direction: UInt32
     /// Transaction type name (Standard, CoinJoin, etc.). Sourced
     /// from Rust's `Debug` repr of `TransactionType` for human
     /// display only — DO NOT use this string as a discriminant;
@@ -84,10 +84,11 @@ public final class PersistentTransaction {
     /// replaces it with the real discriminant on touch. Accessors
     /// treat the sentinel as unknown (no branch fires).
     public var transactionTypeKind: UInt8 = 0xFF
-    /// Net amount in duffs (signed: positive=received, negative=sent).
-    public var netAmount: Int64
-    /// Fee in duffs (nil if unknown).
-    public var fee: UInt64?
+    /// Legacy storage fields retained for migration. Only WalletTransaction
+    /// exposes the amounts and direction of a particular wallet.
+    var netAmount: Int64
+    /// Fee in duffs (nil if unknown); same last-writer caveat as `netAmount`.
+    var fee: UInt64?
     /// User-assigned label.
     public var label: String
     /// Timestamp when first observed (Unix seconds).
@@ -180,7 +181,12 @@ public final class PersistentTransaction {
     @Relationship(inverse: \PersistentAccount.involvedTransactions)
     public var involvedAccounts: [PersistentAccount] = []
 
-    public init(
+    /// Rust-emitted accounting per wallet, one row per `(wallet, txid)`.
+    /// Cascade-deletes with the transaction.
+    @Relationship(deleteRule: .cascade, inverse: \PersistentTransactionAccounting.transaction)
+    public var walletAccounting: [PersistentTransactionAccounting] = []
+
+    init(
         txid: Data,
         transactionData: Data,
         context: UInt32 = 0,
@@ -228,14 +234,9 @@ public final class PersistentTransaction {
         }
     }
 
-    public var directionName: String {
-        switch direction {
-        case 0: return "Incoming"
-        case 1: return "Outgoing"
-        case 2: return "Internal"
-        case 3: return "CoinJoin"
-        default: return "Unknown"
-        }
+    /// The accounting Rust emitted for `walletId`, if any.
+    func accounting(for walletId: Data) -> PersistentTransactionAccounting? {
+        walletAccounting.first { $0.walletId == walletId }
     }
 
     /// Typed view onto [`transactionTypeKind`]. `nil` only for the
@@ -318,28 +319,6 @@ public final class PersistentTransaction {
         case .providerUpdateRevocation: return "Provider Update Revocation"
         default: return nil
         }
-    }
-
-    /// Direction text for UI surfaces, overridden for asset-lock /
-    /// asset-unlock txs (the L1 DASH isn't going "to myself" — it's
-    /// being converted to / from L2 platform credits) and for
-    /// provider special txs (the payload references our keys but no
-    /// value moves "to myself").
-    ///
-    /// Use this anywhere a human-readable "what happened" label is
-    /// needed; fall back to [`directionName`] only when the consumer
-    /// genuinely needs the raw direction (e.g. the filter dropdown).
-    public var displayDirection: String {
-        if isAssetLock { return "Asset Lock" }
-        if isAssetUnlock { return "Asset Unlock" }
-        if let name = providerSpecialName { return name }
-        return directionName
-    }
-
-    public var formattedAmount: String {
-        let dash = Double(abs(netAmount)) / 100_000_000.0
-        let sign = netAmount >= 0 ? "+" : "-"
-        return String(format: "%@%.8f DASH", sign, dash)
     }
 }
 
