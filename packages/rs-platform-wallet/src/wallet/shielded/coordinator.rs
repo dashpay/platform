@@ -1225,11 +1225,26 @@ impl NetworkShieldedCoordinator {
     ///
     /// Safe at any time, and to repeat after an error or an interruption. A pass in flight is
     /// superseded and starts over. The restart is marked due before a host stores the first
-    /// position, and the mark goes with the tree's leaves, so the next open finishes one that
-    /// failed or died half way. A position a bind read from a host earlier is never taken past the
-    /// tree's end.
+    /// position, and the mark goes with the tree's leaves. No pass starts while it stands: the next
+    /// one, also in a new process, first finishes a restart that failed or died half way. A
+    /// position a bind read from a host earlier is never taken past the tree's end.
     pub async fn restart_scan(&self) -> WalletResult<()> {
         let _lifecycle = self.lifecycle.lock().await;
+        self.restart_scan_under_lifecycle().await
+    }
+
+    async fn finish_due_restart(&self) -> WalletResult<()> {
+        if !self.is_restart_due().await? {
+            return Ok(());
+        }
+        let _lifecycle = self.lifecycle.lock().await;
+        if !self.is_restart_due().await? {
+            return Ok(());
+        }
+        self.restart_scan_under_lifecycle().await
+    }
+
+    async fn restart_scan_under_lifecycle(&self) -> WalletResult<()> {
         let _fan_out = self.fan_out.lock().await;
         self.mark_restart_due().await?;
         let mut changeset = ShieldedChangeSet::default();
@@ -1260,13 +1275,21 @@ impl NetworkShieldedCoordinator {
         reset.map_err(PlatformWalletError::shielded_store)
     }
 
-    /// Have the next open of the store empty the trees, unless [`restart_scan`](Self::restart_scan)
-    /// does so first. For a caller that rewinds a position in a host itself before it restarts.
+    /// Have the next pass restart the scan, unless [`restart_scan`](Self::restart_scan) is called
+    /// first. For a caller that rewinds a position in a host itself before it restarts.
     pub(crate) async fn mark_restart_due(&self) -> WalletResult<()> {
         self.store
             .read()
             .await
             .mark_restart_due()
+            .map_err(PlatformWalletError::shielded_store)
+    }
+
+    async fn is_restart_due(&self) -> WalletResult<bool> {
+        self.store
+            .read()
+            .await
+            .is_restart_due()
             .map_err(PlatformWalletError::shielded_store)
     }
 
@@ -1328,6 +1351,9 @@ impl NetworkShieldedCoordinator {
     /// pools keep their own scan state in the wallet's store and publish nothing to the host
     /// persisters, so a credit pool read that failed does not hold back a token pool spend.
     ///
+    /// A restart that is due ([`restart_scan`](Self::restart_scan)) is finished first. While it
+    /// cannot be, the pass fails for every wallet and reads no pool, the token pools included.
+    ///
     /// [`sync_notes_across`]: super::sync::sync_notes_across
     /// [`PlatformEventManager::on_shielded_sync_completed`]:
     ///     crate::events::PlatformEventManager::on_shielded_sync_completed
@@ -1341,6 +1367,16 @@ impl NetworkShieldedCoordinator {
 
         if self.within_cooldown(force) {
             return Self::cooldown_skip_summary(self).await;
+        }
+
+        let registered = self.subwallet_snapshot().await;
+        if !registered.is_empty() {
+            // Before the pass lock, which comes after `lifecycle`. Cancelled half way, it stays due.
+            match cancel.run_until_cancelled(self.finish_due_restart()).await {
+                Some(Ok(())) => {}
+                Some(Err(e)) => return self.fail_all_wallets(&registered, &e),
+                None => return self.cut_short_pass_summary("cancelled before a due restart"),
+            }
         }
 
         let Some(_pass) = cancel.run_until_cancelled(self.sync_pass.lock()).await else {

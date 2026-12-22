@@ -681,10 +681,23 @@ async fn should_rewind_a_shielded_account_that_is_not_bound_on_resync() {
     }));
     let (manager, wallet_id) = test_platform_wallet_manager_with(Arc::clone(&persister)).await;
     manager.configure_shielded(&path).await.unwrap();
+    let coordinator = manager.shielded_coordinator().await.unwrap();
+    coordinator
+        .store()
+        .write()
+        .await
+        .append_commitment(&[7u8; 32], true)
+        .unwrap();
     resynced.set(wallet_id).unwrap();
+
+    persister.fail_next_load(PersistenceErrorKind::Transient);
+    assert!(manager.resync_wallet(&wallet_id).await.is_err());
+    assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 1);
+    assert!(is_restart_due());
 
     manager.resync_wallet(&wallet_id).await.unwrap();
 
+    assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 0);
     assert!(!is_restart_due());
     let rewound: Vec<_> = persister
         .committed(&wallet_id)

@@ -238,7 +238,7 @@ pub(super) async fn chunked_pool(leading: &[Vec<ShieldedEncryptedNote>]) -> (Arc
     (Arc::new(sdk), count)
 }
 
-async fn coordinator_at(
+pub(super) async fn coordinator_at(
     sdk: Arc<Sdk>,
     path: &std::path::Path,
     keys: &AccountViewingKeys,

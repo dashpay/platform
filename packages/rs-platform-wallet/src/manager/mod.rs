@@ -829,8 +829,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// # Errors
     ///
     /// [`PlatformWalletError::WalletNotFound`] for a wallet that is not registered. Otherwise the
-    /// first part that failed; the others are still restarted, and calling again is safe. A shielded
-    /// restart that failed is finished when the shielded store is next opened.
+    /// first part that failed; the others are still restarted, and calling again is safe. The next
+    /// shielded pass finishes a shielded restart that failed, for the accounts bound by then; only
+    /// calling again rewinds one that was not.
     pub async fn resync_wallet(&self, wallet_id: &WalletId) -> WalletResult<()> {
         let not_found = || PlatformWalletError::WalletNotFound(hex::encode(wallet_id));
         let wallet = self.get_wallet(wallet_id).await.ok_or_else(not_found)?;
@@ -854,8 +855,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             return wallet.store_first_shielded_positions();
         };
         coordinator.mark_restart_due().await?;
-        let stored = wallet.store_first_shielded_positions();
-        stored.and(coordinator.restart_scan().await)
+        wallet.store_first_shielded_positions()?;
+        coordinator.restart_scan().await
     }
 
     /// Reset the platform-address (BLAST/DIP-17) incremental-sync watermark and drop every cached

@@ -11,8 +11,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     cancelled_scan_tests::{
-        cancelled_pass, chunked_pool, coordinator_over, host_note_values, note_to, opaque_note,
-        RecordingPersistence, WALLET,
+        cancelled_pass, chunked_pool, coordinator_at, coordinator_over, host_note_values, note_to,
+        opaque_note, RecordingPersistence, WALLET,
     },
     keys::AccountViewingKeys,
     operations::select_recorded_spends,
@@ -336,6 +336,22 @@ async fn should_finish_a_rebuild_a_stop_cut_short_from_where_the_tree_ends() {
     assert_nothing_new(&summary);
 }
 
+async fn fill_with_misplaced_leaves(
+    coordinator: &NetworkShieldedCoordinator,
+    pool_size: u64,
+    scanned_root: [u8; 32],
+) {
+    let mut store = coordinator.store().write().await;
+    for position in 0..pool_size {
+        let misplaced: [u8; 32] = opaque_note(pool_size + position).cmx.try_into().unwrap();
+        store.append_commitment(&misplaced, true).unwrap();
+    }
+    store
+        .checkpoint_tree(u32::try_from(pool_size).unwrap())
+        .unwrap();
+    assert_ne!(store.tree_anchor().unwrap(), scanned_root);
+}
+
 /// The state an earlier build left behind: every pass over an emptied tree appended the pool's
 /// last range at the start of the tree, until the tree had the pool's leaf count and other leaves.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -345,19 +361,51 @@ async fn should_rebuild_a_tree_of_misplaced_leaves_on_a_restarted_scan() {
     let (coordinator, host) = coordinator_over(sdk, &keys).await;
     let scanned_root = scan_the_pool(&coordinator, pool_size).await;
     reopen_over_an_empty_tree(&coordinator, &host, &keys).await;
-    {
-        let mut store = coordinator.store().write().await;
-        for position in 0..pool_size {
-            let misplaced: [u8; 32] = opaque_note(pool_size + position).cmx.try_into().unwrap();
-            store.append_commitment(&misplaced, true).unwrap();
-        }
-        store
-            .checkpoint_tree(u32::try_from(pool_size).unwrap())
-            .unwrap();
-        assert_ne!(store.tree_anchor().unwrap(), scanned_root);
-    }
+    fill_with_misplaced_leaves(&coordinator, pool_size, scanned_root).await;
 
     coordinator.restart_scan().await.unwrap();
+    let summary = coordinator.sync(true, &CancellationToken::new()).await;
+    assert_eq!(summary.success_count(), 1, "{summary:?}");
+    assert_rebuilt(&coordinator, pool_size, scanned_root).await;
+    assert_nothing_new(&summary);
+}
+
+/// The host holds the first position and the tree its old leaves. A pass that read on would keep
+/// every one of them and hand the host the end of the pool.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_read_no_note_until_a_restart_that_failed_is_finished() {
+    let keys = viewing_keys();
+    let sub = SubwalletId::new(WALLET, 0);
+    let (sdk, pool_size) = pool_with_a_receipt_in_each_range(&keys).await;
+    let (coordinator, host) = coordinator_over(Arc::clone(&sdk), &keys).await;
+    let scanned_root = scan_the_pool(&coordinator, pool_size).await;
+    reopen_over_an_empty_tree(&coordinator, &host, &keys).await;
+    fill_with_misplaced_leaves(&coordinator, pool_size, scanned_root).await;
+    let path = coordinator.db_path().to_path_buf();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER refuse BEFORE DELETE ON commitment_tree_shards
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .unwrap();
+    assert!(coordinator.restart_scan().await.is_err());
+    drop(coordinator);
+
+    let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
+    coordinator
+        .restore_for_wallet(WALLET, &host.start_state())
+        .await
+        .unwrap();
+    coordinator.mark_hydrated(WALLET, true).await;
+    let summary = coordinator.sync(true, &CancellationToken::new()).await;
+    assert_eq!(summary.success_count(), 0, "{summary:?}");
+    assert_eq!(
+        host.start_state().per_subwallet[&sub].last_synced_index,
+        0,
+        "the pass handed the host no position"
+    );
+
+    conn.execute_batch("DROP TRIGGER refuse;").unwrap();
     let summary = coordinator.sync(true, &CancellationToken::new()).await;
     assert_eq!(summary.success_count(), 1, "{summary:?}");
     assert_rebuilt(&coordinator, pool_size, scanned_root).await;
