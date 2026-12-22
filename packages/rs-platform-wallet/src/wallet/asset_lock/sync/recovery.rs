@@ -654,8 +654,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             let Some(ready) = ready else {
                 tracing::info!(
                     outpoint = %out_point,
-                    "deferred resume: the manager cancelled its finality waits; leaving the \
-                     lock tracked for a new manager"
+                    "deferred resume: the manager cancelled its finality waits; a new \
+                     manager can resume the lock if the wallet still tracks it"
                 );
                 return;
             };
@@ -672,8 +672,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             if cancel.is_cancelled() {
                 tracing::info!(
                     outpoint = %out_point,
-                    "deferred resume: cancelled before the retry was sent; leaving the lock \
-                     tracked for a new manager"
+                    "deferred resume: cancelled before the retry was sent; a new manager can \
+                     resume the lock if it is still tracked"
                 );
                 return;
             }
