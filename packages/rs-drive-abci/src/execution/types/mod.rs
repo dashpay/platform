@@ -8,6 +8,8 @@ pub(crate) mod block_fees;
 pub mod block_state_info;
 /// What check tx reserves for work a block bills where check tx validated no state
 pub(in crate::execution) mod check_tx_reservation;
+/// What a block has contracts do
+pub mod contract_work;
 /// Distributions made at an epoch change.
 pub(in crate::execution) mod epoch_change_fee_distribution_outcome;
 /// An execution event

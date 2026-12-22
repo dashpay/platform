@@ -7,6 +7,7 @@ use crate::execution::validation::state_transition::processor::process_state_tra
 use crate::execution::validation::state_transition::check_tx_verification::state_transition_to_execution_event_for_check_tx;
 use crate::execution::check_tx::CheckTxResult;
 use crate::execution::platform_events::state_transition_processing::test_fault_injection::with_metered_overrun;
+use crate::execution::types::contract_work::ContractWork;
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
@@ -133,7 +134,7 @@ fn execute(p: &TestPlatform, raw: Vec<u8>, pv: &PlatformVersion) -> Outcome {
     // The block dispatcher reads the canonical version back from the state.
     // For the local closed-gate comparison supply a zero byte charge directly
     // to the same validator and settlement path, keeping the PV16 wire format.
-    if pv.dpp.methods.archive_fee.is_none() && pv.protocol_version == 16 {
+    if pv.dpp.methods.archive_fee.is_none() && pv.protocol_version >= 16 {
         let state = state_at(p, pv.protocol_version);
         let platform = PlatformRef {
             drive: &p.drive,
@@ -145,11 +146,17 @@ fn execute(p: &TestPlatform, raw: Vec<u8>, pv: &PlatformVersion) -> Outcome {
         let tx = p.drive.grove.start_transaction();
         let st = StateTransition::deserialize_from_bytes_untrusted(&raw).unwrap();
         let name = st.name().to_string();
-        let validation =
-            process_state_transition(&platform, &block, st, ArchiveBytes::default(), Some(&tx))
-                .unwrap();
+        let validation = process_state_transition(
+            &platform,
+            &block,
+            st,
+            ArchiveBytes::default(),
+            &ContractWork::default(),
+            Some(&tx),
+        )
+        .unwrap();
         let result = p
-            .process_validation_result(&raw, &name, validation, &block, &tx, &mut 0, pv)
+            .process_validation_result(&platform, &raw, &name, validation, &block, &tx, &mut 0, pv)
             .unwrap();
         p.drive.grove.commit_transaction(tx).unwrap().unwrap();
         return result;
@@ -1277,7 +1284,7 @@ pub(in crate::execution::validation::state_transition::processor::v1) fn exact_a
 }
 
 fn pool_gas_wanted(p: &TestPlatform, st: &StateTransition, pv: &PlatformVersion) -> Credits {
-    if pv.dpp.methods.archive_fee.is_some() || pv.protocol_version != 16 {
+    if pv.dpp.methods.archive_fee.is_some() || pv.protocol_version < 16 {
         return check(
             p,
             &st.serialize_to_bytes().unwrap(),

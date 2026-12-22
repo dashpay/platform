@@ -232,6 +232,7 @@ fn signed_joined_bundles(
         | StateTransition::IdentityKeyLimitsUpdate(_)
         | StateTransition::ContractUserModeration(_)
         | StateTransition::ContractFeeClaim(_)
+        | StateTransition::SmartContract(_)
         | StateTransition::IdentityCreateFromAddresses(_)
         | StateTransition::IdentityTopUpFromAddresses(_)
         | StateTransition::AddressFundsTransfer(_)

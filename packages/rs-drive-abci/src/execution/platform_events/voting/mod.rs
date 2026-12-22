@@ -1,6 +1,7 @@
 use dpp::dashcore_rpc::dashcore_rpc_json::MasternodeType;
 use dpp::version::PlatformVersion;
 
+mod active_evonodes;
 mod award_document_to_winner;
 mod check_for_ended_vote_polls;
 mod clean_up_after_contested_resources_vote_polls_end;
@@ -14,6 +15,8 @@ mod remove_votes_for_removed_masternodes;
 mod run_dao_platform_events;
 mod tally_votes_for_contested_document_resource_vote_poll;
 mod tally_votes_for_yes_no_vote_poll;
+
+pub(in crate::execution::platform_events) use active_evonodes::active_evonodes;
 
 /// The voting power a masternode's yes/no vote carries, read from the protocol version's
 /// `SystemLimits` (`yes_no_vote_poll_masternode_vote_strength` and

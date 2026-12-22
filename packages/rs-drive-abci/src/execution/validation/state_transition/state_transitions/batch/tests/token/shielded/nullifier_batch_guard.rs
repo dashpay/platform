@@ -613,6 +613,12 @@ impl FundedPool {
             .platform
             .platform
             .process_validation_result(
+                &PlatformRef {
+                    drive: &self.platform.drive,
+                    state: &self.platform.state.load(),
+                    config: &self.platform.config,
+                    core_rpc: &self.platform.core_rpc,
+                },
                 &raw,
                 "Batch",
                 ConsensusValidationResult::new_with_data_and_errors(event, errors),
@@ -762,7 +768,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
                 .value
                 .unwrap()
         ),
-        "96c5e3cf773c3f5d31f5fc8eb3b2117d4887b6e6c18f912db7ab469f6eab91a1"
+        "25a5b4bdc448ffc9061da596d8a53b8e2993bead61d647ad5e796c3a9b38cd75"
     );
     assert_eq!(
         pool.platform
@@ -2356,42 +2362,45 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // The keyword search contract v2, the contract a chain born at protocol version 16
         // stores at genesis, moved every root again, and so every settled hash, and no
         // validation hash.
+        // Protocol version 17 genesis creates the empty smart contracts tree at the root, and a
+        // contract that is read costs what it takes to build. The first moved every root again, and
+        // both of them every settled hash, and neither a validation hash.
         let (expected_validation, expected_settled) = match case {
             "shield" => (
                 "7e3cf25f4080c94ef028ede8d3bdc982d0055feaef0d9e75dcae11287146d425",
-                "c9f3c20306adc628818d7729de41512c3f4b0a34091559a4434fbc0b0a804818",
+                "1a83c11a55b975dd6244cc06e11248a846b1eea1f8f8ea147fe1f948ede809b0",
             ),
             "valid-payment" => (
                 "4bc230496e993385fb579b67b1158a990d4b0d3d2b762c3faa3180028145c57a",
-                "678518b407a91d924dcf2e551163f9c7fd9d2b97d94e997d3cfa220c21e7c29b",
+                "dfb27b6c7f71b9611f17b16d96ad7388eeac3f968140cf7e7aae2c1b9b9e84e5",
             ),
             "failed-payment" => (
                 "d9b5fe191841bea952494f2a45e3833f925f4d367a1937b2ef1235a1aa01f51e",
-                "a498d3e617ecf1d31222c162e573188e1e49c342438c783dfacca137a35b5f9d",
+                "14e367dc4ccdf97b071ce782845c30785825b6705f605fac335f1eda9ba6d8dd",
             ),
             "within-bundle-repeat" => (
                 "8023e03a697a20f6a78396a05503a4bc583ca8f69e19bd7ee07a6ae0ce7be478",
-                "1c0206cfa432f1c59120d87c01d9c1c81a9119bbd31a8ed3844897ed1b4a14e1",
+                "15b48c4da204dce9c890b3cde68ea0aecabba8d6725a0cdb01c7c53c1bd1d130",
             ),
             "stored-repeat" => (
                 "05652ac85c972902e8c09d20a7d8586e17e9434a478b335da136ad85f73def01",
-                "48eaa6fcf9ff1efb4913ab6d67174157f767ffd57f04af5290072a7bec8195b0",
+                "e2810b0123692db3443a8295a65b72cc191b8a3866ea3e4720979f281798dc24",
             ),
             "open-mint-group" => (
                 "7f694d1f3507aaca0c5b5b1254eef3f8cd595379c23c32dea1d0a9c21d302088",
-                "caa726af621a229a85cd7aa6c9a7d8fad006b9d8d5e1e8ab427c67f3e05956d6",
+                "2d48e4e81927ea18a4093e9b8890e56890a7af49a8158b35185cc3fdf8915d81",
             ),
             "closing-mint-group" => (
                 "1901253314ac7c543ffa24ae22b91f6790365b66bfa9b477dce90bacd3c97e75",
-                "5f574cfa4e45bfeea3ae4fe0dc8418096fff26c07e321ce65289c93afa1e373c",
+                "8a7ec638590304f523e6cb8aae78cb98dee3e0898e2b3ab45dd6edc90bd84f27",
             ),
             "open-burn-group" => (
                 "eb4786ab90fb36ffc33d8167e199316929ef28cceb0dcff61e6612cd6fcc1d73",
-                "95db59061cf40ba49102c4d953f37ae43dd0c3add217ac1d1f5461d56045fb66",
+                "d27975cb7061a6e864c37f1fa5dc567251b0e2f3fa7607f9155c5727d015f2d3",
             ),
             "closing-burn-group" => (
                 "dbb52b37ff8c4b451cf36ee3a6a8b1d299d0f786f55cad6c700ef1b947bc1179",
-                "9531b6172c043333923a4856e0bc5ed2219d34985b69eeb58d773fc5bb33fe7c",
+                "19f7de110f169ed9e1d0208e5e9cc5080d957f66dea8d24e5b4ce3058bcbb2f8",
             ),
             _ => unreachable!("enumerated characterization case"),
         };

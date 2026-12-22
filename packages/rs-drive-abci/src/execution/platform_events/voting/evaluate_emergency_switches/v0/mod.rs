@@ -1,14 +1,13 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::execution::platform_events::voting::active_evonodes;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
 use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
-use dpp::dashcore_rpc::dashcore_rpc_json::MasternodeType;
 use dpp::version::PlatformVersion;
 use dpp::voting::emergency_switch::{EmergencySwitch, EmergencySwitchStatus};
 use drive::grovedb::TransactionArg;
-use std::collections::BTreeSet;
 
 impl<C> Platform<C>
 where
@@ -33,17 +32,7 @@ where
         if switches.is_empty() {
             return Ok(());
         }
-        // Read from the full masternode list by node type, as a vote reads its voter, so who
-        // may flip a switch and who is counted are one question asked of one list.
-        let active_evonodes: BTreeSet<[u8; 32]> = block_platform_state
-            .full_masternode_list()
-            .iter()
-            .filter(|(_, masternode)| {
-                matches!(masternode.node_type, MasternodeType::Evo)
-                    && masternode.state.pose_ban_height.is_none()
-            })
-            .map(|(pro_tx_hash, _)| pro_tx_hash.to_byte_array())
-            .collect();
+        let active_evonodes = active_evonodes(block_platform_state);
         let total_evonodes = u32::try_from(active_evonodes.len()).map_err(|_| {
             Error::Execution(ExecutionError::Overflow(
                 "the number of evonodes overflows a u32",

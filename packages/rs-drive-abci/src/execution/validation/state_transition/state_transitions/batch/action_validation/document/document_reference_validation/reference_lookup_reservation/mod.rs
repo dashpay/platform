@@ -11,8 +11,8 @@ use crate::execution::types::check_tx_reservation::CheckTxReservation;
 
 /// Reserves work a block may bill for the document references of a create or replace
 /// when check tx skips state validation. The reservation covers by-id and `findBy` reads
-/// from the submitted values, plus computed keys and deletes of consumed documents on
-/// creates. A query's cost depends on state, so check tx uses the configured query allowance
+/// from the submitted values and the other contracts they name, plus computed keys and deletes of
+/// consumed documents on creates. A query's cost depends on state, so check tx uses the configured query allowance
 /// (`FeeDocumentReferenceVersion::lookup_query_credits_reserved`).
 ///
 /// # Parameters

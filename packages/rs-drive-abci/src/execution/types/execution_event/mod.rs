@@ -13,11 +13,13 @@ use std::collections::BTreeMap;
 use dpp::identity::PartialIdentity;
 use dpp::prelude::{AddressNonce, UserFeeIncrease};
 
+use dpp::smart_contract::receipt::ContractInvocation;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use drive::drive::votes::resolved::votes::ResolvedVote;
 use drive::state_transition_action::StateTransitionAction;
 
+use crate::execution::types::contract_work::ContractWork;
 use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::types::signing_key_limits::SigningKeyLimits;
 use crate::execution::types::state_transition_execution_context::{
@@ -26,6 +28,9 @@ use crate::execution::types::state_transition_execution_context::{
 use drive::state_transition_action::action_convert_to_operations::DriveHighLevelOperationConverter;
 use drive::state_transition_action::batch::batched_transition::BatchedTransitionAction;
 use drive::state_transition_action::batch::{ResolvedDocumentActionFee, ResolvedGasSponsor};
+use drive::state_transition_action::contract::smart_contract::{
+    SmartContractEffect, SmartContractInvocation, SmartContractTransitionActionV0,
+};
 use drive::state_transition_action::system::bump_address_input_nonces_action::BumpAddressInputNonceActionAccessorsV0;
 use drive::state_transition_action::system::partially_use_asset_lock_action::PartiallyUseAssetLockActionAccessorsV0;
 use drive::util::batch::DriveOperation;
@@ -209,11 +214,37 @@ pub(in crate::execution) enum ExecutionEvent<'a> {
         /// to the metered processing fee — GroveDB cannot meter the ZK work.
         additional_fixed_fee_cost: Option<Credits>,
     },
+    /// A contract's code runs, or a contract is handed something, and an identity pays. What that
+    /// writes is known only once it ran (protocol version 17).
+    ContractInvocation(Box<ContractInvocationEvent<'a>>),
     /// A drive event that is free
     Free {
         /// the operations that should be performed
         operations: Vec<DriveOperation<'a>>,
     },
+}
+
+/// An invocation of a contract by a state transition.
+#[derive(Clone)]
+pub(in crate::execution) struct ContractInvocationEvent<'a> {
+    /// Non-refundable fee for the bytes stored in the block. Zero when disabled.
+    pub(in crate::execution) archive_fee: Credits,
+    /// The identity that signed, and pays
+    pub(in crate::execution) identity: PartialIdentity,
+    /// Names the invocation. Its receipt is stored under an id derived from it.
+    pub(in crate::execution) source: ContractInvocation,
+    /// The contract, and what is asked of it
+    pub(in crate::execution) invocation: SmartContractInvocation,
+    /// What is written whether or not the invocation succeeds: the identity's nonce
+    pub(in crate::execution) operations: Vec<DriveOperation<'a>>,
+    /// The execution operations that must also be paid for
+    pub(in crate::execution) execution_operations: Vec<ValidationOperation>,
+    /// The fee multiplier the signer agreed to, 0 means 100% of the base fee, 1 means 101%
+    pub(in crate::execution) user_fee_increase: UserFeeIncrease,
+    /// The usage limits of the key that signed
+    pub(in crate::execution) signing_key_limits: Option<SigningKeyLimits>,
+    /// What the block has had contracts do
+    pub(in crate::execution) contract_work: ContractWork,
 }
 
 impl ExecutionEvent<'_> {
@@ -381,12 +412,12 @@ impl ExecutionEvent<'_> {
                 }
             }
             StateTransitionAction::MasternodeVoteAction(ref masternode_vote_action) => {
-                // A vote on an emergency switch (protocol version 16) answers no poll, so no
-                // fund pays for it: it is free, and bounded by how many times an evonode may
-                // change its flip.
+                // No fund pays for a vote on an emergency switch (protocol version 16) or about a
+                // contract (protocol version 17): it is free, and bounded by how many times an
+                // evonode may change it.
                 let is_free = matches!(
                     masternode_vote_action.vote_ref(),
-                    ResolvedVote::EmergencySwitchVote(_)
+                    ResolvedVote::EmergencySwitchVote(_) | ResolvedVote::ContractVote(_)
                 );
                 let operations =
                     action.into_high_level_drive_operations(epoch, platform_version)?;
@@ -915,6 +946,58 @@ impl ExecutionEvent<'_> {
                     denomination,
                     additional_fixed_fee_cost: Some(compute_fee),
                 })
+            }
+            StateTransitionAction::SmartContractAction(smart_contract_action) => {
+                let identity =
+                    identity.ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                        "partial identity should be present for smart contract action",
+                    )))?;
+                let SmartContractTransitionActionV0 {
+                    signer_id,
+                    identity_contract_nonce,
+                    effect,
+                    ..
+                } = smart_contract_action.v0();
+                match effect {
+                    SmartContractEffect::Records { fixed_fee, .. } => {
+                        let fixed_fee = *fixed_fee;
+                        Ok(ExecutionEvent::Paid {
+                            archive_fee,
+                            identity,
+                            removed_balance: None,
+                            added_to_balance_outputs: None,
+                            operations: action
+                                .into_high_level_drive_operations(epoch, platform_version)?,
+                            execution_operations: execution_context.operations_consume(),
+                            additional_fixed_fee_cost: Some(fixed_fee),
+                            user_fee_increase,
+                            signing_key_limits,
+                            gas_sponsor: None,
+                            action_fees: vec![],
+                        })
+                    }
+                    SmartContractEffect::Invocation(invocation) => {
+                        let invocation = SmartContractInvocation::clone(invocation);
+                        let source = ContractInvocation::Transaction {
+                            identity_id: *signer_id,
+                            nonce: *identity_contract_nonce,
+                        };
+                        Ok(ExecutionEvent::ContractInvocation(Box::new(
+                            ContractInvocationEvent {
+                                archive_fee,
+                                identity,
+                                source,
+                                invocation,
+                                operations: action
+                                    .into_high_level_drive_operations(epoch, platform_version)?,
+                                contract_work: execution_context.contract_work().clone(),
+                                execution_operations: execution_context.operations_consume(),
+                                user_fee_increase,
+                                signing_key_limits,
+                            },
+                        )))
+                    }
+                }
             }
             _ => {
                 let operations =

@@ -161,6 +161,17 @@ pub(in super::super) fn reference_lookup_reservation_v0(
                     let Some((target_contract, target_type, list_id_path, may_read_removal)) =
                         resolve_by_id_target(leaf, data, contract.id())
                     else {
+                        if matches!(leaf, DocumentPropertyReferenceTarget::Contract { .. }) {
+                            let ids = referenced_document_ids(
+                                holder,
+                                data,
+                                element_ids.as_ref(),
+                                None,
+                                owner_id,
+                                creator_id,
+                            );
+                            foreign_contracts.extend(ids.into_iter().map(Identifier::from));
+                        }
                         continue;
                     };
                     // The block resolves the foreign contract before reading a list

@@ -1,3 +1,4 @@
+use crate::execution::validation::state_transition::state_transitions::data_contract_common::is_contract_itself::is_contract_itself;
 use crate::execution::validation::state_transition::state_transitions::data_contract_common::non_transferable_token_cost::external_non_transferable_token_cost_error;
 use crate::error::Error;
 use crate::execution::validation::state_transition::state_transitions::data_contract_common::check_tx_schema_depth::validate_document_schemas_depth_for_check_tx;
@@ -242,7 +243,13 @@ impl DataContractUpdateStateTransitionStateValidationV0 for DataContractUpdateTr
                         change_control_rules.authorized_to_make_change_action_takers()
                     {
                         // we need to make sure this identity exists
-                        if !validated_identities.contains(identity_id) {
+                        if !validated_identities.contains(identity_id)
+                            && !is_contract_itself(
+                                identity_id,
+                                old_data_contract.id(),
+                                platform_version,
+                            )
+                        {
                             let identity_exists = validate_non_masternode_identity_exists(
                                 platform.drive,
                                 identity_id,
@@ -368,7 +375,13 @@ impl DataContractUpdateStateTransitionStateValidationV0 for DataContractUpdateTr
                     .distribution_rules()
                     .new_tokens_destination_identity()
                 {
-                    if !validated_identities.contains(minting_recipient) {
+                    if !validated_identities.contains(minting_recipient)
+                        && !is_contract_itself(
+                            minting_recipient,
+                            old_data_contract.id(),
+                            platform_version,
+                        )
+                    {
                         let identity_exists = validate_identity_exists(
                             platform.drive,
                             minting_recipient,

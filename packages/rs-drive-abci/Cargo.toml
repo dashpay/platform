@@ -23,6 +23,7 @@ drive = { path = "../rs-drive", default-features = false, features = [
   "server",
   "grovedb_operations_logging",
 ] }
+drive-contracts = { path = "../rs-drive-contracts" }
 thiserror = "2.0"
 rand = "0.8.5"
 tempfile = "3.3.0"
@@ -132,6 +133,7 @@ drive-abci = { path = ".", features = ["testing-config", "mocks", "shielded_test
 mockall = { version = "0.15" }
 dash-platform-macros = { path = "../rs-dash-platform-macros" }
 libc = "0.2"
+wat = "=1.254.2"
 
 # For tests of grovedb verify
 rocksdb = "0.25.0"
@@ -142,7 +144,7 @@ integer-encoding = { version = "4.0.0" }
 grovedb-path = { workspace = true }
 grovedb-storage = { workspace = true }
 
-[target.'cfg(unix)'.dev-dependencies]
+[target.'cfg(unix)'.dependencies]
 nix = { version = "0.32", features = ["resource"] }
 
 [features]

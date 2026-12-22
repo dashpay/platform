@@ -1,5 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::execution::validation::state_transition::common::validate_contract_not_wiped::validate_contract_not_wiped_for_flat_fee;
 use crate::execution::validation::state_transition::private_document_create_from_shielded_pool::transform_into_action::v0::{
     action_appending_to, checked_pool_balance, checked_target,
 };
@@ -60,6 +61,16 @@ impl PrivateDocumentCreateFromShieldedPoolStateTransitionTransformIntoActionVali
                 };
             if let Some(refusal) = refusal_of_a_closed_type(&target)? {
                 return Ok(ConsensusValidationResult::new_with_error(refusal));
+            }
+            // Before protocol version 17 no contract is wiped, and nothing is read.
+            let not_wiped = validate_contract_not_wiped_for_flat_fee(
+                drive,
+                target.data_contract.contract.id(),
+                transaction,
+                platform_version,
+            )?;
+            if !not_wiped.is_valid() {
+                return Ok(ConsensusValidationResult::new_with_errors(not_wiped.errors));
             }
             targets.push(target);
         }

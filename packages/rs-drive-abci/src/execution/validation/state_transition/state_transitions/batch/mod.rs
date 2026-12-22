@@ -6,8 +6,15 @@ pub(in crate::execution::validation::state_transition) use action_validation::to
     validate_token_pool_anchor_exists, verify_token_pool_bundle,
 };
 pub(in crate::execution) use action_validation::token::token_shielded_pool_common::charge_drive_operations;
+mod contract_actions;
+mod contract_code_gate;
 mod member;
 pub(in crate::execution) use member::{attach_group_digest, prepare_batch_action};
+// The code of a contract writes documents and moves tokens by the rules of a batch.
+pub(in crate::execution) use action_validation::document::document_permissions::holds_contract_role;
+pub(in crate::execution) use contract_actions::{
+    judge_contract_action, judge_token_transfer_of_contract,
+};
 mod advanced_structure;
 mod data_triggers;
 mod identity_contract_nonce;
@@ -49,6 +56,10 @@ mod tests;
 
 use crate::execution::validation::state_transition::authorization::{
     BatchMemberAuthorization, ExecutionInput, StateTransitionAuthorization, TransitionForm,
+};
+pub(in crate::execution) use contract_code_gate::predicate_reservation;
+pub(in crate::execution::validation::state_transition) use contract_code_gate::{
+    contract_code_gate, GuardedWrites,
 };
 use dpp::address_funds::PlatformAddress;
 use dpp::block::block_info::BlockInfo;
@@ -500,12 +511,26 @@ impl StateTransitionStateValidation for BatchTransition {
                         "action must be a documents batch transition action",
                     )));
                 };
-                self.validate_state_v0(
+                let platform = PlatformStateRef::from(platform);
+                let validated = self.validate_state_v0(
                     documents_batch_transition_action,
-                    &platform.into(),
+                    &platform,
                     block_info,
                     execution_context,
                     validation_mode,
+                    tx,
+                    platform_version,
+                )?;
+                // Code runs in blocks alone. Check tx reserves what it may cost instead.
+                if validation_mode != ValidationMode::Validator {
+                    return Ok(validated);
+                }
+                contract_code_gate(
+                    validated,
+                    GuardedWrites::AskTheContract,
+                    &platform,
+                    block_info,
+                    execution_context,
                     tx,
                     platform_version,
                 )
@@ -521,6 +546,7 @@ impl StateTransitionStateValidation for BatchTransition {
 
 /// State validation for a block whose processor separates authorization from execution.
 /// A validator expecting a witnessed action cannot be used with a stripped batch.
+/// As in [`StateTransitionStateValidation::validate_state`], code runs in blocks alone.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::execution) fn validate_batch_state(
     batch: &BatchTransition,
@@ -529,6 +555,7 @@ pub(in crate::execution) fn validate_batch_state(
     authorization: &dyn StateTransitionAuthorization,
     action: Option<StateTransitionAction>,
     platform: &PlatformStateRef,
+    validation_mode: ValidationMode,
     block_info: &BlockInfo,
     execution_context: &mut StateTransitionExecutionContext,
     tx: TransactionArg,
@@ -546,18 +573,32 @@ pub(in crate::execution) fn validate_batch_state(
         .batch_state_transition
         .state
     {
-        1 => validate_state_v1(
-            batch,
-            form,
-            indices,
-            authorization,
-            action,
-            platform,
-            block_info,
-            execution_context,
-            tx,
-            platform_version,
-        ),
+        1 => {
+            let validated = validate_state_v1(
+                batch,
+                form,
+                indices,
+                authorization,
+                action,
+                platform,
+                block_info,
+                execution_context,
+                tx,
+                platform_version,
+            )?;
+            if validation_mode != ValidationMode::Validator {
+                return Ok(validated);
+            }
+            contract_code_gate(
+                validated,
+                GuardedWrites::AskTheContract,
+                platform,
+                block_info,
+                execution_context,
+                tx,
+                platform_version,
+            )
+        }
         version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
             method: "batch state validation without witnesses".to_string(),
             known_versions: vec![1],

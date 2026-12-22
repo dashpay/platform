@@ -2,6 +2,7 @@ use crate::error::Error;
 use crate::platform_types::platform::Platform;
 use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::document::DocumentV0Getters;
 use dpp::version::PlatformVersion;
 use dpp::voting::contender_structs::FinalizedContender;
@@ -24,6 +25,15 @@ where
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
+        // The evonodes wiped the contract, so it takes no more documents. No contract can be wiped
+        // before protocol version 17, where this reads nothing.
+        if self.drive.is_contract_wiped(
+            vote_poll.contract.as_ref().id(),
+            transaction,
+            platform_version,
+        )? {
+            return Ok(());
+        }
         let FinalizedContender {
             identity_id,
             document,

@@ -1,5 +1,5 @@
 pub(in crate::execution::platform_events::state_transition_processing) mod batch;
-mod refunds;
+pub(super) mod refunds;
 
 use self::refunds::filter_storage_refunds;
 use crate::error::execution::ExecutionError;
@@ -79,8 +79,7 @@ where
             |id| {
                 Ok(self
                     .drive
-                    .fetch_identity_balance(id, Some(transaction), platform_version)?
-                    .is_some())
+                    .can_receive_fee_refund(id, Some(transaction), platform_version)?)
             },
             platform_version,
         )?;

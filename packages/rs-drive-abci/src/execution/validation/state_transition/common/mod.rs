@@ -7,6 +7,8 @@ pub(crate) mod moderators;
 /// The seated moderation charter of an elected contract, read from the moderation charters
 /// contract
 pub(crate) mod seated_moderation_charter;
+/// Refuses what would use a contract the evonodes wiped
+pub(crate) mod validate_contract_not_wiped;
 /// Refuses changes to, and restores of, a document whose time to live has passed
 pub(crate) mod validate_document_not_expired;
 pub mod validate_identity_exists;

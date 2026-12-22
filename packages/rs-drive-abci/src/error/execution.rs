@@ -162,4 +162,13 @@ pub enum ExecutionError {
     /// The compiled activation snapshot violates a consensus parameter invariant.
     #[error("invalid compiled consensus activation parameters: {0}")]
     InvalidConsensusActivationParams(String),
+
+    /// A state transition has contracts do more than the block has room for. A later block can
+    /// take it.
+    #[error("the block has no room left for the contracts a state transition runs")]
+    BlockContractWorkExhausted,
+
+    /// What code does costs more than its call has left. The call ends with that failure.
+    #[error("a call has less left than what it does costs")]
+    TooExpensive,
 }

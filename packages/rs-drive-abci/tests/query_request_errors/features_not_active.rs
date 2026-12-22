@@ -10,6 +10,9 @@ use dapi_grpc::platform::v0::get_addresses_public_keys_request::GetAddressesPubl
 use dapi_grpc::platform::v0::get_contract_document_removals_request::{
     get_contract_document_removals_request_v0, GetContractDocumentRemovalsRequestV0, Page,
 };
+use dapi_grpc::platform::v0::get_contract_execution_request::{
+    get_contract_execution_request_v0, GetContractExecutionRequestV0,
+};
 use dapi_grpc::platform::v0::get_contract_fee_pots_request::GetContractFeePotsRequestV0;
 use dapi_grpc::platform::v0::get_contract_group_info_request::GetContractGroupInfoRequestV0;
 use dapi_grpc::platform::v0::get_contract_group_members_request::{
@@ -463,4 +466,35 @@ async fn should_answer_every_query_added_in_5_2_without_a_retryable_status_at_pr
             status.message()
         );
     }
+}
+
+/// What a protocol 16 node answers the method 5.3 added, with and without a proof: a status
+/// clients do not retry on another node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_answer_the_query_added_in_5_3_without_a_retryable_status_at_protocol_16() {
+    let fixture = QueryFixture::new_with_version(PlatformVersion::get(16).expect("protocol 16"));
+    let (mut client, server) = fixture.client();
+    for prove in [false, true] {
+        let status = client
+            .get_contract_execution(wire::GetContractExecutionRequest::from(
+                GetContractExecutionRequestV0 {
+                    query: Some(get_contract_execution_request_v0::Query::State(
+                        get_contract_execution_request_v0::State {
+                            contract_id: vec![1; 32],
+                        },
+                    )),
+                    prove,
+                },
+            ))
+            .await
+            .expect_err("expected a refusal");
+        assert_eq!(status.code(), Code::InvalidArgument, "{}", status.message());
+        assert!(!status.can_retry(), "retryable {}", status.message());
+        assert!(
+            status.message().contains("not active"),
+            "refused for another reason: {}",
+            status.message()
+        );
+    }
+    server.abort();
 }

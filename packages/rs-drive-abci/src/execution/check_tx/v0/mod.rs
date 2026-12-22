@@ -11,6 +11,8 @@ use crate::execution::validation::state_transition::processor::traits::shielded_
 use crate::platform_types::check_tx_proof_verifier::IdentityProofVerification;
 
 #[cfg(test)]
+use crate::execution::types::contract_work::ContractWork;
+#[cfg(test)]
 use crate::platform_types::event_execution_result::EventExecutionResult;
 #[cfg(test)]
 use crate::platform_types::event_execution_result::EventExecutionResult::UnpaidConsensusExecutionError;
@@ -76,6 +78,7 @@ where
                 tx_bytes: raw_tx.len() as u64,
                 declared_witness_bytes: 0,
             },
+            &ContractWork::default(),
             Some(transaction),
         )?;
 
@@ -2509,7 +2512,9 @@ mod tests {
             // transition's signable bytes (+415_100 in fees).
             // and DashPay v4 closes `contactRequest` and `privateContactRequest` to new ones
             // (`creationRestrictionMode` 2 in both definitions, read and stored: +960 in fees)
-            33004095630
+            // From protocol version 17 an update also pays for building the contract it
+            // replaces (+320_352).
+            33004415982
         );
 
         let check_result = platform

@@ -605,6 +605,10 @@ where
             ExecutionEvent::PaidFixedCost { .. } | ExecutionEvent::Free { .. } => Ok(
                 ConsensusValidationResult::new_with_data(FeeResult::default()),
             ),
+            // Validated from generation 3 on (protocol version 17).
+            ExecutionEvent::ContractInvocation(_) => Err(Error::Execution(
+                ExecutionError::CorruptedCodeExecution("unexpected contract invocation"),
+            )),
             ExecutionEvent::Paid { .. } => Err(Error::Execution(
                 ExecutionError::CorruptedCodeExecution("identity fees require payer selection"),
             )),

@@ -1,4 +1,5 @@
 use crate::error::Error;
+use crate::execution::types::contract_work::ContractWork;
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
@@ -42,12 +43,14 @@ pub(super) fn process_state_transition_v0<'a, C: CoreRPCLike>(
     block_info: &BlockInfo,
     state_transition: StateTransition,
     archive_bytes: ArchiveBytes,
+    contract_work: &ContractWork,
     transaction: TransactionArg,
     platform_version: &PlatformVersion,
 ) -> Result<ConsensusValidationResult<ExecutionEvent<'a>>, Error> {
     let mut state_transition_execution_context =
         StateTransitionExecutionContext::default_for_platform_version(platform_version)?;
     state_transition_execution_context.set_archive_bytes(archive_bytes);
+    state_transition_execution_context.set_contract_work(contract_work.clone());
 
     if state_transition.has_is_allowed_validation()? {
         let result = state_transition.validate_is_allowed(platform_version)?;

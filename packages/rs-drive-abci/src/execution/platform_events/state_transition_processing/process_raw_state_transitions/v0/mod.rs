@@ -1,4 +1,5 @@
-use crate::error::Error;
+use crate::error::{execution::ExecutionError, Error};
+use crate::execution::types::contract_work::ContractWork;
 use crate::platform_types::platform::{Platform, PlatformRef};
 use crate::platform_types::platform_state::PlatformState;
 use crate::rpc::core::CoreRPCLike;
@@ -189,6 +190,10 @@ where
         // daily withdrawal limit adds to its daily maximum.
         let mut block_credit_mints: Credits = 0;
 
+        // What the block has had contracts do so far. Nothing adds to it before protocol
+        // version 17.
+        let contract_work = ContractWork::default();
+
         for decoded_state_transition in state_transition_container.into_iter() {
             // If we propose state transitions, we need to check if we have a time limit for processing
             // set and if we have exceeded it.
@@ -257,6 +262,7 @@ where
                                 tx_bytes: raw_state_transition.len() as u64,
                                 declared_witness_bytes: 0,
                             },
+                            &contract_work,
                             Some(transaction),
                         )
                         .map(|validation_result| {
@@ -264,6 +270,7 @@ where
                             // paid-invalid balance effects). Only this helper changed at v13; the outer
                             // loop is version-agnostic, so it must NOT be versioned.
                             self.process_validation_result(
+                                &platform_ref,
                                 raw_state_transition,
                                 &state_transition_name,
                                 validation_result,
@@ -415,6 +422,12 @@ where
                 }
             };
 
+            // Contracts are the only ones to undo writes here (protocol version 17). When that
+            // fails, the transaction holds a state no other node has.
+            if transaction.is_poisoned() {
+                return Err(ExecutionError::CandidateStateUnrecoverable.into());
+            }
+
             processing_result.add(execution_result)?;
         }
 
@@ -427,6 +440,13 @@ where
 fn error_to_internal_error_execution_result(
     error_with_st: StateTransitionAwareError,
 ) -> StateTransitionExecutionResult {
+    // Only code of contracts runs out of them, so no protocol version before 17 gets here.
+    if let Error::Execution(ExecutionError::BlockContractWorkExhausted) = error_with_st.error {
+        return StateTransitionExecutionResult::NotExecuted(
+            NotExecutedReason::ContractUnitsExhausted,
+        );
+    }
+
     if tracing::enabled!(tracing::Level::ERROR) {
         let st_hash = hex::encode(hash_single(error_with_st.raw_state_transition));
 

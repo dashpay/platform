@@ -97,6 +97,12 @@ impl MasternodeVoteStateTransitionTransformIntoActionValidationV0 for Masternode
                         "votes on emergency switches need transform_into_action version 2",
                     )))
                 }
+                // Nor does a vote about a contract before 17, and version 3 transforms one.
+                Vote::ContractVote(_) => {
+                    return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                        "votes about contracts need transform_into_action version 3",
+                    )))
+                }
             }
         }
 

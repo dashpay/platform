@@ -23,6 +23,7 @@ use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV
 use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::identity::{IdentityPublicKey, PartialIdentity, Purpose};
 use dpp::serialization::Signable;
+use dpp::state_transition::smart_contract_transition::accessors::SmartContractTransitionAccessorsV0;
 use dpp::state_transition::StateTransition;
 use dpp::validation::{ConsensusValidationResult, SimpleConsensusValidationResult};
 use dpp::version::PlatformVersion;
@@ -263,14 +264,14 @@ impl ValidateStateTransitionIdentitySignatureV3 for StateTransition {
             return Ok(ConsensusValidationResult::new_with_errors(limits.errors));
         }
 
-        // A data contract commits its owner beyond the transition that sets it up or changes
-        // it, so only a key without limits may sign one.
-        if public_key.has_limits()
-            && matches!(
-                self,
-                StateTransition::DataContractCreate(_) | StateTransition::DataContractUpdate(_)
-            )
-        {
+        // A data contract and its code commit its owner beyond the transition that sets them up
+        // or changes them, so only a key without limits may sign one.
+        let changes_contract = match self {
+            StateTransition::DataContractCreate(_) | StateTransition::DataContractUpdate(_) => true,
+            StateTransition::SmartContract(transition) => transition.action().changes_code(),
+            _ => false,
+        };
+        if public_key.has_limits() && changes_contract {
             return Ok(ConsensusValidationResult::new_with_error(
                 PublicKeyWithLimitsCannotSignDataContractTransitionError::new(public_key.id())
                     .into(),

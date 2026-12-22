@@ -24,7 +24,8 @@ use dpp::version::feature_initial_protocol_versions::{
     IDENTITY_TOP_UP_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
     PRIVATE_DOCUMENT_CREATE_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
     SHIELDED_POOL_INITIAL_PROTOCOL_VERSION, SHIELD_FROM_IDENTITY_INITIAL_PROTOCOL_VERSION,
-    TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION, TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
+    SMART_CONTRACT_INITIAL_PROTOCOL_VERSION, TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION,
+    TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
 };
 use dpp::version::PlatformVersion;
 
@@ -63,6 +64,7 @@ impl StateTransitionIsAllowedValidationV0 for StateTransition {
             | StateTransition::ShieldFromIdentity(_)
             | StateTransition::IdentityKeyLimitsUpdate(_)
             | StateTransition::ContractUserModeration(_)
+            | StateTransition::SmartContract(_)
             | StateTransition::ContractFeeClaim(_) => Ok(true),
             // Newly decoded token formats and trade modes need an unpaid activation check even
             // while the older contract basic-structure generations remain frozen.
@@ -359,6 +361,20 @@ impl StateTransitionIsAllowedValidationV0 for StateTransition {
                     ]))
                 }
             }
+            StateTransition::SmartContract(_) => {
+                if platform_version.protocol_version >= SMART_CONTRACT_INITIAL_PROTOCOL_VERSION {
+                    Ok(ConsensusValidationResult::new())
+                } else {
+                    Ok(ConsensusValidationResult::new_with_errors(vec![
+                        StateTransitionNotActiveError::new(
+                            self.state_transition_type().to_string(),
+                            platform_version.protocol_version,
+                            SMART_CONTRACT_INITIAL_PROTOCOL_VERSION,
+                        )
+                        .into(),
+                    ]))
+                }
+            }
             _ => Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
                 "validate_is_allowed is not implemented for this state transition",
             ))),
@@ -630,6 +646,7 @@ mod tests {
                     | StateTransition::IdentityKeyLimitsUpdate(_)
                     | StateTransition::ContractUserModeration(_)
                     | StateTransition::ContractFeeClaim(_)
+                    | StateTransition::SmartContract(_)
                     | StateTransition::TokenShieldedTransferWithShieldedFee(_)
                     | StateTransition::TokenUnshieldWithShieldedFee(_)
                     | StateTransition::TokenPurchaseFromShieldedPool(_)

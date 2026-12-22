@@ -73,12 +73,12 @@ const DAY: u64 = 24 * HOUR;
 const SWITCH: EmergencySwitch = EmergencySwitch::StopTransfersToCore;
 
 /// A masternode with its voting key.
-struct Voter {
-    pro_tx_hash: Identifier,
-    signer: SimpleSigner,
-    voting_key: IdentityPublicKey,
+pub(crate) struct Voter {
+    pub(crate) pro_tx_hash: Identifier,
+    pub(crate) signer: SimpleSigner,
+    pub(crate) voting_key: IdentityPublicKey,
     /// The nonce of its next vote.
-    nonce: IdentityNonce,
+    pub(crate) nonce: IdentityNonce,
 }
 
 /// A platform at the latest protocol version, its last committed block at [`START`].
@@ -99,7 +99,7 @@ fn setup_platform() -> TempPlatform<MockCoreRPCLike> {
 }
 
 /// Changes one masternode of the committed list.
-fn change_masternode(
+pub(crate) fn change_masternode(
     platform: &TempPlatform<MockCoreRPCLike>,
     pro_tx_hash: Identifier,
     change: impl FnOnce(&mut MasternodeListItem),
@@ -115,7 +115,7 @@ fn change_masternode(
 }
 
 /// Adds `count` masternodes with voting keys, evonodes when asked, at consecutive seeds.
-fn add_voters(
+pub(crate) fn add_voters(
     platform: &mut TempPlatform<MockCoreRPCLike>,
     count: u64,
     evonode: bool,

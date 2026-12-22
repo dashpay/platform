@@ -1,11 +1,12 @@
 mod v0;
 mod v1;
+mod v2;
 
 use super::StateTransitionAwareError;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::execution_event::ExecutionEvent;
-use crate::platform_types::platform::Platform;
+use crate::platform_types::platform::{Platform, PlatformRef};
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
 use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
@@ -30,6 +31,7 @@ where
     ///
     /// # Parameters
     ///
+    /// * `platform`: The platform the block runs on, with the state of the block.
     /// * `raw_state_transition`: The raw transition bytes, used to hash it for logs and to tag
     ///   errors.
     /// * `state_transition_name`: The transition's name, used in logs and errors.
@@ -50,6 +52,7 @@ where
     #[allow(clippy::too_many_arguments)]
     pub(in crate::execution) fn process_validation_result<'a>(
         &self,
+        platform: &PlatformRef<C>,
         raw_state_transition: &'a [u8],
         state_transition_name: &str,
         validation_result: ConsensusValidationResult<ExecutionEvent>,
@@ -82,10 +85,20 @@ where
                 block_credit_mints,
                 platform_version,
             ),
+            2 => self.process_validation_result_v2(
+                platform,
+                raw_state_transition,
+                state_transition_name,
+                validation_result,
+                block_info,
+                transaction,
+                block_credit_mints,
+                platform_version,
+            ),
             version => Err(StateTransitionAwareError {
                 error: Error::Execution(ExecutionError::UnknownVersionMismatch {
                     method: "process_validation_result".to_string(),
-                    known_versions: vec![0, 1],
+                    known_versions: vec![0, 1, 2],
                     received: version,
                 }),
                 raw_state_transition,

@@ -1,10 +1,15 @@
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::state::contract_moderation::ContractModeratorIdentityNotFoundError;
+use dpp::consensus::state::smart_contract::ContractManagementNotAllowedError;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::config::v2::DataContractConfigGettersV2;
+use dpp::data_contract::schema::DataContractSchemaMethodsV0;
 use dpp::data_contract::DataContract;
 use dpp::identifier::Identifier;
 use dpp::prelude::ConsensusValidationResult;
+use dpp::smart_contract::abi::manifest::UpdatePolicy;
+use dpp::smart_contract::state::{ContractExecutionState, ContractManagementRefusal};
+use dpp::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
 use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
 use dpp::version::PlatformVersion;
 use drive::grovedb::TransactionArg;
@@ -16,6 +21,9 @@ use crate::error::Error;
 use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
+};
+use crate::execution::validation::state_transition::common::validate_contract_not_wiped::{
+    fetch_execution_state_of_contract, refuse_if_wiped,
 };
 use crate::execution::validation::state_transition::common::validate_identity_exists::validate_identity_exists;
 use crate::execution::validation::state_transition::data_contract_common::data_contract_reference_validation::validate_data_contract_references;
@@ -47,6 +55,28 @@ impl DataContractUpdateStateTransitionStateValidationV1 for DataContractUpdateTr
         tx: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
+        // Before protocol version 17 there is no such contract, and nothing is read.
+        let state_of_code = fetch_execution_state_of_contract(
+            platform.drive,
+            self.data_contract().id(),
+            block_info,
+            execution_context,
+            tx,
+            platform_version,
+        )?;
+        let is_wiped = state_of_code.as_ref().is_some_and(|state| state.v0().wiped);
+        let wiped = refuse_if_wiped(self.data_contract().id(), is_wiped);
+        if !wiped.is_valid() {
+            return Ok(ConsensusValidationResult::new_with_data_and_errors(
+                StateTransitionAction::BumpIdentityDataContractNonceAction(
+                    BumpIdentityDataContractNonceAction::from_borrowed_data_contract_update_transition(
+                        self,
+                    ),
+                ),
+                wiped.errors,
+            ));
+        }
+
         let action = self.validate_state_v0::<C>(
             platform,
             block_info,
@@ -70,6 +100,31 @@ impl DataContractUpdateStateTransitionStateValidationV1 for DataContractUpdateTr
             )));
         };
         let contract = update_action.data_contract_ref();
+
+        if let Some(state_of_code) = &state_of_code {
+            if breaks_a_promise_of_the_code(
+                contract,
+                state_of_code,
+                platform,
+                block_info,
+                execution_context,
+                tx,
+                platform_version,
+            )? {
+                return Ok(ConsensusValidationResult::new_with_data_and_errors(
+                    StateTransitionAction::BumpIdentityDataContractNonceAction(
+                        BumpIdentityDataContractNonceAction::from_borrowed_data_contract_update_transition(
+                            self,
+                        ),
+                    ),
+                    vec![ContractManagementNotAllowedError::new(
+                        contract.id(),
+                        ContractManagementRefusal::DocumentTypesPromised,
+                    )
+                    .into()],
+                ));
+            }
+        }
 
         let reference_result = validate_data_contract_references(
             contract,
@@ -127,6 +182,86 @@ impl DataContractUpdateStateTransitionStateValidationV1 for DataContractUpdateTr
 
         Ok(action)
     }
+}
+
+/// Whether the update changes a document type a contract with code promised to keep.
+///
+/// The code depends on the document types: one more required property is enough to stop it. An
+/// update takes effect at once and asks nobody, so a contract keeps them as they are if its active
+/// version is never replaced or approves what replaces it, or if it ever promised notice. New ones
+/// may be added, unless creating one consumes a document of the others: that deletes it without
+/// asking the code, which may guard it.
+fn breaks_a_promise_of_the_code<C: CoreRPCLike>(
+    contract: &DataContract,
+    state_of_code: &ContractExecutionState,
+    platform: &PlatformRef<C>,
+    block_info: &BlockInfo,
+    execution_context: &mut StateTransitionExecutionContext,
+    tx: TransactionArg,
+    platform_version: &PlatformVersion,
+) -> Result<bool, Error> {
+    let Some(active_version) = state_of_code.v0().active_version else {
+        return Ok(false);
+    };
+    let contract_id = contract.id();
+    let mut reads = vec![];
+    if state_of_code.v0().notice_ms == 0 {
+        let version = platform
+            .drive
+            .fetch_executable_version(
+                contract_id,
+                active_version,
+                tx,
+                &mut reads,
+                platform_version,
+            )?
+            .ok_or_else(|| {
+                ExecutionError::CorruptedDriveResponse(format!(
+                    "active version {active_version} of contract {contract_id} is not stored"
+                ))
+            })?;
+        let fee =
+            platform
+                .drive
+                .calculate_fee(None, Some(reads), &block_info.epoch, platform_version)?;
+        execution_context.add_operation(ValidationOperation::PrecalculatedOperation(fee));
+        if version.manifest().policy().update == UpdatePolicy::Owner {
+            return Ok(false);
+        }
+    }
+
+    let (fee, stored) = platform.drive.get_contract_with_fetch_info_and_fee(
+        contract_id.to_buffer(),
+        Some(&block_info.epoch),
+        false,
+        tx,
+        platform_version,
+    )?;
+    if let Some(fee) = fee {
+        execution_context.add_operation(ValidationOperation::PrecalculatedOperation(fee));
+    }
+    let stored = stored.ok_or_else(|| {
+        ExecutionError::CorruptedDriveResponse(format!("contract {contract_id} is not stored"))
+    })?;
+    let updated = contract.document_schemas();
+    let changes_a_type = stored
+        .contract
+        .document_schemas()
+        .into_iter()
+        .any(|(name, schema)| updated.get(&name) != Some(&schema));
+    let changes_a_definition = stored.contract.schema_defs().is_some_and(|definitions| {
+        definitions.iter().any(|(name, definition)| {
+            contract.schema_defs().and_then(|updated| updated.get(name)) != Some(definition)
+        })
+    });
+    let kept = stored.contract.document_types();
+    let consumes_what_is_kept = contract
+        .document_types()
+        .iter()
+        .filter(|(name, _)| !kept.contains_key(*name))
+        .flat_map(|(_, added)| added.as_ref().consumable_document_type_names())
+        .any(|consumed| kept.contains_key(consumed));
+    Ok(changes_a_type || changes_a_definition || consumes_what_is_kept)
 }
 
 /// The moderator identities `contract` names that the stored contract does not, the owner

@@ -383,6 +383,31 @@ where
         #[cfg(debug_assertions)]
         phases.end_phase("run_dao_platform_events");
 
+        // Carry out what is due about contracts with code, then run the calls they scheduled.
+        // Before the state transitions, so that a version that activates and a contract that is
+        // frozen are so for the whole block, and a vote counts from the next block on.
+        //
+        // Every protocol version selects this generation, so the calls have to be inert at the
+        // ones that predate contracts with code, and they are: both are optional versioned
+        // methods that return an empty fee without reading or writing state when their feature
+        // version is `None`, which is what every `DRIVE_ABCI_METHOD_VERSIONS_V*` below protocol
+        // version 17 sets it to.
+        let mut contract_fees = self.process_contract_events(
+            &block_platform_state,
+            &block_info,
+            transaction,
+            platform_version,
+        )?;
+        contract_fees.checked_add_assign(self.run_contract_jobs(
+            &block_platform_state,
+            &block_info,
+            transaction,
+            platform_version,
+        )?)?;
+
+        #[cfg(debug_assertions)]
+        phases.end_phase("contract_events_and_jobs");
+
         // Process transactions
         let state_transitions_result = self.process_raw_state_transitions(
             raw_state_transitions,
@@ -506,7 +531,9 @@ where
             .into();
 
         // while we have the state transitions executed, we now need to process the block fees
-        let block_fees_v0: BlockFeesV0 = state_transitions_result.aggregated_fees().clone().into();
+        let mut block_fees = state_transitions_result.aggregated_fees().clone();
+        block_fees.checked_add_assign(contract_fees)?;
+        let block_fees_v0: BlockFeesV0 = block_fees.into();
 
         // Process fees
         let processed_block_fees = self.process_block_fees_and_validate_sum_trees(

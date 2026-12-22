@@ -11,12 +11,14 @@ use crate::execution::types::execution_operation::{RetrieveIdentityInfo, Validat
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_transfer_transition_action::state_v0::DocumentTransferTransitionActionStateValidationV0;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_transfer_transition_action::state_v1::DocumentTransferTransitionActionStateValidationV1;
+use crate::execution::validation::state_transition::batch::action_validation::document::document_transfer_transition_action::state_v2::DocumentTransferTransitionActionStateValidationV2;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_transfer_transition_action::advanced_structure_v0::DocumentTransferTransitionActionStructureValidationV0;
 use crate::platform_types::platform::PlatformStateRef;
 
 mod advanced_structure_v0;
 mod state_v0;
 mod state_v1;
+mod state_v2;
 
 pub trait DocumentTransferTransitionActionValidation {
     fn validate_structure(
@@ -92,9 +94,19 @@ impl DocumentTransferTransitionActionValidation for DocumentTransferTransitionAc
                 transaction,
                 platform_version,
             ),
+            // V2 also lets a contract with code take documents of its own types (protocol
+            // version 17)
+            2 => self.validate_state_v2(
+                platform,
+                owner_id,
+                block_info,
+                execution_context,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "DocumentTransferTransitionAction::validate_state".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }
@@ -125,12 +137,12 @@ pub(in crate::execution::validation::state_transition) fn transfer_recipient_res
         .document_transfer_transition_state_validation
     {
         0 => Ok(None),
-        1 => Ok(Some(ValidationOperation::RetrieveIdentity(
+        1 | 2 => Ok(Some(ValidationOperation::RetrieveIdentity(
             RetrieveIdentityInfo::only_revision(),
         ))),
         version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
             method: "transfer_recipient_reservation".to_string(),
-            known_versions: vec![0, 1],
+            known_versions: vec![0, 1, 2],
             received: version,
         })),
     }

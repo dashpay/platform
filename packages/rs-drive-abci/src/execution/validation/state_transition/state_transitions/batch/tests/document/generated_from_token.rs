@@ -384,6 +384,12 @@ mod generated_from_token_tests {
                     platform_version,
                 )
                 .expect("expected to update the token contract");
+            // A block's update forgets the contract it replaces
+            self.platform
+                .drive
+                .cache
+                .data_contracts
+                .remove(token_contract.id().to_buffer());
             self.token_contract = token_contract;
         }
     }
@@ -445,7 +451,8 @@ mod generated_from_token_tests {
         // fewer to read than with the empty list of compiled document types beside them
         // From protocol version 16 an identity signature also pays for hashing the
         // transition's signable bytes (+10_100 in fees).
-        assert_eq!(created.processing_fee, 1_367_200);
+        // From protocol version 17 it also pays for building the token's contract (+10_000).
+        assert_eq!(created.processing_fee, 1_377_200);
 
         let stored = fixture.stored_orders().remove(0);
         let mut data = OrderFixture::order_data(fixture.token_id, None);
@@ -468,7 +475,8 @@ mod generated_from_token_tests {
         // As the create: the other token's contract is one byte fewer to read
         // and with the hash of the signable bytes (+10_100)
         // One storage refund recipient balance read (+10_000).
-        assert_eq!(moved.processing_fee, 1_913_160);
+        // From protocol version 17 it also pays for building that contract (+10_000).
+        assert_eq!(moved.processing_fee, 1_923_160);
     }
 
     #[tokio::test]

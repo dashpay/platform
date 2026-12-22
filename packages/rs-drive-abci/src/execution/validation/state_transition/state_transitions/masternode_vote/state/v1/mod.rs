@@ -179,6 +179,12 @@ impl MasternodeVoteStateTransitionStateValidationV1 for MasternodeVoteTransition
             ResolvedVote::EmergencySwitchVote(_) => Ok(ConsensusValidationResult::new_with_data(
                 masternode_vote_action.into(),
             )),
+            // Reached from protocol version 17 only, where a vote about a contract becomes
+            // active: everything it is held to is checked where its action is built
+            // (`transform_into_action` 3).
+            ResolvedVote::ContractVote(_) => Ok(ConsensusValidationResult::new_with_data(
+                masternode_vote_action.into(),
+            )),
         }
     }
 }
