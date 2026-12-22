@@ -2345,6 +2345,58 @@ mod tests {
         assert_eq!(present(&ext), [false; 4]);
     }
 
+    /// The Platform-address recipient slots come after every slot v5.2-dev
+    /// already ships, so a host built to that layout, whose `struct_size`
+    /// ends at the core-history slot, never has them read.
+    #[test]
+    fn should_size_gate_platform_address_recipient_slots_after_shipped_slots() {
+        unsafe extern "C" fn persist(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const u8,
+            _: *const u8,
+            _: usize,
+        ) -> i32 {
+            0
+        }
+        unsafe extern "C" fn load(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const u8,
+            _: *mut bool,
+            _: *mut u8,
+            _: usize,
+            _: *mut usize,
+        ) -> i32 {
+            0
+        }
+        let mut ext = PersistenceCallbacksExtension {
+            on_persist_asset_lock_platform_address_recipients_fn: Some(persist),
+            on_load_asset_lock_platform_address_recipients_fn: Some(load),
+            ..Default::default()
+        };
+        let present = |ext: &PersistenceCallbacksExtension| {
+            let parsed = unsafe { persistence_extension_callbacks(ext) };
+            [
+                parsed
+                    .persist_asset_lock_platform_address_recipients
+                    .is_some(),
+                parsed.load_asset_lock_platform_address_recipients.is_some(),
+            ]
+        };
+        assert_eq!(present(&ext), [true; 2]);
+        ext.struct_size = std::mem::offset_of!(
+            PersistenceCallbacksExtension,
+            on_load_asset_lock_platform_address_recipients_fn
+        );
+        assert_eq!(present(&ext), [true, false]);
+        ext.struct_size = std::mem::offset_of!(
+            PersistenceCallbacksExtension,
+            on_persist_core_history_accounted_fn
+        ) + std::mem::size_of::<Option<PersistCoreHistoryAccountedFn>>();
+        assert_eq!(present(&ext), [false; 2]);
+    }
+
     /// A host whose `struct_size` stops right after the chainlock-height
     /// slot (built before the credit-verdict slot existed) keeps every
     /// earlier slot and simply never has the verdict slot read; a host
