@@ -181,12 +181,12 @@ impl IdentityWallet {
         let resident_seed: Option<Zeroizing<[u8; 64]>> = match seed {
             Some(_) => None,
             None => {
-                let wm_read = self.core.wallet_manager.read().await;
-                let wallet = wm_read.get_wallet(&self.core.wallet_id).ok_or_else(|| {
+                let state = self.core.ledger().read().await.map_err(|_| {
                     PlatformWalletError::WalletNotFound(
                         "Wallet not found in wallet manager".to_string(),
                     )
                 })?;
+                let wallet = state.wallet();
                 let resident_seed = wallet.wallet_seed_bytes();
                 if resident_seed.is_none() {
                     for (key_id, key) in identity.public_keys() {
@@ -233,10 +233,8 @@ impl IdentityWallet {
         use crate::wallet::identity::state::managed_identity::key_storage::IdentityStatus;
 
         let (network, cached_start_index, wallet_id) = {
-            let wm = self.core.wallet_manager.read().await;
-            let (wallet, info) = self.current_wallet_and_info(&wm).ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id))
-            })?;
+            let state = self.core.ledger().read().await?;
+            let (wallet, info) = state.wallet_and_info();
             let resume_from = info
                 .identity_manager
                 .highest_registration_index(&self.core.wallet_id)
@@ -253,8 +251,8 @@ impl IdentityWallet {
 
         // The scan runs inside its own block so its early returns cannot skip
         // the verdict below. Every read and write of the wallet in it goes
-        // through this handle's generation check (`current_wallet_and_info`,
-        // `current_wallet_info_mut`): the lookups run without the manager's
+        // through this handle's generation check (its `WalletLedger`): the
+        // lookups run without the manager's
         // lock, and a wallet re-created under the same id meanwhile must not
         // receive what a scan of the removed one found. Every `?` in here is a
         // LOCAL fault — a wallet that
@@ -277,14 +275,8 @@ impl IdentityWallet {
                 let hashes = match source {
                     KeyHashSource::ResidentWallet => {
                         let resident = {
-                            let wm = self.core.wallet_manager.read().await;
-                            let (wallet, _) =
-                                self.current_wallet_and_info(&wm).ok_or_else(|| {
-                                    PlatformWalletError::WalletNotFound(hex::encode(
-                                        self.core.wallet_id,
-                                    ))
-                                })?;
-                            ResidentMasterKeys::of(wallet, network, identity_index)?
+                            let state = self.core.ledger().read().await?;
+                            ResidentMasterKeys::of(state.wallet(), network, identity_index)?
                         };
                         resident.into_hashes(network, identity_index)?
                     }
@@ -310,9 +302,8 @@ impl IdentityWallet {
                     }
                 } else {
                     let holder = {
-                        let wm = self.core.wallet_manager.read().await;
-                        self.current_wallet_info(&wm)?
-                            .identity_manager
+                        let info = self.core.ledger().read().await?;
+                        info.identity_manager
                             .identity_id_at_index(&wallet_id, identity_index)
                     };
                     let (for_index, left_out) = identity_for_index(lookup.found, holder);
@@ -341,8 +332,7 @@ impl IdentityWallet {
 
                         tokio::task::yield_now().await;
 
-                        let mut wm_guard = self.core.wallet_manager.write().await;
-                        let info_guard = self.current_wallet_info_mut(&mut wm_guard)?;
+                        let mut info_guard = self.core.ledger().write().await?;
                         let is_new = info_guard.identity_manager.identity(&identity_id).is_none();
                         let index_taken = info_guard
                             .identity_manager
@@ -392,7 +382,7 @@ impl IdentityWallet {
                                     ))?;
                             }
                         }
-                        drop(wm_guard);
+                        drop(info_guard);
 
                         if is_new && !index_taken {
                             discovered.push(identity);
@@ -462,8 +452,7 @@ impl IdentityWallet {
             let identity_id = identity.id();
             match self.fetch_owned_dpns_names(identity_id, None).await {
                 Ok((names, fetch)) => {
-                    let mut wm_guard = self.core.wallet_manager.write().await;
-                    let info_guard = self.current_wallet_info_mut(&mut wm_guard)?;
+                    let mut info_guard = self.core.ledger().write().await?;
                     if let Some(managed) = info_guard
                         .identity_manager
                         .managed_identity_mut(&identity_id)
@@ -493,8 +482,7 @@ impl IdentityWallet {
         verdict: crate::changeset::IdentityScanStateEntry,
     ) -> bool {
         let wallet_id = self.core.wallet_id;
-        let mut wm = self.core.wallet_manager.write().await;
-        let Ok(info) = self.current_wallet_info_mut(&mut wm) else {
+        let Ok(mut info) = self.core.ledger().write().await else {
             tracing::warn!(
                 wallet_id = %hex::encode(wallet_id),
                 "identity scan finished for a wallet that is no longer managed; \

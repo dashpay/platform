@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::ops::Deref;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dashcore::{OutPoint, Transaction};
@@ -46,6 +47,7 @@ pub struct WalletGeneration {
     /// written under exchanges: no two interleave on one wallet. Nothing a host calls on its UI
     /// path takes it (a secret's use, a find, an identity's removal or load).
     key_exchange_reads: tokio::sync::Mutex<()>,
+    retired: AtomicBool,
     #[cfg(test)]
     settle_boundary_hook: SettleBoundaryHook,
 }
@@ -165,6 +167,7 @@ impl WalletGeneration {
             in_broadcast: fences,
             key_exchange_wrapping_key: KeyExchangeWrappingKeySlot::default(),
             key_exchange_reads: tokio::sync::Mutex::new(()),
+            retired: AtomicBool::new(false),
             #[cfg(test)]
             settle_boundary_hook: SettleBoundaryHook::default(),
         }
@@ -235,6 +238,19 @@ impl WalletGeneration {
             .unwrap_or_else(PoisonError::into_inner);
         held.key = None;
         held.epoch = held.epoch.wrapping_add(1);
+    }
+
+    /// Mark this generation as no longer registered. The manager calls it under the wallet
+    /// manager's write lock as it takes the wallet out, so whoever holds that lock for this
+    /// generation's state sees it either registered and not retired, or gone.
+    pub(crate) fn retire(&self) {
+        self.retired.store(true, Ordering::Release);
+    }
+
+    /// Whether the wallet this generation was registered for has been removed. Never reset: a
+    /// wallet added back under the same id is a new generation.
+    pub(crate) fn is_retired(&self) -> bool {
+        self.retired.load(Ordering::Acquire)
     }
 
     /// This generation's lock-free balance.

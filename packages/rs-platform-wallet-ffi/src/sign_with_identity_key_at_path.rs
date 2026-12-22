@@ -32,13 +32,14 @@ use crate::types::{FFINetwork, Network};
 use crate::unwrap_result_or_return;
 
 /// Whether [`dash_sdk_sign_with_identity_key_at_path_with_resolver`] signs for
-/// identity keys of `key_type`: the two ECDSA forms and the post-quantum
-/// signature types, `0`, `2`, `5`, `8`, `9`, `11` and `12`
-/// (`signs_with_derived_identity_key`, which follows dpp's
-/// `KeyType::signs_with_private_key`; `ML_DSA_65_ECDSA_P384`, 11, signs from
-/// its 80 byte private key). A byte that is no key type answers `false`, and
-/// so does a type the wallet derives but does not sign with (EdDSA, the ML-KEM
-/// types, `ML_KEM_768_ECDH_P384` included, and `ECDSA_P384`).
+/// identity keys of `key_type`: the two secp256k1 ECDSA forms, `ECDSA_P384`
+/// and the post-quantum signature types, `0`, `2`, `5`, `8`, `9`, `10`, `11`
+/// and `12` (`signs_with_derived_identity_key`, which follows dpp's
+/// `KeyType::signs_with_private_key`; `ECDSA_P384`, 10, signs from its 48 byte
+/// scalar and `ML_DSA_65_ECDSA_P384`, 11, from its 80 byte private key). A
+/// byte that is no key type answers `false`, and so does a type the wallet
+/// derives but does not sign with (EdDSA and the ML-KEM types,
+/// `ML_KEM_768_ECDH_P384` included).
 ///
 /// For a preflight (a `canSign` check) that has no data to sign. Agrees with
 /// the sign export for every byte: it refuses exactly the types this answers
@@ -328,6 +329,7 @@ mod tests {
             (KeyType::SLH_DSA_SHA2_128S, 7_856),
             (KeyType::ML_DSA_65_HASH256, 5_261),
             (KeyType::ML_DSA_44, 2_420),
+            (KeyType::ECDSA_P384, 96),
             (KeyType::ML_DSA_65_ECDSA_P384, 3_405),
         ] {
             let key = derived(key_type, 1, 2);
@@ -387,7 +389,6 @@ mod tests {
             KeyType::BLS12_381 as u8,
             KeyType::EDDSA_25519_HASH160 as u8,
             KeyType::ML_KEM_768 as u8,
-            KeyType::ECDSA_P384 as u8,
             KeyType::ML_KEM_768_ECDH_P384 as u8,
             14,
             0xFF,
@@ -401,7 +402,6 @@ mod tests {
         for key_type in [
             KeyType::ML_KEM_768,
             KeyType::ML_KEM_1024,
-            KeyType::ECDSA_P384,
             KeyType::ML_KEM_768_ECDH_P384,
         ] {
             let key = derived(key_type, 0, 1);
@@ -502,10 +502,10 @@ mod tests {
                 "predicate and sign export disagree for key type {key_type} ({code:?})"
             );
             // ECDSA_SECP256K1, ECDSA_HASH160, ML_DSA_65, SLH_DSA_SHA2_128S,
-            // ML_DSA_65_HASH256, ML_DSA_65_ECDSA_P384 and ML_DSA_44.
+            // ML_DSA_65_HASH256, ECDSA_P384, ML_DSA_65_ECDSA_P384 and ML_DSA_44.
             assert_eq!(
                 signs,
-                [0, 2, 5, 8, 9, 11, 12].contains(&key_type),
+                [0, 2, 5, 8, 9, 10, 11, 12].contains(&key_type),
                 "key type {key_type}"
             );
         }

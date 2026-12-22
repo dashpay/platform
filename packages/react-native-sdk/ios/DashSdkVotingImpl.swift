@@ -654,6 +654,71 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         }
     }
 
+    /// The load and the store SwiftExampleApp's Load Identity makes for a
+    /// masternode's voting key, in one call: the key's voting address (formed
+    /// in Rust), `SDK.loadMasternodeForVoting` with it, then, for a loaded
+    /// identity, `KeychainManager.storeLoadedIdentity` in a context of the
+    /// manager's container. A refused load stores no row and no key;
+    /// `KeychainManager.recordRefusedLoad` records the refusal on a row this
+    /// device already stores for the voter identity it names, holding the
+    /// same key. `checkRecorded` of a `keyRefused` or `refused` answer is
+    /// false when the stored key could not be read (a locked device), so the
+    /// refusal is not recorded: unlock and load again. A manager closed during
+    /// the load is refused and nothing is written. The key is zeroed once the
+    /// call ends.
+    @objc(loadAndStoreMasternodeIdentity:args:resolve:reject:)
+    public func loadAndStoreMasternodeIdentity(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let given = try DashSdkVotingObject.of(args, "args")
+            return (
+                manager: try DashSdkArguments.string(managerId, "managerId"),
+                proTxHash: try given.bytes("proTxHash", length: DashSdkVotingMarshal.proTxHashLength),
+                identityType: try DashSdkVotingMarshal.masternodeIdentityType(
+                    try given.string("identityType"), "args.identityType"),
+                text: try given.string("votingPrivateKey"),
+                alias: try given.optionalString("alias"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            var key = try KeyValidation.privateKeyBytes(fromText: input.text)
+            defer { key.resetBytes(in: 0..<key.count) }
+            let address = try SDK.masternodeVotingAddress(privateKey: key)
+            let load = try await entry.sdk.loadMasternodeForVoting(proTxHash: input.proTxHash, votingAddress: address)
+            // A close during the load has begun the manager's shutdown, so its
+            // store is not written; nothing below suspends, so no close starts
+            // before the writes end.
+            guard (try? DashSdkCalls.entry(input.manager)) === entry else {
+                throw DashSdkBridgeError("the manager was closed during the load, so nothing was stored")
+            }
+            let loaded: MasternodeVotingLoadedIdentity
+            switch load {
+            case .refused(let message, let votingKeyRefusedFor):
+                // A failed record rejects the call, as a refusal's failed
+                // record in the store does.
+                let record = try KeychainManager.shared.recordRefusedLoad(
+                    message,
+                    votingKeyRefusedFor: votingKeyRefusedFor,
+                    votingPrivateKey: key,
+                    network: entry.network,
+                    in: ModelContext(entry.modelContainer))
+                return DashSdkVotingMarshal.masternodeIdentityStoreRefused(load, record: record)
+            case .loaded(let identity):
+                loaded = identity
+            }
+            let store = try KeychainManager.shared.storeLoadedIdentity(
+                loaded,
+                proTxHash: input.proTxHash,
+                identityType: input.identityType,
+                network: entry.network,
+                votingPrivateKey: key,
+                alias: input.alias,
+                in: ModelContext(entry.modelContainer))
+            return DashSdkVotingMarshal.masternodeIdentityStore(store, of: loaded)
+        }
+    }
+
     /// The SwiftData rows the voter pickers of SwiftExampleApp read: the
     /// manager's network, a masternode or evonode identity, a stored voting
     /// key. Read only.

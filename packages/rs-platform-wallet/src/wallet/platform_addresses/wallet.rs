@@ -18,9 +18,10 @@ use crate::broadcaster::SpvBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::outbox::record::Gate;
 use crate::wallet::asset_lock::manager::AssetLockManager;
-use crate::wallet::core::WalletGeneration;
-use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
-use key_wallet_manager::WalletManager;
+use crate::wallet::ledger::{Registered, WalletLedger};
+#[cfg(test)]
+use crate::wallet::platform_wallet::PlatformWalletInfo;
+use crate::wallet::platform_wallet::WalletId;
 
 use crate::wallet::persister::WalletPersister;
 
@@ -59,7 +60,8 @@ pub(crate) fn platform_payment_account_candidate_addresses(
 #[derive(Clone)]
 pub struct PlatformAddressWallet {
     pub(crate) sdk: Arc<dash_sdk::Sdk>,
-    pub(crate) wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    #[cfg(test)]
+    pub(crate) wallet_manager: Arc<RwLock<key_wallet_manager::WalletManager<PlatformWalletInfo>>>,
     pub(crate) wallet_id: WalletId,
     pub(crate) provider: Arc<RwLock<Option<PlatformPaymentAddressProvider>>>,
     pub(crate) asset_locks: Arc<AssetLockManager<SpvBroadcaster>>,
@@ -74,7 +76,7 @@ pub struct PlatformAddressWallet {
     /// when it succeeds. Read and written through [`Self::p2pqkh_unstored`], never held across an
     /// `.await`.
     pub(crate) p2pqkh_unstored: Arc<SyncMutex<BTreeSet<P2pqkhAddressHash>>>,
-    registration: Option<Arc<WalletGeneration>>,
+    pub(crate) ledger: Arc<WalletLedger>,
 }
 
 /// A write of platform address state was not made: the wallet it was for
@@ -87,60 +89,46 @@ impl PlatformAddressWallet {
         let core = &asset_locks.core;
         Self::new(
             Arc::clone(&core.sdk),
-            Arc::clone(&core.wallet_manager),
-            core.wallet_id,
+            Arc::clone(core.ledger()),
             Arc::clone(&asset_locks),
             asset_locks.persister.clone(),
-            Arc::clone(core.generation()),
         )
     }
 
-    pub(crate) fn new(
+    fn new(
         sdk: Arc<dash_sdk::Sdk>,
-        wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
-        wallet_id: WalletId,
+        ledger: Arc<WalletLedger>,
         asset_locks: Arc<AssetLockManager<SpvBroadcaster>>,
         persister: WalletPersister,
-        generation: Arc<WalletGeneration>,
     ) -> Self {
         Self {
             sdk,
-            wallet_manager,
-            wallet_id,
+            #[cfg(test)]
+            wallet_manager: Arc::clone(ledger.registry()),
+            wallet_id: ledger.wallet_id(),
             provider: Arc::new(RwLock::new(None)),
             asset_locks,
             persister,
             p2pqkh: Arc::new(SyncRwLock::new(P2pqkhAddressBook::default())),
             p2pqkh_unstored: Arc::new(SyncMutex::new(BTreeSet::new())),
-            registration: Some(generation),
+            ledger,
         }
     }
 
     #[cfg(test)]
     pub(crate) fn new_unbound(
         sdk: Arc<dash_sdk::Sdk>,
-        wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+        wallet_manager: Arc<RwLock<key_wallet_manager::WalletManager<PlatformWalletInfo>>>,
         wallet_id: WalletId,
         asset_locks: Arc<AssetLockManager<SpvBroadcaster>>,
         persister: WalletPersister,
     ) -> Self {
-        let mut wallet = Self::new(
+        Self::new(
             sdk,
-            wallet_manager,
-            wallet_id,
+            Arc::new(WalletLedger::unbound(wallet_manager, wallet_id)),
             asset_locks,
             persister,
-            Arc::new(WalletGeneration::new()),
-        );
-        wallet.registration = None;
-        wallet
-    }
-
-    pub(crate) fn is_registered(&self, wm: &WalletManager<PlatformWalletInfo>) -> bool {
-        self.registration.as_ref().is_none_or(|registration| {
-            wm.get_wallet_info(&self.wallet_id)
-                .is_some_and(|info| Arc::ptr_eq(&info.generation, registration))
-        })
+        )
     }
 
     /// Keeps the wallet registered until the guard is dropped: a removal waits for it. `None` for
@@ -149,22 +137,26 @@ impl PlatformAddressWallet {
         &self,
     ) -> Result<Option<OwnedRwLockReadGuard<()>>, NotRegistered> {
         // Before the manager's lock, as the lock ordering requires.
-        let guard = match &self.registration {
-            Some(registration) => Some(registration.payment_guard_owned().await),
-            None => None,
+        let Some(registration) = self.ledger.registration() else {
+            return Ok(None);
         };
-        if !self.is_registered(&*self.wallet_manager.read().await) {
+        let guard = registration.payment_guard_owned().await;
+        if !self.ledger.is_current().await {
             return Err(NotRegistered);
         }
-        Ok(guard)
+        Ok(Some(guard))
     }
 
+    /// Write to the store under `registered`, a guard of this wallet's own ledger: it proves the
+    /// wallet is still the one registered under its id, and a removal waits for it, so the write
+    /// cannot land in a replacement's rows. A guard of another registration is refused and
+    /// nothing is written.
     pub(crate) fn store_registered<T>(
         &self,
-        wm: &WalletManager<PlatformWalletInfo>,
+        registered: &impl Registered,
         write: impl FnOnce(&WalletPersister) -> T,
     ) -> Result<T, NotRegistered> {
-        if !self.is_registered(wm) {
+        if !self.ledger.owns(registered.state()) {
             return Err(NotRegistered);
         }
         Ok(write(&self.persister))
@@ -229,8 +221,7 @@ impl PlatformAddressWallet {
         &self,
         account_index: u32,
     ) -> WalletResult<BTreeSet<PlatformAddress>> {
-        let wm = self.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
+        let info = self.ledger.read().await.map_err(|_| {
             PlatformWalletError::WalletNotFound(format!(
                 "Wallet {:?} not found in wallet manager",
                 hex::encode(self.wallet_id)
@@ -256,14 +247,8 @@ impl PlatformAddressWallet {
     /// Build (or rebuild) the unified address provider covering every
     /// platform payment account on the wallet.
     pub async fn initialize(&self) {
-        match PlatformPaymentAddressProvider::from_wallets(
-            Arc::clone(&self.wallet_manager),
-            [self.wallet_id],
-        )
-        .await
-        {
-            Ok(mut provider) => {
-                provider.bind_to(self.registration.clone());
+        match PlatformPaymentAddressProvider::from_wallets(Arc::clone(&self.ledger)).await {
+            Ok(provider) => {
                 let mut guard = self.provider.write().await;
                 *guard = Some(provider);
             }
@@ -323,38 +308,28 @@ impl PlatformAddressWallet {
         // sync repopulates the in-memory map, even though SwiftData
         // reports a real balance to the UI.
         {
-            let mut wm = self.wallet_manager.write().await;
-            if !self.is_registered(&wm) {
-                return Err(PlatformWalletError::WalletNotFound(hex::encode(
-                    self.wallet_id,
-                )));
-            }
-            if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
-                for (account_index, account_state) in &persisted.per_account {
-                    if let Some(account) = ChildIndex::new(*account_index).ok().and_then(|index| {
-                        info.core_wallet
-                            .platform_payment_managed_account_at_index_mut(index)
-                    }) {
-                        for (p2pkh, funds) in account_state.found() {
-                            account.set_address_credit_balance(*p2pkh, funds.balance, None);
-                        }
+            let mut info = self.ledger.write().await?;
+            for (account_index, account_state) in &persisted.per_account {
+                if let Some(account) = ChildIndex::new(*account_index).ok().and_then(|index| {
+                    info.core_wallet
+                        .platform_payment_managed_account_at_index_mut(index)
+                }) {
+                    for (p2pkh, funds) in account_state.found() {
+                        account.set_address_credit_balance(*p2pkh, funds.balance, None);
                     }
                 }
             }
         }
 
         let stored_p2pqkh = persisted.p2pqkh;
-        let mut per_wallet = std::collections::BTreeMap::new();
-        per_wallet.insert(self.wallet_id, persisted.per_account);
-        let mut provider = PlatformPaymentAddressProvider::from_persisted(
-            Arc::clone(&self.wallet_manager),
-            per_wallet,
+        let provider = PlatformPaymentAddressProvider::from_persisted(
+            Arc::clone(&self.ledger),
+            persisted.per_account,
             persisted.sync_height,
             persisted.sync_timestamp,
             persisted.last_known_recent_block,
         )
         .await?;
-        provider.bind_to(self.registration.clone());
         let mut guard = match held {
             Some(guard) => guard,
             None => self.provider.write().await,
@@ -470,7 +445,7 @@ impl PlatformAddressWallet {
         // funding would mark its asset lock consumed on it). The check
         // under the write lock further down still covers a removal between
         // here and the write.
-        if !self.is_registered(&*self.wallet_manager.read().await) {
+        if !self.ledger.is_current().await {
             return Err(not_registered());
         }
         let Some(provider) = guard.as_mut() else {
@@ -495,9 +470,8 @@ impl PlatformAddressWallet {
         }
 
         let pool_indexes: BTreeMap<PlatformP2PKHAddress, (u32, u32)> = {
-            let wm = self.wallet_manager.read().await;
             let mut out = BTreeMap::new();
-            if let Some(info) = wm.get_wallet_info(&self.wallet_id) {
+            if let Ok(info) = self.ledger.read().await {
                 for account in info.core_wallet.all_platform_payment_managed_accounts() {
                     if account.key_class != ChildIndex::ZERO {
                         continue;
@@ -512,10 +486,9 @@ impl PlatformAddressWallet {
             out
         };
 
-        let mut wm = self.wallet_manager.write().await;
-        if !self.is_registered(&wm) {
+        let Ok(mut state) = self.ledger.write().await else {
             return Err(not_registered());
-        }
+        };
         let outcome = provider.commit_reconciliation(
             &self.wallet_id,
             address_infos,
@@ -540,25 +513,22 @@ impl PlatformAddressWallet {
                 address_infos,
                 as_of_height,
             );
-            if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
-                for entry in &outcome.entries {
-                    if let Some(account) =
-                        ChildIndex::new(entry.account_index).ok().and_then(|index| {
-                            info.core_wallet
-                                .platform_payment_managed_account_at_index_mut(index)
-                        })
-                    {
-                        account.set_address_credit_balance(
-                            entry.address,
-                            entry.funds.balance,
-                            key_sources.get(&entry.account_index),
-                        );
-                    }
+            let info = &mut *state;
+            for entry in &outcome.entries {
+                if let Some(account) = ChildIndex::new(entry.account_index).ok().and_then(|index| {
+                    info.core_wallet
+                        .platform_payment_managed_account_at_index_mut(index)
+                }) {
+                    account.set_address_credit_balance(
+                        entry.address,
+                        entry.funds.balance,
+                        key_sources.get(&entry.account_index),
+                    );
                 }
             }
             p2pqkh
         };
-        let wm = wm.downgrade();
+        let state = state.downgrade();
         self.await_storage_of(rewrite.iter().copied());
 
         if outcome.resolved == 0 && p2pqkh.resolved == 0 && rewrite.is_empty() {
@@ -629,7 +599,7 @@ impl PlatformAddressWallet {
             p2pqkh_addresses: p2pqkh_entries,
             ..Default::default()
         };
-        let Ok(stored) = self.store_registered(&wm, |persister| {
+        let Ok(stored) = self.store_registered(&state, |persister| {
             if durably {
                 persister
                     .store_durably(cs.clone().into())
@@ -663,7 +633,7 @@ impl PlatformAddressWallet {
                 false
             }
         };
-        drop(wm);
+        drop(state);
         drop(guard);
         Ok((cs, persisted))
     }
@@ -805,15 +775,17 @@ impl PlatformAddressWallet {
         // Stores run under both locks elsewhere too
         // (`reconcile_address_infos_with_persistence`).
         let mut guard = self.provider.write().await;
-        let removed = || PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id));
-        let mut wm = self.wallet_manager.write().await;
-        self.store_registered(&wm, |persister| persister.reset_platform_address_state())
-            .map_err(|NotRegistered| removed())?
+        let mut state = self.ledger.write().await?;
+        self.store_registered(&state, |persister| persister.reset_platform_address_state())
+            .map_err(|NotRegistered| {
+                PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id))
+            })?
             .map_err(PlatformWalletError::from_unstaged_store_failure)?;
-        if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
-            for account in info.core_wallet.all_platform_payment_managed_accounts_mut() {
-                account.clear_balances();
-            }
+        for account in state
+            .core_wallet
+            .all_platform_payment_managed_accounts_mut()
+        {
+            account.clear_balances();
         }
         let used: BTreeSet<P2pqkhAddressHash> = {
             let mut book = self.p2pqkh_book_mut();
@@ -822,7 +794,7 @@ impl PlatformAddressWallet {
             used.map(|record| record.hash).collect()
         };
         self.p2pqkh_unstored().retain(|hash| used.contains(hash));
-        drop(wm);
+        drop(state);
         if let Some(provider) = guard.as_mut() {
             provider.reset_sync_state();
         }
@@ -850,15 +822,13 @@ impl PlatformAddressWallet {
         &self,
         account_key: key_wallet::account::account_collection::PlatformPaymentAccountKey,
     ) -> WalletResult<PlatformAddress> {
-        let mut wm = self.wallet_manager.write().await;
-        let (wallet, info) = wm
-            .get_wallet_mut_and_info_mut(&self.wallet_id)
-            .ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(format!(
-                    "Wallet {:?} not found",
-                    hex::encode(self.wallet_id)
-                ))
-            })?;
+        let mut state = self.ledger.write().await.map_err(|_| {
+            PlatformWalletError::WalletNotFound(format!(
+                "Wallet {:?} not found",
+                hex::encode(self.wallet_id)
+            ))
+        })?;
+        let (wallet, info) = state.wallet_mut_and_info_mut();
 
         let managed_account = info
             .core_wallet
@@ -897,9 +867,11 @@ impl PlatformAddressWallet {
 
     /// Get all platform addresses with their cached balances.
     pub async fn addresses_with_balances(&self) -> Vec<(PlatformAddress, Credits)> {
-        let wm = self.wallet_manager.read().await;
-        wm.get_wallet_info(&self.wallet_id)
-            .and_then(|info| info.core_wallet.first_platform_payment_managed_account())
+        let Ok(info) = self.ledger.read().await else {
+            return Vec::new();
+        };
+        info.core_wallet
+            .first_platform_payment_managed_account()
             .map(|account| {
                 account
                     .address_balances
@@ -924,9 +896,10 @@ impl PlatformAddressWallet {
     /// reconciliation writes both under, so a transfer between the wallet's own addresses of the
     /// two kinds that the wallet made is never counted on both sides.
     pub async fn total_credits(&self) -> Credits {
-        let wm = self.wallet_manager.read().await;
-        let p2pkh = wm
-            .get_wallet_info(&self.wallet_id)
+        let state = self.ledger.read().await;
+        let p2pkh = state
+            .as_ref()
+            .ok()
             .and_then(|info| info.core_wallet.first_platform_payment_managed_account())
             .map(|account| account.total_credit_balance())
             .unwrap_or(0);

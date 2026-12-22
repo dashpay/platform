@@ -71,7 +71,11 @@ fn should_build_valid_activation_params_for_every_network() {
         Network::Regtest,
     ] {
         let params = activation_consensus_params(network, &TEST_PLATFORM_V8).unwrap();
-        validate_activation_params(&params).unwrap();
+        validate_activation_params(
+            &params,
+            i32::from(TEST_PLATFORM_V8.consensus.tenderdash_consensus_version),
+        )
+        .unwrap();
         let block = params.block.unwrap();
         let evidence = params.evidence.unwrap();
         assert_eq!(evidence.max_bytes, 0);

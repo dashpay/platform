@@ -13,8 +13,8 @@
 //!    reads another identity whole. Both proofs must be recent
 //!    ([`KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS`]).
 //! 3. **Sealing.** The SDK prepares the exchange in the row the signer gives, with the recovery
-//!    block the signer seals; the signer signs it; the SDK checks both halves of the signature
-//!    and seals the entry. The signer then opens the entry's recovery block again: an entry
+//!    block the signer seals; the signer signs it; the SDK checks the signature and seals
+//!    the entry. The signer then opens the entry's recovery block again: an entry
 //!    that does not give its secret back is never paid for.
 //!
 //! The sender recovery secret and the private keys stay in the signer
@@ -132,7 +132,7 @@ pub(crate) type Clock<'a> = &'a (dyn Fn() -> TimestampMillis + Send + Sync);
 /// What the signer gives for an exchange's signature
 /// ([`KeyExchangeWriterCryptoProvider::sign_key_exchange`]).
 pub enum KeyExchangeSignature {
-    /// The key's signature over the message: both halves, 3,405 bytes.
+    /// The key's signature over the message: 96 bytes.
     Signature(Vec<u8>),
     /// The seed does not derive the key the identity registered there: an identity whose key
     /// came from another source, or a key id no seed derives a key at. Nothing was signed. Not
@@ -156,8 +156,8 @@ impl std::fmt::Debug for KeyExchangeSignature {
 /// recovery block and a signature, both of which the entry carries.
 ///
 /// The glue crate implements it over the resolver-backed signer, which derives the sender
-/// recovery secret at the SDK's one path for it and the `ML_DSA_65_ECDSA_P384` key in the
-/// hardened tree, at the key's id.
+/// recovery secret at the SDK's one path for it and the `ECDSA_P384` key in the Dash P-384
+/// tree, at the key's id.
 #[async_trait::async_trait]
 pub trait KeyExchangeWriterCryptoProvider: KeyExchangeCryptoProvider {
     /// The recovery block of an exchange the identity at `identity_index` writes:
@@ -172,7 +172,7 @@ pub trait KeyExchangeWriterCryptoProvider: KeyExchangeCryptoProvider {
     ) -> Result<[u8; KEY_EXCHANGE_RECOVERY_LEN], PlatformWalletError>;
 
     /// `message`, the 32 bytes an exchange's initiator signs, signed with the private key of
-    /// `key`, the identity's `ML_DSA_65_ECDSA_P384` key, once the private key the seed derives
+    /// `key`, the identity's `ECDSA_P384` key, once the private key the seed derives
     /// at that key id is checked to be `key`'s. A key the seed does not derive, whatever the
     /// reason, is [`KeyExchangeSignature::KeyNotHeld`], never an error: an error ends the send.
     async fn sign_key_exchange(
@@ -295,7 +295,7 @@ impl KeyExchangeWriteSource for dash_sdk::Sdk {
 /// was wiped when the seal ended.
 #[cfg(feature = "shielded")]
 pub(crate) struct KeyExchangeToSend {
-    /// The entry, 5,120 bytes, to append to [`KeyExchangeSent::bucket`].
+    /// The entry, 1,371 bytes, to append to [`KeyExchangeSent::bucket`].
     pub(crate) entry: Vec<u8>,
     /// What the entry names.
     pub(crate) sent: KeyExchangeSent,
@@ -358,10 +358,13 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         if initiator_id == recipient_id {
             return Err(PlatformWalletError::KeyExchangeSameIdentity);
         }
-        let wm = self.core.wallet_manager.read().await;
-        self.current_wallet_info(&wm)
-            .map_err(PlatformWalletError::before_dispatch)?
-            .identity_manager
+        let info = self
+            .core
+            .ledger()
+            .read()
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        info.identity_manager
             .managed_identity(initiator_id)
             .ok_or(PlatformWalletError::IdentityNotFound(*initiator_id))?
             .identity_index
@@ -400,10 +403,13 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         // The identities whose sender recovery secret may open an entry between the two: the
         // writer, and the recipient when it is this wallet's too
         let recipient_index = {
-            let wm = self.core.wallet_manager.read().await;
-            self.current_wallet_info(&wm)
-                .map_err(PlatformWalletError::before_dispatch)?
-                .identity_manager
+            let info = self
+                .core
+                .ledger()
+                .read()
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?;
+            info.identity_manager
                 .managed_identity(recipient_id)
                 .and_then(|managed| managed.identity_index)
         };
@@ -633,11 +639,13 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             kept_at_height,
             kept_to_writer_at_height,
         ) = {
-            let wm = self.core.wallet_manager.read().await;
-            let identities = &self
-                .current_wallet_info(&wm)
-                .map_err(PlatformWalletError::before_dispatch)?
-                .identity_manager;
+            let info = self
+                .core
+                .ledger()
+                .read()
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?;
+            let identities = &info.identity_manager;
             let same_book =
                 identities.holds_key_exchange_book(&self.core.wallet_id, initiator_id, &book_read);
             let book = identities
@@ -737,11 +745,17 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         // read from the network since the book was read above. Another book's "none" says
         // nothing of the exchange the first one kept
         let still_held = {
-            let wm = self.core.wallet_manager.read().await;
-            self.current_wallet_info(&wm)
-                .map_err(PlatformWalletError::before_dispatch)?
-                .identity_manager
-                .holds_key_exchange_book(&self.core.wallet_id, initiator_id, &book_read)
+            let info = self
+                .core
+                .ledger()
+                .read()
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?;
+            info.identity_manager.holds_key_exchange_book(
+                &self.core.wallet_id,
+                initiator_id,
+                &book_read,
+            )
         };
         if !still_held {
             return Err(PlatformWalletError::KeyExchangeScanBehind { entries_left: 0 });
@@ -757,10 +771,13 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         &self,
         owner_id: &Identifier,
     ) -> Result<Option<BookIncarnation>, PlatformWalletError> {
-        let wm = self.core.wallet_manager.read().await;
-        Ok(self
-            .current_wallet_info(&wm)
-            .map_err(PlatformWalletError::before_dispatch)?
+        let info = self
+            .core
+            .ledger()
+            .read()
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        Ok(info
             .identity_manager
             .wallet_identity(&self.core.wallet_id, owner_id)
             .map(|managed| managed.key_exchanges().incarnation().clone()))
@@ -777,18 +794,19 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// ([`PlatformWalletError::KeyExchangeProofStale`]): a node that is behind is asked again
     /// later, never written from. Both keys are then judged at the latest of the clock and the
     /// two block times, so a key disabled or expired by any of the three is not used. Both
-    /// proofs are checked against the clock once more when the entry is sealed, and so are the
-    /// two keys: a key expires at a time its proof already names, and a signer may take
-    /// minutes. The entry is appended at a later block still, which nothing here can know, so
-    /// this narrows the time in which a key stops being in force and cannot close it: see
+    /// proofs are checked against the clock once more when the entry is sealed, and so is the
+    /// recipient's key: it may expire at a time its proof already names, and a signer may take
+    /// minutes. The signing key has no expiry, so it is not judged again. The entry is appended
+    /// at a later block still, which nothing here can know, so this narrows the time in which
+    /// a key stops being in force and cannot close it: see
     /// [`KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS`] for what that leaves.
     ///
     /// **The keys.** The recipient's is the one `Sdk::fetch_key_exchange_recipient_key` gives.
-    /// The writer's is the first of the SDK's `key_exchange_initiator_keys` (HIGH before
-    /// CRITICAL, lowest id first) that the seed derives: a key the signer does not hold is
-    /// passed over for the next. The SDK judges both again when it prepares the exchange,
-    /// by the functions a reader judges them with, and checks both halves of the signature
-    /// against the proved key before it seals. So an exchange a reader would refuse for its
+    /// The writer's is the first of the SDK's `key_exchange_initiator_keys` (lowest id
+    /// first) that the seed derives: a key the signer does not hold is passed over for the
+    /// next. The SDK judges both again when it prepares the exchange, by the functions a
+    /// reader judges them with, and checks the signature against the proved key before it
+    /// seals. So an exchange a reader would refuse for its
     /// keys or its signature, as proved now, is not sealed.
     ///
     /// **Refusals**, each before anything is paid:
@@ -801,7 +819,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// | [`PlatformWalletError::KeyExchangeSigningKeyNotHeld`] | the writer holds such keys, and the seed derives none of them |
     /// | [`PlatformWalletError::KeyExchangeRecipientKeysUnsettled`] | cannot tell: the keys read prove nothing of the rest |
     /// | [`PlatformWalletError::KeyExchangeProofStale`] | try again: the node is behind |
-    /// | [`PlatformWalletError::KeyExchangeKeyNoLongerInForce`] | try again: a key expired while the entry was signed, and the next send reads the keys again |
+    /// | [`PlatformWalletError::KeyExchangeKeyNoLongerInForce`] | try again: the recipient's key expired while the entry was signed, and the next send reads the keys again |
     /// | a failed read (the SDK's error, wrapped as [`PlatformWalletError::RefusedBeforeDispatch`]) | nothing was sent; `is_retryable()` is false for the wrapper whatever failed, so the caller decides whether to call again |
     /// | [`PlatformWalletError::KeyExchangeNotSealed`] | a wallet fault |
     ///
@@ -931,20 +949,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             // proofs that have aged past the bound meanwhile
             refuse_stale_proof(initiator_id, initiator_proved_at, now)?;
             refuse_stale_proof(*recipient_id, recipient_proved_at, now)?;
-            // Nor with a key that stopped being in force meanwhile: a key expires at a time
-            // its proof already names, and both were judged before the signer was asked
+            // Nor to a key that stopped being in force meanwhile: the recipient's key may
+            // expire at a time its proof already names, and it was judged before the signer
+            // was asked. The signing key has no expiry (a key with one signs no exchange),
+            // so it cannot run out here. Neither key is read again: one disabled since its
+            // proof is not seen here (`KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS`).
             let at_handoff = now()
                 .max(initiator_proved_at.time_ms)
                 .max(recipient_proved_at.time_ms);
-            if !key_exchange_initiator_keys(initiator, at_handoff)
-                .iter()
-                .any(|key| key.id() == signing_key_id)
-            {
-                return Err(PlatformWalletError::KeyExchangeKeyNoLongerInForce {
-                    identity: initiator_id,
-                    key_id: signing_key_id,
-                });
-            }
             if key_exchange_recipient_key(&recipient, recipient_key_id, at_handoff).is_err() {
                 return Err(PlatformWalletError::KeyExchangeKeyNoLongerInForce {
                     identity: *recipient_id,
@@ -996,8 +1008,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             );
         }
         let kept = {
-            let wm = self.core.wallet_manager.read().await;
-            self.current_wallet_info(&wm).ok().is_some_and(|info| {
+            self.core.ledger().read().await.is_ok_and(|info| {
                 info.identity_manager
                     .managed_identity(initiator_id)
                     .is_some_and(|managed| {

@@ -217,14 +217,13 @@ impl KeyExchangeWriterCryptoProvider for WriterCrypto {
     ) -> Result<KeyExchangeSignature, PlatformWalletError> {
         let private_key = self.signing_keys.get(&identity_index).expect("a key");
         // The key-match check: the derived private key must be the registered key's.
-        let derived =
-            ml_dsa_65_ecdsa_p384::public_key_from_private_key(private_key).expect("a public key");
+        let derived = ecdsa_p384::public_key_from_private_key(private_key).expect("a public key");
         if derived.as_slice() != key.data().as_slice() {
             return Ok(KeyExchangeSignature::KeyNotHeld);
         }
         self.signatures.fetch_add(1, Ordering::SeqCst);
         Ok(KeyExchangeSignature::Signature(
-            ml_dsa_65_ecdsa_p384::sign(message, private_key).expect("signed"),
+            ecdsa_p384::sign(message, private_key).expect("signed"),
         ))
     }
 }
@@ -602,12 +601,15 @@ async fn should_report_a_paid_exchange_proved_when_the_read_back_failed_after_ke
         .is_some());
 }
 
-/// A key expires at a time its proof already names, and a signer may take minutes. Both keys
-/// are judged again once the entry is sealed, at the clock as it is then: an entry whose
-/// signing key or recipient key expired while it was signed is not handed over to be paid for,
+/// A key expires at a time its proof already names, and a signer may take minutes. The
+/// recipient's key is judged again once the entry is sealed, at the clock as it is then: an
+/// entry whose recipient key expired while it was signed is not handed over to be paid for,
 /// though both proofs are still recent. The refusal names the key and is to be retried: the
 /// next send reads the keys again. A key that expires after the entry is handed over is not
 /// seen here: the entry lands in a later block still.
+///
+/// The writer's own signing key cannot expire this way. A key with an expiry signs no
+/// exchange, so the writer is told it holds no signing key before anything is signed.
 #[tokio::test]
 async fn should_not_hand_over_an_entry_whose_key_expired_while_it_was_signed() {
     let alice = Party::new(0xA0, &[(5, 0x45)]);
@@ -665,11 +667,22 @@ async fn should_not_hand_over_an_entry_whose_key_expired_while_it_was_signed() {
         "the entry was signed before the key expired"
     );
 
-    // The writer's own signing key does
-    signed.store(
-        crypto.signatures() as u64,
-        std::sync::atomic::Ordering::SeqCst,
-    );
+    // With the clock still, the same read seals: the recipient's key has not expired yet
+    signed.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+    seal_with(
+        &wallet,
+        &to_expiring,
+        &crypto,
+        &alice,
+        &bob,
+        &expires_while_signing,
+    )
+    .await
+    .map(|_| ())
+    .expect("the recipient's key is in force until the entry is handed over");
+
+    // The writer's own signing key with an expiry signs nothing, expired or not
+    let signatures = crypto.signatures();
     let mut from_expiring = WriteSource::new(&alice, &bob, 5);
     from_expiring.initiator = Some(identity_with_keys_of(
         alice.id,
@@ -691,24 +704,20 @@ async fn should_not_hand_over_an_entry_whose_key_expired_while_it_was_signed() {
     )
     .await
     .map(|_| ())
-    .expect_err("alice's signing key expired while she signed");
-    assert_refused(refusal, alice.id, 1);
-
-    // With the clock still, the same two reads seal: neither key has expired yet
-    signed.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
-    for source in [&to_expiring, &from_expiring] {
-        seal_with(
-            &wallet,
-            source,
-            &crypto,
-            &alice,
-            &bob,
-            &expires_while_signing,
-        )
-        .await
-        .map(|_| ())
-        .expect("both keys are in force until the entry is handed over");
-    }
+    .expect_err("alice's only signing key has an expiry");
+    assert!(
+        matches!(
+            refusal,
+            PlatformWalletError::KeyExchangeSigningKeyMissing { identity } if identity == alice.id
+        ),
+        "{refusal:?}"
+    );
+    assert!(!refusal.is_retryable());
+    assert_eq!(
+        crypto.signatures(),
+        signatures,
+        "nothing was signed with a key that has an expiry"
+    );
 }
 
 /// The identity `id` holding `keys`, as a proved read gives one.
@@ -982,7 +991,7 @@ async fn should_refuse_before_paying_and_never_take_an_unsettled_read_for_a_verd
         );
         assert!(!refusal.is_retryable());
     }
-    let another_seed = WriterCrypto::of(&[&alice]).signing_with(0, [0x99; 80]);
+    let another_seed = WriterCrypto::of(&[&alice]).signing_with(0, [0x99; 48]);
     let refusal = refused(&wallet, &source(), &another_seed, &alice, &bob).await;
     assert!(
         matches!(refusal, PlatformWalletError::KeyExchangeSigningKeyNotHeld { identity } if identity == alice.id),
@@ -1738,7 +1747,7 @@ fn should_not_print_a_signature_or_an_exchange_id() {
         format!("NotYetProved({printed_sent})")
     );
     assert_eq!(
-        format!("{:?}", KeyExchangeSignature::Signature(vec![0xCD; 3_405])),
+        format!("{:?}", KeyExchangeSignature::Signature(vec![0xCD; 96])),
         "Signature(..)"
     );
     assert_eq!(

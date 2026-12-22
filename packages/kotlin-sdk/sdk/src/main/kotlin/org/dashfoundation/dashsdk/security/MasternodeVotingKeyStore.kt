@@ -531,6 +531,25 @@ class MasternodeVotingKeyStore private constructor(
          */
         fun votingAddressOfIdentifier(identifier: String): ByteArray = parse(identifier).second
 
+        /**
+         * The voting key identifier the row of [identityId] on [networkRaw] names: the key a
+         * stored-key vote for that identity signs with
+         * (`PlatformWalletManager.withStoredMasternodeVotingKey(identityId)`). Null when no
+         * row of the identity is stored on [networkRaw] or the row names no voting key. No key
+         * is read. Swift finds the key by identity id alone (`KeychainSigner.readStoredVotingKey`);
+         * on Android the identity's row names it.
+         *
+         * @param identityId the loaded masternode or evonode identity's 32-byte id.
+         * @param networkRaw the `Network.ffiValue` the identity is loaded on.
+         * @throws IllegalArgumentException when [identityId] is not 32 bytes.
+         */
+        suspend fun storedIdentifierOf(database: DashDatabase, identityId: ByteArray, networkRaw: Int): String? {
+            require(identityId.size == 32) { "identityId must be 32 bytes, got ${identityId.size}" }
+            return database.identityDao().getByIdentityId(identityId)
+                ?.takeIf { it.networkRaw == networkRaw }
+                ?.votingPrivateKeyIdentifier
+        }
+
         private fun parse(identifier: String): Pair<ByteArray, ByteArray> {
             val parts = identifier.lowercase().split('.')
             require(

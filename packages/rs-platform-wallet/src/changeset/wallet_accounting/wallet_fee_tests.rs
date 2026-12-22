@@ -202,6 +202,17 @@ fn should_leave_the_fee_unknown_when_a_repeated_input_detail_hides_a_missing_inp
         None,
         "input 1 is not the wallet's"
     );
+    // The accounting a host stores agrees: the repeated detail is counted
+    // once in the net amount, and the fee stays unknown.
+    let accounting = record_accounting(&two_input_payment(&[(0, FUNDING), (0, FUNDING)]))
+        .expect("input details are accounting evidence");
+    assert_eq!(accounting.net_amount, -(FUNDING as i64));
+    assert_eq!(accounting.fee, None);
+    // A detail naming no input of the transaction counts for nothing.
+    let accounting = record_accounting(&two_input_payment(&[(0, FUNDING), (7, FUNDING)]))
+        .expect("input details are accounting evidence");
+    assert_eq!(accounting.net_amount, -(FUNDING as i64));
+    assert_eq!(accounting.fee, None);
 }
 
 #[test]

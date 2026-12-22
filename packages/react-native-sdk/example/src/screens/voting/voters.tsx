@@ -4,8 +4,8 @@
  * `MasternodeVoterSection`, KotlinExampleApp `MasternodeVoterSection`).
  *
  * The app remembers, for this run only, the voters it has seen: the rows of
- * `storedMasternodeVoters` and the masternode identities `loadMasternodeForVoting`
- * loaded. A vote screen lists them to fill its voter fields with a tap; the
+ * `storedMasternodeVoters` and the masternode identities
+ * `loadMasternodeForVoting` and `loadAndStoreMasternodeIdentity` loaded. A vote screen lists them to fill its voter fields with a tap; the
  * fields stay editable, so a call can be made with any value.
  */
 import React, { useSyncExternalStore } from 'react';
@@ -17,7 +17,6 @@ import { Rows } from './Rows';
 export interface KnownVoter {
   identityId: string;
   proTxHash: string;
-  votingKeyIdentifier: string;
   label: string;
 }
 
@@ -41,6 +40,16 @@ export function rememberVoters(voters: readonly KnownVoter[]): void {
   listeners.forEach(listener => listener());
 }
 
+/** Forgets the voter remembered for `identityId`, if any; the others stay. */
+export function forgetVoter(identityId: string): void {
+  const next = known.filter(entry => entry.identityId !== identityId);
+  if (next.length === known.length) {
+    return;
+  }
+  known = next;
+  listeners.forEach(listener => listener());
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
@@ -55,26 +64,22 @@ export function useKnownVoters(): readonly KnownVoter[] {
 export interface VoterText {
   identityId: string;
   proTxHash: string;
-  votingKeyIdentifier: string;
 }
 
 export const EMPTY_VOTER: VoterText = {
   identityId: '',
   proTxHash: '',
-  votingKeyIdentifier: '',
 };
 
-/** The voter a call takes, as typed; an empty identifier is left out (iOS does not read it). */
+/** The voter a call takes, as typed. */
 export function voterArg(voter: VoterText): MasternodeVoter {
-  return voter.votingKeyIdentifier === ''
-    ? { identityId: voter.identityId, proTxHash: voter.proTxHash }
-    : voter;
+  return { identityId: voter.identityId, proTxHash: voter.proTxHash };
 }
 
 /**
- * The voter fields of a vote, `<call>-voterIdentityId-input`,
- * `<call>-voterProTxHash-input` and `<call>-votingKeyIdentifier-input`,
- * with the remembered voters as rows (`<call>-voter-row-<n>`) that fill them.
+ * The voter fields of a vote, `<call>-voterIdentityId-input` and
+ * `<call>-voterProTxHash-input`, with the remembered voters as rows
+ * (`<call>-voter-row-<n>`) that fill them.
  */
 export function VoterFields({
   call,
@@ -89,7 +94,7 @@ export function VoterFields({
   return (
     <Section
       title="Voting masternode"
-      note="The stored voting key signs: iOS finds it by identityId, Android by votingKeyIdentifier. Load a masternode (Identities, Load masternode identity) or list the stored voters to fill these."
+      note="The voting key stored for identityId signs, on both platforms. Load and store a masternode (Identities, Load masternode identity) or list the stored voters to fill these."
     >
       <Rows
         testID={`${call}-voter`}
@@ -98,8 +103,8 @@ export function VoterFields({
           detail: `proTxHash ${entry.proTxHash}`,
         }))}
         onPress={index => {
-          const { identityId, proTxHash, votingKeyIdentifier } = voters[index];
-          onChange({ identityId, proTxHash, votingKeyIdentifier });
+          const { identityId, proTxHash } = voters[index];
+          onChange({ identityId, proTxHash });
         }}
       />
       <TextField
@@ -113,14 +118,6 @@ export function VoterFields({
         label="voter.proTxHash (hex, wire order)"
         value={voter.proTxHash}
         onChangeText={proTxHash => onChange({ ...voter, proTxHash })}
-      />
-      <TextField
-        testID={`${call}-votingKeyIdentifier-input`}
-        label="voter.votingKeyIdentifier (Android; empty: left out)"
-        value={voter.votingKeyIdentifier}
-        onChangeText={votingKeyIdentifier =>
-          onChange({ ...voter, votingKeyIdentifier })
-        }
       />
     </Section>
   );

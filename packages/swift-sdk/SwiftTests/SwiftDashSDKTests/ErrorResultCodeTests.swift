@@ -36,6 +36,8 @@ final class ErrorResultCodeTests: XCTestCase {
             return "{\"outPoint\":\"ab:0\",\"identityIndex\":1,\"keyIds\":[0]}"
         case .errorAddressFeeAboveLimit:
             return "{\"feeCredits\":2,\"maxFeeCredits\":1}"
+        case .errorPendingOperationInProgress, .errorEarlierOperationExecuted:
+            return "{\"operationId\":\"000102030405060708090a0b0c0d0e0f\"}"
         default:
             return "detail"
         }
@@ -56,7 +58,7 @@ final class ErrorResultCodeTests: XCTestCase {
         }
         // The mirror's codes other than `success`. A code added to or removed
         // from the mirror changes this number, so this test is read again.
-        XCTAssertEqual(checked, 97, "the mirror's codes were not all visited")
+        XCTAssertEqual(checked, 101, "the mirror's codes were not all visited")
     }
 
     /// The catch-all builds two cases, and a detail that does not decode

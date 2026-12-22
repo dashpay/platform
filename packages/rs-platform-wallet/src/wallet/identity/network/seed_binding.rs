@@ -150,10 +150,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     async fn binding_account_xpub(
         &self,
     ) -> WalletResult<(DerivationPath, ExtendedPubKey, Network)> {
-        let guard = self.core.wallet_manager.read().await;
-        let wallet = guard
-            .get_wallet(&self.core.wallet_id)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))?;
+        let guard = self.core.ledger().read().await?;
+        let wallet = guard.wallet();
         let account = wallet.get_bip44_account(ChildIndex::ZERO).ok_or_else(|| {
             PlatformWalletError::InvalidIdentityData(
                 "wallet has no BIP44 account 0 to verify the seed against".to_string(),

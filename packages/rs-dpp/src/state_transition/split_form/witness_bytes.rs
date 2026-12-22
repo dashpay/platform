@@ -124,11 +124,7 @@ impl SplitStateTransitionV0 {
                     let bundle = bundles
                         .get(*bundle_index)
                         .ok_or_else(|| inconsistent("missing shielded bundle"))?;
-                    // Proof: 3 + 2720 + 2272n. Each action and the binding signature add 65 bytes.
-                    (bundle.actions.len() as u64)
-                        .checked_mul(2337)
-                        .and_then(|bytes| bytes.checked_add(2788))
-                        .ok_or(ProtocolError::Overflow("shielded witness length overflow"))?
+                    bundle.declared_entry_len() as u64
                 }
             };
             declared.without_identity_key = add(declared.without_identity_key, length)?;
@@ -171,7 +167,9 @@ mod tests {
         json_convertible_tests as update, IdentityUpdateTransition,
     };
     use crate::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Setters;
-    use crate::state_transition::shielded_transfer_transition::json_convertible_tests as transfer;
+    use crate::state_transition::shielded_transfer_transition::{
+        json_convertible_tests as transfer, ShieldedTransferTransition,
+    };
     use crate::state_transition::split_form::bundle::bundles_mut;
     use crate::state_transition::split_form::{
         DecodedStateTransition, RawStateTransition, SplitStateTransition,
@@ -316,6 +314,37 @@ mod tests {
                 Err(ProtocolError::CorruptedCodeExecution(_))
             ));
             split.slots.pop();
+        }
+    }
+
+    #[test]
+    fn should_count_the_proof_length_prefix_across_the_u16_boundary() {
+        for (n, base) in [(1, 2788), (27, 2788), (28, 2790)] {
+            let mut st = transfer::fixture();
+            let ShieldedTransferTransition::V0(inner) = &mut st;
+            inner.actions.resize(n, inner.actions[0].clone());
+            let mut version = TEST_PLATFORM_V8;
+            version.system_limits.max_shielded_transition_actions = 28;
+            version.system_limits.max_state_transition_size = 112_000;
+            let mut transition = StateTransition::from(st);
+            for bundle in bundles_mut(&mut transition) {
+                *bundle.proof = vec![1; 2720 + 2272 * n];
+            }
+            let raw = RawStateTransition::split(&transition, None, &version).unwrap();
+            let DecodedStateTransition::Split(SplitStateTransition::V0(split)) =
+                raw.decode(None, &version).unwrap()
+            else {
+                panic!()
+            };
+            let expected = base + 2337 * n as u64;
+            assert_eq!(raw.witness.unwrap().len() as u64, expected);
+            assert_eq!(
+                split
+                    .declared_witness_bytes(&version)
+                    .unwrap()
+                    .without_identity_key,
+                expected
+            );
         }
     }
 
