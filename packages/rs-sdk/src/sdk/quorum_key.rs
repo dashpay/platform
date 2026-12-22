@@ -363,6 +363,7 @@ mod tests {
                 result: Some(WaitResult::Proof(proof)),
                 metadata: Some(metadata),
                 state_before_block: None,
+                transaction_receipt: None,
             })),
         };
         (

@@ -586,7 +586,8 @@ pub fn identity_key_slot_from_derivation_path(
 
 /// Signs `data` for the identity key of `key_type` whose data is `public_key_data`, with the key
 /// the wallet whose BIP39 seed is `seed` derives at `path`, in the scheme of the key's type: a 65
-/// byte ECDSA signature, or an ML-DSA-44, ML-DSA-65, ML-DSA-65-HASH256 or SLH-DSA-SHA2-128s one.
+/// byte ECDSA signature, a 96 byte ECDSA P-384 one, or an ML-DSA-44, ML-DSA-65,
+/// ML-DSA-65-HASH256, SLH-DSA-SHA2-128s or composite ML-DSA-65 and P-384 one.
 pub fn sign_with_identity_key_at_path_from_seed(
     seed: &[u8; 64],
     network: Network,

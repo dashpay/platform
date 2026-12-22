@@ -186,6 +186,9 @@ check-features:
 sdk-address-scan-tests:
   - packages/rs-sdk-address-scan-tests/**
 
+platform-wallet-admission-tests:
+  - packages/rs-platform-wallet-admission-tests/**
+
 dash-platform-balance-checker:
   - packages/dash-platform-balance-checker/**
 

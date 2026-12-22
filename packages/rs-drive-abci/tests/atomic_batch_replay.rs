@@ -32,7 +32,7 @@ use dpp::state_transition::batch_transition::{
 use dpp::state_transition::proof_result::{
     BatchItemKind, EntryState, StateKey, StateTransitionProofResult, StateValue,
 };
-use dpp::state_transition::split_form::{split_signed_part, RawStateTransition};
+use dpp::state_transition::split_form::{slot_message, split_signed_part, RawStateTransition};
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use drive::drive::credit_pools::epochs::operations_factory::EpochOperations;
@@ -234,7 +234,7 @@ async fn signed_batch(
         ..Default::default()
     })
     .into();
-    let signable = split_signed_part(&batch, platform_version).unwrap();
+    let signable = slot_message(&split_signed_part(&batch, platform_version).unwrap(), 0).unwrap();
     batch.set_signature(signer.sign(key, &signable).await.unwrap());
     RawStateTransition::split(&batch, Some(key.key_type()), platform_version).unwrap()
 }

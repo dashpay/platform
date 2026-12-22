@@ -10180,8 +10180,8 @@ async fn should_give_the_slot_of_the_key_exchange_keys_an_identity_lacks_and_der
         .await
         .expect("the wallet's own seed derives it");
     assert_eq!(derived.len(), 1);
-    assert_eq!(derived[0].key.key_type(), KeyType::ML_DSA_65_ECDSA_P384);
-    assert_eq!(derived[0].key.security_level(), SecurityLevel::HIGH);
+    assert_eq!(derived[0].key.key_type(), KeyType::ECDSA_P384);
+    assert_eq!(derived[0].key.security_level(), SecurityLevel::MEDIUM);
 
     let (_manager, alice_wallet) = wallet_proved_at(
         ALICE_PHRASE,

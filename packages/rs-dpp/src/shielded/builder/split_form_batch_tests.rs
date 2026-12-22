@@ -52,7 +52,7 @@ use crate::state_transition::batch_transition::token_mint_to_pool_transition::{
 use crate::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use crate::state_transition::batch_transition::BatchTransition;
 use crate::state_transition::split_form::{
-    split_batch_bundle, split_bundle_sighashes, split_signed_part, RawStateTransition, SlotDeclaration,
+    slot_message, split_batch_bundle, split_bundle_sighashes, split_signed_part, RawStateTransition, SlotDeclaration,
     SplitStateTransitionV0, StateTransitionForm,
 };
 use crate::state_transition::{
@@ -152,7 +152,7 @@ fn identity_signature_verifies(
 ) -> bool {
     let signature = transition.signature().expect("an identity-signed batch");
     dashcore::signer::verify_data_signature(
-        signed_part,
+        &slot_message(signed_part, 0).unwrap(),
         signature.as_slice(),
         key.data().as_slice(),
     )
