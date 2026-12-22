@@ -12,4 +12,4 @@ mod query;
 mod server;
 
 pub use calls::{AppVersion, Queries};
-pub use server::{serve, RpcParts};
+pub use server::{serve, RpcParts, RpcSettings};

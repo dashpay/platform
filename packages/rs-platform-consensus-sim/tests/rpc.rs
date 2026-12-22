@@ -4,6 +4,8 @@ use std::fs;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
+use std::thread::sleep;
+use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use platform_consensus_sim::recorded::RecordedChain;
@@ -27,6 +29,15 @@ async fn start() -> SocketAddr {
             served.map_err(|error| error.to_string())
         );
     });
+    // The index comes after the server.
+    let server = address.to_string();
+    let waited = spawn_blocking(move || {
+        let search = call("tx_search", json!({"query": "tx.height = 1"}));
+        while !post(&server, &search).is_ok_and(|answer| answer["result"].is_object()) {
+            sleep(Duration::from_millis(50));
+        }
+    });
+    waited.await.expect("no panic");
     address
 }
 

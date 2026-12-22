@@ -267,8 +267,8 @@ pub(crate) fn query(response: &ResponseQuery) -> Value {
     })
 }
 
-pub(crate) fn transactions(transactions: &[Vec<u8>]) -> Value {
-    transactions.iter().map(|bytes| base64(bytes)).collect()
+pub(crate) fn transactions<'a>(transactions: impl Iterator<Item = &'a Vec<u8>>) -> Value {
+    transactions.map(|bytes| base64(bytes)).collect()
 }
 
 pub(crate) fn block(block: &Block) -> Value {
@@ -287,7 +287,7 @@ pub(crate) fn block(block: &Block) -> Value {
     });
     json!({
         "header": header(&block.header),
-        "data": {"txs": transactions(&block.transactions)},
+        "data": {"txs": transactions(block.transactions.iter())},
         "core_chain_lock": chain_lock,
         "evidence": block.evidence.iter().map(evidence).collect::<Vec<_>>(),
         "last_commit": commit(&block.last_commit),

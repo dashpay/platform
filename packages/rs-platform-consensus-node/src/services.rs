@@ -135,11 +135,6 @@ impl TransactionGate {
         &self.mempool
     }
 
-    /// Who checks transactions.
-    pub fn checker(&self) -> &Arc<dyn Checker> {
-        &self.checker
-    }
-
     fn announce(&self) {
         self.news.notify_waiters();
         if self.mempool.announce() {
@@ -148,14 +143,19 @@ impl TransactionGate {
     }
 
     /// Takes a transaction from a client. Gives the application's answer, or why there is none.
+    /// The transaction is checked and passed on also when nobody waits for the answer any more.
     pub async fn submit(&self, transaction: Vec<u8>) -> Result<ResponseCheckTx, SubmitError> {
         match self.mempool.admit(&transaction, None) {
             Admission::Check => {
-                // The semaphore is never closed.
-                let place = self.room.clone().acquire_owned().await;
-                let place = place.map_err(|error| SubmitError::Failed(error.to_string()))?;
-                let checked = self.check(transaction, None, place).await;
-                checked.map_err(SubmitError::Failed)
+                let gate = self.clone();
+                let checked = tokio::spawn(async move {
+                    // The semaphore is never closed.
+                    let place = gate.room.clone().acquire_owned().await;
+                    let place = place.map_err(|error| error.to_string())?;
+                    gate.check(transaction, None, place).await
+                });
+                let checked = checked.await.map_err(|error| error.to_string());
+                checked.flatten().map_err(SubmitError::Failed)
             }
             Admission::Known => Err(SubmitError::Known),
             Admission::Refused(answer) => Ok(*answer),
@@ -164,6 +164,18 @@ impl TransactionGate {
                 actual: transaction.len(),
             }),
         }
+    }
+
+    /// Checks a transaction for a client and does nothing else with it.
+    pub async fn look_at(&self, transaction: Vec<u8>) -> Result<ResponseCheckTx, String> {
+        let place = self.room.clone().acquire_owned().await;
+        let place = place.map_err(|error| error.to_string())?;
+        let checker = self.checker.clone();
+        let checked = spawn_blocking(move || {
+            let _place = place;
+            checker.check(&transaction, false)
+        });
+        checked.await.map_err(|error| error.to_string())?
     }
 
     async fn check(

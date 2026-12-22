@@ -1,46 +1,87 @@
 //! Takes calls over HTTP and WebSockets.
 
-use std::future::Future;
+use std::future::{pending, Future};
 use std::io;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::Bytes;
+use axum::body::{to_bytes, Body, Bytes};
 use axum::extract::ws::{Message, WebSocket};
-use axum::extract::{DefaultBodyLimit, Path, RawQuery, State, WebSocketUpgrade};
+use axum::extract::{Extension, Path, RawQuery, State, WebSocketUpgrade};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use axum::Router;
+use hyper::body::Incoming;
+use hyper::server::conn::http1::Builder;
+use hyper::service::service_fn;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use platform_consensus::SignatureScheme;
 use platform_consensus_node::{Database, Genesis, NodeHandle};
+use serde::Serialize;
+use serde_json::value::{to_raw_value, RawValue};
 use serde_json::{json, Value};
+#[cfg(target_os = "linux")]
+use socket2::SockRef;
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
-use tokio::sync::{broadcast, Semaphore};
+use tokio::sync::{broadcast, OwnedSemaphorePermit, Semaphore};
 use tokio::task::spawn_blocking;
-use tokio::time::{interval, timeout, MissedTickBehavior};
-use tracing::debug;
+use tokio::time::{interval, sleep, timeout, Instant, MissedTickBehavior};
+use tower::ServiceExt;
+use tracing::{debug, warn};
 
-use crate::calls::{AppVersion, Calls, Queries, RpcError, MAX_QUERY};
-use crate::events::{Announcer, Notice};
+use crate::calls::{AppVersion, Calls, Queries, Room, RpcError, Written, MAX_QUERY};
+use crate::events::{Announcer, Notice, UNTOLD};
 use crate::index::Index;
 use crate::params::{find, Params};
 use crate::query::Query;
 
-const MAX_BODY: usize = 1_000_000;
 const MAX_BATCH: usize = 100;
-/// The connections that listen for events, and the queries each can have.
-const MAX_LISTENERS: usize = 100;
+/// The bytes of all answers to a batch.
+const MAX_ANSWERS: usize = 100_000_000;
+/// The queries each listener can have.
 const MAX_QUERIES: usize = 5;
-/// The notices that wait for a listener.
-const MAX_NOTICES: usize = 500;
+/// The notices that wait for the slowest listener.
+const MAX_NOTICES: usize = 5000;
 const PING_INTERVAL: Duration = Duration::from_secs(27);
 const SILENCE: Duration = Duration::from_secs(60);
+/// How long a client has to send a request, and to take an answer.
+const READ_TIME: Duration = Duration::from_secs(10);
 const WRITE_TIME: Duration = Duration::from_secs(10);
+/// How long to wait when the system has no connection to give.
+const PAUSE: Duration = Duration::from_secs(1);
+
+/// The limits of the server, by default those of Tenderdash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RpcSettings {
+    /// The connections at a time.
+    pub max_connections: usize,
+    /// The connections that listen for events.
+    pub max_listeners: usize,
+    /// The bytes of a request.
+    pub max_body: usize,
+    /// How long a client waits for the check of a transaction. Without this it waits for as long
+    /// as the check takes.
+    pub check_time: Option<Duration>,
+}
+
+impl Default for RpcSettings {
+    fn default() -> Self {
+        Self {
+            max_connections: 900,
+            max_listeners: 100,
+            max_body: 1_000_000,
+            check_time: Some(Duration::from_secs(1)),
+        }
+    }
+}
 
 /// What the server needs of a node.
 pub struct RpcParts {
+    /// The limits.
+    pub settings: RpcSettings,
     /// The node.
     pub node: NodeHandle,
     /// How its chain starts.
@@ -62,11 +103,20 @@ struct Server {
     calls: Arc<Calls>,
     notices: broadcast::Sender<Arc<Notice>>,
     listeners: Arc<Semaphore>,
+    max_listeners: usize,
+    max_body: usize,
+}
+
+/// The place of a connection among those there can be.
+#[derive(Clone)]
+struct Place {
+    _permit: Arc<OwnedSemaphorePermit>,
 }
 
 /// Answers calls until the future is dropped.
 pub fn serve(parts: RpcParts, listener: TcpListener) -> impl Future<Output = io::Result<()>> {
     let RpcParts {
+        settings,
         node,
         genesis,
         app,
@@ -94,28 +144,73 @@ pub fn serve(parts: RpcParts, listener: TcpListener) -> impl Future<Output = io:
             pro_tx_hash,
             bls,
             index,
-            room: Calls::room(),
+            check_time: settings.check_time,
+            room: Room::default(),
         }),
         notices,
-        listeners: Arc::new(Semaphore::new(MAX_LISTENERS)),
+        listeners: Arc::new(Semaphore::new(settings.max_listeners)),
+        max_listeners: settings.max_listeners,
+        max_body: settings.max_body,
     };
     let routes = Router::new()
         .route("/", post(answer_requests).get(say_hello))
         .route("/websocket", any(open_socket))
         .route("/{method}", get(answer_url).post(answer_url))
-        .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(server);
     async move {
+        // They end when the node is gone.
+        let (older, blocks) = (announcer.clone(), height.clone());
         let runtime = Handle::current();
-        // It ends when the node is gone.
+        spawn_blocking(move || older.run_older(&runtime, &blocks));
+        let runtime = Handle::current();
         spawn_blocking(move || announcer.run(&runtime, height));
-        axum::serve(listener, routes).await
+        accept(listener, routes, settings.max_connections).await
     }
 }
 
-fn reply(body: &Value) -> Response {
+async fn accept(listener: TcpListener, routes: Router, most: usize) -> io::Result<()> {
+    let room = Arc::new(Semaphore::new(most));
+    loop {
+        let permit = room.clone().acquire_owned().await;
+        let place = Place {
+            _permit: Arc::new(permit.map_err(io::Error::other)?),
+        };
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(error) => {
+                warn!(%error, "cannot take a connection");
+                sleep(PAUSE).await;
+                continue;
+            }
+        };
+        let routes = routes.clone();
+        tokio::spawn(async move {
+            // A client that takes no answer must go, and the system can tell.
+            #[cfg(target_os = "linux")]
+            if let Err(error) = SockRef::from(&stream).set_tcp_user_timeout(Some(WRITE_TIME)) {
+                debug!(%error, "a client can take its time");
+            }
+            let service = service_fn(move |mut request: hyper::Request<Incoming>| {
+                // A WebSocket outlives this task, so the place goes with the request.
+                request.extensions_mut().insert(place.clone());
+                routes.clone().oneshot(request.map(Body::new))
+            });
+            let served = Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(READ_TIME)
+                .serve_connection(TokioIo::new(stream), service)
+                .with_upgrades()
+                .await;
+            if let Err(error) = served {
+                debug!(%error, "a connection ended early");
+            }
+        });
+    }
+}
+
+fn reply(body: String) -> Response {
     let headers = [(header::CONTENT_TYPE, "application/json")];
-    (headers, body.to_string()).into_response()
+    (headers, body).into_response()
 }
 
 async fn say_hello() -> &'static str {
@@ -136,8 +231,8 @@ async fn answer_url(
         Err(error) => return (StatusCode::BAD_REQUEST, format!("{error}\n")).into_response(),
     };
     match server.calls.call(method.name, params).await {
-        Ok(answer) => reply(&answer),
-        Err(error) => reply(&error.to_json()),
+        Ok(answer) => reply(answer.get().to_string()),
+        Err(error) => reply(error.to_json().to_string()),
     }
 }
 
@@ -149,16 +244,14 @@ struct Request {
     params: Value,
 }
 
-fn response(id: Option<&Value>, answer: Result<Value, RpcError>) -> Value {
-    let mut response = json!({"jsonrpc": "2.0"});
-    if let Some(id) = id {
-        response["id"] = id.clone();
-    }
-    match answer {
-        Ok(result) => response["result"] = result,
-        Err(error) => response["error"] = error.to_json(),
-    }
-    response
+/// Writes a response around an answer that is written already.
+fn response(id: Option<&Value>, answer: Result<&RawValue, RpcError>) -> String {
+    let id = id.map_or_else(String::new, |id| format!(r#""id":{id},"#));
+    let (name, answer) = match &answer {
+        Ok(answer) => ("result", answer.get()),
+        Err(error) => ("error", &*error.to_json().to_string()),
+    };
+    format!(r#"{{"jsonrpc":"2.0",{id}"{name}":{answer}}}"#)
 }
 
 fn read_request(value: Value) -> Result<Request, String> {
@@ -188,15 +281,24 @@ fn read_request(value: Value) -> Result<Request, String> {
 }
 
 impl Server {
-    async fn call(&self, request: Request) -> Result<Value, RpcError> {
+    async fn call(&self, request: Request) -> Written {
         let method = find(&request.method).ok_or_else(|| RpcError::no_method(&request.method))?;
         let params = Params::from_json(method, request.params)?;
         self.calls.call(method.name, params).await
     }
 }
 
-async fn answer_requests(State(server): State<Server>, body: Bytes) -> Response {
-    let refuse = |error| reply(&response(None, Err(error)));
+async fn answer_requests(State(server): State<Server>, body: Body) -> Response {
+    let refuse = |error| reply(response(None, Err(error)));
+    let body = match timeout(READ_TIME, to_bytes(body, server.max_body)).await {
+        Ok(Ok(body)) => body,
+        Ok(Err(error)) => {
+            return refuse(RpcError::invalid_request(format!(
+                "reading request: {error}"
+            )))
+        }
+        Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+    };
     if body.is_empty() {
         return say_hello().await.into_response();
     }
@@ -226,15 +328,24 @@ async fn answer_requests(State(server): State<Server>, body: Bytes) -> Response 
         )));
     }
     let mut responses = Vec::new();
+    let mut size = 0;
     for request in requests {
-        if let Some(id) = request.id.clone() {
-            responses.push(response(Some(&id), server.call(request).await));
-        }
+        let Some(id) = request.id.clone() else {
+            continue;
+        };
+        let answer = if size > MAX_ANSWERS {
+            Err(RpcError::internal("the answers to the batch are too large"))
+        } else {
+            server.call(request).await
+        };
+        let response = response(Some(&id), answer.as_deref().map_err(Clone::clone));
+        size += response.len();
+        responses.push(response);
     }
     match responses.as_slice() {
         [] => StatusCode::OK.into_response(),
-        [only] => reply(only),
-        _ => reply(&Value::Array(responses)),
+        [_] => reply(responses.concat()),
+        _ => reply(format!("[{}]", responses.join(","))),
     }
 }
 
@@ -257,6 +368,7 @@ fn is_same_origin(headers: &HeaderMap) -> bool {
 
 async fn open_socket(
     State(server): State<Server>,
+    Extension(place): Extension<Place>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
@@ -264,8 +376,10 @@ async fn open_socket(
         return StatusCode::FORBIDDEN.into_response();
     }
     upgrade
-        .max_message_size(MAX_BODY)
+        .max_message_size(server.max_body)
+        .max_frame_size(server.max_body)
         .on_upgrade(|socket| async move {
+            let _place = place;
             if let Err(error) = listen(server, socket).await {
                 debug!(%error, "a listener is gone");
             }
@@ -284,6 +398,22 @@ async fn send(socket: &mut WebSocket, message: Message) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+fn written(value: &Value) -> Written {
+    to_raw_value(value).map_err(RpcError::internal)
+}
+
+/// What a listener hears, for one of its queries.
+#[derive(Serialize)]
+struct Told<'a> {
+    subscription_id: &'a str,
+    query: &'a str,
+    data: &'a RawValue,
+    events: &'a RawValue,
+}
+
+/// A call that is under way, as the text of its response.
+type Pending = Pin<Box<dyn Future<Output = String> + Send>>;
+
 async fn listen(server: Server, mut socket: WebSocket) -> Result<(), String> {
     let mut subscriptions: Vec<Subscription> = Vec::new();
     // The connection counts once it listens for something.
@@ -291,11 +421,13 @@ async fn listen(server: Server, mut socket: WebSocket) -> Result<(), String> {
     let mut notices = server.notices.subscribe();
     let mut pings = interval(PING_INTERVAL);
     pings.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut heard = tokio::time::Instant::now();
+    let mut heard = Instant::now();
+    // The client's calls are answered in order, while notices go on.
+    let mut call: Option<Pending> = None;
     loop {
         tokio::select! {
             _ = pings.tick() => {
-                if heard.elapsed() > SILENCE {
+                if call.is_none() && heard.elapsed() > SILENCE {
                     return Err("it is silent".to_string());
                 }
                 send(&mut socket, Message::Ping(Bytes::new())).await?;
@@ -304,29 +436,37 @@ async fn listen(server: Server, mut socket: WebSocket) -> Result<(), String> {
                 Ok(notice) => {
                     for one in &subscriptions {
                         if one.query.matches(&notice.events) {
-                            let result = json!({
-                                "subscription_id": "",
-                                "query": one.text,
-                                "data": notice.data,
-                                "events": crate::json::events(&notice.events),
+                            let told = to_raw_value(&Told {
+                                subscription_id: "",
+                                query: &one.text,
+                                data: &notice.data,
+                                events: &notice.text,
                             });
-                            let text = response(Some(&one.id), Ok(result)).to_string();
+                            let told = told.map_err(|error| error.to_string())?;
+                            let text = response(Some(&one.id), Ok(&told));
                             send(&mut socket, Message::Text(text.into())).await?;
                         }
                     }
                 }
                 Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                Err(broadcast::error::RecvError::Lagged(_)) if subscriptions.is_empty() => {}
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    // It missed something, which it has to know.
-                    for one in subscriptions.drain(..) {
+                    // It missed something, which it has to know. Clients connect anew then.
+                    for one in &subscriptions {
                         let error = RpcError::internal("subscription terminated by publisher");
-                        let text = response(Some(&one.id), Err(error)).to_string();
+                        let text = response(Some(&one.id), Err(error));
                         send(&mut socket, Message::Text(text.into())).await?;
                     }
+                    return Err("it is too slow".to_string());
                 }
             },
-            message = socket.recv() => {
-                heard = tokio::time::Instant::now();
+            text = next(&mut call) => {
+                call = None;
+                heard = Instant::now();
+                send(&mut socket, Message::Text(text.into())).await?;
+            }
+            message = socket.recv(), if call.is_none() => {
+                heard = Instant::now();
                 let text = match message {
                     None | Some(Ok(Message::Close(_))) => return Ok(()),
                     Some(Err(error)) => return Err(error.to_string()),
@@ -337,32 +477,50 @@ async fn listen(server: Server, mut socket: WebSocket) -> Result<(), String> {
                 let request = serde_json::from_slice(&text)
                     .map_err(|error| error.to_string())
                     .and_then(read_request);
-                let answer = match request {
+                let request = match request {
+                    Ok(request) => request,
                     Err(error) => {
                         let error = RpcError::parse(format!("unmarshaling request: {error}"));
-                        response(None, Err(error))
-                    }
-                    Ok(Request { id: None, .. }) => continue,
-                    Ok(request) => {
-                        let id = request.id.clone();
-                        if place.is_none() && request.method == "subscribe" {
-                            place = server.listeners.clone().try_acquire_owned().ok();
-                        }
-                        let answer = match request.method.as_str() {
-                            "subscribe" if place.is_none() => Err(RpcError::internal(format!(
-                                "max_subscription_clients {MAX_LISTENERS} reached"
-                            ))),
-                            "subscribe" | "unsubscribe" | "unsubscribe_all" => {
-                                change(&mut subscriptions, &request)
-                            }
-                            _ => server.call(request).await,
-                        };
-                        response(id.as_ref(), answer)
+                        let text = response(None, Err(error));
+                        send(&mut socket, Message::Text(text.into())).await?;
+                        continue;
                     }
                 };
-                send(&mut socket, Message::Text(answer.to_string().into())).await?;
+                let Some(id) = request.id.clone() else {
+                    continue;
+                };
+                if !request.method.contains("subscribe") {
+                    let server = server.clone();
+                    call = Some(Box::pin(async move {
+                        let answer = server.call(request).await;
+                        response(Some(&id), answer.as_deref().map_err(Clone::clone))
+                    }));
+                    continue;
+                }
+                if place.is_none() && request.method == "subscribe" {
+                    place = server.listeners.clone().try_acquire_owned().ok();
+                }
+                let answer = if place.is_none() && request.method == "subscribe" {
+                    Err(RpcError::internal(format!(
+                        "max_subscription_clients {} reached",
+                        server.max_listeners
+                    )))
+                } else {
+                    change(&mut subscriptions, &request)
+                };
+                let answer = answer.and_then(|answer| written(&answer));
+                let text = response(Some(&id), answer.as_deref().map_err(Clone::clone));
+                send(&mut socket, Message::Text(text.into())).await?;
             }
         }
+    }
+}
+
+/// Waits for the call that is under way, or for ever when there is none.
+async fn next(call: &mut Option<Pending>) -> String {
+    match call {
+        Some(call) => call.await,
+        None => pending().await,
     }
 }
 
@@ -385,6 +543,11 @@ fn change(subscriptions: &mut Vec<Subscription>, request: &Request) -> Result<Va
             }
             let query = Query::parse(text)
                 .map_err(|error| RpcError::internal(format!("failed to parse query: {error}")))?;
+            if let Some(name) = UNTOLD.iter().find(|name| query.asks_for("tm.event", name)) {
+                return Err(RpcError::internal(format!(
+                    "this node does not tell of {name}"
+                )));
+            }
             if subscriptions.iter().any(|one| one.query == query) {
                 return Err(RpcError::internal("already subscribed"));
             }

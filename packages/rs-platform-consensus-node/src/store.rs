@@ -159,6 +159,14 @@ impl Store {
         Ok(Some((height(first)?, height(&last)?)))
     }
 
+    /// The first height with a header, which can come before the first block.
+    pub fn oldest(&self) -> io::Result<Option<i64>> {
+        let first = self.database.scan(&[META], &[META + 1], 1)?;
+        let bytes = first.first().and_then(|(key, _)| key.get(1..9));
+        let bytes = bytes.and_then(|bytes| bytes.try_into().ok());
+        Ok(bytes.map(|bytes| u64::from_be_bytes(bytes) as i64))
+    }
+
     /// Stores a decided block. It is on disk when this returns.
     pub fn save_block(&self, block: &Block, parts: &PartSet, commit: &Commit) -> io::Result<()> {
         let height = block.height();

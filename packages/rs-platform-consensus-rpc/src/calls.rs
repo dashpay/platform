@@ -1,15 +1,19 @@
 //! What each method answers.
 
-use std::cmp::Reverse;
 use std::io;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
 use platform_consensus::merkle::proofs;
-use platform_consensus::proto::abci::{RequestQuery, ResponseCheckTx, ResponseQuery};
+use platform_consensus::proto::abci::{
+    RequestQuery, ResponseCheckTx, ResponseProcessProposal, ResponseQuery,
+};
+use platform_consensus::proto::crypto::Proof;
 use platform_consensus::{Block, SignatureScheme};
 use platform_consensus_node::{Genesis, NodeHandle, Store, SubmitError, Verdict};
 use prost::Message;
+use serde_json::value::{to_raw_value, RawValue};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
@@ -17,7 +21,7 @@ use tokio::task::spawn_blocking;
 use tokio::time::{sleep, timeout, Instant};
 use tracing::warn;
 
-use crate::index::{Index, Kind, Place};
+use crate::index::{Index, Kind, Limit, Place};
 use crate::json;
 use crate::params::Params;
 use crate::query::Query;
@@ -29,11 +33,14 @@ pub(crate) const MAX_QUERY: usize = 512;
 /// The most blocks `blockchain` lists.
 const MAX_LISTED: i64 = 20;
 const GENESIS_CHUNK: usize = 16 << 20;
-/// How long to wait for the application to check a transaction, and for a block with it.
-const CHECK_TIME: Duration = Duration::from_secs(1);
+/// How long to wait for a block with a transaction.
 const COMMIT_TIME: Duration = Duration::from_secs(60);
-/// The transactions a client sent without waiting for an answer.
-const MAX_ASYNC: usize = 1000;
+/// The transactions that clients sent without waiting for an answer.
+const MAX_ASYNC: usize = 100;
+/// How long a call can take, how many are answered at a time, and how many of them can search.
+const LOOK_UP_TIME: Duration = Duration::from_secs(60);
+const MAX_LOOK_UPS: usize = 16;
+const MAX_SEARCHES: usize = 2;
 
 /// Why a call failed, with JSON-RPC's codes and Tenderdash's own.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -122,10 +129,44 @@ pub(crate) struct Calls {
     pub(crate) pro_tx_hash: Option<[u8; 32]>,
     pub(crate) bls: Arc<dyn SignatureScheme>,
     pub(crate) index: Index,
-    pub(crate) room: Arc<Semaphore>,
+    /// How long to wait for the application to check a transaction, or for as long as it takes.
+    pub(crate) check_time: Option<Duration>,
+    pub(crate) room: Room,
+}
+
+/// How much is done at a time.
+pub(crate) struct Room {
+    broadcasts: Arc<Semaphore>,
+    look_ups: Semaphore,
+    searches: Semaphore,
+}
+
+impl Default for Room {
+    fn default() -> Self {
+        Self {
+            broadcasts: Arc::new(Semaphore::new(MAX_ASYNC)),
+            look_ups: Semaphore::new(MAX_LOOK_UPS),
+            searches: Semaphore::new(MAX_SEARCHES),
+        }
+    }
+}
+
+/// Tells a search that nobody waits for it when this goes.
+struct Waiter(Limit);
+
+impl Drop for Waiter {
+    fn drop(&mut self) {
+        self.0.is_over.store(true, Ordering::Relaxed);
+    }
 }
 
 type Answer = Result<Value, RpcError>;
+/// An answer that is written already, so that nobody has to wait for a large one.
+pub(crate) type Written = Result<Box<RawValue>, RpcError>;
+
+fn write(answer: Answer) -> Written {
+    to_raw_value(&answer?).map_err(RpcError::internal)
+}
 
 fn page<T>(all: Vec<T>, params: &Params) -> Result<Vec<T>, RpcError> {
     let per_page = match params.number("per_page")? {
@@ -151,13 +192,9 @@ fn page<T>(all: Vec<T>, params: &Params) -> Result<Vec<T>, RpcError> {
 }
 
 impl Calls {
-    pub(crate) fn room() -> Arc<Semaphore> {
-        Arc::new(Semaphore::new(MAX_ASYNC))
-    }
-
     /// Answers a call.
-    pub(crate) async fn call(self: &Arc<Self>, method: &str, params: Params) -> Answer {
-        match method {
+    pub(crate) async fn call(self: &Arc<Self>, method: &str, params: Params) -> Written {
+        write(match method {
             "broadcast_tx" | "broadcast_tx_sync" => {
                 let transaction = params.bytes("tx")?;
                 let hash = Sha256::digest(&transaction);
@@ -167,18 +204,43 @@ impl Calls {
             "broadcast_tx_async" => self.broadcast_later(params.bytes("tx")?),
             "broadcast_tx_commit" => self.broadcast_and_wait(params.bytes("tx")?).await,
             "broadcast_evidence" => self.broadcast_evidence(&params).await,
-            _ => {
-                let calls = self.clone();
-                let method = method.to_string();
-                let answer = spawn_blocking(move || calls.look_up(&method, &params));
-                answer.await.map_err(RpcError::internal)?
+            "check_tx" => {
+                let gate = self.node.transactions();
+                let answer = gate.look_at(params.bytes("tx")?).await;
+                Ok(json::check(&answer.map_err(RpcError::internal)?))
             }
-        }
+            _ => {
+                let method = method.to_string();
+                let looked_up = self.look_up_in_time(method, params);
+                let answer = timeout(LOOK_UP_TIME, looked_up).await;
+                return answer.map_err(|_| RpcError::internal("context deadline exceeded"))?;
+            }
+        })
+    }
+
+    async fn look_up_in_time(self: &Arc<Self>, method: String, params: Params) -> Written {
+        let limit = Limit {
+            deadline: std::time::Instant::now() + LOOK_UP_TIME,
+            is_over: Arc::default(),
+        };
+        let _waiter = Waiter(limit.clone());
+        let is_search = method.ends_with("_search");
+        let _searching = match is_search {
+            true => Some(self.room.searches.acquire().await),
+            false => None,
+        };
+        let _looking = self.room.look_ups.acquire().await;
+        let calls = self.clone();
+        let answer = spawn_blocking(move || write(calls.look_up(&method, &params, &limit)));
+        answer.await.map_err(RpcError::internal)?
     }
 
     async fn check_in(&self, transaction: Vec<u8>) -> Result<ResponseCheckTx, RpcError> {
         let submitted = self.node.transactions().submit(transaction);
-        let answer = timeout(CHECK_TIME, submitted).await;
+        let Some(check_time) = self.check_time else {
+            return Ok(submitted.await?);
+        };
+        let answer = timeout(check_time, submitted).await;
         Ok(answer.map_err(|_| {
             RpcError::new(
                 -32003,
@@ -191,6 +253,7 @@ impl Calls {
     fn broadcast_later(self: &Arc<Self>, transaction: Vec<u8>) -> Answer {
         let place = self
             .room
+            .broadcasts
             .clone()
             .try_acquire_owned()
             .map_err(|_| RpcError::new(-32004, "Too many requests", "too_many_requests"))?;
@@ -217,14 +280,21 @@ impl Calls {
         let start = Instant::now();
         while start.elapsed() < COMMIT_TIME {
             let (calls, wanted) = (self.clone(), hash.clone());
-            let place = spawn_blocking(move || calls.index.find(&wanted)).await;
-            if let Some(place) = place.map_err(RpcError::internal)?? {
-                let (_, _, result) = self.transaction(place)?;
+            let found = spawn_blocking(move || {
+                let Some(place) = calls.index.find(&wanted)? else {
+                    return Ok(None);
+                };
+                let decided = calls.decided(place.0)?;
+                Ok::<_, RpcError>(decided.map(|decided| (place, decided)))
+            });
+            let found = found.await.map_err(RpcError::internal)??;
+            if let Some(((height, index), decided)) = found {
+                let result = decided.response.tx_results.get(index as usize);
                 return Ok(json!({
                     "check_tx": json::check(&checked),
-                    "tx_result": result,
+                    "tx_result": result.map(json::result),
                     "hash": json::hex(&hash),
-                    "height": place.0.to_string(),
+                    "height": height.to_string(),
                 }));
             }
             sleep(Duration::from_millis(100)).await;
@@ -246,7 +316,8 @@ impl Calls {
     /// The height a call asks for, or the latest one. What is known ahead of a block is there for
     /// one height more.
     fn height(&self, params: &Params, is_ahead: bool) -> Result<i64, RpcError> {
-        let (first, last) = self.range()?;
+        let (_, last) = self.range()?;
+        let first = self.store().oldest()?.unwrap_or_default();
         let is_taking_part = self.node.view().borrow().is_some();
         let last = last + i64::from(is_ahead && is_taking_part);
         let Some(height) = params.number("height")? else {
@@ -271,7 +342,7 @@ impl Calls {
         Ok(height)
     }
 
-    fn look_up(&self, method: &str, params: &Params) -> Answer {
+    fn look_up(&self, method: &str, params: &Params, limit: &Limit) -> Answer {
         match method {
             "health" => Ok(json!({})),
             "status" => self.status(),
@@ -303,11 +374,6 @@ impl Calls {
                 Ok(json::block_results(height, &response))
             }
             "commit" => self.commit(params),
-            "check_tx" => {
-                let checker = self.node.transactions().checker();
-                let answer = checker.check(&params.bytes("tx")?, false);
-                Ok(json::check(&answer.map_err(RpcError::internal)?))
-            }
             "remove_tx" => {
                 let hash = params.hash("txkey")?.try_into();
                 let is_gone = hash.is_ok_and(|hash| {
@@ -320,8 +386,8 @@ impl Calls {
                 Ok(Value::Null)
             }
             "tx" => self.transaction_by_hash(params),
-            "tx_search" => self.search_transactions(params),
-            "block_search" => self.search_blocks(params),
+            "tx_search" => self.search_transactions(params, limit),
+            "block_search" => self.search_blocks(params, limit),
             "validators" => self.validators(params),
             "consensus_params" => {
                 let height = self.height(params, true)?;
@@ -371,7 +437,9 @@ impl Calls {
     }
 
     fn status(&self) -> Answer {
-        let (first, last) = self.range()?;
+        let (_, last) = self.range()?;
+        let first = self.store().oldest()?.unwrap_or_default().min(last);
+        let params = self.store().params(last + 1)?;
         let ends = [first, last].map(|height| self.store().meta(height));
         let [first_meta, last_meta] = ends;
         let (first_meta, last_meta) = (first_meta?, last_meta?);
@@ -400,7 +468,8 @@ impl Calls {
                 "protocol_version": {
                     "p2p": info.p2p_version.to_string(),
                     "block": info.block_version.to_string(),
-                    "app": info.app_version.to_string(),
+                    // The version in force, which is not the one the application wants.
+                    "app": params.map_or(0, |params| params.app_version).to_string(),
                 },
                 "id": info.id.to_string(),
                 "listen_addr": info.listen_address,
@@ -467,7 +536,8 @@ impl Calls {
     }
 
     fn blockchain(&self, params: &Params) -> Answer {
-        let (first, last) = self.range()?;
+        let (_, last) = self.range()?;
+        let first = self.store().oldest()?.unwrap_or_default();
         let least = params.number("minHeight")?.unwrap_or(0);
         let most = params.number("maxHeight")?.unwrap_or(0);
         if least < 0 || most < 0 {
@@ -544,74 +614,65 @@ impl Calls {
         }))
     }
 
-    /// A transaction with its block and what it did.
-    fn transaction(
-        &self,
-        (height, index): Place,
-    ) -> Result<(Arc<Block>, Vec<u8>, Value), RpcError> {
-        let gone = || RpcError::internal(format!("the block at height {height} is gone"));
-        let (block, _) = self.store().block(height)?.ok_or_else(gone)?;
-        let response = self.store().response(height)?.ok_or_else(gone)?;
-        let transaction = block.transactions.get(index as usize).cloned();
-        let result = response.tx_results.get(index as usize).map(json::result);
-        let (transaction, result) = transaction.zip(result).ok_or_else(gone)?;
-        Ok((block, transaction, result))
-    }
-
-    fn transaction_answer(&self, place: Place, is_proven: bool) -> Answer {
-        let (block, transaction, result) = self.transaction(place)?;
-        let mut proof = json!({
-            "root_hash": "",
-            "data": null,
-            "proof": {"total": "0", "index": "0", "leaf_hash": null, "aunts": null},
-        });
-        if is_proven {
-            let hashes: Vec<_> = block.transactions.iter().map(Sha256::digest).collect();
-            let (root, proofs) = proofs(&hashes);
-            if let Some(found) = proofs.get(place.1 as usize) {
-                let aunts = found.aunts.iter().map(|aunt| json::base64(aunt));
-                proof = json!({
-                    "root_hash": json::hex(&root),
-                    "data": json::base64(&transaction),
-                    "proof": {
-                        "total": found.total.to_string(),
-                        "index": found.index.to_string(),
-                        "leaf_hash": json::base64(&found.leaf_hash),
-                        "aunts": aunts.collect::<Vec<_>>(),
-                    },
-                });
-            }
-        }
-        Ok(json!({
-            "hash": json::hex(&Sha256::digest(&transaction)),
-            "height": place.0.to_string(),
-            "index": place.1,
-            "tx_result": result,
-            "tx": json::base64(&transaction),
-            "proof": proof,
-        }))
+    /// A block with its results, unless it is gone.
+    fn decided(&self, height: i64) -> Result<Option<Decided>, RpcError> {
+        let block = self.store().block(height)?.map(|(block, _)| block);
+        let decided = block.zip(self.store().response(height)?);
+        Ok(decided.map(|(block, response)| Decided { block, response }))
     }
 
     fn transaction_by_hash(&self, params: &Params) -> Answer {
         let hash = params.hash("hash")?;
-        let place = self.index.find(&hash)?.ok_or_else(|| {
-            // DAPI looks for these words.
-            let hash = json::hex(&hash);
-            RpcError::internal(format!("tx ({hash}) not found, err: %!w(<nil>)"))
-        })?;
-        self.transaction_answer(place, params.flag("prove")?)
+        let place = self.index.find(&hash)?.ok_or_else(|| self.missing(&hash))?;
+        let decided = self.decided(place.0)?;
+        let is_proven = params.flag("prove")?;
+        decided
+            .and_then(|decided| decided.answer(place.1, decided.proofs(is_proven).as_ref()))
+            .ok_or_else(|| RpcError::internal(format!("the block at height {} is gone", place.0)))
     }
 
-    fn search(&self, kind: Kind, params: &Params) -> Result<(usize, Vec<Place>), RpcError> {
+    /// The first and the last height that the index still lacks, except for the latest ones.
+    fn not_indexed(&self) -> io::Result<Option<(i64, i64)>> {
+        match self.index.last()? {
+            Some(_) => self.index.gap(),
+            None => self.store().range(),
+        }
+    }
+
+    /// Why there is no transaction with a hash.
+    fn missing(&self, hash: &[u8]) -> RpcError {
+        let hash = json::hex(hash);
+        match self.not_indexed() {
+            Ok(Some((first, last))) => RpcError::internal(format!(
+                "tx ({hash}) is not in the index, which lacks heights {first} to {last}"
+            )),
+            // DAPI looks for these words.
+            Ok(None) => RpcError::internal(format!("tx ({hash}) not found, err: %!w(<nil>)")),
+            Err(error) => RpcError::internal(error),
+        }
+    }
+
+    fn search(
+        &self,
+        kind: Kind,
+        params: &Params,
+        limit: &Limit,
+    ) -> Result<(usize, Vec<Place>), RpcError> {
         let text = params.text("query")?;
         if text.len() > MAX_QUERY {
-            return Err(RpcError::internal("maximum query length exceeded"));
+            return Err(RpcError::invalid_request("maximum query length exceeded"));
         }
         let query = Query::parse(text).map_err(RpcError::internal)?;
-        let mut places: Vec<Place> = self.index.search(kind, &query)?.into_iter().collect();
+        if let Some((first, last)) = self.not_indexed()? {
+            return Err(RpcError::internal(format!(
+                "the index still lacks heights {first} to {last}"
+            )));
+        }
+        let found = self.index.search(kind, &query, limit)?;
+        let mut places: Vec<Place> = found.into_iter().collect();
         match params.text("order_by")? {
             "asc" => {}
-            "desc" | "" => places.sort_unstable_by_key(|place| Reverse(*place)),
+            "desc" | "" => places.reverse(),
             _ => {
                 return Err(RpcError::invalid_request(
                     "expected order_by to be either `asc` or `desc` or empty: invalid request",
@@ -621,20 +682,32 @@ impl Calls {
         Ok((places.len(), page(places, params)?))
     }
 
-    fn search_transactions(&self, params: &Params) -> Answer {
-        let (total, places) = self.search(Kind::Transactions, params)?;
+    fn search_transactions(&self, params: &Params, limit: &Limit) -> Answer {
+        let (total, places) = self.search(Kind::Transactions, params, limit)?;
         let is_proven = params.flag("prove")?;
-        let found = places
-            .into_iter()
-            .map(|place| self.transaction_answer(place, is_proven))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut found = Vec::new();
+        // Those of one block come one after the other.
+        for places in places.chunk_by(|one, other| one.0 == other.0) {
+            limit.check()?;
+            let height = places.first().map_or(0, |(height, _)| *height);
+            // A block may be gone, unlike what the index has of it.
+            let Some(decided) = self.decided(height)? else {
+                continue;
+            };
+            let proofs = decided.proofs(is_proven);
+            let answers = places
+                .iter()
+                .filter_map(|(_, index)| decided.answer(*index, proofs.as_ref()));
+            found.extend(answers);
+        }
         Ok(json!({"txs": found, "total_count": total.to_string()}))
     }
 
-    fn search_blocks(&self, params: &Params) -> Answer {
-        let (total, places) = self.search(Kind::Blocks, params)?;
+    fn search_blocks(&self, params: &Params, limit: &Limit) -> Answer {
+        let (total, places) = self.search(Kind::Blocks, params, limit)?;
         let mut blocks = Vec::new();
         for (height, _) in places {
+            limit.check()?;
             let block = self.store().block(height)?;
             blocks.extend(block.map(|(block, _)| block_answer(&block)));
         }
@@ -662,9 +735,8 @@ impl Calls {
     }
 
     fn round_state(&self) -> Value {
-        let view = self.node.view();
-        let view = view.borrow();
-        let Some(view) = view.as_ref() else {
+        let view = self.node.view().borrow().clone();
+        let Some(view) = view else {
             return Value::Null;
         };
         let state = &view.state;
@@ -691,9 +763,8 @@ impl Calls {
     }
 
     fn short_round_state(&self) -> Value {
-        let view = self.node.view();
-        let view = view.borrow();
-        let Some(view) = view.as_ref() else {
+        let view = self.node.view().borrow().clone();
+        let Some(view) = view else {
             return Value::Null;
         };
         let state = &view.state;
@@ -709,12 +780,12 @@ impl Calls {
     fn unconfirmed(&self, params: &Params) -> Answer {
         let mempool = self.node.transactions().mempool();
         let (total, bytes) = mempool.size();
-        let transactions = page(mempool.list(usize::MAX), params)?;
+        let transactions = page(mempool.list(), params)?;
         Ok(json!({
             "n_txs": transactions.len().to_string(),
             "total": total.to_string(),
             "total_bytes": bytes.to_string(),
-            "txs": json::transactions(&transactions),
+            "txs": json::transactions(transactions.iter().map(AsRef::as_ref)),
         }))
     }
 
@@ -756,6 +827,56 @@ impl Calls {
             response["last_block_app_hash"] = json::base64(&header.app_hash).into();
         }
         Ok(json!({"response": response}))
+    }
+}
+
+/// A block with what its transactions did.
+struct Decided {
+    block: Arc<Block>,
+    response: ResponseProcessProposal,
+}
+
+type Proofs = ([u8; 32], Vec<Proof>);
+
+impl Decided {
+    fn proofs(&self, is_proven: bool) -> Option<Proofs> {
+        is_proven.then(|| {
+            let hashes: Vec<_> = self.block.transactions.iter().map(Sha256::digest).collect();
+            proofs(&hashes)
+        })
+    }
+
+    /// A transaction with what it did, and the proof that it is in the block.
+    fn answer(&self, index: u32, proofs: Option<&Proofs>) -> Option<Value> {
+        let at = index as usize;
+        let transaction = self.block.transactions.get(at)?;
+        let result = self.response.tx_results.get(at)?;
+        let mut proof = json!({
+            "root_hash": "",
+            "data": null,
+            "proof": {"total": "0", "index": "0", "leaf_hash": null, "aunts": null},
+        });
+        if let Some((root, found)) = proofs.and_then(|(root, all)| Some((root, all.get(at)?))) {
+            let aunts = found.aunts.iter().map(|aunt| json::base64(aunt));
+            proof = json!({
+                "root_hash": json::hex(root),
+                "data": json::base64(transaction),
+                "proof": {
+                    "total": found.total.to_string(),
+                    "index": found.index.to_string(),
+                    "leaf_hash": json::base64(&found.leaf_hash),
+                    "aunts": aunts.collect::<Vec<_>>(),
+                },
+            });
+        }
+        Some(json!({
+            "hash": json::hex(&Sha256::digest(transaction)),
+            "height": self.block.height().to_string(),
+            "index": index,
+            "tx_result": json::result(result),
+            "tx": json::base64(transaction),
+            "proof": proof,
+        }))
     }
 }
 

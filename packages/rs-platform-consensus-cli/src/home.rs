@@ -8,6 +8,7 @@ use std::time::Duration;
 use platform_consensus::machine::Config;
 use platform_consensus_node::MempoolSettings;
 use platform_consensus_p2p::{NodeAddress, NodeId, PeerSettings};
+use platform_consensus_rpc::RpcSettings;
 use toml::{Table, Value};
 use tracing::warn;
 
@@ -63,8 +64,8 @@ pub struct Home {
     pub peers: PeerSettings,
     /// How long a seed keeps a peer that called.
     pub longest_visit: Option<Duration>,
-    /// Where to answer RPC calls, as `host:port`.
-    pub rpc: Option<String>,
+    /// Where to answer RPC calls, as `host:port`, and the limits there.
+    pub rpc: Option<(String, RpcSettings)>,
     /// How many transactions wait at most.
     pub mempool: MempoolSettings,
     /// Whether to start from a snapshot, and how long to look for one.
@@ -265,6 +266,16 @@ impl Home {
             max_age: i64::try_from(age.as_millis()).map_err(odd)?,
         };
 
+        let rpc = section("rpc");
+        let limits = RpcSettings::default();
+        let check_time = rpc.duration("timeout-broadcast-tx", Duration::from_secs(1))?;
+        let rpc_settings = RpcSettings {
+            max_connections: rpc.number("max-open-connections", limits.max_connections)?,
+            max_listeners: rpc.number("max-subscription-clients", limits.max_listeners)?,
+            max_body: rpc.number("max-body-bytes", limits.max_body)?,
+            check_time: Some(check_time).filter(|time| !time.is_zero()),
+        };
+
         let sync = section("statesync");
         let discovery = sync.duration("discovery-time", Duration::from_secs(15))?;
         let blocks = section("consensus");
@@ -284,7 +295,9 @@ impl Home {
             external: p2p.address("external-address", "")?,
             peers,
             longest_visit: Some(visit).filter(|visit| !visit.is_zero()),
-            rpc: section("rpc").address("laddr", "tcp://127.0.0.1:26657")?,
+            rpc: rpc
+                .address("laddr", "tcp://127.0.0.1:26657")?
+                .map(|address| (address, rpc_settings)),
             mempool,
             state_sync: sync.flag("enable", false)?.then_some(discovery),
             create_empty_blocks: blocks.flag("create-empty-blocks", true)?,
@@ -360,7 +373,9 @@ mod tests {
         assert_eq!(home.data, Path::new("/node/data/engine"));
         assert_eq!(home.listen, "0.0.0.0:26656");
         assert_eq!(home.external.as_deref(), Some("192.0.2.1:26656"));
-        assert_eq!(home.rpc.as_deref(), Some("0.0.0.0:26657"));
+        let (address, limits) = home.rpc.as_ref().expect("it answers calls");
+        assert_eq!(address, "0.0.0.0:26657");
+        assert_eq!(*limits, RpcSettings::default());
         assert_eq!(home.peers.persistent.len(), 1);
         assert_eq!(home.peers.max_connected, 40);
         assert_eq!(home.state_sync, Some(Duration::from_secs(5)));

@@ -193,6 +193,15 @@ impl Query {
     }
 
     /// Whether the events have what the query asks for. No events match nothing.
+    /// Whether something fits only when an attribute has this value.
+    pub(crate) fn asks_for(&self, tag: &str, value: &str) -> bool {
+        self.conditions.iter().any(|condition| {
+            condition.tag == tag
+                && condition.operator == Operator::Equal
+                && condition.argument == Argument::Text(value.to_string())
+        })
+    }
+
     pub(crate) fn matches(&self, events: &[Event]) -> bool {
         !events.is_empty()
             && self

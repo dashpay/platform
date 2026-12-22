@@ -1,5 +1,6 @@
 //! The transactions that wait for a block, by the priority the application gives them.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -332,19 +333,29 @@ impl Mempool {
         (state.waiting.len(), state.bytes)
     }
 
-    /// Up to `most` transactions, in the order blocks take them.
-    pub fn list(&self, most: usize) -> Vec<Vec<u8>> {
-        self.sorted(|_| true).into_iter().take(most).collect()
+    /// All transactions, in the order blocks take them.
+    pub fn list(&self) -> Vec<Arc<Vec<u8>>> {
+        let sorted = self.sorted().into_iter();
+        sorted.map(|(transaction, _)| transaction).collect()
     }
 
-    fn sorted(&self, mut takes: impl FnMut(&Waiting) -> bool) -> Vec<Vec<u8>> {
-        let state = self.state();
-        let mut waiting: Vec<_> = state.waiting.iter().collect();
-        waiting.sort_by_key(|(number, waiting)| (std::cmp::Reverse(waiting.priority), **number));
-        waiting
-            .into_iter()
-            .take_while(|(_, waiting)| takes(waiting))
-            .map(|(_, waiting)| waiting.transaction.to_vec())
+    /// All transactions with their gas, in the order blocks take them. Nobody waits for the
+    /// sorting.
+    fn sorted(&self) -> Vec<(Arc<Vec<u8>>, i64)> {
+        let mut waiting: Vec<_> = {
+            let state = self.state();
+            let waiting = state.waiting.iter();
+            waiting
+                .map(|(number, waiting)| {
+                    let order = (Reverse(waiting.priority), *number);
+                    (order, waiting.transaction.clone(), waiting.gas)
+                })
+                .collect()
+        };
+        waiting.sort_unstable_by_key(|(order, _, _)| *order);
+        let sorted = waiting.into_iter();
+        sorted
+            .map(|(_, transaction, gas)| (transaction, gas))
             .collect()
     }
 
@@ -377,11 +388,15 @@ impl Mempool {
 impl Transactions for Mempool {
     fn take(&mut self, max_bytes: i64, max_gas: i64) -> Vec<Vec<u8>> {
         let (mut bytes, mut gas) = (0_i64, 0_i64);
-        self.sorted(|waiting| {
-            bytes = bytes.saturating_add(encoded_size(&waiting.transaction));
-            gas = gas.saturating_add(waiting.gas);
-            (max_bytes < 0 || bytes <= max_bytes) && (max_gas < 0 || gas <= max_gas)
-        })
+        let taken = self
+            .sorted()
+            .into_iter()
+            .take_while(|(transaction, wanted)| {
+                bytes = bytes.saturating_add(encoded_size(transaction));
+                gas = gas.saturating_add(*wanted);
+                (max_bytes < 0 || bytes <= max_bytes) && (max_gas < 0 || gas <= max_gas)
+            });
+        taken.map(|(transaction, _)| transaction.to_vec()).collect()
     }
 
     fn remove(&mut self, transaction: &[u8]) {
@@ -439,6 +454,11 @@ mod tests {
         mempool.insert(transaction.to_vec(), None, answer(priority), 0)
     }
 
+    fn list(mempool: &Mempool) -> Vec<Vec<u8>> {
+        let list = mempool.list().into_iter();
+        list.map(|transaction| transaction.to_vec()).collect()
+    }
+
     #[test]
     fn should_give_blocks_the_most_important_transactions() {
         let mut mempool = mempool(MempoolSettings::default());
@@ -471,7 +491,7 @@ mod tests {
         assert!(add(&mempool, b"b", 1));
         assert!(!add(&mempool, b"c", 1), "it is no better");
         assert!(add(&mempool, b"d", 2));
-        assert_eq!(mempool.list(9), [b"a", b"d"]);
+        assert_eq!(list(&mempool), [b"a", b"d"]);
         // The ones that had to go may come again.
         assert_eq!(mempool.admit(b"b", None), Admission::Check);
     }
@@ -516,7 +536,7 @@ mod tests {
         assert!(add(&mempool, b"a", 0));
         assert!(add(&mempool, b"b", 0));
         mempool.checked_again(b"a", refusal().expect("an answer"));
-        assert_eq!(mempool.list(9), [b"b"]);
+        assert_eq!(list(&mempool), [b"b"]);
         mempool.decided(3, &[], &[]);
         mempool.expire(1000);
         assert_eq!(mempool.size(), (1, 1));

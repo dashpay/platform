@@ -156,7 +156,29 @@ enum Wanted {
     Chunk(Vec<u8>),
 }
 
+impl Wanted {
+    /// Whether a message without the ID of a request can be the answer to this.
+    fn is_met_by(&self, body: &Sum) -> bool {
+        match (self, body) {
+            (Self::Header(wanted), Sum::LightBlockResponse(LightBlockResponse { light_block })) => {
+                let signed = light_block
+                    .as_ref()
+                    .map(|light| light.signed_header.as_ref());
+                let header = signed.map(|signed| signed.and_then(|signed| signed.header.as_ref()));
+                header.is_none_or(|header| header.is_some_and(|header| header.height == *wanted))
+            }
+            (Self::Params(wanted), Sum::ParamsResponse(response)) => {
+                response.height == wanted.unsigned_abs()
+            }
+            (Self::Chunk(wanted), Sum::ChunkResponse(response)) => response.chunk_id == *wanted,
+            _ => false,
+        }
+    }
+}
+
 struct Asked {
+    /// The ID of the request.
+    id: String,
     peer: u64,
     wanted: Wanted,
     deadline: Instant,
@@ -176,8 +198,8 @@ struct Mailbox<'a> {
     peers: BTreeMap<u64, Peer>,
     /// The snapshots, and who has them.
     offers: BTreeMap<Offer, BTreeSet<u64>>,
-    /// The open requests, by their IDs. Nothing else is kept of what peers send.
-    asked: BTreeMap<String, Asked>,
+    /// The open requests, in order. Nothing else is kept of what peers send.
+    asked: Vec<Asked>,
     answers: VecDeque<Answer>,
     /// The requests in a row that a peer did not answer.
     missed: BTreeMap<u64, usize>,
@@ -192,19 +214,16 @@ impl Mailbox<'_> {
                 return Ok(Some(answer));
             }
             let now = Instant::now();
-            let first = self
-                .asked
-                .iter()
-                .min_by_key(|(_, asked)| asked.deadline)
-                .map(|(id, asked)| (id.clone(), asked.deadline));
-            if let Some((id, _)) = first.as_ref().filter(|(_, deadline)| *deadline <= now) {
-                self.miss(id);
+            // They all have the same time to answer, so the first one is the next that is late.
+            let first = self.asked.first().map(|asked| asked.deadline);
+            if first.is_some_and(|deadline| deadline <= now) {
+                self.miss();
                 continue;
             }
             if until <= now {
                 return Ok(None);
             }
-            let deadline = first.map_or(until, |(_, deadline)| deadline.min(until));
+            let deadline = first.map_or(until, |deadline| deadline.min(until));
             match timeout_at(deadline, self.events.recv()).await {
                 Err(_) => {}
                 Ok(None) => return Err(halt("the router is gone")),
@@ -232,19 +251,23 @@ impl Mailbox<'_> {
                     self.take_offer(number, response);
                     return;
                 }
-                let id = message.response_id.unwrap_or_default();
-                if self.asked.get(&id).is_none_or(|asked| asked.peer != number) {
-                    // An answer can be too late.
-                    return;
-                }
-                if let Some(Asked { wanted, .. }) = self.asked.remove(&id) {
-                    self.missed.remove(&number);
-                    self.answers.push_back(Answer {
-                        peer: number,
-                        wanted,
-                        body: Some(message.body),
-                    });
-                }
+                // Tenderdash does not name the request, but answers in order.
+                let position = self.asked.iter().position(|asked| {
+                    asked.peer == number
+                        && match &message.response_id {
+                            Some(id) => asked.id == *id,
+                            None => asked.wanted.is_met_by(&message.body),
+                        }
+                });
+                // An answer can be too late.
+                let Some(position) = position else { return };
+                let Asked { wanted, .. } = self.asked.remove(position);
+                self.missed.remove(&number);
+                self.answers.push_back(Answer {
+                    peer: number,
+                    wanted,
+                    body: Some(message.body),
+                });
             }
         }
     }
@@ -275,11 +298,9 @@ impl Mailbox<'_> {
         peer.try_send(SNAPSHOT_CHANNEL, request);
     }
 
-    /// Gives up on a request. A peer that answers nothing has to connect anew.
-    fn miss(&mut self, id: &str) {
-        let Some(Asked { peer, wanted, .. }) = self.asked.remove(id) else {
-            return;
-        };
+    /// Gives up on the first request. A peer that answers nothing has to connect anew.
+    fn miss(&mut self) {
+        let Asked { peer, wanted, .. } = self.asked.remove(0);
         self.answers.push_back(Answer {
             peer,
             wanted,
@@ -302,8 +323,7 @@ impl Mailbox<'_> {
             peers.remove(&peer);
             !peers.is_empty()
         });
-        let theirs = self.asked.extract_if(.., |_, asked| asked.peer == peer);
-        for (_, asked) in theirs {
+        for asked in self.asked.extract_if(.., |asked| asked.peer == peer) {
             self.answers.push_back(Answer {
                 peer,
                 wanted: asked.wanted,
@@ -328,18 +348,18 @@ impl Mailbox<'_> {
             .get(&peer)
             .is_some_and(|peer| peer.try_send(channel, letter) == Sent::Queued);
         if is_sent {
-            let asked = Asked {
+            self.asked.push(Asked {
+                id,
                 peer,
                 wanted,
                 deadline: Instant::now() + self.answer_time,
-            };
-            self.asked.insert(id, asked);
+            });
         }
         is_sent
     }
 
     fn count(&self, peer: u64) -> usize {
-        let theirs = self.asked.values().filter(|asked| asked.peer == peer);
+        let theirs = self.asked.iter().filter(|asked| asked.peer == peer);
         theirs.count()
     }
 
@@ -383,7 +403,7 @@ impl<'a> StateSync<'a> {
                 answer_time: settings.answer_time,
                 peers: BTreeMap::new(),
                 offers: BTreeMap::new(),
-                asked: BTreeMap::new(),
+                asked: Vec::new(),
                 answers: VecDeque::new(),
                 missed: BTreeMap::new(),
                 turn: 0,
@@ -699,12 +719,7 @@ impl<'a> StateSync<'a> {
             while self.mailbox.asked.len() < self.settings.fetchers.max(1) {
                 let Some(id) = wanted.pop_front() else { break };
                 let wants = Wanted::Chunk(id.clone());
-                if self
-                    .mailbox
-                    .asked
-                    .values()
-                    .any(|asked| asked.wanted == wants)
-                {
+                if self.mailbox.asked.iter().any(|asked| asked.wanted == wants) {
                     continue;
                 }
                 let count = attempts.entry(id.clone()).or_default();

@@ -142,7 +142,7 @@ pub async fn run(
         rpc_address: home
             .rpc
             .as_ref()
-            .map(|address| format!("tcp://{address}"))
+            .map(|(address, _)| format!("tcp://{address}"))
             .unwrap_or_default(),
     };
     let listener = TcpListener::bind(&home.listen).await?;
@@ -198,8 +198,9 @@ pub async fn run(
         Some(listener),
     )?;
     let server = match &home.rpc {
-        Some(address) => {
+        Some((address, settings)) => {
             let parts = RpcParts {
+                settings: settings.clone(),
                 node: handle.clone(),
                 genesis,
                 app: AppVersion {

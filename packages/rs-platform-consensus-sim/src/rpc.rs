@@ -14,7 +14,7 @@ use platform_consensus_node::{
     NoSnapshots, RuntimeParts,
 };
 use platform_consensus_p2p::{NodeInfo, NodeKey, RouterSettings, P2P_VERSION};
-use platform_consensus_rpc::{serve, AppVersion, RpcParts};
+use platform_consensus_rpc::{serve, AppVersion, RpcParts, RpcSettings};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
@@ -88,6 +88,7 @@ pub async fn serve_recorded(
     )?;
     let server = serve(
         RpcParts {
+            settings: RpcSettings::default(),
             node,
             // The records do not tell which height of Dash Core the file named.
             genesis: Genesis {
