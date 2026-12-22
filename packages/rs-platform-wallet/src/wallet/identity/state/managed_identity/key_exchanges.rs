@@ -102,7 +102,7 @@ pub struct StoredKeyExchange {
     pub initiator_id: Identifier,
     /// The identity the entry is for.
     pub recipient_id: Identifier,
-    /// The initiator's `ML_DSA_65_ECDSA_P384` key that signed it.
+    /// The initiator's `ECDSA_P384` key that signed it.
     pub initiator_key_id: KeyID,
     /// The recipient's `ML_KEM_768_ECDH_P384` key the secret was encapsulated to.
     pub recipient_key_id: KeyID,

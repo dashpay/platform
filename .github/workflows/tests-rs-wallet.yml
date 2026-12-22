@@ -6,8 +6,9 @@
 # Rust workspace). Fork PRs and push/schedule runs always take the full
 # `tests-rs-workspace.yml` path. In the wallet case this workflow runs in
 # place of the full one, compiling and testing only the wallet crates plus
-# their in-workspace dependents (`rs-unified-sdk-ffi`, `rs-unified-sdk-jni`) instead of the
-# whole workspace.
+# their in-workspace dependents (`rs-unified-sdk-ffi`, `rs-unified-sdk-jni`, and
+# `platform-wallet-admission-tests`, which holds the wallet's fee reserve to Drive's check
+# and so builds Drive) instead of the whole workspace.
 #
 # Safety: nothing in the workspace depends on the wallet crates except
 # those dependents — an invariant enforced by the "Verify wallet
@@ -223,7 +224,8 @@ jobs:
           echo "No immutable/append_only structure violations found"
 
       # Scoped clippy over the wallet crates plus their in-workspace
-      # dependents (`rs-unified-sdk-ffi`, `rs-unified-sdk-jni`) — this preserves
+      # dependents (`rs-unified-sdk-ffi`, `rs-unified-sdk-jni`,
+      # `platform-wallet-admission-tests`) — this preserves
       # the downstream compile check the full `clippy --workspace` would
       # otherwise provide.
       - name: Clippy lints (wallet crates + dependents)
@@ -234,6 +236,7 @@ jobs:
             --package platform-wallet-ffi \
             --package rs-unified-sdk-ffi \
             --package rs-unified-sdk-jni \
+            --package platform-wallet-admission-tests \
             --all-targets \
             --all-features \
             --locked \
@@ -255,6 +258,7 @@ jobs:
             --package platform-wallet \
             --package platform-wallet-storage \
             --package platform-wallet-ffi \
+            --package platform-wallet-admission-tests \
             --all-features \
             --locked \
             --no-tests fail \

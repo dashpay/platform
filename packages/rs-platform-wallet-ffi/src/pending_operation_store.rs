@@ -93,7 +93,12 @@ pub type PendingOperationSinkFn =
 /// fails, or at the end of `platform_wallet_pending_operation_store_check`.
 /// A table Rust could not read (`struct_size` too short, or options it
 /// refused before the table) is never released. The host cannot tell the
-/// two refusals apart, so it never releases a context it passed here.
+/// two refusals apart, so it never releases a context it passed here with
+/// a `release_fn`.
+///
+/// A context passed with no `release_fn` stays the host's. Rust refuses
+/// the table, calls nothing with the context and keeps no copy of it: the
+/// host gave Rust no way to release it, so the host releases it itself.
 ///
 /// `context` must stay valid until `release_fn` is called, which can be
 /// after the manager is destroyed: a worker that missed its join budget, or
@@ -474,7 +479,11 @@ pub(crate) unsafe fn host_rows(
 ///
 /// # Safety
 /// `callbacks` must point to a live table whose `struct_size` honestly
-/// describes its allocation, and whose `context` is valid for the call.
+/// describes its allocation, and whose `context` is valid until its
+/// `release_fn` is called, which is before this call returns. The table is
+/// owned as one passed to a manager is
+/// ([`PendingOperationStoreCallbacksFFI`]): a context with no `release_fn`
+/// is refused here too and stays the host's.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_pending_operation_store_check(
     callbacks: *const PendingOperationStoreCallbacksFFI,

@@ -341,9 +341,92 @@ pub fn compute_private_document_create_from_shielded_pool_fee(
     }
 }
 
+/// The fee of a `PrivateDocumentCreateFromShieldedPool` of version 1 (protocol version 16),
+/// which appends to one or several stores under one bundle: the bundle's
+/// [`compute_minimum_shielded_fee`] once, plus what each target's entries pay in a transition
+/// of their own ([`compute_private_document_create_from_shielded_pool_fee`]). For one target
+/// the two functions give the same fee.
+///
+/// The bundle's value balance must equal this, plus the archive fee where one is charged.
+/// It depends only on the action count and on each target's entry count and entry size, so a
+/// wallet computes it before building the bundle.
+///
+/// # Parameters
+/// - `num_actions`: number of Orchard actions in the bundle
+/// - `targets`: for each target, how many entries it appends and the bytes each takes, the
+///   type's `entrySize`
+/// - `platform_version`: protocol version (determines the formula version and fee constants)
+pub fn compute_private_document_create_targets_fee(
+    num_actions: usize,
+    targets: &[(usize, u32)],
+    platform_version: &PlatformVersion,
+) -> Result<Credits, ProtocolError> {
+    match platform_version.dpp.methods.compute_minimum_shielded_fee {
+        0 => v0::compute_private_document_create_targets_fee_v0(
+            num_actions,
+            targets,
+            platform_version,
+        ),
+        version => Err(ProtocolError::UnknownVersionMismatch {
+            method: "compute_private_document_create_targets_fee".to_string(),
+            known_versions: vec![0],
+            received: version,
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One bundle pays its base fee once, and each target's entries pay what they pay alone:
+    /// one target costs what version 0 costs, and two targets cost two transitions less one
+    /// base fee, the saving of sending them together.
+    #[test]
+    fn should_price_several_targets_as_one_bundle_and_each_targets_entries() {
+        let platform_version = PlatformVersion::latest();
+        let base = compute_minimum_shielded_fee(2, platform_version).expect("base fee");
+        let alone = |entry_count, entry_size| {
+            compute_private_document_create_from_shielded_pool_fee(
+                2,
+                entry_count,
+                entry_size,
+                platform_version,
+            )
+            .expect("fee of one target")
+        };
+        assert_eq!(
+            compute_private_document_create_targets_fee(2, &[(1, 1371)], platform_version)
+                .expect("fee"),
+            alone(1, 1371)
+        );
+        assert_eq!(
+            compute_private_document_create_targets_fee(2, &[(3, 585)], platform_version)
+                .expect("fee"),
+            alone(3, 585)
+        );
+        // A key exchange and the first contact request under it
+        let together = compute_private_document_create_targets_fee(
+            2,
+            &[(1, 1371), (1, 784)],
+            platform_version,
+        )
+        .expect("fee");
+        assert_eq!(together, alone(1, 1371) + alone(1, 784) - base);
+        assert_eq!(base, 114_140_000);
+        assert_eq!(together, 194_940_600);
+        // No target: the bundle alone
+        assert_eq!(
+            compute_private_document_create_targets_fee(2, &[], platform_version).expect("fee"),
+            base
+        );
+        assert!(compute_private_document_create_targets_fee(
+            2,
+            &[(usize::MAX, u32::MAX)],
+            platform_version
+        )
+        .is_err());
+    }
 
     #[test]
     fn should_price_each_private_document_entry_at_its_bytes_and_the_flat_entry_fee() {

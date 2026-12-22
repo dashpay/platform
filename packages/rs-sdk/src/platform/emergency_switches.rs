@@ -241,6 +241,12 @@ impl LastSwitchesRead {
         }
     }
 
+    /// The snapshot held: the one of the latest block read so far.
+    fn latest(&self) -> Option<EmergencySwitchSnapshot> {
+        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.as_ref().map(|(snapshot, _)| snapshot.clone())
+    }
+
     /// The key types stopped now, by the snapshot held. The chain's time now is taken as the
     /// block time of the snapshot plus the time passed since it was read, on a monotonic
     /// clock, so a pause ends here without another read, whatever the wall clock says.
@@ -368,6 +374,23 @@ impl Sdk {
         let snapshot = EmergencySwitchSnapshot::new(statuses, &metadata)?;
         self.last_switches_read.keep(snapshot.clone());
         Ok(snapshot)
+    }
+
+    /// Where every emergency switch stands, by the latest block this SDK has read them at:
+    /// reads them now ([`Self::emergency_switch_snapshot`]) and answers with the snapshot of
+    /// the latest block among this read and every earlier one, by this SDK or a clone of it.
+    /// A node may serve a read from a block before one this SDK has already seen, and what a
+    /// switch latched in the later block (off, or a pause tier fired) still stands: a caller
+    /// that must not act on older evidence than it has reads the switches this way.
+    pub(crate) async fn latest_emergency_switch_snapshot(
+        &self,
+    ) -> Result<EmergencySwitchSnapshot, Error> {
+        let read = self.emergency_switch_snapshot().await?;
+        Ok(self
+            .last_switches_read
+            .latest()
+            .filter(|kept| kept.block_height() > read.block_height())
+            .unwrap_or(read))
     }
 
     /// The identity key types an emergency switch stops now, as far as this SDK knows, for

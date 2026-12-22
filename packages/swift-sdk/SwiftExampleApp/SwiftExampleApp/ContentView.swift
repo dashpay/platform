@@ -148,7 +148,12 @@ struct ContentView: View {
                 // document-create flow). Isolating the volatile observation
                 // in this leaf keeps the tab content stable; only the
                 // overlay re-renders on progress.
-                GlobalSyncIndicatorOverlay(isSyncTab: selectedTab.wrappedValue == .sync)
+                VStack(spacing: 0) {
+                    GlobalSyncIndicatorOverlay(isSyncTab: selectedTab.wrappedValue == .sync)
+                    // A settled pending operation is announced on every
+                    // screen; a leaf for the same reason as the indicator.
+                    ResolvedPendingOperationBanner()
+                }
             }
             .onAppear { checkForOrphanMnemonic() }
             .onChange(of: persistentWallets.count) { _, _ in
