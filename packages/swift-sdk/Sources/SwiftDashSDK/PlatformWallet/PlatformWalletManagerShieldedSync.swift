@@ -1431,9 +1431,32 @@ extension PlatformWalletManager {
     /// wallet policy rather than globally optimized over later balances. A
     /// fragmented/no-capacity account returns `canShield == false` with
     /// meaningful numeric fields and a reason; it is not thrown as an error.
+    ///
+    /// From protocol version 16 the transition's bytes are paid for, and
+    /// `feeReserveCredits` includes their archive fee.
+    /// [`shieldedShieldPreflightWithP2pqkh`] also counts the wallet's own
+    /// P2PQKH addresses.
     public func shieldedShieldPreflight(
         walletId: Data,
         paymentAccount: UInt32 = 0
+    ) async throws -> ShieldedShieldPreflight {
+        try await shieldPreflight(
+            "shieldedShieldPreflight", walletId: walletId, paymentAccount: paymentAccount,
+            export: platform_wallet_manager_shielded_shield_preflight)
+    }
+
+    /// A shield preflight export: both have this shape.
+    typealias ShieldPreflightExport = @Sendable (
+        Handle, UnsafePointer<UInt8>?, UInt32, UnsafeMutablePointer<ShieldedShieldPreflightFFI>?
+    ) -> PlatformWalletFFIResult
+
+    /// Body of both shield preflights: run `export` admitted as `operation`
+    /// and convert what it wrote.
+    func shieldPreflight(
+        _ operation: String,
+        walletId: Data,
+        paymentAccount: UInt32,
+        export: @escaping ShieldPreflightExport
     ) async throws -> ShieldedShieldPreflight {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle(
@@ -1448,7 +1471,7 @@ extension PlatformWalletManager {
 
         // Admitted through the detached call and the result delivery, like
         // `shieldedShieldFromIdentityToRecipient`.
-        try admitNativeOp("shieldedShieldPreflight")
+        try admitNativeOp(operation)
         defer { finishNativeOp() }
         let handle = self.handle
         return try await Task.detached(priority: .userInitiated) {
@@ -1469,12 +1492,7 @@ extension PlatformWalletManager {
                     )
                 }
                 return PlatformWalletResult(
-                    platform_wallet_manager_shielded_shield_preflight(
-                        handle,
-                        walletIdPointer,
-                        paymentAccount,
-                        &out
-                    )
+                    export(handle, walletIdPointer, paymentAccount, &out)
                 )
             }
             try result.throwIfError()
@@ -1494,7 +1512,7 @@ extension PlatformWalletManager {
     /// account on `walletId` into the bound shielded sub-wallet's
     /// pool. Inputs are auto-selected from the account's addresses
     /// in lexicographic Platform-address order until they cover `amount` plus
-    /// a conservative on-chain fee buffer; the actual fee is
+    /// the fee reserve [`shieldedShieldPreflight`] reports; the actual fee is
     /// deducted from input 0 by the network via the shield
     /// transition's fee strategy.
     ///

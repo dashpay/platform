@@ -10,6 +10,8 @@ mod funding;
 #[cfg(feature = "shielded")]
 mod private_payments;
 #[cfg(feature = "shielded")]
+mod shield_from_p2pqkh;
+#[cfg(feature = "shielded")]
 mod spending;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -51,9 +53,13 @@ use super::persister::WalletPersister;
 use super::platform_addresses::merge_platform_payment_candidate_addresses;
 use super::platform_addresses::PlatformAddressWallet;
 #[cfg(feature = "shielded")]
+use super::platform_addresses::DEFAULT_P2PQKH_KEY_TYPE;
+#[cfg(feature = "shielded")]
 use super::shielded::note_selection::ensure_positive_amount;
 #[cfg(feature = "shielded")]
-use super::shielded::operations::{shield_fee_reserve_credits, shield_fee_reserve_for_inputs};
+use super::shielded::operations::{
+    shield_fee_reserve_credits, shield_fee_reserve_for_inputs, shield_size_budget_for_inputs,
+};
 use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::{
     ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
@@ -74,10 +80,14 @@ use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
+#[cfg(feature = "shielded")]
+use dpp::identity::KeyType;
 use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::prelude::Identifier;
 #[cfg(feature = "shielded")]
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
+#[cfg(feature = "shielded")]
+use dpp::state_transition::validate_state_transition_size;
 #[cfg(feature = "shielded")]
 use dpp::version::PlatformVersion;
 #[cfg(feature = "shielded")]
@@ -168,6 +178,71 @@ pub struct ShieldedShieldPreflight {
     pub reason: Option<String>,
 }
 
+/// Which addresses of a payment account a shield chooses its inputs among.
+#[cfg(feature = "shielded")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShieldInputKinds {
+    /// The `P2pkh` addresses alone: what a shield signed by a host signer spends.
+    P2pkhOnly,
+    /// The `P2pkh` addresses and the `P2pqkh` ones the wallet holds with proven credits:
+    /// what a shield that also signs with keys derived from the wallet's seed spends.
+    WithHeldP2pqkh,
+}
+
+/// The bytes a shield is budgeted at, which grow by a fixed amount per input of a kind while
+/// the input count fits one byte. Only measured when a post-quantum address is a candidate:
+/// `P2pkh` inputs reach the input cap long before the largest transition a node takes.
+#[cfg(feature = "shielded")]
+struct ShieldSizeBudget {
+    without_inputs: u64,
+    per_p2pkh: u64,
+    /// By the key type the wallet derived the address with.
+    per_p2pqkh: Vec<(KeyType, u64)>,
+    key_types: BTreeMap<PlatformAddress, KeyType>,
+}
+
+#[cfg(feature = "shielded")]
+impl ShieldSizeBudget {
+    /// `key_types` holds the key type of each `P2pqkh` candidate; one it does not name counts
+    /// with the type the wallet derives by default.
+    fn measure(key_types: &BTreeMap<PlatformAddress, KeyType>) -> WalletResult<Self> {
+        let without_inputs = shield_size_budget_for_inputs([])?;
+        let per =
+            |address, key_type| -> WalletResult<u64> {
+                Ok(shield_size_budget_for_inputs([(address, key_type)])?
+                    .saturating_sub(without_inputs))
+            };
+        let mut per_p2pqkh = Vec::new();
+        for key_type in key_types.values().copied().chain([DEFAULT_P2PQKH_KEY_TYPE]) {
+            if per_p2pqkh.iter().all(|(measured, _)| *measured != key_type) {
+                let size = per(PlatformAddress::P2pqkh([0; 32]), key_type)?;
+                per_p2pqkh.push((key_type, size));
+            }
+        }
+        Ok(Self {
+            without_inputs,
+            per_p2pkh: per(PlatformAddress::P2pkh([0; 20]), DEFAULT_P2PQKH_KEY_TYPE)?,
+            per_p2pqkh,
+            key_types: key_types.clone(),
+        })
+    }
+
+    fn of(&self, address: &PlatformAddress) -> u64 {
+        if !matches!(address, PlatformAddress::P2pqkh(_)) {
+            return self.per_p2pkh;
+        }
+        let key_type = self
+            .key_types
+            .get(address)
+            .copied()
+            .unwrap_or(DEFAULT_P2PQKH_KEY_TYPE);
+        self.per_p2pqkh
+            .iter()
+            .find(|(measured, _)| *measured == key_type)
+            .map_or(u64::MAX, |(_, size)| *size)
+    }
+}
+
 #[cfg(feature = "shielded")]
 #[derive(Debug, Clone)]
 struct ShieldedShieldInputPlan {
@@ -247,9 +322,21 @@ fn checked_credit_sum<'a>(
     })
 }
 
-#[cfg(feature = "shielded")]
+/// The plan over candidates whose `P2pqkh` addresses are of the default key type.
+#[cfg(all(test, feature = "shielded"))]
 fn plan_shield_inputs(
+    candidates: Vec<(PlatformAddress, Credits)>,
+    platform_version: &PlatformVersion,
+) -> Result<ShieldedShieldInputPlan, PlatformWalletError> {
+    plan_shield_inputs_of_key_types(candidates, &BTreeMap::new(), platform_version)
+}
+
+/// [`plan_shield_inputs`] where `p2pqkh_key_types` names the key type of `P2pqkh` candidates,
+/// which decides how many of them one transition holds.
+#[cfg(feature = "shielded")]
+fn plan_shield_inputs_of_key_types(
     mut candidates: Vec<(PlatformAddress, Credits)>,
+    p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
     platform_version: &PlatformVersion,
 ) -> Result<ShieldedShieldInputPlan, PlatformWalletError> {
     candidates.sort_by_key(|(address, _)| *address);
@@ -263,6 +350,23 @@ fn plan_shield_inputs(
     // counts stay one byte, so each input adds its single-input quote less
     // the common bundle. Measure each witness shape only once.
     let bundle = shield_fee_reserve_for_inputs([], platform_version)?;
+    // A post-quantum witness is kilobytes: a few of them reach the largest transition a node
+    // takes before the input cap does.
+    let size_budget = candidates
+        .iter()
+        .any(|(address, _)| matches!(address, PlatformAddress::P2pqkh(_)))
+        .then(|| ShieldSizeBudget::measure(p2pqkh_key_types))
+        .transpose()?;
+    let size_with = |size: u64, address: &PlatformAddress| {
+        size_budget
+            .as_ref()
+            .map_or(0, |budget| size.saturating_add(budget.of(address)))
+    };
+    let fits = |size: u64| validate_state_transition_size(size, platform_version).is_ok();
+    let size_without_inputs = size_budget
+        .as_ref()
+        .map_or(0, |budget| budget.without_inputs);
+    let mut size = size_without_inputs;
     let mut pq_single = None;
     let mut fee_reserve = single_reserve;
     let mut usable_candidates = Vec::new();
@@ -271,6 +375,10 @@ fn plan_shield_inputs(
             break;
         }
         if !usable_candidates.is_empty() && balance < min_input_amount {
+            continue;
+        }
+        let size_alone = size_with(size_without_inputs, &address);
+        if !fits(size_alone) {
             continue;
         }
         let single = match (address, pq_single) {
@@ -289,18 +397,24 @@ fn plan_shield_inputs(
             fee_reserve = single;
             if balance > fee_reserve {
                 usable_candidates.push((address, balance));
+                size = size_alone;
             }
             continue;
         }
+        let size_joined = size_with(size, &address);
         let reserve = single
             .checked_sub(bundle)
             .and_then(|extra| fee_reserve.checked_add(extra))
             .ok_or(PlatformWalletError::InputSumOverflow)?;
         // An extra witness must pay for itself and the fee payer must
         // still have a positive claim after reserving the entire fee.
-        if balance > reserve.saturating_sub(fee_reserve) && usable_candidates[0].1 > reserve {
+        if balance > reserve.saturating_sub(fee_reserve)
+            && usable_candidates[0].1 > reserve
+            && fits(size_joined)
+        {
             usable_candidates.push((address, balance));
             fee_reserve = reserve;
+            size = size_joined;
         } else if usable_candidates[0].1 <= reserve {
             // A barely viable first address must not hide a larger payer.
             let current = checked_credit_sum(usable_candidates.iter().map(|(_, b)| b))?;
@@ -308,6 +422,7 @@ fn plan_shield_inputs(
                 usable_candidates.clear();
                 usable_candidates.push((address, balance));
                 fee_reserve = single;
+                size = size_alone;
             }
         }
     }

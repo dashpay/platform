@@ -106,7 +106,7 @@ use dpp::tokens::calculate_token_id;
 use dpp::version::PlatformVersion;
 use dpp::withdrawal::Pooling;
 use dpp::ProtocolError;
-use grovedb_commitment_tree::{Anchor, PaymentAddress};
+use grovedb_commitment_tree::{Anchor, PaymentAddress, Proof};
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, trace, warn};
@@ -161,20 +161,37 @@ fn shield_archive_reserve(
     if platform_version.dpp.methods.archive_fee.is_none() {
         return Ok(0);
     }
-    let inputs: BTreeMap<_, _> = addresses
+    let largest_witnesses = addresses
         .into_iter()
-        .map(|address| (address, (AddressNonce::MAX, Credits::MAX)))
-        .collect();
-    let input_witnesses = inputs
+        .map(|address| (address, KeyType::SLH_DSA_SHA2_128S));
+    shielded_transition_archive_fee(
+        &shield_template(largest_witnesses)?.into(),
+        StateTransitionForm::Legacy,
+        platform_version,
+    )
+    .map_err(PlatformWalletError::shielded_build)
+}
+
+/// A shield from `addresses` with the largest value in every field, for every input the full
+/// witness of the key type given with it (which a `P2pkh` address ignores), and no proof:
+/// what the fee reserve and the size of a shield are budgeted from before anything is signed.
+fn shield_template(
+    addresses: impl IntoIterator<Item = (PlatformAddress, KeyType)>,
+) -> WalletResult<ShieldTransitionV0> {
+    let key_types: BTreeMap<_, _> = addresses.into_iter().collect();
+    let inputs: BTreeMap<_, _> = key_types
         .keys()
-        .map(|address| {
-            AddressWitness::unsigned_placeholder(address, Some(KeyType::SLH_DSA_SHA2_128S))
-                .ok_or_else(|| {
-                    PlatformWalletError::ShieldedBuildError("unknown shield witness size".into())
-                })
+        .map(|address| (*address, (AddressNonce::MAX, Credits::MAX)))
+        .collect();
+    let input_witnesses = key_types
+        .iter()
+        .map(|(address, key_type)| {
+            AddressWitness::unsigned_placeholder(address, Some(*key_type)).ok_or_else(|| {
+                PlatformWalletError::ShieldedBuildError("unknown shield witness size".into())
+            })
         })
         .collect::<WalletResult<_>>()?;
-    let template = ShieldTransitionV0 {
+    Ok(ShieldTransitionV0 {
         inputs,
         actions: vec![note_selection::largest_action(); SHIELD_NUM_ACTIONS],
         amount: Credits::MAX,
@@ -184,13 +201,23 @@ fn shield_archive_reserve(
         fee_strategy: vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
         user_fee_increase: 0,
         input_witnesses,
-    };
-    shielded_transition_archive_fee(
-        &template.into(),
-        StateTransitionForm::Legacy,
-        platform_version,
-    )
-    .map_err(PlatformWalletError::shielded_build)
+    })
+}
+
+/// The most bytes a signed shield from `addresses` serializes to, with its proof and, for
+/// every input, the full witness of the key type given with it: what a plan holds against the
+/// largest transition a node takes. Unlike the fee reserve, which budgets the largest
+/// post-quantum witness, this takes the key type the wallet derived the address with: the
+/// reserve may be generous, while a shield planned too small leaves credits behind.
+pub(crate) fn shield_size_budget_for_inputs(
+    addresses: impl IntoIterator<Item = (PlatformAddress, KeyType)>,
+) -> WalletResult<u64> {
+    let mut template = shield_template(addresses)?;
+    template.proof = vec![0; Proof::expected_proof_size(SHIELD_NUM_ACTIONS)];
+    StateTransition::from(template)
+        .serialize_to_bytes()
+        .map(|bytes| bytes.len() as u64)
+        .map_err(PlatformWalletError::shielded_build)
 }
 
 fn signed_shield_fee(

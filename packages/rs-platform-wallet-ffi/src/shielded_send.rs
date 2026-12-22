@@ -44,6 +44,7 @@
 
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_void};
+use std::sync::Arc;
 
 use dpp::address_funds::{OrchardAddress, PlatformAddress};
 use dpp::prelude::Identifier;
@@ -61,11 +62,15 @@ use platform_wallet::wallet::shielded::{
     CachedOrchardProver, ShieldedTokenPurchaseAvailability, ShieldedTokenPurchaseOutcome,
     ShieldedTokenSpendOutcome, TokenPoolSpendKind,
 };
-use platform_wallet::{panicked_payment_class, PaymentDelivery, PlatformWalletError};
+use platform_wallet::{
+    panicked_payment_class, PaymentDelivery, PlatformWallet, PlatformWalletError,
+};
 use rs_sdk_ffi::{
     MnemonicResolverCoreSigner, MnemonicResolverHandle, SignerHandle, VTableSigner,
     DASH_SDK_SIGNER_ERR_KEY_UNAVAILABLE_PREFIX,
 };
+
+use zeroize::Zeroizing;
 
 use crate::asset_lock::fee_ceiling;
 use crate::asset_lock::{observer_ref, AssetLockBuiltCallback, AssetLockBuiltFn};
@@ -1742,10 +1747,19 @@ fn map_identity_create_result(
 /// not globally optimized over later balances. No DAPI request, signing, proof
 /// construction, or broadcast is performed.
 ///
+/// That is the plan while no archive fee is charged. From protocol version 16
+/// the transition's bytes are paid for, so the plan is the one
+/// [`platform_wallet_manager_shielded_shield_preflight_with_p2pqkh`] describes,
+/// over the P2PKH addresses alone, and `fee_reserve_credits` includes the
+/// archive fee.
+///
 /// A normal no-capacity result writes all numeric fields (including the total
 /// account balance and zero usable/max capacity), returns `Success`, and carries
 /// an advisory reason in the result message. Bad handles, missing wallets or
-/// accounts, and arithmetic overflow remain FFI errors with `out` untouched.
+/// accounts, and arithmetic overflow remain FFI errors with `out` untouched,
+/// and so does a call from a thread of the wallet's runtime (a sync or
+/// persistence callback), refused with `ErrorWalletOperation`: call it after
+/// the callback has returned.
 ///
 /// # Safety
 /// - `wallet_id_bytes` must point to 32 readable bytes.
@@ -1757,8 +1771,70 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_preflight(
     payment_account: u32,
     out: *mut ShieldedShieldPreflightFFI,
 ) -> PlatformWalletFFIResult {
+    shield_preflight(handle, wallet_id_bytes, payment_account, false, out)
+}
+
+/// Preflight the shield
+/// [`platform_wallet_manager_shielded_shield_with_mnemonic_resolver`] and
+/// [`platform_wallet_manager_shielded_shield_to_recipient_with_mnemonic_resolver`]
+/// make: [`platform_wallet_manager_shielded_shield_preflight`] with the
+/// account's P2PQKH addresses counted as well as its P2PKH ones.
+///
+/// A P2PQKH address counts with the balance Platform last proved for it; one
+/// the wallet holds no proven balance for counts for nothing, so read the
+/// balances first (`platform_address_wallet_refresh_p2pqkh_addresses`). While
+/// the network is below protocol version 16, which has no P2PQKH addresses,
+/// the result is the one
+/// [`platform_wallet_manager_shielded_shield_preflight`] gives.
+///
+/// The wallet chooses the inputs as
+/// [`platform_wallet_manager_shielded_shield_preflight`] does, over both kinds
+/// of address: in address order, in which P2PKH addresses sort before P2PQKH
+/// ones, each while it pays for its own bytes, the fee payer (input 0) keeps
+/// the reserve, and the shield stays within the inputs and the bytes one
+/// transition takes. `fee_reserve_credits` is what that set leaves on input
+/// 0: the shared fee reserve and, from protocol version 16, the archive fee
+/// of the whole transition, budgeted with the largest post-quantum witness
+/// (about 8 kB) for every P2PQKH input.
+/// No seed is read, nothing is signed and no DAPI request for balances is
+/// made; whether the network has the address type may be asked once.
+///
+/// The outcomes, and what is written to `out`, are as on
+/// [`platform_wallet_manager_shielded_shield_preflight`].
+///
+/// # Safety
+/// - `wallet_id_bytes` must point to 32 readable bytes.
+/// - `out` must point to a writable `ShieldedShieldPreflightFFI`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_preflight_with_p2pqkh(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    payment_account: u32,
+    out: *mut ShieldedShieldPreflightFFI,
+) -> PlatformWalletFFIResult {
+    shield_preflight(handle, wallet_id_bytes, payment_account, true, out)
+}
+
+/// Body of both shield preflights; `with_held_p2pqkh` says whether the
+/// account's P2PQKH addresses count.
+///
+/// # Safety
+/// As [`platform_wallet_manager_shielded_shield_preflight`].
+unsafe fn shield_preflight(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    payment_account: u32,
+    with_held_p2pqkh: bool,
+    out: *mut ShieldedShieldPreflightFFI,
+) -> PlatformWalletFFIResult {
     check_ptr!(wallet_id_bytes);
     check_ptr!(out);
+
+    // Blocking on the runtime panics inside a Tokio context, which a host's
+    // sync-completed callback runs in: refused there, with `out` untouched.
+    if let Err(result) = ensure_not_on_runtime("shielded shield preflight") {
+        return result;
+    }
 
     let mut wallet_id = [0u8; 32];
     std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
@@ -1767,8 +1843,15 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_preflight(
         Err(result) => return result,
     };
 
-    let result =
-        block_on_worker(async move { wallet.shielded_shield_preflight(payment_account).await });
+    let result = block_on_worker(async move {
+        if with_held_p2pqkh {
+            wallet
+                .shielded_shield_preflight_with_held_p2pqkh(payment_account)
+                .await
+        } else {
+            wallet.shielded_shield_preflight(payment_account).await
+        }
+    });
     match result {
         Ok(preflight) => {
             *out = ShieldedShieldPreflightFFI {
@@ -1794,8 +1877,10 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_preflight(
 /// the bound shielded sub-wallet receives the new note.
 /// `payment_account` selects which Platform Payment account on
 /// the transparent side funds the shield (auto-selects input
-/// addresses in lexicographic Platform-address order until the cumulative
-/// balance covers `amount + fee buffer`).
+/// addresses in lexicographic Platform-address order, as the plan
+/// [`platform_wallet_manager_shielded_shield_preflight`] describes, until
+/// the cumulative balance covers `amount` and the fee reserve that plan
+/// reports).
 ///
 /// `signer_address_handle` is a `*mut SignerHandle` produced by
 /// `dash_sdk_signer_create_with_ctx` (typically Swift's
@@ -1818,6 +1903,125 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield(
     signer_address_handle: *const SignerHandle,
 ) -> PlatformWalletFFIResult {
     catch_spend_panic("shielded shield", || unsafe {
+        shielded_shield_inner(
+            handle,
+            wallet_id_bytes,
+            shielded_account,
+            payment_account,
+            amount,
+            signer_address_handle,
+            None,
+        )
+    })
+}
+
+/// Shield into the wallet's own pool, spending from the account's P2PQKH
+/// addresses as well as its P2PKH ones.
+///
+/// [`platform_wallet_manager_shielded_shield`], signing for both kinds:
+/// `signer_address_handle` signs for P2PKH addresses as there, and the P2PQKH
+/// addresses the wallet holds are signed for in Rust, with keys derived from
+/// the wallet's seed, which is read through `mnemonic_resolver_handle` for
+/// this call and wiped after it.
+///
+/// The wallet chooses the inputs, as
+/// [`platform_wallet_manager_shielded_shield_preflight_with_p2pqkh`] describes
+/// and reports: every amount up to its `max_shieldable_credits` is one this
+/// call can make from the same cached balances.
+///
+/// The mnemonic is read only when the shield may spend from a P2PQKH address:
+/// the account has one with a proven balance above zero and the network has
+/// the address type. Otherwise, and while the network is below protocol
+/// version 16, this is [`platform_wallet_manager_shielded_shield`] and the
+/// resolver is not asked.
+///
+/// The codes are those of [`platform_wallet_manager_shielded_shield`], and
+/// with nothing sent also: what the resolver reports (no mnemonic stored, the
+/// keychain refusing), and a seed that is not this wallet's.
+///
+/// The balances of the addresses spent from are not written back: sync the
+/// account, and read the P2PQKH ones again with
+/// `platform_address_wallet_refresh_p2pqkh_addresses`, after the shield.
+///
+/// Both handles stay the caller's: this function destroys neither.
+///
+/// # Safety
+/// - `wallet_id_bytes` and `signer_address_handle` follow
+///   [`platform_wallet_manager_shielded_shield`].
+/// - `mnemonic_resolver_handle` must come from
+///   `dash_sdk_mnemonic_resolver_create` and stay valid for the duration of
+///   the call.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_with_mnemonic_resolver(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    payment_account: u32,
+    amount: u64,
+    signer_address_handle: *const SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+) -> PlatformWalletFFIResult {
+    check_ptr!(mnemonic_resolver_handle);
+    catch_spend_panic("shielded shield", || unsafe {
+        shielded_shield_inner(
+            handle,
+            wallet_id_bytes,
+            shielded_account,
+            payment_account,
+            amount,
+            signer_address_handle,
+            Some(mnemonic_resolver_handle),
+        )
+    })
+}
+
+/// The seed a shield from `payment_account` signs its P2PQKH inputs with:
+/// read through `mnemonic_resolver_handle` only when the wallet says the shield
+/// may spend from such an address, and `None` otherwise. The wallet decides;
+/// this only fetches what it asks for.
+///
+/// # Safety
+/// `mnemonic_resolver_handle` must come from
+/// `dash_sdk_mnemonic_resolver_create` and stay valid for the duration of the
+/// call.
+unsafe fn shield_p2pqkh_seed(
+    wallet: &Arc<PlatformWallet>,
+    payment_account: u32,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    operation: &str,
+) -> Result<Option<Zeroizing<[u8; 64]>>, PlatformWalletFFIResult> {
+    let asked = Arc::clone(wallet);
+    let needed = block_on_worker(async move {
+        asked
+            .platform()
+            .shield_needs_p2pqkh_seed(payment_account)
+            .await
+    });
+    match needed {
+        Ok(true) => {
+            resolve_seed_from_resolver(mnemonic_resolver_handle, &wallet.wallet_id()).map(Some)
+        }
+        Ok(false) => Ok(None),
+        Err(error) => Err(map_spend_result(Err(error), operation)),
+    }
+}
+
+/// Body of [`platform_wallet_manager_shielded_shield`] and of
+/// [`platform_wallet_manager_shielded_shield_with_mnemonic_resolver`], which
+/// passes its `mnemonic_resolver_handle`.
+///
+/// # Safety
+/// Identical contract to the exports that call it.
+unsafe fn shielded_shield_inner(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    payment_account: u32,
+    amount: u64,
+    signer_address_handle: *const SignerHandle,
+    mnemonic_resolver_handle: Option<*mut MnemonicResolverHandle>,
+) -> PlatformWalletFFIResult {
+    {
         check_ptr!(wallet_id_bytes);
         check_ptr!(signer_address_handle);
 
@@ -1850,6 +2054,19 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield(
         // synchronous (cancellation, timeout, alternate executor).
         let signer_addr = signer_address_handle as usize;
 
+        // Before the proof is made: a shield that needs no seed, or is
+        // refused, leaves the host's keychain alone.
+        let signs_for_p2pqkh = mnemonic_resolver_handle.is_some();
+        let seed = match mnemonic_resolver_handle {
+            None => None,
+            Some(resolver) => {
+                match shield_p2pqkh_seed(&wallet, payment_account, resolver, "shielded shield") {
+                    Ok(seed) => seed,
+                    Err(result) => return result,
+                }
+            }
+        };
+
         // Run the proof on a worker thread (8 MB stack). Halo 2 circuit
         // synthesis recurses past the ~512 KB iOS dispatch-thread stack
         // and crashes with EXC_BAD_ACCESS at the first
@@ -1861,6 +2078,19 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield(
             // this synchronously-awaited task.
             let address_signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
             let prover = CachedOrchardProver::new();
+            if signs_for_p2pqkh {
+                return wallet
+                    .shielded_shield_from_account_with_p2pqkh_seed(
+                        &coordinator,
+                        shielded_account,
+                        payment_account,
+                        amount,
+                        seed,
+                        address_signer,
+                        &prover,
+                    )
+                    .await;
+            }
             wallet
                 .shielded_shield_from_account(
                     &coordinator,
@@ -1873,7 +2103,7 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield(
                 .await
         });
         map_spend_result(result, "shielded shield")
-    })
+    }
 }
 
 /// Shield credits from one of the wallet's Platform identities straight into
@@ -2944,15 +3174,64 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_to_recipient(
             amount,
             memo_text,
             signer_address_handle,
+            None,
         )
     })
 }
 
-/// Body of [`platform_wallet_manager_shielded_shield_to_recipient`], as an ordinary Rust
-/// function so a panic unwinds into [`catch_spend_panic`] instead of across the C ABI.
+/// Shield to a third party's pool address, spending from the account's
+/// P2PQKH addresses as well as its P2PKH ones.
+///
+/// [`platform_wallet_manager_shielded_shield_to_recipient`] with the inputs,
+/// the signing, the reading of the mnemonic and the codes of
+/// [`platform_wallet_manager_shielded_shield_with_mnemonic_resolver`].
 ///
 /// # Safety
-/// Identical contract to the export that calls it.
+/// - `wallet_id_bytes`, `recipient_raw_43`, `memo_text` and
+///   `signer_address_handle` follow
+///   [`platform_wallet_manager_shielded_shield_to_recipient`].
+/// - `mnemonic_resolver_handle` must come from
+///   `dash_sdk_mnemonic_resolver_create` and stay valid for the duration of
+///   the call.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_to_recipient_with_mnemonic_resolver(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    payment_account: u32,
+    recipient_raw_43: *const u8,
+    amount: u64,
+    memo_text: *const c_char,
+    signer_address_handle: *const SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+) -> PlatformWalletFFIResult {
+    check_ptr!(mnemonic_resolver_handle);
+    catch_spend_panic("shielded shield to recipient", || {
+        if let Err(result) = ensure_not_on_runtime("shielded shield to recipient") {
+            return result;
+        }
+        shielded_shield_to_recipient_inner(
+            handle,
+            wallet_id_bytes,
+            shielded_account,
+            payment_account,
+            recipient_raw_43,
+            amount,
+            memo_text,
+            signer_address_handle,
+            Some(mnemonic_resolver_handle),
+        )
+    })
+}
+
+/// Body of [`platform_wallet_manager_shielded_shield_to_recipient`] and of
+/// [`platform_wallet_manager_shielded_shield_to_recipient_with_mnemonic_resolver`], which
+/// passes its `mnemonic_resolver_handle`, as an ordinary Rust function so a panic unwinds into
+/// [`catch_spend_panic`] instead of across the C ABI.
+///
+/// # Safety
+/// Identical contract to the exports that call it.
 #[allow(clippy::too_many_arguments)]
 unsafe fn shielded_shield_to_recipient_inner(
     handle: Handle,
@@ -2963,6 +3242,7 @@ unsafe fn shielded_shield_to_recipient_inner(
     amount: u64,
     memo_text: *const c_char,
     signer_address_handle: *const SignerHandle,
+    mnemonic_resolver_handle: Option<*mut MnemonicResolverHandle>,
 ) -> PlatformWalletFFIResult {
     check_ptr!(wallet_id_bytes);
     check_ptr!(recipient_raw_43);
@@ -3005,6 +3285,22 @@ unsafe fn shielded_shield_to_recipient_inner(
     // `platform_wallet_manager_shielded_shield`.
     let signer_addr = signer_address_handle as usize;
 
+    // Before the proof is made: a shield that needs no seed, or is refused,
+    // leaves the host's keychain alone.
+    let signs_for_p2pqkh = mnemonic_resolver_handle.is_some();
+    let seed = match mnemonic_resolver_handle {
+        None => None,
+        Some(resolver) => match shield_p2pqkh_seed(
+            &wallet,
+            payment_account,
+            resolver,
+            "shielded shield to recipient",
+        ) {
+            Ok(seed) => seed,
+            Err(result) => return result,
+        },
+    };
+
     // Run the proof on a worker thread (8 MB stack). Halo 2 circuit
     // synthesis recurses past the ~512 KB iOS dispatch-thread stack
     // and crashes with EXC_BAD_ACCESS at the first
@@ -3016,6 +3312,21 @@ unsafe fn shielded_shield_to_recipient_inner(
         // this synchronously-awaited task.
         let address_signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
         let prover = CachedOrchardProver::new();
+        if signs_for_p2pqkh {
+            return wallet
+                .shielded_shield_from_account_to_recipient_with_p2pqkh_seed(
+                    &coordinator,
+                    shielded_account,
+                    payment_account,
+                    &recipient,
+                    amount,
+                    memo,
+                    seed,
+                    address_signer,
+                    &prover,
+                )
+                .await;
+        }
         wallet
             .shielded_shield_from_account_to_recipient(
                 &coordinator,
@@ -3933,6 +4244,9 @@ pub(crate) fn resolve_shielded_coordinator(
         Some(Some(coordinator)) => Ok(coordinator),
     }
 }
+
+#[cfg(test)]
+mod shield_p2pqkh_tests;
 
 #[cfg(test)]
 mod tests {
