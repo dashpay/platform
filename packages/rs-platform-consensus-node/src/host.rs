@@ -21,6 +21,7 @@ use platform_consensus::{
 use platform_consensus_safety::{Guard, Quorum, QuorumSigner, RecordStore};
 use prost::Message;
 use sha2::{Digest, Sha256};
+use tracing::warn;
 
 use crate::app::Application;
 use crate::evidence::EvidencePool;
@@ -281,11 +282,13 @@ impl Host {
         let Some((validator, quorum)) = self.validator.as_mut().zip(quorum) else {
             return Ok(None);
         };
-        validator
+        let signed = validator
             .guard
             .sign(self.bls.as_ref(), &quorum, request, timeout)
-            .map(Result::ok)
-            .map_err(|error| Halt(error.to_string()))
+            .map_err(|error| Halt(error.to_string()))?;
+        Ok(signed
+            .inspect_err(|error| warn!(%error, "this node does not sign"))
+            .ok())
     }
 }
 

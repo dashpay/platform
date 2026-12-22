@@ -383,6 +383,8 @@ fn answer_slowly(pieces: usize, pause: u64) -> CoreSigner {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap().to_string();
     std::thread::spawn(move || {
+        // Nobody answers the first call.
+        drop(listener.accept().unwrap());
         let (mut stream, _) = listener.accept().unwrap();
         let mut request = [0; 4096];
         let _ = stream.read(&mut request);
@@ -418,8 +420,9 @@ fn ask(signer: CoreSigner, timeout: i64) -> (Result<(), Refusal>, Duration) {
 }
 
 #[test]
-fn should_read_an_answer_of_dash_core_and_not_trust_its_signature() {
-    let (answer, _) = ask(answer_slowly(3, 1), 5 * SECOND);
+fn should_wait_for_an_answer_of_dash_core_and_not_trust_its_signature() {
+    let (answer, took) = ask(answer_slowly(3, 100), SECOND / 10);
+    assert!(took > Duration::from_millis(700), "{took:?}");
     let Err(Refusal::Signer(SignerError::Failed(reason))) = answer else {
         panic!("{answer:?}");
     };
@@ -428,7 +431,8 @@ fn should_read_an_answer_of_dash_core_and_not_trust_its_signature() {
 
 #[test]
 fn should_not_wait_longer_for_an_answer_that_trickles_in() {
-    let (answer, took) = ask(answer_slowly(200, 50), SECOND / 5);
+    let signer = answer_slowly(200, 50).with_patience(Duration::from_secs(1));
+    let (answer, took) = ask(signer, SECOND);
     assert!(matches!(answer, Err(Refusal::Signer(_))));
     assert!(took < Duration::from_secs(2), "{took:?}");
 }
