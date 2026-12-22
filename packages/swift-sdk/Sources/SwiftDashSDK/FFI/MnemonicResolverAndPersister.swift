@@ -334,12 +334,13 @@ private func mnemonicResolverDestroyTrampoline(_: UnsafeMutableRawPointer?) {}
 /// key's type with (`KeyType::private_key_size`): 32 bytes for a secp256k1
 /// scalar or the seed of an ML-DSA-65 or ML-DSA-44 key pair, 80 bytes for an
 /// `ML_DSA_65_ECDSA_P384` key (the 32-byte ML-DSA-65 seed, then the 48-byte
-/// P-384 scalar), and 112 bytes for the `ML_KEM_768_ECDH_P384` key an
-/// identity holds for key exchanges (the 64-byte ML-KEM seed, then the
-/// 48-byte P-384 scalar), which signs nothing. It is stored as Rust gave it,
-/// with the key's type in the item's metadata, so `KeychainSigner` signs it
-/// in that type's scheme; nothing here reads it as a secp256k1 scalar or
-/// assumes its size.
+/// P-384 scalar), 48 bytes for the `ECDSA_P384` key that signs an identity's
+/// key exchanges (the P-384 scalar), and 112 bytes for the
+/// `ML_KEM_768_ECDH_P384` key an identity holds for key exchanges (the
+/// 64-byte ML-KEM seed, then the 48-byte P-384 scalar), which signs nothing.
+/// It is stored as Rust gave it, with the key's type in the item's metadata,
+/// so `KeychainSigner` signs it in that type's scheme; nothing here reads it
+/// as a secp256k1 scalar or assumes its size.
 ///
 /// Per-key DPP metadata (key_type, purpose, security_level) is
 /// computed entirely on the Rust side — Swift just stamps

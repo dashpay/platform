@@ -22,7 +22,7 @@ use dpp::identity::v0::IdentityV0;
 use dpp::identity::{KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::BinaryData;
 use dpp::system_data_contracts::key_exchange_contract;
-use dpp::util::{ml_dsa_65_ecdsa_p384, ml_kem_768_ecdh_p384};
+use dpp::util::{ecdsa_p384, ml_kem_768_ecdh_p384};
 use platform_encryption::{
     key_exchange_bucket, key_exchange_row, open_key_exchange_recovery, KEY_EXCHANGE_BUCKETS,
     KEY_EXCHANGE_ENTRY_LEN,
@@ -46,7 +46,7 @@ use tokio::sync::Notify;
 use tokio::time::timeout;
 
 type KemPrivateKey = [u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE];
-type SigningPrivateKey = [u8; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
+type SigningPrivateKey = [u8; ecdsa_p384::PRIVATE_KEY_SIZE];
 
 // The write side's tests (`key_exchange_send`), which use the parties, the crypto and the
 // canned source below. The steps they test are built with the `shielded` feature only.
@@ -76,7 +76,7 @@ impl Party {
         Self {
             id: Identifier::new([byte; 32]),
             recovery_secret: [byte ^ 0x5A; 32],
-            signing_key: [byte ^ 0x33; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE],
+            signing_key: [byte ^ 0x33; ecdsa_p384::PRIVATE_KEY_SIZE],
             kem_keys: kem_keys
                 .iter()
                 .map(|(id, seed)| (*id, [*seed; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE]))
@@ -89,13 +89,12 @@ impl Party {
         let signing_key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
             id: 1,
             purpose: Purpose::AUTHENTICATION,
-            security_level: SecurityLevel::HIGH,
+            security_level: SecurityLevel::MEDIUM,
             contract_bounds: None,
-            key_type: KeyType::ML_DSA_65_ECDSA_P384,
+            key_type: KeyType::ECDSA_P384,
             read_only: false,
             data: BinaryData::new(
-                ml_dsa_65_ecdsa_p384::public_key_from_private_key(&self.signing_key)
-                    .expect("a public key"),
+                ecdsa_p384::public_key_from_private_key(&self.signing_key).expect("a public key"),
             ),
             disabled_at: None,
         });
@@ -159,8 +158,8 @@ impl Party {
             &mut rng,
         )
         .expect("prepared");
-        let signature = ml_dsa_65_ecdsa_p384::sign(prepared.signing_message(), &self.signing_key)
-            .expect("signed");
+        let signature =
+            ecdsa_p384::sign(prepared.signing_message(), &self.signing_key).expect("signed");
         prepared.seal(&signature).expect("sealed")
     }
 }

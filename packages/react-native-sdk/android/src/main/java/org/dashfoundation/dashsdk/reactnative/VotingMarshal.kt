@@ -8,8 +8,11 @@ import org.dashfoundation.dashsdk.voting.DecisionProposal
 import org.dashfoundation.dashsdk.voting.DecisionProposalEdit
 import org.dashfoundation.dashsdk.voting.DescriptionDocumentParams
 import org.dashfoundation.dashsdk.voting.EmergencySwitchSnapshot
+import org.dashfoundation.dashsdk.voting.MasternodeIdentityType
+import org.dashfoundation.dashsdk.voting.MasternodeLoadedIdentityStore
 import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyCheck
 import org.dashfoundation.dashsdk.voting.MasternodeVotingLoad
+import org.dashfoundation.dashsdk.voting.MasternodeVotingLoadedIdentity
 import org.dashfoundation.dashsdk.voting.MasternodeYesNoVote
 import org.dashfoundation.dashsdk.voting.MultipleChoiceProposal
 import org.dashfoundation.dashsdk.voting.MultipleChoiceProposalEdit
@@ -23,6 +26,7 @@ import org.dashfoundation.dashsdk.voting.YesNoMinimumVotingPower
 import org.dashfoundation.dashsdk.voting.YesNoVotePollPurpose
 import org.dashfoundation.dashsdk.voting.YesNoVotePollState
 import org.dashfoundation.dashsdk.voting.YesNoVotePollStatus
+import org.dashfoundation.dashsdk.wallet.MasternodeIdentityLoadStore
 import org.json.JSONArray
 
 /**
@@ -51,16 +55,10 @@ internal object VotingMarshal {
     )
 
     /**
-     * `MasternodeVoter`. Android signs with the stored key
-     * [votingKeyIdentifier] names; iOS reads [identityId] instead.
+     * `MasternodeVoter`: the loaded identity whose stored voting key signs
+     * ([identityId], as on iOS) and the masternode the vote is for.
      */
-    class Voter(val identityId: ByteArray, val proTxHash: ByteArray, val votingKeyIdentifier: String?) {
-        /** The identifier a stored-key vote signs with, which Android needs. */
-        fun requireIdentifier(): String = votingKeyIdentifier
-            ?: throw BridgeException(
-                "voter.votingKeyIdentifier is missing: Android signs with the stored voting key it names",
-            )
-    }
+    class Voter(val identityId: ByteArray, val proTxHash: ByteArray)
 
     fun poll(args: VotingArgs): Poll = Poll(
         dataContractId = args.string("dataContractId"),
@@ -72,8 +70,14 @@ internal object VotingMarshal {
     fun voter(args: VotingArgs): Voter = Voter(
         identityId = args.hex("identityId", ByteLength.IDENTITY_ID),
         proTxHash = args.hex("proTxHash", PRO_TX_HASH_LENGTH),
-        votingKeyIdentifier = args.optString("votingKeyIdentifier"),
     )
+
+    /** `LoadAndStoreMasternodeIdentityArgs.identityType`. */
+    fun identityType(text: String, field: String): MasternodeIdentityType = when (text) {
+        "masternode" -> MasternodeIdentityType.MASTERNODE
+        "evonode" -> MasternodeIdentityType.EVONODE
+        else -> throw BridgeException("$field must be \"masternode\" or \"evonode\"")
+    }
 
     fun yesNoChoice(text: String, field: String): YesNoAbstainVoteChoice =
         YesNoAbstainVoteChoice.entries.firstOrNull { it.jsonName == text }
@@ -332,11 +336,54 @@ internal object VotingMarshal {
             "identityJson" to load.identity.identityJson,
             "votingKeyCheck" to load.identity.votingKeyCheck?.let(::votingKeyCheck),
         )
-        is MasternodeVotingLoad.Refused -> mapOf(
-            "kind" to "refused",
-            "message" to load.message,
-            "votingKeyRefusedFor" to load.votingKeyRefusedFor?.let(Marshal::hex),
+        is MasternodeVotingLoad.Refused -> refusedLoad(load)
+    }
+
+    /** A refused load, as both [votingLoad] and [identityStore] report it. */
+    private fun refusedLoad(load: MasternodeVotingLoad.Refused): Map<String, Any?> = mapOf(
+        "kind" to "refused",
+        "message" to load.message,
+        "votingKeyRefusedFor" to load.votingKeyRefusedFor?.let(Marshal::hex),
+    )
+
+    /**
+     * `NativeMasternodeIdentityStore`: what `storeLoadedIdentity` did with
+     * [loaded], the identity the load gave.
+     */
+    fun identityStore(
+        loaded: MasternodeVotingLoadedIdentity,
+        stored: MasternodeLoadedIdentityStore,
+    ): Map<String, Any?> = when (stored) {
+        is MasternodeLoadedIdentityStore.Saved -> mapOf(
+            "kind" to "saved",
+            "role" to loaded.role.raw,
+            "identityId" to Marshal.hex(loaded.identityId),
+            "votingKeyCheck" to loaded.votingKeyCheck?.let(::votingKeyCheck),
+            "key" to keyStoreOutcome(stored.key),
+            "checkRecorded" to stored.checkRecorded,
         )
+        // Android compares the stored key by its identifier, so it can
+        // always read it; a write that fails throws instead.
+        is MasternodeLoadedIdentityStore.KeyRefused -> mapOf(
+            "kind" to "keyRefused",
+            "role" to loaded.role.raw,
+            "identityId" to Marshal.hex(loaded.identityId),
+            "message" to stored.message,
+            "checkRecorded" to true,
+        )
+    }
+
+    /**
+     * `NativeMasternodeIdentityStore` for a load that refused: no row or key
+     * was stored. `checkRecorded` is always true on Android, as for `keyRefused`.
+     */
+    fun identityStoreRefused(load: MasternodeVotingLoad.Refused): Map<String, Any?> =
+        refusedLoad(load) + ("checkRecorded" to true)
+
+    /** `NativeMasternodeIdentityStore` of `loadAndStoreMasternodeIdentity`. */
+    fun identityLoadStore(result: MasternodeIdentityLoadStore): Map<String, Any?> = when (result) {
+        is MasternodeIdentityLoadStore.Loaded -> identityStore(result.identity, result.store)
+        is MasternodeIdentityLoadStore.Refused -> identityStoreRefused(result.refusal)
     }
 
     /**

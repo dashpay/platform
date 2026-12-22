@@ -9,7 +9,7 @@ use super::wire::{
     byte, invalid, invalid_write, put_varint, take, varint, write_error, ENVELOPE_LEN,
     ENVELOPE_MARKER, ENVELOPE_VERSION, WITNESS_HASH_LEN,
 };
-use crate::address_funds::PlatformAddress;
+use crate::address_funds::{encoded_length_size, PlatformAddress};
 use crate::consensus::basic::state_transition::StateTransitionMaxSizeExceededError;
 use crate::consensus::ConsensusError;
 use crate::identifier::Identifier;
@@ -104,7 +104,7 @@ fn derived_identity_id(create: &IdentityCreateTransition) -> Result<Identifier, 
 
 enum EncodeMode<'a> {
     Measure,
-    Signing,
+    Signing(&'a mut Vec<SlotDeclaration>),
     Bind(&'a [SlotDeclaration]),
     Complete { signing_key_type: Option<KeyType> },
 }
@@ -150,7 +150,7 @@ fn encode_parts(
     } else {
         None
     };
-    for slot in slots.ordinary {
+    for slot in &slots.ordinary {
         slot.encode(&mut body)?;
         if let EncodeMode::Complete { signing_key_type } = mode {
             slot.write_signature(transition, signing_key_type, &mut witness)?;
@@ -234,6 +234,9 @@ fn encode_parts(
         }
         declaration.encode(&mut body)?;
     }
+    if let EncodeMode::Signing(ordinary) = mode {
+        *ordinary = slots.ordinary;
+    }
     Ok((body, witness))
 }
 
@@ -252,7 +255,16 @@ pub(crate) fn require_split_form(platform_version: &PlatformVersion) -> Result<(
         .map_err(write_error)
 }
 
-/// Bytes to sign, also available before signatures have been produced. An identity signer
+/// Message for an ordinary signature (kinds 0 through 8). The index counts all
+/// declarations from zero, including those of earlier kinds. Bundles use their own sighash.
+pub fn slot_message(signed_part: &[u8], slot_index: usize) -> Result<Vec<u8>, ProtocolError> {
+    let mut message = Vec::with_capacity(signed_part.len() + encoded_length_size(slot_index));
+    message.extend_from_slice(signed_part);
+    put_varint(&mut message, slot_index as u64)?;
+    Ok(message)
+}
+
+/// Shared prefix of each [slot_message], available before signing. An identity signer
 /// must set the signing key ID first. A shielded transition must already carry its
 /// proofs, since their hashes are part of the declarations. Address inputs require
 /// their witness variants, multisig script, public keys to store and P2PQSH signer
@@ -261,25 +273,25 @@ pub fn split_signed_part(
     transition: &StateTransition,
     platform_version: &PlatformVersion,
 ) -> Result<Vec<u8>, ProtocolError> {
-    let (body, _) = encode_parts(transition, EncodeMode::Signing, None, platform_version)?;
-    Ok(signed_part(&body))
+    let (prefix, _) = split_signing_parts(transition, None, platform_version)?;
+    Ok(prefix)
 }
 
-/// [`split_signed_part`] of a transition whose P2SH inputs declare the check bounds of
-/// `p2sh_checks` instead of their scripts' key counts.
-#[cfg(feature = "state-transition-signing")]
-pub(crate) fn split_signed_part_with_p2sh_checks(
+/// Retain the exact declarations preceding the address slots so signing never
+/// has to derive their order a second time.
+pub(super) fn split_signing_parts(
     transition: &StateTransition,
-    p2sh_checks: &BTreeMap<PlatformAddress, u8>,
+    p2sh_checks: Option<&BTreeMap<PlatformAddress, u8>>,
     platform_version: &PlatformVersion,
-) -> Result<Vec<u8>, ProtocolError> {
+) -> Result<(Vec<u8>, Vec<SlotDeclaration>), ProtocolError> {
+    let mut ordinary = Vec::new();
     let (body, _) = encode_parts(
         transition,
-        EncodeMode::Signing,
-        Some(p2sh_checks),
+        EncodeMode::Signing(&mut ordinary),
+        p2sh_checks,
         platform_version,
     )?;
-    Ok(signed_part(&body))
+    Ok((signed_part(&body), ordinary))
 }
 
 /// Wire length including the envelope and witness hash, before signing or

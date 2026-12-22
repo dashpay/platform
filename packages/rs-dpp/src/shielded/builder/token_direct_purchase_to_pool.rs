@@ -118,7 +118,7 @@ pub async fn build_token_direct_purchase_to_pool_transition<
 /// its witness. The bundle, the outputs and the checks are those of
 /// [`build_token_direct_purchase_to_pool_transition`]. The bundle signs the split sighash of its
 /// slot, which binds through the signed part the token, the buyer, the nonce, the token count and
-/// the agreed price; the identity key signs the signed part. The split form must be available at
+/// the agreed price; the identity key signs its slot message. The split form must be available at
 /// `platform_version`; that is checked before proving.
 #[allow(clippy::too_many_arguments)]
 pub async fn build_split_token_direct_purchase_to_pool_transition<
