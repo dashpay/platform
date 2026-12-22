@@ -225,6 +225,7 @@ The wallet's balances are what the last Platform address sync stored, so run `sy
 | RNADDR-03 | **Top-up balance reflects exactly once (no double-credit)** | Cross | Thorough | ✅ | ✅ | regression | Before `ADDR-09`, note `platformAddressTotalCredits` and the `balance` of the address it will top up (`getAddressInfo` on `addressQueries` with its storage bytes, `platformAddressDetail-storageBytes`). An address Platform has never credited reads `null`: take its balance before as 0, so the balance after is the rise. Run `ADDR-09`, then read both again: the address's rise is the net credit (the funded amount less the Platform fee). Then `startPlatformAddressSync` and wait for at least one more `platformAddressSyncCompleted` in the Sync home log; run `ADDR-08` (reset, then `syncPlatformAddressNow`); reload (`dev-reload-button`), open the manager, load the wallet and sync again. Pass: the total rose once, by that net credit, and stays at that through every step, and `getAddressInfo` of the address keeps giving the balance it had right after the top-up, which is its stored `balance`. Fail: the topped-up address shows about twice its balance on Platform. Fixtures as `ADDR-09`. Swift plan `ADDR-09` (Kotlin `ADDR-09` is the top-up itself). |
 | RNADDR-04 | **The wallet's own post-quantum Platform addresses: list, balance, receive address, derive** | Platform | Common | ✅ | ✅ | | Wallets > Platform addresses > Post-quantum addresses (`postQuantumAddresses`). Open the manager with `openManager-storesPostQuantumAddresses-true` first, else the lists are empty and counting, deriving and the receive address reject. `postQuantumAddresses` (`postQuantumAddresses-rows-<n>`, `not proven yet` until a proof covers one), `postQuantumBalance`, `postQuantumAddressesAwaitingStorage`, `postQuantumAddressesToDerive`, `derivePostQuantumAddresses`, `postQuantumReceiveAddress` (`postQuantumReceiveAddress-bech32m`), `refreshPostQuantumAddresses` (proves the listed ones). Pass: a new wallet lists its addresses, 0 to derive; below protocol version 16 the receive address and the refresh are refused; from 16, after credits reach the receive address (`postQuantumReceiveAddress-transfer-button`, `ADDR-02`), the refresh shows them, the row turns used and the receive address moves on. Swift plan `ADDR-13`. |
 | RNADDR-05 | **List banned DAPI addresses** | Platform | Uncommon | ✅ | ✅ | read-only | Settings > Diagnostics > Banned addresses (`bannedAddresses`). `addressBanInfo` lists each DAPI address the SDK knows as `bannedAddresses-row-<n>`: its URI, `Banned` or `Active`, the ban count, the end of the ban and the reason. `bannedAddresses-empty` shows when no address is banned or the SDK has no address list yet, so make a network call first (for example `ADDR-07`). Pass: status `ok`, and each row matches its entry in the output (`banned`, `banCount`, `bannedUntilMs`, `reason`). Android gives a `bannedUntilMs` of 0 as `null`, as iOS has it. |
+| RNADDR-06 | **Stream platform addresses (state transition watch): set it, read the watch, set it at open** | Platform | Thorough | ✅ | ✅ | | Swift plan `ADDR-14`. Sync > Sync status > Platform addresses (`syncPlatform`), its Platform address streaming section. The stream itself needs a protocol version 16 network. On a fresh start `setStreamPlatformAddresses-enabled-false` is selected and the `setStreamPlatformAddresses` note carries the privacy note: the nodes streamed from learn which addresses belong together. Start the Platform address sync (`ADDR-07`) and press `isStateTransitionWatchRunning`: `syncPlatform-watchRunning` reads `Yes`. Pick `setStreamPlatformAddresses-enabled-true` and press `setStreamPlatformAddresses` (status `ok`), then `streamsPlatformAddresses`: `syncPlatform-streamsPlatformAddresses` reads `Yes`, and within a few seconds `isStateTransitionWatchStreaming` makes `syncPlatform-watchStreaming` read `Yes`. Send credits to one of the wallet's platform addresses from another wallet: the balance updates before the next timed sync. Pick `false` and press again: `streamsPlatformAddresses` reads `No`. With `true` picked, `closeManager` and then `openManager` (`wallet`): `syncPlatform-streamAtOpen` reads `on for <manager>`, and `streamsPlatformAddresses` reads `Yes` on the new manager, which Rust starts with it off. The choice is kept while the app runs only: after a relaunch or a JavaScript reload it is `false` again, as the app stores nothing on the device, so the Swift row's relaunch check does not apply. Below protocol version 16 setting it still succeeds and `syncPlatform-watchStreaming` stays `No`. |
 
 ### 4.4 DPNS (usernames) (`Domain=DPNS`)
 
@@ -501,18 +502,22 @@ Every row needs an open manager (`openManager`) whose id is in `session-managerI
 | RNSYS-09 | **Identity queries: several identities and key hashes** | Platform | Thorough | ✅ | ✅ | read-only | Swift plan: Appendix A, no row. On `identity-queries`: `getIdentitiesContractKeys` takes `identity-queries-contractId-input`, `getIdentitiesContractKeys-identityIds-input` (base58, comma-separated; empty: the identity above), optional `getIdentitiesContractKeys-documentType-input` and `getIdentitiesContractKeys-purposes-input` (default `0, 1, 2, 3`). `getIdentitiesBalances` takes `getIdentitiesBalances-identityIds-input` (hex, comma-separated; empty: the session's identityId). Put a key's 20-byte HASH160 (hex) in `identity-queries-hash-input`, press `getIdentityByPublicKeyHash` (a unique key) and `getIdentitiesByNonUniquePublicKeyHash` (a non-unique key; `getIdentitiesByNonUniquePublicKeyHash-startAfter-input` pages). Pass: the key's identity comes back. Differences: for an identity not found, iOS leaves it out of `getIdentitiesBalances` and Android gives it a `null` balance; Android resolves `null` for a hash no identity holds. |
 | RNSYS-10 | **Identity transitions list** | Platform | Uncommon | ✅ | ✅ | | Settings > State transitions > Identity transitions (`identity-transitions`). No call: each button pushes the screen that sends that transition, with the session's handles: `identity-transitions-open-create` (`identity-create`), `identity-transitions-open-top-up` (`identity-top-up`), `identity-transitions-open-update` (`identity-update`), `identity-transitions-open-limits` (`identity-key-limits`), `identity-transitions-open-transfer` (`identity-transfer`), `identity-transitions-open-withdraw` (`identity-withdraw`). Pass: each opens its screen (`screen-<key>`) and `back-button` returns here. The transitions themselves are the Identity rows. |
 | RNSYS-11 | **Session bar: handles, calls in flight, reload** | Platform | Thorough | ✅ | ✅ | | Above every tab. Handles: after `openManager`, change `session-managerId-input` to a wrong id and press `protocolVersionInfo` (`platformProtocolQueries`): status `error`, `domain` `bridge`, message "managerId names no open manager"; put the id back. In flight: press a slow call (for example `getBlocks` on `platformBlocks`, or `syncShieldedNow`) and read `inflight-status` (`in flight: 1`) and `inflight-output` (`["getBlocks #1"]`) while it runs; they return to `in flight: 0` and empty once it settles. Reload (debug build): press `dev-reload-button`; the JavaScript reloads, both SDKs close their managers and the handles start empty; the old managerId typed back fails as above, and `openManager` works again. |
+| RNSYS-12 | **Live events on a contract (event subscription)** | Platform | Uncommon | ✅ | ✅ | read-only | Swift plan `SYS-13`. Settings > Platform queries > Live events (`platformLiveEvents`). Needs a protocol version 16 network. With `subscribeToEvents-filter-documents`, a contract id in `subscribeToEvents-contractId-input` (DPNS is filled in) and optionally a type in `subscribeToEvents-documentType-input`, press `subscribeToEvents`. Pass: the output's `value` is the resume height it opened at (a decimal string), `liveEvents-status` reads `Streaming`, and rows `liveEvents-row-<n>` arrive newest first: `Checkpoint` rows with a height, and for a document write on the contract made from another device a `State transition` row with its height, hash and `matched filters: 0`. `liveEvents-resumeHeight` rises with each checkpoint (its height + 1) and never goes down, and `liveEvents-count` counts every event. The same transition may arrive twice; a failed one never arrives. With `subscribeToEvents-filter-walletAddresses`, `liveEvents-walletAddresses-button` fills `subscribeToEvents-addresses-input` with the session wallet's platform addresses (`liveEvents-walletAddresses` says how many); after `subscribeToEvents`, a credit transfer to one of them arrives as a `State transition` row. An `Interrupted` row (status `Interrupted: …`) is followed by a `Resumed` row once a node streams again. |
+| RNSYS-13 | **Stop a live event subscription** | Platform | Uncommon | ✅ | ✅ | read-only | Swift plan `SYS-14`. From a running `RNSYS-12`, press `liveEvents-stop-button`. Pass: `liveEvents-status` reads `Stopping`, then within a second `Stopped`; no `liveEvents-error`; no row arrives after it; `liveEvents-resumeHeight` shows the final height and `liveEvents-saved` the same. Leaving the screen (`back-button`) with a run going stops it the same way, and so does pressing `subscribeToEvents` again, which then starts a new run. `closeManager` (`wallet`) during a run ends it: `liveEvents-status` reads `Ended: its manager closed`. Stop pressed while the open still waits: the status reads `Stopped` and no row arrives once the open completes. |
+| RNSYS-14 | **Resume a live event subscription from its saved height** | Platform | Uncommon | ✅ | ✅ | read-only | Swift plan `SYS-15`. After `RNSYS-13`, `liveEvents-resume-button` reads `Resume from saved height N`, N the height `liveEvents-saved` shows (saved per network and filter: another contract id or document type shows `(none saved)`). Press it: `subscribeToEvents-fromBlockHeight-input` holds N. Press `subscribeToEvents`. Pass: `liveEvents-status` reads `Opening from height N`, then `Streaming`, `liveEvents-resumeHeight` starts at N, and a document write made while it was stopped (at a height of N or above) arrives as a `State transition` row before the live checkpoints catch up. The saved heights are kept while the app runs only: after a relaunch or a JavaScript reload none is saved, so the Swift row's relaunch check does not apply; type a height noted before instead. |
+| RNSYS-15 | **Live events below protocol version 16** | Platform | Uncommon | ✅ | ✅ | read-only | Swift plan `SYS-16`. On a network that runs protocol version 15 or lower, press `subscribeToEvents` as in `RNSYS-12`. Pass: no crash, `subscribeToEvents-status` reads `error`, the output's `error.domain` is `sdk` and `error.message` is the SDK's refusal naming protocol version 16 (on iOS `code` 5, `ProtocolVersionNotActive`, or 3 when the network's version could not be read, as the Swift row has it; report the Android `code` beside it), and `liveEvents-status` reads `Could not open`. `RNADDR-06`'s choice can be set without an error, and `syncPlatform-watchStreaming` stays `No`. |
 
 ---
 
 ## 5. Summary matrix
 
-The catalog has 292 rows. Counts below are of rows a platform can run (status `✅` or `⚠️` there); `🚫` rows are rejection checks and are counted apart. `Tier=Manual` rows are not automatable and are left out of the by-layer counts.
+The catalog has 297 rows. Counts below are of rows a platform can run (status `✅` or `⚠️` there); `🚫` rows are rejection checks and are counted apart. `Tier=Manual` rows are not automatable and are left out of the by-layer counts.
 
 **By platform:**
 
 | Status | iOS | Android |
 |---|---|---|
-| ✅ runs in full | 281 | 280 |
+| ✅ runs in full | 286 | 285 |
 | ⚠️ runs in part | 8 | 10 |
 | 🚫 rejection check only | 3 | 2 |
 
@@ -524,8 +529,8 @@ Rows whose status differs between the platforms (15): `ID-17`, `RNID-03`, `ADDR-
 |---|---|---|---|
 | Essential | 26 | 26 | yes |
 | Common | 63 | 63 | yes |
-| Thorough | 91 | 90 | yes |
-| Uncommon | 107 | 109 | yes |
+| Thorough | 92 | 91 | yes |
+| Uncommon | 111 | 113 | yes |
 | Manual | 2 | 2 | no, physical device (`ID-17`, `DP-10`) |
 
 **By layer (automatable only):**
@@ -533,7 +538,7 @@ Rows whose status differs between the platforms (15): `ID-17`, `RNID-03`, `ADDR-
 | Layer | iOS | Android |
 |---|---|---|
 | Core | 31 | 31 |
-| Platform | 184 | 185 |
+| Platform | 189 | 190 |
 | Cross | 26 | 26 |
 | Shielded | 46 | 46 |
 
@@ -545,7 +550,7 @@ The rows of each category, by section.
 
 - **Core / Wallet**: `CORE-01..07`, `CORE-09..10`, `CORE-14..20`, `CORE-22..24`, `RNCORE-01..12`
 - **Identity**: `ID-01..12`, `ID-14`, `ID-16..21`, `RNID-01..06`
-- **Address**: `ADDR-01..04`, `ADDR-06..12`, `RNADDR-01..05`
+- **Address**: `ADDR-01..04`, `ADDR-06..12`, `RNADDR-01..06`
 - **DPNS**: `DPNS-01..13`, `RNDPNS-01..08`
 - **Voting**: `VOTE-01..06`, `VOTE-08..20`, `VOTE-22..23`, `RNVOTE-01..06`
 - **Contract**: `DC-01..10`, `RNDC-01..08`
@@ -553,13 +558,13 @@ The rows of each category, by section.
 - **Token**: `TOK-01..19`, `RNTOK-01..13`
 - **Shielded**: `SH-01..28`, `RNSH-01..11`
 - **DashPay**: `DP-01..38`, `DP-40`, `RNDP-01..02`
-- **System / Diagnostics**: `SYS-01..06`, `SYS-08..13`, `RNSYS-01..11`
+- **System / Diagnostics**: `SYS-01..06`, `SYS-08..13`, `RNSYS-01..15`
 
 ### Tag index
 
 Tags are cross-cutting. A row may appear under several.
 
-- **read-only**: `RNCORE-12`, `ID-03`, `ID-19`, `RNID-04..05`, `ADDR-10..12`, `RNADDR-01`, `RNADDR-05`, `DPNS-02..04`, `DPNS-07`, `RNDPNS-01`, `RNDPNS-03`, `RNDPNS-05`, `VOTE-02..06`, `VOTE-08`, `VOTE-10`, `VOTE-13..14`, `VOTE-16`, `VOTE-20`, `VOTE-23`, `RNVOTE-01`, `RNVOTE-04..05`, `DC-05..10`, `RNDC-01..03`, `DOC-17`, `RNDOC-02..03`, `TOK-18..19`, `RNTOK-02`, `RNTOK-11`, `RNSH-01`, `RNSH-03`, `RNSH-05`, `SH-02`, `SH-13`, `SH-25`, `DP-05`, `DP-21`, `SYS-05..06`, `SYS-10..13`, `RNSYS-01..02`, `RNSYS-04..05`, `RNSYS-07..09`
+- **read-only**: `RNCORE-12`, `ID-03`, `ID-19`, `RNID-04..05`, `ADDR-10..12`, `RNADDR-01`, `RNADDR-05`, `DPNS-02..04`, `DPNS-07`, `RNDPNS-01`, `RNDPNS-03`, `RNDPNS-05`, `VOTE-02..06`, `VOTE-08`, `VOTE-10`, `VOTE-13..14`, `VOTE-16`, `VOTE-20`, `VOTE-23`, `RNVOTE-01`, `RNVOTE-04..05`, `DC-05..10`, `RNDC-01..03`, `DOC-17`, `RNDOC-02..03`, `TOK-18..19`, `RNTOK-02`, `RNTOK-11`, `RNSH-01`, `RNSH-03`, `RNSH-05`, `SH-02`, `SH-13`, `SH-25`, `DP-05`, `DP-21`, `SYS-05..06`, `SYS-10..13`, `RNSYS-01..02`, `RNSYS-04..05`, `RNSYS-07..09`, `RNSYS-12..15`
 - **multiwallet**: `CORE-14..20`, `CORE-22..23`, `ID-14`, `DPNS-08`, `DOC-15`, `TOK-17`, `SH-14..17`, `DP-11`, `DP-14`, `DP-19`, `DP-32`, `DP-40`, `SYS-08`
 - **masternode**: `RNCORE-08`, `RNID-04..06`, `VOTE-01`, `VOTE-12..13`, `VOTE-19..20`, `VOTE-22`, `RNVOTE-02..06`
 - **contested**: `DPNS-05`, `DPNS-08`, `DPNS-11`, `RNDPNS-01`, `RNDPNS-03`, `VOTE-01..06`, `RNVOTE-01`, `RNVOTE-06`
@@ -584,6 +589,7 @@ Rows here use the Kotlin plan's IDs. A Swift plan row with another ID, or with n
 | `ADDR-05` | `RNADDR-02` |
 | `ADDR-09` | `RNADDR-03` |
 | `ADDR-13` | `RNADDR-04` |
+| `ADDR-14` | `RNADDR-06` |
 | `CORE-25` | `RNID-05` |
 | `DC-11a` | `RNDC-04` |
 | `DC-11b` | `RNDC-05` |
@@ -619,6 +625,10 @@ Rows here use the Kotlin plan's IDs. A Swift plan row with another ID, or with n
 | `SYS-10` | `SYS-11` |
 | `SYS-11` | `SYS-12` |
 | `SYS-12` | `SYS-13` |
+| `SYS-13` | `RNSYS-12` |
+| `SYS-14` | `RNSYS-13` |
+| `SYS-15` | `RNSYS-14` |
+| `SYS-16` | `RNSYS-15` |
 | `TOK-21` | `RNTOK-03` |
 | `TOK-22` | `RNTOK-04` |
 | `TOK-23` | `RNTOK-05` |

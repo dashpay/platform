@@ -1490,6 +1490,11 @@ impl NetworkShieldedCoordinator {
     /// balance reads and sync passes are refused with
     /// [`PlatformWalletError::ShieldedClearIncomplete`] until a retried Clear wipes the host, in
     /// this process or the next. A reset or wipe failure is returned with the mark left set.
+    ///
+    /// Scan positions handed back at the next bind never start a scan past the tree's end (see
+    /// [`sync_notes_across`]), so the tree is rebuilt from its first leaf.
+    ///
+    /// [`sync_notes_across`]: super::sync::sync_notes_across
     pub async fn clear(&self, host: &dyn PlatformWalletPersistence) -> WalletResult<()> {
         self.try_admit_clear()?.clear(host).await
     }

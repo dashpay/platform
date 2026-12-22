@@ -136,6 +136,32 @@ class DashSdkSyncModule(reactContext: ReactApplicationContext) : NativeDashSdkSy
         Marshal.decimal(syncManager(managerId).syncPlatformAddressNow())
     }
 
+    // ── State transition watch ─────────────────────────────────────────
+
+    /** `PlatformWalletManager.isStateTransitionWatchRunning()`. */
+    override fun isStateTransitionWatchRunning(managerId: String?, promise: Promise) = calls.run(promise) {
+        syncManager(managerId).isStateTransitionWatchRunning()
+    }
+
+    /** `PlatformWalletManager.isStateTransitionWatchStreaming()`. */
+    override fun isStateTransitionWatchStreaming(managerId: String?, promise: Promise) = calls.run(promise) {
+        syncManager(managerId).isStateTransitionWatchStreaming()
+    }
+
+    /** `PlatformWalletManager.setStreamPlatformAddresses(enabled)`. */
+    override fun setStreamPlatformAddresses(managerId: String?, enabled: Boolean?, promise: Promise) =
+        calls.run(promise) {
+            Marshal.present(managerId, "managerId")
+            val on = Marshal.present(enabled, "enabled")
+            syncManager(managerId).setStreamPlatformAddresses(on)
+            null
+        }
+
+    /** `PlatformWalletManager.streamsPlatformAddresses()`. */
+    override fun streamsPlatformAddresses(managerId: String?, promise: Promise) = calls.run(promise) {
+        syncManager(managerId).streamsPlatformAddresses()
+    }
+
     /** `PlatformWalletManager.resetPlatformAddressSyncState()`; no stored row is changed. */
     override fun resetPlatformAddressSyncState(managerId: String?, promise: Promise) = calls.run(promise) {
         syncManager(managerId).resetPlatformAddressSyncState()

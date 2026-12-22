@@ -42,8 +42,8 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ),
     (
         "src/manager/load/idempotent_load_tests.rs",
-        3,
-        "loads that hand back a prepared wallet or fail",
+        4,
+        "prepared and failing loads, plus history backfill tracking missing bodies and completion across loads",
     ),
     (
         "src/manager/load/masternode_collateral_load_tests.rs",

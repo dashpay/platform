@@ -281,6 +281,13 @@ const APPEND_SLICE: usize = 256;
 /// position once, marked if any account decrypted it. An empty registry requires no fetch.
 /// Spending authority is not needed.
 ///
+/// # Where the scan starts
+///
+/// At the lowest scan position of `subwallets`, or at the end of the tree when the tree is behind
+/// it, rounded down to a chunk. The tree takes each commitment at its own position only: one it
+/// already holds is skipped, and a scan that started past the tree's end would append what it
+/// fetched at the wrong positions, which no later pass corrects.
+///
 /// # Locking
 ///
 /// Watch `epoch` before snapshotting the registry. Decrypt outside the lock; never hold the store
@@ -378,7 +385,13 @@ where
             .map_err(PlatformWalletError::shielded_store)?;
         (watermarks, min_idx.unwrap_or(0), tree_size)
     };
-    let aligned_start = (already_have / CHUNK_SIZE) * CHUNK_SIZE;
+    // A commitment is appended as the tree's next leaf, so the scan must reach the tree's end
+    // before it reads anything new: it never starts past `tree_size`. A scan position ahead of
+    // the tree is what a Clear leaves when the host hands back the position it stored before it,
+    // or when the Clear reset the tree and failed to purge the ledger. Positions the tree holds
+    // are skipped below, and each subwallet still saves no note below its own scan position.
+    let scan_from = already_have.min(tree_size);
+    let aligned_start = (scan_from / CHUNK_SIZE) * CHUNK_SIZE;
 
     info!(
         subwallets = subwallets.len(),

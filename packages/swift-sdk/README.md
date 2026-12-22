@@ -262,6 +262,29 @@ if let document = swift_dash_document_fetch(
 }
 ```
 
+## Reading Core transaction history
+
+In a shared SwiftData store, one transaction can be outgoing for one wallet
+and incoming for another. Use `WalletTransaction` for amounts, fees and
+directions. The shared fields on `PersistentTransaction` are now internal.
+
+```swift
+let history = try WalletTransaction.fetch(for: walletId, in: context)
+for entry in history {
+    print(entry.record.txidHex, entry.displayDirection, entry.formattedAmount)
+}
+```
+
+For records already loaded by SwiftUI, use
+`WalletTransaction.history(for: walletId, from: records)`. Pass the same
+entry to the detail view. Its ID includes the wallet ID and transaction ID.
+Read it on the executor that owns the model context.
+
+After a store upgrade, a transaction may appear before the wallet has enough
+information to calculate its net amount and direction. Keep it visible and
+treat `nil` as unavailable. A known zero is valid. An incoming payment can
+have a known amount and no fee for the receiving wallet.
+
 ## Event Subscriptions
 
 From protocol version 16, `SDK.subscribeToEvents(filters:fromBlockHeight:config:)` delivers
