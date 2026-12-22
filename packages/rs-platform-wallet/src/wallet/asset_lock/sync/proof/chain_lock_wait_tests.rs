@@ -2867,6 +2867,45 @@ async fn should_answer_a_cancelled_wait_from_a_proof_attached_before_it_began() 
     assert_eq!(proof, attached);
 }
 
+/// The manager cancels the ChainLock upgrade of a lock that already holds an
+/// InstantSend proof: the row keeps its status and that proof, and the store
+/// gets no write and no flush.
+#[tokio::test(start_paused = true)]
+async fn should_keep_the_instant_send_proof_when_a_chain_lock_upgrade_is_cancelled() {
+    let persister = Arc::new(RecordingPersister::new());
+    let ctx = ctx_with_persister(TransactionContext::Mempool, Network::Testnet, None, {
+        let persister = Arc::clone(&persister);
+        move |_| persister as Arc<dyn PlatformWalletPersistence>
+    })
+    .await;
+    let before = tracked_row(&ctx).await;
+    assert_eq!(before.status, AssetLockStatus::InstantSendLocked);
+    assert_matches!(before.proof, Some(AssetLockProof::Instant(_)));
+    let written = (persister.stored().len(), persister.flush_count());
+
+    let manager = Arc::clone(&ctx.manager);
+    let out_point = ctx.out_point;
+    let upgrade = tokio::spawn(async move {
+        manager
+            .upgrade_to_persisted_chain_lock_proof(&out_point, None)
+            .await
+    });
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(!upgrade.is_finished(), "the upgrade waits for a ChainLock");
+    ctx.manager.core.finality_cancel.cancel();
+
+    let error = tokio::time::timeout(Duration::from_secs(1), upgrade)
+        .await
+        .expect("the cancellation ends the upgrade")
+        .unwrap()
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::FinalityCancelled { out_point: op } if op == out_point);
+    let after = tracked_row(&ctx).await;
+    assert_eq!(after.status, before.status);
+    assert_eq!(after.proof, before.proof);
+    assert_eq!((persister.stored().len(), persister.flush_count()), written);
+}
+
 /// The cancellation writes and flushes nothing: the lock's row stays as its
 /// writers left it in the wallet and in the store, tracked and proofless.
 #[tokio::test(start_paused = true)]
