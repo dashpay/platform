@@ -6,6 +6,10 @@ use crate::{
     dash_sdk_document_delete_and_wait, dash_sdk_document_delete_and_wait_with_wait_result,
     dash_sdk_dpns_register_name, dash_sdk_dpns_register_name_with_wait_result,
     dash_sdk_emergency_switch_vote, dash_sdk_emergency_switch_vote_with_wait_result,
+    dash_sdk_identity_create_from_addresses,
+    dash_sdk_identity_create_from_addresses_with_wait_result,
+    dash_sdk_identity_put_to_platform_with_chain_lock_and_wait,
+    dash_sdk_identity_put_to_platform_with_chain_lock_and_wait_with_wait_result,
     dash_sdk_identity_transfer_credits, dash_sdk_identity_transfer_credits_with_wait_result,
     dash_sdk_result_free, dash_sdk_string_free, dash_sdk_token_mint,
     dash_sdk_token_mint_with_wait_result, DashSDKError, DashSDKErrorCode, FFINetwork,
@@ -495,6 +499,57 @@ fn should_refuse_the_same_inputs_in_both_forms_of_each_family() {
                     ptr::null(),
                     ptr::null(),
                     FFINetwork::Testnet,
+                    out,
+                )
+            },
+        );
+        // Identity creates
+        assert_same_refusal(
+            || {
+                dash_sdk_identity_put_to_platform_with_chain_lock_and_wait(
+                    null(),
+                    ptr::null(),
+                    1,
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null(),
+                )
+            },
+            |out| {
+                dash_sdk_identity_put_to_platform_with_chain_lock_and_wait_with_wait_result(
+                    null(),
+                    ptr::null(),
+                    1,
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null(),
+                    out,
+                )
+            },
+        );
+        assert_same_refusal(
+            || {
+                dash_sdk_identity_create_from_addresses(
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null(),
+                    0,
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null(),
+                )
+            },
+            |out| {
+                dash_sdk_identity_create_from_addresses_with_wait_result(
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null(),
+                    0,
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null(),
                     out,
                 )
             },

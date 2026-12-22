@@ -21,6 +21,7 @@ mod withdraw;
 pub use create::dash_sdk_identity_create;
 pub use create_from_addresses::{
     dash_sdk_identity_create_from_addresses, dash_sdk_identity_create_from_addresses_result_free,
+    dash_sdk_identity_create_from_addresses_with_wait_result,
     DashSDKIdentityCreateFromAddressesResult,
 };
 pub use create_from_components::{dash_sdk_identity_create_from_components, DashSDKPublicKeyData};
@@ -35,8 +36,10 @@ pub use parse::dash_sdk_identity_parse_json;
 pub use put::{
     dash_sdk_identity_put_to_platform_with_chain_lock,
     dash_sdk_identity_put_to_platform_with_chain_lock_and_wait,
+    dash_sdk_identity_put_to_platform_with_chain_lock_and_wait_with_wait_result,
     dash_sdk_identity_put_to_platform_with_instant_lock,
     dash_sdk_identity_put_to_platform_with_instant_lock_and_wait,
+    dash_sdk_identity_put_to_platform_with_instant_lock_and_wait_with_wait_result,
 };
 pub use test_transfer::dash_sdk_test_identity_transfer_crash;
 pub use top_up_from_addresses::{
