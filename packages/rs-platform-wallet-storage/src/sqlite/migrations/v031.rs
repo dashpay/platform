@@ -51,7 +51,6 @@ pub(super) fn reopen_instant_send_records(
 #[cfg(test)]
 mod tests {
     use dashcore::ephemerealdata::instant_lock::InstantLock;
-    use dashcore::hashes::Hash;
     use dashcore::BlockHash;
     use key_wallet::managed_account::transaction_record::TransactionRecord;
     use key_wallet::transaction_checking::BlockInfo;
