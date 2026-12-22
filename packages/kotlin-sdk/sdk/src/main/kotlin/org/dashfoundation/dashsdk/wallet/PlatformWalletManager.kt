@@ -718,7 +718,38 @@ class PlatformWalletManager(
     suspend fun <T> withStoredMasternodeVotingKey(
         identifier: String,
         block: suspend (voter: MasternodeVotingSigner) -> T,
+    ): T = teardownGate.withOp { signWithStoredVotingKey(identifier, block) }
+
+    /**
+     * Runs [block] with a signer that can sign with the masternode voting key stored for the
+     * loaded masternode or evonode identity [identityId] on this manager's network, and with
+     * nothing else: [withStoredMasternodeVotingKey] with the identifier that identity's row
+     * names ([MasternodeVotingKeyStore.storedIdentifierOf]). The Android counterpart of Swift
+     * `KeychainSigner.withStoredMasternodeVotingKey(identityId:isolation:perform:)`, which also
+     * takes the identity id; for a host that keeps no identifier of its own, such as one that
+     * stored the identity with `MasternodeVotingKeyStore.storeLoadedIdentity`.
+     *
+     * @param identityId the loaded identity's 32-byte id, the one its row is stored under.
+     * @throws MasternodeVotingKeyNotStoredException when no row of [identityId] is stored on
+     *   this manager's network, the row names no voting key, or no readable key is stored
+     *   under the one it names.
+     * @throws IllegalArgumentException when [identityId] is not 32 bytes.
+     * @throws IllegalStateException once the manager is closing; and whatever [block] throws.
+     */
+    suspend fun <T> withStoredMasternodeVotingKey(
+        identityId: ByteArray,
+        block: suspend (voter: MasternodeVotingSigner) -> T,
     ): T = teardownGate.withOp {
+        val identifier = MasternodeVotingKeyStore.storedIdentifierOf(database, identityId, network.ffiValue)
+            ?: throw MasternodeVotingKeyNotStoredException()
+        signWithStoredVotingKey(identifier, block)
+    }
+
+    /** The body of both [withStoredMasternodeVotingKey] forms, inside the caller's teardown gate. */
+    private suspend fun <T> signWithStoredVotingKey(
+        identifier: String,
+        block: suspend (voter: MasternodeVotingSigner) -> T,
+    ): T {
         val keys = MasternodeVotingKeyStore(walletStorage)
         val votingAddress = try {
             keys.votingAddressOf(identifier)
@@ -738,7 +769,7 @@ class PlatformWalletManager(
             walletStorage, network, biometricGate, database.platformAddressDao(),
             KeystoreSigner.BoundKey(votingAddress, KeystoreSigner.KEY_TYPE_ECDSA_HASH160, identifier),
         )
-        try {
+        return try {
             val voter = MasternodeVotingSigner.create(votingAddress, dedicated)
             try {
                 block(voter)

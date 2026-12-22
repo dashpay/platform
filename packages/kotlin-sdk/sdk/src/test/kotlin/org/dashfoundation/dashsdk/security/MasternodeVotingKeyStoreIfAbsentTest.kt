@@ -224,6 +224,34 @@ class MasternodeVotingKeyStoreIfAbsentTest {
     }
 
     @Test
+    fun shouldFindTheIdentifierALoadedIdentityStoredForAVoteByIdentityId() = runBlocking<Unit> {
+        keys.storeLoadedIdentity(
+            db, loaded(MasternodeVotingKeyCheck.Valid), proTxHash, MasternodeIdentityType.MASTERNODE,
+            testnet, key(2), rules = rules,
+        )
+
+        assertEquals(identifierOf(2), MasternodeVotingKeyStore.storedIdentifierOf(db, identityId, testnet))
+    }
+
+    @Test
+    fun shouldFindNoIdentifierForAnIdentityStoredOnAnotherNetworkOrWithNoKey() = runBlocking<Unit> {
+        assertNull(MasternodeVotingKeyStore.storedIdentifierOf(db, identityId, testnet))
+
+        insertRow(votingIdentifier = identifierOf(2), networkRaw = devnet)
+        assertNull(MasternodeVotingKeyStore.storedIdentifierOf(db, identityId, testnet))
+
+        insertRow(votingIdentifier = null, networkRaw = testnet)
+        assertNull(MasternodeVotingKeyStore.storedIdentifierOf(db, identityId, testnet))
+    }
+
+    @Test
+    fun shouldRefuseAnIdentityIdThatIsNot32BytesWhenLookingUpItsIdentifier() {
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { MasternodeVotingKeyStore.storedIdentifierOf(db, ByteArray(20), testnet) }
+        }
+    }
+
+    @Test
     fun shouldRefuseALoadedIdentityStoredForAnotherNetwork() = runBlocking<Unit> {
         insertRow(votingIdentifier = null, networkRaw = devnet)
 
