@@ -60,8 +60,9 @@ impl PlatformAddressWallet {
     /// Those that keep the transfer from being planned at all:
     /// [`PlatformWalletError::InvalidParameter`] for no outputs or a fee strategy
     /// [`InputSelection::Auto`] does not take, and otherwise a `P2pqkh` output on a network
-    /// without the address type, no account, no address to spend from, or balances that could
-    /// not be read.
+    /// without the address type, no account, no address to spend from, balances that could
+    /// not be read, or a pending-operation store that could not be read while the most was
+    /// worked out.
     pub async fn preflight_transfer<S: Signer<PlatformAddress>>(
         &self,
         account_index: u32,
@@ -95,6 +96,12 @@ impl PlatformAddressWallet {
             self.ensure_no_pending_spend(plan.inputs.keys())?;
             Ok(plan)
         };
+        // A pending-operation store that could not be read says nothing of what can be sent:
+        // it is the preflight's error, where any other refusal is an amount that cannot be.
+        let not_planned = |refusal: PlatformWalletError| match refusal {
+            PlatformWalletError::PendingOperationStore(_) => Err(refusal),
+            _ => Ok(false),
+        };
         Ok(TransferPreflight {
             max_sendable: max_sendable(
                 &candidates,
@@ -111,9 +118,10 @@ impl PlatformAddressWallet {
                         platform_version,
                     )
                     .and_then(not_held)
-                    .is_ok()
+                    .map(|_| true)
+                    .or_else(not_planned)
                 },
-            ),
+            )?,
             plan: plan_auto_transfer(
                 candidates.clone(),
                 outputs,
@@ -352,23 +360,27 @@ fn require_valid_structure(
 /// A set whose most is below the version's smallest output is not asked, so an account that
 /// can fund nothing costs no planning. The amount of output 0 as given is the answer where it
 /// can be planned and nothing larger was found. 0 when nothing can be sent.
+///
+/// # Errors
+/// The error of `accepts`, when it could not say whether an amount can be planned.
 fn max_sendable(
     candidates: &AutoSelectCandidates,
     outputs: &BTreeMap<PlatformAddress, Credits>,
     fee_strategy: &[AddressFundsFeeStrategyStep],
     p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
     platform_version: &PlatformVersion,
-    accepts: impl Fn(&BTreeMap<PlatformAddress, Credits>) -> bool,
-) -> Credits {
+    accepts: impl Fn(&BTreeMap<PlatformAddress, Credits>) -> Result<bool, PlatformWalletError>,
+) -> Result<Credits, PlatformWalletError> {
     let Some((first, first_amount)) = outputs.iter().next() else {
-        return 0;
+        return Ok(0);
     };
     let accepts = |amount: Credits| {
         let mut raised = outputs.clone();
         raised.insert(*first, amount);
         accepts(&raised)
     };
-    let found = most_of_each_input_set(
+    let mut found = 0;
+    for (least, at_most) in most_of_each_input_set(
         candidates,
         outputs,
         fee_strategy,
@@ -376,25 +388,28 @@ fn max_sendable(
         platform_version,
     )
     .unwrap_or_default()
-    .into_iter()
-    .find(|(least, _)| accepts(*least))
-    .map_or(0, |(mut accepted, at_most)| {
-        // The largest accepted amount in [accepted, at_most].
+    {
+        if !accepts(least)? {
+            continue;
+        }
+        // The largest accepted amount in [least, at_most].
+        let mut accepted = least;
         let mut refused = at_most.saturating_add(1);
         while refused - accepted > 1 {
             let amount = accepted + (refused - accepted) / 2;
-            if accepts(amount) {
+            if accepts(amount)? {
                 accepted = amount;
             } else {
                 refused = amount;
             }
         }
-        accepted
-    });
-    if found < *first_amount && accepts(*first_amount) {
-        return *first_amount;
+        found = accepted;
+        break;
     }
-    found
+    if found < *first_amount && accepts(*first_amount)? {
+        return Ok(*first_amount);
+    }
+    Ok(found)
 }
 
 /// What each set of inputs the selection can take sends through output 0 at most, largest

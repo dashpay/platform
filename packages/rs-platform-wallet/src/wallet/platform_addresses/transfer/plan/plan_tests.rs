@@ -53,9 +53,41 @@ fn most_sendable(
         key_types,
         version,
         |raised| {
-            plan_auto_transfer(candidates.clone(), raised, fee_strategy, key_types, version).is_ok()
+            Ok(
+                plan_auto_transfer(candidates.clone(), raised, fee_strategy, key_types, version)
+                    .is_ok(),
+            )
         },
     )
+    .unwrap()
+}
+
+/// An amount the account cannot fund is answered with the most it can send, but not when the
+/// planning of a smaller amount could not be finished: that is the error, and no amount.
+#[test]
+fn should_fail_where_an_amount_could_not_be_asked() {
+    let latest = PlatformVersion::latest();
+    let candidates = vec![(p2pqkh(1), 2 * DASH)];
+    let key_types = ml_dsa_65(&candidates);
+    let outputs = BTreeMap::from([(p2pqkh(0xEE), 3 * DASH)]);
+
+    let most = max_sendable(
+        &candidates,
+        &outputs,
+        &DEDUCT,
+        &key_types,
+        latest,
+        |raised| {
+            plan_auto_transfer(candidates.clone(), raised, &DEDUCT, &key_types, latest)
+                .map(|_| true)
+                .map_err(|_| PlatformWalletError::PendingOperationStore("the disk is full".into()))
+        },
+    );
+
+    assert!(matches!(
+        most,
+        Err(PlatformWalletError::PendingOperationStore(reason)) if reason == "the disk is full"
+    ));
 }
 
 /// The last version whose transfers pay `P2pkh` addresses, and the latest, whose transfers pay
