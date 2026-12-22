@@ -260,6 +260,70 @@ fn feature_off_serde_omits_inert_shielded_slot() {
         .contains_key("shielded"));
 }
 
+/// A snapshot taken before the lock was marked `RecoveredFromChain`, folded behind that mark, adds
+/// the metadata it records but takes neither the status nor the proof back. A later snapshot at the
+/// same status, or of a consumed lock, still lands.
+#[test]
+fn should_keep_a_chain_recovered_asset_lock_when_a_stale_snapshot_merges_behind_it() {
+    use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
+    use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
+
+    let out_point = OutPoint::default();
+    let chain_proof = |height| {
+        Some(AssetLockProof::Chain(ChainAssetLockProof {
+            core_chain_locked_height: height,
+            out_point,
+        }))
+    };
+    let snapshot = |status, proof, operation_id| AssetLockChangeSet {
+        asset_locks: BTreeMap::from([(
+            out_point,
+            AssetLockEntry {
+                operation_id,
+                shielded_recipient: None,
+                identity_recipient: None,
+                minimum_recipient_credits: None,
+                out_point,
+                transaction: fixtures::transaction(3, vec![], vec![]),
+                account_index: 0,
+                funding_type: AssetLockFundingType::IdentityRegistration,
+                identity_index: 0,
+                amount_duffs: 1,
+                status,
+                proof,
+            },
+        )]),
+        ..Default::default()
+    };
+    let recovered = || snapshot(AssetLockStatus::RecoveredFromChain, chain_proof(77), None);
+
+    for stale in [
+        AssetLockStatus::Built,
+        AssetLockStatus::Broadcast,
+        AssetLockStatus::InstantSendLocked,
+        AssetLockStatus::ChainLocked,
+    ] {
+        let mut folded = recovered();
+        folded.merge(snapshot(stale.clone(), chain_proof(70), Some([42; 16])));
+        let row = &folded.asset_locks[&out_point];
+        assert_eq!(row.status, AssetLockStatus::RecoveredFromChain, "{stale:?}");
+        assert_eq!(row.proof, chain_proof(77), "{stale:?}");
+        assert_eq!(row.operation_id, Some([42; 16]), "{stale:?}");
+    }
+
+    for newer in [
+        AssetLockStatus::RecoveredFromChain,
+        AssetLockStatus::Consumed,
+        AssetLockStatus::DrainCompleted,
+    ] {
+        let mut folded = recovered();
+        folded.merge(snapshot(newer.clone(), None, None));
+        let row = &folded.asset_locks[&out_point];
+        assert_eq!(row.status, newer);
+        assert_eq!(row.proof, None, "{newer:?}");
+    }
+}
+
 #[test]
 fn asset_lock_merge_never_regresses_consumed() {
     use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
@@ -387,12 +451,6 @@ fn asset_lock_merge_never_regresses_consumed() {
     recorded.merge(redirected);
     assert_eq!(recorded.asset_locks, expected.asset_locks);
 
-    let mut folded = cs_with(AssetLockStatus::RecoveredFromChain);
-    folded.merge(cs_with(AssetLockStatus::ChainLocked));
-    assert_eq!(
-        folded.asset_locks[&outpoint].status,
-        AssetLockStatus::ChainLocked
-    );
     let mut folded = cs_with(AssetLockStatus::Broadcast);
     folded.merge(cs_with(AssetLockStatus::RecoveredFromChain));
     assert_eq!(

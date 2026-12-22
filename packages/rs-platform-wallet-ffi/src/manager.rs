@@ -798,6 +798,31 @@ pub unsafe extern "C" fn platform_wallet_manager_sync_fault_detected(
     PlatformWalletFFIResult::ok()
 }
 
+/// End the pending asset-lock finality waits of the manager's wallets, for
+/// good: see `PlatformWalletManager::cancel_pending_asset_lock_waits`.
+///
+/// A host closing the manager calls this after it stops admitting new
+/// operations and before it waits for the in-flight ones, so a funding call
+/// waiting for a confirmation returns instead of holding the close. A wait it
+/// ends fails with `ErrorWalletOperation`; the cancellation itself leaves its
+/// asset lock's row and input reservations as they were. The result's payment
+/// class says whether the call holds a lock: a call that failed at another step
+/// reports that step's, and a lock whose transaction was swept is not held.
+/// Check the class and the tracked asset-lock list before resuming.
+/// A wait that ends cancelled writes and flushes nothing: a host whose store
+/// buffers writes flushes it before closing it, so a restart finds the lock.
+/// Takes a shared hold on the handle only; destroy still runs the rest of the
+/// shutdown.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_cancel_pending_asset_lock_waits(
+    handle: Handle,
+) -> PlatformWalletFFIResult {
+    let option = PLATFORM_WALLET_MANAGER_STORAGE
+        .with_item(handle, |manager| manager.cancel_pending_asset_lock_waits());
+    unwrap_option_or_return!(option);
+    PlatformWalletFFIResult::ok()
+}
+
 /// Map the C `has_x: bool` + `x` companion-pair idiom to a Rust `Option<u32>`.
 ///
 /// `has == true` yields `Some(value)` — including `Some(0)`, kept distinct
@@ -1353,14 +1378,87 @@ mod tests {
     };
     use crate::platform_address_p2pqkh_types::P2pqkhAddressEntryFFI;
     use crate::platform_address_sync::PlatformAddressSyncWalletResultFFI;
+    use crate::runtime::runtime;
+    use crate::test_fixtures::mock_manager;
     use dash_context_provider::{
         ContextProvider, ContextProviderError, ContractSource, SpvContextProvider,
     };
     use dpp::data_contract::TokenConfiguration;
     use dpp::prelude::{DataContract, Identifier};
     use dpp::version::PlatformVersion;
+    use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+    use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
+    use platform_wallet::test_support::{track_new_asset_lock, wait_for_funded_asset_lock_proof};
+    use platform_wallet::{AssetLockStatus, PlatformWalletError, TrackedAssetLock};
     use std::ffi::{CStr, CString};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// The cancel entry ends a proof wait parked on a wallet of the live
+    /// manager, answers again when repeated, and refuses a destroyed handle.
+    #[test]
+    fn should_cancel_pending_asset_lock_waits_through_a_live_handle_only() {
+        let manager = mock_manager();
+        let wallet = runtime()
+            .block_on(manager.create_wallet_from_seed_bytes(
+                dashcore::Network::Testnet,
+                &[7; 64],
+                WalletAccountCreationOptions::Default,
+                Some(0),
+            ))
+            .expect("create a wallet");
+        let transaction = dashcore::Transaction {
+            version: 3,
+            lock_time: 0,
+            input: Vec::new(),
+            output: Vec::new(),
+            special_transaction_payload: None,
+        };
+        let out_point = dashcore::OutPoint::new(transaction.txid(), 0);
+        runtime().block_on(track_new_asset_lock(
+            &wallet,
+            TrackedAssetLock {
+                operation_id: None,
+                out_point,
+                transaction,
+                account_index: 0,
+                funding_type: AssetLockFundingType::IdentityRegistration,
+                identity_index: 0,
+                amount: 1_000_000,
+                status: AssetLockStatus::Broadcast,
+                proof: None,
+                shielded_recipient: None,
+                identity_recipient: None,
+                minimum_recipient_credits: None,
+            },
+        ));
+        let wait = runtime()
+            .spawn(async move { wait_for_funded_asset_lock_proof(&wallet, &out_point).await });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!wait.is_finished(), "the wait parks on the proofless lock");
+
+        let handle = PLATFORM_WALLET_MANAGER_STORAGE.insert(manager);
+        for _ in 0..2 {
+            let result = unsafe { platform_wallet_manager_cancel_pending_asset_lock_waits(handle) };
+            assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        }
+        let error = runtime()
+            .block_on(async { tokio::time::timeout(std::time::Duration::from_secs(5), wait).await })
+            .expect("the export ends the parked wait")
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::FinalityCancelled { out_point: cancelled, .. }
+                    if *cancelled == out_point
+            ),
+            "{error:?}"
+        );
+        PLATFORM_WALLET_MANAGER_STORAGE.remove(handle);
+        let mut result = unsafe { platform_wallet_manager_cancel_pending_asset_lock_waits(handle) };
+        assert_ne!(result.code, PlatformWalletFFIResultCode::Success);
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
+    }
 
     unsafe extern "C" fn begin_changeset(_context: *mut c_void, _wallet_id: *const u8) -> i32 {
         0

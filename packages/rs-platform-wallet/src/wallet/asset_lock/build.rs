@@ -878,11 +878,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ///
     /// ## Persistence
     ///
-    /// This method tracks the asset lock in memory before broadcasting, so the lock is recoverable
-    /// even if the proof wait is interrupted. However, the `AssetLockManager` does not persist
-    /// state directly — **callers MUST persist the wallet state** after this method returns (or
-    /// after broadcast if crash-safety before finality is required). The changeset system
-    /// (`AssetLockChangeSet`) will capture the tracked lock state when the persister flushes.
+    /// This method tracks the asset lock in memory before broadcasting and hands its row to the
+    /// store, which a buffering store keeps until its next flush; a pooled drain, and a lock whose
+    /// recipient the store keeps, is made durable before it is sent. A crash before that flush can
+    /// lose the row of a lock already sent, so **callers that need crash safety before finality
+    /// flush the wallet** after this method returns. A proof wait that ends with
+    /// [`FinalityCancelled`](PlatformWalletError::FinalityCancelled) flushes nothing: the host's
+    /// flush before it closes the store is what keeps the lock's row across a restart.
     ///
     /// ## Parameters
     ///
@@ -2163,7 +2165,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ) -> WalletResult<dpp::prelude::AssetLockProof> {
         // 5. Wait for proof via SPV events. The 300s bound is an
         //    InstantSend-preference window, NOT a finality timeout: on
-        //    expiry the resolver falls back to an unbounded ChainLock wait
+        //    expiry the resolver falls back to a ChainLock wait bounded only
+        //    by the manager's cancellation
         //    (`upgrade_to_chain_lock_proof(None)`), so a broadcast lock is
         //    never surfaced as "failed" just because IS was slow.
         let proof = self
@@ -2177,15 +2180,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .validate_or_upgrade_proof(proof, account_index, out_point)
             .await?;
 
-        // 6. Attach proof — status matches the proof type received —
-        //    and queue the final changeset.
-        let status = match &proof {
-            dpp::prelude::AssetLockProof::Instant(_) => AssetLockStatus::InstantSendLocked,
-            dpp::prelude::AssetLockProof::Chain(_) => AssetLockStatus::ChainLocked,
-        };
-        let cs_final = self
-            .advance_asset_lock_status(out_point, status, Some(proof.clone()))
-            .await?;
+        // 6. Attach the proof to the row and queue the final changeset.
+        let (proof, cs_final) = self.attach_asset_lock_proof(out_point, proof).await?;
         self.queue_asset_lock_changeset(cs_final);
 
         Ok(proof)

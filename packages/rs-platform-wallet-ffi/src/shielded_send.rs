@@ -3525,7 +3525,8 @@ unsafe fn platform_wallet_manager_shielded_fund_from_asset_lock_inner(
                 // pool-seeding path uses its own dedicated FFI entry point).
                 0,
                 None,
-                // User-facing funding: wait for the ChainLock indefinitely —
+                // User-facing funding: wait for the ChainLock without a deadline, until the
+                // manager cancels its finality waits —
                 // a broadcast asset lock is pending finality, never failed.
                 None,
                 observer_ref(&on_built),
@@ -3690,7 +3691,8 @@ unsafe fn shielded_fund_from_asset_lock_coinjoin_drain_inner(
                 // Single real note, no anonymity-set fillers.
                 0,
                 None,
-                // User-facing funding: wait for the ChainLock indefinitely —
+                // User-facing funding: wait for the ChainLock without a deadline, until the
+                // manager cancels its finality waits —
                 // a broadcast asset lock is pending finality, never failed.
                 None,
                 observer_ref(&on_built),
@@ -3844,7 +3846,8 @@ unsafe fn platform_wallet_manager_shielded_resume_fund_from_asset_lock_inner(
                 // Resuming a single-note fund (not a seeding batch).
                 0,
                 None,
-                // User-facing funding: wait for the ChainLock indefinitely —
+                // User-facing funding: wait for the ChainLock without a deadline, until the
+                // manager cancels its finality waits —
                 // a broadcast asset lock is pending finality, never failed.
                 None,
                 // A resume builds no new lock.

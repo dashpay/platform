@@ -1079,6 +1079,22 @@ pub enum PlatformWalletError {
     /// non-deterministic when multiple unproven locks share that key.
     FinalityTimeout(dashcore::OutPoint),
 
+    /// The wallet manager cancelled its finality waits
+    /// (`PlatformWalletManager::cancel_pending_asset_lock_waits`, `shutdown`, or dropping the
+    /// manager) before a proof for this outpoint arrived, and nothing retries this wait. The
+    /// cancellation itself leaves the lock's row and its input reservations as they were, but the
+    /// row can be gone for another reason, its transaction swept for one: before resuming, check
+    /// the payment class of the error the call returned and that the wallet still tracks the lock.
+    /// A wait that ends this way writes and flushes nothing: whether a restart finds the lock rests
+    /// on the host flushing its store before closing it.
+    #[error(
+        "Stopped waiting for the confirmation of asset lock {out_point}: the wallet's \
+         confirmation waits were cancelled, and this wait is not retried. The cancellation itself \
+         touched no reservations. Before resuming the lock, check this failure's delivery class \
+         and that the wallet still lists the lock as tracked."
+    )]
+    FinalityCancelled { out_point: dashcore::OutPoint },
+
     #[error("Asset lock proof expired (IS proof too old, CL not yet available): {0}")]
     AssetLockExpired(String),
 
@@ -2248,6 +2264,7 @@ impl PlatformWalletError {
             | Self::ShieldedRecoveryCorrupted { .. }
             | Self::ShieldedRecoveryKeysRequired { .. } => NotSent,
             Self::FinalityTimeout(out_point)
+            | Self::FinalityCancelled { out_point, .. }
             | Self::AssetLockInputContested { out_point, .. }
             | Self::AssetLockRecipientMismatch { out_point, .. }
             | Self::AssetLockIdentityRecipientMismatch { out_point, .. }
@@ -2561,6 +2578,7 @@ impl PlatformWalletError {
                 | Self::MasternodeWithdrawalUnconfirmed { .. }
                 | Self::PublicContactRequestUnconfirmed(_)
                 | Self::FinalityTimeout(_)
+                | Self::FinalityCancelled { .. }
                 | Self::AssetLockInputContested { .. }
                 | Self::AssetLockRecipientMismatch { .. }
                 | Self::AssetLockIdentityRecipientMismatch { .. }

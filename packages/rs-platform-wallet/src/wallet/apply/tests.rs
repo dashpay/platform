@@ -1,4 +1,6 @@
 use crate::{test_support::prelude::*, wallet::identity::DashPayProfile};
+use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
+use dpp::prelude::AssetLockProof;
 use key_wallet::{
     managed_account::managed_platform_account::ManagedPlatformAccount, PlatformP2PKHAddress,
 };
@@ -370,12 +372,50 @@ fn should_preserve_asset_lock_recovery_metadata_when_applying_stale_snapshots() 
     assert_eq!(restored.operation_id, operation_id);
     assert_eq!(restored.status, AssetLockStatus::RecoveredFromChain);
 
-    let newest = recovery_asset_lock(AssetLockStatus::ChainLocked, operation_id);
+    let newest = recovery_asset_lock(AssetLockStatus::Consumed, operation_id);
     apply_recovery_asset_lock(&mut info, &mut wallet, newest.clone());
     apply_recovery_asset_lock(&mut info, &mut wallet, newest);
     let restored = &info.tracked_asset_locks[&OutPoint::default()];
     assert_eq!(restored.operation_id, operation_id);
-    assert_eq!(restored.status, AssetLockStatus::ChainLocked);
+    assert_eq!(restored.status, AssetLockStatus::Consumed);
+}
+
+/// A snapshot taken before the lock was marked `RecoveredFromChain` adds the metadata it records
+/// but takes neither the status nor the proof back.
+#[test]
+fn should_keep_a_chain_recovered_asset_lock_when_applying_stale_snapshots() {
+    let mut wallet = build_test_wallet();
+    let mut info = empty_info(&wallet);
+    let mut recovered = recovery_asset_lock(AssetLockStatus::RecoveredFromChain, None);
+    recovered.proof = Some(AssetLockProof::Chain(ChainAssetLockProof {
+        core_chain_locked_height: 77,
+        out_point: recovered.out_point,
+    }));
+    apply_recovery_asset_lock(&mut info, &mut wallet, recovered.clone());
+    let operation_id = Some([42; 16]);
+    for stale in [
+        AssetLockStatus::Built,
+        AssetLockStatus::Broadcast,
+        AssetLockStatus::InstantSendLocked,
+        AssetLockStatus::ChainLocked,
+    ] {
+        apply_recovery_asset_lock(
+            &mut info,
+            &mut wallet,
+            recovery_asset_lock(stale.clone(), operation_id),
+        );
+        let row = &info.tracked_asset_locks[&OutPoint::default()];
+        assert_eq!(row.status, AssetLockStatus::RecoveredFromChain, "{stale:?}");
+        assert_eq!(row.proof, recovered.proof, "{stale:?}");
+        assert_eq!(row.operation_id, operation_id, "{stale:?}");
+    }
+
+    // A rejected proof height clears the proof and keeps the status.
+    recovered.proof = None;
+    apply_recovery_asset_lock(&mut info, &mut wallet, recovered);
+    let row = &info.tracked_asset_locks[&OutPoint::default()];
+    assert_eq!(row.status, AssetLockStatus::RecoveredFromChain);
+    assert_eq!(row.proof, None);
 }
 
 #[test]

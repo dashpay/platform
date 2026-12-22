@@ -66,7 +66,8 @@ impl PlatformAddressWallet {
     /// # Latency budget
     ///
     /// Run off the UI thread and let the call finish. The resolver prefers InstantSend for 300
-    /// seconds; ChainLock fallback can wait indefinitely. Each submission has a 210-second
+    /// seconds; ChainLock fallback can wait indefinitely, until the manager cancels its finality
+    /// waits ([`PlatformWalletError::FinalityCancelled`]). Each submission has a 210-second
     /// ChainLock-height retry budget. Rejection of an InstantSend proof can trigger a second
     /// submission with a ChainLock proof.
     ///
@@ -112,7 +113,8 @@ impl PlatformAddressWallet {
     /// irreversibly pay a stranger. The single `None` must belong to `platform_account_index`; it
     /// receives the entire remainder after fees. Only owned outputs update wallet balances.
     ///
-    /// The same signing, submission, unbounded ChainLock wait and cancellation rules apply. Both
+    /// The same signing and submission rules apply, as does the ChainLock wait, bounded only by the
+    /// manager's cancellation, and the rules for cancelling the call. Both
     /// methods derive the fee strategy from the remainder; this one takes no legacy strategy
     /// argument.
     #[allow(clippy::too_many_arguments)]

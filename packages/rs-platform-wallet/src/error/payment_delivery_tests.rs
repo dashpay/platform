@@ -20,7 +20,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 178;
+const VARIANT_COUNT: usize = 179;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -203,6 +203,7 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::AddressFeeAboveLimit { .. } => 175,
         E::KeyExchangeSigningTurnedOff { .. } => 176,
         E::InvitationVoucherTooSmall { .. } => 177,
+        E::FinalityCancelled { .. } => 178,
     }
 }
 
@@ -662,6 +663,12 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             NotSent,
         ),
         (E::FinalityTimeout(out_point()), LockHeld(out_point())),
+        (
+            E::FinalityCancelled {
+                out_point: out_point(),
+            },
+            LockHeld(out_point()),
+        ),
         (E::AssetLockExpired(s()), MaybeSent),
         (
             E::AssetLockNotChainLocked {
@@ -1098,7 +1105,7 @@ fn should_not_allow_a_retry_for_a_held_asset_lock() {
         .into_iter()
         .filter(|(_, delivery)| matches!(delivery, PaymentDelivery::LockHeld(_)))
         .collect();
-    assert_eq!(held.len(), 6);
+    assert_eq!(held.len(), 7);
     for (error, _) in held {
         assert!(!error.is_retryable(), "{error:?}");
         assert_eq!(error.held_asset_lock(), Some(out_point()));

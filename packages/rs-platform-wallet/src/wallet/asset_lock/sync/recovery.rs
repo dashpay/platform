@@ -193,6 +193,7 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::TokenError(..)
             | PlatformWalletError::TokenOperationFailed { .. }
             | PlatformWalletError::FinalityTimeout(..)
+            | PlatformWalletError::FinalityCancelled { .. }
             | PlatformWalletError::AssetLockExpired(..)
             | PlatformWalletError::AssetLockNotChainLocked { .. }
             | PlatformWalletError::ShieldedNoUnspentNotes
@@ -536,8 +537,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             t.min(BROADCAST_TRANSPORT_READY_WAIT)
         });
         let started = tokio::time::Instant::now();
-        let ready = self.core.broadcaster.wait_until_ready(budget).await;
-        if !ready {
+        // A cancellation ends the wait at once: the send it precedes is refused then.
+        let ready = tokio::select! {
+            biased;
+            _ = self.core.finality_cancel.cancelled() => false,
+            ready = self.core.broadcaster.wait_until_ready(budget) => ready,
+        };
+        if !ready && !self.core.finality_cancel.is_cancelled() {
             tracing::warn!(
                 outpoint = %out_point,
                 ?budget,
@@ -577,6 +583,22 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     AssetLockStatus::Built | AssetLockStatus::Broadcast
                 )
             })
+    }
+
+    /// Defers a retry of the `approved` row until the transport is ready, while that row still
+    /// needs a send and the manager has not cancelled its waits, checked again after the read of
+    /// the row, which can wait for a wallet writer.
+    async fn defer_resume_while_pending(
+        &self,
+        out_point: &OutPoint,
+        approved: &TrackedResumeMetadata,
+        timeout: Option<Duration>,
+    ) {
+        if let Some(current) = self.row_needing_a_send(out_point).await {
+            if !self.core.finality_cancel.is_cancelled() && approved.same_lock_as(&current) {
+                self.resume_when_transport_ready(*out_point, current, timeout);
+            }
+        }
     }
 
     fn resume_when_transport_ready(
@@ -620,12 +642,24 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 deferred: Arc::clone(&manager.operations.deferred_resumes),
                 out_point,
             };
-            if !manager
-                .core
-                .broadcaster
-                .wait_until_ready(DEFERRED_RESUME_TRANSPORT_WAIT)
-                .await
-            {
+            let cancel = manager.core.finality_cancel.clone();
+            let ready = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => None,
+                ready = manager
+                    .core
+                    .broadcaster
+                    .wait_until_ready(DEFERRED_RESUME_TRANSPORT_WAIT) => Some(ready),
+            };
+            let Some(ready) = ready else {
+                tracing::info!(
+                    outpoint = %out_point,
+                    "deferred resume: the manager cancelled its finality waits; a new \
+                     manager can resume the lock if the wallet still tracks it"
+                );
+                return;
+            };
+            if !ready {
                 tracing::warn!(
                     outpoint = %out_point,
                     ceiling = ?DEFERRED_RESUME_TRANSPORT_WAIT,
@@ -635,6 +669,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 return;
             }
             let current = manager.row_needing_a_send(&out_point).await;
+            if cancel.is_cancelled() {
+                tracing::info!(
+                    outpoint = %out_point,
+                    "deferred resume: cancelled before the retry was sent; a new manager can \
+                     resume the lock if it is still tracked"
+                );
+                return;
+            }
             let unchanged = current.as_ref().is_some_and(|row| {
                 row.status == deferred_from.status && row.same_lock_as(&deferred_from)
             });
@@ -775,7 +817,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// without a waiter. If admitted, make one send attempt even if readiness timed out. A `Built`
     /// row advances to `Broadcast` unless definitely rejected before dispatch. If readiness was
     /// missed and a send is still needed, defer a retry until transport starts. Refusal at the
-    /// lifecycle gate schedules no retry, even if removal is later cancelled.
+    /// lifecycle gate schedules no retry, even if removal is later cancelled, and neither does a
+    /// manager that cancelled its finality waits; a retry deferred earlier ends with that
+    /// cancellation and sends nothing.
     ///
     /// `timeout` bounds proof acquisition, including the fallback for a recovered row missing its
     /// proof. `None` selects `UNCONFIRMED_BROADCAST_PROOF_TIMEOUT`, **not** an infinite wait: even
@@ -833,14 +877,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let result = self
             .resume_asset_lock_with(out_point, timeout, &mut transport_missed, &recording)
             .await;
-        if transport_missed {
+        // A cancelled manager defers nothing: its waits end at once, and a new manager resumes.
+        if transport_missed && !self.core.finality_cancel.is_cancelled() {
             let approved = approved.lock().unwrap_or_else(|e| e.into_inner()).take();
-            if let (Some(approved), Some(current)) =
-                (approved, self.row_needing_a_send(out_point).await)
-            {
-                if approved.same_lock_as(&current) {
-                    self.resume_when_transport_ready(*out_point, current, timeout);
-                }
+            if let Some(approved) = approved {
+                self.defer_resume_while_pending(out_point, &approved, timeout)
+                    .await;
             }
         }
         match result {
@@ -913,11 +955,36 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let (timeout, ready) = self.await_broadcast_ready(out_point, timeout).await;
         let delivery = {
             let _generation = self.core.try_asset_lock_dispatch_guard().await?;
-            *transport_missed = !ready;
+            // Checked under the dispatch guard: once the manager cancelled its finality waits, a
+            // resume sends nothing, a deferred retry included, and the lock stays as it is.
+            if self.core.finality_cancel.is_cancelled() {
+                None
+            } else {
+                *transport_missed = !ready;
+                if built {
+                    claim.preserve_on_drop();
+                }
+                Some(self.core.broadcaster.broadcast(&transaction).await)
+            }
+        };
+        let Some(delivery) = delivery else {
+            // However the cancelled resume ends, the lock stays for a later one: a rejection of
+            // its original build, still in flight, must not remove the row and free its inputs.
             if built {
                 claim.preserve_on_drop();
             }
-            self.core.broadcaster.broadcast(&transaction).await
+            // The finality can land in the wallet's records during the transport wait, without
+            // reaching the row: a local probe answers before the wait ends cancelled.
+            if let Ok(proof) = self.wait_for_proof(out_point, Some(Duration::ZERO)).await {
+                return Ok(proof);
+            }
+            return self
+                .end_cancelled_wait(out_point, |lock| {
+                    lock.proof
+                        .clone()
+                        .filter(|_| lock.transaction == transaction)
+                })
+                .await;
         };
         let rejected = matches!(delivery, Err(BroadcastError::Rejected { .. }));
         if let Err(rejection @ BroadcastError::Rejected { .. }) = &delivery {
@@ -981,6 +1048,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 };
                 Err(PlatformWalletError::TransactionBroadcastUnconfirmed(reason))
             }
+            Err(cancelled @ PlatformWalletError::FinalityCancelled { .. }) => {
+                if let Some(claim) = &mut contested_build {
+                    claim.preserve_on_drop();
+                }
+                Err(cancelled)
+            }
             Err(error) => Err(error),
         }
     }
@@ -1035,7 +1108,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         transport_missed: &mut bool,
         authorize: &ResumeAuthorization<'_>,
     ) -> WalletResult<(AssetLockProof, DerivationPath)> {
-        let (step, status, account_index) = {
+        let (step, account_index) = {
             let info = self.core.read_info().await?;
             let lock = info
                 .tracked_asset_locks
@@ -1079,7 +1152,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
                 }
             };
-            (step, lock.status.clone(), lock.account_index)
+            (step, lock.account_index)
         };
 
         let mut local_claim = None;
@@ -1118,17 +1191,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .validate_or_upgrade_proof(proof, account_index, out_point)
             .await?;
 
-        let new_status = if status == AssetLockStatus::RecoveredFromChain {
-            AssetLockStatus::RecoveredFromChain
-        } else {
-            match &proof {
-                AssetLockProof::Instant(_) => AssetLockStatus::InstantSendLocked,
-                AssetLockProof::Chain(_) => AssetLockStatus::ChainLocked,
-            }
-        };
-        let cs = self
-            .advance_asset_lock_status(out_point, new_status, Some(proof.clone()))
-            .await?;
+        let (proof, cs) = self.attach_asset_lock_proof(out_point, proof).await?;
         self.queue_asset_lock_changeset(cs);
         drop(local_claim);
 

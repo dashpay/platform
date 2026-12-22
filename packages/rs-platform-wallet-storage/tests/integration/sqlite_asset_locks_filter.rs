@@ -6,9 +6,10 @@
 
 use crate::common;
 
-use common::{ensure_wallet_meta, fresh_persister, wid};
+use common::{ensure_wallet_meta, fresh_persister, fresh_persister_with_mode, wid, FlushMode};
 use dashcore::{OutPoint, Transaction, Txid};
-use dpp::prelude::Identifier;
+use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
+use dpp::prelude::{AssetLockProof, Identifier};
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 use platform_wallet::changeset::{
     AssetLockChangeSet, AssetLockEntry, PlatformWalletPersistence, ShieldedRecipientRaw,
@@ -123,6 +124,120 @@ fn rt4_consumed_excluded_from_rehydration_feed() {
     assert!(feed_ops.contains(&op_built), "Built must survive");
     assert!(feed_ops.contains(&op_cl), "ChainLocked must survive");
     assert_eq!(feed_ops.len(), 2);
+}
+
+/// A snapshot taken before the lock was marked `RecoveredFromChain`, stored after that mark, does
+/// not come back from the store as a pending lock: neither from its own write nor folded with the
+/// mark in one flush. The operation, recipients and minimum payout it records are added to the row.
+/// A later snapshot at the same status still lands, as does a consumed one.
+#[test]
+fn should_reload_a_chain_recovered_lock_when_a_stale_snapshot_was_stored_after_it() {
+    let out_point = op(0x20);
+    let at = |status, height: Option<u32>| {
+        let mut row = entry(out_point, status);
+        row.proof = height.map(|core_chain_locked_height| {
+            AssetLockProof::Chain(ChainAssetLockProof {
+                core_chain_locked_height,
+                out_point,
+            })
+        });
+        row
+    };
+    let recovered = || {
+        let mut row = at(AssetLockStatus::RecoveredFromChain, Some(77));
+        row.minimum_recipient_credits = Some(500);
+        row
+    };
+    let reload_after = |(mode, flush_between), rows: Vec<AssetLockEntry>| {
+        let (persister, _tmp, path) = fresh_persister_with_mode(mode);
+        let w = wid(0xA5);
+        ensure_wallet_meta(&persister, &w);
+        for row in rows {
+            let mut locks = AssetLockChangeSet::default();
+            locks.asset_locks.insert(out_point, row);
+            persister
+                .store(
+                    w,
+                    platform_wallet::changeset::PlatformWalletChangeSet {
+                        asset_locks: Some(locks),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            if flush_between {
+                persister.flush(w).unwrap();
+            }
+        }
+        persister.flush(w).unwrap();
+        drop(persister);
+        let reopened = reopen(&path);
+        let conn = reopened.lock_conn_for_test();
+        let mut feed =
+            asset_locks::load_unconsumed(&conn, &w, &platform_wallet_storage::LoadCtx::strict())
+                .unwrap();
+        feed.get_mut(&0).and_then(|locks| locks.remove(&out_point))
+    };
+
+    for writes in [
+        (FlushMode::Immediate, false),
+        (FlushMode::Manual, true),
+        (FlushMode::Manual, false),
+    ] {
+        for stale in [
+            AssetLockStatus::Built,
+            AssetLockStatus::Broadcast,
+            AssetLockStatus::InstantSendLocked,
+            AssetLockStatus::ChainLocked,
+        ] {
+            let context = format!("{writes:?}, {stale:?}");
+            let mut snapshot = at(stale, Some(70));
+            snapshot.operation_id = Some([42; 16]);
+            snapshot.shielded_recipient = Some([0x81; SHIELDED_RECIPIENT_SIZE]);
+            snapshot.identity_recipient = Some(Identifier::from([0x83; 32]));
+            snapshot.minimum_recipient_credits = Some(900);
+            let mut bare = at(AssetLockStatus::Broadcast, None);
+            bare.minimum_recipient_credits = Some(100);
+
+            let row =
+                reload_after(writes, vec![recovered(), snapshot.clone(), bare]).expect(&context);
+
+            assert_eq!(row.status, AssetLockStatus::RecoveredFromChain, "{context}");
+            assert_eq!(row.proof, recovered().proof, "{context}");
+            assert_eq!(
+                (
+                    row.operation_id,
+                    row.shielded_recipient,
+                    row.identity_recipient,
+                    row.minimum_recipient_credits,
+                ),
+                (
+                    snapshot.operation_id,
+                    snapshot.shielded_recipient,
+                    snapshot.identity_recipient,
+                    snapshot.minimum_recipient_credits,
+                ),
+                "{context}"
+            );
+        }
+
+        let cleared = at(AssetLockStatus::RecoveredFromChain, None);
+        let row = reload_after(writes, vec![recovered(), cleared]).expect("still tracked");
+        assert_eq!(
+            row.status,
+            AssetLockStatus::RecoveredFromChain,
+            "{writes:?}"
+        );
+        assert_eq!(
+            row.proof, None,
+            "{writes:?}: a rejected proof stays cleared"
+        );
+
+        let consumed = at(AssetLockStatus::Consumed, Some(77));
+        assert!(
+            reload_after(writes, vec![recovered(), consumed]).is_none(),
+            "{writes:?}: a consumed lock leaves the feed"
+        );
+    }
 }
 
 /// An all-consumed wallet yields an empty rehydration feed, no error.

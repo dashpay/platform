@@ -976,7 +976,8 @@ async fn reconstruct_asset_locks_for_event(
         // The subtractive arm: a swept funding tx can never confirm, so
         // every tracked lock it funds is dead. Nothing else cascades the
         // sweep into this table — without this arm the entry is a zombie
-        // `resume_asset_lock` re-broadcasts and waits on without bound,
+        // that every `resume_asset_lock` attempt (each catch-up, again and
+        // again) re-broadcasts and waits on until its bounded wait expires,
         // mirrored forever by every store. A chainlocked return re-emits
         // the funding record through the arms above, which re-insert the
         // entry, so removal here is not a one-way door.

@@ -332,9 +332,10 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
     /// Drives the same `resume_asset_lock` path as [`resume`] but
     /// discards the returned proof + derivation-path tuple. The proof
     /// reaches the UI via the `AssetLockChangeSet` that
-    /// `advance_asset_lock_status` queues — `statusRaw = 3 +
-    /// proofBytes` lands on the `PersistentAssetLock` row, the UI
-    /// observes it through `@Query`, no Swift-side state to plumb.
+    /// `attach_asset_lock_proof` queues — the row's status (`2`, `3`,
+    /// or `5` for a lock left `RecoveredFromChain`) and `proofBytes`
+    /// land on the `PersistentAssetLock` row, the UI observes it
+    /// through `@Query`, no Swift-side state to plumb.
     ///
     /// Blocking: the Rust side polls the resume on its own big-stack
     /// thread while this call blocks the calling thread for up to

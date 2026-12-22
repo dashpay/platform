@@ -162,19 +162,20 @@ pub fn apply(
     cs: &AssetLockChangeSet,
 ) -> Result<(), WalletStorageError> {
     if !cs.asset_locks.is_empty() {
-        // The upsert's WHERE clause enforces the one terminal lifecycle
-        // rule: a stored `consumed` row is never overwritten by a
-        // non-consumed snapshot. Racing writers persist through
-        // different paths (the wallet-event adapter's batched drain vs
-        // the live flows' synchronous changeset queue), so a stale
-        // reconstruction/enrichment snapshot can land AFTER the
-        // consumption write — this guard makes that arrival order
-        // immaterial. Every other transition is deliberately
-        // last-write-wins: non-terminal statuses move both ways (live
-        // advances overwrite `recovered_from_chain`, defensive resumes
-        // re-enter `broadcast`), so terminality is the only ordering
-        // the store can enforce without vetoing legitimate writes.
-        // `AssetLockChangeSet::merge` applies the same rule when
+        // The upsert enforces the two lifecycle rules a stale snapshot
+        // could break: a stored `consumed` row takes only a consumed
+        // snapshot (the WHERE clause), and a stored `recovered_from_chain`
+        // row takes only the recovery columns of a pending one, keeping
+        // its own lifecycle (chosen before the write). Racing writers
+        // persist through different paths (the wallet-event adapter's
+        // batched drain vs the live flows' synchronous changeset queue),
+        // so a snapshot taken before either status was set can land AFTER
+        // it — this guard makes that arrival order immaterial. Every
+        // other transition is deliberately last-write-wins: the pending
+        // statuses move both ways (a rejected ChainLock proof takes a row
+        // back to `broadcast` or `is_locked`), so the store cannot order
+        // them without vetoing legitimate writes.
+        // `AssetLockChangeSet::merge` applies the same rules when
         // batches fold before reaching the store.
         // SQLite's scalar MAX returns NULL if either argument is NULL.
         // Keep the stronger floor, including across snapshots missing it.
@@ -198,7 +199,7 @@ pub fn apply(
         )?;
         for (op, entry) in &cs.asset_locks {
             let op_bytes = blob::encode_outpoint(op)?;
-            let lifecycle_blob = blob::encode(&AssetLockEntryWire::from_entry(entry)?)?;
+            let mut lifecycle = AssetLockEntryWire::from_entry(entry)?;
             let existing: Option<AssetLockRecoveryRow> = tx.query_row(
                 "SELECT operation_id, shielded_recipient, identity_recipient, lifecycle_blob, status FROM asset_locks WHERE wallet_id = ?1 AND outpoint = ?2",
                 params![wallet_id.as_slice(), &op_bytes[..]],
@@ -271,15 +272,19 @@ pub fn apply(
                 {
                     continue;
                 }
+                if old.status == AssetLockStatus::RecoveredFromChain && entry.status.is_resumable()
+                {
+                    lifecycle = old;
+                }
             }
             stmt.execute(params![
                 wallet_id.as_slice(),
                 &op_bytes[..],
-                status_str(&entry.status),
-                i64::from(entry.account_index),
-                i64::from(entry.identity_index),
-                u64_to_i64("asset_locks.amount_duffs", entry.amount_duffs,)?,
-                lifecycle_blob,
+                status_str(&lifecycle.status),
+                i64::from(lifecycle.account_index),
+                i64::from(lifecycle.identity_index),
+                u64_to_i64("asset_locks.amount_duffs", lifecycle.amount_duffs)?,
+                blob::encode(&lifecycle)?,
                 entry.operation_id.as_ref().map(|id| id.as_slice()),
                 shielded_recipient
                     .as_ref()

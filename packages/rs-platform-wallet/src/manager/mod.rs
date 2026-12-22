@@ -287,6 +287,9 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     pub(crate) tracked_masternodes:
         std::sync::Arc<crate::masternode::tracked::TrackedMasternodeRegistry>,
     pub(super) event_adapter_cancel: CancellationToken,
+    /// Ends the asset-lock finality waits of every wallet this manager serves. Cancelled once, for
+    /// the rest of the manager's life: see [`Self::cancel_pending_asset_lock_waits`].
+    pub(super) asset_lock_wait_cancel: CancellationToken,
     pub(super) event_adapter_join: tokio::sync::Mutex<Option<JoinHandle<()>>>,
     pub(super) registry: Arc<ThreadRegistry<WalletWorker>>,
     /// Host-visible hard sync-fault latch. Set (and never cleared for this manager instance's
@@ -340,7 +343,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             broadcaster,
             generation,
         )
-        .with_outbox(Arc::clone(&self.outbox));
+        .with_outbox(Arc::clone(&self.outbox))
+        .with_finality_cancel(self.asset_lock_wait_cancel.clone());
         PlatformWallet::from_core(
             core,
             Arc::clone(&self.lock_notify),
@@ -503,6 +507,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             outbox: Arc::new(outbox),
             tracked_masternodes: std::sync::Arc::new(Default::default()),
             event_adapter_cancel,
+            asset_lock_wait_cancel: CancellationToken::new(),
             event_adapter_join: tokio::sync::Mutex::new(Some(event_adapter_join)),
             registry,
             sync_fault,
@@ -982,10 +987,45 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         Ok(())
     }
 
+    /// End every asset-lock finality wait of this manager's wallets: the InstantSend wait and
+    /// the ChainLock fallback, which has no deadline of its own. A host calls this before it
+    /// waits for its own in-flight operations to finish; [`Self::shutdown`] calls it first, and
+    /// dropping the manager calls it too.
+    ///
+    /// A wait ends with [`PlatformWalletError::FinalityCancelled`], which is not retryable, and
+    /// nothing retries it. The cancellation itself leaves the lock's row and its input
+    /// reservations as they were. A funding call returns that error inside its own, whose payment
+    /// class says whether the lock is held
+    /// ([`PaymentDelivery::LockHeld`](crate::PaymentDelivery::LockHeld)): a call that failed at
+    /// another step, after a submission Platform rejected for example, reports that step's class,
+    /// and a lock whose row is gone, its transaction swept for one, is not held. Check that class
+    /// and the tracked locks before resuming. A proof the wait's last local probe finds, or that
+    /// the lock's row holds, completes the call instead, which stores it as usual; that is best
+    /// effort, as a proof can still arrive just after. A wait that ends cancelled writes and
+    /// flushes nothing, so a host whose store buffers writes flushes it before closing it: closed
+    /// without that flush, the store can lose the row of a lock built or sent since its last
+    /// flush, and a restart then does not track the lock until a rescan finds it again. A wait
+    /// with a zero timeout still probes the wallet as before.
+    ///
+    /// One-way and idempotent: every later wait of this manager ends the same way, and a resume
+    /// sends nothing, a deferred retry included. A lock whose resume ended this way before it was
+    /// recorded as sent keeps its row and reservations even if the build that made it is rejected
+    /// afterwards. Build a new manager to wait for finality again.
+    pub fn cancel_pending_asset_lock_waits(&self) {
+        self.asset_lock_wait_cancel.cancel();
+    }
+
     /// Stop the manager's workers and report each outcome by [`WalletWorker`]. Idempotent. Check
     /// [`ShutdownReport::all_clean`] before releasing any host callback context. Drop the manager
     /// as well to release its persister before reopening the store.
     ///
+    /// A clean report does not cover a detached retry of an asset-lock resume, deferred until the
+    /// transport was ready: it starts no send once the waits are cancelled, but it can still read
+    /// the store and write the lock's row, a proof it finds for one. It holds a persister
+    /// reference, so keep the store's backend usable until the last reference to the persister is
+    /// dropped (through the FFI, until its `release_fn` runs).
+    ///
+    /// 0. End pending asset-lock finality waits ([`Self::cancel_pending_asset_lock_waits`]).
     /// 1. Stop SPV first so no new events arrive, then close payment admission and join DashPay
     ///    payment hooks. Only a clean SPV stop releases outstanding TXO reconciliation guards. An
     ///    in-flight page write can delay teardown.
@@ -1000,7 +1040,14 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// teardown wait and the remaining phases are bounded. A timeout or cancellation leaves
     /// unfinished joins available for the next shutdown. Treat any non-clean report as potentially
     /// live work.
+    ///
+    /// # Panics
+    ///
+    /// Panics unless it runs on a multi-thread Tokio runtime: on a `current_thread` runtime it
+    /// panics at step 3, with the steps before it already done and no report returned.
     pub async fn shutdown(&self) -> ShutdownReport<WalletWorker> {
+        self.cancel_pending_asset_lock_waits();
+
         // Stop serving SPV quorum keys before SPV stops, whether or not the
         // stop is clean: a stopping client must not answer proof lookups.
         #[cfg(feature = "spv-context")]
@@ -1183,6 +1230,7 @@ impl<P: PlatformWalletPersistence + 'static> Drop for PlatformWalletManager<P> {
         self.shielded_sync_manager.stop();
         #[cfg(feature = "spv-context")]
         self.withdraw_spv_quorums();
+        self.cancel_pending_asset_lock_waits();
         self.event_adapter_cancel.cancel();
         #[cfg(feature = "shielded")]
         self.shielded_balance_emitter_cancel.cancel();

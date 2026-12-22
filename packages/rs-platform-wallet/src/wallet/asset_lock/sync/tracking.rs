@@ -13,7 +13,7 @@ use crate::changeset::PersistenceCapabilities;
 use crate::error::PlatformWalletError;
 use crate::wallet::core::WalletGeneration;
 use crate::wallet::persister::NotDurable;
-use dpp::prelude::Identifier;
+use dpp::prelude::{AssetLockProof, Identifier};
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
 use super::super::manager::AssetLockManager;
@@ -413,6 +413,61 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
 
         Ok(cs)
+    }
+
+    /// Attaches `proof` to the row as it stands under the write lock, not as the caller read it
+    /// before waiting for the proof, and returns the proof the row then holds, which is the one to
+    /// submit. A `RecoveredFromChain` row keeps that status, and its ChainLock proof if it holds
+    /// one: finality on Core does not tell whether Platform used the lock. Such a lock stays
+    /// tracked and an explicit resume takes it, but a call that fails afterwards names no held lock
+    /// and reports maybe sent. A `ChainLocked` row keeps its ChainLock proof over an InstantSend
+    /// one; only [`invalidate_rejected_chain_proof`](Self::invalidate_rejected_chain_proof) takes
+    /// it back. Any other row takes `proof` and the status that goes with it. A consumed row is
+    /// refused with [`PlatformWalletError::AssetLockAlreadyConsumed`].
+    pub(crate) async fn attach_asset_lock_proof(
+        &self,
+        out_point: &OutPoint,
+        proof: AssetLockProof,
+    ) -> WalletResult<(AssetLockProof, AssetLockChangeSet)> {
+        let mut info = self.core.write_info().await?;
+        let entry = info.tracked_asset_locks.get_mut(out_point).ok_or_else(|| {
+            PlatformWalletError::AssetLockProofWait(format!(
+                "Asset lock {} is not tracked",
+                out_point
+            ))
+        })?;
+        if entry.status.is_consumed() {
+            tracing::warn!(
+                outpoint = %out_point,
+                "attach_asset_lock_proof: the lock was consumed while its proof was awaited; \
+                 keeping the tombstone"
+            );
+            return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
+        }
+        let recovered = entry.status == AssetLockStatus::RecoveredFromChain;
+        let keeps_its_proof = recovered
+            || (entry.status == AssetLockStatus::ChainLocked
+                && matches!(proof, AssetLockProof::Instant(_)));
+        let proof = match &entry.proof {
+            Some(live @ AssetLockProof::Chain(_)) if keeps_its_proof => live.clone(),
+            _ => proof,
+        };
+        if !recovered {
+            entry.status = match &proof {
+                AssetLockProof::Instant(_) => AssetLockStatus::InstantSendLocked,
+                AssetLockProof::Chain(_) => AssetLockStatus::ChainLocked,
+            };
+        }
+        entry.proof = Some(proof.clone());
+
+        let mut cs = AssetLockChangeSet::default();
+        cs.asset_locks.insert(*out_point, (&*entry).into());
+        self.operations
+            .resume_dispatch_claims
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(out_point);
+        Ok((proof, cs))
     }
 
     pub(crate) async fn advance_asset_lock_status(

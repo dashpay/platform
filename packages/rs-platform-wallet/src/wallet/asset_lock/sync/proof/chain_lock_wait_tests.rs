@@ -31,10 +31,12 @@ use key_wallet::{
 };
 use tokio::sync::{Notify, RwLock};
 
+use super::LOCATE_RETRY_INTERVAL;
 use crate::{
+    changeset::{ClientWalletStartState, IdentityManagerStartState},
     test_support::{
         test_platform_wallet_manager, AlwaysOkBroadcaster, AlwaysRejectedBroadcaster,
-        NoopTestPersister, TEST_PLATFORM_WALLET_MNEMONIC,
+        NoopTestEventHandler, NoopTestPersister, RecordingPersister, TEST_PLATFORM_WALLET_MNEMONIC,
     },
     wallet::asset_lock::{
         manager::AssetLockManager,
@@ -2325,4 +2327,611 @@ mod evicted_record {
         assert_eq!(chain_proof_height(proof), 100);
         assert_eq!(locator.calls(), 1);
     }
+}
+
+/// How the manager ends its wallets' finality waits.
+enum WaitsEnd {
+    Cancel,
+    Shutdown,
+    Drop,
+}
+
+/// A manager wallet tracking a broadcast lock that no proof reaches, and the
+/// two finality waits a funding call parks on for it: the InstantSend wait and
+/// the ChainLock fallback with no deadline. The waits run on a wallet handle
+/// that outlives the manager when it is dropped.
+async fn assert_pending_finality_waits_end_and_keep_the_lock(end: WaitsEnd) {
+    let (manager, id) = test_platform_wallet_manager().await;
+    let wallet = manager.registered_wallet(&id).await;
+    let row = ok_tracked_row(
+        &ok_ctx(
+            TransactionContext::Mempool,
+            AssetLockStatus::Broadcast,
+            None,
+            None,
+        )
+        .await,
+    )
+    .await;
+    let out_point = row.out_point;
+    wallet
+        .core()
+        .write_info()
+        .await
+        .unwrap()
+        .tracked_asset_locks
+        .insert(out_point, row);
+    let locks = wallet
+        .asset_locks()
+        .shared_handle()
+        .with_mined_height_locator(ScriptedLocator::new(vec![Located::NotMined]));
+    let mut chain = Box::pin(locks.resolve_chain_proof_after_is_timeout(&out_point, None));
+    let mut instant = Box::pin(locks.wait_for_funded_asset_lock_proof(&out_point, 0));
+    assert!(futures::poll!(chain.as_mut()).is_pending());
+    assert!(futures::poll!(instant.as_mut()).is_pending());
+
+    match end {
+        WaitsEnd::Cancel => {
+            manager.cancel_pending_asset_lock_waits();
+            manager.cancel_pending_asset_lock_waits();
+        }
+        WaitsEnd::Shutdown => {
+            let _ = manager.shutdown().await;
+        }
+        WaitsEnd::Drop => {
+            assert_eq!(Arc::strong_count(&manager), 1);
+            drop(manager);
+        }
+    }
+    let (chain, instant) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(chain, instant)
+    })
+    .await
+    .expect("the cancellation ends both waits without another SPV event");
+    for error in [chain.unwrap_err(), instant.unwrap_err()] {
+        assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::FinalityCancelled { out_point: cancelled, .. } if *cancelled == out_point
+        );
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::LockHeld(out_point)
+        );
+        assert!(!error.is_retryable());
+    }
+    let info = wallet.core().read_info().await.unwrap();
+    assert_eq!(
+        info.tracked_asset_locks[&out_point].status,
+        AssetLockStatus::Broadcast
+    );
+    assert!(info.tracked_asset_locks[&out_point].proof.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_end_pending_finality_waits_when_they_are_cancelled() {
+    assert_pending_finality_waits_end_and_keep_the_lock(WaitsEnd::Cancel).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_end_pending_finality_waits_on_shutdown() {
+    assert_pending_finality_waits_end_and_keep_the_lock(WaitsEnd::Shutdown).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_end_pending_finality_waits_when_the_manager_is_dropped() {
+    assert_pending_finality_waits_end_and_keep_the_lock(WaitsEnd::Drop).await;
+}
+
+/// Two managers in turn over one store holding a wallet with a broadcast lock,
+/// as across a restart: the first stops waiting for the lock's proof, and the
+/// second, loaded from the same store while the first is still alive, resumes
+/// the lock once its InstantSend lock arrives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_let_a_second_manager_over_the_same_store_resume_a_lock_the_first_stopped_waiting_for(
+) {
+    let ctx = ok_ctx(
+        TransactionContext::Mempool,
+        AssetLockStatus::Broadcast,
+        None,
+        None,
+    )
+    .await;
+    let out_point = ctx.out_point;
+    let row = ok_tracked_row(&ctx).await;
+    let (wallet, wallet_info) = {
+        let wm = ctx.wallet_manager.read().await;
+        (
+            wm.get_wallet(&ctx.wallet_id).unwrap().clone(),
+            wm.info(&ctx.wallet_id).core_wallet.clone(),
+        )
+    };
+    let persister = Arc::new(RecordingPersister::new().loading(move || {
+        let mut wallets = BTreeMap::new();
+        wallets.insert(
+            wallet.compute_wallet_id(),
+            ClientWalletStartState {
+                wallet: wallet.clone(),
+                wallet_info: wallet_info.clone(),
+                identity_manager: IdentityManagerStartState::default(),
+                unused_asset_locks: BTreeMap::from([(
+                    0,
+                    BTreeMap::from([(out_point, row.clone())]),
+                )]),
+                unconfirmed_outgoing_txs: Vec::new(),
+                dashpay_backfill: Default::default(),
+                funding_issuance_floors: Default::default(),
+            },
+        );
+        ClientStartState {
+            wallets,
+            ..Default::default()
+        }
+    }));
+    let start_manager = || async {
+        let sdk = mock_testnet();
+        sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+            .unwrap();
+        let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopTestEventHandler);
+        let manager =
+            PlatformWalletManager::new(Arc::new(sdk), Arc::clone(&persister), event_handler);
+        manager.load_from_persistor().await.unwrap();
+        manager
+    };
+
+    let first = start_manager().await;
+    let waits = first
+        .registered_wallet(&ctx.wallet_id)
+        .await
+        .asset_locks()
+        .shared_handle()
+        .with_mined_height_locator(ScriptedLocator::new(vec![Located::NotMined]));
+    let mut wait = Box::pin(waits.wait_for_funded_asset_lock_proof(&out_point, 0));
+    assert!(futures::poll!(wait.as_mut()).is_pending());
+    let before = (persister.stored().len(), persister.flush_count());
+    first.cancel_pending_asset_lock_waits();
+    let error = tokio::time::timeout(Duration::from_secs(5), wait)
+        .await
+        .expect("the cancellation ends the wait")
+        .unwrap_err();
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::FinalityCancelled { out_point: cancelled, .. } if *cancelled == out_point
+    );
+    // The store keeps the row it loaded: the cancelled wait writes and flushes
+    // nothing.
+    assert_eq!((persister.stored().len(), persister.flush_count()), before);
+
+    // The second manager's own wait parks on the lock, and a cancellation of
+    // the first manager's waits does not reach it.
+    let second = start_manager().await;
+    let wallet = second.registered_wallet(&ctx.wallet_id).await;
+    let waits = wallet
+        .asset_locks()
+        .shared_handle()
+        .with_mined_height_locator(ScriptedLocator::new(vec![Located::NotMined]));
+    let mut wait = Box::pin(waits.wait_for_funded_asset_lock_proof(&out_point, 0));
+    assert!(futures::poll!(wait.as_mut()).is_pending());
+    first.cancel_pending_asset_lock_waits();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(futures::poll!(wait.as_mut()).is_pending());
+
+    wallet
+        .core()
+        .write_info()
+        .await
+        .unwrap()
+        .core_wallet
+        .accounts
+        .standard_bip44_accounts
+        .get_mut(&ChildIndex::ZERO)
+        .expect("funded fixture has BIP44 account 0")
+        .transactions_mut()
+        .get_mut(&out_point.txid)
+        .unwrap()
+        .update_context(instant_send_context());
+    waits.lock_notify.notify_waiters();
+    let proof = tokio::time::timeout(Duration::from_secs(5), wait)
+        .await
+        .expect("the second manager's waits are not cancelled")
+        .unwrap();
+    assert_matches!(proof, AssetLockProof::Instant(_));
+    assert_eq!(
+        wallet.core().read_info().await.unwrap().tracked_asset_locks[&out_point].status,
+        AssetLockStatus::InstantSendLocked
+    );
+}
+
+/// Takes the proof off the fixture's row, which goes back to `Broadcast`: the
+/// row a funding call or a resume waits for a proof on.
+async fn make_row_proofless(
+    wallet_manager: &RwLock<WalletManager<PlatformWalletInfo>>,
+    wallet_id: &WalletId,
+    out_point: &OutPoint,
+) {
+    let mut wm = wallet_manager.write().await;
+    let row = wm
+        .info_mut(wallet_id)
+        .tracked_asset_locks
+        .get_mut(out_point)
+        .unwrap();
+    row.status = AssetLockStatus::Broadcast;
+    row.proof = None;
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_end_a_pending_proof_wait_when_the_waits_are_cancelled() {
+    let ctx = ctx(TransactionContext::Mempool, Network::Testnet, None).await;
+    make_row_proofless(&ctx.wallet_manager, &ctx.wallet_id, &ctx.out_point).await;
+    let manager = Arc::clone(&ctx.manager);
+    let out_point = ctx.out_point;
+    let wait = tokio::spawn(async move { manager.wait_for_proof(&out_point, None).await });
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(!wait.is_finished());
+
+    ctx.manager.core.finality_cancel.cancel();
+    let error = tokio::time::timeout(Duration::from_secs(1), wait)
+        .await
+        .expect("the cancellation ends the wait")
+        .unwrap()
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::FinalityCancelled { out_point: op, .. } if op == out_point);
+}
+
+/// A wait parked on a lock no record or lookup can prove yet, woken at once
+/// by an unrelated lock event, its due lookup retry and the cancellation: it
+/// ends cancelled without asking the locator again.
+async fn assert_cancellation_starts_no_lookup(resumed: bool) {
+    let locator = ScriptedLocator::new(vec![Located::NotMined]);
+    let ctx = ctx(
+        TransactionContext::Mempool,
+        Network::Testnet,
+        Some(locator.clone()),
+    )
+    .await;
+    make_row_proofless(&ctx.wallet_manager, &ctx.wallet_id, &ctx.out_point).await;
+    let out_point = ctx.out_point;
+    let manager = Arc::clone(&ctx.manager);
+    let mut wait = Box::pin(async move {
+        if resumed {
+            manager.wait_for_resumed_proof(&out_point, None).await
+        } else {
+            manager.upgrade_to_chain_lock_proof(&out_point, None).await
+        }
+    });
+    assert!(futures::poll!(wait.as_mut()).is_pending());
+    assert_eq!(locator.calls(), 1);
+
+    tokio::time::advance(LOCATE_RETRY_INTERVAL).await;
+    ctx.notify.notify_waiters();
+    ctx.manager.core.finality_cancel.cancel();
+
+    let error = tokio::time::timeout(Duration::from_secs(1), wait)
+        .await
+        .expect("the cancellation ends the wait")
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::FinalityCancelled { out_point: op, .. } if op == out_point);
+    assert_eq!(locator.calls(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_start_no_lookup_in_a_chain_lock_wait_once_it_is_cancelled() {
+    assert_cancellation_starts_no_lookup(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_start_no_lookup_in_a_resumed_proof_wait_once_it_is_cancelled() {
+    assert_cancellation_starts_no_lookup(true).await;
+}
+
+/// Another resume proves the lock and attaches the proof to its row while
+/// this wait is parked, with no lock event and no change to the record: the
+/// cancellation hands that proof back instead of ending the wait without it.
+#[tokio::test(start_paused = true)]
+async fn should_answer_a_cancelled_wait_from_a_proof_attached_to_the_row_meanwhile() {
+    let ctx = ctx(TransactionContext::Mempool, Network::Testnet, None).await;
+    let out_point = ctx.out_point;
+    make_row_proofless(&ctx.wallet_manager, &ctx.wallet_id, &out_point).await;
+    let manager = Arc::clone(&ctx.manager);
+    let wait = tokio::spawn(async move { manager.wait_for_proof(&out_point, None).await });
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(!wait.is_finished());
+
+    let attached = AssetLockProof::Chain(ChainAssetLockProof {
+        core_chain_locked_height: 100,
+        out_point,
+    });
+    let _ = ctx
+        .manager
+        .advance_asset_lock_status(
+            &out_point,
+            AssetLockStatus::ChainLocked,
+            Some(attached.clone()),
+        )
+        .await
+        .unwrap();
+    ctx.manager.core.finality_cancel.cancel();
+
+    let proof = tokio::time::timeout(Duration::from_secs(1), wait)
+        .await
+        .expect("the cancellation ends the wait")
+        .unwrap()
+        .unwrap();
+    assert_eq!(proof, attached);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_let_a_proof_that_arrives_with_the_cancellation_win() {
+    let ctx = ctx(TransactionContext::Mempool, Network::Testnet, None).await;
+    make_row_proofless(&ctx.wallet_manager, &ctx.wallet_id, &ctx.out_point).await;
+    let manager = Arc::clone(&ctx.manager);
+    let out_point = ctx.out_point;
+    let wait = tokio::spawn(async move { manager.wait_for_proof(&out_point, None).await });
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(!wait.is_finished());
+
+    set_record_context(&ctx, instant_send_context()).await;
+    ctx.notify.notify_waiters();
+    ctx.manager.core.finality_cancel.cancel();
+    let proof = tokio::time::timeout(Duration::from_secs(1), wait)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(proof, ctx.instant_proof);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_answer_from_a_proof_already_held_after_the_waits_are_cancelled() {
+    let ctx = ctx(instant_send_context(), Network::Testnet, None).await;
+    make_row_proofless(&ctx.wallet_manager, &ctx.wallet_id, &ctx.out_point).await;
+    ctx.manager.core.finality_cancel.cancel();
+    let proof = ctx
+        .manager
+        .wait_for_proof(&ctx.out_point, None)
+        .await
+        .unwrap();
+    assert_eq!(proof, ctx.instant_proof);
+
+    ctx.manager
+        .advance_asset_lock_status(
+            &ctx.out_point,
+            AssetLockStatus::RecoveredFromChain,
+            Some(chain_proof_at(&ctx, 120)),
+        )
+        .await
+        .unwrap();
+    let proof = ctx
+        .manager
+        .upgrade_to_chain_lock_proof(&ctx.out_point, None)
+        .await
+        .unwrap();
+    assert_eq!(chain_proof_height(proof), 120);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_still_probe_with_a_zero_timeout_after_the_waits_are_cancelled() {
+    let ctx = ctx(TransactionContext::Mempool, Network::Testnet, None).await;
+    ctx.manager.core.finality_cancel.cancel();
+    let error = ctx
+        .manager
+        .wait_for_proof(&ctx.out_point, Some(Duration::ZERO))
+        .await
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::FinalityTimeout(op) if op == ctx.out_point);
+
+    set_record_context(&ctx, instant_send_context()).await;
+    let proof = ctx
+        .manager
+        .wait_for_proof(&ctx.out_point, Some(Duration::ZERO))
+        .await
+        .unwrap();
+    assert_matches!(proof, AssetLockProof::Instant(_));
+}
+
+/// The message names the cancelled wait and its lock, says the wait is not
+/// retried and touched no reservation, and sends the host to the delivery
+/// class and the tracked list: the row can be gone by then.
+#[test]
+fn should_describe_a_cancelled_wait_without_promising_the_lock_is_tracked() {
+    let out_point = OutPoint::new(Txid::from([0x11; 32]), 1);
+    assert_eq!(
+        PlatformWalletError::FinalityCancelled { out_point }.to_string(),
+        format!(
+            "Stopped waiting for the confirmation of asset lock {out_point}: the wallet's \
+             confirmation waits were cancelled, and this wait is not retried. The cancellation \
+             itself touched no reservations. Before resuming the lock, check this failure's \
+             delivery class and that the wallet still lists the lock as tracked."
+        )
+    );
+}
+
+/// A wait parked after its first lookup, woken by its due lookup retry while a
+/// writer holds the wallet, and cancelled while its next pass waits for that
+/// writer: it ends cancelled without asking the locator again.
+async fn assert_cancellation_during_the_wallet_read_starts_no_lookup(resumed: bool) {
+    let locator = ScriptedLocator::new(vec![Located::NotMined]);
+    let ctx = ctx(
+        TransactionContext::Mempool,
+        Network::Testnet,
+        Some(locator.clone()),
+    )
+    .await;
+    make_row_proofless(&ctx.wallet_manager, &ctx.wallet_id, &ctx.out_point).await;
+    let out_point = ctx.out_point;
+    let manager = Arc::clone(&ctx.manager);
+    let mut wait = Box::pin(async move {
+        if resumed {
+            manager.wait_for_resumed_proof(&out_point, None).await
+        } else {
+            manager.upgrade_to_chain_lock_proof(&out_point, None).await
+        }
+    });
+    assert!(futures::poll!(wait.as_mut()).is_pending());
+    assert_eq!(locator.calls(), 1);
+
+    let writer = ctx.wallet_manager.write().await;
+    tokio::time::advance(LOCATE_RETRY_INTERVAL).await;
+    assert!(futures::poll!(wait.as_mut()).is_pending());
+    ctx.manager.core.finality_cancel.cancel();
+    drop(writer);
+
+    let error = tokio::time::timeout(Duration::from_secs(1), wait)
+        .await
+        .expect("the cancellation ends the wait")
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::FinalityCancelled { out_point: op, .. } if op == out_point);
+    assert_eq!(locator.calls(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_start_no_lookup_in_a_chain_lock_wait_cancelled_while_it_reads_the_wallet() {
+    assert_cancellation_during_the_wallet_read_starts_no_lookup(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_start_no_lookup_in_a_resumed_proof_wait_cancelled_while_it_reads_the_wallet() {
+    assert_cancellation_during_the_wallet_read_starts_no_lookup(true).await;
+}
+
+/// A bounded wait woken by the cancellation before its deadline, whose last
+/// pass waits for a wallet writer until the deadline has passed: it still ends
+/// cancelled, not timed out.
+async fn assert_cancellation_outlasts_a_deadline_passed_in_the_last_pass(resumed: bool) {
+    let locator = ScriptedLocator::new(vec![Located::NotMined]);
+    let ctx = ctx(
+        TransactionContext::Mempool,
+        Network::Testnet,
+        Some(locator.clone()),
+    )
+    .await;
+    make_row_proofless(&ctx.wallet_manager, &ctx.wallet_id, &ctx.out_point).await;
+    let out_point = ctx.out_point;
+    let manager = Arc::clone(&ctx.manager);
+    let bound = Some(Duration::from_secs(60));
+    let mut wait = Box::pin(async move {
+        if resumed {
+            manager.wait_for_resumed_proof(&out_point, bound).await
+        } else {
+            manager.upgrade_to_chain_lock_proof(&out_point, bound).await
+        }
+    });
+    assert!(futures::poll!(wait.as_mut()).is_pending());
+
+    let writer = ctx.wallet_manager.write().await;
+    ctx.manager.core.finality_cancel.cancel();
+    assert!(futures::poll!(wait.as_mut()).is_pending());
+    tokio::time::advance(Duration::from_secs(61)).await;
+    drop(writer);
+
+    let error = tokio::time::timeout(Duration::from_secs(1), wait)
+        .await
+        .expect("the cancellation ends the wait")
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::FinalityCancelled { out_point: op, .. } if op == out_point);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_keep_a_chain_lock_waits_cancellation_when_its_deadline_passes_in_the_last_pass() {
+    assert_cancellation_outlasts_a_deadline_passed_in_the_last_pass(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_keep_a_proof_waits_cancellation_when_its_deadline_passes_in_the_last_pass() {
+    assert_cancellation_outlasts_a_deadline_passed_in_the_last_pass(true).await;
+}
+
+/// Another resume attached a proof to the row after the funding call recorded
+/// the broadcast and before its proof wait began: the cancelled wait hands
+/// that proof back.
+#[tokio::test(start_paused = true)]
+async fn should_answer_a_cancelled_wait_from_a_proof_attached_before_it_began() {
+    let ctx = ctx(TransactionContext::Mempool, Network::Testnet, None).await;
+    make_row_proofless(&ctx.wallet_manager, &ctx.wallet_id, &ctx.out_point).await;
+    let attached = chain_proof_at(&ctx, 100);
+    let _ = ctx
+        .manager
+        .advance_asset_lock_status(
+            &ctx.out_point,
+            AssetLockStatus::ChainLocked,
+            Some(attached.clone()),
+        )
+        .await
+        .unwrap();
+    ctx.manager.core.finality_cancel.cancel();
+
+    let proof = ctx
+        .manager
+        .wait_for_proof(&ctx.out_point, None)
+        .await
+        .unwrap();
+    assert_eq!(proof, attached);
+}
+
+/// The manager cancels the ChainLock upgrade of a lock that already holds an
+/// InstantSend proof: the row keeps its status and that proof, and the store
+/// gets no write and no flush.
+#[tokio::test(start_paused = true)]
+async fn should_keep_the_instant_send_proof_when_a_chain_lock_upgrade_is_cancelled() {
+    let persister = Arc::new(RecordingPersister::new());
+    let ctx = ctx_with_persister(TransactionContext::Mempool, Network::Testnet, None, {
+        let persister = Arc::clone(&persister);
+        move |_| persister as Arc<dyn PlatformWalletPersistence>
+    })
+    .await;
+    let before = tracked_row(&ctx).await;
+    assert_eq!(before.status, AssetLockStatus::InstantSendLocked);
+    assert_matches!(before.proof, Some(AssetLockProof::Instant(_)));
+    let written = (persister.stored().len(), persister.flush_count());
+
+    let manager = Arc::clone(&ctx.manager);
+    let out_point = ctx.out_point;
+    let upgrade = tokio::spawn(async move {
+        manager
+            .upgrade_to_persisted_chain_lock_proof(&out_point, None)
+            .await
+    });
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(!upgrade.is_finished(), "the upgrade waits for a ChainLock");
+    ctx.manager.core.finality_cancel.cancel();
+
+    let error = tokio::time::timeout(Duration::from_secs(1), upgrade)
+        .await
+        .expect("the cancellation ends the upgrade")
+        .unwrap()
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::FinalityCancelled { out_point: op } if op == out_point);
+    let after = tracked_row(&ctx).await;
+    assert_eq!(after.status, before.status);
+    assert_eq!(after.proof, before.proof);
+    assert_eq!((persister.stored().len(), persister.flush_count()), written);
+}
+
+/// The cancellation writes and flushes nothing: the lock's row stays as its
+/// writers left it in the wallet and in the store, tracked and proofless.
+#[tokio::test(start_paused = true)]
+async fn should_write_and_flush_nothing_when_a_wait_is_cancelled() {
+    let persister = Arc::new(RecordingPersister::new());
+    let ctx = ctx_with_persister(TransactionContext::Mempool, Network::Testnet, None, {
+        let persister = Arc::clone(&persister);
+        move |_| persister as Arc<dyn PlatformWalletPersistence>
+    })
+    .await;
+    make_row_proofless(&ctx.wallet_manager, &ctx.wallet_id, &ctx.out_point).await;
+    let before = (persister.stored().len(), persister.flush_count());
+    ctx.manager.core.finality_cancel.cancel();
+
+    let error = ctx
+        .manager
+        .wait_for_proof(&ctx.out_point, None)
+        .await
+        .unwrap_err();
+    assert_matches!(
+        error,
+        PlatformWalletError::FinalityCancelled { out_point } if out_point == ctx.out_point
+    );
+    assert_eq!((persister.stored().len(), persister.flush_count()), before);
+    let info = ctx.manager.core.read_info().await.unwrap();
+    let row = &info.tracked_asset_locks[&ctx.out_point];
+    assert_eq!(row.status, AssetLockStatus::Broadcast);
+    assert!(row.proof.is_none());
 }
