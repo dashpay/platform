@@ -71,6 +71,8 @@ struct MemberInfo {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct MasternodeStatus {
+    state: String,
+    #[serde(default)]
     pro_tx_hash: String,
 }
 
@@ -136,10 +138,18 @@ impl CoreRpc {
         })
     }
 
-    /// The proTxHash of the masternode that Dash Core runs.
+    /// The proTxHash of the masternode that Dash Core runs. Waits for one that is not registered
+    /// yet.
     pub fn masternode(&self) -> Result<[u8; 32], String> {
-        let status: MasternodeStatus = self.call("masternode", &json!(["status"]), LOOK_UP_TIME)?;
-        hash(&status.pro_tx_hash)
+        loop {
+            let status: MasternodeStatus =
+                self.call("masternode", &json!(["status"]), LOOK_UP_TIME)?;
+            match status.state.as_str() {
+                "WAITING_FOR_PROTX" => sleep(Duration::from_secs(1)),
+                _ if !status.pro_tx_hash.is_empty() => return hash(&status.pro_tx_hash),
+                state => return Err(format!("the masternode's state is {state}")),
+            }
+        }
     }
 
     fn call<T: DeserializeOwned>(
