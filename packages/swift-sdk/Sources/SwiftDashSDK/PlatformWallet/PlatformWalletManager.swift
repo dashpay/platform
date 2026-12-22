@@ -638,7 +638,8 @@ public class PlatformWalletManager: ObservableObject {
     /// suppression to a generation closes that race: the stale task carries
     /// the pre-stop generation, the restart does not reset the counter, so
     /// the snapshot mismatches and the event is dropped even on a same-turn
-    /// restart.
+    /// restart. An event that reports an inconsistent tree is not dropped: a
+    /// stop does not repair the tree, and no later pass may report it.
     ///
     /// `nonisolated` + lock-guarded so the FFI callback thread can snapshot
     /// it without hopping onto the main actor first.
@@ -1101,8 +1102,9 @@ public class PlatformWalletManager: ObservableObject {
     /// The latest shielded sync completion that reached the main actor while
     /// an async stop was in flight, with its generation. The last stop to
     /// return settles it: a stop that drained the pass has bumped the
-    /// generation, so the completion is stale and dropped; after a timed-out
-    /// stop the pass keeps running, so its completion is published. Internal
+    /// generation, so the completion is stale and dropped, unless it reports
+    /// an inconsistent tree; after a timed-out stop the pass keeps running, so
+    /// its completion is published. Internal
     /// so the shielded-sync extension can maintain it.
     var shieldedCompletionHeldByStop: (event: ShieldedSyncEvent, generation: UInt64)?
 

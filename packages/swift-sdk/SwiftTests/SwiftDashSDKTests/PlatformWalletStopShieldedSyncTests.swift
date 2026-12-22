@@ -226,6 +226,34 @@ final class PlatformWalletStopShieldedSyncTests: XCTestCase {
         await manager.shutdown()
     }
 
+    /// A stop that drains the pass does not repair the tree: the held
+    /// completion that reports it inconsistent is published.
+    func testShouldPublishAHeldInconsistentTreeReportAfterADrainingStop() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let log = EventLog()
+        let recorder = StopRecorder(gate: gate, eventLog: log)
+        let manager = makeManager(handle: 45, recorder: recorder, log: log)
+        var outcome = ShieldedSyncWalletOutcomeFFI()
+        outcome.error_code = PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TREE_INCONSISTENT
+        let event = ShieldedSyncEvent(
+            syncUnixSeconds: 1_000, walletResults: [ShieldedWalletSyncResult(ffi: outcome)])
+
+        let stopTask = Task { try await manager.stopShieldedSync() }
+        try await waitUntilStopStarted(recorder)
+        manager.handleShieldedSyncCompleted(event, generation: manager.shieldedSyncGeneration.current())
+        XCTAssertNil(manager.lastShieldedSyncEvent, "the completion waits for the stop to settle it")
+
+        gate.signal()
+        try await stopTask.value
+
+        XCTAssertEqual(
+            manager.lastShieldedSyncEvent?.walletResults.first?.errorCode,
+            .errorShieldedTreeInconsistent)
+        XCTAssertNil(manager.shieldedCompletionHeldByStop)
+        await manager.shutdown()
+    }
+
     /// A completion that lands while a stop is timing out belongs to a pass
     /// that keeps running: the stop publishes it once it returns.
     func testCompletionHeldDuringATimedOutStopIsPublishedWhenItReturns() async throws {

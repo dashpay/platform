@@ -408,7 +408,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// selected a note past the leaves its pool's scan kept. Refused while the
     /// spend was assembled, before any proof or broadcast, and the notes were
     /// released: nothing was sent. Retryable: for a credit pool note, after the
-    /// next shielded sync, which checkpoints the tree. For a token pool note, a
+    /// next shielded sync, which checkpoints the tree; if that sync reports the
+    /// tree inconsistent, resync the wallet first. For a token pool note, a
     /// sync gets past it only when its scan reads the missing positions; a gap
     /// before the point the scan resumes from returns this after every sync
     /// until a scan starts at or before it (a wallet resync restarts the scan
@@ -1473,7 +1474,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// past the leaves its pool's scan kept (code 88). Nothing was proved or
     /// broadcast and the notes were released: Rust classes it `.notSent` and
     /// retryable. For a credit pool note, the next shielded sync checkpoints
-    /// the tree. For a token pool note, a gap before the point the scan
+    /// the tree, or resync the wallet first if it reports the tree
+    /// inconsistent. For a token pool note, a gap before the point the scan
     /// resumes from returns this after every sync until a scan starts at or
     /// before it (a wallet resync restarts the scan from position 0). The
     /// message is the wallet's diagnostic, which says how to get past it.
@@ -1950,6 +1952,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .shieldedIdentityDebitPending: return .errorShieldedIdentityDebitPending
         case .shieldedRecoveryCorrupted: return .errorShieldedRecoveryCorrupted
         case .shieldedRecoveryKeysRequired: return .errorShieldedRecoveryKeysRequired
+        case .shieldedTreeInconsistent: return .errorShieldedTreeInconsistent
         case .notFound: return .notFound
         case .consensusRejection, .unknown: return .errorUnknown
         }

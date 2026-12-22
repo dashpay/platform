@@ -1,4 +1,5 @@
 import XCTest
+import DashSDKFFI
 @testable import SwiftDashSDK
 
 /// Regression coverage for the shielded-sync generation guard in
@@ -120,6 +121,29 @@ final class ShieldedSyncGenerationTests: XCTestCase {
             publishedEvent.syncUnixSeconds,
             "a superseded straggler must not overwrite the last valid event"
         )
+    }
+
+    /// A stop does not repair the tree, so the stopped pass's report of an
+    /// inconsistent tree is published although its generation is superseded.
+    /// The progress of a restarted run stays.
+    func testShouldPublishAStaleCompletionThatReportsAnInconsistentTree() {
+        let manager = PlatformWalletManager()
+        let staleGeneration = manager.shieldedSyncGeneration.current()
+        manager.shieldedSyncGeneration.bump()
+        manager.handleShieldedSyncProgress(
+            cumulativeScanned: 10, blockHeight: 20,
+            generation: manager.shieldedSyncGeneration.current())
+        var outcome = ShieldedSyncWalletOutcomeFFI()
+        outcome.error_code = PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TREE_INCONSISTENT
+        let event = ShieldedSyncEvent(
+            syncUnixSeconds: 7_000, walletResults: [ShieldedWalletSyncResult(ffi: outcome)])
+
+        manager.handleShieldedSyncCompleted(event, generation: staleGeneration)
+
+        XCTAssertEqual(
+            manager.lastShieldedSyncEvent?.walletResults.first?.errorCode,
+            .errorShieldedTreeInconsistent)
+        XCTAssertEqual(manager.currentShieldedSyncScanned, 10)
     }
 
     // MARK: - Per-chunk sync-progress guard
