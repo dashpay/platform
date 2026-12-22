@@ -56,7 +56,10 @@ consistent across platforms:
 - **Name registration** -- register and resolve DPNS usernames
 - **Proof verification** -- every query response can be cryptographically
   verified against the platform state root
+- **Event subscriptions** -- stream committed state transitions that match a
+  set of filters, from protocol version 16
+  ([How Event Subscriptions Work](subscriptions/overview.md))
 
 The React Native SDK is the exception: it carries the DashPay calls of the Swift and Kotlin
-SDKs it wraps (names, profiles, shielded payments and contacts), and not identity creation,
-data contracts, documents or tokens.
+SDKs it wraps (names, profiles, shielded payments and contacts) and event subscriptions, and not
+identity creation, data contracts, documents or tokens.
