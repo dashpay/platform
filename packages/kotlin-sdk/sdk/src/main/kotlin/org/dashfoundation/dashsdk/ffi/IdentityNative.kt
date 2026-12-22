@@ -212,7 +212,7 @@ internal object IdentityNative {
      * funding minimum of 0 and a classical DashPay pair byte of 0, then the
      * rows in key id order (a key's role is its type and purpose, not its
      * position), each with its private key (112 bytes for the
-     * `ML_KEM_768_ECDH_P384` key, 80 for the `ML_DSA_65_ECDSA_P384` key) and
+     * `ML_KEM_768_ECDH_P384` key, 48 for the `ECDSA_P384` key) and
      * its bounds (kind 2, the key exchange contract, `keyExchange`); no rows
      * when the identity needs no key. The caller zeroes the array once it has
      * stored the keys.

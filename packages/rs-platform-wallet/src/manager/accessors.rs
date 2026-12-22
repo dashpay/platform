@@ -22,6 +22,7 @@ use crate::manager::platform_address_sync::PlatformAddressSyncManager;
 use crate::manager::shielded_sync::ShieldedSyncManager;
 use crate::manager::state_transition_watch::StateTransitionWatch;
 use crate::spv::SpvRuntime;
+use crate::wallet::core::account_balance::own_account_balance;
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
 
@@ -655,15 +656,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .all_accounts()
             .iter()
             .map(|account| {
-                // Compute current balances only for funds-bearing accounts. Keep external
-                // contact account rows and key counts, but exclude their coins: they belong to
-                // the recipient, not this wallet (rust-dashcore#926).
+                // Keep the rows and key counts of accounts that hold none of this wallet's coins
+                // (keys-only accounts, a contact's watched account) at a zero balance.
                 let account_type = account.managed_account_type().to_account_type();
-                let balance = account
-                    .as_funds()
-                    .filter(|_| !account_type.is_contact_owned())
-                    .map(|a| computed_core_balance(a, last_processed_height))
-                    .unwrap_or_default();
+                let balance =
+                    own_account_balance(*account, last_processed_height).unwrap_or_default();
                 let (keys_used, keys_total) = account
                     .managed_account_type()
                     .address_pools()
@@ -781,15 +778,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             return true;
         }
         info.core_wallet.update_synced_height(from_height);
-        // Advances the engine emitted before this reset must not be stored
-        // after it.
-        info.rewind_barrier.arm();
-        // Not persisted here, so remember it as owed: the next DashPay
-        // backfill record round carries it as that round's cursor, and no
-        // coverage reaches disk beside a durable cursor this reset retracted
-        // in memory only (dashpay/platform#4302 review).
-        let epoch = info.rewind_barrier.epoch();
-        info.dashpay_backfill.owe_cursor(from_height, epoch);
+        info.note_in_memory_rewind(current_height);
         tracing::info!(
             wallet_id = %hex::encode(wallet_id),
             from_height,
@@ -1360,29 +1349,6 @@ mod spv_rescan_tests {
         .await
         .unwrap();
     }
-}
-
-fn computed_core_balance(
-    account: &key_wallet::managed_account::ManagedCoreFundsAccount,
-    last_processed_height: u32,
-) -> key_wallet::wallet::balance::WalletCoreBalance {
-    let mut confirmed = 0u64;
-    let mut unconfirmed = 0u64;
-    let mut immature = 0u64;
-    let mut locked = 0u64;
-    for utxo in account.utxos.values() {
-        let value = utxo.txout.value;
-        if utxo.is_locked {
-            locked += value;
-        } else if !utxo.is_mature(last_processed_height) {
-            immature += value;
-        } else if utxo.is_confirmed || utxo.is_instantlocked || utxo.is_trusted {
-            confirmed += value;
-        } else {
-            unconfirmed += value;
-        }
-    }
-    key_wallet::wallet::balance::WalletCoreBalance::new(confirmed, unconfirmed, immature, locked)
 }
 
 #[cfg(test)]

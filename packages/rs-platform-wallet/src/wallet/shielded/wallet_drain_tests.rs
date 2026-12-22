@@ -1036,7 +1036,6 @@ async fn should_end_funding_when_rebind_and_removal_follow_peer_relay_without_fi
         let out_point = locks[0].out_point;
         let mut bind = Box::pin(wallet.bind_shielded_from_persisted(&[0], &coordinator));
         assert!(futures::poll!(bind.as_mut()).is_pending());
-        assert!(!coordinator.has_admitted_operation());
         let (result, bound, removed) = tokio::time::timeout(Duration::from_secs(30), async {
             tokio::join!(funding, bind, manager.remove_wallet(&id))
         })

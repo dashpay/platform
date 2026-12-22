@@ -265,6 +265,8 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
         }
     }
 
+    /// `PlatformWalletManager.shieldedResumeFundFromAssetLock(walletId:outPointTxid:outPointVout:recipients:surplusOutput:)`,
+    /// the display-order `txid` reversed to the wire order the SDK takes.
     @objc(shieldedResumeFundFromAssetLock:args:resolve:reject:)
     public func shieldedResumeFundFromAssetLock(
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
@@ -274,7 +276,7 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
             return (
                 manager: manager,
                 wallet: try given.id("walletId"),
-                txid: try given.id("txid"),
+                txid: try given.txid("txid"),
                 vout: try given.number("vout"),
                 recipient: try given.shieldedAddress("recipient"),
                 surplus: try given.optionalBytes("surplusOutput"))

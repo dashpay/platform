@@ -50,8 +50,7 @@ impl IdentityWallet {
         self.refresh_identity(identity_id).await?;
 
         let (mut identity, identity_index) = {
-            let wm = self.core.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
+            let info = self.core.ledger().read().await.map_err(|_| {
                 PlatformWalletError::WalletNotFound(
                     "Wallet info not found in wallet manager".to_string(),
                 )
@@ -173,14 +172,11 @@ impl IdentityWallet {
         added_keys: Vec<IdentityPublicKey>,
         disabled_ids: Vec<u32>,
     ) -> WalletResult<()> {
-        let mut wm = self.core.wallet_manager.write().await;
-        let info = wm
-            .get_wallet_info_mut(&self.core.wallet_id)
-            .ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(
-                    "Wallet info not found in wallet manager".to_string(),
-                )
-            })?;
+        let mut info = self.core.ledger().write().await.map_err(|_| {
+            PlatformWalletError::WalletNotFound(
+                "Wallet info not found in wallet manager".to_string(),
+            )
+        })?;
         let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) else {
             return Ok(());
         };
@@ -265,9 +261,10 @@ impl IdentityWallet {
             return;
         }
         let current = *rejection.current_revision();
-        let mut wm = self.core.wallet_manager.write().await;
-        let Some(managed) = wm
-            .get_wallet_info_mut(&self.core.wallet_id)
+        let mut state = self.core.ledger().write().await;
+        let Some(managed) = state
+            .as_mut()
+            .ok()
             .and_then(|info| info.identity_manager.managed_identity_mut(identity_id))
         else {
             return;

@@ -59,7 +59,7 @@ impl RecordingPersistence {
         self.changesets.lock().unwrap().clone()
     }
 
-    fn start_state(&self) -> ShieldedSyncStartState {
+    pub(super) fn start_state(&self) -> ShieldedSyncStartState {
         let mut per_subwallet: BTreeMap<SubwalletId, ShieldedSubwalletStartState> = BTreeMap::new();
         for changeset in self.recorded() {
             for (id, notes) in changeset.notes_saved {
@@ -75,7 +75,7 @@ impl RecordingPersistence {
             for (id, index) in changeset.synced_indices {
                 let sub = per_subwallet.entry(id).or_default();
                 sub.has_sync_state = true;
-                sub.last_synced_index = sub.last_synced_index.max(index);
+                sub.last_synced_index = index;
             }
             for (id, entries) in changeset.activity_entries {
                 per_subwallet
@@ -238,7 +238,7 @@ pub(super) async fn chunked_pool(leading: &[Vec<ShieldedEncryptedNote>]) -> (Arc
     (Arc::new(sdk), count)
 }
 
-async fn coordinator_at(
+pub(super) async fn coordinator_at(
     sdk: Arc<Sdk>,
     path: &std::path::Path,
     keys: &AccountViewingKeys,
@@ -280,7 +280,7 @@ fn cancel_after(cancel: &CancellationToken, after: u64) -> Arc<dyn Fn(u64, u64) 
     })
 }
 
-async fn cancelled_pass(
+pub(super) async fn cancelled_pass(
     coordinator: &NetworkShieldedCoordinator,
     after: u64,
 ) -> crate::manager::shielded_sync::ShieldedSyncPassSummary {

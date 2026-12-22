@@ -263,6 +263,7 @@ pub fn apply(
             wallet_id,
             cs.last_processed_height,
             cs.synced_height,
+            cs.synced_height_is_rewind,
             cl_bytes,
             chainlock_height,
         )?;
@@ -863,6 +864,7 @@ fn upsert_sync_state(
     wallet_id: &WalletId,
     last_processed: Option<u32>,
     synced: Option<u32>,
+    synced_is_rewind: bool,
     chain_lock_bytes: Option<Vec<u8>>,
     chainlock: Option<u32>,
 ) -> Result<(), WalletStorageError> {
@@ -877,7 +879,7 @@ fn upsert_sync_state(
         )
         .optional()?
         .unwrap_or((None, None, None));
-    // Monotonic-max semantics for sync watermarks.
+    // Monotonic-max semantics for sync watermarks, except a deliberate rewind.
     let current = (
         height_column_u32("core_sync_state.last_processed_height", current_raw.0)?,
         height_column_u32("core_sync_state.synced_height", current_raw.1)?,
@@ -887,6 +889,7 @@ fn upsert_sync_state(
         (a, b) => a.or(b),
     };
     let sy = match (current.1, synced) {
+        (_, Some(rewound)) if synced_is_rewind => Some(rewound),
         (Some(a), Some(b)) => Some(a.max(b)),
         (a, b) => a.or(b),
     };
@@ -1498,7 +1501,7 @@ mod tests {
         }
         rewind_to_v021(&conn);
         migrations::run_for_open(&mut conn, LoadPolicy::Strict).unwrap();
-        for (txid, bytes, original) in &rows {
+        for (index, (txid, bytes, original)) in rows.iter().enumerate() {
             let loaded = get_tx_record(&conn, &wallet, txid, &LoadCtx::strict())
                 .unwrap()
                 .unwrap();
@@ -1511,10 +1514,20 @@ mod tests {
                     |r| r.get(0),
                 )
                 .unwrap();
-            assert_eq!(
-                &stored, bytes,
-                "unchanged accounting keeps the exact historical bytes"
-            );
+            if index == 0 {
+                assert_eq!(
+                    &stored, bytes,
+                    "unchanged accounting keeps the exact historical bytes"
+                );
+            } else {
+                // The spend's only input is the unlock's output, which the
+                // wallet holds, so the repair records the fee it paid and
+                // changes nothing else.
+                assert_eq!(original.fee, None);
+                let mut expected = original.clone();
+                expected.fee = Some(1_000);
+                assert_eq!(stored, blob::encode(&expected).unwrap());
+            }
         }
         assert!(
             get_tx_record(&conn, &wallet, &canonical, &LoadCtx::strict())

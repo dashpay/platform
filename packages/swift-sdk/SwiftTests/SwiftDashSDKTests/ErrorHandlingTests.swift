@@ -395,14 +395,14 @@ final class ErrorHandlingTests: XCTestCase {
         // Swift mapping: one that starts folding into `errorUnknown` fails.
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
-        var known: Set<Int> = [29, 31, 89, 90, 91, 92, 93, 94, 98, 99, 100, 105, 106, 107]
-        known.formUnion(110...115)
+        var known: Set<Int> = [29, 31, 83, 89, 90, 91, 92, 93, 94, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107]
+        known.formUnion(109...116)
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
         known.formUnion(63...66)
         known.formUnion(68...81)
-        known.formUnion(83...88)
+        known.formUnion(85...88)
         for raw in 1...127 {
             let code = PlatformWalletFFIResultCode(rawValue: numericCast(raw))
             let expectedCode: Int32 = known.contains(raw) ? Int32(raw) : 99
@@ -854,6 +854,33 @@ final class ErrorHandlingTests: XCTestCase {
             let error = PlatformWalletError(code: code, message: message, payment: payment)
             XCTAssertEqual(error.payment, payment, "\(code)")
             XCTAssertEqual(error.isRetryable, payment.isRetryable, "\(code)")
+        }
+    }
+
+    /// Platform's refusal of a voucher too small for the new identity keeps
+    /// its own code (109), both amounts, Rust's class and the refusal itself.
+    func testShouldReportAnInvitationTooSmallToClaimWithBothAmounts() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_INVITATION_VOUCHER_TOO_SMALL
+        )
+        XCTAssertEqual(code, .errorInvitationVoucherTooSmall)
+        XCTAssertEqual(code.rawValue, 109)
+        let refusal = PlatformConsensusError(code: 40210, kind: .state)
+        let maybeSent = PlatformPaymentClass(delivery: .maybeSent, isRetryable: false)
+        let error = PlatformWalletError(
+            code: code,
+            message: #"{"amountDuffs":300000,"requiredDuffs":465677}"#,
+            consensus: refusal,
+            payment: maybeSent
+        )
+        guard case .invitationVoucherTooSmall(300_000, 465_677, refusal, _) = error else {
+            return XCTFail("lost typed voucher-too-small error, got \(error)")
+        }
+        XCTAssertEqual(error.consensusError, refusal)
+        XCTAssertEqual(error.payment, maybeSent)
+        XCTAssertFalse(error.isRetryable)
+        guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
+            return XCTFail("a malformed detail must degrade to unknown")
         }
     }
 
@@ -1353,6 +1380,38 @@ final class ErrorHandlingTests: XCTestCase {
         }
     }
 
+    /// A fee above the limit of a transfer or withdrawal keeps its own code
+    /// (116), and the typed case carries the fee and the limit from the JSON
+    /// detail, with Rust's class.
+    func testShouldReportAnAddressFeeAboveTheLimitWithBothFees() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ADDRESS_FEE_ABOVE_LIMIT
+        )
+        XCTAssertEqual(code, .errorAddressFeeAboveLimit)
+        XCTAssertEqual(code.rawValue, 116)
+        let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: false)
+        let error = PlatformWalletError(
+            code: code,
+            message: #"{"feeCredits":54180000,"maxFeeCredits":17946000}"#,
+            payment: notSent
+        )
+        guard case .addressFeeAboveLimit(let feeCredits, let maxFeeCredits, _) = error else {
+            return XCTFail("lost typed address fee-above-limit error, got \(error)")
+        }
+        XCTAssertEqual(feeCredits, 54_180_000)
+        XCTAssertEqual(maxFeeCredits, 17_946_000)
+        XCTAssertEqual(error.payment, notSent)
+        XCTAssertFalse(error.isRetryable)
+        XCTAssertEqual(error.resultCode, .errorAddressFeeAboveLimit)
+        XCTAssertEqual(
+            error.errorDescription,
+            "The fee would be up to 54180000 credits, above the approved 17946000 credits."
+        )
+        guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
+            return XCTFail("a malformed detail must degrade to unknown")
+        }
+    }
+
     /// Keys of a resumed registration that are not the keys the wallet
     /// derives at the lock's slot keep their own code (115), and the typed
     /// case carries the lock's outpoint, its slot and the key ids from the
@@ -1468,23 +1527,6 @@ final class ErrorHandlingTests: XCTestCase {
         guard case .balanceHistoryInconsistentHeights(let message, _) =
             PlatformWalletError(code: code, message: detail) else {
             return XCTFail("lost typed balance history height error")
-        }
-        XCTAssertEqual(message, detail)
-    }
-
-    /// A shielded Clear refused while an operation is in flight keeps its own
-    /// code and typed case, so the host can keep its rows and offer a retry
-    /// instead of treating it as a failed reset.
-    func testShouldReportAClearRefusedDuringAShieldedOperationByItsOwnCode() {
-        let code = PlatformWalletResultCode(
-            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_OPERATION_IN_PROGRESS
-        )
-        XCTAssertEqual(code, .errorShieldedOperationInProgress)
-        XCTAssertEqual(code.rawValue, 84)
-        let detail = "A shielded operation is in progress; clear the shielded state once it has finished"
-        guard case .shieldedOperationInProgress(let message, _) =
-            PlatformWalletError(code: code, message: detail) else {
-            return XCTFail("lost typed shielded operation in progress error")
         }
         XCTAssertEqual(message, detail)
     }

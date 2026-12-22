@@ -2,6 +2,8 @@ use super::super::list::test_support::{evonode, ip, masternode};
 use super::*;
 use crate::PlatformWalletError;
 use dashcore::hashes::sha256;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
+use dpp::identity::{KeyType, Purpose};
 use std::assert_matches;
 
 const SECP_SECRET: [u8; 32] = [0x11u8; 32];
@@ -302,7 +304,7 @@ fn nothing_found_is_an_empty_match_list() {
 fn identity_with(id: [u8; 32], keys: Vec<(Purpose, [u8; 20])>) -> Identity {
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::v0::IdentityV0;
-    use dpp::identity::{IdentityPublicKey, KeyType, SecurityLevel};
+    use dpp::identity::{IdentityPublicKey, SecurityLevel};
     use dpp::platform_value::BinaryData;
     let public_keys = keys
         .into_iter()
@@ -783,4 +785,30 @@ fn role_codes_round_trip_and_align_with_android() {
     assert_eq!(MasternodeKeyRole::Operator.as_u8(), 2);
     assert_eq!(MasternodeKeyRole::PlatformNode.as_u8(), 3);
     assert_eq!(MasternodeKeyRole::from_u8(6), None);
+}
+
+#[test]
+fn should_ignore_disabled_and_script_hash_keys_for_masternode_roles() {
+    let summaries = list();
+    let node = &summaries[1];
+    let owner = node.pro_tx_hash_display();
+    let operator = Identifier::create_operator_identifier(&owner, &node.operator_public_key);
+    let hash = [7; 20];
+    for (id, purpose) in [
+        (owner, Purpose::OWNER),
+        (owner, Purpose::TRANSFER),
+        (operator.to_buffer(), Purpose::TRANSFER),
+    ] {
+        let mut identity = identity_with(id, vec![(purpose, hash)]);
+        identity
+            .public_keys_mut()
+            .get_mut(&0)
+            .unwrap()
+            .set_disabled_at(1);
+        assert!(platform_roles_from_identity(&identity, &hash, &summaries).is_empty());
+        let key = identity.public_keys_mut().get_mut(&0).unwrap();
+        key.remove_disabled_at();
+        key.set_key_type(KeyType::BIP13_SCRIPT_HASH);
+        assert!(platform_roles_from_identity(&identity, &hash, &summaries).is_empty());
+    }
 }

@@ -785,32 +785,31 @@ impl PlatformWallet {
         actions: &[dpp::shielded::SerializedAction],
         shield_amount: Credits,
     ) {
-        use crate::wallet::shielded::activity::{
-            ShieldedActivityKind, ShieldedActivityStatus, ShieldedDirection,
+        use crate::wallet::shielded::activity::{ShieldedActivityKind, ShieldedActivityStatus};
+        use crate::wallet::shielded::activity_recorder::{
+            build_pending_entry, classify_paid_shield, with_status, LiveEntryParams,
         };
-        use crate::wallet::shielded::activity_recorder::{build_pending_entry, with_status};
 
         let (account, pending) = {
             let guard = self.shielded().keys.read().await;
             let Some(keys_map) = guard.as_ref() else {
                 return;
             };
-            let matched = keys_map.iter().find(|(_, ks)| {
-                !crate::wallet::shielded::activity_recorder::visible_output_cmxs(actions, ks)
-                    .is_empty()
-            });
-            let Some((&account, keyset)) = matched.or_else(|| keys_map.iter().next()) else {
+            // A funding paid to another wallet's address is this wallet's send, not a receipt.
+            let Some(record) =
+                classify_paid_shield(keys_map, actions, ShieldedActivityKind::ShieldFromAssetLock)
+            else {
                 return;
             };
 
             let Some(pending) = build_pending_entry(
-                keyset,
-                crate::wallet::shielded::activity_recorder::LiveEntryParams {
-                    kind: ShieldedActivityKind::ShieldFromAssetLock,
-                    direction: ShieldedDirection::In,
+                record.keys,
+                LiveEntryParams {
+                    kind: record.kind,
+                    direction: record.direction,
                     amount: shield_amount,
                     fee: None,
-                    counterparty: None,
+                    counterparty: record.counterparty,
                     memo: None,
                     actions,
                     spent_notes: &[],
@@ -818,7 +817,7 @@ impl PlatformWallet {
             ) else {
                 return;
             };
-            (account, pending)
+            (record.account, pending)
         };
 
         let confirmed = with_status(&pending, ShieldedActivityStatus::Confirmed, None);

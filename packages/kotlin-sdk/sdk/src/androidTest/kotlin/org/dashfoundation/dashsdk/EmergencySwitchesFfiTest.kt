@@ -20,7 +20,8 @@ import org.junit.runner.RunWith
  * surrogate or a NUL is refused at the JNI boundary with InvalidParameter (1), and a
  * well-formed name crosses intact. rs-sdk-ffi reads the switch name before anything else
  * (before the voter's key or signer and before the network), so every call here is
- * refused offline; `createTrusted` only builds the client.
+ * refused offline. `createTrusted` prefetches quorums in the background, so the fixture
+ * points it at an unused loopback port.
  */
 @RunWith(AndroidJUnit4::class)
 class EmergencySwitchesFfiTest {
@@ -37,7 +38,7 @@ class EmergencySwitchesFfiTest {
         handle = SdkNative.createTrusted(
             network = 1,
             dapiAddresses = null,
-            quorumUrl = null,
+            quorumUrl = "https://127.0.0.1:1",
             skipAssetLockProofVerification = false,
             requestRetryCount = 3,
             requestTimeoutMs = 30_000,

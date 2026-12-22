@@ -102,7 +102,12 @@ mod tests {
         expected.system_data_contracts.token_market = 1;
         let consensus = TEST_PLATFORM_V8.consensus;
         assert!(consensus.segregated_witness_active);
-        assert!(consensus.max_witness_bytes >= 65_539);
+        let limits = TEST_PLATFORM_V8.system_limits;
+        let minimum = limits
+            .max_state_transition_size
+            .max(limits.max_contract_state_transition_size)
+            + 4;
+        assert!(consensus.max_witness_bytes >= i64::try_from(minimum).unwrap());
         assert!(consensus.witness_retention > 0);
         expected
             .drive_abci

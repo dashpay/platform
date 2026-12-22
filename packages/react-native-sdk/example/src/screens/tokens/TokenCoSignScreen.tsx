@@ -1,8 +1,8 @@
 /**
  * One group proposal, as the reference apps' co-sign screens: what it
  * proposes, who signed it with how much power, and how to sign it. A
- * configuration change is signed here (`tokenCoSignConfigUpdate`, iOS
- * only). Any other action opens its form with the proposal's values and the
+ * configuration change is signed here (`tokenCoSignConfigUpdate`). Any
+ * other action opens its form with the proposal's values and the
  * `signExisting` group action filled in, as the reference apps call the same
  * action in sign-existing mode.
  */
@@ -144,7 +144,7 @@ export function TokenCoSignScreen({ params }: ScreenProps) {
 
       <Action
         call="tokenCoSignConfigUpdate"
-        note="iOS only. Signs a proposed configuration change as a member who did not propose it."
+        note="Signs a proposed configuration change as a member who did not propose it."
         run={() =>
           tokenCoSignConfigUpdate(managerId, walletId, {
             identityId,

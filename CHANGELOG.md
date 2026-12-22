@@ -2,6 +2,65 @@
 
 ### Changed
 
+- **dpp, drive, drive-abci (breaking, protocol version 16):** one
+  `PrivateDocumentCreateFromShieldedPool` of version 1 appends to up to 4
+  stores under one bundle (`max_private_document_targets_per_transition`).
+  Version 1 holds `targets: Vec<PrivateDocumentEntriesTarget>` (each a
+  contract, a private type, a bucket and its entries) in place of one
+  contract, type, bucket and entry list, and its sighash binds every target in
+  order (`private_document_create_targets_extra_sighash_data`, which replaces
+  `private_document_create_in_bucket_extra_sighash_data`). Its fee is the
+  bundle once plus each target's entries at their own size
+  (`compute_private_document_create_targets_fee`). A key exchange and the
+  first contact request under it then cost 194,940,600 credits before the
+  archive fee, where two transitions cost 309,080,600. New basic errors:
+  `InvalidPrivateDocumentTargetCountError` (10433) and
+  `DuplicatePrivateDocumentTargetError` (10434). Version 0 and protocol
+  version 15 are unchanged.
+- **dpp (breaking Rust API):** the transition's accessors
+  `data_contract_id`, `document_type_name`, `bucket`, `entries` and their
+  setters are replaced by `targets()`, which answers for both versions, and
+  `try_from_bundle_in_bucket` by `try_from_bundle_with_targets`. New builders
+  `build_private_document_create_from_shielded_pool_transition_for_targets`
+  and its split form; the `_in_bucket` builders keep their signatures. The
+  action holds `targets` too. In `wasm-dpp2` the transition's `dataContractId`,
+  `documentTypeName`, `bucket` and `entries` getters become `targets`.
+- **platform-encryption, sdk, platform-wallet (breaking, protocol version 16):**
+  a key exchange entry is 1,371 bytes (was 5,120): it carries a 96 byte
+  ECDSA P-384 signature in place of the composite one and no padding.
+  `KEY_EXCHANGE_ENTRY_LEN` and `KEY_EXCHANGE_SIGNATURE_LEN` change, and
+  `KeyExchangeEnvelopeError::NonZeroPadding` is removed. The key that signs an
+  exchange is an `ECDSA_P384` AUTHENTICATION key at MEDIUM with no expiry
+  (`key_exchange_signing_public_key`, `key_exchange_initiator_keys`), so a new
+  identity at protocol version 16 registers six keys: the four post-quantum
+  base keys, the `ML_KEM_768_ECDH_P384` key exchanges are written to (4) and
+  that `ECDSA_P384` key (5, a 49 byte public key and a 48 byte private key,
+  derived in the Dash P-384 tree). The six keys' funding minimum is
+  601,350,070 credits.
+- **sdk, platform-wallet (breaking Rust API, protocol version 16):** a reader
+  refuses a key exchange appended at or after the time the `KeyTypeEcdsaP384`
+  emergency switch went off, and keeps the ones appended before.
+  `UnverifiedKeyExchange::verify` and `verify_fetched` take the cut-off as a
+  new last argument, a `KeyExchangeSigningCutOff`, which
+  `Sdk::fetch_key_exchange_signing_cut_off` reads with a proof and answers from
+  the latest block the SDK has read the switches at, so it never goes back. New:
+  `KeyExchangeError::SignedAfterCutOff` (final),
+  `KeyExchangeCheck::SigningCutOffNotYetProvable` (read the cut-off again) and
+  `UnverifiedKeyExchange::check_signing_cut_off`, what the cut-off alone
+  settles of an entry, before its identities are read.
+  The wallet's `sync_key_exchanges` reads the cut-off once per sync, and
+  `send_key_exchange` refuses to write once the switch is off, before anything
+  is signed or paid (`PlatformWalletError::KeyExchangeSigningTurnedOff`, not
+  retryable), or while the switch is proved only at a block before another
+  read of the send (`KeyExchangeSigningCutOffStale`, retryable; the SDK's new
+  `Sdk::last_seen_height` gives the latest block it has accepted). A pause of
+  the switch refuses nothing.
+- **dpp, platform-wallet:** a private key signs for a standalone `ECDSA_P384`
+  identity key. `KeyType::signs_with_private_key` answers true for it,
+  `KeyType::sign_with_private_key` signs with its 48 byte scalar, and
+  `KeyType::PRIVATE_KEY_SIGNING_TYPES` and the wallet's
+  `WALLET_SIGNING_KEY_TYPES` are `[KeyType; 8]`, with `ECDSA_P384` after the
+  secp256k1 forms. The FFI, JNI, Swift and Kotlin signers follow.
 - **dpp, drive (breaking Rust API)** Struct literals must include
   `StorageAndProcessingPoolCredits.archive_pool_credits`, and implementors must
   provide `EpochOperations::delete_archive_credits_for_distribution_operation`.

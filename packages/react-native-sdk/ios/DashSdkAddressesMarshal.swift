@@ -8,7 +8,8 @@ import Foundation
 enum DashSdkAddressesArguments {
     /// A P2PKH or P2SH address hash.
     static let hashLength = 20
-    /// A transaction id, and a P2PQKH address hash.
+    /// A P2PQKH address hash, and a branch's `expectedHash`. A txid is read
+    /// by `DashSdkObject.txid`, in display order.
     static let hash32Length = 32
 
     /// A required boolean (`DashSdkArguments.optionalBoolean`, then present).

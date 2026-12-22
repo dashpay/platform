@@ -82,8 +82,6 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 
 #[cfg(feature = "shielded")]
-use jni::sys::jintArray;
-#[cfg(feature = "shielded")]
 use rs_sdk_ffi::MnemonicResolverHandle;
 use rs_sdk_ffi::{FFINetwork, SDKHandle};
 
@@ -3632,8 +3630,7 @@ sync_start_stop!(
     platform_wallet_ffi::platform_wallet_manager_platform_address_sync_is_running
 );
 
-/// Reset the platform-address (BLAST) sync state — the native half of the
-/// Sync tab's "Clear" action (#3959). Quiesces the sync loop (stops it,
+/// Reset the platform-address (BLAST) sync state (#3959). Quiesces the sync loop (stops it,
 /// leaves it restartable — does NOT auto-restart), then per wallet clears
 /// the managed-account credit balances and the provider's watermark +
 /// found/absent seed, preserving the durable address bijection. The next
@@ -3742,6 +3739,103 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_p
             return 0;
         }
         jlong::try_from(last_sync_unix).unwrap_or(jlong::MAX)
+    })
+}
+
+// ── Exports: state transition watch ───────────────────────────────────
+//
+// One export per `platform_wallet_manager_state_transition_watch_*` entry
+// point; the watch and every rule of it live in platform-wallet.
+
+/// The value a bool read wrote, or `JNI_FALSE` after throwing its failure.
+fn bool_read(
+    env: &mut JNIEnv,
+    read: impl FnOnce(*mut bool) -> PlatformWalletFFIResult,
+) -> jboolean {
+    let mut value = false;
+    if take_pwffi_error(env, read(&mut value)) {
+        return JNI_FALSE;
+    }
+    if value {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+/// Whether the manager's state transition watch thread runs
+/// (`platform_wallet_manager_state_transition_watch_is_running`). The
+/// platform address and DashPay sync coordinators start it with their loops.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_stateTransitionWatchIsRunning(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+) -> jboolean {
+    guard(&mut env, JNI_FALSE, |env| {
+        bool_read(env, |out| unsafe {
+            platform_wallet_ffi::platform_wallet_manager_state_transition_watch_is_running(
+                manager_handle as Handle,
+                out,
+            )
+        })
+    })
+}
+
+/// Whether a working stream covers at least one running sync coordinator
+/// (`platform_wallet_manager_state_transition_watch_is_streaming`).
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_stateTransitionWatchIsStreaming(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+) -> jboolean {
+    guard(&mut env, JNI_FALSE, |env| {
+        bool_read(env, |out| unsafe {
+            platform_wallet_ffi::platform_wallet_manager_state_transition_watch_is_streaming(
+                manager_handle as Handle,
+                out,
+            )
+        })
+    })
+}
+
+/// Stream the wallets' platform addresses too, or stop
+/// (`platform_wallet_manager_state_transition_watch_set_stream_platform_addresses`).
+/// Off by default; see that function for what streaming them reveals.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_stateTransitionWatchSetStreamPlatformAddresses(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    enabled: jboolean,
+) {
+    guard(&mut env, (), |env| {
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_manager_state_transition_watch_set_stream_platform_addresses(
+                manager_handle as Handle,
+                enabled != JNI_FALSE,
+            )
+        };
+        let _ = take_pwffi_error(env, result);
+    })
+}
+
+/// Whether the wallets' platform addresses are streamed
+/// (`platform_wallet_manager_state_transition_watch_streams_platform_addresses`).
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_stateTransitionWatchStreamsPlatformAddresses(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+) -> jboolean {
+    guard(&mut env, JNI_FALSE, |env| {
+        bool_read(env, |out| unsafe {
+            platform_wallet_ffi::platform_wallet_manager_state_transition_watch_streams_platform_addresses(
+                manager_handle as Handle,
+                out,
+            )
+        })
     })
 }
 
@@ -3873,9 +3967,7 @@ sync_start_stop!(
 /// `shieldedSyncIsRunning` (which reports whether the background *loop* is
 /// alive, and stays `true` for the loop's whole lifetime, including while it
 /// sleeps between passes). The Kotlin `ShieldedService` polls THIS to drive
-/// its `isSyncing` mirror, mirroring Swift's `isShieldedSyncing()` poll —
-/// gating the shielded "Clear" button on the loop-alive flag instead would
-/// pin it disabled forever. Backs
+/// its `isSyncing` mirror, mirroring Swift's `isShieldedSyncing()` poll. Backs
 /// `PlatformWalletManager.isShieldedSyncing()`.
 #[cfg(feature = "shielded")]
 #[no_mangle]
@@ -4035,84 +4127,28 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_s
     })
 }
 
-/// Reset the Rust-side shielded state on this manager: quiesce the
-/// background sync loop, drop every wallet registration on the
-/// network-scoped coordinator, empty the shared commitment tree, and
-/// reset the caught-up cooldown. The per-network SQLite file stays on
-/// disk but its contents are reset so the next `shieldedBind` +
-/// sync cold-rebuilds from index 0. Throws `DashSDKException` on a
-/// store-reset failure — the host must NOT wipe its own persistence
-/// unless this succeeds. While a shielded operation is in flight it
-/// throws at once with code 1084 (`ErrorShieldedOperationInProgress`),
-/// nothing changed. Mirrors Swift's
-/// `PlatformWalletManager.clearShielded()`.
-#[cfg(feature = "shielded")]
+/// Restart sync for a wallet: Core filters from its birth height, Platform
+/// address balances with a full scan, the shielded pools from their first
+/// note. Deletes nothing, on either side. Mirrors Swift's
+/// `PlatformWalletManager.resyncWallet(walletId:)`.
 #[no_mangle]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_shieldedClear(
-    mut env: JNIEnv,
-    _class: JClass,
-    manager_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
-        let result = unsafe {
-            platform_wallet_ffi::platform_wallet_manager_shielded_clear(manager_handle as Handle)
-        };
-        let _ = take_pwffi_error(env, result);
-    })
-}
-
-/// The ordinary (non-identity) shielded accounts bound on `walletId`, in
-/// ascending order, as an `int[]`: the list a host passes back to
-/// `shieldedBind` after `shieldedClear`, which keeps the keys the wallet
-/// handle holds. Empty for a wallet never bound; throws `DashSDKException`
-/// for an unknown wallet. Bridges
-/// `platform_wallet_manager_shielded_ordinary_accounts`.
-#[cfg(feature = "shielded")]
-#[no_mangle]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_shieldedOrdinaryAccounts(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_resyncWallet(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,
     wallet_id: JByteArray,
-) -> jintArray {
-    guard(&mut env, ptr::null_mut(), |env| {
+) {
+    guard(&mut env, (), |env| {
         let Some(id) = read_id32(env, &wallet_id) else {
-            return ptr::null_mut();
+            return;
         };
-        // A bind takes at most 64 accounts, so 64 holds every list.
-        let mut accounts = [0u32; 64];
-        let mut count = 0usize;
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_manager_shielded_ordinary_accounts(
+            platform_wallet_ffi::platform_wallet_manager_resync_wallet(
                 manager_handle as Handle,
                 id.as_ptr(),
-                accounts.as_mut_ptr(),
-                accounts.len(),
-                &mut count,
             )
         };
-        if take_pwffi_error(env, result) {
-            return ptr::null_mut();
-        }
-        // `shieldedBind` takes only non-negative ints, so an account it
-        // bound fits one. Refuse instead of bit-casting one that does not:
-        // the negative int would be refused when passed back to the bind.
-        let Ok(values) = accounts[..count]
-            .iter()
-            .map(|&account| i32::try_from(account))
-            .collect::<Result<Vec<i32>, _>>()
-        else {
-            throw_sdk_exception(env, 1, "a shielded account index does not fit a JVM int");
-            return ptr::null_mut();
-        };
-        let array = match env.new_int_array(values.len() as i32) {
-            Ok(array) => array,
-            Err(_) => return ptr::null_mut(),
-        };
-        if env.set_int_array_region(&array, 0, &values).is_err() {
-            return ptr::null_mut();
-        }
-        array.into_raw()
+        let _ = take_pwffi_error(env, result);
     })
 }
 

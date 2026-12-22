@@ -1,7 +1,7 @@
 /**
  * Platform address (balance) sync, as the Platform section of the reference
  * apps' Sync tab shows it: its state, the last pass and each wallet's
- * result, Sync now, the recurring sync, and Clear (the reset).
+ * result, Sync now, the recurring sync, and the reset.
  *
  * The status card is fed by the `platformAddressSyncWalletResult` and
  * `platformAddressSyncCompleted` events and by the results of the reads
@@ -32,6 +32,7 @@ import type {
 import { Action } from '../../components/Action';
 import { Section } from '../../components/fields';
 import { useSession } from '../../session';
+import { PlatformAddressStreamingSection } from './PlatformAddressStreaming';
 import {
   ago,
   shortId,
@@ -90,10 +91,10 @@ export function PlatformSyncScreen() {
     undefined,
   );
   const [passes, setPasses] = useManagerState<Passes>(NO_PASSES);
-  // Clear (the reset) stops the recurring sync, and every event of a pass that
+  // The reset stops the recurring sync, and every event of a pass that
   // began before it describes the state before the reset. The events carry
   // their pass's id, which Rust numbers from 1 in the order the passes start
-  // and never reuses, and Sync now resolves its pass's id. So after Clear the
+  // and never reuses, and Sync now resolves its pass's id. So after a reset the
   // events are held until a Sync now asked for after it resolves its id N:
   // the held passes from N on are shown, the earlier ones dropped, as is
   // every later event below N. Starting the recurring sync instead ends the
@@ -244,7 +245,7 @@ export function PlatformSyncScreen() {
 
       <Action
         call="resetPlatformAddressSyncState"
-        note="Uses managerId. The reference apps' Clear: stops the recurring sync and drops what it holds in memory, so the next pass starts over. Stored balance rows are not changed."
+        note="Uses managerId. Stops the recurring sync and drops what it holds in memory, so the next pass starts over. Stored balance rows are not changed."
         run={() => resetPlatformAddressSyncState(managerId)}
         onSuccess={() => {
           clears.current += 1;
@@ -302,6 +303,8 @@ export function PlatformSyncScreen() {
         run={() => lastPlatformAddressSyncEvent(managerId)}
         onSuccess={showPass}
       />
+
+      <PlatformAddressStreamingSection />
     </>
   );
 }

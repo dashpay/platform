@@ -1252,3 +1252,102 @@ fn should_preserve_archive_shield_when_the_surplus_destination_changes() {
         );
     }
 }
+
+mod paid_shield_activity {
+    use super::*;
+    use crate::changeset::PersistenceCapabilities;
+    use crate::test_support::persisters::RecordingPersister;
+    use crate::wallet::shielded::{
+        activity::{ShieldedActivityKind, ShieldedActivityStatus, ShieldedDirection},
+        store::{ShieldedStore, SubwalletId},
+        tip_payment_tests::output_with_memo,
+        viewing_key_bind_tests::{coordinator_at, platform_wallet_with, temp_dir, BIND_SEED},
+        ShieldedActivityEntry,
+    };
+
+    const SHIELDED: u64 = 9_835_860_000;
+
+    /// Bind `accounts` of one wallet, record a funding of `recipient` whose output is encrypted to
+    /// account `payer`'s outgoing viewing key, and return each account's activity.
+    async fn recorded_after_funding(
+        tag: &str,
+        accounts: &[u32],
+        payer: u32,
+        recipient: grovedb_commitment_tree::PaymentAddress,
+    ) -> BTreeMap<u32, Vec<ShieldedActivityEntry>> {
+        let persister =
+            RecordingPersister::new().attesting(PersistenceCapabilities::SHIELDED_FVK_RESTART);
+        let wallet = platform_wallet_with(Arc::new(persister)).await;
+        let coordinator = coordinator_at(&temp_dir(tag));
+        wallet
+            .bind_shielded(&BIND_SEED, accounts, &coordinator)
+            .await
+            .unwrap();
+        // The funding builder encrypts the output to the payer's outgoing viewing key whatever
+        // address it pays, so the payer can always recover it.
+        let payer = fixtures::orchard_keys(&BIND_SEED, payer);
+        let action = output_with_memo(
+            recipient,
+            Some(payer.outgoing_viewing_key.clone()),
+            SHIELDED,
+            [0; 36],
+        );
+        wallet
+            .record_shield_from_asset_lock_activity(&coordinator, &[action], SHIELDED)
+            .await;
+        let store = coordinator.store().read().await;
+        accounts
+            .iter()
+            .map(|&account| {
+                let id = SubwalletId::new(wallet.wallet_id(), account);
+                (account, store.get_activity(id, 0, usize::MAX).unwrap())
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn should_record_a_funding_paid_to_another_wallet_as_the_payers_send() {
+        let other_wallet = fixtures::orchard_keys(&[0x99; 64], 0).default_address;
+        let rows =
+            &recorded_after_funding("funding_to_another_wallet", &[0], 0, other_wallet).await[&0];
+
+        assert_eq!(rows.len(), 1, "one row, and no receipt: {rows:?}");
+        let row = &rows[0];
+        assert_eq!(row.kind, ShieldedActivityKind::Sent);
+        assert_eq!(row.direction, ShieldedDirection::Out);
+        assert_eq!(
+            row.counterparty.as_deref(),
+            Some(&other_wallet.to_raw_address_bytes()[..])
+        );
+        assert_eq!(row.amount, SHIELDED);
+        assert_eq!(row.status, ShieldedActivityStatus::Confirmed);
+    }
+
+    #[tokio::test]
+    async fn should_record_a_funding_of_the_wallets_own_address_as_coming_in() {
+        let own = fixtures::orchard_keys(&BIND_SEED, 0).default_address;
+        let rows = &recorded_after_funding("funding_to_own_address", &[0], 0, own).await[&0];
+
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let row = &rows[0];
+        assert_eq!(row.kind, ShieldedActivityKind::ShieldFromAssetLock);
+        assert_eq!(row.direction, ShieldedDirection::In);
+        assert_eq!(row.counterparty, None);
+        assert_eq!(row.amount, SHIELDED);
+    }
+
+    /// An account whose incoming viewing key sees the output owns the funding, even when another
+    /// account's outgoing viewing key recovers it and comes first.
+    #[tokio::test]
+    async fn should_record_a_funding_of_another_own_account_on_that_account_alone() {
+        let second = fixtures::orchard_keys(&BIND_SEED, 1).default_address;
+        let rows = recorded_after_funding("funding_to_second_account", &[0, 1], 0, second).await;
+
+        assert_eq!(rows[&0], vec![], "no send from the first account");
+        assert_eq!(rows[&1].len(), 1, "{:?}", rows[&1]);
+        let row = &rows[&1][0];
+        assert_eq!(row.kind, ShieldedActivityKind::ShieldFromAssetLock);
+        assert_eq!(row.direction, ShieldedDirection::In);
+        assert_eq!(row.amount, SHIELDED);
+    }
+}

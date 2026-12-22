@@ -289,7 +289,7 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
         promise: Promise,
     ) = calls.run(promise) {
         val given = Args.of(args, "args")
-        val txid = given.hex("outPointTxid", AddressesArgs.TXID_LENGTH)
+        val txid = given.txid("outPointTxid")
         val vout = given.count("outPointVout")
         val platform = given.count("platformAccountIndex")
         val recipients = AddressesArgs.fundingRecipients(args, "args", "recipients")
@@ -314,7 +314,7 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
         promise: Promise,
     ) = calls.run(promise) {
         val given = Args.of(args, "args")
-        val txid = given.hex("outPointTxid", AddressesArgs.TXID_LENGTH)
+        val txid = given.txid("outPointTxid")
         val vout = given.count("outPointVout")
         val platform = given.count("platformAccountIndex")
         val destinations = AddressesArgs.destinationFundings(args, "args", "destinations")

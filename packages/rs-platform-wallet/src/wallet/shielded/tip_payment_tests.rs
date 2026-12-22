@@ -72,6 +72,17 @@ fn output_rng(recipient: &PaymentAddress, keyed: bool) -> StdRng {
 }
 
 fn output_to(recipient: PaymentAddress, ovk: Option<OutgoingViewingKey>) -> SerializedAction {
+    output_with_memo(recipient, ovk, 1_000, [0u8; 36])
+}
+
+/// An output action paying `value` credits to `recipient` with `memo`, encrypted to `ovk` when
+/// given (the sender can then recover it), with no proof or spend.
+pub(super) fn output_with_memo(
+    recipient: PaymentAddress,
+    ovk: Option<OutgoingViewingKey>,
+    value: u64,
+    memo: [u8; 36],
+) -> SerializedAction {
     let mut rng = output_rng(&recipient, ovk.is_some());
     let (nullifier, rho) = loop {
         let bytes = random_bytes(&mut rng);
@@ -87,7 +98,7 @@ fn output_to(recipient: PaymentAddress, ovk: Option<OutgoingViewingKey>) -> Seri
             break rseed;
         }
     };
-    let value = NoteValue::from_raw(1_000);
+    let value = NoteValue::from_raw(value);
     let note = Note::from_parts(recipient, value, rho, rseed)
         .into_option()
         .unwrap();
@@ -98,7 +109,7 @@ fn output_to(recipient: PaymentAddress, ovk: Option<OutgoingViewingKey>) -> Seri
         }
     };
     let cv = ValueCommitment::derive(value - NoteValue::from_raw(0), rcv);
-    let encryption = OrchardNoteEncryption::new(ovk, note, [0u8; 36]);
+    let encryption = OrchardNoteEncryption::new(ovk, note, memo);
     let epk = OrchardDomain::<DashMemo>::epk_bytes(encryption.epk());
     let enc = encryption.encrypt_note_plaintext();
     let out = encryption.encrypt_outgoing_plaintext(&cv, &cmx, &mut rng);
@@ -545,7 +556,7 @@ fn should_keep_unloaded_a_transfer_whose_row_lost_its_note_list() {
 }
 
 #[test]
-fn should_keep_confirmed_recipients_across_a_restart_and_a_clear_until_the_wallet_is_removed() {
+fn should_keep_confirmed_recipients_across_a_restart_and_a_resync_until_the_wallet_is_removed() {
     let (mut store, path) = store_at("tip_confirmed_recipients");
     let (first, second) = (([1u8; 32], [4u8; 43]), ([2u8; 32], [5u8; 43]));
     assert_eq!(
@@ -574,8 +585,7 @@ fn should_keep_confirmed_recipients_across_a_restart_and_a_clear_until_the_walle
         Some(second)
     );
 
-    store.purge_all_subwallets().unwrap();
-    store.reset_commitment_tree().unwrap();
+    store.restart_trees().unwrap();
     assert_eq!(
         store.confirmed_tip_recipient(WALLET, "a11ce").unwrap(),
         Some(second)
@@ -803,14 +813,13 @@ async fn should_refuse_a_zero_tip_before_confirming_its_recipient() {
 }
 
 #[tokio::test]
-async fn should_not_refuse_a_clear_while_a_balance_read_waits_for_the_store() {
+async fn should_wait_for_the_store_in_a_balance_read_unless_told_not_to() {
     let (wallet, seed, id, coordinator) = tip_race_fixture("tip_balance_read_and_clear").await;
     wallet
         .prepare_shielded_identity_address(&seed[..], &id, &coordinator)
         .await
         .unwrap();
     let account = shielded_identity_account_index(2).unwrap();
-    assert!(!coordinator.clear_in_progress());
 
     let scan = coordinator.store().write().await;
     let busy = wallet
@@ -819,38 +828,13 @@ async fn should_not_refuse_a_clear_while_a_balance_read_waits_for_the_store() {
     assert_matches!(busy, Err(PlatformWalletError::ShieldedBalanceBusy));
     let mut waiting = Box::pin(wallet.shielded_identity_balance(&coordinator, &id));
     assert!(futures::poll!(&mut waiting).is_pending());
-    let admission = coordinator.try_admit_clear().unwrap();
-    assert!(coordinator.clear_in_progress());
     drop(scan);
-    let during = tokio::time::timeout(Duration::from_secs(5), waiting)
-        .await
-        .unwrap();
-    assert_matches!(during, Err(PlatformWalletError::ShieldedBalanceBusy));
-
-    drop(admission);
-    assert!(!coordinator.clear_in_progress());
     assert_eq!(
-        wallet
-            .shielded_identity_balance(&coordinator, &id)
+        tokio::time::timeout(Duration::from_secs(5), waiting)
             .await
+            .unwrap()
             .unwrap(),
         ShieldedIdentityBalance::Unavailable { account }
-    );
-    drop(coordinator.try_admit_clear().unwrap());
-
-    coordinator
-        .try_admit_clear()
-        .unwrap()
-        .clear()
-        .await
-        .unwrap();
-    assert!(!coordinator.clear_in_progress());
-    assert_eq!(
-        wallet
-            .shielded_identity_balance(&coordinator, &id)
-            .await
-            .unwrap(),
-        ShieldedIdentityBalance::Unverified
     );
     assert_matches!(
         wallet

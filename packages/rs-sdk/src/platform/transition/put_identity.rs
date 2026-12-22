@@ -1,6 +1,8 @@
 use crate::platform::transition::address_inputs::collect_address_infos_from_proof;
 use crate::platform::transition::address_inputs::{fetch_inputs_with_nonce, nonce_inc};
-use crate::platform::transition::broadcast::{wait_after_broadcast, BroadcastStateTransition};
+use crate::platform::transition::broadcast::{
+    wait_after_broadcast, BroadcastStateTransition, StateTransitionWaitResult,
+};
 use crate::platform::transition::broadcast_identity::BroadcastRequestForNewIdentity;
 use crate::platform::transition::broadcast_request::TransitionSubmission;
 use crate::{Error, Sdk};
@@ -8,21 +10,27 @@ use crate::{Error, Sdk};
 use super::put_settings::PutSettings;
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::Waitable;
+use crate::platform::Fetch;
 use dapi_grpc::platform::v0::BroadcastStateTransitionRequest;
 use dpp::address_funds::{AddressFundsFeeStrategy, AddressFundsFeeStrategyStep, PlatformAddress};
 use dpp::dashcore::PrivateKey;
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::IdentityPublicKey;
-use dpp::prelude::{AddressNonce, AssetLockProof, Identity};
+use dpp::identity::{IdentityPublicKey, IdentityV0, PartialIdentity};
+use dpp::prelude::{AddressNonce, AssetLockProof, Identifier, Identity};
 use dpp::state_transition::identity_create_from_addresses_transition::methods::IdentityCreateFromAddressesTransitionMethodsV0;
 use dpp::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
 use dpp::state_transition::identity_id_from_input_addresses;
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofResult,
+};
 use dpp::state_transition::StateTransition;
 use drive_proof_verifier::types::AddressInfos;
+use rs_dapi_client::transport::sleep;
+use rs_dapi_client::CanRetry;
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 /// Trait for creating identities on the platform.
 ///
@@ -310,6 +318,235 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentity<IS> for Identity {
     }
 }
 
+/// How many times [`identity_from_created_keys`] reads a proved create's identity again when a
+/// read does not show it at the revision its proof shows or a later one.
+const CREATED_IDENTITY_REREADS: u32 = 3;
+
+/// The wait before the first re-read of a proved create's identity; each later one waits that
+/// much longer.
+const CREATED_IDENTITY_REREAD_DELAY: Duration = Duration::from_secs(1);
+
+/// The keys an identity create named, as the proof of a wait for it holds them from protocol
+/// version 16, with whether that same wait proved this create executed.
+///
+/// From protocol version 16 the proof of a create holds the keys the create names, with the
+/// identity's balance and revision, and not the identity's whole key set
+/// ([`StateTransitionProofResult::VerifiedCreatedIdentity`] and its siblings): an update may
+/// have added keys since, which the proof says nothing of, and another create of the same
+/// identity may have named other keys. [`identity_from_created_keys`] turns it into the whole
+/// identity.
+///
+/// Only [`StateTransitionWaitResult::created_identity_keys`] makes one, so the keys and the
+/// evidence about them come from one wait, and evidence of another wait cannot stand for them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CreatedIdentityKeys {
+    keys: PartialIdentity,
+    executed: bool,
+}
+
+impl CreatedIdentityKeys {
+    /// The created identity's id.
+    pub fn id(&self) -> Identifier {
+        self.keys.id
+    }
+
+    /// Whether the wait that proved these keys proved this create executed: a verified
+    /// receipt of its inclusion with code 0.
+    pub fn is_execution_proved(&self) -> bool {
+        self.executed
+    }
+
+    /// The whole identity these keys are, when they are its whole key set; otherwise they are
+    /// handed back, for the identity to be read whole.
+    ///
+    /// Only an update adds keys to an identity, and every update raises its revision, so at
+    /// revision 0, with a balance and no key reported missing, the keys of the create that
+    /// made the identity are all it holds. Whether these are that create's keys only the wait's
+    /// evidence that this create executed shows: the proof alone does not tell this create
+    /// from another of the same identity, signed with other keys by whoever else can spend what
+    /// funds it (an identity created from the shielded pool takes its id from the notes it
+    /// spends, not from its keys).
+    fn into_whole_identity(self) -> Result<Identity, Self> {
+        match (self.executed, self.keys.balance, self.keys.revision) {
+            (true, Some(balance), Some(0)) if self.keys.not_found_public_keys.is_empty() => {
+                Ok(IdentityV0 {
+                    id: self.keys.id,
+                    public_keys: self.keys.loaded_public_keys,
+                    balance,
+                    revision: 0,
+                }
+                .into())
+            }
+            _ => Err(self),
+        }
+    }
+}
+
+impl StateTransitionWaitResult {
+    /// The keys the identity create this wait was for named, when its result is one of the
+    /// created-identity results of protocol version 16
+    /// ([`StateTransitionProofResult::VerifiedCreatedIdentity`] and its siblings), with whether
+    /// this wait proved the create executed ([`Self::is_execution_proved`]). The rest of the
+    /// result, the address infos or the nullifiers, stays in `outcome`. `None` for any other
+    /// result, the whole identity a producer before protocol version 16 proves included.
+    pub fn created_identity_keys(&self) -> Option<CreatedIdentityKeys> {
+        let keys = match self.outcome.result() {
+            StateTransitionProofResult::VerifiedCreatedIdentity(keys)
+            | StateTransitionProofResult::VerifiedCreatedIdentityWithAddressInfos(keys, _)
+            | StateTransitionProofResult::VerifiedCreatedIdentityWithShieldedNullifiers(keys, _) => {
+                keys.clone()
+            }
+            _ => return None,
+        };
+        Some(CreatedIdentityKeys {
+            keys,
+            executed: self.is_execution_proved(),
+        })
+    }
+}
+
+/// The whole identity an identity create's proved keys (`created`) stand for: the one place
+/// that decides when those keys are the whole identity, and how the identity is read when they
+/// are not.
+///
+/// When the wait proved this create executed and the keys are at revision 0, the identity is
+/// built from them with no read ([`CreatedIdentityKeys`]). Otherwise it is read whole, proved,
+/// so that a key an update added since, or a key set another create of the same identity
+/// named, is not lost. A read counts only at the revision the proof shows or a later one: an
+/// older read, as a node behind an update answers, may lack a key the update added.
+///
+/// The proof shows the identity exists, so a read that does not count is not a failure of the
+/// create. The identity is read again, up to three times, one, two and three seconds apart, for
+/// a node that is behind to catch up or another node to answer; a read that failed in a way no
+/// re-read mends is not repeated. If no read counts, the error is
+/// [`Error::StateTransitionResultUnconfirmed`], as for a create whose result could not be read:
+/// the caller reconciles and reads the identity again rather than submit another create. A
+/// proof without a revision fails closed the same way.
+///
+/// The revision bounds the keys, not the balance: a read at the proved revision may be of a
+/// block before the proof's, with the balance that block left.
+pub async fn identity_from_created_keys(
+    sdk: &Sdk,
+    created: CreatedIdentityKeys,
+) -> Result<Identity, Error> {
+    let created = match created.into_whole_identity() {
+        Ok(identity) => return Ok(identity),
+        Err(created) => created,
+    };
+    let identity_id = created.id();
+    let Some(proved_revision) = created.keys.revision else {
+        return Err(Error::InvalidProvedResponse(format!(
+            "the proof of identity {identity_id}'s create holds no revision, so no read of it \
+             can be shown to be as new as the proof"
+        ))
+        .into_unconfirmed());
+    };
+    let mut rereads = 0;
+    loop {
+        let unread = match Identity::fetch(sdk, identity_id).await {
+            Ok(Some(identity)) if identity.revision() >= proved_revision => return Ok(identity),
+            // A node behind an update the proof shows
+            Ok(Some(identity)) => Error::InvalidProvedResponse(format!(
+                "identity {identity_id} was read at revision {}, older than revision \
+                 {proved_revision}, which its create's proof shows",
+                identity.revision()
+            )),
+            // A node behind the create's block
+            Ok(None) => Error::InvalidProvedResponse(format!(
+                "identity {identity_id} was proved created but is proved absent now"
+            )),
+            Err(error) if !error.can_retry() => return Err(error.into_unconfirmed()),
+            Err(error) => error,
+        };
+        if rereads == CREATED_IDENTITY_REREADS {
+            return Err(unread.into_unconfirmed());
+        }
+        rereads += 1;
+        sleep(CREATED_IDENTITY_REREAD_DELAY.saturating_mul(rereads)).await;
+    }
+}
+
+/// The identity a wait for an identity create stands for, when its result holds no more than
+/// the identity (an asset-lock create): from protocol version 16 the keys the create names,
+/// made whole by [`identity_from_created_keys`] with what the wait proved of the create. Any
+/// other result, the whole identity a producer before protocol version 16 proves included,
+/// stands for the create only when the wait proved it executed, as a strict wait requires.
+pub(crate) async fn identity_from_create_wait(
+    sdk: &Sdk,
+    wait: StateTransitionWaitResult,
+) -> Result<Identity, Error> {
+    match wait.created_identity_keys() {
+        Some(created) => identity_from_created_keys(sdk, created).await,
+        None => wait.require_execution_proved()?.into_result(),
+    }
+}
+
+/// What a wait for an address-funded identity create stands for, once the create was sent:
+/// the identity, the input addresses as the proof shows them, and the height of the proof's
+/// block, which pins those absolutes (`AddressFunds::as_of_height`).
+///
+/// From protocol version 16 the proof holds the keys the create names, made whole by
+/// [`identity_from_created_keys`] with what the wait proved of the create; the whole identity a
+/// producer before protocol version 16 proves stands for the create only when the wait proved
+/// it executed, and is otherwise unconfirmed, as a strict wait after a send is. The proved
+/// identity must be the one `expected_identity_id` names, and the proved addresses those the
+/// create spends.
+async fn address_funded_identity_from_wait(
+    sdk: &Sdk,
+    wait: StateTransitionWaitResult,
+    expected_identity_id: Identifier,
+    expected_addresses: &BTreeSet<PlatformAddress>,
+) -> Result<(Identity, AddressInfos, u64), Error> {
+    let created = wait.created_identity_keys();
+    let wait = match created {
+        Some(_) => wait,
+        None => wait
+            .require_execution_proved()
+            .map_err(Error::into_unconfirmed)?,
+    };
+    let height = wait.metadata.height;
+    let (proved_identity, address_infos_map) = match (wait.outcome.into_result(), created) {
+        (
+            StateTransitionProofResult::VerifiedIdentityFullWithAddressInfos(
+                proved_identity,
+                address_infos_map,
+            ),
+            _,
+        ) => (Ok(proved_identity), address_infos_map),
+        (
+            StateTransitionProofResult::VerifiedCreatedIdentityWithAddressInfos(
+                _,
+                address_infos_map,
+            ),
+            Some(created),
+        ) => (Err(created), address_infos_map),
+        (other, _) => {
+            return Err(Error::InvalidProvedResponse(format!(
+                "identity proof was expected but not returned: {:?}",
+                other
+            )))
+        }
+    };
+    let proved_identity_id = match &proved_identity {
+        Ok(proved_identity) => proved_identity.id(),
+        Err(created) => created.id(),
+    };
+    if proved_identity_id != expected_identity_id {
+        return Err(Error::InvalidProvedResponse(format!(
+            "proof returned identity {} but {} was expected (derived from input addresses)",
+            proved_identity_id, expected_identity_id
+        )));
+    }
+    let address_infos = collect_address_infos_from_proof(address_infos_map, expected_addresses)?;
+    let proved_identity = match proved_identity {
+        Ok(proved_identity) => proved_identity,
+        // A read that does not count leaves the proved create unconfirmed, and the verified
+        // address infos go with it: this method returns them only beside the whole identity
+        Err(created) => identity_from_created_keys(sdk, created).await?,
+    };
+    Ok((proved_identity, address_infos, height))
+}
+
 /// After an identity create's broadcast, wait for its result — the step both
 /// `put_to_platform_and_wait_for_response_*` variants share, with the wait
 /// injected so it can be tested without a Platform: the same signed
@@ -430,41 +667,26 @@ async fn put_identity_with_address_funding<
 
     ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
 
-    // `metadata.height` is the proof's committed block — the height
-    // pin for these absolutes (`AddressFunds::as_of_height`).
-    let (st_result, metadata) = state_transition
-        .broadcast_and_wait_with_metadata::<StateTransitionProofResult>(sdk, settings)
+    // The affected state: from protocol version 16 the proof of a create holds the keys it
+    // names, which stand for the identity with or without the receipt that proves this create
+    // executed ([`address_funded_identity_from_wait`])
+    let wait = state_transition
+        .broadcast_and_wait_for_outcome(sdk, StateTransitionProofGuarantee::AffectedState, settings)
         .await?;
-    match st_result {
-        StateTransitionProofResult::VerifiedIdentityFullWithAddressInfos(
-            proved_identity,
-            address_infos_map,
-        ) => {
-            let proved_identity_id = proved_identity.id();
-            if proved_identity_id != expected_identity_id {
-                return Err(Error::InvalidProvedResponse(format!(
-                    "proof returned identity {} but {} was expected (derived from input addresses)",
-                    proved_identity_id, expected_identity_id
-                )));
-            }
-
-            let address_infos =
-                collect_address_infos_from_proof(address_infos_map, &expected_addresses)?;
-
-            Ok((proved_identity, address_infos, metadata.height))
-        }
-        other => Err(Error::InvalidProvedResponse(format!(
-            "identity proof was expected but not returned: {:?}",
-            other
-        ))),
-    }
+    address_funded_identity_from_wait(sdk, wait, expected_identity_id, &expected_addresses).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::transition::batch::VerifiedTransactionReceipt;
     use crate::platform::transition::broadcast::retry_tests::{retrying_broadcast, Attempt};
+    use crate::platform::transition::broadcast::StateBeforeBlockVerification;
+    use dapi_grpc::platform::v0::ResponseMetadata;
     use dapi_grpc::tonic::Status;
+    use dpp::identity::accessors::IdentitySettersV0;
+    use dpp::state_transition::proof_result::StateTransitionProofOutcome;
+    use dpp::version::PlatformVersion;
 
     fn signed_create() -> StateTransition {
         use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
@@ -639,6 +861,422 @@ mod tests {
         assert!(
             matches!(result, Err(Error::StateTransitionResultUnconfirmed(cause)) if matches!(*cause, Error::InvalidProvedResponse(ref message) if message == "invalid identity proof"))
         );
+    }
+
+    /// The keys a create named and the balance and revision a proof from protocol version 16
+    /// holds.
+    fn created_keys(revision: u64) -> (Identity, PartialIdentity) {
+        let identity = Identity::random_identity(2, Some(31), PlatformVersion::latest()).unwrap();
+        let created = PartialIdentity {
+            id: identity.id(),
+            loaded_public_keys: identity.public_keys().clone(),
+            balance: Some(identity.balance()),
+            revision: Some(revision),
+            not_found_public_keys: Default::default(),
+        };
+        (identity, created)
+    }
+
+    /// The identity `created` names at `revision`, with one key more, which an update or
+    /// another create of the same identity left: what a whole read finds.
+    fn read_whole(created: &PartialIdentity, revision: u64) -> Identity {
+        let mut whole = Identity::random_identity(3, Some(33), PlatformVersion::latest()).unwrap();
+        whole.set_id(created.id);
+        whole.set_revision(revision);
+        assert!(whole.public_keys().len() > created.loaded_public_keys.len());
+        whole
+    }
+
+    /// The input address of the address-funded create.
+    const ADDRESS: PlatformAddress = PlatformAddress::P2pkh([8; 20]);
+
+    /// The height of the block the wait's proof is of.
+    const PROOF_HEIGHT: u64 = 42;
+
+    /// Which create a wait is for: each caller of the conversion and the result it reads.
+    #[derive(Clone, Copy, Debug)]
+    enum Create {
+        /// `put_to_platform_and_wait_for_response_*`, through `wait_for_identity`
+        AssetLock,
+        /// `put_with_address_funding*`
+        AddressFunded,
+        /// The wallet's shielded create, which hands the created keys to the conversion
+        Shielded,
+    }
+
+    /// The result a wait for `create` proves from protocol version 16: the keys it names, and
+    /// what the create's kind adds.
+    fn created_result(create: Create, created: PartialIdentity) -> StateTransitionProofResult {
+        match create {
+            Create::AssetLock => StateTransitionProofResult::VerifiedCreatedIdentity(created),
+            Create::AddressFunded => {
+                StateTransitionProofResult::VerifiedCreatedIdentityWithAddressInfos(
+                    created,
+                    BTreeMap::from([(ADDRESS, Some((1, 500)))]),
+                )
+            }
+            Create::Shielded => {
+                StateTransitionProofResult::VerifiedCreatedIdentityWithShieldedNullifiers(
+                    created,
+                    vec![(vec![7; 32], true)],
+                )
+            }
+        }
+    }
+
+    /// A wait whose proof holds `result` with `guarantee`, at [`PROOF_HEIGHT`], and whose
+    /// verified receipt has `receipt` as its code, if it has one.
+    fn wait_with(
+        result: StateTransitionProofResult,
+        guarantee: StateTransitionProofGuarantee,
+        receipt: Option<u32>,
+    ) -> StateTransitionWaitResult {
+        StateTransitionWaitResult {
+            outcome: match guarantee {
+                StateTransitionProofGuarantee::ExecutionProved => {
+                    StateTransitionProofOutcome::execution_proved(result)
+                }
+                StateTransitionProofGuarantee::AffectedState => {
+                    StateTransitionProofOutcome::affected_state(result)
+                }
+            },
+            metadata: ResponseMetadata {
+                height: PROOF_HEIGHT,
+                ..Default::default()
+            },
+            receipt: receipt.map(|code| VerifiedTransactionReceipt {
+                block_height: PROOF_HEIGHT,
+                code,
+                gas_used: 1,
+            }),
+            state_before_block: StateBeforeBlockVerification::NotInResponse,
+        }
+    }
+
+    /// What `create`'s caller makes of `wait`: the identity, and for the address-funded create
+    /// the address infos and height it returns beside it.
+    async fn convert(
+        sdk: &Sdk,
+        create: Create,
+        wait: StateTransitionWaitResult,
+        identity_id: Identifier,
+    ) -> Result<Identity, Error> {
+        match create {
+            Create::AssetLock => identity_from_create_wait(sdk, wait).await,
+            Create::AddressFunded => {
+                let (identity, infos, height) = address_funded_identity_from_wait(
+                    sdk,
+                    wait,
+                    identity_id,
+                    &BTreeSet::from([ADDRESS]),
+                )
+                .await?;
+                assert_eq!(height, PROOF_HEIGHT);
+                assert_eq!(infos.len(), 1);
+                Ok(identity)
+            }
+            Create::Shielded => {
+                let created = wait
+                    .created_identity_keys()
+                    .expect("a created-identity result");
+                identity_from_created_keys(sdk, created).await
+            }
+        }
+    }
+
+    /// What the whole read of the identity answers.
+    #[derive(Clone, Copy, Debug)]
+    enum Read {
+        /// Nothing is asked: a read here would answer that the identity is absent.
+        NotAsked,
+        /// The identity, with a key more than the create named, at this revision.
+        Whole(u64),
+        /// That the identity is absent.
+        Absent,
+        /// No answer: the read fails.
+        Fails,
+    }
+
+    /// What the caller returns.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Returned {
+        /// The identity built from the keys the create named.
+        BuiltFromKeys,
+        /// The identity the whole read found.
+        ReadWhole,
+        /// The create, unconfirmed, after the identity was read again, a second, two and three
+        /// seconds apart, for a read that may count later.
+        UnconfirmedAfterRereads,
+        /// The create, unconfirmed at once, for a read that failed in a way no re-read mends
+        /// (here a request the mock does not answer).
+        Unconfirmed,
+    }
+
+    /// Each caller of the conversion, for each of its result variants from protocol version
+    /// 16: the identity is built from the keys only at revision 0 with the wait's evidence that
+    /// this create executed, and read whole otherwise; a read counts only at the revision the
+    /// proof shows or a later one, and the identity is read again before the create is left
+    /// unconfirmed.
+    #[cfg(feature = "mocks")]
+    #[tokio::test(start_paused = true)]
+    async fn should_turn_the_proved_keys_of_each_create_into_the_whole_identity() {
+        // (case, proved revision, receipt code, read, returned)
+        let cases: [(&str, u64, Option<u32>, Read, Returned); 7] = [
+            (
+                "revision 0, executed",
+                0,
+                Some(0),
+                Read::NotAsked,
+                Returned::BuiltFromKeys,
+            ),
+            (
+                "revision above 0, executed",
+                1,
+                Some(0),
+                Read::Whole(1),
+                Returned::ReadWhole,
+            ),
+            (
+                "revision 0, no receipt",
+                0,
+                None,
+                Read::Whole(0),
+                Returned::ReadWhole,
+            ),
+            (
+                "revision 0, a receipt of a paid refusal",
+                0,
+                Some(10_000),
+                Read::Whole(0),
+                Returned::ReadWhole,
+            ),
+            (
+                "read older than the proof",
+                2,
+                Some(0),
+                Read::Whole(1),
+                Returned::UnconfirmedAfterRereads,
+            ),
+            (
+                "read absent",
+                1,
+                Some(0),
+                Read::Absent,
+                Returned::UnconfirmedAfterRereads,
+            ),
+            ("read fails", 1, None, Read::Fails, Returned::Unconfirmed),
+        ];
+        for create in [Create::AssetLock, Create::AddressFunded, Create::Shielded] {
+            for (case, revision, receipt, read, returned) in cases {
+                let mut sdk = Sdk::new_mock();
+                let (identity, created) = created_keys(revision);
+                let whole = match read {
+                    Read::Whole(read_revision) => Some(read_whole(&created, read_revision)),
+                    Read::NotAsked | Read::Absent | Read::Fails => None,
+                };
+                if !matches!(read, Read::Fails) {
+                    sdk.mock()
+                        .expect_fetch::<Identity, _>(created.id, whole.clone())
+                        .await
+                        .unwrap();
+                }
+                let wait = wait_with(
+                    created_result(create, created.clone()),
+                    StateTransitionProofGuarantee::AffectedState,
+                    receipt,
+                );
+                let started = tokio::time::Instant::now();
+
+                let result = convert(&sdk, create, wait, created.id).await;
+
+                let context = format!("{create:?}, {case}: {result:?}");
+                match returned {
+                    Returned::BuiltFromKeys => {
+                        let built = result.expect(&context);
+                        assert_eq!(built.id(), identity.id(), "{context}");
+                        assert_eq!(built.public_keys(), identity.public_keys(), "{context}");
+                        assert_eq!(built.balance(), identity.balance(), "{context}");
+                        assert_eq!(built.revision(), 0, "{context}");
+                    }
+                    Returned::ReadWhole => {
+                        assert_eq!(result.expect(&context), whole.unwrap(), "{context}");
+                        assert_eq!(started.elapsed(), Duration::ZERO, "{context}");
+                    }
+                    Returned::UnconfirmedAfterRereads | Returned::Unconfirmed => {
+                        let error = result.expect_err(&context);
+                        assert!(error.is_state_transition_result_unconfirmed(), "{context}");
+                        let waited = if returned == Returned::Unconfirmed {
+                            Duration::ZERO
+                        } else {
+                            Duration::from_secs(6)
+                        };
+                        assert_eq!(started.elapsed(), waited, "{context}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A proof before protocol version 16 holds the whole identity, which each caller returns
+    /// as before, and only with the wait's evidence that the create executed: the shielded
+    /// create's whole identity is the wallet's to read, as before.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_return_the_whole_identity_a_proof_before_protocol_version_16_holds() {
+        let sdk = Sdk::new_mock();
+        let (identity, _) = created_keys(0);
+        // The whole identity a producer before 16 proves for `create`
+        let full_result = |create| match create {
+            Create::AssetLock => StateTransitionProofResult::VerifiedIdentity(identity.clone()),
+            Create::AddressFunded | Create::Shielded => {
+                StateTransitionProofResult::VerifiedIdentityFullWithAddressInfos(
+                    identity.clone(),
+                    BTreeMap::from([(ADDRESS, Some((1, 500)))]),
+                )
+            }
+        };
+        for create in [Create::AssetLock, Create::AddressFunded] {
+            // Proved executed by the proof itself, as a producer before 16 proves a create
+            let wait = wait_with(
+                full_result(create),
+                StateTransitionProofGuarantee::ExecutionProved,
+                None,
+            );
+            assert_eq!(wait.created_identity_keys(), None);
+            assert_eq!(
+                convert(&sdk, create, wait, identity.id()).await.unwrap(),
+                identity,
+                "{create:?}"
+            );
+
+            // A result that does not prove the create executed is not the create's identity
+            let wait = wait_with(
+                full_result(create),
+                StateTransitionProofGuarantee::AffectedState,
+                None,
+            );
+            let error = convert(&sdk, create, wait, identity.id())
+                .await
+                .expect_err("no evidence that the create executed");
+            let cause = match &error {
+                Error::StateTransitionResultUnconfirmed(cause) => cause.as_ref(),
+                error => error,
+            };
+            assert!(
+                matches!(cause, Error::ExecutionNotProved(_)),
+                "{create:?}: {error:?}"
+            );
+        }
+
+        let shielded = wait_with(
+            StateTransitionProofResult::VerifiedIdentityWithShieldedNullifiers(
+                identity,
+                vec![(vec![7; 32], true)],
+            ),
+            StateTransitionProofGuarantee::AffectedState,
+            None,
+        );
+        assert_eq!(shielded.created_identity_keys(), None);
+    }
+
+    /// The evidence travels with the keys from the wait that proved them: only a verified
+    /// receipt with code 0 of that wait counts, and a proof without a revision is not read.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_take_the_evidence_for_the_created_keys_from_their_own_wait() {
+        let (_, created) = created_keys(0);
+        let evidence = |receipt| {
+            wait_with(
+                created_result(Create::AssetLock, created.clone()),
+                StateTransitionProofGuarantee::AffectedState,
+                receipt,
+            )
+            .created_identity_keys()
+            .expect("a created-identity result")
+            .is_execution_proved()
+        };
+        assert!(evidence(Some(0)));
+        assert!(!evidence(None));
+        assert!(!evidence(Some(10_000)));
+
+        let mut without_revision = created;
+        without_revision.revision = None;
+        let created = wait_with(
+            created_result(Create::AssetLock, without_revision),
+            StateTransitionProofGuarantee::AffectedState,
+            Some(0),
+        )
+        .created_identity_keys()
+        .unwrap();
+        let error = identity_from_created_keys(&Sdk::new_mock(), created)
+            .await
+            .expect_err("no read can be shown to be as new as the proof");
+        assert!(error.is_state_transition_result_unconfirmed(), "{error:?}");
+    }
+
+    /// The keys are the whole identity only when the wait proved the create executed, at
+    /// revision 0, with a balance and no key reported missing. Anything less is handed back, for
+    /// the identity to be read whole.
+    #[test]
+    fn should_build_a_whole_identity_only_from_complete_created_keys_at_revision_0() {
+        let (identity, complete) = created_keys(0);
+        let built = CreatedIdentityKeys {
+            keys: complete.clone(),
+            executed: true,
+        }
+        .into_whole_identity()
+        .expect("complete keys at revision 0 of a create that executed");
+        assert_eq!(built.id(), identity.id());
+        assert_eq!(built.public_keys(), identity.public_keys());
+        assert_eq!(built.balance(), identity.balance());
+        assert_eq!(built.revision(), 0);
+
+        let mut missing_key = complete.clone();
+        missing_key.not_found_public_keys = BTreeSet::from([9]);
+        let mut no_balance = complete.clone();
+        no_balance.balance = None;
+        let mut updated = complete.clone();
+        updated.revision = Some(1);
+        let mut no_revision = complete.clone();
+        no_revision.revision = None;
+        for (keys, executed) in [
+            (missing_key, true),
+            (no_balance, true),
+            (updated, true),
+            (no_revision, true),
+            (complete, false),
+        ] {
+            let incomplete = CreatedIdentityKeys { keys, executed };
+            assert_eq!(
+                incomplete.clone().into_whole_identity(),
+                Err(incomplete),
+                "keys that are not shown to be the whole identity must be handed back"
+            );
+        }
+    }
+
+    /// From protocol version 16 the proof of a create is the affected state: the strict wait of
+    /// an identity put passes on the receipt that proves the create executed, and on nothing
+    /// else.
+    #[test]
+    fn should_prove_a_created_identity_executed_only_through_its_receipt() {
+        let wait = |receipt| {
+            wait_with(
+                created_result(Create::AssetLock, created_keys(0).1),
+                StateTransitionProofGuarantee::AffectedState,
+                receipt,
+            )
+        };
+
+        wait(Some(0))
+            .require_execution_proved()
+            .expect("the receipt proves the create executed");
+        for unproved in [None, Some(10_000)] {
+            assert!(matches!(
+                wait(unproved).require_execution_proved(),
+                Err(Error::ExecutionNotProved(_))
+            ));
+        }
     }
 
     #[tokio::test]

@@ -22,6 +22,35 @@ class MarshalTest {
         assertArrayEquals(ByteArray(0), Marshal.bytes("", "proof"))
     }
 
+    /**
+     * Core hashes cross in display order, the order explorers and the DashPay
+     * payments list use: the SDKs' wire-order bytes reversed, both ways.
+     */
+    @Test
+    fun shouldWriteAndReadCoreHashesInDisplayOrder() {
+        val wire = ByteArray(32) { it.toByte() }
+        val display = (31 downTo 0).joinToString("") { "%02x".format(it) }
+        assertEquals(display, Marshal.displayHex(wire))
+        assertArrayEquals(wire, Marshal.txid(display, "txid"))
+        assertArrayEquals(wire, Marshal.txid(Marshal.displayHex(wire), "txid"))
+        assertNull(Marshal.displayHexOrNull(null))
+        assertNull(Marshal.displayHexOrNull(ByteArray(0)))
+        assertEquals(display, Marshal.displayHexOrNull(wire))
+        assertBridgeError("txid must be 32 bytes, got 2") { Marshal.txid("0001", "txid") }
+    }
+
+    /** A stored 36-byte outpoint reads as its display-order txid and its unsigned little-endian vout. */
+    @Test
+    fun shouldReadAStoredOutPoint() {
+        val wire = ByteArray(32) { it.toByte() }
+        val display = (31 downTo 0).joinToString("") { "%02x".format(it) }
+        val raw = wire + byteArrayOf(0xfe.toByte(), 0xff.toByte(), 0xff.toByte(), 0xff.toByte())
+        assertEquals(display to 4_294_967_294L, Marshal.outPoint(raw, "outpoint"))
+        assertEquals("$display:4294967294", Marshal.outPointHex(raw, "outpoint"))
+        assertEquals("$display:1", Marshal.outPointHex(wire + byteArrayOf(1, 0, 0, 0), "outpoint"))
+        assertBridgeError("outpoint must be 36 bytes, got 32") { Marshal.outPoint(wire, "outpoint") }
+    }
+
     @Test
     fun shouldRefuseTextThatIsNotHex() {
         // Odd length, a prefix, a non-hex letter, and digits of another script

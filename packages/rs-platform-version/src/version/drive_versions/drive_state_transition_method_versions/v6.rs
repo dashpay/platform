@@ -11,13 +11,17 @@ use crate::version::drive_versions::drive_state_transition_method_versions::{
 /// keeps the document and keys its `$ownerId` index paths, its storage flags name whoever holds
 /// its storage, and the signer's nonce is bumped. A write by the owner is written as before.
 /// `document_from_replace_transition_action` 2 records as `$editorId` the identity writing a
-/// replace when that is not the document's owner. Every other selector matches v5.
+/// replace when that is not the document's owner.
+/// `private_document_create_from_shielded_pool_transition` 1 appends to every store a private
+/// document create of version 1 names, in its order, where generation 0 appends to the one
+/// store a transition of version 0 names. Every other selector matches v5.
 pub const DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6: DriveStateTransitionMethodVersions =
     DriveStateTransitionMethodVersions {
         convert_to_high_level_operations:
             DriveStateTransitionActionConvertToHighLevelOperationsMethodVersions {
                 document_replace_transition: 1, // changed: written in the stored owner's name
                 document_update_price_transition: 2, // changed: written in the owner's name
+                private_document_create_from_shielded_pool_transition: 1, // changed: appends to every store a transition of version 1 names
                 ..DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V5.convert_to_high_level_operations
             },
         document_from_action: DriveDocumentFromActionVersions {
