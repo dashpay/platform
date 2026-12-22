@@ -1,4 +1,4 @@
-// Enroll each hardware-token primary alongside its dedicated SLH-DSA public key.
+// Enroll each release primary alongside its dedicated SLH-DSA public key.
 // Each primary has its own binary public keyring, including during rotation.
 export const RELEASE_SIGNERS = Object.freeze([
   Object.freeze({

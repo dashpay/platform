@@ -175,7 +175,7 @@ The Kotlin and Swift SDK jobs fill the release page in as they finish. The Maven
 - **Stable:** signing is required.
 - **Prerelease:** ask the maintainer whether to sign it.
 
-An enrolled signer (`shumkov` or `QuantumExplorer`, 1-of-2) approves the manifest with their OpenPGP and SLH-DSA keys. The signer policy is in `packages/dashmate/src/update/release/policy.js`. The approving signer must have a primary accepted by the apt publisher (`legacyPublisher: true`).
+At least one maintainer enrolled in `packages/dashmate/src/update/release/policy.js` must approve the manifest with both their OpenPGP and SLH-DSA keys. The approving signer must have a primary accepted by the apt publisher (`legacyPublisher: true`).
 
 Check that the tag still points to the merge commit from step 2. Wait for the `Release Dashmate checksums` job and native KAT records for both Debian architectures. Keep the release assets and their build run fixed while signing. Each maintainer runs the following command on the machine holding their own keys. The script checks the build receipt, the published package hashes and any existing approvals before signing.
 

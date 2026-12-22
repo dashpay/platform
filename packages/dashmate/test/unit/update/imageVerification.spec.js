@@ -113,12 +113,16 @@ describe('image signatures', () => {
     assert.equal(check(Array(9).fill(pair(statement(), 0)), twoSignerScopes).candidates.length, 0);
   });
   it('should refuse a whole oversized source', () => {
-    assert.equal(check([...Array(32).fill(pair(statement(), 0)), pair(statement(), 1)]).errors.length, 1);
+    const result = check([...Array(32).fill(pair(statement(), 0)), pair(statement(), 1)]);
+    assert.equal(result.candidates.length, 0);
+    assert.equal(result.errors.length, 1);
   });
   it('should reject noncanonical base64', () => {
     const signed = pair(statement(), 1);
     signed.signature += ' ';
-    assert.equal(check([signed, pair(statement(), 0)]).errors.length, 1);
+    const result = check([signed, pair(statement(), 0)]);
+    assert.equal(result.candidates.length, 0);
+    assert.equal(result.errors.length, 1);
   });
   it('should keep votes for one-byte-different payloads separate', () => {
     assert.equal(check([pair(statement(), 0), pair(`${statement()} `, 1)], twoSignerScopes).candidates.length, 0);
