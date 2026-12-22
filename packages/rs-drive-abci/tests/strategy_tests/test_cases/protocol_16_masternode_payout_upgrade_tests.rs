@@ -17,7 +17,9 @@ use dpp::identifier::{Identifier, MasternodeIdentifiers};
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::core_script::CoreScript;
 use dpp::identity::hash::IdentityPublicKeyHashMethodsV0;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::identity_public_key::accessors::v0::{
+    IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
+};
 use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::btreemap_extensions::BTreeValueMapHelper;
 use dpp::state_transition::identity_credit_transfer_transition::{
@@ -148,12 +150,12 @@ fn check_list(
         let bls = &operator.public_keys()[&0];
         assert_eq!(bls.key_type(), KeyType::BLS12_381);
         assert_eq!(bls.data().as_slice(), mn.state.pub_key_operator);
+        assert!(!bls.is_disabled());
         if entry.pro_tx_hash() == fleet[1].pro_tx_hash() {
             let original =
                 typed_payout(entry.masternode.state.operator_payout_address.as_ref()).unwrap();
             assert_payout(&operator, Some(MasternodePayout::P2pkh(original.hash())));
         } else {
-            assert!(!bls.is_disabled());
             assert_payout(
                 &operator,
                 typed_payout(mn.state.operator_payout_address.as_ref()),
@@ -290,6 +292,8 @@ async fn run(previous: u32) {
             .unwrap()
             .unwrap();
         assert!(operator.public_keys()[&0].is_disabled());
+        let mut expected_keys = operator.public_keys().clone();
+        expected_keys.get_mut(&0).unwrap().remove_disabled_at();
         let identity = drive
             .fetch_full_identity(owner, None, old)
             .unwrap()
@@ -347,6 +351,14 @@ async fn run(previous: u32) {
         )
         .await;
         check_list(outcome.abci_app.platform, &nodes, &outcome.proposers, 3);
+        let restored = outcome
+            .abci_app
+            .platform
+            .drive
+            .fetch_full_identity(returned_id.to_buffer(), None, v)
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored.public_keys(), &expected_keys);
         assert_eq!(
             outcome
                 .abci_app

@@ -1,7 +1,6 @@
 //! Payout keys immediately after the upgrade ladder, before the block's own Core diff.
 use super::operator_payout_reconciliation_tests::{
-    committed_block, masternode, operator_key_changes, platform_with_config_after_history,
-    CoreCalls, COMMITTED_AT, UPGRADE_AT,
+    platform_with_config_after_history, CoreCalls, COMMITTED_AT, UPGRADE_AT,
 };
 use crate::config::PlatformConfig;
 use crate::error::execution::ExecutionError;
@@ -12,6 +11,7 @@ use crate::platform_types::masternode::payout_address::{
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
 use crate::rpc::core::{CoreRPCLike, DefaultCoreRPC, MockCoreRPCLike};
+use crate::test::helpers::masternode_history::{committed_block, masternode, operator_key_changes};
 use crate::test::helpers::setup::TempPlatform;
 use dpp::block::block_info::BlockInfo;
 use dpp::dashcore::address::{NetworkUnchecked, Payload};
@@ -155,6 +155,14 @@ fn upgrade(
     Ok(next)
 }
 
+fn assert_only_operator_key_re_enabled(before: &Keys, after: &Keys) {
+    let mut expected = before.clone();
+    assert_eq!(expected[&0].key_type(), KeyType::BLS12_381);
+    assert!(expected[&0].is_disabled());
+    expected.get_mut(&0).unwrap().remove_disabled_at();
+    assert_eq!(serialized(after), serialized(&expected));
+}
+
 fn check_upgrade(previous: u32) {
     let (platform, state, calls) = history(previous);
     let tx = platform.drive.grove.start_transaction();
@@ -171,7 +179,7 @@ fn check_upgrade(previous: u32) {
         assert_eq!(enabled(&owner), expected(owner_payout(&mn.state)));
         let op = keys(&platform, operator(&mn), Some(&tx), v);
         if mn.pro_tx_hash == node(3).pro_tx_hash {
-            assert_eq!(op, before);
+            assert_only_operator_key_re_enabled(&before, &op);
         } else {
             assert_eq!(
                 enabled(&op),
@@ -311,7 +319,11 @@ fn should_reconcile_the_same_way_when_a_round_of_the_upgrade_block_is_retried() 
         let committed = root(&platform, None);
         let round = || {
             let tx = platform.drive.grove.start_transaction();
-            upgrade(&platform, &state, &tx, PlatformVersion::latest()).unwrap();
+            let v = PlatformVersion::latest();
+            let id = operator(&node(3));
+            let before = keys(&platform, id, Some(&tx), v);
+            upgrade(&platform, &state, &tx, v).unwrap();
+            assert_only_operator_key_re_enabled(&before, &keys(&platform, id, Some(&tx), v));
             root(&platform, Some(&tx))
         };
         let first = round();
@@ -521,7 +533,7 @@ struct Snapshot {
     id: [u8; 32],
     before: Keys,
     payout: Option<MasternodePayout>,
-    returned: bool,
+    returned_operator_keys: Vec<u32>,
 }
 
 fn serialized(keys: &Keys) -> Vec<(u32, Vec<u8>)> {
@@ -539,10 +551,18 @@ impl Snapshot {
             hex::encode(self.id)
         );
         let wanted = expected(self.payout);
-        if !self.before.is_empty() && !self.returned {
+        if !self.returned_operator_keys.is_empty() {
+            let mut expected = self.before.clone();
+            for id in &self.returned_operator_keys {
+                expected.get_mut(id).unwrap().remove_disabled_at();
+            }
+            assert_eq!(serialized(&expected), serialized(after), "{name}");
+            return Some(format!("{name} before={:?} after={after:?}", self.before));
+        }
+        if !self.before.is_empty() {
             assert_eq!(enabled(after), wanted, "{name}");
         }
-        if self.before.is_empty() || self.returned || enabled(&self.before) == wanted {
+        if self.before.is_empty() || enabled(&self.before) == wanted {
             assert_eq!(serialized(&self.before), serialized(after), "{name}");
             return None;
         }
@@ -701,13 +721,17 @@ fn rehearse<C: CoreRPCLike>(platform: &Platform<C>) -> Result<(), Error> {
                 };
                 println!("{hash} {role} {form} P2SH={}", hex::encode(data));
             }
-            let returned = role == "operator"
-                && before.values().any(|k| {
-                    k.key_type() == KeyType::BLS12_381
+            let returned_operator_keys: Vec<_> = before
+                .iter()
+                .filter(|(_, k)| {
+                    role == "operator"
+                        && k.key_type() == KeyType::BLS12_381
                         && k.data().as_slice() == saved.state.pub_key_operator
                         && k.is_disabled()
-                });
-            if returned {
+                })
+                .map(|(&id, _)| id)
+                .collect();
+            if !returned_operator_keys.is_empty() {
                 println!("{hash} returned operator");
             }
             let transfer = before.values().filter(|k| k.purpose() == Purpose::TRANSFER);
@@ -724,7 +748,7 @@ fn rehearse<C: CoreRPCLike>(platform: &Platform<C>) -> Result<(), Error> {
                 id,
                 before,
                 payout,
-                returned,
+                returned_operator_keys,
             });
         }
     }

@@ -1099,6 +1099,10 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     Operators a masternode returned to keep their withdrawal keys. Missing
 ///     identities are skipped by this step only. The version 15 step still needs
 ///     every current operator identity when upgrading directly from version 14.
+/// 41. **Restore a returning operator's BLS key**. When a masternode returns to
+///     an earlier operator, documents can reference its SYSTEM key again. Activation
+///     also restores keys left disabled by earlier versions. Both paths preserve
+///     the returning operator's TRANSFER keys.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5,

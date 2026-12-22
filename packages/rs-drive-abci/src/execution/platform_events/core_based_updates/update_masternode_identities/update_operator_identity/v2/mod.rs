@@ -201,6 +201,17 @@ where
         // able to withdraw what was sent to it. Its next payout change reconciles them.
         let mut changes = MasternodeKeyChanges::default();
 
+        // Departure disabled this SYSTEM key. Documents can reference it again now
+        // that it names the current operator. The node id has a distinct key type.
+        if let Some((key_id, _)) = identity_keys.iter().find(|(_, key)| {
+            key.key_type() == KeyType::BLS12_381
+                && key.purpose() == Purpose::SYSTEM
+                && key.data().as_slice() == pub_key_operator_change.as_slice()
+                && key.is_disabled()
+        }) {
+            changes.to_re_enable.push(*key_id);
+        }
+
         if let Some(new_platform_node_id) = new_platform_node_id {
             if let Some((key_id, found_old_key)) = identity_keys.iter().find(|(_, key)| {
                 is_platform_node_id_key(key) && key.data().as_slice() == new_platform_node_id
@@ -423,7 +434,7 @@ mod tests {
         Identifier::create_operator_identifier(&PRO_TX_HASH, &PUB_KEY_OPERATOR)
     }
 
-    /// Runs `update_operator_identity_v2` for the masternode with `pub_key_operator`, `payout`
+    /// Runs `update_operator_identity` for the masternode with `pub_key_operator`, `payout`
     /// and `platform_node_id` and applies what it queued. Returns how many operations it queued.
     fn update(
         platform: &TempPlatform<MockCoreRPCLike>,
@@ -432,10 +443,27 @@ mod tests {
         payout: Option<Option<MasternodePayout>>,
         platform_node_id: Option<[u8; 20]>,
     ) -> Result<usize, Error> {
-        let platform_version = PlatformVersion::latest();
+        update_at(
+            platform,
+            platform_state,
+            pub_key_operator,
+            payout,
+            platform_node_id,
+            PlatformVersion::latest(),
+        )
+    }
+
+    fn update_at(
+        platform: &TempPlatform<MockCoreRPCLike>,
+        platform_state: &PlatformState,
+        pub_key_operator: Option<&Vec<u8>>,
+        payout: Option<Option<MasternodePayout>>,
+        platform_node_id: Option<[u8; 20]>,
+        platform_version: &PlatformVersion,
+    ) -> Result<usize, Error> {
         let transaction = platform.drive.grove.start_transaction();
         let mut drive_operations = vec![];
-        platform.update_operator_identity_v2(
+        platform.update_operator_identity(
             &ProTxHash::from_byte_array(PRO_TX_HASH),
             pub_key_operator,
             payout,
@@ -713,6 +741,115 @@ mod tests {
                     == 1),
                 "payout {payout:?}: {identity:?}"
             );
+        }
+    }
+
+    /// Switch to B, leaving A's operator and node id keys disabled.
+    fn switch_away(version: &PlatformVersion) -> (TempPlatform<MockCoreRPCLike>, PlatformState) {
+        let (platform, mut state) = platform_with_operator(
+            Some([0x51; 20]),
+            &[([0x51; 20], false), ([0x52; 20], true)],
+            true,
+        );
+        let next = vec![0x63; 48];
+        update_at(
+            &platform,
+            &state,
+            Some(&next),
+            Some(Some(MasternodePayout::P2pkh([0x53; 20]))),
+            None,
+            version,
+        )
+        .unwrap();
+        state
+            .full_masternode_list_mut()
+            .get_mut(&ProTxHash::from_byte_array(PRO_TX_HASH))
+            .unwrap()
+            .state
+            .pub_key_operator = next;
+        assert!(keys(&platform)[0].2);
+        (platform, state)
+    }
+
+    #[test]
+    fn should_re_enable_the_operator_key_of_an_identity_the_masternode_returns_to() {
+        let (platform, state) = switch_away(PlatformVersion::latest());
+        update(
+            &platform,
+            &state,
+            Some(&PUB_KEY_OPERATOR.to_vec()),
+            Some(None),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            keys(&platform),
+            [
+                (Purpose::SYSTEM, PUB_KEY_OPERATOR.to_vec(), false),
+                (Purpose::SYSTEM, NODE_ID.to_vec(), false),
+                (Purpose::TRANSFER, vec![0x51; 20], false),
+                (Purpose::TRANSFER, vec![0x52; 20], true),
+            ]
+        );
+        assert_eq!(
+            keys_of(&platform, &[0x63; 48]).unwrap(),
+            [
+                (0, Purpose::SYSTEM, vec![0x63; 48], true),
+                (1, Purpose::TRANSFER, vec![0x53; 20], false),
+                (2, Purpose::SYSTEM, NODE_ID.to_vec(), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn should_re_enable_the_operator_key_and_the_node_id_key_in_one_update() {
+        let (platform, state) = switch_away(PlatformVersion::latest());
+        assert!(keys(&platform)[1].2);
+        let queued = update(
+            &platform,
+            &state,
+            Some(&PUB_KEY_OPERATOR.to_vec()),
+            None,
+            Some(NODE_ID),
+        )
+        .unwrap();
+        // One disable for B and one re-enable for both of A's SYSTEM keys.
+        assert_eq!(queued, 2);
+        let after = keys(&platform);
+        assert!(!after[0].2 && !after[1].2);
+    }
+
+    #[test]
+    fn should_leave_an_enabled_operator_key_alone_on_a_switch_to_an_existing_identity() {
+        let (platform, state) = platform_with_operator(None, &[], true);
+        let next = vec![0x63; 48];
+        add_operator_identity(&platform, &next, &[]);
+        let before = keys_of(&platform, &next).unwrap();
+        assert_eq!(
+            update(&platform, &state, Some(&next), None, None).unwrap(),
+            1
+        );
+        assert_eq!(keys_of(&platform, &next).unwrap(), before);
+    }
+
+    #[test]
+    fn should_leave_the_returning_operators_key_disabled_at_protocol_version_15_and_enable_it_from_16(
+    ) {
+        for (version, disabled) in [
+            (PlatformVersion::get(15).unwrap(), true),
+            (PlatformVersion::latest(), false),
+        ] {
+            let (platform, state) = switch_away(version);
+            update_at(
+                &platform,
+                &state,
+                Some(&PUB_KEY_OPERATOR.to_vec()),
+                None,
+                None,
+                version,
+            )
+            .unwrap();
+            assert_eq!(keys(&platform)[0].2, disabled);
         }
     }
 
