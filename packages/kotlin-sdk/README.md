@@ -53,6 +53,9 @@ Read `outcome.items` in signing order and `outcome.batchEntries` as the final
 snapshot at `outcome.metadata.height`. Only the separate receipt proves
 execution (code zero) or a paid refusal (nonzero). A missing receipt leaves
 execution unproved. The refusal's index and explanation are unverified node hints.
+`outcome.stateBeforeBlock` is what the same keys held at the block before
+(`StateBeforeBlockVerification.Verified`, from protocol version 16), or
+`NotInResponse` when the node did not prove it, which is an ordinary result.
 
 **Do not re-sign the batch or any of its items while its outcome is unknown.**
 For a `BatchException`, inspect `error.intent?.state` even after a timeout or
@@ -211,8 +214,7 @@ proves the identity's account in this session, `Unavailable(account)` while the
 account's ledger is not established (not known, which is not zero), and
 `Available(account, credits)`. The read is local and is given 100 ms as a
 whole. `ShieldedBalanceBusy` means it did not finish in that time (the wallet's
-state or its shielded store was held), or a shielded Clear was running: it is
-the only error that means keep the last state and read again later. Any other
+state or its shielded store was held): it is the only error that means keep the last state and read again later. Any other
 error is a failure to show.
 
 ## Identity-funded shield recovery

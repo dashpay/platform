@@ -3,12 +3,15 @@ use crate::error::Error;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_transfer_transition_action::state_v0::DocumentTransferTransitionActionStateValidationV0;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_permissions::judge_asset_action;
+use crate::execution::validation::state_transition::common::validate_identity_exists::validate_identity_exists;
 use crate::platform_types::platform::PlatformStateRef;
 use dpp::block::block_info::BlockInfo;
+use dpp::consensus::state::identity::RecipientIdentityDoesNotExistError;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::permissions::{
     DocumentAction, DocumentTypePermissionsGetters,
 };
+use dpp::document::DocumentV0Getters;
 use dpp::identifier::Identifier;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
@@ -34,7 +37,9 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch:
 impl DocumentTransferTransitionActionStateValidationV1 for DocumentTransferTransitionAction {
     /// Protocol version 16: on a document type with `permissions`, the type's rules decide
     /// first whether `owner_id`, the signer, may make the transfer, reading roles and totals
-    /// billed to the transition; then generation 0. On any other type generation 0 alone.
+    /// billed to the transition. Then, on every type, generation 0, and last the recipient,
+    /// which the document names as its owner, must be an identity: the read is billed, and a
+    /// transfer to any other identifier is refused with `RecipientIdentityDoesNotExistError`.
     fn validate_state_v1(
         &self,
         platform: &PlatformStateRef,
@@ -77,13 +82,30 @@ impl DocumentTransferTransitionActionStateValidationV1 for DocumentTransferTrans
                 return Ok(decision);
             }
         }
-        self.validate_state_v0(
+        let validation_result = self.validate_state_v0(
             platform,
             owner_id,
             block_info,
             execution_context,
             transaction,
             platform_version,
-        )
+        )?;
+        if !validation_result.is_valid() {
+            return Ok(validation_result);
+        }
+
+        let recipient_id = self.document().owner_id();
+        if !validate_identity_exists(
+            platform.drive,
+            &recipient_id,
+            execution_context,
+            transaction,
+            platform_version,
+        )? {
+            return Ok(SimpleConsensusValidationResult::new_with_error(
+                RecipientIdentityDoesNotExistError::new(recipient_id).into(),
+            ));
+        }
+        Ok(SimpleConsensusValidationResult::new())
     }
 }

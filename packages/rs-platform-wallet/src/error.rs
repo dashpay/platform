@@ -1385,11 +1385,9 @@ pub enum PlatformWalletError {
     )]
     ShieldedTipPending,
 
-    /// A shielded balance could not be read now. Either a bounded read did not finish within its
-    /// wait (the wallet's state or its shielded store was held, by a scan for instance), or a
-    /// shielded Clear was admitted and had not finished, so the ledger read may be the one it
-    /// wipes. Which is not told. Nothing failed and nothing changed: the caller keeps the state it
-    /// last read and reads again later.
+    /// A bounded shielded balance read did not finish within its wait: the wallet's state or its
+    /// shielded store was held, by a scan for instance. Nothing failed and nothing changed: the
+    /// caller keeps the state it last read and reads again later.
     #[error(
         "The shielded balance could not be read now: the wallet was busy; nothing was read. \
          Read it again later"
@@ -1494,8 +1492,8 @@ pub enum PlatformWalletError {
     ShieldedSyncFailed(String),
 
     /// A background sync pass did not drain within its quiesce budget, so the operation that
-    /// required a "no more persister stores" barrier (manager shutdown, `clear_shielded`, a
-    /// sync-state reset) aborted fail-closed. The wedged pass may still fire persistence / event
+    /// required a "no more persister stores" barrier (manager shutdown, a sync-state
+    /// reset) aborted fail-closed. The wedged pass may still fire persistence / event
     /// callbacks; the host must keep its callback context alive and must not commit any wipe it was
     /// about to pair with this call. Also returned by SPV start, stop and storage clear while an
     /// SPV teardown is still running: stop SPV again. And by a platform address sync-state reset
@@ -1516,7 +1514,8 @@ pub enum PlatformWalletError {
 
     /// No checkpoint of the local commitment tree covers a note selected for a
     /// shielded spend yet: the note's position was appended after the latest
-    /// checkpoint (a sync pass that appended and stopped before checkpointing).
+    /// checkpoint (a sync pass that appended and stopped before checkpointing),
+    /// or a restarted scan has not reached it.
     #[error("Shielded Merkle witness unavailable: {0}")]
     ShieldedMerkleWitnessUnavailable(String),
 
@@ -1643,18 +1642,6 @@ pub enum PlatformWalletError {
          it once the spend settles"
     )]
     TokenShieldedPoolSpendPending { token_id: Identifier },
-
-    /// A shielded Clear was refused because a shielded operation is admitted on the coordinator: a
-    /// bind, an account being added, a payment from a shielded pool (a credit pool spend, a token
-    /// pool transfer, unshield or purchase, the payment for a private contact request or a private
-    /// document), a DashPay profile write or a tip address preparation, from its first step to its
-    /// result, or another Clear. Clear does not wait for it. It returned at once and changed
-    /// nothing: the sync loop keeps running, and no registration, note, watermark or tree leaf was
-    /// touched, so the host must not wipe its own rows. Retryable: Clear goes through once the
-    /// operation has finished. FFI mirror:
-    /// `PlatformWalletFFIResultCode::ErrorShieldedOperationInProgress`.
-    #[error("A shielded operation is in progress; clear the shielded state once it has finished")]
-    ShieldedOperationInProgress,
 
     /// A masternode vote was refused because none of this wallet's `ProviderVotingKeys` has the
     /// hash the masternode registered as its voting key. Raised before anything is signed or sent,
@@ -2255,8 +2242,7 @@ impl PlatformWalletError {
             | Self::TokenMintToPoolNotPermitted { .. }
             | Self::TokenBurnFromPoolNotPermitted { .. }
             | Self::TokenShieldedInsufficientBalance { .. }
-            | Self::TokenShieldedPoolSpendPending { .. }
-            | Self::ShieldedOperationInProgress => NotSent,
+            | Self::TokenShieldedPoolSpendPending { .. } => NotSent,
             Self::ShieldedTipPending => NotSent,
             Self::ShieldedSpendNotExecuted { .. } => NotSent,
             Self::TransactionBroadcast(_) | Self::ShieldedBroadcastFailed(_) => NotSent,
@@ -2434,7 +2420,6 @@ impl PlatformWalletError {
                 Self::BalanceHistoryInconsistentHeights { .. }
                 | Self::ShieldedBalanceBusy
                 | Self::PlatformAddressStateBusy
-                | Self::ShieldedOperationInProgress
                 | Self::TokenConfigurationUnavailable { .. } => true,
                 Self::KeyExchangeProofStale { .. }
                 | Self::KeyExchangeScanBehind { .. }

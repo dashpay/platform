@@ -414,7 +414,7 @@ impl PlatformWalletInfo {
     /// emitted before it must not be stored after it, and the next DashPay backfill record round
     /// owes the host the lowered cursor — otherwise a round could store coverage beside a host
     /// cursor that never came down.
-    fn note_in_memory_rewind(&mut self, before: u32) {
+    pub(crate) fn note_in_memory_rewind(&mut self, before: u32) {
         let after = self.core_wallet.metadata.synced_height;
         if after < before {
             self.rewind_barrier.arm();

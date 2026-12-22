@@ -341,9 +341,9 @@ unresolved without it.
 From protocol version 16 every wait uses V1, which carries a receipt when the
 node can supply one. Strict `broadcastAndWait` and `waitForResponse` accept a
 result whose proof only authenticates the affected state (a merged snapshot, a
-balance transfer, an identity create from protocol version 16, among others)
-only with a verified receipt carrying code zero. A verified nonzero code proves
-a paid refusal. A V1 transition refusal without a receipt raises
+balance transfer, an identity create or a document delete from protocol version
+16, among others) only with a verified receipt carrying code zero. A verified
+nonzero code proves a paid refusal. A V1 transition refusal without a receipt raises
 `ExecutionNotProved`, except that `broadcastAndWait` still settles a batch's or
 a contract create's or update's refusal when a proved block shows it.
 `broadcastAndWait` returns a proved refusal as Platform's verdict only for those
@@ -359,6 +359,45 @@ provide the reserve once by funding the identity or sending credits. The
 unused portion stays available after success. For `Refused` or `MissingDetail`,
 inspect `error.refusal.receipt` and `provedIncludedPaid`. A node's consensus
 detail, message and item index are unverified hints.
+
+### The state before the block
+
+From protocol version 16 a wait also asks the node for a proof of the same keys
+at the block before the one that executed the transition. Every wait result
+carries the answer as `wait.stateBeforeBlock`, a `StateBeforeBlockVerification`:
+
+```js
+const wait = await client.broadcastAndWait(transition);
+const before = wait.stateBeforeBlock.verified;
+if (before) {
+  // Verified against the quorum signature of its own block, one below wait.metadata.height
+  console.log(before.metadata.height, before.metadata.timeMs);
+  console.log(before.result, before.ownerBalance); // the keys before the block, wait.result after it
+} else {
+  console.log(wait.stateBeforeBlock.type); // 'notInResponse' or 'notReadable'
+}
+```
+
+`type` is `verified`, `notInResponse` or `notReadable`. `before.result` uses the
+proof result classes of `wait.result`: a batch is read per item as a
+`VerifiedBatchFinalState`, a credit transfer as a `VerifiedBalanceTransfer`, a
+top-up or credit withdrawal as a `VerifiedPartialIdentity`, and other kinds as
+`VerifiedStateEntries`. `before.ownerBalance` is the owner's balance in that
+block for the kinds whose proof carries it, and undefined otherwise.
+
+A missing state before the block is normal: a node proves it only when the wait
+reached it before that block was finalized, and within its limits, so a wait
+that starts after the block, such as one for a transition sent earlier, does
+not have it. It comes only beside the transition's receipt in that block, so
+`wait.receipt` is set whenever `stateBeforeBlock.type` is not `notInResponse`. That is `notInResponse`, as is a
+network before protocol version 16. `notReadable` means the answer carries it
+but this SDK has no reader for it. A state before the block that the answer
+carries and that does not verify fails the whole wait, as a failing proof of
+the block itself does. Pass `{ proveStateBeforeBlock: false }` in the put
+settings to not ask for it. The typed methods (`documentCreate`, `tokenMint`,
+`identityTopUp` and the like) return their usual values and do not expose it.
+To read it, submit through `buildBatch`, `signIdentityTransition`, a raw
+transition or one of the full-transition waits above.
 
 ### Transaction and witness bytes
 

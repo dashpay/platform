@@ -6,6 +6,7 @@
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
 use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
+use crate::data_contract::document_type::class_methods::try_from_schema::native_schema::SYSTEM_PROPERTIES;
 use crate::data_contract::document_type::permissions::{
     DocumentAction, DocumentTypePermissionsGetters, PermissionFields, PermissionSubject,
 };
@@ -555,6 +556,35 @@ fn should_refuse_permissions_on_an_index_only_or_private_type() {
         "permissions": { "anyone": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] } }
     });
     refused(&contract, "private");
+}
+
+/// The system names are the platform's: a type with permissions declares no property under any
+/// of them, and still names them in `required`. A type without permissions is read as before.
+#[test]
+fn should_refuse_a_property_declared_under_a_system_name() {
+    for name in SYSTEM_PROPERTIES {
+        let mut contract = grants();
+        contract["documentSchemas"]["award"]["properties"][name] =
+            json!({ "type": "string", "maxLength": 8, "position": 4 });
+        refused(&contract, &format!("declare \"{name}\", a system name"));
+
+        contract["documentSchemas"]["award"]
+            .as_object_mut()
+            .expect("the type is an object")
+            .remove("permissions");
+        accepted(&contract);
+    }
+
+    let mut contract = grants();
+    contract["documentSchemas"]["award"]["required"] = json!([
+        "projectTitle",
+        "amountCredits",
+        "decision",
+        "publicReason",
+        "$createdAt",
+        "$updatedAt"
+    ]);
+    accepted(&contract);
 }
 
 /// `"onlyWhenConsumed"` says no batch delete exists, while a consume into a permission type
@@ -1394,6 +1424,144 @@ fn should_refuse_a_role_finding_its_members_by_a_key_that_may_change() {
     contract["documentSchemas"]["member"]["permissions"]["adminsRename"]["fields"] =
         json!(["nickname"]);
     refused(&contract, "must be frozen once written");
+}
+
+/// The key a role finds its members by is frozen only where no replace may clear it either: an
+/// optional `deletableDocument` reference is refused though `immutable` lists it, a required one
+/// is not.
+#[test]
+fn should_refuse_a_role_finding_its_members_by_a_reference_a_replace_may_clear() {
+    let with_event_key = |required: Value| {
+        let mut contract = club();
+        contract["config"]["roles"]["attendee"] = versioned_role(json!({
+            "documentType": "member",
+            "findBy": { "identityId": "$actorId", "eventId": "eventId" }
+        }));
+        let member = &mut contract["documentSchemas"]["member"];
+        member["properties"]["eventId"] = json!({
+            "type": "identifier",
+            "refersTo": { "type": "deletableDocument", "documentType": "event" },
+            "position": 2
+        });
+        member["indices"] = json!([
+            { "name": "byIdentity", "properties": [{ "identityId": "asc" }], "unique": true },
+            { "name": "byIdentityAndEvent", "properties": [{ "identityId": "asc" }, { "eventId": "asc" }], "unique": true }
+        ]);
+        member["immutable"] = json!(["identityId", "eventId"]);
+        member["required"] = required;
+        contract
+    };
+    refused(
+        &with_event_key(json!(["identityId"])),
+        "config.roles role \"attendee\" finds by \"eventId\", which \"member\"'s documents may \
+         change",
+    );
+    accepted(&with_event_key(json!(["identityId", "eventId"])));
+}
+
+/// A role is fixed once declared, so one no type names yet is held to its index as one a type
+/// names is: `findBy` is over exactly the properties of a unique index, each stored, and the
+/// acting identity fills an identifier.
+#[test]
+fn should_hold_a_role_no_type_names_to_the_index_it_finds_its_members_through() {
+    let with_unnamed_role = |find_by: Value| {
+        let mut contract = club();
+        contract["config"]["roles"]["auditor"] =
+            versioned_role(json!({ "documentType": "auditor", "findBy": find_by }));
+        contract["documentSchemas"]["auditor"] = json!({
+            "type": "object",
+            "documentsMutable": false,
+            "canBeDeleted": true,
+            "indices": [
+                { "name": "byIdentity", "properties": [{ "identityId": "asc" }], "unique": true },
+                { "name": "byName", "properties": [{ "name": "asc" }], "unique": true },
+                { "name": "byDeputy", "properties": [{ "deputyId": "asc" }] }
+            ],
+            "properties": {
+                "identityId": { "type": "identifier", "position": 0 },
+                "name": { "type": "string", "maxLength": 63, "position": 1 },
+                "deputyId": { "type": "identifier", "position": 2 }
+            },
+            "required": ["identityId", "name", "deputyId"],
+            "additionalProperties": false,
+            "permissions": {
+                "ownerAppoints": { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] }
+            }
+        });
+        contract
+    };
+    for (find_by, reason) in [
+        (
+            json!({ "nope": "$actorId" }),
+            "findBy: \"auditor\" has no unique index over exactly (nope)",
+        ),
+        (
+            json!({ "deputyId": "$actorId" }),
+            "findBy: index \"byDeputy\" of \"auditor\" over (deputyId) is not unique",
+        ),
+        (
+            json!({ "identityId": "$actorId", "name": "title" }),
+            "findBy: \"auditor\" has no unique index over exactly (identityId, name)",
+        ),
+        (
+            json!({ "name": "$actorId" }),
+            "finds by \"name\" from \"$actorId\", but \"name\" is no identifier property of \
+             \"auditor\"",
+        ),
+    ] {
+        refused(
+            &with_unnamed_role(find_by),
+            &format!("config.roles role \"auditor\" {reason}"),
+        );
+    }
+    accepted(&with_unnamed_role(json!({ "identityId": "$actorId" })));
+}
+
+/// An index may name a property twice: one of as many properties as `findBy` has keys, which
+/// leaves a key out, is no index a role finds its members through, named by a type or not. One
+/// over every key beside it is.
+#[test]
+fn should_refuse_a_role_whose_index_names_a_property_twice_and_leaves_a_key_out() {
+    let with_seats = |indices: Value, named: bool| {
+        let mut contract = tasks();
+        contract["config"]["roles"]["seated"] = versioned_role(json!({
+            "documentType": "seat",
+            "findBy": { "identityId": "$actorId", "teamId": "teamId" }
+        }));
+        contract["documentSchemas"]["seat"] = json!({
+            "type": "object",
+            "documentsMutable": false,
+            "canBeDeleted": true,
+            "indices": indices,
+            "properties": {
+                "identityId": { "type": "identifier", "position": 0 },
+                "teamId": { "type": "identifier", "position": 1 }
+            },
+            "required": ["identityId", "teamId"],
+            "additionalProperties": false,
+            "permissions": {
+                "ownerSeats": { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] }
+            }
+        });
+        if named {
+            contract["documentSchemas"]["task"]["permissions"]["seatedCreate"] =
+                json!({ "roles": "@seated", "actions": ["create"], "fields": ["*"] });
+        }
+        contract
+    };
+    let twice = json!({ "name": "a", "properties": [{ "identityId": "asc" }, { "identityId": "asc" }], "unique": true });
+    let over_both = json!({ "name": "b", "properties": [{ "teamId": "asc" }, { "identityId": "asc" }], "unique": true });
+    for named in [false, true] {
+        refused(
+            &with_seats(json!([twice.clone()]), named),
+            "config.roles role \"seated\" findBy: \"seat\" has no unique index over exactly \
+             (identityId, teamId)",
+        );
+        accepted(&with_seats(
+            json!([twice.clone(), over_both.clone()]),
+            named,
+        ));
+    }
 }
 
 // ---- open and closed roles --------------------------------------------------------------------
@@ -2695,6 +2863,51 @@ fn should_open_a_role_whose_reads_an_untrusted_subject_may_replace() {
         json!("@admin"),
         json!(["level"]),
         false,
+    ));
+}
+
+/// `immutable` keeps a property as written but for one change: a replace may clear an optional
+/// `deletableDocument` reference once its document is deleted. A role reading one is held to who
+/// may replace it, as for any property that changes; a required reference is never cleared, so
+/// it is frozen whoever a rule names.
+#[test]
+fn should_open_a_role_reading_an_immutable_reference_an_untrusted_subject_may_clear() {
+    let with_sponsor = |changer: Value, fields: Value, required: Value| {
+        let mut contract = club_with_badges_changed_by(changer, fields, false);
+        contract["config"]["roles"]["champion"]["where"] =
+            json!({ "sponsorId": { "notEqual": { "const": base58(9) } } });
+        let badge = &mut contract["documentSchemas"]["badge"];
+        badge["immutable"] = json!(["identityId", "sponsorId"]);
+        badge["properties"]["sponsorId"] = json!({
+            "type": "identifier",
+            "refersTo": { "type": "deletableDocument", "documentType": "event" },
+            "position": 4
+        });
+        badge["required"] = required;
+        contract
+    };
+    let optional = || json!(["identityId", "level", "meta"]);
+    for fields in [json!(["sponsorId"]), json!(["*"])] {
+        refused(
+            &with_sponsor(json!("$authenticated"), fields, optional()),
+            "names the open role \"@champion\"",
+        );
+    }
+    // Only a closed role may clear it, or the rule covers another property
+    accepted(&with_sponsor(
+        json!("@admin"),
+        json!(["sponsorId"]),
+        optional(),
+    ));
+    accepted(&with_sponsor(
+        json!("$authenticated"),
+        json!(["note"]),
+        optional(),
+    ));
+    accepted(&with_sponsor(
+        json!("$authenticated"),
+        json!(["sponsorId"]),
+        json!(["identityId", "level", "meta", "sponsorId"]),
     ));
 }
 
