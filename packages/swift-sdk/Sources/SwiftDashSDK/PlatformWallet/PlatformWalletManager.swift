@@ -2239,9 +2239,10 @@ public class PlatformWalletManager: ObservableObject {
         // chain-lock event picked up by SPV will cascade through
         // `apply_chain_lock` and promote each funding tx; the
         // catch-up `Task` parks on `wait_for_proof` until that
-        // happens and on success the Rust changeset writes
-        // `statusRaw = 3 + proofBytes` back to SwiftData. UI updates
-        // reactively via `@Query`.
+        // happens and on success the Rust changeset writes the row's
+        // status (`2`, `3`, or `5` for a lock left
+        // `RecoveredFromChain`) and `proofBytes` back to SwiftData. UI
+        // updates reactively via `@Query`.
         catchUpStuckAssetLocks(wallets: restored)
 
         SDKLogger.event(
