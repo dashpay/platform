@@ -190,21 +190,28 @@ extension ManagedPlatformWallet {
 
     /// Sign `transition` after the same checks, with the reviewed key
     /// `expectedKeyId` (`AppTransitionReview.signingKey`) or not at all.
+    /// `expectedHash` is `AppTransitionReview.transitionHash`: other bytes
+    /// than the reviewed ones are `.invalid`, before the signer is asked.
     /// Sends nothing. Throws `AppTransitionError` when it is refused,
     /// `.keyChanged` when another key would sign now.
     public func signAppTransition(
         _ transition: Data,
         expectedKeyId: UInt32,
+        expectedHash: Data,
         signer: KeychainSigner
     ) async throws -> SignedAppTransition {
         let bytes = [UInt8](transition)
+        let hash = [UInt8](expectedHash)
         return try await Task.detached(priority: .userInitiated) { [self] in
             try withExtendedLifetime((self, signer)) {
                 var out = SignedAppTransitionFFI()
                 let result = Self.withPointer(to: bytes) { pointer, count in
-                    platform_wallet_sign_app_transition(
-                        handle, pointer, count, expectedKeyId, signer.handle, &out
-                    )
+                    Self.withPointer(to: hash) { hashPointer, hashCount in
+                        platform_wallet_sign_app_transition(
+                            handle, pointer, count, expectedKeyId, hashPointer, hashCount,
+                            signer.handle, &out
+                        )
+                    }
                 }
                 try result.check()
                 defer { platform_wallet_signed_app_transition_free(&out) }

@@ -317,20 +317,26 @@ pub unsafe extern "C" fn platform_wallet_review_app_transition(
 
 /// Sign the transition [`platform_wallet_review_app_transition`] described,
 /// after the same checks, with the key `reviewed_key_id` it returned or not at
-/// all (`KEY_CHANGED`). Sends nothing: store the signed bytes, then pass them
+/// all (`KEY_CHANGED`). `reviewed_hash` is the review's `transition_hash`:
+/// other bytes, or a hash that is not 32 bytes long, are `INVALID` before the
+/// signer is asked. Sends nothing: store the signed bytes, then pass them
 /// to [`platform_wallet_submit_app_transition`].
 ///
 /// On `Success`, release `*out_signed` with
 /// [`platform_wallet_signed_app_transition_free`], refused or not.
 ///
 /// # Safety
-/// As [`platform_wallet_review_app_transition`], with `out_signed` writable.
+/// As [`platform_wallet_review_app_transition`], with `out_signed` writable and
+/// `reviewed_hash` pointing to `reviewed_hash_len` readable bytes.
 #[no_mangle]
+#[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn platform_wallet_sign_app_transition(
     wallet_handle: Handle,
     transition_bytes: *const u8,
     transition_len: usize,
     reviewed_key_id: u32,
+    reviewed_hash: *const u8,
+    reviewed_hash_len: usize,
     signer_handle: *mut SignerHandle,
     out_signed: *mut SignedAppTransitionFFI,
 ) -> PlatformWalletFFIResult {
@@ -338,8 +344,10 @@ pub unsafe extern "C" fn platform_wallet_sign_app_transition(
     ptr::write(out_signed, SignedAppTransitionFFI::default());
     unwrap_result_or_return!(ensure_not_on_runtime("app transition signing"));
     check_ptr!(transition_bytes);
+    check_ptr!(reviewed_hash);
     check_ptr!(signer_handle);
     let bytes = slice::from_raw_parts(transition_bytes, transition_len).to_vec();
+    let reviewed_hash = slice::from_raw_parts(reviewed_hash, reviewed_hash_len).to_vec();
     let signer_addr = signer_handle as usize;
 
     // Run outside the registry guard, as the review does: signing calls back into the host.
@@ -349,7 +357,7 @@ pub unsafe extern "C" fn platform_wallet_sign_app_transition(
     let signed = block_on_worker(async move {
         let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
         identity_wallet
-            .sign_app_transition(&bytes, reviewed_key_id, signer)
+            .sign_app_transition(&bytes, reviewed_key_id, &reviewed_hash, signer)
             .await
     });
     *out_signed = project_signed(signed);

@@ -210,17 +210,25 @@ impl IdentityWallet {
 
     /// Sign the transition [`Self::review_app_transition`] described, after the same checks,
     /// with the reviewed key or not at all. Only the signature and the signing key's id change.
+    /// Bytes whose SHA-256 is not `reviewed_hash` ([`AppTransitionReview::transition_hash`]) are
+    /// [`AppTransitionError::Invalid`], before Platform is read or the signer is asked.
     ///
     /// Sends nothing: the host stores the signed bytes, then submits them.
     pub async fn sign_app_transition<S>(
         &self,
         transition_bytes: &[u8],
         reviewed_key_id: KeyID,
+        reviewed_hash: &[u8],
         signer: &S,
     ) -> Result<SignedAppTransition, AppTransitionError>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
+        if hash_single(transition_bytes) != reviewed_hash {
+            return Err(AppTransitionError::Invalid(
+                "it is not the reviewed transition".to_string(),
+            ));
+        }
         let checked = self.check_app_transition(transition_bytes, signer).await?;
         let owner_id = checked.owner_id;
         let signed = sign_with_reviewed_key(checked, reviewed_key_id, signer).await?;
