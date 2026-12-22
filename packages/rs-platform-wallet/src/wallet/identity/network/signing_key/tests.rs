@@ -1437,6 +1437,9 @@ pub(crate) async fn sdk_stopping(key_type: KeyType) -> dash_sdk::Sdk {
     sdk
 }
 
+/// The seed the wallets of these fixtures are created from.
+pub(crate) const FIXTURE_WALLET_SEED: [u8; 64] = [7; 64];
+
 async fn wallet_with_identity_in<P>(
     sdk: dash_sdk::Sdk,
     persistence: Arc<P>,
@@ -1456,7 +1459,7 @@ where
     let wallet = manager
         .create_wallet_from_seed_bytes(
             Network::Testnet,
-            &[7; 64],
+            &FIXTURE_WALLET_SEED,
             WalletAccountCreationOptions::Default,
             Some(0),
         )

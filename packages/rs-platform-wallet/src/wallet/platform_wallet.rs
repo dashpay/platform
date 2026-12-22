@@ -85,6 +85,7 @@ use {
     super::identity::network::{
         dashpay_contract, restore_journaled_private_payments, seed_verified_key_ids,
         JournaledPrivatePayment, KeyExchangeSource, KeyExchangeToSend, KeyExchangeWriteSource,
+        SigningAttempts,
     },
     super::shielded::operations::{
         discharge_read_back_private_payments, private_document_create_from_pool_with_metadata,

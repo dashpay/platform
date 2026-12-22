@@ -832,6 +832,9 @@ impl PlatformWallet {
     {
         let (_admission, _shield_guard) =
             self.admit_single_flight_shielded_spend(coordinator).await?;
+        // A key the signer reports unavailable when asked to sign is passed
+        // over and the next eligible key signs: nothing was sent with the first.
+        let signer = &SigningAttempts::new(signer);
         let (keys, signing_key) = self
             .token_pool_deposit_keys(
                 shielded_account,
@@ -852,7 +855,16 @@ impl PlatformWallet {
                 token_contract_position,
             },
             &keys,
-            &signing_key,
+            signing_key,
+            || {
+                self.identity().token_resolve_signing_key(
+                    identity_id,
+                    *data_contract_id,
+                    token_contract_position,
+                    signer,
+                    TokenTransitionActionType::DirectPurchaseToPool,
+                )
+            },
             token_count,
             total_agreed_price,
             signer,
