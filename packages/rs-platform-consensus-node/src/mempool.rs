@@ -307,6 +307,25 @@ impl Mempool {
         }
     }
 
+    /// A transaction that waits, by its hash.
+    pub fn find(&self, hash: &Hash) -> Option<Arc<Vec<u8>>> {
+        let state = self.state();
+        let number = state.by_hash.get(hash)?;
+        Some(state.waiting.get(number)?.transaction.clone())
+    }
+
+    /// Drops a transaction that waits, by its hash. Gives whether there was one.
+    pub fn discard(&self, hash: &Hash) -> bool {
+        let mut state = self.state();
+        let number = state.by_hash.get(hash).copied();
+        number.and_then(|number| state.remove(number)).is_some()
+    }
+
+    /// The limits.
+    pub fn settings(&self) -> &MempoolSettings {
+        &self.settings
+    }
+
     /// The number of transactions that wait, and their size.
     pub fn size(&self) -> (usize, usize) {
         let state = self.state();

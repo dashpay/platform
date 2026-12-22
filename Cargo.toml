@@ -19,6 +19,7 @@ members = [
     "packages/rs-platform-consensus-node",
     "packages/rs-platform-consensus-p2p",
     "packages/rs-platform-consensus-safety",
+    "packages/rs-platform-consensus-rpc",
     "packages/rs-platform-consensus-sim",
     "packages/rs-dpp-json-convertible-derive",
     "packages/rs-drive-abci",

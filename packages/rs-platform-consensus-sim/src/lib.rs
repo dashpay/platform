@@ -5,6 +5,8 @@ pub mod corpus;
 pub mod history;
 pub mod judge;
 pub mod mutate;
+pub mod recorded;
+pub mod rpc;
 pub mod steps;
 pub mod world;
 

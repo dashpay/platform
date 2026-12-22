@@ -21,6 +21,7 @@ use tokio::time::{interval, MissedTickBehavior};
 use tracing::{debug, info, warn};
 
 use crate::app::{Application, Genesis};
+use crate::archive::{archive_channels, run_archive, Archive, SnapshotSource};
 use crate::database::Database;
 use crate::engine::{run_engine, run_liveness, StepDone};
 use crate::follower::{ApplyError, Follower};
@@ -96,6 +97,8 @@ pub struct RuntimeParts {
     pub mempool: MempoolSettings,
     /// Who checks transactions.
     pub checker: Arc<dyn Checker>,
+    /// The application's snapshots, for peers.
+    pub snapshots: Arc<dyn SnapshotSource>,
     /// The signature scheme.
     pub bls: Arc<dyn SignatureScheme>,
 }
@@ -106,6 +109,8 @@ pub struct NodeHandle {
     router: Router,
     store: Store,
     view: watch::Receiver<Option<Arc<View>>>,
+    height: watch::Receiver<i64>,
+    blocks: Arc<Mutex<BlockSync>>,
     inbox: Arc<Inbox>,
     transactions: TransactionGate,
 }
@@ -124,6 +129,16 @@ impl NodeHandle {
     /// What the state machine has, once the node takes part.
     pub fn view(&self) -> watch::Receiver<Option<Arc<View>>> {
         self.view.clone()
+    }
+
+    /// The last height whose block and state are stored.
+    pub fn height(&self) -> watch::Receiver<i64> {
+        self.height.clone()
+    }
+
+    /// The highest block a peer has, as far as peers told.
+    pub fn highest_of_peers(&self) -> i64 {
+        lock(&self.blocks).highest().unwrap_or_default()
     }
 
     /// The way in for transactions.
@@ -197,6 +212,7 @@ pub fn start(
         validator,
         mempool,
         checker,
+        snapshots,
         bls,
     } = parts;
     let mut builder = RouterBuilder::new(key, info, router);
@@ -206,6 +222,7 @@ pub fn start(
     let transaction_events = builder.open(vec![transactions], 1000);
     let evidence_events = builder.open(vec![evidence_channel()], 32);
     let address_events = builder.open(vec![address_channel()], 128);
+    let archive_events = builder.open(archive_channels(), 32);
     let router = builder.build();
 
     let follower = Follower::open(app, database.clone(), bls.clone(), &genesis)?;
@@ -214,13 +231,7 @@ pub fn start(
     let mempool = Mempool::new(mempool, follower.chain().last_height);
     let transactions = TransactionGate::new(mempool.clone(), checker, inbox.clone());
     let (view_sender, view) = watch::channel(None);
-    let handle = NodeHandle {
-        router: router.clone(),
-        store: store.clone(),
-        view,
-        inbox: inbox.clone(),
-        transactions: transactions.clone(),
-    };
+    let (height_sender, height) = watch::channel(follower.chain().last_height);
     let stopwatch = Stopwatch(Instant::now());
     let own = validator
         .as_ref()
@@ -232,11 +243,26 @@ pub fn start(
         next,
         stopwatch.now(),
     )));
+    let handle = NodeHandle {
+        router: router.clone(),
+        store: store.clone(),
+        view,
+        height,
+        blocks: blocks.clone(),
+        inbox: inbox.clone(),
+        transactions: transactions.clone(),
+    };
     let (steps, step_events) = mpsc::unbounded_channel();
     let decided = Arc::new(Notify::new());
     let transaction_task = run_transactions(transactions, transaction_events, decided.clone());
     let evidence_task = run_evidence(store.clone(), inbox.clone(), evidence_events);
     let address_task = run_addresses(router.clone(), address_events);
+    let archive = Archive {
+        store: store.clone(),
+        snapshots,
+        bls: bls.clone(),
+    };
+    let archive_task = run_archive(archive, archive_events);
     let gossip = ConsensusTask {
         gossip: Gossip::new(gossip, own, store, rand::random()),
         height: 0,
@@ -247,6 +273,7 @@ pub fn start(
         own,
         quorum: None,
         view: view_sender,
+        stored: height_sender.clone(),
         stopwatch,
     };
     let block_task = run_block_sync(blocks.clone(), block_events, stopwatch);
@@ -258,7 +285,8 @@ pub fn start(
         let engine = thread::Builder::new().name("consensus".to_string());
         engine
             .spawn(move || {
-                let result = catch_up(follower, &blocks, &inbox, stopwatch).and_then(|app| {
+                let result = catch_up(follower, &blocks, &inbox, &height_sender, stopwatch);
+                let result = result.and_then(|app| {
                     let Some(app) = app else { return Ok(()) };
                     let (validator, signer) = validator.unzip();
                     let (node, outputs) = Node::open(Parts {
@@ -294,6 +322,7 @@ pub fn start(
             result = transaction_task => Err(ended_early(result)),
             result = evidence_task => Err(ended_early(result)),
             result = address_task => Err(ended_early(result)),
+            result = archive_task => Err(ended_early(result)),
         }
     };
     Ok((handle, running))
@@ -305,6 +334,7 @@ fn catch_up(
     mut follower: Follower,
     blocks: &Mutex<BlockSync>,
     inbox: &Inbox,
+    stored: &watch::Sender<i64>,
     stopwatch: Stopwatch,
 ) -> Result<Option<Box<dyn Application>>, NodeError> {
     loop {
@@ -338,6 +368,7 @@ fn catch_up(
                 if height % 1000 == 0 {
                     info!(height, "catching up");
                 }
+                stored.send_replace(height);
                 lock(blocks).applied(stopwatch.now());
             }
             Err(ApplyError::Refused(error)) => {
@@ -431,6 +462,7 @@ struct ConsensusTask {
     /// The quorum whose members this node looks for.
     quorum: Option<[u8; 32]>,
     view: watch::Sender<Option<Arc<View>>>,
+    stored: watch::Sender<i64>,
     /// The height the node is at, and who wants to hear of a new one.
     height: i64,
     decided: Arc<Notify>,
@@ -526,6 +558,7 @@ impl ConsensusTask {
         self.view.send_replace(Some(step.view.clone()));
         if self.height != step.view.state.height {
             self.height = step.view.state.height;
+            self.stored.send_replace(step.view.chain.last_height);
             self.decided.notify_one();
         }
         Ok(())

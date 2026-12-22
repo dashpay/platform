@@ -6,6 +6,7 @@
 //! this same code with a disk that forgets and an application that dies at the worst time.
 
 mod app;
+mod archive;
 mod database;
 mod engine;
 mod evidence;
@@ -29,6 +30,10 @@ mod store;
 mod sync;
 
 pub use app::{AppInfo, Application, Chain, Genesis};
+pub use archive::{
+    NoSnapshots, SnapshotSource, CHUNK_CHANNEL, LIGHT_BLOCK_CHANNEL, PARAMS_CHANNEL,
+    SNAPSHOT_CHANNEL,
+};
 pub use database::{Batch, Database, MemoryDatabase, Write};
 pub use evidence::EvidencePool;
 pub use files::FileLogs;
@@ -45,6 +50,8 @@ pub use pool::{MemoryPool, Transactions};
 #[cfg(feature = "rocksdb")]
 pub use rocks::RocksDatabase;
 pub use runtime::{start, NodeHandle, RuntimeParts};
-pub use services::{TransactionGate, ADDRESS_CHANNEL, EVIDENCE_CHANNEL, TRANSACTION_CHANNEL};
+pub use services::{
+    SubmitError, TransactionGate, ADDRESS_CHANNEL, EVIDENCE_CHANNEL, TRANSACTION_CHANNEL,
+};
 pub use store::{BlockMeta, Store};
 pub use sync::{BlockSync, FetchedBlock, SyncState, SyncWire, BLOCK_CHANNEL};

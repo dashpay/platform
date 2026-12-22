@@ -2,6 +2,7 @@
 
 use std::error::Error;
 use std::fs;
+use std::future::pending;
 use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -18,12 +19,13 @@ use platform_consensus::proto::abci::ResponseProcessProposal;
 use platform_consensus::{decode, Bls, Time, SECOND};
 use platform_consensus_drive::{DriveApplication, DriveChecker};
 use platform_consensus_node::{
-    start, Application, FileLogs, Follower, Genesis, GossipSettings, MempoolSettings,
+    start, Application, FileLogs, Follower, Genesis, GossipSettings, MempoolSettings, NoSnapshots,
     RocksDatabase, RuntimeParts, Validator,
 };
 use platform_consensus_p2p::{
     NodeAddress, NodeInfo, NodeKey, PeerSettings, RouterSettings, P2P_VERSION,
 };
+use platform_consensus_rpc::{serve, AppVersion, RpcParts};
 use platform_consensus_safety::{CoreSigner, FileRecord, Guard, QuorumSigner};
 use platform_consensus_sim::corpus;
 use tokio::net::TcpListener;
@@ -71,6 +73,9 @@ struct NodeArguments {
     /// Where to listen for peers.
     #[arg(long)]
     listen: SocketAddr,
+    /// Where to answer Tenderdash's RPC calls. This takes no credentials.
+    #[arg(long)]
+    rpc: Option<SocketAddr>,
     /// A peer to stay connected to, as `<node ID>@<host>:<port>`.
     #[arg(long)]
     peer: Vec<NodeAddress>,
@@ -271,7 +276,9 @@ async fn run_node(
         .transpose()?;
     let mut app = drive.application();
     let app_version = app.info()?.app_version;
-    let pro_tx_hash = validator.as_ref();
+    let pro_tx_hash = validator
+        .as_ref()
+        .map(|(validator, _)| validator.pro_tx_hash);
     let info = NodeInfo {
         id: key.id(),
         p2p_version: P2P_VERSION,
@@ -282,10 +289,15 @@ async fn run_node(
         version: "2.0.0".to_string(),
         channels: Vec::new(),
         moniker: node.moniker.clone(),
-        pro_tx_hash: pro_tx_hash
-            .map(|(validator, _)| validator.pro_tx_hash.to_vec())
+        pro_tx_hash: pro_tx_hash.map(Vec::from).unwrap_or_default(),
+        rpc_address: node
+            .rpc
+            .map(|address| format!("tcp://{address}"))
             .unwrap_or_default(),
-        rpc_address: String::new(),
+    };
+    let rpc = match node.rpc {
+        Some(address) => Some((TcpListener::bind(address).await?, genesis.clone())),
+        None => None,
     };
     let parts = RuntimeParts {
         config: Config {
@@ -305,19 +317,41 @@ async fn run_node(
         info,
         genesis,
         app: Box::new(app),
-        database,
+        database: database.clone(),
         logs: Box::new(FileLogs::open(&arguments.data.join("log"))?),
         validator,
         mempool: MempoolSettings::default(),
         checker: Arc::new(drive.checker()?),
+        snapshots: Arc::new(NoSnapshots),
         bls: Arc::new(Bls),
     };
     let listener = TcpListener::bind(node.listen).await?;
     let (handle, running) = start(parts, Some(listener))?;
+    let server = rpc.map(|(listener, genesis)| {
+        let parts = RpcParts {
+            node: handle.clone(),
+            genesis,
+            app: AppVersion {
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                app_version,
+            },
+            pro_tx_hash,
+            database,
+            bls: Arc::new(Bls),
+        };
+        serve(parts, listener)
+    });
+    let server = async {
+        match server {
+            Some(server) => server.await,
+            None => pending().await,
+        }
+    };
     let mut terminate = signal(SignalKind::terminate())?;
     tokio::pin!(running);
     tokio::select! {
         result = &mut running => return Ok(result?),
+        result = server => return Ok(result?),
         _ = tokio::signal::ctrl_c() => {}
         _ = terminate.recv() => {}
     }

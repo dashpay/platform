@@ -214,11 +214,11 @@ fn should_serve_requests_as_there_is_room() {
     assert!(wire.messages.is_empty());
     wire.is_full = false;
     sync.tick(0, &mut wire).expect("no damage");
-    let ids: Vec<_> = wire
+    let answers = wire
         .messages
         .iter()
-        .map(|(_, id, _, _)| id.as_str())
-        .collect();
+        .filter(|(_, _, is_answer, _)| *is_answer);
+    let ids: Vec<_> = answers.map(|(_, id, _, _)| id.as_str()).collect();
     let expected: Vec<_> = (1..=12).map(|height| height.to_string()).collect();
     assert_eq!(ids, expected);
 }

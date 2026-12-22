@@ -230,12 +230,29 @@ impl ConsensusParams {
         silence.saturating_add(heartbeat.saturating_mul(round.into()))
     }
 
-    /// Whether a proposal with this timestamp may arrive at this time. The time it may take
+    /// The parameters in effect: those of the timeouts and of the clocks that are not set have
+    /// defaults.
+    pub fn in_effect(&self) -> Self {
+        let (proposer_heartbeat, proposer_silence) = self.proposer_liveness_timeouts();
+        Self {
+            message_delay: or_default(self.message_delay, 12 * SECOND),
+            precision: self.clock_precision(),
+            propose: or_default(self.propose, 3 * SECOND),
+            propose_delta: or_default(self.propose_delta, 500 * MILLISECOND),
+            vote: or_default(self.vote, SECOND),
+            vote_delta: or_default(self.vote_delta, 500 * MILLISECOND),
+            proposer_heartbeat,
+            proposer_silence,
+            ..self.clone()
+        }
+    }
+
     /// How far apart the clocks of validators may be, in nanoseconds.
     pub fn clock_precision(&self) -> i64 {
         or_default(self.precision, 505 * MILLISECOND)
     }
 
+    /// Whether a proposal with this timestamp may arrive at this time. The time it may take
     /// doubles every ten rounds.
     pub fn is_timely(&self, timestamp: Time, received: Time, round: i32) -> bool {
         let precision = self.clock_precision();

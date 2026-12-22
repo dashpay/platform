@@ -1,0 +1,523 @@
+//! The chain's types as Tenderdash writes them in JSON.
+
+use base64::prelude::{Engine as _, BASE64_STANDARD as BASE64};
+use chrono::{DateTime, SecondsFormat, Utc};
+use platform_consensus::proto::abci::{
+    Event, ExecTxResult, ResponseCheckTx, ResponseProcessProposal, ValidatorSetUpdate,
+};
+use platform_consensus::proto::crypto::{public_key, PublicKey};
+use platform_consensus::proto::types as pb;
+use platform_consensus::{Block, BlockId, Commit, ConsensusParams, Validator, ValidatorSet};
+use platform_consensus_node::{BlockMeta, Genesis};
+use prost_types::{Duration, Timestamp};
+use serde_json::{json, Map, Value};
+
+/// Bytes in base 64, as Go writes them.
+pub(crate) fn base64(bytes: &[u8]) -> String {
+    BASE64.encode(bytes)
+}
+
+/// Bytes in hexadecimal, as Tenderdash writes hashes.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    hex::encode_upper(bytes)
+}
+
+pub(crate) fn time(time: Option<&Timestamp>) -> String {
+    let Some(time) = time else {
+        return "0001-01-01T00:00:00Z".to_string();
+    };
+    let nanos = u32::try_from(time.nanos).unwrap_or_default();
+    let time = DateTime::<Utc>::from_timestamp(time.seconds, nanos).unwrap_or_default();
+    let text = time.to_rfc3339_opts(SecondsFormat::Nanos, true);
+    // Go leaves out the zeros at the end.
+    let text = text.trim_end_matches('Z').trim_end_matches('0');
+    format!("{}Z", text.trim_end_matches('.'))
+}
+
+/// Fields that are left out when they hold nothing.
+struct Fields(Map<String, Value>);
+
+impl Fields {
+    fn new() -> Self {
+        Self(Map::new())
+    }
+
+    fn set(mut self, name: &str, value: impl Into<Value>) -> Self {
+        let value = value.into();
+        let is_empty = match &value {
+            Value::Null => true,
+            Value::Bool(value) => !value,
+            Value::Number(value) => value.as_i64() == Some(0),
+            Value::String(value) => value.is_empty(),
+            Value::Array(value) => value.is_empty(),
+            Value::Object(_) => false,
+        };
+        if !is_empty {
+            self.0.insert(name.to_string(), value);
+        }
+        self
+    }
+
+    fn done(self) -> Value {
+        Value::Object(self.0)
+    }
+}
+
+pub(crate) fn block_id(id: &BlockId) -> Value {
+    json!({
+        "hash": hex(&id.hash),
+        "parts": {
+            "total": id.part_set_header.total,
+            "hash": hex(&id.part_set_header.hash),
+        },
+        "state_id": hex(&id.state_id),
+    })
+}
+
+fn stored_block_id(id: Option<&pb::BlockId>) -> Value {
+    block_id(&BlockId::from_proto(id).unwrap_or_default())
+}
+
+pub(crate) fn header(header: &pb::Header) -> Value {
+    let version = header.version.unwrap_or_default();
+    json!({
+        "version": {"block": version.block.to_string(), "app": version.app.to_string()},
+        "chain_id": header.chain_id,
+        "height": header.height.to_string(),
+        "core_chain_locked_height": header.core_chain_locked_height,
+        "time": time(header.time.as_ref()),
+        "last_block_id": stored_block_id(header.last_block_id.as_ref()),
+        "last_commit_hash": hex(&header.last_commit_hash),
+        "data_hash": hex(&header.data_hash),
+        "validators_hash": hex(&header.validators_hash),
+        "next_validators_hash": hex(&header.next_validators_hash),
+        "consensus_hash": hex(&header.consensus_hash),
+        "next_consensus_hash": hex(&header.next_consensus_hash),
+        "app_hash": hex(&header.app_hash),
+        "results_hash": hex(&header.results_hash),
+        "evidence_hash": hex(&header.evidence_hash),
+        "proposer_pro_tx_hash": hex(&header.proposer_pro_tx_hash),
+        "proposed_protocol_version": header.proposed_app_version,
+    })
+}
+
+fn extensions(extensions: &[pb::VoteExtension]) -> Value {
+    if extensions.is_empty() {
+        return Value::Null;
+    }
+    let extension = |extension: &pb::VoteExtension| {
+        let mut fields = Fields::new()
+            .set("type", extension.r#type)
+            .set("extension", base64(&extension.extension))
+            .set("signature", base64(&extension.signature))
+            .0;
+        let request = extension.sign_request_id.as_ref();
+        let request = request.map(|id| Fields::new().set("sign_request_id", base64(id)).done());
+        fields.insert("XSignRequestId".to_string(), request.into());
+        Value::Object(fields)
+    };
+    extensions.iter().map(extension).collect()
+}
+
+pub(crate) fn commit(commit: &Commit) -> Value {
+    json!({
+        "height": commit.height,
+        "round": commit.round,
+        "block_id": block_id(&commit.block_id),
+        "quorum_hash": hex(&commit.quorum_hash),
+        // The commit before the first block has none.
+        "threshold_block_signature": Some(&commit.threshold_block_signature)
+            .filter(|signature| !signature.is_empty())
+            .map(|signature| base64(signature)),
+        "threshold_vote_extensions": extensions(&commit.threshold_vote_extensions),
+    })
+}
+
+fn vote(vote: Option<&pb::Vote>) -> Value {
+    let Some(vote) = vote else {
+        return Value::Null;
+    };
+    json!({
+        "type": vote.r#type,
+        "height": vote.height.to_string(),
+        "round": vote.round,
+        "block_id": stored_block_id(vote.block_id.as_ref()),
+        "validator_pro_tx_hash": hex(&vote.validator_pro_tx_hash),
+        "validator_index": vote.validator_index,
+        "block_signature": hex(&vote.block_signature),
+        "vote_extensions": extensions(&vote.vote_extensions),
+    })
+}
+
+pub(crate) fn evidence(evidence: &pb::DuplicateVoteEvidence) -> Value {
+    json!({
+        "type": "tendermint/DuplicateVoteEvidence",
+        "value": {
+            "vote_a": vote(evidence.vote_a.as_ref()),
+            "vote_b": vote(evidence.vote_b.as_ref()),
+            "TotalVotingPower": evidence.total_voting_power.to_string(),
+            "ValidatorPower": evidence.validator_power.to_string(),
+            "Timestamp": time(evidence.timestamp.as_ref()),
+        },
+    })
+}
+
+pub(crate) fn transactions(transactions: &[Vec<u8>]) -> Value {
+    transactions.iter().map(|bytes| base64(bytes)).collect()
+}
+
+pub(crate) fn block(block: &Block) -> Value {
+    let chain_lock = block.core_chain_lock.as_ref().map(|lock| {
+        let height = lock.core_block_height;
+        let height = if height == 0 {
+            String::new()
+        } else {
+            height.to_string()
+        };
+        Fields::new()
+            .set("core_block_height", height)
+            .set("core_block_hash", base64(&lock.core_block_hash))
+            .set("signature", base64(&lock.signature))
+            .done()
+    });
+    json!({
+        "header": header(&block.header),
+        "data": {"txs": transactions(&block.transactions)},
+        "core_chain_lock": chain_lock,
+        "evidence": block.evidence.iter().map(evidence).collect::<Vec<_>>(),
+        "last_commit": commit(&block.last_commit),
+    })
+}
+
+pub(crate) fn block_meta(meta: &BlockMeta) -> Value {
+    json!({
+        "block_id": stored_block_id(meta.block_id.as_ref()),
+        "block_size": meta.size.to_string(),
+        "header": header(&meta.header.clone().unwrap_or_default()),
+        "num_txs": meta.transactions.to_string(),
+        "round": meta.round.to_string(),
+        "has_core_chain_lock": meta.has_core_chain_lock,
+    })
+}
+
+pub(crate) fn bls_key(key: &[u8]) -> Value {
+    json!({"type": "tendermint/PubKeyBLS12381", "value": base64(key)})
+}
+
+fn public_key(key: Option<&PublicKey>) -> Value {
+    match key.and_then(|key| key.sum.as_ref()) {
+        Some(public_key::Sum::Bls12381(key)) => bls_key(key),
+        Some(public_key::Sum::Ed25519(key)) => {
+            json!({"type": "tendermint/PubKeyEd25519", "value": base64(key)})
+        }
+        _ => Value::Null,
+    }
+}
+
+pub(crate) fn validator(validator: &Validator) -> Value {
+    let mut fields = Map::new();
+    if let Some(key) = &validator.public_key {
+        fields.insert("pub_key".to_string(), bls_key(key));
+    }
+    fields.extend([
+        (
+            "voting_power".to_string(),
+            validator.voting_power.to_string().into(),
+        ),
+        (
+            "pro_tx_hash".to_string(),
+            hex(&validator.pro_tx_hash).into(),
+        ),
+        // Tenderdash never fills in these two.
+        (
+            "address".to_string(),
+            json!({"NodeID": "", "Hostname": "", "Port": 0}),
+        ),
+        ("proposer_priority".to_string(), "0".into()),
+    ]);
+    Value::Object(fields)
+}
+
+pub(crate) fn validator_update(validators: &ValidatorSet) -> Value {
+    json!({
+        "validator_updates": validators.validators.iter().map(validator).collect::<Vec<_>>(),
+        "threshold_public_key": bls_key(&validators.threshold_public_key),
+        "quorum_hash": hex(&validators.quorum_hash),
+    })
+}
+
+fn validator_set_update(update: &ValidatorSetUpdate) -> Value {
+    let validators = update.validator_updates.iter().map(|validator| {
+        json!({
+            "pub_key": public_key(validator.pub_key.as_ref()),
+            "power": validator.power,
+            "pro_tx_hash": base64(&validator.pro_tx_hash),
+            "node_address": validator.node_address,
+        })
+    });
+    let validators = match update.validator_updates.len() {
+        0 => Value::Null,
+        _ => validators.collect(),
+    };
+    let mut fields = Fields::new()
+        .set("quorum_hash", base64(&update.quorum_hash))
+        .0;
+    fields.insert("validator_updates".to_string(), validators);
+    let key = public_key(update.threshold_public_key.as_ref());
+    fields.insert("threshold_public_key".to_string(), key);
+    Value::Object(fields)
+}
+
+pub(crate) fn params(params: &ConsensusParams) -> Value {
+    let mut validator = json!({"pub_key_types": params.pub_key_types});
+    if let Some(threshold) = params.voting_power_threshold {
+        validator["threshold"] = threshold.into();
+    }
+    json!({
+        "block": {
+            "max_bytes": params.block_max_bytes.to_string(),
+            "max_gas": params.block_max_gas.to_string(),
+        },
+        "evidence": {
+            "max_age_num_blocks": params.evidence_max_age_blocks.to_string(),
+            "max_age_duration": params.evidence_max_age.to_string(),
+            "max_bytes": params.evidence_max_bytes.to_string(),
+        },
+        "validator": validator,
+        "version": {
+            "app_version": params.app_version.to_string(),
+            "consensus": params.consensus_version.to_string(),
+        },
+        "synchrony": {
+            "precision": params.precision.to_string(),
+            "message_delay": params.message_delay.to_string(),
+        },
+        "timeout": {
+            "propose": params.propose.to_string(),
+            "propose_delta": params.propose_delta.to_string(),
+            "vote": params.vote.to_string(),
+            "vote_delta": params.vote_delta.to_string(),
+            "proposer_heartbeat": params.proposer_heartbeat.to_string(),
+            "proposer_silence": params.proposer_silence.to_string(),
+        },
+        "abci": {"recheck_tx": params.recheck_tx},
+    })
+}
+
+fn nanos(duration: &Duration) -> i64 {
+    duration.seconds * 1_000_000_000 + i64::from(duration.nanos)
+}
+
+/// The parameters as the types of the application's messages have them.
+fn raw_params(params: &pb::ConsensusParams) -> Value {
+    let duration = |duration: &Option<Duration>| duration.as_ref().map(nanos);
+    Fields::new()
+        .set(
+            "block",
+            params.block.as_ref().map(|block| {
+                Fields::new()
+                    .set("max_bytes", block.max_bytes)
+                    .set("max_gas", block.max_gas)
+                    .done()
+            }),
+        )
+        .set(
+            "evidence",
+            params.evidence.as_ref().map(|evidence| {
+                let mut fields = Fields::new()
+                    .set("max_age_num_blocks", evidence.max_age_num_blocks)
+                    .set("max_bytes", evidence.max_bytes)
+                    .0;
+                let age = duration(&evidence.max_age_duration).unwrap_or_default();
+                fields.insert("max_age_duration".to_string(), age.into());
+                Value::Object(fields)
+            }),
+        )
+        .set(
+            "validator",
+            params.validator.as_ref().map(|validator| {
+                Fields::new()
+                    .set("pub_key_types", validator.pub_key_types.clone())
+                    .done()
+            }),
+        )
+        .set(
+            "version",
+            params.version.as_ref().map(|version| {
+                Fields::new()
+                    .set("app_version", version.app_version)
+                    .set("consensus_version", version.consensus_version)
+                    .done()
+            }),
+        )
+        .set(
+            "synchrony",
+            params.synchrony.as_ref().map(|synchrony| {
+                Fields::new()
+                    .set("message_delay", duration(&synchrony.message_delay))
+                    .set("precision", duration(&synchrony.precision))
+                    .done()
+            }),
+        )
+        .set(
+            "timeout",
+            params.timeout.as_ref().map(|timeout| {
+                Fields::new()
+                    .set("propose", duration(&timeout.propose))
+                    .set("propose_delta", duration(&timeout.propose_delta))
+                    .set("vote", duration(&timeout.vote))
+                    .set("vote_delta", duration(&timeout.vote_delta))
+                    .set("proposer_heartbeat", duration(&timeout.proposer_heartbeat))
+                    .set("proposer_silence", duration(&timeout.proposer_silence))
+                    .done()
+            }),
+        )
+        .set(
+            "abci",
+            params
+                .abci
+                .as_ref()
+                .map(|abci| Fields::new().set("recheck_tx", abci.recheck_tx).done()),
+        )
+        .done()
+}
+
+pub(crate) fn events(events: &[Event]) -> Value {
+    if events.is_empty() {
+        return Value::Null;
+    }
+    let event = |event: &Event| {
+        let attributes = event.attributes.iter().map(|attribute| {
+            json!({
+                "key": attribute.key,
+                "value": attribute.value,
+                "index": attribute.index,
+            })
+        });
+        Fields::new()
+            .set("type", event.r#type.as_str())
+            .set("attributes", attributes.collect::<Vec<_>>())
+            .done()
+    };
+    events.iter().map(event).collect()
+}
+
+pub(crate) fn result(result: &ExecTxResult) -> Value {
+    Fields::new()
+        .set("code", result.code)
+        .set("data", base64(&result.data))
+        .set("log", result.log.as_str())
+        .set("info", result.info.as_str())
+        .set("gas_used", result.gas_used)
+        .set("events", events(&result.events))
+        .set("codespace", result.codespace.as_str())
+        .done()
+}
+
+fn results(results: &[ExecTxResult]) -> Value {
+    if results.is_empty() {
+        return Value::Null;
+    }
+    results.iter().map(result).collect()
+}
+
+pub(crate) fn block_results(height: i64, response: &ResponseProcessProposal) -> Value {
+    let gas: i64 = response
+        .tx_results
+        .iter()
+        .fold(0, |sum, result| sum.wrapping_add(result.gas_used));
+    let updates = response
+        .consensus_param_updates
+        .as_ref()
+        .map(|updates| params(&ConsensusParams::from_proto(updates).unwrap_or_default()));
+    json!({
+        "height": height.to_string(),
+        "txs_results": results(&response.tx_results),
+        "total_gas_used": gas.to_string(),
+        "finalize_block_events": events(&response.events),
+        "validator_set_updates": response.validator_set_update.as_ref().map(validator_set_update),
+        "consensus_param_updates": updates,
+    })
+}
+
+/// The answer to a proposal, as part of an event.
+pub(crate) fn response(response: &ResponseProcessProposal) -> Value {
+    Fields::new()
+        .set("status", response.status)
+        .set("app_hash", base64(&response.app_hash))
+        .set("tx_results", results(&response.tx_results))
+        .set(
+            "consensus_param_updates",
+            response.consensus_param_updates.as_ref().map(raw_params),
+        )
+        .set(
+            "validator_set_update",
+            response
+                .validator_set_update
+                .as_ref()
+                .map(validator_set_update),
+        )
+        .set("events", events(&response.events))
+        .done()
+}
+
+/// What the application says about a transaction. All fields are there, and 64 bits are text.
+pub(crate) fn check(answer: &ResponseCheckTx) -> Value {
+    json!({
+        "code": answer.code,
+        "data": base64(&answer.data),
+        "info": answer.info,
+        "gasWanted": answer.gas_wanted.to_string(),
+        "codespace": answer.codespace,
+        "sender": answer.sender,
+        "priority": answer.priority.to_string(),
+    })
+}
+
+pub(crate) fn genesis(genesis: &Genesis) -> Value {
+    let mut fields = json!({
+        "genesis_time": time(Some(&genesis.time.into())),
+        "chain_id": genesis.chain.chain_id,
+        "initial_height": genesis.chain.initial_height.to_string(),
+        "consensus_params": params(&genesis.params),
+        "validator_quorum_threshold_public_key": null,
+    });
+    let optional = Fields::new()
+        .set("app_state", base64(&genesis.app_state))
+        .set("initial_core_chain_locked_height", genesis.core_height)
+        .set("validator_quorum_type", genesis.quorum_type)
+        .0;
+    if let Some(fields) = fields.as_object_mut() {
+        fields.extend(optional);
+    }
+    fields
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_write_times_as_go_does() {
+        for (seconds, nanos, text) in [
+            (0, 0, "1970-01-01T00:00:00Z"),
+            (1_798_000_000, 120_000_000, "2026-12-23T04:26:40.12Z"),
+            (1_798_000_000, 1, "2026-12-23T04:26:40.000000001Z"),
+            (1_798_000_010, 0, "2026-12-23T04:26:50Z"),
+        ] {
+            assert_eq!(time(Some(&Timestamp { seconds, nanos })), text);
+        }
+        assert_eq!(time(None), "0001-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn should_leave_out_what_go_leaves_out() {
+        let result = result(&ExecTxResult {
+            gas_used: 5,
+            ..ExecTxResult::default()
+        });
+        assert_eq!(result, json!({"gas_used": 5}));
+        let check = check(&ResponseCheckTx::default());
+        assert_eq!(check["gasWanted"], "0");
+    }
+}

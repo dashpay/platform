@@ -286,9 +286,6 @@ impl BlockSync {
         for (peer, reason) in std::mem::take(&mut self.refused) {
             wire.condemn(peer, &reason);
         }
-        let Some(next) = self.next else {
-            return Ok(());
-        };
         if now >= self.next_status {
             self.next_status = now + STATUS_INTERVAL;
             for peer in self.peers.keys() {
@@ -297,6 +294,9 @@ impl BlockSync {
                 wire.ask(*peer, &id, Sum::StatusRequest(StatusRequest {}));
             }
         }
+        let Some(next) = self.next else {
+            return Ok(());
+        };
         let late: Vec<_> = self
             .requests
             .iter()

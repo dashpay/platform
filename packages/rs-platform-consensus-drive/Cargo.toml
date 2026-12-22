@@ -14,6 +14,7 @@ drive-abci = { path = "../rs-drive-abci" }
 platform-consensus = { path = "../rs-platform-consensus" }
 platform-consensus-node = { path = "../rs-platform-consensus-node", features = ["rocksdb"] }
 platform-consensus-p2p = { path = "../rs-platform-consensus-p2p" }
+platform-consensus-rpc = { path = "../rs-platform-consensus-rpc" }
 platform-consensus-safety = { path = "../rs-platform-consensus-safety" }
 platform-consensus-sim = { path = "../rs-platform-consensus-sim" }
 prost = { version = "0.14", default-features = false, features = ["std"] }
@@ -21,3 +22,13 @@ tenderdash-abci = { git = "https://github.com/dashpay/rs-tenderdash-abci", rev =
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal"] }
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.22", features = ["env-filter"] }
+
+[dev-dependencies]
+base64 = "0.22.1"
+dashcore-rpc = { workspace = true }
+dpp = { path = "../rs-dpp", features = ["client", "random-identities", "state-transitions"] }
+hex = "0.4"
+rand = "0.8.5"
+serde_json = "1.0"
+simple-signer = { path = "../simple-signer", features = ["state-transitions"] }
+strategy-tests = { path = "../strategy-tests" }

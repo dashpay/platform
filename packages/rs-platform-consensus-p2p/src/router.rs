@@ -313,9 +313,11 @@ impl RouterBuilder {
     /// The router. It connects to nobody until [`Router::run`].
     pub fn build(self) -> Router {
         let peers = Peers::new(self.key.id(), self.settings.peers.clone());
+        let mut info = self.info;
+        info.channels.sort_unstable();
         Router(Arc::new(Shared {
             key: self.key,
-            info: Mutex::new(self.info),
+            info: Mutex::new(info),
             settings: self.settings,
             channels: self.channels,
             routes: self.routes,

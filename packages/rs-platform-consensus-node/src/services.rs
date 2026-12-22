@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use platform_consensus::machine::Peer as MachinePeer;
+use platform_consensus::proto::abci::ResponseCheckTx;
 use platform_consensus::proto::mempool::Txs;
 use platform_consensus::proto::p2p::envelope::Sum;
 use platform_consensus::proto::p2p::{PexAddress, PexRequest, PexResponse};
@@ -80,6 +81,25 @@ impl Drop for Task {
     }
 }
 
+/// Why a client's transaction was not checked.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SubmitError {
+    /// This node had it before.
+    #[error("tx already exists in cache")]
+    Known,
+    /// It is larger than any transaction may be.
+    #[error("Tx too large. Max size is {max}, but got {actual}")]
+    TooLarge {
+        /// The limit.
+        max: usize,
+        /// The transaction's size.
+        actual: usize,
+    },
+    /// The application did not answer.
+    #[error("{0}")]
+    Failed(String),
+}
+
 /// Checks transactions and lets the good ones wait for a block.
 #[derive(Clone)]
 pub struct TransactionGate {
@@ -115,6 +135,11 @@ impl TransactionGate {
         &self.mempool
     }
 
+    /// Who checks transactions.
+    pub fn checker(&self) -> &Arc<dyn Checker> {
+        &self.checker
+    }
+
     fn announce(&self) {
         self.news.notify_waiters();
         if self.mempool.announce() {
@@ -123,20 +148,21 @@ impl TransactionGate {
     }
 
     /// Takes a transaction from a client. Gives the application's answer, or why there is none.
-    pub async fn submit(
-        &self,
-        transaction: Vec<u8>,
-    ) -> Result<platform_consensus::proto::abci::ResponseCheckTx, String> {
+    pub async fn submit(&self, transaction: Vec<u8>) -> Result<ResponseCheckTx, SubmitError> {
         match self.mempool.admit(&transaction, None) {
             Admission::Check => {
                 // The semaphore is never closed.
                 let place = self.room.clone().acquire_owned().await;
-                let place = place.map_err(|error| error.to_string())?;
-                self.check(transaction, None, place).await
+                let place = place.map_err(|error| SubmitError::Failed(error.to_string()))?;
+                let checked = self.check(transaction, None, place).await;
+                checked.map_err(SubmitError::Failed)
             }
-            Admission::Known => Err("tx already exists in cache".to_string()),
+            Admission::Known => Err(SubmitError::Known),
             Admission::Refused(answer) => Ok(*answer),
-            Admission::TooLarge => Err("Tx too large".to_string()),
+            Admission::TooLarge => Err(SubmitError::TooLarge {
+                max: self.mempool.settings().max_transaction,
+                actual: transaction.len(),
+            }),
         }
     }
 
@@ -145,7 +171,7 @@ impl TransactionGate {
         transaction: Vec<u8>,
         peer: Option<u64>,
         place: OwnedSemaphorePermit,
-    ) -> Result<platform_consensus::proto::abci::ResponseCheckTx, String> {
+    ) -> Result<ResponseCheckTx, String> {
         let gate = self.clone();
         let checked = spawn_blocking(move || {
             let _place = place;

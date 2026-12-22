@@ -1,62 +1,48 @@
 //! Starts nodes on testnet's first blocks, with an application that answers what Drive did.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use platform_consensus::machine::Config;
-use platform_consensus::proto::abci::{
-    response_verify_vote_extension::VerifyStatus, RequestExtendVote, RequestFinalizeBlock,
-    RequestInitChain, RequestPrepareProposal, RequestProcessProposal, RequestVerifyVoteExtension,
-    ResponseExtendVote, ResponseFinalizeBlock, ResponseInitChain, ResponsePrepareProposal,
-    ResponseProcessProposal, ResponseVerifyVoteExtension,
-};
+use platform_consensus::proto::abci::ResponseProcessProposal;
 use platform_consensus::{
-    decode, Block, BlockId, Bls, ChainState, Commit, ConsensusParams, PartSet, Time, Vote, VoteType,
+    Block, BlockId, Bls, ChainState, Commit, ConsensusParams, PartSet, Time, Vote, VoteType,
 };
 use platform_consensus_node::{
-    AppInfo, Application, ApplyError, Chain, EvidencePool, Follower, Genesis, MemoryDatabase,
-    MemoryLogs, MemoryPool, Node, NodeError, Parts, Store,
+    ApplyError, EvidencePool, Follower, Genesis, MemoryDatabase, MemoryLogs, MemoryPool, Node,
+    NodeError, Parts, Store,
 };
-use platform_consensus_sim::{corpus, history};
+use platform_consensus_sim::history;
+use platform_consensus_sim::recorded::{RecordedApp, RecordedChain};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 
 /// Testnet's first blocks, and the state before each of them and after the last.
 struct History {
-    records: Vec<corpus::Record>,
+    chain: Arc<RecordedChain>,
     states: Vec<ChainState>,
 }
 
 impl History {
     fn read() -> Self {
-        let files = corpus::files(Path::new(FIXTURES)).expect("fixtures");
-        let records = corpus::read(&files[0]).expect("records");
-        let mut states = vec![history::genesis(&records[0]).expect("genesis")];
-        for record in &records {
+        let chain = RecordedChain::read(Path::new(FIXTURES), usize::MAX).expect("fixtures");
+        let mut states = vec![chain.first.clone()];
+        for record in &chain.records {
             let next = history::advance(states.last().expect("a state"), record);
             states.push(next.expect("the same digests"));
         }
-        Self { records, states }
-    }
-
-    fn genesis(&self) -> Genesis {
-        let state = &self.states[0];
-        Genesis {
-            chain: Chain {
-                chain_id: state.chain_id.clone(),
-                initial_height: state.initial_height,
-            },
-            time: Time::from(state.last_block_time),
-            core_height: state.last_core_chain_locked_height,
-            params: state.params.clone(),
-            quorum_type: state.validators.quorum_type,
-            validators: Some(state.validators.clone()),
-            app_state: Vec::new(),
+        Self {
+            chain: Arc::new(chain),
+            states,
         }
     }
 
+    fn genesis(&self) -> Genesis {
+        self.chain.genesis()
+    }
+
     fn save_block(&self, store: &Store, height: usize, change: impl FnOnce(&mut Commit)) {
-        let record = &self.records[height - 1];
+        let record = &self.chain.records[height - 1];
         let block = Block::decode(&record.block).expect("a block");
         let mut commit = Commit::decode(&record.commit).expect("a commit");
         change(&mut commit);
@@ -84,75 +70,7 @@ impl History {
     }
 
     fn response(&self, height: usize) -> ResponseProcessProposal {
-        decode(&self.records[height - 1].response).expect("a response")
-    }
-}
-
-/// Drive, as far as the records tell. The mutex holds the height it committed.
-struct Replayed {
-    history: Arc<History>,
-    height: Arc<Mutex<usize>>,
-}
-
-impl Application for Replayed {
-    fn info(&mut self) -> Result<AppInfo, String> {
-        let height = *self.height.lock().expect("a height");
-        let app_hash = match height {
-            0 => Vec::new(),
-            height => self.history.response(height).app_hash,
-        };
-        Ok(AppInfo {
-            height: height as i64,
-            app_hash,
-            app_version: 1,
-        })
-    }
-
-    fn init_chain(&mut self, request: RequestInitChain) -> Result<ResponseInitChain, String> {
-        Ok(ResponseInitChain {
-            app_hash: vec![7; 32],
-            initial_core_height: request.initial_core_height,
-            ..Default::default()
-        })
-    }
-
-    fn prepare_proposal(
-        &mut self,
-        _: RequestPrepareProposal,
-    ) -> Result<ResponsePrepareProposal, String> {
-        Err("this node proposes nothing".to_string())
-    }
-
-    fn process_proposal(
-        &mut self,
-        request: RequestProcessProposal,
-    ) -> Result<ResponseProcessProposal, String> {
-        let committed = *self.height.lock().expect("a height");
-        assert_eq!(request.height, committed as i64 + 1);
-        Ok(self.history.response(committed + 1))
-    }
-
-    fn extend_vote(&mut self, _: RequestExtendVote) -> Result<ResponseExtendVote, String> {
-        Err("this node does not vote".to_string())
-    }
-
-    fn verify_vote_extension(
-        &mut self,
-        _: RequestVerifyVoteExtension,
-    ) -> Result<ResponseVerifyVoteExtension, String> {
-        Ok(ResponseVerifyVoteExtension {
-            status: VerifyStatus::Accept.into(),
-        })
-    }
-
-    fn finalize_block(
-        &mut self,
-        request: RequestFinalizeBlock,
-    ) -> Result<ResponseFinalizeBlock, String> {
-        let mut height = self.height.lock().expect("a height");
-        assert_eq!(request.height, *height as i64 + 1);
-        *height += 1;
-        Ok(ResponseFinalizeBlock::default())
+        self.chain.response(height).expect("a response")
     }
 }
 
@@ -164,7 +82,7 @@ fn open(
     database: Arc<MemoryDatabase>,
     app: usize,
 ) -> Result<(Node, usize), NodeError> {
-    let height = Arc::new(Mutex::new(app));
+    let app = RecordedApp::new(history.chain.clone(), app);
     let (node, outputs) = Node::open(Parts {
         config: Config {
             create_empty_blocks: true,
@@ -172,10 +90,7 @@ fn open(
             proposed_app_version: 1,
         },
         genesis,
-        app: Box::new(Replayed {
-            history: history.clone(),
-            height: height.clone(),
-        }),
+        app: Box::new(app.clone()),
         database,
         logs: Box::new(MemoryLogs::default()),
         validator: None,
@@ -184,8 +99,7 @@ fn open(
         clock: Box::new(|| Time(1_800_000_000_000_000_000)),
     })?;
     assert!(!outputs.is_empty(), "the node does something next");
-    let height = *height.lock().expect("a height");
-    Ok((node, height))
+    Ok((node, app.height()))
 }
 
 #[test]
@@ -209,17 +123,18 @@ fn should_bring_application_blocks_and_state_together() {
 #[test]
 fn should_follow_the_chain_by_its_blocks() {
     let history = Arc::new(History::read());
-    let height = Arc::new(Mutex::new(0));
-    let app = Box::new(Replayed {
-        history: history.clone(),
-        height: height.clone(),
-    });
+    let app = RecordedApp::new(history.chain.clone(), 0);
     let database = Arc::new(MemoryDatabase::default());
-    let mut follower = Follower::open(app, database.clone(), Arc::new(Bls), &history.genesis())
-        .expect("the follower starts");
-    for (index, record) in history.records.iter().enumerate() {
+    let mut follower = Follower::open(
+        Box::new(app.clone()),
+        database.clone(),
+        Arc::new(Bls),
+        &history.genesis(),
+    )
+    .expect("the follower starts");
+    for (index, record) in history.chain.records.iter().enumerate() {
         // The next block does not do, nor does this one with another commit.
-        if let Some(next) = history.records.get(index + 1) {
+        if let Some(next) = history.chain.records.get(index + 1) {
             for (block, commit) in [(&next.block, &next.commit), (&record.block, &next.commit)] {
                 let result = follower.apply(block, commit);
                 assert!(matches!(result, Err(ApplyError::Refused(_))), "{result:?}");
@@ -230,8 +145,8 @@ fn should_follow_the_chain_by_its_blocks() {
             .expect("the block fits");
         assert_eq!(**follower.chain(), history.states[index + 1]);
     }
-    let blocks = history.records.len();
-    assert_eq!(*height.lock().expect("a height"), blocks);
+    let blocks = history.chain.records.len();
+    assert_eq!(app.height(), blocks);
     open(&history, history.genesis(), database, blocks).expect("the node takes over");
 }
 
@@ -252,7 +167,7 @@ fn should_not_start_on_stores_that_contradict_each_other() {
     }
     // After a snapshot there is a state and its commit, without blocks.
     let database = history.store(0, 3);
-    let commit = Commit::decode(&history.records[2].commit).expect("a commit");
+    let commit = Commit::decode(&history.chain.records[2].commit).expect("a commit");
     Store::new(database.clone())
         .save_seen_commit(&commit)
         .expect("it saves");

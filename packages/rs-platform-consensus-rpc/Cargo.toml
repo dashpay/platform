@@ -1,0 +1,24 @@
+[package]
+name = "platform-consensus-rpc"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+license = "MIT"
+description = "Serves an exploratory consensus engine's chain as Tenderdash's JSON-RPC does"
+publish = false
+
+[dependencies]
+axum = { version = "0.8.4", default-features = false, features = ["http1", "query", "tokio", "ws"] }
+base64 = "0.22.1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+hex = "0.4"
+platform-consensus = { path = "../rs-platform-consensus" }
+platform-consensus-node = { path = "../rs-platform-consensus-node" }
+platform-consensus-p2p = { path = "../rs-platform-consensus-p2p" }
+prost = { version = "0.14", default-features = false, features = ["derive", "std"] }
+prost-types = { version = "0.14", default-features = false, features = ["std"] }
+serde_json = { version = "1.0", features = ["raw_value"] }
+sha2 = "0.10"
+thiserror = "2.0"
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+tracing = "0.1.44"

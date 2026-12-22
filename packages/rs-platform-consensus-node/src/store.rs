@@ -31,6 +31,9 @@ pub struct BlockMeta {
     /// The round the block was decided in.
     #[prost(int32, tag = "5")]
     pub round: i32,
+    /// Whether the block holds a chain lock of Dash Core.
+    #[prost(bool, tag = "6")]
+    pub has_core_chain_lock: bool,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -113,7 +116,8 @@ const HASH: u8 = b'h';
 const PRUNE_BATCH: usize = 500;
 
 impl Store {
-    /// A store in a database that holds nothing else, or only keys that start with `e` or `t`.
+    /// A store in a database that holds nothing else, or only keys that start with `e`, `t` or
+    /// `x`.
     pub fn new(database: Arc<dyn Database>) -> Self {
         Self { database }
     }
@@ -157,6 +161,7 @@ impl Store {
             size: parts.byte_size(),
             transactions: block.transactions.len() as i64,
             round: commit.round,
+            has_core_chain_lock: block.core_chain_lock.is_some(),
         };
         let mut batch: Batch = vec![
             Write::Put(key(META, height), meta.encode_to_vec()),

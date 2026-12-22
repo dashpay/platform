@@ -10,8 +10,8 @@ use platform_consensus::machine::Config;
 use platform_consensus::proto::abci::ResponseCheckTx;
 use platform_consensus::{Bls, ConsensusParams, Time, SECOND};
 use platform_consensus_node::{
-    start, Chain, Checker, Genesis, GossipSettings, MempoolSettings, NodeHandle, RuntimeParts,
-    Validator,
+    start, Chain, Checker, Genesis, GossipSettings, MempoolSettings, NoSnapshots, NodeHandle,
+    RuntimeParts, Validator,
 };
 use platform_consensus_p2p::{
     NodeAddress, NodeInfo, NodeKey, PeerSettings, RouterSettings, P2P_VERSION,
@@ -287,6 +287,7 @@ impl LiveNetwork {
             validator,
             mempool: MempoolSettings::default(),
             checker: Arc::new(AcceptAll),
+            snapshots: Arc::new(NoSnapshots),
             bls: Arc::new(Bls),
         };
         let (handle, running) = start(parts, Some(listener)).map_err(|error| error.to_string())?;
@@ -316,7 +317,8 @@ impl LiveNetwork {
     pub async fn submit(&self, index: usize, transaction: &[u8]) -> Result<(), String> {
         let node = self.node(index).ok_or("the node does not run")?;
         let gate = node.transactions().clone();
-        let answer = gate.submit(transaction.to_vec()).await?;
+        let answer = gate.submit(transaction.to_vec()).await;
+        let answer = answer.map_err(|error| error.to_string())?;
         if answer.code == 0 {
             Ok(())
         } else {
