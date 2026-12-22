@@ -1224,12 +1224,14 @@ impl NetworkShieldedCoordinator {
     /// meanwhile, but a note cannot be spent until the rebuilt tree covers it.
     ///
     /// Safe at any time, and to repeat after an error or an interruption. A pass in flight is
-    /// superseded and starts over. The hosts store the first position before the tree is emptied,
-    /// and a position a bind read from a host earlier is never taken past the tree's end, so a
-    /// process that dies half way still scans everything again.
+    /// superseded and starts over. The restart is marked due before a host stores the first
+    /// position, and the mark goes with the tree's leaves, so the next open finishes one that
+    /// failed or died half way. A position a bind read from a host earlier is never taken past the
+    /// tree's end.
     pub async fn restart_scan(&self) -> WalletResult<()> {
         let _lifecycle = self.lifecycle.lock().await;
         let _fan_out = self.fan_out.lock().await;
+        self.mark_restart_due().await?;
         let mut changeset = ShieldedChangeSet::default();
         let scanned = self.store.read().await.scanned_subwallets();
         for id in scanned {
@@ -1256,6 +1258,16 @@ impl NetworkShieldedCoordinator {
             *caught_up = None;
         }
         reset.map_err(PlatformWalletError::shielded_store)
+    }
+
+    /// Have the next open of the store empty the trees, unless [`restart_scan`](Self::restart_scan)
+    /// does so first. For a caller that rewinds a position in a host itself before it restarts.
+    pub(crate) async fn mark_restart_due(&self) -> WalletResult<()> {
+        self.store
+            .read()
+            .await
+            .mark_restart_due()
+            .map_err(PlatformWalletError::shielded_store)
     }
 
     pub(crate) async fn discharge_read_back_private_payments(&self) {

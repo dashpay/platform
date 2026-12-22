@@ -824,11 +824,13 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ///
     /// Starts no sync loop. A running one carries on from the rewound position on its next pass.
     /// `Ok` means the rewound positions are on disk, also for a shielded account that is not bound.
+    /// The shielded commitment tree is rebuilt only when shielded support is configured.
     ///
     /// # Errors
     ///
     /// [`PlatformWalletError::WalletNotFound`] for a wallet that is not registered. Otherwise the
-    /// first part that failed; the others are still restarted, and calling again is safe.
+    /// first part that failed; the others are still restarted, and calling again is safe. A shielded
+    /// restart that failed is finished when the shielded store is next opened.
     pub async fn resync_wallet(&self, wallet_id: &WalletId) -> WalletResult<()> {
         let not_found = || PlatformWalletError::WalletNotFound(hex::encode(wallet_id));
         let wallet = self.get_wallet(wallet_id).await.ok_or_else(not_found)?;
@@ -840,16 +842,20 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         let core = wallet.restart_core_scan().await;
         let addresses = wallet.platform().restart_scan().await;
         #[cfg(feature = "shielded")]
-        let shielded = {
-            let stored = wallet.store_first_shielded_positions();
-            stored.and(match self.shielded_coordinator().await {
-                Some(coordinator) => coordinator.restart_scan().await,
-                None => Ok(()),
-            })
-        };
+        let shielded = self.restart_shielded_scan(&wallet).await;
         #[cfg(not(feature = "shielded"))]
         let shielded = Ok(());
         core.and(addresses).and(shielded)
+    }
+
+    #[cfg(feature = "shielded")]
+    async fn restart_shielded_scan(&self, wallet: &PlatformWallet) -> WalletResult<()> {
+        let Some(coordinator) = self.shielded_coordinator().await else {
+            return wallet.store_first_shielded_positions();
+        };
+        coordinator.mark_restart_due().await?;
+        let stored = wallet.store_first_shielded_positions();
+        stored.and(coordinator.restart_scan().await)
     }
 
     /// Reset the platform-address (BLAST/DIP-17) incremental-sync watermark and drop every cached

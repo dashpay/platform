@@ -118,9 +118,10 @@ interface PlatformAddressDao {
     @Query("SELECT * FROM platform_addresses_sync_states WHERE walletId = :walletId")
     suspend fun getSyncState(walletId: ByteArray): PlatformAddressesSyncStateEntity?
 
-    /** The furthest watermark of the network's wallets. */
+    /** The furthest watermark of the network's wallets, not of the per-network row of earlier versions. */
     @Query(
         "SELECT * FROM platform_addresses_sync_states WHERE networkRaw = :networkRaw " +
+            "AND walletId IN (SELECT walletId FROM wallets) " +
             "ORDER BY syncHeight DESC LIMIT 1",
     )
     suspend fun getFurthestSyncState(networkRaw: Int): PlatformAddressesSyncStateEntity?

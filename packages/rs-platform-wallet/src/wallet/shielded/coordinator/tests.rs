@@ -1995,7 +1995,7 @@ async fn should_hand_the_host_the_position_again_when_a_restart_is_repeated() {
 }
 
 #[tokio::test]
-async fn should_change_nothing_when_a_host_refuses_the_first_position() {
+async fn should_keep_the_tree_until_the_next_open_when_a_host_refuses_the_first_position() {
     let dir = temp_dir("restart_scan_host_refuses");
     let coordinator = coordinator_with_one_wallet(&dir).await;
     let recorder = Arc::new(RecordingPersistence::default());
@@ -2021,10 +2021,55 @@ async fn should_change_nothing_when_a_host_refuses_the_first_position() {
         assert_eq!(store.tree_size().unwrap(), 8);
         assert_eq!(store.last_synced_note_index(id).unwrap(), 8);
     }
+    let reopened = FileBackedShieldedStore::open_file_view(dir.join("tree.sqlite"), 100).unwrap();
+    assert_eq!(
+        reopened.tree_size().unwrap(),
+        0,
+        "due before a host is asked"
+    );
+    drop(reopened);
 
     refusing.refuse_stores(None);
     coordinator.restart_scan().await.unwrap();
     assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The host holds the first position and the tree its old leaves: a scan would keep every one.
+#[tokio::test]
+async fn should_empty_the_tree_at_the_next_open_when_a_restart_stopped_before_it() {
+    let dir = temp_dir("restart_scan_stopped");
+    let path = dir.join("tree.sqlite");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let host = Arc::new(RecordingPersistence::default());
+    let (id, _) = scanned_wallet(&coordinator, [0x11; 32], 8, &host).await;
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER refuse BEFORE DELETE ON commitment_tree_shards
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .unwrap();
+
+    assert!(coordinator.restart_scan().await.is_err());
+    assert_eq!(
+        host.0.lock().unwrap()[0].synced_indices,
+        BTreeMap::from([(id, 0)])
+    );
+    assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 8);
+    drop(coordinator);
+    let still_refused = FileBackedShieldedStore::open_file_view(&path, 100).unwrap();
+    assert_eq!(still_refused.tree_size().unwrap(), 8);
+    drop(still_refused);
+    conn.execute_batch("DROP TRIGGER refuse;").unwrap();
+    drop(conn);
+
+    let mut store = FileBackedShieldedStore::open_file_view(&path, 100).unwrap();
+    assert_eq!(store.tree_size().unwrap(), 0);
+    store.append_commitment(&[1; 32], true).unwrap();
+    drop(store);
+    let store = FileBackedShieldedStore::open_file_view(&path, 100).unwrap();
+    assert_eq!(store.tree_size().unwrap(), 1, "a restart is finished once");
+    drop(store);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

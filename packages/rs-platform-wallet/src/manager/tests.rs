@@ -646,8 +646,27 @@ async fn should_rewind_a_shielded_account_that_is_not_bound_on_resync() {
     let resynced: Arc<OnceLock<WalletId>> = Arc::default();
     let other_wallet: WalletId = [0x5A; 32];
     let host_wallet = Arc::clone(&resynced);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.sqlite");
+    let is_restart_due = {
+        let path = path.clone();
+        move || {
+            rusqlite::Connection::open(&path)
+                .unwrap()
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM shielded_store_meta WHERE key = 'restart_due')",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )
+                .unwrap()
+        }
+    };
+    let is_due_at_load = is_restart_due.clone();
     let persister = Arc::new(RecordingPersister::new().loading(move || {
         let mut start = ClientStartState::default();
+        if host_wallet.get().is_some() {
+            assert!(is_due_at_load(), "due before a position is rewound");
+        }
         for wallet_id in host_wallet.get().into_iter().chain([&other_wallet]) {
             start.shielded.per_subwallet.insert(
                 SubwalletId::new(*wallet_id, 3),
@@ -661,10 +680,12 @@ async fn should_rewind_a_shielded_account_that_is_not_bound_on_resync() {
         start
     }));
     let (manager, wallet_id) = test_platform_wallet_manager_with(Arc::clone(&persister)).await;
+    manager.configure_shielded(&path).await.unwrap();
     resynced.set(wallet_id).unwrap();
 
     manager.resync_wallet(&wallet_id).await.unwrap();
 
+    assert!(!is_restart_due());
     let rewound: Vec<_> = persister
         .committed(&wallet_id)
         .into_iter()

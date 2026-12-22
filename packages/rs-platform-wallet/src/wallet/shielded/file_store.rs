@@ -491,7 +491,30 @@ impl FileBackedShieldedStore {
         }
     }
 
-    /// Empty the shared commitment tree back to zero leaves, durably.
+    /// Record, durably, that the trees have to be emptied. A store opened while this stands empties
+    /// them first, so a process that dies in a restart does not scan on over the old leaves.
+    pub(super) fn mark_restart_due(&self) -> Result<(), FileShieldedStoreError> {
+        Self::lock_recovery(&self.pending_conn)?
+            .execute(
+                "INSERT OR REPLACE INTO shielded_store_meta (key, value) VALUES ('restart_due', 1)",
+                [],
+            )
+            .map(|_| ())
+            .map_err(|e| FileShieldedStoreError::Storage(format!("mark restart due: {e}")))
+    }
+
+    fn is_restart_due(&self) -> Result<bool, FileShieldedStoreError> {
+        Self::lock_recovery(&self.pending_conn)?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM shielded_store_meta WHERE key = 'restart_due')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| FileShieldedStoreError::Storage(format!("read restart due: {e}")))
+    }
+
+    /// Empty the shared commitment tree back to zero leaves, durably, and with it settle a restart
+    /// that was due.
     pub(super) fn reset_commitment_tree(&mut self) -> Result<(), FileShieldedStoreError> {
         let size = self.tree_size()?;
         self.raise_largest_tree_size(size)?;
@@ -506,6 +529,7 @@ impl FileBackedShieldedStore {
                  DELETE FROM commitment_tree_checkpoints;
                  DELETE FROM commitment_tree_shards;
                  DELETE FROM commitment_tree_cap;
+                 DELETE FROM shielded_store_meta WHERE key = 'restart_due';
                  COMMIT;",
             )
             .map_err(|e| {
@@ -706,6 +730,12 @@ impl FileBackedShieldedStore {
         let size = store.tree_size()?;
         let largest = store.raise_largest_tree_size(size)?;
         store.legacy_anchor_tree_bound = (largest > 0).then_some(largest);
+        if store.is_restart_due()? {
+            // The mark stays when this fails, so the next open tries again.
+            if let Err(error) = store.restart_trees() {
+                tracing::error!(%error, "could not finish a shielded restart that was due");
+            }
+        }
         store.rehydrate_pending_spends()?;
         store.load_private_payment_journal()?;
         Ok(store)

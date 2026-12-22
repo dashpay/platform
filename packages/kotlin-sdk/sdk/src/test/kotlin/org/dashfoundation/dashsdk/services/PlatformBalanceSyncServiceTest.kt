@@ -7,6 +7,8 @@ import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.entities.PlatformAddressEntity
 import org.dashfoundation.dashsdk.persistence.entities.PlatformAddressesSyncStateEntity
 import org.dashfoundation.dashsdk.persistence.entities.PlatformP2pqkhAddressEntity
+import org.dashfoundation.dashsdk.persistence.entities.WalletEntity
+import org.dashfoundation.dashsdk.persistence.legacySyncStateKey
 import org.dashfoundation.dashsdk.wallet.WalletSyncEvent
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -131,6 +133,9 @@ class PlatformBalanceSyncServiceTest {
     @Test
     fun shouldReadTheFurthestWatermarkOfTheNetworksWallets() = runTest {
         listOf(Triple(1, 1, 0L), Triple(2, 1, 9_999L), Triple(3, 0, 20_000L)).forEach { (wallet, network, height) ->
+            db.walletDao().upsert(
+                WalletEntity(walletId = ByteArray(32) { wallet.toByte() }, networkRaw = network),
+            )
             db.platformAddressDao().upsertSyncState(
                 PlatformAddressesSyncStateEntity(
                     walletId = ByteArray(32) { wallet.toByte() },
@@ -141,6 +146,9 @@ class PlatformBalanceSyncServiceTest {
                 ),
             )
         }
+        db.platformAddressDao().upsertSyncState(
+            PlatformAddressesSyncStateEntity(legacySyncStateKey(1), 1, 30_000, 30_000, 30_000),
+        )
         assertEquals(9_999L, db.platformAddressDao().getFurthestSyncState(1)!!.syncHeight)
     }
 
