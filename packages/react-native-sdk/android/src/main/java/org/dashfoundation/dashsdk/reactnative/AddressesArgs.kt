@@ -20,9 +20,6 @@ internal object AddressesArgs {
     /** A P2PKH or P2SH address hash. */
     const val HASH_LENGTH = 20
 
-    /** A transaction id. */
-    const val TXID_LENGTH = 32
-
     /** What a funding recipient's `credits` holds for the remainder recipient (`FUNDING_REMAINDER` in `src/addresses.ts`). */
     const val FUNDING_REMAINDER = "remainder"
 

@@ -12,7 +12,9 @@ architecture.
 
 The TypeScript layer only forwards. It validates nothing, adds no defaults,
 retries nothing and caches nothing: the SDKs do that, and their errors reach
-JavaScript unchanged.
+JavaScript unchanged. The one change it makes to an argument is for iOS:
+`tokenUpdateConfig` and `executeBatch` also name the `null` fields that iOS
+would not see (see [Handles](#handles)).
 
 ## Status
 
@@ -40,6 +42,11 @@ so far:
   testnet on Android (API 35, `arm64-v8a`, Debug), through a manager close
   and an app restart. On iOS they are covered by the Swift
   SDK's unit tests only, like the rest of the iOS module.
+- **Event subscriptions** (`subscribeToEvents`) and the state transition
+  watch calls: not run yet on either platform. The TypeScript layer and the
+  example's screens have Jest tests, and the iOS module builds in the
+  example's Debug build for the iOS Simulator. The Android module compiles
+  against the Kotlin SDK and its JVM tests pass.
 - **Packaging:** the release workflow publishes this package to npm with each
   Platform release
   ([#7193](https://github.com/dashpay/platform/pull/7193)); no 5.2 prerelease
@@ -115,6 +122,10 @@ Requirements, all set by the SDKs underneath:
 
 Then install the package and run `pod install`. Autolinking adds the pod
 `react-native-sdk` and the Android library.
+
+An iOS app built with the iOS 27 SDK or later must also adopt the UIScene
+lifecycle, which React Native 0.86's template does not, or it stops at
+launch: see [iOS: adopt the UIScene lifecycle](#ios-adopt-the-uiscene-lifecycle).
 
 ### Android: exclude the wallet secrets from backup
 
@@ -262,6 +273,47 @@ Then, in the host app:
 Without `dashSdkAndroidVersion`, the module depends on
 `org.dashj:dash-sdk-android` at this package's version, as a release will.
 
+### iOS: adopt the UIScene lifecycle
+
+Since the iOS 27 SDK, UIKit stops an app built with it at launch, before any
+screen shows, when the app does not adopt the UIScene lifecycle (an
+`EXC_BREAKPOINT` in `_UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption`).
+React Native 0.86's template does not adopt it: it makes its window in
+`application(_:didFinishLaunchingWithOptions:)` and has no scene delegate.
+This module uses no window and no launch options, so it works under either
+lifecycle; the host app adopts scenes itself. The example app does it with
+React Native 0.86, in `example/ios/DashSdkExample/AppDelegate.swift` and
+`Info.plist`:
+
+- `Info.plist` has a `UIApplicationSceneManifest` with one
+  `UIWindowSceneSessionRoleApplication` configuration, whose
+  `UISceneDelegateClassName` is `$(PRODUCT_MODULE_NAME).SceneDelegate`, no
+  storyboard, and `UIApplicationSupportsMultipleScenes` `false`: React Native
+  runs one scene.
+- The app delegate makes the `RCTReactNativeFactory` and keeps it and its
+  launch options. It makes no window and starts nothing.
+- The scene delegate's `scene(_:willConnectTo:options:)` makes the window
+  with `UIWindow(windowScene:)` and calls
+  `startReactNative(withModuleName:in:initialProperties:launchOptions:)` in
+  it. It also sets that window as the app delegate's `window`: React Native
+  0.86's LogBox makes the app delegate's window key again when it closes.
+- UIKit gives the URL or user activity the app was opened with to the
+  scene's connection options, not to the app delegate, while React Native
+  reads them from its launch options (`Linking.getInitialURL()`). The scene
+  delegate adds the first URL context's `url` under `.url` and the first user
+  activity under `.userActivityDictionary`, as the example's
+  `reactLaunchOptions` does.
+- A link that arrives while the app runs reaches the scene delegate's
+  `scene(_:openURLContexts:)` and `scene(_:continue:)`, not the app
+  delegate's `application(_:open:options:)` or
+  `application(_:continue:restorationHandler:)`. An app that handles links
+  forwards those two to `RCTLinkingManager`. The example registers no URL
+  scheme, so it has neither.
+
+From React Native 0.88 the template has a scene delegate, and
+`startReactNative(withModuleName:in:connectionOptions:)` passes the URL and
+user activity itself.
+
 ### iOS: `use_frameworks!`
 
 The pod builds with static libraries (React Native's default) and under
@@ -348,12 +400,33 @@ await unlockWalletWithMnemonic(manager, walletId, mnemonic); // the host reads i
 - **Bytes** (ids, addresses, hashes) are hex strings without `0x`. Results are
   always lowercase; arguments may use either letter case. A value of the wrong
   length for its type is refused before any SDK call.
+- **Core transaction ids** (`Txid`) are in display order: the order block
+  explorers, Dash Core and the DashPay payments list show, the reverse of the
+  bytes on the wire. This holds for every txid a call returns (a sent
+  payment, stored transactions and outputs, asset locks, drains, events,
+  `heldAssetLock`) and for every txid a call takes (the resume and reclaim
+  calls, `storedTransactions`), on both platforms; the native modules
+  reverse the SDKs' wire-order bytes in both directions. An outpoint is a
+  txid in that order with its output index (`vout`), or the text
+  `<txid>:<vout>` (`outPointHex`, `outPoint`), the key the SDKs store asset
+  locks by. A Core block hash (`StoredTransaction.blockHash`) is written the
+  same way. A masternode's `proTxHash` is not a txid here: it is its key on
+  Platform and keeps the wire order the voting and withdrawal calls take.
 - **Every 64-bit quantity** is a decimal string: credits, revisions, block
   heights, note counts, store positions, the sync interval and timestamps. A
   JavaScript number is exact only up to 2^53 - 1, about 90,072 DASH in
   credits. 1,000 credits are one duff; 10^11 credits are one DASH.
 - Account numbers, indexes, limits and page counts are numbers.
 - A tagged union carries its tag in `kind` (results) or `type` (events).
+- **Document JSON** (`queryDocuments`, `fetchDocumentHistory`, and
+  `fetchDocument` on Android) is the SDKs' JSON text, passed on unchanged, so
+  the hex rule above does not apply to it. Every identifier is a base58
+  string, the form an id argument takes: `$id`, `$ownerId` and the other `$`
+  ids, and each property the document type declares as an identifier (a byte
+  array with `contentMediaType` `application/x.dash.dpp.identifier`, such as
+  the Keyword Search contract's `contractId`), inside objects and arrays too.
+  Other byte arrays are base64 strings. iOS `fetchDocument` returns a flat
+  object of its own instead (see `fetchDocument`).
 
 ## Handles
 
@@ -414,6 +487,14 @@ await unlockWalletWithMnemonic(manager, walletId, mnemonic); // the host reads i
   error that names the argument and never repeats its value. A top-level
   argument of the wrong JavaScript type is a `bridge` error on iOS; on Android
   React Native refuses it itself, as a plain JavaScript `Error`.
+- A few fields must be present and may be `null`, which means something
+  there: `tokenUpdateConfig`'s `maxSupply`, `identityId` and `position`
+  (`null` removes the setting) and an `executeBatch` item's `pricing` (`null`
+  stops direct purchases). Leaving one out is a `bridge` error on both
+  platforms. React Native on iOS drops a `null` field of an object before the
+  module sees it, so for these objects the call also sends `$nullFields`, the
+  names of the object's `null` fields
+  ([`src/internal/null-fields.ts`](src/internal/null-fields.ts)).
 
 ## Events
 
@@ -424,7 +505,9 @@ names its manager. The events are `shieldedBalance`, `shieldedSyncProgress`,
 that sends events (see [Package layout](#package-layout)): an area module's
 events arrive on the same listener, and `remove()` ends them all. Events emitted while no listener is attached
 are not kept: after attaching, read the current state with `shieldedBalance`.
-`remove()` on the returned subscription stops delivery.
+`remove()` on the returned subscription stops delivery. The events of an
+event subscription (`subscribeToEvents`) do not come here: each goes to its
+own subscription's listener (see [Event subscriptions](#event-subscriptions)).
 
 A `shieldedBalance` event carries the latest state, and a revision can be
 skipped. `dashPaySyncing` mirrors a flag both SDKs read about once a second,
@@ -481,6 +564,97 @@ The post-quantum (P2PQKH) address calls of `addresses.ts` need a manager
 opened with `storesPostQuantumAddresses: true`; without it neither SDK
 stores such addresses.
 
+## Event subscriptions
+
+`subscribeToEvents(manager, filters, options, listener)` (`src/platform.ts`)
+streams the committed state transitions that match any of `filters`, from
+protocol version 16. It wraps the Swift SDK's `SDK.subscribeToEvents` and its
+`PlatformEventSubscription`, and the Kotlin SDK's `Sdk.subscribeToEvents` and
+its `EventSubscription`, over the Rust SDK's `subscribe_to_events`, which
+decides everything: the sources, reconnects, proofs, what a checkpoint means
+and when the subscription is interrupted.
+
+```typescript
+import { subscribeToEvents, isDashSdkError } from '@dashevo/react-native-sdk';
+
+const subscription = await subscribeToEvents(
+  manager,
+  [{ type: 'documents', dataContractId: contractId, documentTypeName: 'note' }],
+  { fromBlockHeight: saved }, // a decimal string; leave it out for a live start
+  (event) => {
+    if (event.type === 'stateTransition') show(event.blockHeight, event.stateTransitionHash);
+    if (event.type === 'checkpoint') save(subscription.resumeHeight);
+    if (event.type === 'interrupted') pollAnotherWay();
+  },
+);
+
+const end = await subscription.ended; // after subscription.remove(), its manager's close, or an SDK error
+save(end.resumeHeight);
+if (end.kind === 'failed') report(end.error); // a DashSdkError, as every call rejects with
+```
+
+- **Types.** The filters, options and events have the web SDKs' names and
+  tags (`StateTransitionFilter`, `SubscribeToEventsOptions`,
+  `SubscriptionEvent`), with this package's encodings: heights, times and
+  durations are decimal strings, hashes and the transition bytes hex, and
+  where and price clauses JSON text in the form `queryDocuments` takes its
+  `where` (`[{"field": …, "operator": …, "value": …}]`; a price clause is one
+  clause without its field). An option left out keeps the Rust SDK's
+  default; this package has no defaults of its own and checks no count,
+  size or combination: the Rust SDK refuses what it does not take.
+- **Opening.** The promise resolves once the subscription is open, with
+  its first resume height in `subscription.resumeHeight`. A refused open
+  rejects it, as every call rejects: below protocol version 16 the Rust SDK
+  refuses with `ProtocolVersionNotActive`.
+- **The end.** `subscription.ended` resolves, and never rejects, with
+  `{ kind: 'removed' }` after `remove()`, `{ kind: 'managerClosed' }` when
+  the manager closes, or `{ kind: 'failed', error }` when an SDK error ended
+  it, `error` a `DashSdkError` with the same fields as a rejection. Each
+  carries the final `resumeHeight`: save it and pass it as `fromBlockHeight`
+  to continue. The SDK's errors are terminal: open a new subscription.
+- **One event at a time.** The native module reads the next event from the
+  SDK only after the listener has returned for the one before (JavaScript
+  acknowledges each event), so a slow listener slows the read and at most
+  one event waits between the SDK and the listener. The resume height
+  therefore never passes an event the listener did not receive. The listener
+  is never called before `subscribeToEvents` resolves, nor after `remove()`;
+  one that throws still gets the next event.
+- **Lifecycle.** `remove()` cancels the subscription natively and stops
+  delivery at once; calling it again does nothing. Closing its manager ends
+  it (`managerClosed`), and so does a JavaScript reload, which cancels every
+  subscription of the torn-down module and reports nothing. No native
+  subscription outlives the JavaScript instance that opened it.
+- **What the events mean** is the Rust SDK's: a `checkpoint` at height h
+  says every match through h was delivered, and the resume height is h + 1;
+  delivery is at least once; a transition that failed is never delivered;
+  `matchedFilters` and `matchedBatchPositions` are the node's word, not
+  proved; `interrupted` means no source can stream until `resumed`.
+
+Where the platforms differ:
+
+- A price clause that is not a JSON object of exactly a string `operator`
+  and a `value` is a `bridge` error on Android, where the Kotlin SDK takes
+  the two apart (`PriceClause`), and the Rust SDK's `sdk` error on iOS,
+  where the Swift SDK passes the text whole.
+- A manager that closes while a subscription opens: the open rejects with a
+  `bridge` error, or, when the open had already been reported, the
+  subscription ends `managerClosed` at once. On Android which of the two
+  happens depends on timing; on iOS the second only when the close comes
+  after the open returned.
+- The resume height `subscribeToEvents` resolves with is the one the SDK
+  reports at the open on iOS. On Android it can already be one checkpoint
+  later, when that checkpoint was read before the open was reported; the
+  checkpoint is then the first event delivered.
+
+The manager's own subscription, the state transition watch, which wakes the
+Platform address and DashPay syncs on a match, is read and set with
+`isStateTransitionWatchRunning`, `isStateTransitionWatchStreaming`,
+`setStreamPlatformAddresses` and `streamsPlatformAddresses` (`src/sync.ts`).
+`setStreamPlatformAddresses` is off on every new manager, and turning it on
+tells the nodes streamed from which addresses belong together (see its doc
+comment): a host that keeps the choice sets it again on each manager it
+opens.
+
 ## Errors
 
 Every function rejects with a `DashSdkError` for an error the SDK reported:
@@ -492,7 +666,7 @@ Every function rejects with a `DashSdkError` for an error the SDK reported:
 | `consensusCode` | The consensus error code when Platform refused a state transition (rs-dpp numbering); `null` otherwise |
 | `consensusKind` | Its family: `basic`, `signature`, `fee`, `state` or `unknown`; `null` when `consensusCode` is |
 | `delivery` | `notSent`, `maybeSent` or `lockHeld`, forwarded from the SDK error. A wallet error Rust classified carries one, so it can be set on a call that does not pay; it means something only for a call that pays. `null` when the error carries none (see below) |
-| `heldAssetLock` | When `delivery` is `lockHeld`: the asset lock the failed payment holds, as the SDK error names it (`txid` in wire order, `vout`, and `outPointHex`, the key of its stored row). Resume the funding from it instead of paying again. `null` otherwise |
+| `heldAssetLock` | When `delivery` is `lockHeld`: the asset lock the failed payment holds, as the SDK error names it (`txid` in display order, `vout`, and `outPointHex`, the key of its stored row). Resume the funding from it instead of paying again. `null` otherwise |
 | `retryable` | Whether the SDK says the same call may be made again; always `false` for `keystore` and `bridge` |
 | `message` | For people, not for branching |
 | `batchIntent` | For a failed batch call (`executeBatch`, `resolvePendingBatch` of `tokens.ts`): the signed batch the SDK error names (iOS `BatchError.intent`, Android `BatchException.error.intent`); `null` for every other error and for a batch error that names none |
@@ -632,18 +806,10 @@ On iOS:
   elsewhere.
 - **Devnets, regtest and explicit DAPI addresses.** The Swift SDK takes no
   DAPI configuration at construction yet.
-- **Stored-key masternode votes on Android, from React Native alone.** The
-  Kotlin SDK signs a masternode vote only with a voting key recorded on the
-  loaded identity's stored row. `storeMasternodeKey` stores a voting key on
-  Android only for an identity whose row is already stored on the manager's
-  network (`MasternodeVotingKeyStore.storeIfAbsent`), and rejects otherwise.
-  The Kotlin SDK call that writes the row of a loaded masternode identity
-  with its voting key (`MasternodeVotingKeyStore.storeLoadedIdentity`) has
-  no call in this package yet, so on Android the stored-key votes of
-  `voting.ts` sign only for rows the host app stored natively. On iOS a
-  React Native host can load the masternode, store its voting key with
-  `storeMasternodeKey` and vote. Owner and payout keys are stored on iOS
-  only.
+- **A masternode's owner and payout keys on Android.** The Kotlin SDK has
+  no slot for them, so `storeMasternodeKey('owner' | 'payout')` rejects on
+  Android and stores them on iOS only. Stored-key votes need only the voting
+  key, which `loadAndStoreMasternodeIdentity` stores on both platforms.
 - Contacts for identities created at protocol version 16 need the
   post-quantum contact flow, which is not built in the SDKs yet (see
   [Contacts](https://github.com/dashpay/platform/blob/v5.2-dev/book/src/dashpay/contacts.md#protocol-version-16)).
@@ -703,7 +869,7 @@ the public API is the same whichever file a call lives in.
 | Shielded pool | `src/shielded.ts` | `DashSdkShielded` |
 | Contracts, documents, moderation | `src/contracts.ts` | `DashSdkContracts` |
 | Tokens | `src/tokens.ts` | `DashSdkTokens` |
-| Platform queries, blocks, state transitions, diagnostics, settings | `src/platform.ts` | `DashSdkPlatform` |
+| Platform queries, blocks, state transitions, event subscriptions, diagnostics, settings | `src/platform.ts` | `DashSdkPlatform` |
 
 An area's module is added with its first call; until then its
 `src/<area>.ts` is an empty stub, except voting's, which that first call

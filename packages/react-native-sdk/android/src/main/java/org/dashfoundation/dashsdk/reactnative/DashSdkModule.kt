@@ -281,10 +281,14 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
         manager(managerId).shieldedBalances.value[key]?.let { map(Results.shieldedBalanceUpdate(it)) }
     }
 
-    /** The wallet's rows of `DashDatabase.shieldedDao().observeActivityByWallet(walletId)`, their current value, in the DAO's order. */
+    /**
+     * The wallet's rows of `DashDatabase.shieldedDao().observeActivityByWallet(walletId)`, their current value, in the
+     * DAO's order, each with its memo's text from `PlatformWalletManager.shieldedMemoText(memo)`.
+     */
     override fun shieldedActivity(managerId: String?, walletId: String?, promise: Promise) = call(promise) {
-        val rows = entry(managerId).database.shieldedDao().observeActivityByWallet(walletIdBytes(walletId)).first()
-        array(rows.map(Results::shieldedActivity))
+        val entry = entry(managerId)
+        val rows = entry.database.shieldedDao().observeActivityByWallet(walletIdBytes(walletId)).first()
+        array(rows.map { row -> Results.shieldedActivity(row, entry.manager.shieldedMemoText(row.memo)) })
     }
 
     /** `PlatformWalletManager.shieldedDefaultAddress(walletId, account)`. */

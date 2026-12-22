@@ -55,7 +55,7 @@
  */
 import NativeDashSdkAddresses from './NativeDashSdkAddresses';
 import { call } from './internal/call';
-import type { Credits, Hex, ManagerId, UInt64String, WalletId } from './types';
+import type { Credits, Hex, ManagerId, Txid, UInt64String, WalletId } from './types';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -295,10 +295,10 @@ export interface FundPlatformAddressesToDestinationsArgs {
 /** Arguments of {@link resumeFundPlatformAddressesFromAssetLock}. */
 export interface ResumeFundPlatformAddressesArgs {
   /**
-   * The tracked lock's 32-byte txid in wire (little-endian) order: the
-   * reverse of the display-order txid in its {@link AssetLockRow.outPointHex}.
+   * The tracked lock's txid in display order (see {@link Txid}): the txid
+   * part of its {@link AssetLockRow.outPointHex}.
    */
-  outPointTxid: Hex;
+  outPointTxid: Txid;
   outPointVout: number;
   platformAccountIndex: number;
   recipients: PlatformAddressFundingRecipient[];
@@ -307,7 +307,7 @@ export interface ResumeFundPlatformAddressesArgs {
 /** Arguments of {@link resumeFundPlatformAddressesFromAssetLockToDestinations}. */
 export interface ResumeFundPlatformAddressesToDestinationsArgs {
   /** As in {@link ResumeFundPlatformAddressesArgs}. */
-  outPointTxid: Hex;
+  outPointTxid: Txid;
   outPointVout: number;
   platformAccountIndex: number;
   destinations: PlatformAddressDestinationFunding[];

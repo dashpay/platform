@@ -483,8 +483,7 @@ impl IdentityWallet {
                 && entry.normalized_parent_domain_name == *parent
                 && matches!(entry.status, DpnsNameSaleStatus::Owned)
         };
-        let mut wm = self.core.wallet_manager.write().await;
-        let Ok(info) = self.current_wallet_info_mut(&mut wm) else {
+        let Ok(mut info) = self.core.ledger().write().await else {
             return;
         };
         let mut removed: BTreeSet<Identifier> = info
@@ -623,8 +622,10 @@ impl IdentityWallet {
         }
         let security_levels = security_levels.unwrap_or_default();
         let identity = {
-            let wm = self.core.wallet_manager.read().await;
-            self.current_wallet_info(&wm)?
+            self.core
+                .ledger()
+                .read()
+                .await?
                 .identity_manager
                 .wallet_identity(&self.core.wallet_id, identity_id)
                 .map(|managed| managed.identity.clone())

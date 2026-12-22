@@ -313,6 +313,18 @@ await stopDashPaySync(manager); // a pass already running ends by itself
   for public requests and `syncPrivateContactRequests` for private ones, then read
   `contactLists`.
 
+### Woken by a stream
+
+From protocol version 16, a running DashPay sync is also woken by an event subscription the
+manager keeps on new contact requests to the wallets' identities, and its timer then only
+runs as a backstop. `isStateTransitionWatchStreaming(manager)` says whether that stream
+works. Platform address sync can be woken the same way once
+`setStreamPlatformAddresses(manager, true)` is called, which tells the nodes which addresses
+belong together. [The Wallet's Stream Watch](../subscriptions/wallet-watch.md) explains both.
+
+An app can also subscribe to state transitions itself with `subscribeToEvents`: see
+[Subscribing from Each SDK](../subscriptions/sdks.md#react-native).
+
 ## Shielded payments
 
 ### Setting up
@@ -430,7 +442,9 @@ particular order, from the SDK's own store and with no network request. A paymen
 as pending before it is broadcast, and the same entry (the same `account` and `entryId`)
 later becomes confirmed, failed or unknown: `status` is 0 pending, 1 confirmed, 2 failed and
 3 unknown. That is where the outcome of a shielded payment that rejected with `maybeSent` is
-read, after a sync.
+read, after a sync. Show an entry's memo by its `memoText`, the text the wallet reads from it
+(a text memo, or a payment reference that is text), and by its `memo` bytes, in hexadecimal,
+only when `memoText` is `null`. Do not decode `memo` in the app.
 
 ### Receiving
 

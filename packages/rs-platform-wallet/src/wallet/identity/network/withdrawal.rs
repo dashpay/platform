@@ -173,7 +173,7 @@ pub(crate) fn check_withdrawal_destination(
 /// Select the OWNER-purpose `IdentityPublicKey` on a masternode identity whose key material matches
 /// `owner_key_hash160` — the hash160 of the wallet-derived provider owner key.
 ///
-/// Match rule: purpose `OWNER`, key type `ECDSA_HASH160`, and 20-byte data equal to
+/// Match rule: enabled, purpose `OWNER`, key type `ECDSA_HASH160`, and 20-byte data equal to
 /// `owner_key_hash160` (a masternode's owner key is registered as the hash160 in the ProRegTx).
 /// Returns `None` when no such key exists — the caller **must not broadcast** in that case: signing
 /// an identity-credit-withdrawal with a key the identity doesn't recognise produces an invalid
@@ -214,7 +214,8 @@ where
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::KeyType;
     identity_keys.into_iter().find(|key| {
-        key.purpose() == purpose
+        !key.is_disabled()
+            && key.purpose() == purpose
             && key.key_type() == KeyType::ECDSA_HASH160
             && key.data().as_slice() == key_hash160.as_slice()
     })
@@ -223,7 +224,9 @@ where
 #[cfg(test)]
 mod masternode_withdrawal_tests {
     use super::{select_owner_withdrawal_key, select_transfer_withdrawal_key};
-    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+    use dpp::identity::identity_public_key::accessors::v0::{
+        IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
+    };
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 
@@ -238,6 +241,22 @@ mod masternode_withdrawal_tests {
             data: dpp::platform_value::BinaryData::new(data),
             disabled_at: None,
         })
+    }
+
+    #[test]
+    fn should_skip_disabled_masternode_signing_keys() {
+        let hash = [7; 20];
+        for purpose in [Purpose::OWNER, Purpose::TRANSFER] {
+            let mut disabled = make_key(0, purpose, KeyType::ECDSA_HASH160, hash.to_vec());
+            disabled.set_disabled_at(1);
+            let enabled = make_key(1, purpose, KeyType::ECDSA_HASH160, hash.to_vec());
+            let select = |keys| match purpose {
+                Purpose::OWNER => select_owner_withdrawal_key(keys, &hash),
+                _ => select_transfer_withdrawal_key(keys, &hash),
+            };
+            assert!(select(vec![&disabled]).is_none());
+            assert_eq!(select(vec![&disabled, &enabled]), Some(&enabled));
+        }
     }
 
     #[test]

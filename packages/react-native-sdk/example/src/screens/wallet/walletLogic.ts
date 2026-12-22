@@ -138,18 +138,28 @@ export function sortTransactions(
   });
 }
 
-/** A txid as block explorers show it: the stored (wire order) bytes reversed. */
-export function displayTxid(wireHex: string): string {
-  const bytes = wireHex.match(/../g) ?? [];
-  return bytes.reverse().join('');
-}
-
-/** The names of `StoredTransaction.direction`. */
-export function directionName(direction: number): string {
+/**
+ * The names of `StoredTransaction.direction`, the wallet's side of the
+ * transaction; `null` while the SDK has not yet worked it out.
+ */
+export function directionName(direction: number | null): string {
+  if (direction === null) {
+    return 'Direction unavailable';
+  }
   return (
     ['Incoming', 'Outgoing', 'Internal', 'CoinJoin'][direction] ??
     `Unknown (${direction})`
   );
+}
+
+/**
+ * `StoredTransaction.netAmount` as signed DASH, or that it is not known yet
+ * (`null`), never a zero in its place.
+ */
+export function netAmountText(netAmount: string | null): string {
+  return netAmount === null
+    ? 'Amount unavailable'
+    : `${duffsToDash(netAmount)} DASH`;
 }
 
 /** The names of `StoredTransaction.context`. */

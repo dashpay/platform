@@ -40,7 +40,8 @@ Who may create documents of the type.
 
 - `0`: any identity may create documents of the type.
 - `1`: only the identity that owns the contract may. A create signed by anyone else is refused (`DocumentCreationNotAllowedError`, 10416). Once created, a document may still pass to other identities if the type is transferable or tradeable.
-- `2`: no create transition is ever accepted. This is for system contracts whose documents only the platform writes, such as the document history contract (see [History](history.md)) and the keyword search contract. On a user's contract the type would stay empty for good.
+- `2`: no create transition is ever accepted. This is for system contracts whose documents only the platform writes, such as the document history contract (see [History](history.md)) and the keyword search contract, and for a type a system contract retires: from protocol version 16 DashPay keeps `contactRequest` and `privateContactRequest` for the requests already sent and takes no new one. On a user's contract the type would stay empty for good.
+- On a private type (from protocol version 16) only `0` and `2` are admitted: nobody appends a private entry as an identity, so `1` is refused at registration (`InvalidContractStructure`, 10231). With `2`, a `PrivateDocumentCreateFromShieldedPool` naming the type is refused without a fee (10416).
 - The mode rules creation only. Replaces, deletes, transfers and sales are decided by each document's own owner and by the other keywords.
 
 ### Rules at registration

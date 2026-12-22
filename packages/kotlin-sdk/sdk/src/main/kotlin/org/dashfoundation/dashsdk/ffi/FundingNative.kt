@@ -272,6 +272,17 @@ internal object FundingNative {
         identityId: ByteArray,
     ): ByteArray
 
+    // ── Shielded activity ─────────────────────────────────────────────
+
+    /**
+     * The text a shielded note memo carries, for display (bridges
+     * `platform_wallet_shielded_memo_text`, the rule in Rust). A pure read:
+     * no handle and no wallet. [memo] is the memo a shielded activity row
+     * stores, passed as stored. Returns null when Rust finds no text to show
+     * in it. Throws code 1 for a [memo] the JNI layer cannot read.
+     */
+    external fun shieldedMemoText(memo: ByteArray): String?
+
     // ── Shielded tips to a DashPay username ───────────────────────────
     //
     // Each is one call into `platform-wallet-ffi`'s `shielded_tip.rs`. Rust

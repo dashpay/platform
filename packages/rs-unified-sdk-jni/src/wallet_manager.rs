@@ -3745,6 +3745,103 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_p
     })
 }
 
+// ── Exports: state transition watch ───────────────────────────────────
+//
+// One export per `platform_wallet_manager_state_transition_watch_*` entry
+// point; the watch and every rule of it live in platform-wallet.
+
+/// The value a bool read wrote, or `JNI_FALSE` after throwing its failure.
+fn bool_read(
+    env: &mut JNIEnv,
+    read: impl FnOnce(*mut bool) -> PlatformWalletFFIResult,
+) -> jboolean {
+    let mut value = false;
+    if take_pwffi_error(env, read(&mut value)) {
+        return JNI_FALSE;
+    }
+    if value {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+/// Whether the manager's state transition watch thread runs
+/// (`platform_wallet_manager_state_transition_watch_is_running`). The
+/// platform address and DashPay sync coordinators start it with their loops.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_stateTransitionWatchIsRunning(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+) -> jboolean {
+    guard(&mut env, JNI_FALSE, |env| {
+        bool_read(env, |out| unsafe {
+            platform_wallet_ffi::platform_wallet_manager_state_transition_watch_is_running(
+                manager_handle as Handle,
+                out,
+            )
+        })
+    })
+}
+
+/// Whether a working stream covers at least one running sync coordinator
+/// (`platform_wallet_manager_state_transition_watch_is_streaming`).
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_stateTransitionWatchIsStreaming(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+) -> jboolean {
+    guard(&mut env, JNI_FALSE, |env| {
+        bool_read(env, |out| unsafe {
+            platform_wallet_ffi::platform_wallet_manager_state_transition_watch_is_streaming(
+                manager_handle as Handle,
+                out,
+            )
+        })
+    })
+}
+
+/// Stream the wallets' platform addresses too, or stop
+/// (`platform_wallet_manager_state_transition_watch_set_stream_platform_addresses`).
+/// Off by default; see that function for what streaming them reveals.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_stateTransitionWatchSetStreamPlatformAddresses(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    enabled: jboolean,
+) {
+    guard(&mut env, (), |env| {
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_manager_state_transition_watch_set_stream_platform_addresses(
+                manager_handle as Handle,
+                enabled != JNI_FALSE,
+            )
+        };
+        let _ = take_pwffi_error(env, result);
+    })
+}
+
+/// Whether the wallets' platform addresses are streamed
+/// (`platform_wallet_manager_state_transition_watch_streams_platform_addresses`).
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_stateTransitionWatchStreamsPlatformAddresses(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+) -> jboolean {
+    guard(&mut env, JNI_FALSE, |env| {
+        bool_read(env, |out| unsafe {
+            platform_wallet_ffi::platform_wallet_manager_state_transition_watch_streams_platform_addresses(
+                manager_handle as Handle,
+                out,
+            )
+        })
+    })
+}
+
 sync_start_stop!(
     Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_identitySyncStart,
     Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_identitySyncStop,

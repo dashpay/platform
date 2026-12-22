@@ -17,6 +17,8 @@ use super::identity::network::{bind_to_submitted_nonces, proved_top_up};
 use super::platform_wallet::PlatformWallet;
 use crate::error::PlatformWalletError;
 use crate::outbox::kind::{AddressTopUp, ApplyError, Attribution, DurablyApplied, Evidence};
+use crate::outbox::now;
+use crate::outbox::policy::{ResumePolicy, ResumeSchedule};
 use crate::outbox::record::{Gate, IntentKey, LandedBy, OperationId, OperationState};
 use crate::outbox::resolve::{OutcomeSource, Resolution, ResolveError};
 use crate::outbox::store::OutboxStoreError;
@@ -44,7 +46,9 @@ impl PlatformWallet {
     /// again without knowing the first went through. One that is still open
     /// refuses the request
     /// ([`PlatformWalletError::PendingOperationInProgress`]), and so does a
-    /// record this build cannot read that holds one of `gates`.
+    /// record this build cannot read that holds one of `gates`. One whose
+    /// outcome cannot be read now (no node reachable) is still open: the
+    /// refusal comes from the stored record, not from the failed read.
     ///
     /// Nothing is signed or sent for the new request here. Called outside
     /// the lifecycle gate, which resolving takes itself.
@@ -74,7 +78,10 @@ impl PlatformWallet {
             if !same_request && !record.gates.iter().any(|gate| gates.contains(gate)) {
                 continue;
             }
-            match self.settle(source, record.id).await? {
+            match self
+                .settle(source, record.id, &ResumePolicy::DEFAULT, now())
+                .await?
+            {
                 Settled::Closed(OperationState::Landed { .. }) if same_request => {
                     return Err(PlatformWalletError::EarlierOperationExecuted {
                         operation: record.id.to_string(),
@@ -91,44 +98,104 @@ impl PlatformWallet {
         Ok(self.outbox().ensure_gates_free(self.wallet_id(), gates)?)
     }
 
-    /// Settle every operation of this wallet that was sent with an unknown
-    /// outcome: what the wallet does between requests, after each pass of
-    /// its platform address sync, so a record does not wait for the next
-    /// request that meets it. Failures are logged; the next pass asks again.
-    pub(crate) async fn settle_pending_operations(&self) {
+    /// Look for the outcome of every operation of this wallet that was sent
+    /// with an unknown outcome and is due a look at `now`: what the resume
+    /// loop does for each wallet, so a record does not wait for the next
+    /// request that meets it, or for the process that sent it.
+    ///
+    /// `schedule` spaces the looks and `policy` the sends of the same bytes
+    /// again; an operation past the send limit is still looked at. Failures
+    /// are logged, and the operation is looked at again later. Returns the
+    /// operations that are still open, or `None` when the wallet's
+    /// operations could not be listed: nothing is known of them then, and
+    /// the caller must not take them for closed.
+    pub(crate) async fn settle_due_operations(
+        &self,
+        policy: &ResumePolicy,
+        schedule: &ResumeSchedule,
+        now: u64,
+    ) -> Option<Vec<OperationId>> {
+        self.settle_due_operations_from(self.sdk(), policy, schedule, now)
+            .await
+    }
+
+    /// [`Self::settle_due_operations`], reading outcomes from `source`: a
+    /// seam so a test can script the proved reads.
+    pub(crate) async fn settle_due_operations_from(
+        &self,
+        source: &impl OutcomeSource,
+        policy: &ResumePolicy,
+        schedule: &ResumeSchedule,
+        now: u64,
+    ) -> Option<Vec<OperationId>> {
         let open = match self.outbox().open_operations(self.wallet_id()) {
             Ok(open) => open,
             Err(error) => {
                 tracing::warn!(%error, "the wallet's pending operations could not be listed");
-                return;
+                return None;
             }
         };
+        let mut still_open = Vec::with_capacity(open.len());
         for record in open {
             // Recorded and not dispatched: a request that is signing now.
-            if record.state == OperationState::Recorded {
+            if record.state == OperationState::Recorded
+                || !schedule.is_due(policy, record.id, record.last_attempt_at, now)
+            {
+                still_open.push(record.id);
                 continue;
             }
-            if let Err(error) = self.settle(self.sdk(), record.id).await {
-                tracing::warn!(operation = %record.id, %error,
-                    "a pending operation could not be settled");
+            match self.settle(source, record.id, policy, now).await {
+                Ok(Settled::Closed(_) | Settled::Gone) => schedule.forget(record.id),
+                Ok(Settled::Open) => {
+                    schedule.looked(policy, record.id, now);
+                    still_open.push(record.id);
+                }
+                Err(error) => {
+                    tracing::warn!(operation = %record.id, %error,
+                        "a pending operation could not be settled");
+                    schedule.looked(policy, record.id, now);
+                    still_open.push(record.id);
+                }
             }
         }
+        Some(still_open)
+    }
+
+    /// Look for the outcome of every operation of this wallet that was sent
+    /// with an unknown outcome, whenever it was last looked at: what a
+    /// request does before it picks its inputs itself, so that it does not
+    /// pick one a settled operation would have freed. The bytes of one that
+    /// may still execute are sent again only when they are due
+    /// ([`ResumePolicy`]). Failures are logged.
+    pub(crate) async fn settle_open_operations(&self) {
+        self.settle_due_operations(
+            &ResumePolicy::DEFAULT,
+            &ResumeSchedule::looking_at_once(),
+            now(),
+        )
+        .await;
     }
 
     /// Resolve the operation `id` from proved reads, write its outcome to
-    /// the wallet's state, and, while it may still execute, send its bytes
-    /// once more: the same bytes execute at most once, and whatever the
-    /// node answers decides nothing.
+    /// the wallet's state, and, while it may still execute and `policy` says
+    /// its bytes are due at `now`, send them once more: the same bytes
+    /// execute at most once, and whatever the node answers decides nothing.
     async fn settle(
         &self,
         source: &impl OutcomeSource,
         id: OperationId,
+        policy: &ResumePolicy,
+        now: u64,
     ) -> Result<Settled, PlatformWalletError> {
         let resolved = self.outbox().resolve(source, self, id, None).await;
         match resolved {
             Ok(Resolution::Closed(outcome)) => Ok(Settled::Closed(outcome)),
             Ok(Resolution::StillPossible) => {
-                match self.outbox().rebroadcast_once(self.sdk(), self, id).await {
+                let sent = self
+                    .outbox()
+                    .rebroadcast_if_due(self.sdk(), self, id, policy, now)
+                    .await;
+                match sent {
                     // Whatever the node answered decides nothing.
                     Ok(_) => Ok(Settled::Open),
                     // Removed, or purged with its wallet, since it was resolved.
@@ -180,7 +247,15 @@ impl PlatformWallet {
                 tracing::error!(operation = %id, %error, "a pending operation cannot be resolved");
                 Ok(Settled::Open)
             }
-            Err(ResolveError::Source(error)) => Err(error.into()),
+            // The read did not answer (no node reachable, a node that
+            // failed): nothing is known of the operation, so it is still
+            // open. A request that meets it is told so, with its id, not
+            // handed the read's own error.
+            Err(ResolveError::Source(error)) => {
+                tracing::warn!(operation = %id, %error,
+                    "a pending operation's outcome could not be read");
+                Ok(Settled::Open)
+            }
             Err(ResolveError::Handler(error)) => Err(*error),
             Err(ResolveError::Store(error)) => Err(store_error(error)),
         }
@@ -373,7 +448,8 @@ impl PlatformWallet {
             }
             OperationState::FailedPaid { .. }
             | OperationState::CannotLand { .. }
-            | OperationState::Unattributed { .. } => Ok(DurablyApplied::nothing_to_store()),
+            | OperationState::Unattributed { .. }
+            | OperationState::Abandoned => Ok(DurablyApplied::nothing_to_store()),
             // Not outcomes: nothing to write, and nothing to close.
             OperationState::Recorded | OperationState::Dispatched => Err(ApplyError::NotStored),
         }

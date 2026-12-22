@@ -1,6 +1,7 @@
 use super::v11::DRIVE_ABCI_VALIDATION_VERSIONS_V11;
 use super::{
-    DriveAbciDocumentsStateTransitionValidationVersions, DriveAbciStateTransitionValidationVersion,
+    DriveAbciDocumentsStateTransitionValidationVersions,
+    DriveAbciStateTransitionCommonValidationVersions, DriveAbciStateTransitionValidationVersion,
     DriveAbciStateTransitionValidationVersions, DriveAbciValidationConstants,
     DriveAbciValidationVersions,
 };
@@ -8,6 +9,8 @@ use super::{
 /// Drive ABCI validation versions 12, introduced in protocol version 16 with the emergency
 /// switches. Differs from v11 in:
 ///
+/// - Identity credit withdrawal `transform_into_action` 2 charges for resolving the
+///   destination, including on refusal. Only a valid withdrawal pays for signing.
 /// - `validate_emergency_switches`, `Some(0)` rather than `None`: a state transition that a
 ///   paused or switched-off emergency switch gates is refused without a fee, in check tx and
 ///   in a block.
@@ -41,6 +44,12 @@ use super::{
 ///   same for every length up to 65,535 bytes. Past it version 0 counted a fraction of the
 ///   blocks, or none: a transition is held within 16 bits, but a stored document a moderator's
 ///   deletion or restore hashes is not.
+/// - `validate_state_transition_identity_signed`, 3 rather than 2: generation 2's fetch, key
+///   checks, refusals and charges, with the signature verified through the authorization
+///   argument, which is the transition itself in the legacy form. It also charges for hashing
+///   the bytes the signature is checked over, as a double SHA-256 of their whole blocks
+///   (`sha256_block_count`): the signable bytes of a transition in the legacy form, the whole
+///   transaction of one in the split form. A refusal of the check stays without a fee.
 /// - `data_contract_reference_validation`, 1 rather than 0: contract create and update also
 ///   check the leaves of the contract's shared roles (`config.roles`) against state, as they
 ///   check the `refersTo` declarations of its document types.
@@ -88,15 +97,34 @@ use super::{
 ///   it sets the transfer's.
 /// - the batch `token_claim_to_pool_transition_structure_validation`, 1 rather than 0:
 ///   a version 1 claim signs an amount in `1..=i64::MAX`. Version 0 keeps its structure checks.
+/// - `validate_identity_public_keys_limits`, `Some(1)` rather than `Some(0)`: a temporary
+///   classical key, an ECDSA_SECP256K1 or ECDSA_P384 key that may be added only because it has
+///   an expiry, is refused when that expiry is more than
+///   `max_temporary_classical_key_lifetime_ms` after the time of the block that adds it.
+/// - the identity key limits update state validation and transformation, 1 rather than 0: a
+///   temporary classical key, as it will be stored after the update, must have a total budget
+///   of at most `max_temporary_classical_key_budget` and expire at most
+///   `max_temporary_classical_key_lifetime_ms` after the time of its block.
 /// - `validate_minimum_shielded_fee` 1 includes archive storage. The
 ///   `transform_into_action` generations for `unshield` 1, `identity_top_up_from_shielded_pool` 1,
 ///   `shielded_withdrawal` 2 and `shield_from_asset_lock` 3 reserve the same charge.
 ///   `identity_create_from_shielded_pool.state` 2 adds it before capping the fallback penalty.
 ///   DPP's `validate_withdrawal_structure` 2 leaves the net bounds to the fee gate when enabled.
+/// - the private document create from shielded pool `transform_into_action`, 1 rather than 0:
+///   an append to a private type that declares `creationRestrictionMode` 2 (nobody creates,
+///   which a private type may declare from this protocol version) is refused without a fee.
+///   DashPay v4 closes `privateContactRequest` this way.
 pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
     DriveAbciValidationVersions {
         validate_minimum_shielded_fee: 1,
         state_transitions: DriveAbciStateTransitionValidationVersions {
+            identity_credit_withdrawal_state_transition:
+                DriveAbciStateTransitionValidationVersion {
+                    transform_into_action: 2, // changed: charge the TRANSFER key read even on refusal
+                    ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                        .state_transitions
+                        .identity_credit_withdrawal_state_transition
+                },
             unshield_state_transition: DriveAbciStateTransitionValidationVersion {
                 transform_into_action: 1,
                 ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
@@ -109,6 +137,13 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                     ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
                         .state_transitions
                         .identity_top_up_from_shielded_pool_state_transition
+                },
+            private_document_create_from_shielded_pool_state_transition:
+                DriveAbciStateTransitionValidationVersion {
+                    transform_into_action: 1, // refuses an append to a private type closed to new entries
+                    ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                        .state_transitions
+                        .private_document_create_from_shielded_pool_state_transition
                 },
             shielded_withdrawal_state_transition: DriveAbciStateTransitionValidationVersion {
                 transform_into_action: 2,
@@ -129,12 +164,27 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                         .state_transitions
                         .identity_create_from_shielded_pool_state_transition
                 },
+            common_validation_methods: DriveAbciStateTransitionCommonValidationVersions {
+                validate_identity_public_keys_limits: Some(1), // a temporary classical key expires at most 14 days after the block that adds it
+                validate_state_transition_identity_signed: 3, // charges the hash of the signed bytes
+                ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                    .state_transitions
+                    .common_validation_methods
+            },
             identity_update_state_transition: DriveAbciStateTransitionValidationVersion {
                 state: 2,
                 ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
                     .state_transitions
                     .identity_update_state_transition
             },
+            identity_key_limits_update_state_transition:
+                DriveAbciStateTransitionValidationVersion {
+                    state: 1,                 // holds a temporary classical key to its bounds
+                    transform_into_action: 1, // the same: the state validation is the transformation
+                    ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                        .state_transitions
+                        .identity_key_limits_update_state_transition
+                },
             masternode_vote_state_transition: DriveAbciStateTransitionValidationVersion {
                 transform_into_action: 2,
                 ..DRIVE_ABCI_VALIDATION_VERSIONS_V11

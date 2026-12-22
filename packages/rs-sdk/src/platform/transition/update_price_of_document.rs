@@ -1,6 +1,6 @@
 use crate::{Error, Sdk};
 
-use super::broadcast::{wait_after_broadcast, BroadcastStateTransition};
+use super::broadcast::BroadcastStateTransition;
 use super::broadcast_request::TransitionSubmission;
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::Waitable;
@@ -106,15 +106,18 @@ impl<S: Signer<IdentityPublicKey>> UpdatePriceOfDocument<S> for Document {
 
         let (submission, broadcast) =
             TransitionSubmission::submit(&state_transition, sdk, settings).await?;
-        wait_after_broadcast(
-            broadcast,
-            submission.wait_for_document(
+        submission
+            .wait_after_broadcast(
                 sdk,
                 settings,
-                StateTransitionProofGuarantee::AffectedState,
-            ),
-        )
-        .await
+                broadcast,
+                submission.wait_for_document(
+                    sdk,
+                    settings,
+                    StateTransitionProofGuarantee::AffectedState,
+                ),
+            )
+            .await
     }
 }
 

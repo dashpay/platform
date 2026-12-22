@@ -32,7 +32,7 @@ The JavaScript flow is shown in
 
 **How much to lock.** Creating an identity costs more than its minimum balance, because
 every key is stored and post-quantum keys are large. For the six keys of a protocol version
-16 identity the least an asset lock can hold is 514,611 duffs (about 0.0051 DASH). The
+16 identity the least an asset lock can hold is 601,351 duffs (about 0.0060 DASH). The
 Swift and Kotlin SDKs give the figure for the network they are connected to
 (`newIdentityFundingMinimumCredits` in Swift, `fundingMinimumCredits` on the Kotlin key
 set); ask for it instead of building in a number. It is in credits, and the registration
@@ -44,8 +44,9 @@ identity can pay for its name and its profile: the remainder is its balance.
 - At protocol version 15, classical secp256k1 keys: four for the identity itself, and the
   reference wallets add the DashPay pair (`ENCRYPTION` and `DECRYPTION`) that
   [contact requests](contacts.md) use.
-- At protocol version 16, six post-quantum keys: four for the identity itself and two for
-  key exchanges. A new identity can no longer register a classical master key, and the
+- At protocol version 16, six keys: four post-quantum keys for the identity itself and two
+  for key exchanges, a post-quantum key exchanges are written to and a small classical key
+  (`ECDSA_P384`) that signs them. A new identity can no longer register a classical master key, and the
   wallets leave the DashPay pair out.
 
 The Swift and Kotlin SDKs read the network's version and return the set it takes. The

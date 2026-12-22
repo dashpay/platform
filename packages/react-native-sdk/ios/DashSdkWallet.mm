@@ -107,9 +107,9 @@ RCT_EXPORT_MODULE(DashSdkWallet)
   [_impl walletTxos:managerId walletId:walletId resolve:resolve reject:reject];
 }
 
-- (void)storedTransactions:(NSString *)managerId txids:(NSArray *)txids resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+- (void)storedTransactions:(NSString *)managerId walletId:(NSString *)walletId txids:(NSArray *)txids resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
-  [_impl storedTransactions:managerId txids:txids resolve:resolve reject:reject];
+  [_impl storedTransactions:managerId walletId:walletId txids:txids resolve:resolve reject:reject];
 }
 
 - (void)walletIdentityKeys:(NSString *)managerId walletId:(NSString *)walletId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject

@@ -74,11 +74,15 @@ fn entries(count: u8, size: u32) -> Vec<BinaryData> {
 }
 
 fn fee(entries: &[BinaryData]) -> u64 {
+    fee_at(entries, PlatformVersion::latest())
+}
+
+fn fee_at(entries: &[BinaryData], platform_version: &PlatformVersion) -> u64 {
     compute_private_document_create_from_shielded_pool_fee(
         BUNDLE_ACTIONS,
         entries.len(),
         entries.first().map(|e| e.len() as u32).unwrap_or(0),
-        PlatformVersion::latest(),
+        platform_version,
     )
     .expect("fee")
 }
@@ -141,6 +145,23 @@ fn proven_transition_in(
     bucket: Option<u16>,
     entries: Vec<BinaryData>,
 ) -> (StateTransition, [u8; 32]) {
+    proven_transition_at(
+        data_contract_id,
+        document_type_name,
+        bucket,
+        entries,
+        PlatformVersion::latest(),
+    )
+}
+
+/// [`proven_transition_in`], paying the fee `platform_version` charges.
+fn proven_transition_at(
+    data_contract_id: Identifier,
+    document_type_name: &str,
+    bucket: Option<u16>,
+    entries: Vec<BinaryData>,
+    platform_version: &PlatformVersion,
+) -> (StateTransition, [u8; 32]) {
     let fee = PoolSpend::Document {
         name: document_type_name,
         bucket,
@@ -148,10 +169,10 @@ fn proven_transition_in(
     }
     .quote(
         BUNDLE_ACTIONS,
-        fee(&entries),
+        fee_at(&entries, platform_version),
         SpendAmount::Net(0),
         StateTransitionForm::Legacy,
-        PlatformVersion::latest(),
+        platform_version,
     )
     .unwrap()
     .fee;
@@ -561,13 +582,13 @@ fn should_refuse_a_short_private_key_exchange() {
     );
 }
 
-/// DashPay's `privateContactRequest` (DashPay v3, which a chain born at protocol version 15
-/// registers at genesis) takes entries: its store exists, and a transition appending two
-/// 589-byte entries to it executes and leaves them in the store.
+/// DashPay's `privateContactRequest` is a private type of 589-byte entries. At protocol
+/// version 15, whose DashPay is v3, a transition appending entries to it executes and leaves
+/// them in the store.
 #[test]
-fn should_append_private_contact_requests_to_dashpay() {
-    let platform_version = PlatformVersion::latest();
-    let platform = setup_platform();
+fn should_append_private_contact_requests_to_dashpay_at_protocol_version_15() {
+    let platform_version = PlatformVersion::get(15).expect("protocol version 15");
+    let platform = setup_platform_at_protocol_version(15);
     let dashpay = load_system_data_contract(SystemDataContract::Dashpay, platform_version)
         .expect("DashPay v3");
     let private_contact_request = dashpay
@@ -580,7 +601,13 @@ fn should_append_private_contact_requests_to_dashpay() {
     assert_eq!(entry_size, 589);
 
     let entries = entries(2, entry_size);
-    let (st, anchor) = proven_transition(dashpay.id(), "privateContactRequest", entries.clone());
+    let (st, anchor) = proven_transition_at(
+        dashpay.id(),
+        "privateContactRequest",
+        None,
+        entries.clone(),
+        platform_version,
+    );
     seed_pool(&platform, &anchor);
     let platform_state = platform.state.load();
     let (fee_results, _) = process_state_transitions(
@@ -595,7 +622,7 @@ fn should_append_private_contact_requests_to_dashpay() {
     );
     assert_eq!(
         fee_results[0].total_base_fee(),
-        fee(&entries) + fee_results[0].archive_fee
+        fee_at(&entries, platform_version) + fee_results[0].archive_fee
     );
 
     let page = platform
@@ -620,6 +647,51 @@ fn should_append_private_contact_requests_to_dashpay() {
             .map(|entry| entry.to_vec())
             .collect::<Vec<_>>()
     );
+}
+
+/// From protocol version 16 DashPay v4 keeps `privateContactRequest` for the entries already
+/// in its store and takes no new one (`creationRestrictionMode` 2): the same append, valid
+/// in every other respect, is refused without a fee and the store stays empty. A contact
+/// request is a `privateContactRequestV2` from then on.
+#[test]
+fn should_refuse_a_private_contact_request_to_dashpay_from_protocol_version_16() {
+    let platform_version = PlatformVersion::latest();
+    let platform = setup_platform();
+    let dashpay = load_system_data_contract(SystemDataContract::Dashpay, platform_version)
+        .expect("DashPay v4");
+    let private_contact_request = dashpay
+        .document_type_for_name("privateContactRequest")
+        .expect("the privateContactRequest type");
+    let entry_size = private_contact_request
+        .private_document()
+        .expect("privateContactRequest is private")
+        .entry_size();
+    assert_eq!(entry_size, 589);
+
+    let (st, anchor) = proven_transition(
+        dashpay.id(),
+        "privateContactRequest",
+        entries(2, entry_size),
+    );
+    seed_pool(&platform, &anchor);
+    assert_matches!(
+        single_unpaid_error(&platform, st),
+        ConsensusError::BasicError(BasicError::DocumentCreationNotAllowedError(error))
+            if error.to_string().contains("privateContactRequest")
+    );
+
+    let page = platform
+        .drive
+        .fetch_private_document_entries(
+            dashpay.id().to_buffer(),
+            private_contact_request,
+            0,
+            0,
+            None,
+            platform_version,
+        )
+        .expect("expected to read DashPay's store");
+    assert_eq!(page.total_count, 0);
 }
 
 /// DashPay v4's `privateContactRequestV2` (registered at genesis from protocol version 16)
