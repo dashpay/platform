@@ -37,13 +37,25 @@ import org.dashfoundation.dashsdk.wallet.trackedAssetLocksSnapshot
  * returns as JSON text resolves as that text, unchanged and unparsed:
  * parsing it into React Native's values would turn 64-bit numbers into
  * doubles.
+ *
+ * Event subscriptions are the module's one state ([PlatformSubscriptions]):
+ * their events go out through the module's own [EventGate].
  */
 class DashSdkPlatformModule(reactContext: ReactApplicationContext) : NativeDashSdkPlatformSpec(reactContext) {
 
     private val calls = ModuleCalls(reactContext)
 
-    /** Cancels the calls in flight, whose promises reject. It starts nothing per manager. */
+    private val events = calls.eventGate { emitOnEvent(it) }
+
+    private val subscriptions = PlatformSubscriptions(events::emit, calls::logFailure)
+
+    /**
+     * Stops events first (see [EventGate]), then cancels every event
+     * subscription, then the calls in flight, whose promises reject.
+     */
     override fun invalidate() {
+        events.close()
+        subscriptions.close()
         calls.close()
         super.invalidate()
     }
@@ -443,5 +455,41 @@ class DashSdkPlatformModule(reactContext: ReactApplicationContext) : NativeDashS
 
     companion object {
         const val NAME = NativeDashSdkPlatformSpec.NAME
+    }
+
+    // ── Event subscriptions ────────────────────────────────────────────
+
+    /**
+     * `Sdk.subscribeToEvents(filters, fromBlockHeight, config)` on the
+     * manager's SDK, collected by [PlatformSubscriptions]: resolves the first
+     * resume height once it is open.
+     */
+    override fun subscribeToEvents(
+        managerId: String?,
+        subscriptionId: String?,
+        filters: ReadableArray?,
+        options: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        Marshal.present(managerId, "managerId")
+        val id = Marshal.present(subscriptionId, "subscriptionId")
+        val request = SubscriptionArgs.request(filters, options)
+        val entry = entry(managerId)
+        subscriptions.open(
+            id = id,
+            managerId = entry.id,
+            onManagerClose = entry::onClose,
+            subscription = entry.sdk.subscribeToEvents(request.filters, request.fromBlockHeight, request.config).asSource(),
+        )
+    }
+
+    /** JavaScript took the subscription's last event. No promise: an id that names none is ignored. */
+    override fun acknowledgeSubscriptionEvent(subscriptionId: String?) {
+        subscriptionId?.let(subscriptions::acknowledge)
+    }
+
+    /** `EventSubscription.cancel()`: `remove()` in JavaScript. Ignored for an id that names none. */
+    override fun cancelSubscription(subscriptionId: String?) {
+        subscriptionId?.let { subscriptions.cancel(it, PlatformSubscriptions.REMOVED) }
     }
 }

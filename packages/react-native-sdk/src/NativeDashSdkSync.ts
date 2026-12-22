@@ -160,6 +160,14 @@ export interface Spec extends TurboModule {
   lastPlatformAddressSyncUnixSeconds(managerId: string): Promise<string>;
   lastPlatformAddressSyncEvent(managerId: string): Promise<NativePlatformAddressSyncEvent | null>;
 
+  // State transition watch
+  isStateTransitionWatchRunning(managerId: string): Promise<boolean>;
+  isStateTransitionWatchStreaming(managerId: string): Promise<boolean>;
+  // `enabled` is nullable only so native can refuse what is not a boolean,
+  // as it does for required numbers.
+  setStreamPlatformAddresses(managerId: string, enabled: boolean | null): Promise<void>;
+  streamsPlatformAddresses(managerId: string): Promise<boolean>;
+
   // DashPay sync status
   isDashPaySyncRunning(managerId: string): Promise<boolean>;
   isDashPaySyncing(managerId: string): Promise<boolean>;

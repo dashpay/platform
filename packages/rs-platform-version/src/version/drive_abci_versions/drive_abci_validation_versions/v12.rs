@@ -108,6 +108,10 @@ use super::{
 ///   `shielded_withdrawal` 2 and `shield_from_asset_lock` 3 reserve the same charge.
 ///   `identity_create_from_shielded_pool.state` 2 adds it before capping the fallback penalty.
 ///   DPP's `validate_withdrawal_structure` 2 leaves the net bounds to the fee gate when enabled.
+/// - the private document create from shielded pool `transform_into_action`, 1 rather than 0:
+///   an append to a private type that declares `creationRestrictionMode` 2 (nobody creates,
+///   which a private type may declare from this protocol version) is refused without a fee.
+///   DashPay v4 closes `privateContactRequest` this way.
 pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
     DriveAbciValidationVersions {
         validate_minimum_shielded_fee: 1,
@@ -124,6 +128,13 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                     ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
                         .state_transitions
                         .identity_top_up_from_shielded_pool_state_transition
+                },
+            private_document_create_from_shielded_pool_state_transition:
+                DriveAbciStateTransitionValidationVersion {
+                    transform_into_action: 1, // refuses an append to a private type closed to new entries
+                    ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                        .state_transitions
+                        .private_document_create_from_shielded_pool_state_transition
                 },
             shielded_withdrawal_state_transition: DriveAbciStateTransitionValidationVersion {
                 transform_into_action: 2,

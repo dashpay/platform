@@ -726,9 +726,10 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       holds, byte for byte, or none. A create that carries one, and a replace that adds
 ///       or changes one, is refused (10422). An address already published stays until its
 ///       owner removes it.
-///     - `corePaymentAddress`, `shieldedAddress` and every other document type, the 589-byte
-///       `privateContactRequest` included, are as v3 has them. The contract has no data
-///       trigger, as from protocol version 15.
+///     - `corePaymentAddress`, `shieldedAddress` and every other document type are as v3 has
+///       them, but that `contactRequest` and the 589-byte `privateContactRequest` take no new
+///       document or entry (note 26). The contract has no data trigger, as from protocol
+///       version 15.
 ///     - No fee number changes. The rule reads the stored profile a replace has fetched
 ///       already, so it adds no state read.
 ///
@@ -828,7 +829,18 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     addresses in place of an extended public key. The upgrade creates its 256 stores, as a
 ///     contract update adding a private type does. Where an entry is appended and which address
 ///     a payer uses are client rules; the chain stores the entries without reading them.
-///     - The 589-byte `privateContactRequest` of protocol version 15 is as v3 has it.
+///     - It is the only contact request that can be created from this version. DashPay v4
+///       declares `creationRestrictionMode` 2 (nobody creates) on the public `contactRequest`
+///       and on the 589-byte `privateContactRequest` of protocol version 15: a public request
+///       names both identities on chain, and both types exchange keys over secp256k1 alone.
+///       Their properties, indices and stores are as v3 has them, so every request sent before
+///       the upgrade still reads, proves and decrypts. A `contactRequest` create is refused
+///       as any create of a type nobody creates is (10416, document create structure). A
+///       private type may declare the keyword from this version, as 0 or 2
+///       (`parse_private_document` 1; 1, the contract owner alone, is refused at
+///       registration), and the private document create from shielded pool
+///       `transform_into_action` 1 refuses an append to a type declaring 2, with 10416 and
+///       without a fee, as every refusal of that transition is.
 ///     - No fee number changes: an append pays the ordinary private entry fee for its size.
 ///
 /// 27. **Private document types in buckets**: a private document type may spread its entries
@@ -1034,12 +1046,18 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     `Some(0)` (`DRIVE_VERIFY_METHOD_VERSIONS_V5`, `None` in every earlier table) reads the
 ///     state a state transition's keys held at the block before the one that executed it, for
 ///     every kind whose proof names keys that can be listed: the balances a credit transfer, a
-///     top-up and a credit withdrawal move; for a batch of one document or token item each key
-///     the item names; and as entries, each key a value or absent, for every other kind. The
+///     top-up and a credit withdrawal move; for a batch of document and token items each key
+///     each item names; and as entries, each key a value or absent, for every other kind. The
 ///     credit balance of the transition's owner is reported beside them when the proof carries
-///     it. Not read: a batch of several items. A node proves the state before a block for the
-///     kinds the generation of the block's protocol version reads, so a node at protocol
-///     version 15 or earlier proves none, and a client reads none from it.
+///     it. A node proves the state before a block for the kinds the generation of the block's
+///     protocol version reads, so a node at protocol version 15 or earlier proves none, and a
+///     client reads none from it.
+///     - A batch of several items is read in the shape its proof after the block is read in,
+///       one result per item (`VerifiedBatchFinalState`), from the proof the merged prover
+///       (`prove_batch_state_transition`, note 34) makes of the same query a block earlier.
+///       A key several items name is read once, as the block before left it. While
+///       `max_transitions_in_documents_batch` is 1 no such batch executes and no node proves
+///       one, so this part stays inactive with the rest of multi-item execution.
 ///
 /// 37. **An identity's proof names its keys**. Not consensus: it selects what a node proves
 ///     for a client. `prove_state_transition` 2 (`DRIVE_VERSION_V11`) proves a state transition
@@ -1053,10 +1071,22 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     (`VerifiedPartialIdentityWithShieldedNullifiers`). A client reads either layout by the
 ///     producer's generation, and with the named keys the state before these kinds is read
 ///     too (note 36).
+///
+/// 38. **A token's schedule after a claim**. Not consensus: it selects how a client verifies
+///     and a node reads a token's pre-programmed distributions. A token's pre-programmed
+///     subtree holds one tree per release time, under its 8 big-endian bytes, and beside them
+///     the tree of each recipient's last claim, under the 1-byte key
+///     `TOKEN_PRE_PROGRAMMED_DISTRIBUTIONS_FOR_IDENTITIES_LAST_CLAIM_KEY`. The query the node
+///     proves ranges over the whole subtree, so once a recipient has claimed it also returns
+///     the last claims, and generation 0 of the verifier and of the unproved read refused them
+///     as a time key that is not 8 bytes. `verify_token_pre_programmed_distributions` 1
+///     (`DRIVE_VERIFY_METHOD_VERSIONS_V5`) and `fetch.pre_programmed_distributions` 1
+///     (`DRIVE_VERSION_V11`) leave out the items whose path is exactly that tree. The query is
+///     unchanged, so a node of any version proves what this verifier reads.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5,
-    drive: DRIVE_VERSION_V11, // changed: epoch query bounds and keyed storage updates (note 33), create_initial_state_structure 5 creates the archive fee pool, generation 1 epoch readers skip root items and include archive shares in totals; create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20); document_replace_transition 1 and document_update_price_transition 2 write in the document owner's name, and document_from_replace_transition_action 2 records the editor (note 28)
+    drive: DRIVE_VERSION_V11, // changed: epoch query bounds and keyed storage updates (note 33), create_initial_state_structure 5 creates the archive fee pool, generation 1 epoch readers skip root items and include archive shares in totals; create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20); document_replace_transition 1 and document_update_price_transition 2 write in the document owner's name, and document_from_replace_transition_action 2 records the editor (note 28); verify_token_pre_programmed_distributions 1 and fetch pre_programmed_distributions 1 leave a token's last claims out of its schedule (note 38)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: add_distribute_block_fees_into_pools_operations 2 collects archive fees, add_process_epoch_change_operations 1 spreads them with add_distribute_archive_fee_to_epochs_operations Some(0), add_epoch_pool_to_proposers_payout_operations 2 widens payout products and add_distribute_fees_from_oldest_unpaid_epoch_pool_to_proposers_operations 2 records archive totals in finalized epochs. validate_fees_of_event (2) and execute_event (3) check and collect the archive fee (note 32). decode_raw_state_transitions 2 selects the wire limit by type (note 9), evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19)
         // With archive pricing, validate_minimum_shielded_fee 1 and the transform_into_action

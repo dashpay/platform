@@ -300,8 +300,7 @@ impl IdentityWallet {
         }
         let select_key = || async {
             let identity = {
-                let manager = self.core.wallet_manager.read().await;
-                let info = self.current_wallet_info(&manager)?;
+                let info = self.core.ledger().read().await?;
                 info.identity_manager
                     .identity(submitting_identity_id)
                     .map(|managed| managed.identity.clone())

@@ -1,6 +1,7 @@
 //! The main PlatformWallet struct combining core, identity (+DashPay), and platform sub-wallets.
 
 use crate::WalletResult;
+mod account_address_top_up;
 #[cfg(feature = "shielded")]
 mod binding;
 #[cfg(feature = "shielded")]
@@ -24,6 +25,8 @@ use key_wallet::wallet::Wallet;
 #[cfg(feature = "shielded")]
 use key_wallet::PlatformP2PKHAddress;
 use key_wallet_manager::WalletManager;
+
+use super::ledger::WalletLedger;
 use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use super::asset_lock::manager::AssetLockManager;
@@ -55,6 +58,7 @@ use crate::changeset::{
     ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
 use crate::error::PlatformWalletError;
+use crate::outbox::crash_point::Stage;
 use crate::outbox::record::Gate;
 use crate::outbox::Outbox;
 #[cfg(feature = "shielded")]
@@ -635,7 +639,12 @@ impl PlatformWallet {
 
     /// Get a reference to the shared wallet manager lock.
     pub fn wallet_manager(&self) -> &Arc<RwLock<WalletManager<PlatformWalletInfo>>> {
-        &self.core().wallet_manager
+        self.ledger().registry()
+    }
+
+    /// The owner of this registration's state: the one way wallet code reads or changes it.
+    pub(crate) fn ledger(&self) -> &Arc<WalletLedger> {
+        self.core().ledger()
     }
 
     /// Get the lock-free balance for UI reads.
@@ -854,7 +863,7 @@ impl PlatformWallet {
         self.settle_earlier_operations(Some(&top_up_intent_key(identity_id)), &[])
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
-        self.settle_pending_operations().await;
+        self.settle_open_operations().await;
         let topped_up = self
             .top_up_identity_with(
                 identity_id,
@@ -1030,6 +1039,7 @@ impl PlatformWallet {
             metadata,
             operation,
         } = send(signed).await?;
+        self.outbox().reached(Stage::OutcomeKnown);
         let lifecycle = self.core().generation_payment_guard().await;
         if !self.core().is_current_generation().await {
             // Removed while the result was awaited: its state and the top-up's record went with
@@ -1238,7 +1248,11 @@ impl PlatformWallet {
         sync_fault: Arc<std::sync::atomic::AtomicBool>,
         durable_cursors: crate::changeset::DurableCursors,
     ) -> Self {
-        let persister = WalletPersister::new(core.wallet_id(), persister);
+        let persister = WalletPersister::for_registration(
+            core.wallet_id(),
+            persister,
+            Arc::clone(core.generation()),
+        );
         let headers: Arc<dyn BlockHeaderSource> = core.broadcaster.clone();
         let locator = Arc::new(DapiSpvLocator::new(Arc::clone(&core.sdk), headers));
         let core = Arc::new(core);
@@ -1407,13 +1421,12 @@ impl PlatformWallet {
             .unwrap_or_default();
 
         {
-            let mut wm = self.wallet_manager().write().await;
-            if !self.platform().is_registered(&wm) {
-                return Err(crate::wallet::ApplyError::WalletNotFound(self.wallet_id()));
-            }
-            let (wallet, info) = wm
-                .get_wallet_mut_and_info_mut(&self.wallet_id())
-                .ok_or(crate::wallet::ApplyError::WalletNotFound(self.wallet_id()))?;
+            let mut state = self
+                .ledger()
+                .write()
+                .await
+                .map_err(|_| crate::wallet::ApplyError::WalletNotFound(self.wallet_id()))?;
+            let (wallet, info) = state.wallet_mut_and_info_mut();
             info.apply_changeset(wallet, changeset)?;
         }
 
@@ -1720,9 +1733,8 @@ fn associated_payment_commitments(
 #[cfg(feature = "shielded")]
 struct PrivatePaymentRestore {
     coordinator: Arc<NetworkShieldedCoordinator>,
-    wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    ledger: Arc<WalletLedger>,
     persister: WalletPersister,
-    generation: Arc<WalletGeneration>,
     restores: Arc<std::sync::Mutex<PrivatePaymentRestores>>,
     wallet_id: WalletId,
     network: dashcore::Network,
@@ -1863,12 +1875,7 @@ impl PrivatePaymentRestore {
                 self.network
             )));
         }
-        let current = {
-            let wm = self.wallet_manager.read().await;
-            wm.get_wallet_info(&self.wallet_id)
-                .is_some_and(|info| Arc::ptr_eq(&info.generation, &self.generation))
-        };
-        if !current {
+        if !self.ledger.is_current().await {
             return Err(PlatformWalletError::WalletNotFound(hex::encode(
                 self.wallet_id,
             )));
@@ -1888,10 +1895,8 @@ impl PrivatePaymentRestore {
             read_private_payment_journal(&mut *store, &self.persister, self.wallet_id, dashpay_id)?
         };
         let (restored, settled) = restore_journaled_private_payments(
-            &self.wallet_manager,
-            &self.generation,
+            &self.ledger,
             &self.persister,
-            self.wallet_id,
             &payments,
             journal_authoritative,
         )

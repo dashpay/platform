@@ -196,8 +196,7 @@ impl IdentityWallet {
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
         {
-            let wm = self.core.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
+            let info = self.core.ledger().read().await.map_err(|_| {
                 crate::error::PlatformWalletError::WalletNotFound(
                     "Wallet info not found in wallet manager".to_string(),
                 )
@@ -217,8 +216,10 @@ impl IdentityWallet {
         let attempts = SigningAttempts::new(signer);
         let select_signing_key = || async {
             let identity = {
-                let wm = self.core.wallet_manager.read().await;
-                self.current_wallet_info(&wm)?
+                self.core
+                    .ledger()
+                    .read()
+                    .await?
                     .identity_manager
                     .identity(identity_id)
                     .map(|managed| managed.identity.clone())
@@ -295,11 +296,10 @@ impl IdentityWallet {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .ok();
-        let mut wm = self.core.wallet_manager.write().await;
-        let Some(managed) = wm
-            .get_wallet_info_mut(&self.core.wallet_id)
-            .and_then(|info| info.identity_manager.managed_identity_mut(identity_id))
-        else {
+        let Ok(mut info) = self.core.ledger().write().await else {
+            return;
+        };
+        let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) else {
             return;
         };
         if registration.joins_contest() {
@@ -381,8 +381,7 @@ impl IdentityWallet {
 
         let added;
         {
-            let mut wm = self.core.wallet_manager.write().await;
-            let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) else {
+            let Ok(mut info) = self.core.ledger().write().await else {
                 return Ok(0);
             };
             let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) else {
@@ -416,8 +415,7 @@ impl IdentityWallet {
         let labels: Vec<String> = contests.keys().cloned().collect();
 
         {
-            let mut wm = self.core.wallet_manager.write().await;
-            if let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) {
+            if let Ok(mut info) = self.core.ledger().write().await {
                 if let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) {
                     managed.set_contested_dpns_names(labels.clone(), &self.persister);
                 }
