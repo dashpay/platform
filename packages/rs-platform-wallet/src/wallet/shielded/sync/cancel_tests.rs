@@ -400,6 +400,50 @@ async fn should_report_an_inconsistent_tree_proved_by_a_cancelled_prefix() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// A later pass may not report the tree, so a store failure must not replace the verdict.
+#[tokio::test]
+async fn should_report_an_inconsistent_tree_when_the_spend_scan_height_is_not_kept() {
+    use crate::wallet::shielded::token_pool::TokenPoolConnection;
+
+    let path = temp_tree_path("inconsistent_spend_floor_fails");
+    let mut seeded = fixtures::open_store(&path);
+    seeded.set_tree_sync_height(1_000).unwrap();
+    for note in batch(0, 5, 5).notes {
+        let cmx: [u8; 32] = note.cmx.as_slice().try_into().unwrap();
+        seeded.append_commitment(&cmx, true).unwrap();
+    }
+    seeded
+        .with_token_pool_conn(|conn| {
+            conn.execute("DROP TABLE shielded_token_pool_sweep", [])
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    let store = Arc::new(RwLock::new(seeded));
+
+    let result = sync_notes_from_stream(
+        &store,
+        &StoreEpoch::default().watch(),
+        &one_subwallet(),
+        None,
+        &CancellationToken::new(),
+        |_, _| futures::stream::iter(vec![Ok(batch(0, 4, 4))]),
+    )
+    .await;
+
+    assert!(
+        matches!(
+            result,
+            Err(PlatformWalletError::ShieldedTreeInconsistent {
+                local_leaf_count: 5,
+                chain_leaf_count: 4,
+            })
+        ),
+        "the store failure hid the verdict, got {result:?}"
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
 /// Runs a pass over `batches` and then, before the stop lands, renames the
 /// tree's shard table away, so every later tree-size read fails.
 async fn cancel_after_breaking_the_tree(

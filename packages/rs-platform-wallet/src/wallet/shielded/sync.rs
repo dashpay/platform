@@ -673,21 +673,30 @@ where
     // Notes and spends sit at positions the chain proves, so they are saved whatever the local
     // tree holds. A note the inconsistent tree misplaces cannot be spent before a resync: a spend
     // takes a witness only when its root is an anchor Platform recorded.
-    let inconsistent = check_tree_size(
-        leaves_committed,
-        tree_height,
-        chain_leaf_count,
-        response_height,
-    )
-    .err();
+    let tree_verdict = || {
+        check_tree_size(
+            leaves_committed,
+            tree_height,
+            chain_leaf_count,
+            response_height,
+        )
+        .err()
+    };
+    let inconsistent = tree_verdict();
+    // Later passes may not report the tree, so a store failure must not replace the verdict.
+    let store_failed = |e: S::Error| match tree_verdict() {
+        Some(verdict) => {
+            warn!(error = %e, "the store failed while saving a pass over an inconsistent tree");
+            verdict
+        }
+        None => PlatformWalletError::shielded_store(e),
+    };
     if inconsistent.is_none() {
         checkpoint_tree_at(&mut *store, leaves_committed)?;
     }
 
     if let (Some(height), false) = (highest_batch_height, scanned_actions.is_empty()) {
-        store
-            .note_spend_scan_height(height)
-            .map_err(PlatformWalletError::shielded_store)?;
+        store.note_spend_scan_height(height).map_err(store_failed)?;
     }
 
     let spent_elsewhere =
@@ -715,12 +724,8 @@ where
                 "Note DECRYPTED"
             );
             let note_data = serialize_note(&d.note);
-            let is_spent = store
-                .is_note_spent(*id, &nullifier)
-                .map_err(PlatformWalletError::shielded_store)?;
-            let held = store
-                .get_note(*id, &nullifier)
-                .map_err(PlatformWalletError::shielded_store)?;
+            let is_spent = store.is_note_spent(*id, &nullifier).map_err(store_failed)?;
+            let held = store.get_note(*id, &nullifier).map_err(store_failed)?;
             let shielded_note = super::store::ShieldedNote {
                 note_data,
                 position: d.position,
@@ -734,9 +739,7 @@ where
                 is_spent,
                 value,
             };
-            store
-                .save_note(*id, &shielded_note)
-                .map_err(PlatformWalletError::shielded_store)?;
+            store.save_note(*id, &shielded_note).map_err(store_failed)?;
             if let Some(memo) = non_zero_memo(&d.memo) {
                 received_memos.entry(*id).or_default().insert(d.cmx, memo);
             }
@@ -759,7 +762,7 @@ where
             };
             let newly = store
                 .record_outgoing_note(*id, &outgoing_note)
-                .map_err(PlatformWalletError::shielded_store)?;
+                .map_err(store_failed)?;
             if newly {
                 debug!(
                     wallet_id = %hex::encode(id.wallet_id),
@@ -786,7 +789,7 @@ where
         scanned_actions.iter().map(|action| &action.nullifier),
         &mut changeset,
     )
-    .map_err(PlatformWalletError::shielded_store)?;
+    .map_err(store_failed)?;
 
     fail_spends_spent_elsewhere(
         &mut *store,
