@@ -6,7 +6,7 @@ use dpp::identity::core_script::CoreScript;
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey};
 
-use crate::platform::transition::broadcast::BroadcastStateTransition;
+use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::transition::validation::ensure_valid_state_transition_structure;
 use crate::{Error, Sdk};
@@ -100,7 +100,7 @@ impl WithdrawFromIdentity for Identity {
         signer: S,
         settings: Option<PutSettings>,
     ) -> Result<u64, Error> {
-        self.withdraw_with_metadata(
+        self.withdraw_with_wait_result(
             sdk,
             address,
             amount,
@@ -110,7 +110,7 @@ impl WithdrawFromIdentity for Identity {
             settings,
         )
         .await
-        .map(|(balance, _)| balance)
+        .map(|waited| waited.value)
     }
 }
 
@@ -127,6 +127,53 @@ impl WithdrawFromIdentityWithMetadata for Identity {
         signer: S,
         settings: Option<PutSettings>,
     ) -> Result<(u64, ResponseMetadata), Error> {
+        self.withdraw_with_wait_result(
+            sdk,
+            address,
+            amount,
+            core_fee_per_byte,
+            signing_withdrawal_key_to_use,
+            signer,
+            settings,
+        )
+        .await
+        .map(|waited| (waited.value, waited.metadata))
+    }
+}
+
+/// The [`WithdrawFromIdentity`] write that returns the identity's balance with what its wait
+/// established. The `_with_metadata` form shares it.
+#[async_trait::async_trait]
+pub trait WithdrawFromIdentityWithWaitResult {
+    /// [`WithdrawFromIdentity::withdraw`] that returns the identity's balance after the
+    /// withdrawal with the guarantee, the metadata, the receipt and the state before the
+    /// transition's block.
+    #[allow(clippy::too_many_arguments)]
+    async fn withdraw_with_wait_result<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        address: Option<Address>,
+        amount: u64,
+        core_fee_per_byte: Option<u32>,
+        signing_withdrawal_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<u64>, Error>;
+}
+
+#[async_trait::async_trait]
+impl WithdrawFromIdentityWithWaitResult for Identity {
+    #[allow(clippy::too_many_arguments)]
+    async fn withdraw_with_wait_result<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        address: Option<Address>,
+        amount: u64,
+        core_fee_per_byte: Option<u32>,
+        signing_withdrawal_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<u64>, Error> {
         let script = address.map(|address| CoreScript::new(address.script_pubkey()));
         let user_fee_increase = settings.and_then(|settings| settings.user_fee_increase);
         let state_transition = sdk
@@ -151,19 +198,18 @@ impl WithdrawFromIdentityWithMetadata for Identity {
             })
             .await?;
 
-        let (result, metadata) = state_transition
-            .broadcast_and_wait_for_affected_state_with_metadata(sdk, settings)
+        let waited = state_transition
+            .broadcast_and_wait_for_affected_state_with_wait_result(sdk, settings)
             .await?;
 
-        match result {
-            StateTransitionProofResult::VerifiedPartialIdentity(identity) => identity
-                .balance
-                .ok_or(Error::Generic(
+        waited.try_map(|result| match result {
+            StateTransitionProofResult::VerifiedPartialIdentity(identity) => {
+                identity.balance.ok_or(Error::Generic(
                     "expected an identity balance after withdrawal".to_string(),
                 ))
-                .map(|balance| (balance, metadata)),
+            }
             _ => Err(Error::Generic("proved a non identity".to_string())),
-        }
+        })
     }
 }
 

@@ -15,7 +15,7 @@ use dpp::state_transition::data_contract_create_transition::methods::DataContrac
 use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
 use dpp::state_transition::StateTransition;
 
-use super::broadcast::BroadcastStateTransition;
+use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::Waitable;
 
@@ -108,12 +108,47 @@ impl<S: Signer<IdentityPublicKey>> PutContract<S> for DataContract {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<DataContract, Error> {
+        self.put_to_platform_and_wait_for_response_with_wait_result(
+            sdk,
+            identity_public_key,
+            signer,
+            settings,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+}
+
+/// The [`PutContract`] write that returns the stored contract with what its wait established.
+#[async_trait::async_trait]
+pub trait PutContractWithWaitResult<S: Signer<IdentityPublicKey>>: Waitable {
+    /// [`PutContract::put_to_platform_and_wait_for_response`] that returns the contract with the
+    /// guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    async fn put_to_platform_and_wait_for_response_with_wait_result(
+        &self,
+        sdk: &Sdk,
+        identity_public_key: IdentityPublicKey,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<DataContract>, Error>;
+}
+
+#[async_trait::async_trait]
+impl<S: Signer<IdentityPublicKey>> PutContractWithWaitResult<S> for DataContract {
+    async fn put_to_platform_and_wait_for_response_with_wait_result(
+        &self,
+        sdk: &Sdk,
+        identity_public_key: IdentityPublicKey,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<DataContract>, Error> {
         let state_transition =
             prepare_contract_state_transition(self, sdk, identity_public_key, signer, settings)
                 .await?;
 
         state_transition
-            .broadcast_and_wait_for_affected_state(sdk, settings)
+            .broadcast_and_wait_for_affected_state_with_wait_result(sdk, settings)
             .await
     }
 }
@@ -162,8 +197,13 @@ async fn prepare_contract_state_transition<S: Signer<IdentityPublicKey>>(
 #[cfg(all(test, feature = "mocks"))]
 mod submission_tests {
     use super::*;
-    use crate::sdk::put_test_support::PutFixture;
+    use crate::sdk::put_test_support::{
+        assert_answered_wait, expect_executed, verify_receipts_of_test_quorum, PutFixture,
+    };
     use dapi_grpc::tonic::Status;
+    use dpp::state_transition::proof_result::{
+        StateTransitionProofOutcome, StateTransitionProofResult,
+    };
 
     #[tokio::test]
     async fn should_wait_for_original_signed_transition_after_ambiguous_submission() {
@@ -229,6 +269,87 @@ mod submission_tests {
             .await
             .map(|_| ());
         fixture.assert_calls(&requests, 0, result).await;
+    }
+
+    /// A fixture whose create of its contract is answered as a node that executed it answers
+    /// ([`expect_executed`]), carrying the state before the block when `with_state_before`.
+    async fn answered_create(with_state_before: bool) -> PutFixture {
+        let mut fixture = PutFixture::new().await;
+        let prepared = prepare_contract_state_transition(
+            &fixture.contract,
+            &fixture.sdk,
+            fixture.key.clone(),
+            &fixture.signer,
+            PutFixture::settings(),
+        )
+        .await
+        .expect("the create is prepared");
+        // A fresh nonce cache, so that the put prepares the same bytes again
+        fixture.sdk = PutFixture::new().await.sdk;
+        verify_receipts_of_test_quorum(&fixture.sdk);
+        expect_executed(
+            &mut fixture.sdk,
+            &prepared,
+            StateTransitionProofOutcome::affected_state(
+                StateTransitionProofResult::VerifiedDataContract(fixture.contract.clone()),
+            ),
+            // Before the create, the contract's keys held nothing
+            with_state_before.then(|| StateTransitionProofResult::VerifiedStateEntries(vec![])),
+        )
+        .await;
+        fixture
+    }
+
+    #[tokio::test]
+    async fn should_return_the_created_contract_with_the_state_before_its_block() {
+        let fixture = answered_create(true).await;
+        let waited = fixture
+            .contract
+            .put_to_platform_and_wait_for_response_with_wait_result(
+                &fixture.sdk,
+                fixture.key.clone(),
+                &fixture.signer,
+                PutFixture::settings(),
+            )
+            .await
+            .expect("the create is confirmed");
+        let fixture = answered_create(true).await;
+        let plain = fixture
+            .contract
+            .put_to_platform_and_wait_for_response(
+                &fixture.sdk,
+                fixture.key.clone(),
+                &fixture.signer,
+                PutFixture::settings(),
+            )
+            .await
+            .expect("the create is confirmed");
+
+        assert_eq!(waited.value, plain);
+        assert_eq!(waited.value, fixture.contract);
+        assert_answered_wait(
+            &waited,
+            Some(StateTransitionProofResult::VerifiedStateEntries(vec![])),
+        );
+    }
+
+    #[tokio::test]
+    async fn should_report_no_state_before_the_block_of_a_contract_create_when_the_answer_has_none()
+    {
+        let fixture = answered_create(false).await;
+        let waited = fixture
+            .contract
+            .put_to_platform_and_wait_for_response_with_wait_result(
+                &fixture.sdk,
+                fixture.key.clone(),
+                &fixture.signer,
+                PutFixture::settings(),
+            )
+            .await
+            .expect("the create is confirmed");
+
+        assert_eq!(waited.value, fixture.contract);
+        assert_answered_wait(&waited, None);
     }
 }
 

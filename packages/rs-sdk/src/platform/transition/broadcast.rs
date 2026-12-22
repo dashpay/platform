@@ -24,6 +24,7 @@ use dapi_grpc::platform::v0::{
 };
 use dapi_grpc::tonic::Code;
 use dpp::consensus::codes::ErrorWithCode;
+use dpp::fee::Credits;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
@@ -220,16 +221,101 @@ impl StateTransitionWaitResult {
 
     /// Extract the typed payload, discarding the other evidence.
     pub fn into_result<T: TryFrom<StateTransitionProofResult>>(self) -> Result<T, Error> {
-        convert_proof_result(self.outcome.into_result())
+        self.into_typed().map(|waited| waited.value)
     }
 
-    pub(super) fn into_result_with_metadata<T: TryFrom<StateTransitionProofResult>>(
+    /// The typed payload with the rest of what this wait established. The proved result is
+    /// moved into [`TypedWaitResult::value`] and the state before the block is moved across,
+    /// so no proof is copied. Fails as [`Self::into_result`] fails, when the result is not a
+    /// `T`.
+    pub fn into_typed<T: TryFrom<StateTransitionProofResult>>(
         self,
-    ) -> Result<(T, ResponseMetadata), Error> {
-        Ok((
-            convert_proof_result(self.outcome.into_result())?,
-            self.metadata,
-        ))
+    ) -> Result<TypedWaitResult<T>, Error> {
+        let (guarantee, result, owner_balance) = self.outcome.into_parts();
+        Ok(TypedWaitResult {
+            value: convert_proof_result(result)?,
+            guarantee,
+            owner_balance,
+            metadata: self.metadata,
+            receipt: self.receipt,
+            state_before_block: self.state_before_block,
+        })
+    }
+}
+
+/// What a typed write returns when it is asked for its wait's evidence too: the value the
+/// write's plain method returns, beside everything the verified wait established about the
+/// state transition, the state before its block included.
+///
+/// Each typed write `foo` that waits has a twin `foo_with_wait_result` that returns this. The
+/// twin holds the write's body and `foo` keeps only `value`, so the two send the same
+/// transition, wait the same way and fail with the same errors. The `_with_metadata` and
+/// `_with_owner_balance` forms of `foo` share its twin, as `metadata` and `owner_balance` are
+/// here; `value` is what the plain form returns without them.
+#[derive(Debug, PartialEq)]
+pub struct TypedWaitResult<T> {
+    /// What the write's plain method returns.
+    pub value: T,
+    /// The guarantee the proof of `value` gives:
+    /// [`ExecutionProved`](StateTransitionProofGuarantee::ExecutionProved) when it binds the
+    /// execution of this transition,
+    /// [`AffectedState`](StateTransitionProofGuarantee::AffectedState) when it shows only the
+    /// state the transition affects at `metadata`'s block. [`Self::is_execution_proved`] also
+    /// counts a verified receipt.
+    pub guarantee: StateTransitionProofGuarantee,
+    /// The credit balance of the transition's owner at `metadata`'s block, when the proof
+    /// carries it (owned, fee-paying kinds from protocol version 14).
+    pub owner_balance: Option<Credits>,
+    /// The block whose state the proof of `value` authenticates
+    /// ([`StateTransitionWaitResult::metadata`]).
+    pub metadata: ResponseMetadata,
+    /// Verified inclusion and ABCI code at the transaction's own block
+    /// ([`StateTransitionWaitResult::receipt`]).
+    pub receipt: Option<VerifiedTransactionReceipt>,
+    /// The state of the transition's keys at the block before `metadata`'s, when the answer
+    /// carried it ([`StateTransitionWaitResult::state_before_block`]).
+    pub state_before_block: StateBeforeBlockVerification,
+}
+
+impl<T> TypedWaitResult<T> {
+    /// The verified state before the transition's block, when the answer carried one this
+    /// build reads.
+    pub fn verified_state_before_block(&self) -> Option<&StateBeforeBlock> {
+        match &self.state_before_block {
+            StateBeforeBlockVerification::Verified(state) => Some(state),
+            StateBeforeBlockVerification::NotInResponse
+            | StateBeforeBlockVerification::NotReadable => None,
+        }
+    }
+
+    /// Whether the proof binds this transition's execution, or a verified receipt shows it
+    /// included with code 0 ([`StateTransitionWaitResult::is_execution_proved`]).
+    pub fn is_execution_proved(&self) -> bool {
+        self.guarantee == ExecutionProved || self.receipt.is_some_and(|r| r.code == 0)
+    }
+
+    /// The same evidence beside `f(value)`.
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> TypedWaitResult<U> {
+        TypedWaitResult {
+            value: f(self.value),
+            guarantee: self.guarantee,
+            owner_balance: self.owner_balance,
+            metadata: self.metadata,
+            receipt: self.receipt,
+            state_before_block: self.state_before_block,
+        }
+    }
+
+    /// The same evidence beside what `f` makes of `value`, or `f`'s error.
+    pub fn try_map<U, E>(self, f: impl FnOnce(T) -> Result<U, E>) -> Result<TypedWaitResult<U>, E> {
+        Ok(TypedWaitResult {
+            value: f(self.value)?,
+            guarantee: self.guarantee,
+            owner_balance: self.owner_balance,
+            metadata: self.metadata,
+            receipt: self.receipt,
+            state_before_block: self.state_before_block,
+        })
     }
 }
 
@@ -383,9 +469,9 @@ pub trait BroadcastStateTransition {
         sdk: &Sdk,
         settings: Option<PutSettings>,
     ) -> Result<T, Error> {
-        self.wait_for_outcome(sdk, ExecutionProved, settings)
-            .await?
-            .into_result()
+        self.wait_for_response_with_wait_result(sdk, settings)
+            .await
+            .map(|waited| waited.value)
     }
 
     /// Like [`wait_for_response`](Self::wait_for_response), but also
@@ -399,9 +485,22 @@ pub trait BroadcastStateTransition {
         sdk: &Sdk,
         settings: Option<PutSettings>,
     ) -> Result<(T, ResponseMetadata), Error> {
+        self.wait_for_response_with_wait_result(sdk, settings)
+            .await
+            .map(|waited| (waited.value, waited.metadata))
+    }
+
+    /// [`wait_for_response`](Self::wait_for_response) that returns the value with what the wait
+    /// established: the guarantee, the owner's balance, the metadata, the receipt and the state
+    /// before the transition's block.
+    async fn wait_for_response_with_wait_result<T: TryFrom<StateTransitionProofResult> + Send>(
+        &self,
+        sdk: &Sdk,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<T>, Error> {
         self.wait_for_outcome(sdk, ExecutionProved, settings)
             .await?
-            .into_result_with_metadata()
+            .into_typed()
     }
 
     /// Waits for the result of a submitted transition, accepting proofs that only
@@ -415,9 +514,9 @@ pub trait BroadcastStateTransition {
         sdk: &Sdk,
         settings: Option<PutSettings>,
     ) -> Result<T, Error> {
-        self.wait_for_outcome(sdk, AffectedState, settings)
-            .await?
-            .into_result()
+        self.wait_for_affected_state_with_wait_result(sdk, settings)
+            .await
+            .map(|waited| waited.value)
     }
 
     /// Like [`wait_for_affected_state`](Self::wait_for_affected_state), but
@@ -431,9 +530,24 @@ pub trait BroadcastStateTransition {
         sdk: &Sdk,
         settings: Option<PutSettings>,
     ) -> Result<(T, ResponseMetadata), Error> {
+        self.wait_for_affected_state_with_wait_result(sdk, settings)
+            .await
+            .map(|waited| (waited.value, waited.metadata))
+    }
+
+    /// [`wait_for_affected_state`](Self::wait_for_affected_state) that returns the value with
+    /// what the wait established (see
+    /// [`wait_for_response_with_wait_result`](Self::wait_for_response_with_wait_result)).
+    async fn wait_for_affected_state_with_wait_result<
+        T: TryFrom<StateTransitionProofResult> + Send,
+    >(
+        &self,
+        sdk: &Sdk,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<T>, Error> {
         self.wait_for_outcome(sdk, AffectedState, settings)
             .await?
-            .into_result_with_metadata()
+            .into_typed()
     }
 
     /// Broadcasts and then waits STRICTLY (see
@@ -443,10 +557,9 @@ pub trait BroadcastStateTransition {
         sdk: &Sdk,
         settings: Option<PutSettings>,
     ) -> Result<T, Error> {
-        self.broadcast_and_wait_for_outcome(sdk, ExecutionProved, settings)
-            .await?
-            .into_result()
-            .map_err(Error::into_unconfirmed)
+        self.broadcast_and_wait_with_wait_result(sdk, settings)
+            .await
+            .map(|waited| waited.value)
     }
 
     /// Like [`broadcast_and_wait`](Self::broadcast_and_wait), but also
@@ -457,9 +570,22 @@ pub trait BroadcastStateTransition {
         sdk: &Sdk,
         settings: Option<PutSettings>,
     ) -> Result<(T, ResponseMetadata), Error> {
+        self.broadcast_and_wait_with_wait_result(sdk, settings)
+            .await
+            .map(|waited| (waited.value, waited.metadata))
+    }
+
+    /// [`broadcast_and_wait`](Self::broadcast_and_wait) that returns the value with what the
+    /// wait established (see
+    /// [`wait_for_response_with_wait_result`](Self::wait_for_response_with_wait_result)).
+    async fn broadcast_and_wait_with_wait_result<T: TryFrom<StateTransitionProofResult> + Send>(
+        &self,
+        sdk: &Sdk,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<T>, Error> {
         self.broadcast_and_wait_for_outcome(sdk, ExecutionProved, settings)
             .await?
-            .into_result_with_metadata()
+            .into_typed()
             .map_err(Error::into_unconfirmed)
     }
 
@@ -472,10 +598,9 @@ pub trait BroadcastStateTransition {
         sdk: &Sdk,
         settings: Option<PutSettings>,
     ) -> Result<T, Error> {
-        self.broadcast_and_wait_for_outcome(sdk, AffectedState, settings)
-            .await?
-            .into_result()
-            .map_err(Error::into_unconfirmed)
+        self.broadcast_and_wait_for_affected_state_with_wait_result(sdk, settings)
+            .await
+            .map(|waited| waited.value)
     }
 
     /// Like [`broadcast_and_wait_for_affected_state`](Self::broadcast_and_wait_for_affected_state),
@@ -487,9 +612,24 @@ pub trait BroadcastStateTransition {
         sdk: &Sdk,
         settings: Option<PutSettings>,
     ) -> Result<(T, ResponseMetadata), Error> {
+        self.broadcast_and_wait_for_affected_state_with_wait_result(sdk, settings)
+            .await
+            .map(|waited| (waited.value, waited.metadata))
+    }
+
+    /// [`broadcast_and_wait_for_affected_state`](Self::broadcast_and_wait_for_affected_state)
+    /// that returns the value with what the wait established (see
+    /// [`wait_for_response_with_wait_result`](Self::wait_for_response_with_wait_result)).
+    async fn broadcast_and_wait_for_affected_state_with_wait_result<
+        T: TryFrom<StateTransitionProofResult> + Send,
+    >(
+        &self,
+        sdk: &Sdk,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<T>, Error> {
         self.broadcast_and_wait_for_outcome(sdk, AffectedState, settings)
             .await?
-            .into_result_with_metadata()
+            .into_typed()
             .map_err(Error::into_unconfirmed)
     }
 }
@@ -927,24 +1067,28 @@ impl<'a> TransitionSubmission<'a> {
         finish_broadcast(result)
     }
 
-    pub(super) async fn wait_for_execution<T: TryFrom<StateTransitionProofResult> + Send>(
+    pub(super) async fn wait_for_execution_with_wait_result<
+        T: TryFrom<StateTransitionProofResult> + Send,
+    >(
         &self,
         sdk: &Sdk,
         settings: Option<PutSettings>,
-    ) -> Result<(T, ResponseMetadata), Error> {
+    ) -> Result<TypedWaitResult<T>, Error> {
         self.wait_for_outcome(sdk, ExecutionProved, settings)
             .await?
-            .into_result_with_metadata()
+            .into_typed()
     }
 
-    pub(super) async fn wait_for_affected_state<T: TryFrom<StateTransitionProofResult> + Send>(
+    pub(super) async fn wait_for_affected_state_with_wait_result<
+        T: TryFrom<StateTransitionProofResult> + Send,
+    >(
         &self,
         sdk: &Sdk,
         settings: Option<PutSettings>,
-    ) -> Result<(T, ResponseMetadata), Error> {
+    ) -> Result<TypedWaitResult<T>, Error> {
         self.wait_for_outcome(sdk, AffectedState, settings)
             .await?
-            .into_result_with_metadata()
+            .into_typed()
     }
 }
 
@@ -1225,13 +1369,44 @@ impl MockDashPlatformSdk {
         response: WaitForStateTransitionResultResponse,
         snapshot: Option<StateTransitionProofOutcome>,
     ) -> Result<(), Error> {
+        self.expect_legacy_wait(
+            transition,
+            response,
+            snapshot.map(|state| (state, StateBeforeBlockVerification::NotInResponse)),
+        )
+        .await
+    }
+
+    /// [`Self::expect_batch_wait`] for a transition of any kind sent in the legacy form, whose
+    /// stubbed state proof comes with `state_before_block`, as the proof verifier reads the
+    /// state before the transition's block from an answer that carries it. Only the reading of
+    /// the two state proofs is stubbed: the receipt the answer carries is still verified
+    /// against the submitted bytes, and a pair that does not bracket its block is refused.
+    pub async fn expect_wait_with_state_before_block(
+        &mut self,
+        transition: &StateTransition,
+        response: WaitForStateTransitionResultResponse,
+        snapshot: StateTransitionProofOutcome,
+        state_before_block: StateBeforeBlockVerification,
+    ) -> Result<(), Error> {
+        self.expect_legacy_wait(transition, response, Some((snapshot, state_before_block)))
+            .await
+    }
+
+    async fn expect_legacy_wait(
+        &mut self,
+        transition: &StateTransition,
+        response: WaitForStateTransitionResultResponse,
+        snapshot: Option<(StateTransitionProofOutcome, StateBeforeBlockVerification)>,
+    ) -> Result<(), Error> {
         let submission = TransitionSubmission::for_legacy_wait(transition)?;
         let Some(wait_for_state_transition_result_response::Version::V1(wait)) = &response.version
         else {
             return Err(Error::Config("expected a V1 batch wait response".into()));
         };
         let snapshot = match (snapshot, &wait.metadata) {
-            (snapshot, Some(metadata)) => snapshot.map(|state| (state, metadata.clone())),
+            (snapshot, Some(metadata)) => snapshot
+                .map(|(state, state_before_block)| (state, metadata.clone(), state_before_block)),
             (None, None)
                 if matches!(
                     wait.result,
@@ -1294,11 +1469,13 @@ impl TransitionSubmission<'_> {
             policy,
             |request, response, inclusion, arrival| async move {
                 #[cfg(feature = "mocks")]
-                if let Some((outcome, metadata)) = sdk.take_mock_batch_snapshot(&self.id()).await {
+                if let Some((outcome, metadata, state_before_block)) =
+                    sdk.take_mock_batch_snapshot(&self.id()).await
+                {
                     return Ok(StateTransitionResultAroundBlock {
                         outcome,
                         metadata,
-                        state_before_block: StateBeforeBlockVerification::NotInResponse,
+                        state_before_block,
                         receipt: inclusion,
                     });
                 }

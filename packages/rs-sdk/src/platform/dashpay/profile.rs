@@ -8,6 +8,7 @@ use crate::platform::documents::document_query::DocumentQuery;
 use crate::platform::documents::transitions::{
     DocumentCreateTransitionBuilder, DocumentReplaceTransitionBuilder,
 };
+use crate::platform::transition::broadcast::TypedWaitResult;
 use crate::platform::transition::broadcast_request::TransitionSubmission;
 use crate::platform::FetchMany;
 use crate::{Error, Sdk};
@@ -178,7 +179,7 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<Document, Error> {
-        self.create_profile_with_owner_balance_and_metadata(
+        self.create_profile_with_wait_result(
             dashpay_contract,
             owner_id,
             fields,
@@ -186,7 +187,7 @@ impl Sdk {
             signer,
         )
         .await
-        .map(|(document, _owner_balance, _metadata)| document)
+        .map(|waited| waited.value)
     }
 
     /// [`Self::create_profile`] that also returns the owner's credit balance
@@ -201,6 +202,28 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<(Document, Option<Credits>, ResponseMetadata), Error> {
+        self.create_profile_with_wait_result(
+            dashpay_contract,
+            owner_id,
+            fields,
+            signing_key,
+            signer,
+        )
+        .await
+        .map(|waited| (waited.value, waited.owner_balance, waited.metadata))
+    }
+
+    /// [`Self::create_profile`] that returns the confirmed document with what its wait
+    /// established: the guarantee, the owner's balance, the metadata, the receipt and the state
+    /// before the transition's block. The `_with_owner_balance_and_metadata` form shares it.
+    pub async fn create_profile_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        dashpay_contract: &Arc<DataContract>,
+        owner_id: Identifier,
+        fields: ProfileFields,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<Document>, Error> {
         self.ensure_dashpay_contract(dashpay_contract)?;
         let properties = sanitized_properties(dashpay_contract, fields.overlay(BTreeMap::new()))?;
         let verdict = contract_verdict(
@@ -257,7 +280,7 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<Document, Error> {
-        self.update_profile_with_owner_balance_and_metadata(
+        self.update_profile_with_wait_result(
             dashpay_contract,
             owner_id,
             fields,
@@ -265,7 +288,7 @@ impl Sdk {
             signer,
         )
         .await
-        .map(|(document, _owner_balance, _metadata)| document)
+        .map(|waited| waited.value)
     }
 
     /// [`Self::update_profile`] that also returns the owner's credit balance
@@ -280,6 +303,28 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<(Document, Option<Credits>, ResponseMetadata), Error> {
+        self.update_profile_with_wait_result(
+            dashpay_contract,
+            owner_id,
+            fields,
+            signing_key,
+            signer,
+        )
+        .await
+        .map(|waited| (waited.value, waited.owner_balance, waited.metadata))
+    }
+
+    /// [`Self::update_profile`] that returns the confirmed document with what its wait
+    /// established: the guarantee, the owner's balance, the metadata, the receipt and the state
+    /// before the transition's block. The `_with_owner_balance_and_metadata` form shares it.
+    pub async fn update_profile_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        dashpay_contract: &Arc<DataContract>,
+        owner_id: Identifier,
+        fields: ProfileFields,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<Document>, Error> {
         let existing = self
             .get_profiles(dashpay_contract, &[owner_id])
             .await?
@@ -299,19 +344,19 @@ impl Sdk {
         self.put_profile_write(state_transition).await
     }
 
-    /// Broadcast a signed profile write and wait for its proof: the profile
-    /// document it wrote, the owner's balance the proof carries and the
-    /// proof's verified metadata. The DashPay `profile` type keeps a row (it
-    /// is not indexOnly), so the proof must show that this write executed.
+    /// Broadcast a signed profile write and wait for its proof: the profile document it wrote, with
+    /// the owner's balance the proof carries, the proof's verified metadata and the rest of what
+    /// the wait established. The DashPay `profile` type keeps a row (it is not indexOnly), so the
+    /// proof must show that this write executed.
     async fn put_profile_write(
         &self,
         state_transition: StateTransition,
-    ) -> Result<(Document, Option<Credits>, ResponseMetadata), Error> {
+    ) -> Result<TypedWaitResult<Document>, Error> {
         let (submission, broadcast) =
             TransitionSubmission::submit(&state_transition, self, None).await?;
         broadcast?;
         submission
-            .wait_for_document_with_metadata(
+            .wait_for_document_with_wait_result(
                 self,
                 None,
                 StateTransitionProofGuarantee::ExecutionProved,

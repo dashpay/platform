@@ -1,6 +1,8 @@
 //! Append entries to a private document type's store, paid from the shielded pool.
 
-use super::broadcast::{private_document_create_requirement, BroadcastStateTransition};
+use super::broadcast::{
+    private_document_create_requirement, BroadcastStateTransition, TypedWaitResult,
+};
 use super::put_settings::PutSettings;
 use super::validation::ensure_valid_state_transition_structure;
 use crate::{Error, Sdk};
@@ -112,6 +114,49 @@ impl PrivateDocumentCreateFromShieldedPool for Sdk {
         bundle: OrchardBundleParams,
         settings: Option<PutSettings>,
     ) -> Result<StateTransitionProofResult, Error> {
+        self.private_document_create_from_shielded_pool_with_wait_result(
+            data_contract_id,
+            document_type_name,
+            entries,
+            fee,
+            bundle,
+            settings,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+}
+
+/// The [`PrivateDocumentCreateFromShieldedPool`] write that returns its verified result with what
+/// its wait established.
+#[async_trait::async_trait]
+pub trait PrivateDocumentCreateFromShieldedPoolWithWaitResult {
+    /// [`PrivateDocumentCreateFromShieldedPool::private_document_create_from_shielded_pool`] that
+    /// returns the verified result with the guarantee, the metadata, the receipt and the state
+    /// before the transition's block.
+    #[allow(clippy::too_many_arguments)]
+    async fn private_document_create_from_shielded_pool_with_wait_result(
+        &self,
+        data_contract_id: Identifier,
+        document_type_name: String,
+        entries: Vec<BinaryData>,
+        fee: u64,
+        bundle: OrchardBundleParams,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<StateTransitionProofResult>, Error>;
+}
+
+#[async_trait::async_trait]
+impl PrivateDocumentCreateFromShieldedPoolWithWaitResult for Sdk {
+    async fn private_document_create_from_shielded_pool_with_wait_result(
+        &self,
+        data_contract_id: Identifier,
+        document_type_name: String,
+        entries: Vec<BinaryData>,
+        fee: u64,
+        bundle: OrchardBundleParams,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<StateTransitionProofResult>, Error> {
         // The network's version is established before the transition is built against it, as
         // limits below protocol version 15 admit no entries, under the caller's request settings
         // (`Sdk::establish_protocol_requirement`). The transition is sent only once a verified
@@ -132,10 +177,11 @@ impl PrivateDocumentCreateFromShieldedPool for Sdk {
             fee,
             bundle,
         )?;
-        let proof_result = state_transition
-            .broadcast_and_wait_for_affected_state::<StateTransitionProofResult>(self, settings)
-            .await?;
-        Ok(proof_result)
+        state_transition
+            .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
+                self, settings,
+            )
+            .await
     }
 }
 

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::address_inputs::collect_address_infos_from_proof;
-use super::broadcast::BroadcastStateTransition;
+use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use super::put_settings::PutSettings;
 use super::validation::ensure_valid_state_transition_structure;
 use crate::{Error, Sdk};
@@ -189,6 +189,147 @@ impl<S: Signer<PlatformAddress>> TopUpAddress<S> for AddressesWithBalances {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<(AddressInfos, u64), Error> {
+        self.top_up_with_wait_result(
+            sdk,
+            asset_lock_proof,
+            asset_lock_private_key,
+            fee_strategy,
+            signer,
+            settings,
+        )
+        .await
+        .map(|waited| (waited.value, waited.metadata.height))
+    }
+
+    #[cfg(feature = "core_key_wallet")]
+    #[allow(clippy::too_many_arguments)]
+    async fn top_up_with_signers<AS>(
+        &self,
+        sdk: &Sdk,
+        asset_lock_proof: AssetLockProof,
+        asset_lock_proof_path: &dpp::key_wallet::bip32::DerivationPath,
+        fee_strategy: AddressFundsFeeStrategy,
+        signer: &S,
+        asset_lock_signer: &AS,
+        settings: Option<PutSettings>,
+    ) -> Result<(AddressInfos, u64), Error>
+    where
+        AS: dpp::key_wallet::signer::Signer + Send + Sync,
+    {
+        self.top_up_with_signers_with_wait_result(
+            sdk,
+            asset_lock_proof,
+            asset_lock_proof_path,
+            fee_strategy,
+            signer,
+            asset_lock_signer,
+            settings,
+        )
+        .await
+        .map(|waited| (waited.value, waited.metadata.height))
+    }
+}
+
+/// The [`TopUpAddress`] writes that return the proved address infos with what their wait
+/// established. The height the plain forms return is `metadata.height`.
+#[async_trait::async_trait]
+pub trait TopUpAddressWithWaitResult<S: Signer<PlatformAddress>> {
+    /// [`TopUpAddress::top_up`] that returns the address infos with the guarantee, the
+    /// metadata, the receipt and the state before the transition's block.
+    async fn top_up_with_wait_result(
+        &self,
+        sdk: &Sdk,
+        asset_lock_proof: AssetLockProof,
+        asset_lock_private_key: PrivateKey,
+        fee_strategy: AddressFundsFeeStrategy,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<AddressInfos>, Error>;
+
+    /// [`TopUpAddress::top_up_with_signers`] that returns the address infos with what the wait
+    /// established.
+    #[cfg(feature = "core_key_wallet")]
+    #[allow(clippy::too_many_arguments)]
+    async fn top_up_with_signers_with_wait_result<AS>(
+        &self,
+        sdk: &Sdk,
+        asset_lock_proof: AssetLockProof,
+        asset_lock_proof_path: &dpp::key_wallet::bip32::DerivationPath,
+        fee_strategy: AddressFundsFeeStrategy,
+        signer: &S,
+        asset_lock_signer: &AS,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<AddressInfos>, Error>
+    where
+        AS: dpp::key_wallet::signer::Signer + Send + Sync;
+}
+
+#[async_trait::async_trait]
+impl<S: Signer<PlatformAddress>> TopUpAddressWithWaitResult<S> for AddressWithBalance
+where
+    BTreeMap<PlatformAddress, Option<Credits>>: TopUpAddressWithWaitResult<S>,
+{
+    async fn top_up_with_wait_result(
+        &self,
+        sdk: &Sdk,
+        asset_lock_proof: AssetLockProof,
+        asset_lock_private_key: PrivateKey,
+        fee_strategy: AddressFundsFeeStrategy,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<AddressInfos>, Error> {
+        BTreeMap::from([(self.0, self.1)])
+            .top_up_with_wait_result(
+                sdk,
+                asset_lock_proof,
+                asset_lock_private_key,
+                fee_strategy,
+                signer,
+                settings,
+            )
+            .await
+    }
+
+    #[cfg(feature = "core_key_wallet")]
+    #[allow(clippy::too_many_arguments)]
+    async fn top_up_with_signers_with_wait_result<AS>(
+        &self,
+        sdk: &Sdk,
+        asset_lock_proof: AssetLockProof,
+        asset_lock_proof_path: &dpp::key_wallet::bip32::DerivationPath,
+        fee_strategy: AddressFundsFeeStrategy,
+        signer: &S,
+        asset_lock_signer: &AS,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<AddressInfos>, Error>
+    where
+        AS: dpp::key_wallet::signer::Signer + Send + Sync,
+    {
+        BTreeMap::from([(self.0, self.1)])
+            .top_up_with_signers_with_wait_result(
+                sdk,
+                asset_lock_proof,
+                asset_lock_proof_path,
+                fee_strategy,
+                signer,
+                asset_lock_signer,
+                settings,
+            )
+            .await
+    }
+}
+
+#[async_trait::async_trait]
+impl<S: Signer<PlatformAddress>> TopUpAddressWithWaitResult<S> for AddressesWithBalances {
+    async fn top_up_with_wait_result(
+        &self,
+        sdk: &Sdk,
+        asset_lock_proof: AssetLockProof,
+        asset_lock_private_key: PrivateKey,
+        fee_strategy: AddressFundsFeeStrategy,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<AddressInfos>, Error> {
         if self.is_empty() {
             return Err(Error::from(TransitionNoOutputsError::new()));
         }
@@ -215,7 +356,7 @@ impl<S: Signer<PlatformAddress>> TopUpAddress<S> for AddressesWithBalances {
 
     #[cfg(feature = "core_key_wallet")]
     #[allow(clippy::too_many_arguments)]
-    async fn top_up_with_signers<AS>(
+    async fn top_up_with_signers_with_wait_result<AS>(
         &self,
         sdk: &Sdk,
         asset_lock_proof: AssetLockProof,
@@ -224,7 +365,7 @@ impl<S: Signer<PlatformAddress>> TopUpAddress<S> for AddressesWithBalances {
         signer: &S,
         asset_lock_signer: &AS,
         settings: Option<PutSettings>,
-    ) -> Result<(AddressInfos, u64), Error>
+    ) -> Result<TypedWaitResult<AddressInfos>, Error>
     where
         AS: dpp::key_wallet::signer::Signer + Send + Sync,
     {
@@ -262,12 +403,12 @@ impl<S: Signer<PlatformAddress>> TopUpAddress<S> for AddressesWithBalances {
 }
 
 /// Broadcast the address-funding ST and convert the proof into the
-/// `AddressInfos` map, paired with the proof's committed block height.
+/// `AddressInfos` map, with what the wait established beside it.
 /// Shared between the legacy private-key path and the new signer-pair
-/// path — both flows want the same proof-shape guarantee and the same
+/// path: both flows want the same proof-shape guarantee and the same
 /// expected-addresses cross-check.
 ///
-/// The returned height is the balances' height pin (see
+/// `metadata.height` is the balances' height pin (see
 /// `crate::platform::address_sync::AddressFunds::as_of_height`): callers
 /// that persist these absolutes must record it so later balance-change
 /// deltas at or below it are not re-applied on top.
@@ -276,27 +417,26 @@ async fn broadcast_and_collect_address_infos(
     state_transition: StateTransition,
     sdk: &Sdk,
     settings: Option<PutSettings>,
-) -> Result<(AddressInfos, u64), Error> {
+) -> Result<TypedWaitResult<AddressInfos>, Error> {
     ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
-    let (st_result, metadata) = state_transition
-        .broadcast_and_wait_for_affected_state_with_metadata::<StateTransitionProofResult>(
+    let waited = state_transition
+        .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
             sdk, settings,
         )
         .await?;
-    match st_result {
+    waited.try_map(|st_result| match st_result {
         StateTransitionProofResult::VerifiedAddressInfos(address_infos) => {
             let expected_addresses = expected
                 .keys()
                 .copied()
                 .collect::<BTreeSet<PlatformAddress>>();
             collect_address_infos_from_proof(address_infos, &expected_addresses)
-                .map(|infos| (infos, metadata.height))
         }
         other => Err(Error::InvalidProvedResponse(format!(
             "address info proof was expected for {:?}, but received {:?}",
             state_transition, other
         ))),
-    }
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -27,7 +27,7 @@ use dpp::state_transition::contract_fee_claim_transition::ContractFeeClaimTransi
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use std::collections::BTreeMap;
 
-use crate::platform::transition::broadcast::BroadcastStateTransition;
+use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::platform::transition::contract_user_moderation::{
     ensure_provider_resolves_contract, signing_key_for_moderation,
 };
@@ -131,7 +131,7 @@ impl ClaimContractFees for Identity {
         signer: S,
         settings: Option<PutSettings>,
     ) -> Result<ClaimedContractFees, Error> {
-        self.claim_contract_fees_with_metadata(
+        self.claim_contract_fees_with_wait_result(
             sdk,
             contract_id,
             pot,
@@ -140,7 +140,7 @@ impl ClaimContractFees for Identity {
             settings,
         )
         .await
-        .map(|(claimed, _metadata)| claimed)
+        .map(|waited| waited.value)
     }
 }
 
@@ -155,6 +155,47 @@ impl ClaimContractFeesWithMetadata for Identity {
         signer: S,
         settings: Option<PutSettings>,
     ) -> Result<(ClaimedContractFees, ResponseMetadata), Error> {
+        self.claim_contract_fees_with_wait_result(
+            sdk,
+            contract_id,
+            pot,
+            signing_key_to_use,
+            signer,
+            settings,
+        )
+        .await
+        .map(|waited| (waited.value, waited.metadata))
+    }
+}
+
+/// The [`ClaimContractFees`] write that returns what the claim left with what its wait
+/// established. The `_with_metadata` form shares it.
+#[async_trait::async_trait]
+pub trait ClaimContractFeesWithWaitResult: Waitable {
+    /// [`ClaimContractFees::claim_contract_fees`] that returns what the claim left with the
+    /// guarantee, the metadata, the receipt and the state before the transition's block.
+    async fn claim_contract_fees_with_wait_result<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        contract_id: Identifier,
+        pot: ContractFeePot,
+        signing_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<ClaimedContractFees>, Error>;
+}
+
+#[async_trait::async_trait]
+impl ClaimContractFeesWithWaitResult for Identity {
+    async fn claim_contract_fees_with_wait_result<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        contract_id: Identifier,
+        pot: ContractFeePot,
+        signing_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<ClaimedContractFees>, Error> {
         let signing_key_id = match signing_key_to_use {
             Some(key) => key.id(),
             None => signing_key_for_moderation(self, &signer)?,
@@ -196,7 +237,7 @@ impl ClaimContractFeesWithMetadata for Identity {
             .await?;
 
         state_transition
-            .broadcast_and_wait_for_affected_state_with_metadata(sdk, settings)
+            .broadcast_and_wait_for_affected_state_with_wait_result(sdk, settings)
             .await
     }
 }
