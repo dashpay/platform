@@ -396,7 +396,7 @@ final class ErrorHandlingTests: XCTestCase {
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
         var known: Set<Int> = [29, 31, 89, 90, 91, 92, 93, 94, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107]
-        known.formUnion(110...115)
+        known.formUnion(110...116)
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
@@ -1347,6 +1347,38 @@ final class ErrorHandlingTests: XCTestCase {
             error.errorDescription,
             "Asset lock \(outPoint) funds the registration of identity slot 2, not 5. "
                 + "Nothing was sent; resume it with the slot it was built for."
+        )
+        guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
+            return XCTFail("a malformed detail must degrade to unknown")
+        }
+    }
+
+    /// A fee above the limit of a transfer or withdrawal keeps its own code
+    /// (116), and the typed case carries the fee and the limit from the JSON
+    /// detail, with Rust's class.
+    func testShouldReportAnAddressFeeAboveTheLimitWithBothFees() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ADDRESS_FEE_ABOVE_LIMIT
+        )
+        XCTAssertEqual(code, .errorAddressFeeAboveLimit)
+        XCTAssertEqual(code.rawValue, 116)
+        let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: false)
+        let error = PlatformWalletError(
+            code: code,
+            message: #"{"feeCredits":54180000,"maxFeeCredits":17946000}"#,
+            payment: notSent
+        )
+        guard case .addressFeeAboveLimit(let feeCredits, let maxFeeCredits, _) = error else {
+            return XCTFail("lost typed address fee-above-limit error, got \(error)")
+        }
+        XCTAssertEqual(feeCredits, 54_180_000)
+        XCTAssertEqual(maxFeeCredits, 17_946_000)
+        XCTAssertEqual(error.payment, notSent)
+        XCTAssertFalse(error.isRetryable)
+        XCTAssertEqual(error.resultCode, .errorAddressFeeAboveLimit)
+        XCTAssertEqual(
+            error.errorDescription,
+            "The fee would be up to 54180000 credits, above the approved 17946000 credits."
         )
         guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
             return XCTFail("a malformed detail must degrade to unknown")
