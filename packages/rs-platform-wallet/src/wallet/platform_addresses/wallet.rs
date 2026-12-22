@@ -718,10 +718,8 @@ impl PlatformAddressWallet {
     /// balances held until it corrects them.
     ///
     /// Stores the zeroed position first, with the balances held: a pass stores only what differs
-    /// from memory, so it would leave a held balance that is wrong in the store alone. A host that keeps one
-    /// position for all wallets of a network loses the zero to another wallet's next pass, so there
-    /// it holds across a restart only once this wallet's own pass has run. Waits for a pass in
-    /// flight.
+    /// from memory, so it would leave a held balance that is wrong in the store alone. Waits for a
+    /// pass in flight.
     pub(crate) async fn restart_scan(&self) -> WalletResult<()> {
         let mut provider = self.provider.write().await;
         let state = self.ledger.read().await?;
@@ -746,11 +744,14 @@ impl PlatformAddressWallet {
             last_known_recent_block: Some(0),
             ..Default::default()
         };
-        self.store_registered(&state, |persister| persister.store(restart.into()))
-            .map_err(|NotRegistered| {
-                PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id))
-            })?
-            .map_err(PlatformWalletError::from_unstaged_store_failure)?;
+        self.store_registered(&state, |persister| {
+            persister
+                .store_durably(restart.into())
+                .map_err(|not_durable| persister.classify_not_durable(not_durable))
+        })
+        .map_err(|NotRegistered| {
+            PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id))
+        })??;
         if let Some(provider) = provider.as_mut() {
             provider.set_stored_sync_state(0, 0, 0);
         }

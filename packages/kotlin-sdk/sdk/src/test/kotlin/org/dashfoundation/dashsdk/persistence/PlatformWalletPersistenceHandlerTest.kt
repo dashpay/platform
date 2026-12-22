@@ -36,6 +36,7 @@ import org.dashfoundation.dashsdk.persistence.entities.TxoEntity
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
 import org.dashfoundation.dashsdk.persistence.entities.PendingInputEntity
 import org.dashfoundation.dashsdk.persistence.entities.PlatformAddressEntity
+import org.dashfoundation.dashsdk.persistence.entities.PlatformAddressesSyncStateEntity
 import org.dashfoundation.dashsdk.persistence.entities.PublicKeyEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenBalanceEntity
 import org.dashfoundation.dashsdk.persistence.entities.WalletEntity
@@ -732,11 +733,11 @@ class PlatformWalletPersistenceHandlerTest {
         // A sync-state write buffered inside the round.
         handler.onPersistSyncState(walletId, syncHeight = 500, syncTimestamp = 111, lastKnownRecentBlock = 400)
         // Nothing committed yet.
-        assertNull(db.platformAddressDao().getSyncState(syncStateScopeId(testnet)))
+        assertNull(db.platformAddressDao().getSyncState(walletId))
 
         handler.onChangesetEnd(walletId, success = false)
         // Rolled back — still nothing.
-        assertNull(db.platformAddressDao().getSyncState(syncStateScopeId(testnet)))
+        assertNull(db.platformAddressDao().getSyncState(walletId))
     }
 
     @Test
@@ -746,16 +747,40 @@ class PlatformWalletPersistenceHandlerTest {
         handler.onChangesetBegin(walletId)
         handler.onPersistSyncState(walletId, syncHeight = 900, syncTimestamp = 222, lastKnownRecentBlock = 800)
         // Still buffered.
-        assertNull(db.platformAddressDao().getSyncState(syncStateScopeId(testnet)))
+        assertNull(db.platformAddressDao().getSyncState(walletId))
 
         assertEquals(0, handler.onChangesetEnd(walletId, success = true))
 
-        val state = db.platformAddressDao().getSyncState(syncStateScopeId(testnet))
+        val state = db.platformAddressDao().getSyncState(walletId)
         assertNotNull(state)
         assertEquals(900L, state!!.syncHeight)
         assertEquals(222L, state.syncTimestamp)
         assertEquals(800L, state.lastKnownRecentBlock)
         assertEquals(testnet, state.networkRaw)
+    }
+
+    /** One wallet's pass must not move another's position, nor undo its rewind for a resync. */
+    @Test
+    fun shouldKeepEachWalletsAddressPositionApartAndTakeARewindToZero() = runTest {
+        val other = ByteArray(32) { 0x5A }
+        handler.onPersistWalletMetadata(walletId, testnet, groupId, 0)
+        handler.onPersistWalletMetadata(other, testnet, groupId, 0)
+        db.platformAddressDao().upsertSyncState(
+            PlatformAddressesSyncStateEntity(legacySyncStateKey(testnet), testnet, 700, 70, 7),
+        )
+        fun persist(wallet: ByteArray, height: Long) {
+            handler.onChangesetBegin(wallet)
+            handler.onPersistSyncState(wallet, height, height, height)
+            assertEquals(0, handler.onChangesetEnd(wallet, success = true))
+        }
+
+        persist(walletId, 900)
+        persist(walletId, 0)
+        persist(other, 950)
+
+        assertEquals(0L, db.platformAddressDao().getSyncState(walletId)!!.syncHeight)
+        assertEquals(950L, db.platformAddressDao().getSyncState(other)!!.syncHeight)
+        assertNull(db.platformAddressDao().getSyncState(legacySyncStateKey(testnet)))
     }
 
     // ── Core wallet changeset ─────────────────────────────────────────

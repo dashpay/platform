@@ -1238,11 +1238,11 @@ impl NetworkShieldedCoordinator {
         for (wallet_id, shielded) in changeset.split_by_wallet_id() {
             if let Some(persister) = self.persisters.read().await.get(&wallet_id) {
                 persister
-                    .store(PlatformWalletChangeSet {
+                    .store_durably(PlatformWalletChangeSet {
                         shielded: Some(shielded),
                         ..PlatformWalletChangeSet::default()
                     })
-                    .map_err(PlatformWalletError::from_unstaged_store_failure)?;
+                    .map_err(|not_durable| persister.classify_not_durable(not_durable))?;
             }
         }
         let reset = {

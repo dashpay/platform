@@ -135,7 +135,7 @@ class PlatformBalanceSyncService: ObservableObject {
                 activeAddressCount = nonZero
             }
 
-            // Load the last persisted network sync markers for display.
+            // Load the wallet's last persisted sync markers for display.
             if let state = handler.loadCachedSyncState(walletId: wid) {
                 chainTipHeight = state.syncHeight
                 lastSyncHeight = state.syncHeight
@@ -145,7 +145,7 @@ class PlatformBalanceSyncService: ObservableObject {
                 lastKnownRecentBlock = state.lastKnownRecentBlock
 
                 SDKLogger.log(
-                    "Restored network sync state: height=\(state.syncHeight), timestamp=\(state.syncTimestamp)",
+                    "Restored sync state: height=\(state.syncHeight), timestamp=\(state.syncTimestamp)",
                     minimumLevel: .medium
                 )
             }

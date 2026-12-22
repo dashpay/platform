@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(feature = "shielded")]
+use crate::changeset::ShieldedChangeSet;
 use crate::changeset::{CoreChangeSet, DurableCursor, PlatformWalletChangeSet};
 use crate::WalletResult;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
@@ -19,7 +21,7 @@ impl PlatformWallet {
         }
         info.note_in_memory_rewind(before);
         self.persister()
-            .store(PlatformWalletChangeSet {
+            .store_durably(PlatformWalletChangeSet {
                 core: Some(CoreChangeSet {
                     synced_height: Some(info.core_wallet.synced_height()),
                     synced_height_is_rewind: true,
@@ -27,11 +29,36 @@ impl PlatformWallet {
                 }),
                 ..PlatformWalletChangeSet::default()
             })
-            .map_err(PlatformWalletError::from_unstaged_store_failure)?;
+            .map_err(|not_durable| self.persister().classify_not_durable(not_durable))?;
         durable_cursors.insert(
             self.wallet_id(),
             DurableCursor::at(info.core_wallet.synced_height()),
         );
         Ok(())
+    }
+
+    /// Store the first scan position for every shielded account the host holds a position of, also
+    /// for one that is not bound now: a later bind takes its position from the host.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn store_first_shielded_positions(&self) -> WalletResult<()> {
+        let start = self
+            .persister()
+            .load()
+            .map_err(PlatformWalletError::from_load_failure)?;
+        let mut shielded = ShieldedChangeSet::default();
+        for (id, account) in start.shielded.per_subwallet {
+            if id.wallet_id == self.wallet_id() && account.has_sync_state {
+                shielded.record_synced_index(id, 0);
+            }
+        }
+        if shielded.is_empty() {
+            return Ok(());
+        }
+        self.persister()
+            .store_durably(PlatformWalletChangeSet {
+                shielded: Some(shielded),
+                ..PlatformWalletChangeSet::default()
+            })
+            .map_err(|not_durable| self.persister().classify_not_durable(not_durable))
     }
 }

@@ -911,6 +911,36 @@ fn tree_size_tracks_leaf_count_across_reload() {
 }
 
 #[test]
+fn should_leave_the_tree_whole_when_a_reset_fails_half_way() {
+    let path = temp_tree_path("reset_fails");
+    let mut store = fixtures::open_store(&path);
+    for leaf in 1..=6u8 {
+        store.append_commitment(&[leaf; 32], true).unwrap();
+    }
+    store.checkpoint_tree(6).unwrap();
+    let anchor = store.tree_anchor().unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER refuse BEFORE DELETE ON commitment_tree_shards
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .unwrap();
+
+    assert!(store.reset_commitment_tree().is_err());
+    drop(store);
+    let mut store = fixtures::open_store(&path);
+    assert_eq!(store.tree_size().unwrap(), 6);
+    assert_eq!(store.tree_anchor().unwrap(), anchor);
+    assert!(store.witness_at_depth(0, 0).unwrap().is_some());
+
+    conn.execute_batch("DROP TRIGGER refuse;").unwrap();
+    store.reset_commitment_tree().unwrap();
+    assert_eq!(store.tree_size().unwrap(), 0);
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn reset_commitment_tree_empties_and_allows_reappend_from_zero() {
     let path = temp_tree_path("reset");
     let mut store = fixtures::open_store(&path);

@@ -13,9 +13,8 @@ import org.dashfoundation.dashsdk.persistence.entities.PlatformAddressesSyncStat
  * [PlatformAddressesSyncStateEntity], mirroring
  * `PersistentPlatformAddress.predicate(walletId:)`,
  * `nonZeroBalancesPredicate`, the BLAST upsert-by-`addressHash` lookups
- * (KeychainSigner / SendViewModel / persistence handler), and the
- * sync-state row keyed by the network-scoped pseudo `walletId` plus the
- * `networkRaw` queries in WalletDetailView / SendTransactionView.
+ * (KeychainSigner / SendViewModel / persistence handler), and each
+ * wallet's sync-state row.
  */
 @Dao
 interface PlatformAddressDao {
@@ -115,13 +114,16 @@ interface PlatformAddressDao {
 
     // MARK: Sync state
 
-    /** Watermark row by its network-scoped pseudo wallet id. */
+    /** A wallet's watermark row. */
     @Query("SELECT * FROM platform_addresses_sync_states WHERE walletId = :walletId")
     suspend fun getSyncState(walletId: ByteArray): PlatformAddressesSyncStateEntity?
 
-    /** WalletDetailView / SendTransactionView: `$0.networkRaw == raw`. */
-    @Query("SELECT * FROM platform_addresses_sync_states WHERE networkRaw = :networkRaw")
-    fun observeSyncStatesByNetwork(networkRaw: Int): Flow<List<PlatformAddressesSyncStateEntity>>
+    /** The furthest watermark of the network's wallets. */
+    @Query(
+        "SELECT * FROM platform_addresses_sync_states WHERE networkRaw = :networkRaw " +
+            "ORDER BY syncHeight DESC LIMIT 1",
+    )
+    suspend fun getFurthestSyncState(networkRaw: Int): PlatformAddressesSyncStateEntity?
 
     @Upsert
     suspend fun upsertSyncState(state: PlatformAddressesSyncStateEntity)

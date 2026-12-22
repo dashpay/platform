@@ -499,11 +499,14 @@ impl FileBackedShieldedStore {
 
         {
             let conn = Self::open_tuned_connection(&self.path)?;
+            // Whole or not at all: a scan takes the leaves a half emptied tree kept for scanned.
             conn.execute_batch(
-                "DELETE FROM commitment_tree_checkpoint_marks_removed;
+                "BEGIN IMMEDIATE;
+                 DELETE FROM commitment_tree_checkpoint_marks_removed;
                  DELETE FROM commitment_tree_checkpoints;
                  DELETE FROM commitment_tree_shards;
-                 DELETE FROM commitment_tree_cap;",
+                 DELETE FROM commitment_tree_cap;
+                 COMMIT;",
             )
             .map_err(|e| {
                 FileShieldedStoreError::Storage(format!("reset commitment tree tables: {e}"))

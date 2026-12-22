@@ -780,8 +780,9 @@ that guarantee.
 
 ### `platform_address_sync`
 
-Per-wallet watermark for platform address sync. All three height/timestamp
-fields advance monotonically (new values are `max(current, incoming)`).
+Per-wallet watermark for platform address sync. Each of the three
+height/timestamp fields is stored as given, also when it is lower or zero:
+a resync rewinds all three to zero.
 
 - PK: `wallet_id` (single-row-per-wallet).
 - FK: `wallet_id → wallets(wallet_id) ON DELETE CASCADE`.

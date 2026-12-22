@@ -10,7 +10,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.persistence.DashDatabase
-import org.dashfoundation.dashsdk.persistence.syncStateScopeId
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.dashsdk.wallet.WalletSyncEvent
 
@@ -27,9 +26,8 @@ import org.dashfoundation.dashsdk.wallet.WalletSyncEvent
  *    per-wallet [WalletSyncEvent.PlatformAddressResult] and the
  *    [WalletSyncEvent.PlatformAddressPassCompleted] boundary from the native
  *    `on_platform_address_sync_completed_fn` callback.
- * 2. **Watermark rows** — the network-scoped
- *    `PlatformAddressesSyncStateEntity` row Rust's persister writes on each
- *    pass, read on [configure] for the startup snapshot (Swift's
+ * 2. **Watermark rows** — the `PlatformAddressesSyncStateEntity` row Rust's
+ *    persister writes for each wallet on each pass, the furthest of them read on [configure] for the startup snapshot (Swift's
  *    `loadCachedSyncState`).
  *
  * [totalPlatformBalance] / [activeAddressCount] are Room `Flow`s straight
@@ -106,8 +104,8 @@ class PlatformBalanceSyncService(private val database: DashDatabase) {
         // Startup snapshot from the persisted watermark (Swift's
         // loadCachedSyncState): a prior successful pass shows as Synced.
         scope.launch {
-            val scopeId = syncStateScopeId(manager.network.ffiValue)
-            database.platformAddressDao().getSyncState(scopeId)?.let { row ->
+            val row = database.platformAddressDao().getFurthestSyncState(manager.network.ffiValue)
+            if (row != null && row.syncHeight > 0) {
                 if (_state.value is PlatformSyncState.Idle) {
                     _state.value = PlatformSyncState.Synced(row.syncHeight, row.syncTimestamp)
                 }

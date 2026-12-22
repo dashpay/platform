@@ -823,6 +823,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// Identity and DashPay data is not part of this: each session reads it in full.
     ///
     /// Starts no sync loop. A running one carries on from the rewound position on its next pass.
+    /// `Ok` means the rewound positions are on disk, also for a shielded account that is not bound.
     ///
     /// # Errors
     ///
@@ -839,9 +840,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         let core = wallet.restart_core_scan().await;
         let addresses = wallet.platform().restart_scan().await;
         #[cfg(feature = "shielded")]
-        let shielded = match self.shielded_coordinator().await {
-            Some(coordinator) => coordinator.restart_scan().await,
-            None => Ok(()),
+        let shielded = {
+            let stored = wallet.store_first_shielded_positions();
+            stored.and(match self.shielded_coordinator().await {
+                Some(coordinator) => coordinator.restart_scan().await,
+                None => Ok(()),
+            })
         };
         #[cfg(not(feature = "shielded"))]
         let shielded = Ok(());

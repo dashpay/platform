@@ -1680,6 +1680,22 @@
         },
         {
           "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/PlatformAddressSyncStatePersistenceTests.swift",
+          "id": "testShouldKeepEachWalletsPositionApartAndTakeARewindToZero",
+          "command": "swift test --package-path packages/swift-sdk --filter PlatformAddressSyncStatePersistenceTests",
+          "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/persistence/PlatformWalletPersistenceHandlerTest.kt",
+          "id": "shouldKeepEachWalletsAddressPositionApartAndTakeARewindToZero",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*PlatformWalletPersistenceHandlerTest'",
+          "covers_restart": true
+        },
+        {
+          "host": "swift",
           "kind": "manual",
           "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
           "id": "SH-12",

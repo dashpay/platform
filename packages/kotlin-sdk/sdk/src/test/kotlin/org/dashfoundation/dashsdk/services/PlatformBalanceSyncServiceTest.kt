@@ -7,7 +7,6 @@ import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.entities.PlatformAddressEntity
 import org.dashfoundation.dashsdk.persistence.entities.PlatformAddressesSyncStateEntity
 import org.dashfoundation.dashsdk.persistence.entities.PlatformP2pqkhAddressEntity
-import org.dashfoundation.dashsdk.persistence.syncStateScopeId
 import org.dashfoundation.dashsdk.wallet.WalletSyncEvent
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -130,21 +129,19 @@ class PlatformBalanceSyncServiceTest {
     }
 
     @Test
-    fun watermarkRowIsReadOnConfigureSnapshot() = runTest {
-        // Persist a watermark under the network-scoped pseudo id (testnet=1).
-        val scopeId = syncStateScopeId(1)
-        db.platformAddressDao().upsertSyncState(
-            PlatformAddressesSyncStateEntity(
-                walletId = scopeId,
-                networkRaw = 1,
-                syncHeight = 9_999,
-                syncTimestamp = 1_650_000_000,
-                lastKnownRecentBlock = 9_000,
-            ),
-        )
-        val row = db.platformAddressDao().getSyncState(scopeId)
-        assertEquals(9_999L, row!!.syncHeight)
-        assertEquals(1_650_000_000L, row.syncTimestamp)
+    fun shouldReadTheFurthestWatermarkOfTheNetworksWallets() = runTest {
+        listOf(Triple(1, 1, 0L), Triple(2, 1, 9_999L), Triple(3, 0, 20_000L)).forEach { (wallet, network, height) ->
+            db.platformAddressDao().upsertSyncState(
+                PlatformAddressesSyncStateEntity(
+                    walletId = ByteArray(32) { wallet.toByte() },
+                    networkRaw = network,
+                    syncHeight = height,
+                    syncTimestamp = height,
+                    lastKnownRecentBlock = height,
+                ),
+            )
+        }
+        assertEquals(9_999L, db.platformAddressDao().getFurthestSyncState(1)!!.syncHeight)
     }
 
     @Test

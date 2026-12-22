@@ -1075,9 +1075,9 @@ pub struct PlatformAddressBalanceEntry {
 /// pass fetch more, but its timestamp replaces a newer zero, and the scan that zero asked for is
 /// not made.
 ///
-/// The wallet's own writes carry the whole cursor, with a height above zero, or none of it. That is
-/// also all the FFI persister can hand a host: its callback takes three numbers, a missing part as
-/// zero, and is not called when all three are zero.
+/// The wallet's own writes carry the whole cursor or none of it: a pass writes a height above zero,
+/// a resync writes zero in all three parts. The FFI persister calls its host whenever a part is
+/// `Some`, with a missing part as zero.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PlatformAddressChangeSet {

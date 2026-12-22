@@ -10,7 +10,10 @@ use std::sync::OnceLock;
 use dash_async::WorkerStatus;
 
 #[cfg(feature = "shielded")]
-use crate::wallet::shielded::store::ShieldedStore;
+use crate::{
+    changeset::ShieldedSubwalletStartState,
+    wallet::shielded::{store::ShieldedStore, SubwalletId},
+};
 use crate::{
     changeset::{flush_ledger::FlushLedgers, FlushLedger},
     events::EventHandler,
@@ -595,6 +598,10 @@ async fn should_rewind_and_store_the_core_and_address_positions_on_resync() {
 
     assert_eq!(synced_height(&manager, &wallet_id).await, before_birth);
     assert_eq!(stored_core_rewinds(&persister), vec![Some(before_birth)]);
+    assert!(
+        persister.buffered(&wallet_id).is_empty(),
+        "every rewind is committed when the resync returns"
+    );
     let positions: Vec<_> = persister
         .stored_changesets()
         .into_iter()
@@ -630,6 +637,41 @@ async fn should_restart_the_other_scans_when_one_cannot_be_stored_on_resync() {
         .stored_changesets()
         .iter()
         .any(|changeset| changeset.platform_addresses.is_some()));
+}
+
+/// The host holds the position of an account no coordinator has bound, as before the first bind.
+#[cfg(feature = "shielded")]
+#[tokio::test]
+async fn should_rewind_a_shielded_account_that_is_not_bound_on_resync() {
+    let resynced: Arc<OnceLock<WalletId>> = Arc::default();
+    let other_wallet: WalletId = [0x5A; 32];
+    let host_wallet = Arc::clone(&resynced);
+    let persister = Arc::new(RecordingPersister::new().loading(move || {
+        let mut start = ClientStartState::default();
+        for wallet_id in host_wallet.get().into_iter().chain([&other_wallet]) {
+            start.shielded.per_subwallet.insert(
+                SubwalletId::new(*wallet_id, 3),
+                ShieldedSubwalletStartState {
+                    has_sync_state: true,
+                    last_synced_index: 4096,
+                    ..Default::default()
+                },
+            );
+        }
+        start
+    }));
+    let (manager, wallet_id) = test_platform_wallet_manager_with(Arc::clone(&persister)).await;
+    resynced.set(wallet_id).unwrap();
+
+    manager.resync_wallet(&wallet_id).await.unwrap();
+
+    let rewound: Vec<_> = persister
+        .committed(&wallet_id)
+        .into_iter()
+        .filter_map(|changeset| changeset.shielded)
+        .flat_map(|shielded| shielded.synced_indices)
+        .collect();
+    assert_eq!(rewound, vec![(SubwalletId::new(wallet_id, 3), 0)]);
 }
 
 #[cfg(feature = "shielded")]

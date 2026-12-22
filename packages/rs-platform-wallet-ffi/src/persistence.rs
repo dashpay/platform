@@ -1429,9 +1429,11 @@ pub struct PersistenceCallbacks {
             changeset: *const WalletChangeSetFFI,
         ) -> i32,
     >,
-    /// Called with updated sync state after each sync round.
+    /// Called with the wallet's updated sync state after each sync round.
     /// Allows the caller to persist the watermark so incremental
-    /// sync resumes from this point on next app launch.
+    /// sync resumes from this point on next app launch. The watermark is
+    /// the wallet's own: store it per wallet and as given, zeros
+    /// included, which make the next pass scan every address again.
     pub on_persist_sync_state_fn: Option<
         unsafe extern "C" fn(
             context: *mut c_void,
@@ -4579,7 +4581,10 @@ impl PlatformWalletPersistence for FFIPersister {
                 let height = addr_cs.sync_height.unwrap_or(0);
                 let timestamp = addr_cs.sync_timestamp.unwrap_or(0);
                 let recent = addr_cs.last_known_recent_block.unwrap_or(0);
-                if height > 0 || timestamp > 0 || recent > 0 {
+                if addr_cs.sync_height.is_some()
+                    || addr_cs.sync_timestamp.is_some()
+                    || addr_cs.last_known_recent_block.is_some()
+                {
                     let result = unsafe {
                         cb(
                             self.callbacks.context,
@@ -11131,6 +11136,48 @@ mod tests {
 
         assert!(FFIPersister::new(callbacks).store_commits_inline());
         assert!(!FFIPersister::new(PersistenceCallbacks::default()).store_commits_inline());
+    }
+
+    /// A resync rewinds the position to zero. A host that never heard of it would hand the old
+    /// position back at the next launch.
+    #[test]
+    fn should_hand_the_host_a_position_rewound_to_zero() {
+        use platform_wallet::changeset::PlatformAddressChangeSet;
+
+        unsafe extern "C" fn record(
+            context: *mut c_void,
+            _wallet_id: *const u8,
+            height: u64,
+            timestamp: u64,
+            recent: u64,
+        ) -> i32 {
+            (*(context as *const std::sync::Mutex<Vec<(u64, u64, u64)>>))
+                .lock()
+                .unwrap()
+                .push((height, timestamp, recent));
+            0
+        }
+        let handed = std::sync::Mutex::new(Vec::new());
+        let persister = FFIPersister::new(PersistenceCallbacks {
+            context: std::ptr::from_ref(&handed) as *mut c_void,
+            on_changeset_begin_fn: Some(noop_begin),
+            on_changeset_end_fn: Some(noop_end),
+            on_persist_sync_state_fn: Some(record),
+            ..Default::default()
+        });
+        let store = |addresses: PlatformAddressChangeSet| {
+            persister.store([7; 32], addresses.into()).unwrap();
+        };
+
+        store(PlatformAddressChangeSet::default());
+        assert!(handed.lock().unwrap().is_empty());
+        store(PlatformAddressChangeSet {
+            sync_height: Some(0),
+            sync_timestamp: Some(0),
+            last_known_recent_block: Some(0),
+            ..Default::default()
+        });
+        assert_eq!(*handed.lock().unwrap(), vec![(0, 0, 0)]);
     }
 
     /// Partial callback pairs attest only complete, independently testable
