@@ -185,14 +185,13 @@ impl<S: Signer<PlatformAddress>> TransferAddressFundsWithWaitResult<S> for Sdk {
 mod wait_result_tests {
     use super::*;
     use crate::sdk::put_test_support::{
-        assert_answered_wait, expect_executed, verify_receipts_of_test_quorum, PutFixture,
+        assert_answered_wait, expect_executed, verify_receipts_of_test_quorum,
+        FixedAddressWitnesses, PutFixture,
     };
     use crate::SdkBuilder;
-    use dpp::address_funds::{AddressFundsFeeStrategyStep, AddressWitness};
-    use dpp::platform_value::BinaryData;
+    use dpp::address_funds::AddressFundsFeeStrategyStep;
     use dpp::state_transition::proof_result::StateTransitionProofOutcome;
     use dpp::version::PlatformVersion;
-    use dpp::ProtocolError;
 
     /// What the input address holds before the transfer.
     const INPUT: Credits = 1_000_000_000;
@@ -200,32 +199,6 @@ mod wait_result_tests {
     const SENT: Credits = 500_000_000;
     /// What the input address holds after the transfer and its fee.
     const INPUT_AFTER: Credits = 499_000_000;
-
-    /// Witnesses every P2PKH input with fixed bytes, so that a test can build the exact
-    /// transition the SDK sends.
-    #[derive(Debug)]
-    struct FixedWitnesses;
-
-    #[async_trait::async_trait]
-    impl Signer<PlatformAddress> for FixedWitnesses {
-        async fn sign(&self, _: &PlatformAddress, _: &[u8]) -> Result<BinaryData, ProtocolError> {
-            Ok(BinaryData::new(vec![7; 65]))
-        }
-
-        async fn sign_create_witness(
-            &self,
-            _: &PlatformAddress,
-            _: &[u8],
-        ) -> Result<AddressWitness, ProtocolError> {
-            Ok(AddressWitness::P2pkh {
-                signature: BinaryData::new(vec![7; 65]),
-            })
-        }
-
-        fn can_sign_with(&self, _: &PlatformAddress) -> bool {
-            true
-        }
-    }
 
     fn from() -> PlatformAddress {
         PlatformAddress::P2pkh([0x11; 20])
@@ -265,7 +238,7 @@ mod wait_result_tests {
             inputs(),
             outputs(),
             fee_strategy(),
-            &FixedWitnesses,
+            &FixedAddressWitnesses,
             0,
             PlatformVersion::latest(),
         )
@@ -295,7 +268,7 @@ mod wait_result_tests {
             inputs(),
             outputs(),
             fee_strategy(),
-            &FixedWitnesses,
+            &FixedAddressWitnesses,
             PutFixture::settings(),
         )
         .await
@@ -311,7 +284,7 @@ mod wait_result_tests {
                 inputs(),
                 outputs(),
                 fee_strategy(),
-                &FixedWitnesses,
+                &FixedAddressWitnesses,
                 PutFixture::settings(),
             )
             .await

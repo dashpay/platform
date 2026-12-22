@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 
-use super::broadcast::{BroadcastStateTransition, StateTransitionWaitResult, TypedWaitResult};
+use super::broadcast::{
+    BroadcastStateTransition, StateBeforeBlockVerification, StateTransitionWaitResult,
+    TypedWaitResult,
+};
 use super::broadcast_request::TransitionSubmission;
 use super::put_identity::identity_from_create_wait;
 use super::put_settings::PutSettings;
@@ -17,6 +20,7 @@ use dpp::state_transition::StateTransition;
 use dpp::state_transition::StateTransitionLike;
 use dpp::voting::votes::Vote;
 use dpp::ProtocolError;
+use rs_dapi_client::RequestSettings;
 
 /// Waitable trait provides a way to wait for a response of a state transition after it has been broadcast and
 /// receive altered objects. The transition must have been sent in the legacy form.
@@ -243,18 +247,45 @@ impl Waitable for Identity {
         state_transition: StateTransition,
         settings: Option<PutSettings>,
     ) -> Result<Self, Error> {
+        Self::wait_for_response_with_wait_result(sdk, state_transition, settings)
+            .await
+            .map(|waited| waited.value)
+    }
+}
+
+/// The created identity with what the wait for its create established
+/// ([`TransitionSubmission::wait_for_identity_with_wait_result`]).
+#[async_trait::async_trait]
+impl WaitableWithWaitResult for Identity {
+    async fn wait_for_response_with_wait_result(
+        sdk: &Sdk,
+        state_transition: StateTransition,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Self>, Error> {
         TransitionSubmission::for_legacy_wait(&state_transition)?
-            .wait_for_identity(sdk, settings)
+            .wait_for_identity_with_wait_result(sdk, settings)
             .await
     }
 }
 
 impl TransitionSubmission<'_> {
-    pub(super) async fn wait_for_identity(
+    /// The identity this identity create made, with what its wait established.
+    ///
+    /// The identity is what [`identity_from_create_wait`] makes of the wait: built from the
+    /// keys the create names when they are its whole key set, otherwise read whole. A read is
+    /// `value` only: the other fields are the wait's, and its `metadata` is the block of the
+    /// proof of the create, not of the read. For a create, `state_before_block` shows the keys
+    /// the create names as absent before its block, not a whole identity.
+    ///
+    /// When the result wait reports the identity already exists, the identity is read instead
+    /// of waited for: the result then carries that read's metadata, the
+    /// [`AffectedState`](StateTransitionProofGuarantee::AffectedState) guarantee, no receipt and
+    /// [`StateBeforeBlockVerification::NotInResponse`].
+    pub(super) async fn wait_for_identity_with_wait_result(
         &self,
         sdk: &Sdk,
         settings: Option<PutSettings>,
-    ) -> Result<Identity, Error> {
+    ) -> Result<TypedWaitResult<Identity>, Error> {
         // The affected state: from protocol version 16 the proof of a create holds the keys it
         // names, which stand for the identity with or without the receipt that proves this
         // create executed; any other result needs that proof ([`identity_from_create_wait`])
@@ -262,7 +293,10 @@ impl TransitionSubmission<'_> {
             .wait_for_outcome(sdk, StateTransitionProofGuarantee::AffectedState, settings)
             .await
         {
-            Ok(wait) => identity_from_create_wait(sdk, wait).await,
+            Ok(wait) => {
+                wait.into_typed_with(|wait| identity_from_create_wait(sdk, wait))
+                    .await
+            }
             // TODO: We need to refactor sdk Error to be able to retrieve gRPC error code and identify conflicts
             Err(Error::AlreadyExists(_)) => {
                 let identity_id = if let StateTransition::IdentityCreate(st) = self.transition {
@@ -278,10 +312,26 @@ impl TransitionSubmission<'_> {
                     ?identity_id,
                     "attempt to create identity that already exists"
                 );
-                let identity = Identity::fetch(sdk, identity_id).await?;
-                identity.ok_or(Error::Generic(
+                // Read as `Identity::fetch` reads it, keeping the metadata for the result
+                let (identity, metadata) = Identity::fetch_with_metadata(
+                    sdk,
+                    identity_id,
+                    Some(RequestSettings::default()),
+                )
+                .await?;
+                let identity = identity.ok_or(Error::Generic(
                     "identity was proved to not exist but was said to exist".to_string(),
-                ))
+                ))?;
+                // Read, not waited for: the read's proof shows the identity at its block, a
+                // snapshot, and there is no receipt or state before a block
+                Ok(TypedWaitResult {
+                    value: identity,
+                    guarantee: StateTransitionProofGuarantee::AffectedState,
+                    owner_balance: None,
+                    metadata,
+                    receipt: None,
+                    state_before_block: StateBeforeBlockVerification::NotInResponse,
+                })
             }
             Err(e) => Err(e),
         }
@@ -317,7 +367,6 @@ impl WaitableWithWaitResult for Vote {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::transition::broadcast::StateBeforeBlockVerification;
     use dpp::document::DocumentV0;
     use dpp::state_transition::proof_result::{
         StateTransitionProofOutcome, StateTransitionProofResult,

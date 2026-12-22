@@ -64,6 +64,7 @@ use rs_dapi_client::{DapiClientError, TenderdashErrorCode};
 use rs_dapi_client::{DapiRequest, DapiRequestExecutor, InnerInto, IntoInner, RequestSettings};
 use rs_dapi_client::{ExecutionResponse, ExecutionResult};
 use std::future::Future;
+use std::mem;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use tracing::{debug, trace, warn};
@@ -223,6 +224,36 @@ impl StateTransitionWaitResult {
             metadata: self.metadata,
             receipt: self.receipt,
             state_before_block: self.state_before_block,
+        })
+    }
+
+    /// The value `read` makes of this wait, beside this wait's evidence: for a value that is
+    /// not just the typed result, as the identity a create's proved keys stand for. `read` gets
+    /// the wait without its state before the block, which no such reading looks at, so that
+    /// proof is moved into the result, not copied; everything else `read` gets as it is.
+    pub(crate) async fn into_typed_with<T, F, Fut>(
+        mut self,
+        read: F,
+    ) -> Result<TypedWaitResult<T>, Error>
+    where
+        F: FnOnce(StateTransitionWaitResult) -> Fut,
+        Fut: Future<Output = Result<T, Error>>,
+    {
+        let state_before_block = mem::replace(
+            &mut self.state_before_block,
+            StateBeforeBlockVerification::NotInResponse,
+        );
+        let guarantee = self.outcome.guarantee();
+        let owner_balance = self.outcome.owner_balance();
+        let metadata = self.metadata.clone();
+        let receipt = self.receipt;
+        Ok(TypedWaitResult {
+            value: read(self).await?,
+            guarantee,
+            owner_balance,
+            metadata,
+            receipt,
+            state_before_block,
         })
     }
 }
