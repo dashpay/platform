@@ -295,13 +295,15 @@ qa-contract/
 │   ├── parse-test-plan.mjs              # TEST_PLAN.md §4 catalog parser (7-col, and 8-col with one status column per platform)
 │   ├── register.mjs                     # register the contract
 │   ├── seed.mjs                         # seed lookups + testCases from the plan (idempotent)
+│   ├── case-document.mjs                # the testCase a plan row is stored as, and the --update replacement
 │   ├── admin.mjs                        # list / add / remove the admins who record runs
 │   ├── submit-run.mjs                   # create one testRun
 │   ├── migrate-runs.mjs                 # copy the previous contract's runs onto a new one
 │   ├── query.mjs                        # read back + verify indices
 │   └── derive-identity-key.mjs          # recover signing key from a wallet mnemonic
 ├── test/
-│   └── parse-test-plan.test.mjs         # automated parser + schema-bounds verification across all apps
+│   ├── parse-test-plan.test.mjs         # automated parser + schema-bounds verification across all apps
+│   └── case-document.test.mjs           # --update clears dropped fields, keeps planCommit, skips unchanged rows
 ├── .env.example
 └── README.md
 ```

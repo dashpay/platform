@@ -17,39 +17,11 @@ import { randomBytes } from 'node:crypto';
 import { loadDotEnv, connect, loadOwnerAuth, readConfig } from './sdk.mjs';
 import { parseTestPlan, resolvePlanCommit, testPlanFor } from './parse-test-plan.mjs';
 import {
-  APPS, TIERS, CATEGORIES, DEFAULT_APP, appCode, tierCode, categoryCode, checkTags,
+  APPS, TIERS, CATEGORIES, DEFAULT_APP, appCode,
 } from './codes.mjs';
-
-const CONTENT_FIELDS = [
-  'testId', 'app', 'tier', 'category', 'title', 'layer', 'implStatus',
-  'description', 'entryPoint', 'prerequisites', 'planCommit', 'tags',
-];
+import { testCaseProps, replacementProps, contentEquals } from './case-document.mjs';
 
 function entropy() { return Uint8Array.from(randomBytes(32)); }
-
-function testCaseProps(row, app) {
-  const props = {
-    testId: row.testId,
-    app,
-    tier: tierCode(row.tier),
-    category: categoryCode(row.category),
-    title: row.title,
-    layer: row.layer,
-    implStatus: row.implStatus,
-  };
-  for (const f of ['description', 'entryPoint', 'prerequisites', 'planCommit']) {
-    if (row[f]) props[f] = row[f];
-  }
-  // DPP document schemas don't support typed arrays, so tags are stored as a
-  // comma-separated string (the dashboard splits on ',').
-  const tags = checkTags(row.tags, row.testId);
-  if (tags.length) props.tags = tags.join(',');
-  return props;
-}
-
-function contentEquals(a, b) {
-  return CONTENT_FIELDS.every((f) => (a?.[f] ?? undefined) === (b?.[f] ?? undefined));
-}
 
 function csv(v) { return v ? v.split(',').map((s) => s.trim()).filter(Boolean) : undefined; }
 
@@ -168,14 +140,7 @@ async function main() {
       const existing = await findOne(sdk, contractId, 'testCase', [['testId', '==', row.testId], ['app', '==', app]]);
       if (existing) {
         const existingJson = existing.toJSON();
-        // The plan row is the whole record: a field it leaves empty (tags, notes)
-        // is dropped, so clearing it in the plan clears it on chain. Only
-        // planCommit is carried forward, for a run where git history is
-        // unavailable, so --update never silently drops provenance.
-        const merged = { ...props };
-        if (merged.planCommit === undefined && existingJson.planCommit !== undefined) {
-          merged.planCommit = existingJson.planCommit;
-        }
+        const merged = replacementProps(existingJson, props);
         if (!values.update || contentEquals(existingJson, merged)) { skipped += 1; continue; }
         const doc = new Document({
           id: String(existingJson.$id),
