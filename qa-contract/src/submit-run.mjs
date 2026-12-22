@@ -10,6 +10,9 @@
 //
 //   --result must be one of: pass | fail | blocked | skipped
 //   --network defaults to $NETWORK (testnet). --blockerReason for blocked/skipped.
+//   --ranOn names the network the test ran on when it is not the one the run is
+//   recorded on: a devnet or local network run is recorded on the testnet QA
+//   contract with `--ranOn devnet` or `--ranOn local`.
 
 import { parseArgs } from 'node:util';
 import { randomBytes } from 'node:crypto';
@@ -29,6 +32,7 @@ async function main() {
       result: { type: 'string' },
       buildRef: { type: 'string' },
       network: { type: 'string' },
+      ranOn: { type: 'string' },
       device: { type: 'string' },
       evidence: { type: 'string' },
       notes: { type: 'string' },
@@ -88,8 +92,11 @@ async function main() {
     }
   }
 
+  // The QA contract lives on testnet, so a test run on a devnet or a local
+  // network is recorded there and says where it ran through --ranOn.
+  const ranOn = values.ranOn?.trim() || network;
   const properties = {
-    testId, app, result, network: networkId(network), buildRef,
+    testId, app, result, network: networkId(ranOn), buildRef,
   };
   if (values.device) properties.device = values.device;
   if (values.evidence) properties.evidence = values.evidence;
@@ -105,7 +112,7 @@ async function main() {
     entropy: Uint8Array.from(randomBytes(32)),
   });
 
-  console.log(`Submitting testRun: ${appName}/${testId} = ${result} (build ${buildRef}) on ${network} ...`);
+  console.log(`Submitting testRun: ${appName}/${testId} = ${result} (build ${buildRef}, ran on ${ranOn}) on ${network} ...`);
   await sdk.documents.create({ document: doc, identityKey, signer });
   console.log(`✅ testRun recorded for ${appName}/${testId} (${result}).`);
 }

@@ -263,6 +263,9 @@ node src/seed.mjs --update                       # push changed rows (replace)
 node src/admin.mjs add <identityId> --label "Sam's laptop"
 node src/submit-run.mjs --testId CORE-05 --result pass --buildRef 45fdf33901 \
   --device "iPhone 16 (iOS 18.2)" --evidence "txid:30010050…17f840fc" --notes "2-output send credited both recipients"
+# a test that ran on a devnet or a local network is still recorded on the
+# testnet contract; --ranOn stamps where it ran
+node src/submit-run.mjs --app PlatformProtocol --testId PQ-05 --result pass --buildRef <sha> --ranOn devnet
 
 # 4. Read back / verify indices (read-only; no key needed)
 node src/query.mjs                    # self-check: exercises every index
