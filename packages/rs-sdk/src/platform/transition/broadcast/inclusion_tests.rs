@@ -241,7 +241,7 @@ async fn should_refuse_a_receipt_signed_by_another_networks_quorum_type() {
         wait_on_network_answered_with(Network::Testnet, true, wait.into()).await;
 
     assert!(!read_state_proofs);
-    let error = result.err().expect("a receipt of another network");
+    let error = result.expect_err("a receipt of another network");
     assert!(
         matches!(
             error,
