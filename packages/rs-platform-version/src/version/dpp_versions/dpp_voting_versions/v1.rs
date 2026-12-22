@@ -11,4 +11,5 @@ pub const VOTING_VERSION_V1: DPPVotingVersions = DPPVotingVersions {
     decision_proposal_vote_poll: None,
     emergency_switches: None,
     emergency_switch_status_advance: None,
+    contract_polls: None,
 };

@@ -237,6 +237,9 @@ pub struct DriveAbciQueryDataContractVersions {
     pub data_contracts: FeatureVersionBounds,
     pub data_contracts_by_range: FeatureVersionBounds,
     pub data_contracts_latest_versions: FeatureVersionBounds,
+    /// What is stored about a contract with code (`getContractExecution`). The Drive reads it
+    /// serves are not active before protocol version 17, which refuses the query there.
+    pub contract_execution: FeatureVersionBounds,
 }
 
 #[derive(Clone, Debug, Default)]

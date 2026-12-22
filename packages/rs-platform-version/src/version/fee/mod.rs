@@ -18,6 +18,8 @@ use crate::version::fee::processing::{
 use crate::version::fee::signature::{
     FeeSignatureVersion, FeeSignatureVersionFieldsBeforeVersion4,
 };
+use crate::version::fee::smart_contract::v1::FEE_SMART_CONTRACT_VERSION1;
+use crate::version::fee::smart_contract::FeeSmartContractVersion;
 use crate::version::fee::state_transition_min_fees::{
     StateTransitionMinFees, StateTransitionMinFeesBeforeProtocolVersion11,
 };
@@ -37,6 +39,7 @@ mod hashing;
 pub mod private_document;
 mod processing;
 pub mod signature;
+pub mod smart_contract;
 pub mod state_transition_min_fees;
 pub mod storage;
 pub mod v1;
@@ -44,6 +47,7 @@ pub mod v2;
 pub mod v3;
 pub mod v4;
 pub mod v5;
+pub mod v6;
 pub mod vote_resolution_fund_fees;
 
 pub type FeeVersionNumber = u32;
@@ -92,6 +96,10 @@ pub struct FeeVersion {
     pub archive: FeeArchiveVersion,
     /// Processing charge for one paid rewind in process_batch generation 0.
     pub batch_rewind_fee: u64,
+    /// What the code of a contract costs to admit and to run (read from protocol version 17).
+    /// Fee versions are stored by number only, so this group does not touch any stored
+    /// format; `FeeVersionFieldsBeforeVersion4` must not gain it.
+    pub smart_contract: FeeSmartContractVersion,
 }
 
 impl FeeVersion {
@@ -201,6 +209,8 @@ impl From<FeeVersionFieldsBeforeVersion4> for FeeVersion {
             private_document: FEE_PRIVATE_DOCUMENT_VERSION1,
             archive: FEE_ARCHIVE_VERSION1,
             batch_rewind_fee: 0,
+            // Nor do they run contracts; the group is unread there too.
+            smart_contract: FEE_SMART_CONTRACT_VERSION1,
         }
     }
 }

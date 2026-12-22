@@ -154,4 +154,5 @@ pub const SYSTEM_LIMITS_V2: SystemLimits = SystemLimits {
     max_p2pqsh_keys: None,              // read only from protocol version 16
     max_temporary_classical_key_lifetime_ms: None, // read only from protocol version 16
     max_temporary_classical_key_budget: None, // read only from protocol version 16
+    smart_contracts: None,              // read only from protocol version 17
 };

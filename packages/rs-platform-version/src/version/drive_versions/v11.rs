@@ -31,7 +31,7 @@ use crate::version::drive_versions::{
 ///   v16 inserts it through the same helper (`Drive::insert_emergency_switch_trees`).
 ///   `DRIVE_VOTE_METHOD_VERSIONS_V5` stores the flips and the statuses, and
 ///   `DRIVE_VERIFY_METHOD_VERSIONS_V5` verifies their proofs. The token marketplace's escrow
-///   trees are not part of protocol v16: generation 6, which no protocol version of this
+///   trees are not part of protocol v16: generation 7, which no protocol version of this
 ///   release selects, adds them to what generation 5 creates.
 /// * **Archive fee pool**. Genesis and the upgrade create the pool below the first epoch key.
 ///   In `CREDIT_POOL_METHOD_VERSIONS_V2`, generation 1 of

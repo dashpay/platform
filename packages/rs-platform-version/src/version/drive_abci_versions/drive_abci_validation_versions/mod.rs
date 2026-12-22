@@ -2,6 +2,7 @@ pub mod v1;
 pub mod v10;
 pub mod v11;
 pub mod v12;
+pub mod v13;
 pub mod v2;
 pub mod v3;
 pub mod v4;
@@ -185,6 +186,7 @@ pub struct DriveAbciStateTransitionValidationVersions {
     /// `ContractUserModeration` (protocol version 14).
     pub contract_user_moderation_state_transition: DriveAbciStateTransitionValidationVersion,
     pub contract_fee_claim_state_transition: DriveAbciStateTransitionValidationVersion,
+    pub smart_contract_state_transition: DriveAbciStateTransitionValidationVersion,
     /// Validation of the `refersTo` reference declarations a contract's
     /// document types carry, run at contract create and update. Only
     /// reachable from contract create/update state validation 1 and above.
@@ -389,6 +391,10 @@ pub struct DriveAbciDocumentsStateTransitionValidationVersions {
     ///
     /// Mempool admission only: a block makes the decision and bills what it reads.
     pub permission_reservation: OptionalFeatureVersion,
+    /// What the code of a contract has to say about a write to its documents: a wiped contract
+    /// takes no writes, a stopped one none that a predicate guards, and a predicate of the active
+    /// version may refuse one. `None` before protocol version 17, where no contract has code.
+    pub contract_code_gate: OptionalFeatureVersion,
     pub token_mint_transition_structure_validation: FeatureVersion,
     pub token_burn_transition_structure_validation: FeatureVersion,
     pub token_transfer_transition_structure_validation: FeatureVersion,

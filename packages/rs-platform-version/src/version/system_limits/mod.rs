@@ -1,9 +1,13 @@
+pub mod smart_contracts;
 pub mod v1;
 pub mod v2;
 pub mod v3;
 pub mod v4;
 pub mod v5;
 pub mod v6;
+pub mod v7;
+
+use smart_contracts::SmartContractLimits;
 
 /// One pause tier of an emergency switch: the share of the evonodes that fires it, as a
 /// fraction, and how long the gated feature is paused when it fires.
@@ -868,6 +872,8 @@ pub struct SystemLimits {
     /// version 16; `None` in the earlier tables, where a budget is optional and has no
     /// maximum.
     pub max_temporary_classical_key_budget: Option<u64>,
+    /// The limits of smart contracts. `None` (no contract has code) before protocol version 17.
+    pub smart_contracts: Option<SmartContractLimits>,
 }
 
 #[cfg(test)]
