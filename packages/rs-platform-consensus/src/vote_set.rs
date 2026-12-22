@@ -325,6 +325,16 @@ impl VoteSet {
         Ok(())
     }
 
+    /// The round of the votes.
+    pub fn round(&self) -> i32 {
+        self.round
+    }
+
+    /// The type of the votes.
+    pub fn vote_type(&self) -> VoteType {
+        self.vote_type
+    }
+
     /// The block with a majority, which can be nil.
     pub fn majority(&self) -> Option<&BlockId> {
         self.majority.as_ref()

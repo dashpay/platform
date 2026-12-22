@@ -12,6 +12,7 @@ platform-consensus = { path = "../rs-platform-consensus" }
 platform-consensus-safety = { path = "../rs-platform-consensus-safety" }
 prost = { version = "0.14", default-features = false, features = ["derive", "std"] }
 prost-types = { version = "0.14", default-features = false, features = ["std"] }
+rand = "0.8.8"
 sha2 = "0.10"
 thiserror = "2.0"
 

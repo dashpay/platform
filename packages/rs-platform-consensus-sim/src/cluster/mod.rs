@@ -9,14 +9,16 @@ use std::collections::{BTreeMap, BinaryHeap};
 use std::sync::{Arc, Mutex};
 
 use platform_consensus::machine::{
-    Announcement, Config, Input, Output, Peer, Silence, SkipSignature, Step, Timeout,
+    Announcement, Config, Input, Output, Peer, Silence, SkipSignature, Timeout,
 };
+use platform_consensus::proto::consensus::message::Sum;
 use platform_consensus::{
     BlockId, Bls, Commit, Message, Proposal, ProposerHeartbeat, RoundSkipVote, SignatureScheme,
     Time, Vote, VoteType, MILLISECOND, SECOND,
 };
 use platform_consensus_node::{
-    describe_log, Chain, Genesis, LogStore, Node, NodeError, Parts, Validator,
+    describe_log, Chain, Genesis, Gossip, GossipSettings, LogStore, Node, NodeError, Parts,
+    Validator, View, Wire, STATE_CHANNEL,
 };
 use platform_consensus_safety::Guard;
 
@@ -77,9 +79,11 @@ pub struct Report {
 
 enum Event {
     Deliver {
+        /// The number of the connection it came on.
+        link: u64,
         to: usize,
         from: usize,
-        message: Message,
+        message: Box<Sum>,
     },
     Timer(usize, u64, Timeout),
     Silence(usize, u64, Silence),
@@ -124,6 +128,7 @@ struct Member {
     fate: Fate,
     pool: SharedPool,
     node: Option<Node>,
+    gossip: Option<Gossip>,
     /// The number of the node's current life.
     life: u64,
     /// The number of the current timer of each kind. Earlier ones do not count.
@@ -151,6 +156,10 @@ pub struct Cluster {
     number: u64,
     /// The side of a split each node is on.
     sides: Vec<usize>,
+    /// The connections there are, with a number each, and when the last message of each channel
+    /// of theirs arrives: those of one channel stay in order.
+    links: BTreeMap<(usize, usize), u64>,
+    arrivals: BTreeMap<(usize, usize, u8), Time>,
     is_calm: bool,
     transactions: u64,
     /// The block each height was decided on.
@@ -206,6 +215,7 @@ impl Cluster {
                 fate: Fate::default(),
                 pool: SharedPool::default(),
                 node: None,
+                gossip: None,
                 life: 0,
                 timer: 0,
                 watch: 0,
@@ -229,6 +239,8 @@ impl Cluster {
             events: BinaryHeap::new(),
             number: 0,
             sides: vec![0; count],
+            links: BTreeMap::new(),
+            arrivals: BTreeMap::new(),
             is_calm: false,
             transactions: 0,
             decided: BTreeMap::new(),
@@ -329,6 +341,7 @@ impl Cluster {
             };
             *lock(&self.now) = entry.at;
             self.happen(entry.event)?;
+            self.connect()?;
         }
         *lock(&self.now) = end;
         Ok(())
@@ -336,17 +349,16 @@ impl Cluster {
 
     fn happen(&mut self, event: Event) -> Result<(), Failure> {
         match event {
-            Event::Deliver { to, from, message } => {
-                let is_up = self.members[to].node.is_some();
-                if !is_up || self.sides[to] != self.sides[from] {
+            Event::Deliver {
+                link,
+                to,
+                from,
+                message,
+            } => {
+                if self.link(from, to) != Some(link) {
                     return Ok(());
                 }
-                let input = Input::Message {
-                    message,
-                    from: Some(peer(from)),
-                    received: self.time().plus(self.members[to].skew).canonical(),
-                };
-                self.feed(to, input)
+                self.deliver(peer(from, link), to, *message)
             }
             Event::Timer(index, number, timeout) => {
                 if self.members[index].timer == number {
@@ -456,14 +468,20 @@ impl Cluster {
         };
         match Node::open(parts) {
             Ok((node, outputs)) => {
-                self.members[index].node = Some(node);
-                self.follow(index, outputs)?;
-                for other in 0..self.members.len() {
-                    if other != index && self.sides[other] == self.sides[index] {
-                        self.feed(index, Input::PeerConnected(peer(other).id))?;
-                    }
-                }
-                Ok(())
+                let seed = self.random.draw();
+                let member = &mut self.members[index];
+                member.gossip = Some(Gossip::new(
+                    GossipSettings {
+                        interval: 50,
+                        repeat_interval: 1000,
+                    },
+                    Some(member.pro_tx_hash),
+                    node.store().clone(),
+                    seed,
+                ));
+                member.node = Some(node);
+                self.cut(|one, other| one == index || other == index);
+                self.follow(index, outputs)
             }
             Err(error) => self.fall(index, &error.to_string()),
         }
@@ -484,6 +502,7 @@ impl Cluster {
         self.report.crashes += 1;
         let member = &mut self.members[index];
         member.node = None;
+        member.gossip = None;
         member.fate.set(None);
         member.timer += 1;
         member.watch += 1;
@@ -606,6 +625,16 @@ impl Cluster {
     }
 
     fn follow(&mut self, index: usize, outputs: Vec<Output>) -> Result<(), Failure> {
+        let now = self.time();
+        let mut sent = Sent::default();
+        let member = &mut self.members[index];
+        if let (Some(node), Some(gossip)) = (&member.node, &mut member.gossip) {
+            gossip.follow(Arc::new(View::of(node.machine())));
+            for output in &outputs {
+                gossip.announce(output, now.plus(member.skew), &mut sent);
+            }
+        }
+        self.dispatch(index, sent);
         for output in outputs {
             let member = &mut self.members[index];
             match output {
@@ -631,13 +660,7 @@ impl Cluster {
                     let event = Event::SkipSigned(index, member.life, silence, at);
                     self.schedule(20 * MILLISECOND, event);
                 }
-                Output::Broadcast(message) => {
-                    if matches!(message, Message::RoundSkipCertificate(_)) {
-                        self.report.skipped += 1;
-                    }
-                    self.broadcast(index, None, message);
-                }
-                Output::Relay(message, from) => self.broadcast(index, from, message),
+                Output::Broadcast(Message::RoundSkipCertificate(_)) => self.report.skipped += 1,
                 Output::PeerError(peer) if self.byzantine.is_empty() => {
                     return Err(format!("node {index} blames {peer:?}"))
                 }
@@ -647,62 +670,118 @@ impl Cluster {
         Ok(())
     }
 
-    fn broadcast(&mut self, from: usize, except: Option<Peer>, message: Message) {
-        for to in 0..self.members.len() {
-            if to != from && except.as_ref() != Some(&peer(to)) {
-                self.send(from, to, message.clone());
+    fn link(&self, one: usize, other: usize) -> Option<u64> {
+        self.links.get(&(one.min(other), one.max(other))).copied()
+    }
+
+    /// Makes and ends connections, so that all nodes that can reach each other have one.
+    fn connect(&mut self) -> Result<(), Failure> {
+        for one in 0..self.members.len() {
+            for other in one + 1..self.members.len() {
+                let is_up = |index: usize| self.members[index].node.is_some();
+                let can_talk = is_up(one) && is_up(other) && self.sides[one] == self.sides[other];
+                if can_talk == self.links.contains_key(&(one, other)) {
+                    continue;
+                }
+                if can_talk {
+                    self.number += 1;
+                    self.links.insert((one, other), self.number);
+                } else {
+                    self.links.remove(&(one, other));
+                }
+                let now = self.milliseconds();
+                for (index, peer_index) in [(one, other), (other, one)] {
+                    let pro_tx_hash = self.members[peer_index].pro_tx_hash.to_vec();
+                    let id = peer(peer_index, 0).id;
+                    let Some(gossip) = &mut self.members[index].gossip else {
+                        continue;
+                    };
+                    let input = if can_talk {
+                        gossip.peer_up(id.clone(), pro_tx_hash, now);
+                        Input::PeerConnected(id)
+                    } else {
+                        gossip.peer_down(&id);
+                        Input::PeerDisconnected(id)
+                    };
+                    self.feed(index, input)?;
+                }
             }
         }
+        Ok(())
     }
 
-    fn send(&mut self, from: usize, to: usize, message: Message) {
-        if self.sides[from] != self.sides[to] {
-            return;
-        }
-        if !self.is_calm && self.random.below(12) == 0 {
-            return;
-        }
-        let latency = if self.is_calm || self.random.below(10) != 0 {
-            1 + self.random.below(60)
-        } else {
-            self.random.below(3000)
+    /// Forgets connections. Their messages do not arrive.
+    fn cut(&mut self, is_cut: impl Fn(usize, usize) -> bool) {
+        self.links.retain(|(one, other), _| !is_cut(*one, *other));
+    }
+
+    fn milliseconds(&self) -> i64 {
+        self.time().millis()
+    }
+
+    fn deliver(&mut self, from: Peer, to: usize, message: Sum) -> Result<(), Failure> {
+        let now = self.milliseconds();
+        let mut sent = Sent::default();
+        let member = &mut self.members[to];
+        let received = lock(&self.now).plus(member.skew).canonical();
+        let Some(gossip) = &mut member.gossip else {
+            return Ok(());
         };
-        self.schedule(
-            latency as i64 * MILLISECOND,
-            Event::Deliver { to, from, message },
-        );
+        let input = gossip
+            .receive(&from, message, received, now, &mut sent)
+            .map_err(|fault| format!("node {to} finds fault with {from:?}: {fault}"))?;
+        self.dispatch(to, sent);
+        match input {
+            Some(input) => self.feed(to, input),
+            None => Ok(()),
+        }
     }
 
-    /// Lets each node send another one what that one lacks.
-    fn gossip(&mut self) -> Result<(), Failure> {
-        for from in 0..self.members.len() {
-            let to = self.random.below(self.members.len());
-            if to == from || self.sides[from] != self.sides[to] {
+    /// Puts messages on their way.
+    fn dispatch(&mut self, from: usize, sent: Sent) {
+        for (peer, channel, message) in sent.0 {
+            let Some(to) = index_of(&peer) else { continue };
+            let Some(link) = self.link(from, to) else {
+                continue;
+            };
+            // Only this channel drops messages, when its queue is full.
+            if channel == STATE_CHANNEL && !self.is_calm && self.random.below(12) == 0 {
                 continue;
             }
-            let (messages, claims) = match (&self.members[from].node, &self.members[to].node) {
-                (Some(sender), Some(receiver)) => {
-                    let messages =
-                        missing_messages(sender, receiver).map_err(|error| error.to_string())?;
-                    (messages, claims(sender, receiver))
-                }
-                _ => continue,
+            let latency = if self.is_calm || self.random.below(10) != 0 {
+                1 + self.random.below(60)
+            } else {
+                self.random.below(3000)
             };
-            for message in messages {
-                self.send(from, to, message);
-            }
-            for (height, round, vote_type, block_id) in claims {
-                self.feed(
+            let now = self.time();
+            let last = self.arrivals.entry((from, to, channel)).or_insert(now);
+            *last = (*last).max(now.plus(latency as i64 * MILLISECOND));
+            let wait = last.since(now);
+            let message = Box::new(message);
+            self.schedule(
+                wait,
+                Event::Deliver {
+                    link,
                     to,
-                    Input::PeerMajority {
-                        peer: peer(from).id,
-                        height,
-                        round,
-                        vote_type,
-                        block_id,
-                    },
-                )?;
+                    from,
+                    message,
+                },
+            );
+        }
+    }
+
+    /// Lets each node send the others what they lack.
+    fn gossip(&mut self) -> Result<(), Failure> {
+        let (time, now) = (self.time(), self.milliseconds());
+        for index in 0..self.members.len() {
+            let member = &mut self.members[index];
+            let mut sent = Sent::default();
+            if let Some(gossip) = &mut member.gossip {
+                gossip
+                    .tick(time.plus(member.skew), now, &mut sent)
+                    .map_err(|error| error.to_string())?;
             }
+            self.dispatch(index, sent);
         }
         Ok(())
     }
@@ -959,14 +1038,41 @@ impl Cluster {
     /// Delivers a message that only one node gets, as if a neighbour had sent it.
     fn whisper(&mut self, to: usize, message: Message) {
         let from = (to + 1) % self.members.len();
-        self.schedule(MILLISECOND, Event::Deliver { to, from, message });
+        let sum = message.to_proto().sum;
+        if let Some((link, message)) = self.link(from, to).zip(sum) {
+            let message = Box::new(message);
+            self.schedule(
+                MILLISECOND,
+                Event::Deliver {
+                    link,
+                    to,
+                    from,
+                    message,
+                },
+            );
+        }
     }
 }
 
-fn peer(index: usize) -> Peer {
+fn peer(index: usize, connection: u64) -> Peer {
     Peer {
         id: format!("node{index}"),
-        connection: 1,
+        connection,
+    }
+}
+
+fn index_of(peer: &str) -> Option<usize> {
+    peer.strip_prefix("node")?.parse().ok()
+}
+
+/// The messages a node sends at once.
+#[derive(Default)]
+struct Sent(Vec<(String, u8, Sum)>);
+
+impl Wire for Sent {
+    fn send(&mut self, peer: &str, channel: u8, message: Sum) -> bool {
+        self.0.push((peer.to_string(), channel, message));
+        true
     }
 }
 
@@ -983,114 +1089,4 @@ fn durable_state(node: &Node) -> Vec<String> {
                 && !line.starts_with("commit round")
         })
         .collect()
-}
-
-type Claim = (i64, i32, VoteType, BlockId);
-
-/// The majorities a node saw in the round another one is in.
-fn claims(sender: &Node, receiver: &Node) -> Vec<Claim> {
-    let (ours, theirs) = (sender.machine().state(), receiver.machine().state());
-    if ours.height != theirs.height {
-        return Vec::new();
-    }
-    [VoteType::Prevote, VoteType::Precommit]
-        .into_iter()
-        .filter_map(|vote_type| {
-            let votes = sender.machine().votes().get(theirs.round, vote_type)?;
-            let block_id = votes.majority()?.clone();
-            Some((theirs.height, theirs.round, vote_type, block_id))
-        })
-        .collect()
-}
-
-/// What a node has and another one lacks. The simulator looks into both.
-fn missing_messages(sender: &Node, receiver: &Node) -> std::io::Result<Vec<Message>> {
-    let (ours, theirs) = (sender.machine().state(), receiver.machine().state());
-    let mut messages = Vec::new();
-    if ours.height < theirs.height {
-        return Ok(messages);
-    }
-    if ours.height > theirs.height {
-        let Some(commit) = sender.store().seen_commit(theirs.height)? else {
-            return Ok(messages);
-        };
-        let header = &commit.block_id.part_set_header;
-        let wants_parts = theirs
-            .proposal_parts
-            .as_ref()
-            .filter(|parts| parts.header() == header);
-        let Some(parts) = wants_parts else {
-            messages.push(Message::Commit(Arc::new(commit)));
-            return Ok(messages);
-        };
-        if parts.is_complete() {
-            messages.push(Message::Commit(Arc::new(commit)));
-            return Ok(messages);
-        }
-        for index in 0..header.total {
-            if !parts.present().get(index as usize) {
-                if let Some(part) = sender.store().part(theirs.height, index)? {
-                    messages.push(Message::BlockPart {
-                        height: theirs.height,
-                        round: theirs.round,
-                        part,
-                    });
-                }
-            }
-        }
-        if theirs.commit.is_none() {
-            messages.push(Message::Commit(Arc::new(commit)));
-        }
-        return Ok(messages);
-    }
-
-    if let Some(commit) = ours.commit.as_ref().filter(|_| theirs.commit.is_none()) {
-        messages.push(Message::Commit(commit.clone()));
-    }
-    if let Some(certificate) = &ours.round_skip {
-        if theirs.round <= certificate.round && theirs.step == Step::NewRound {
-            messages.push(Message::RoundSkipCertificate(certificate.clone()));
-        }
-    }
-    if ours.round == theirs.round && theirs.proposal.is_none() {
-        messages.extend(ours.proposal.clone().map(Message::Proposal));
-    }
-    if let (Some(have), Some(want)) = (&ours.proposal_parts, &theirs.proposal_parts) {
-        if have.header() == want.header() {
-            for index in 0..have.header().total as usize {
-                if let (Some(part), false) = (have.get(index), want.present().get(index)) {
-                    messages.push(Message::BlockPart {
-                        height: ours.height,
-                        round: ours.round,
-                        part: part.clone(),
-                    });
-                }
-            }
-        }
-    }
-    let mut rounds = vec![theirs.round, ours.round];
-    rounds.extend(theirs.proposal.as_ref().map(|proposal| proposal.pol_round));
-    rounds.extend([ours.valid_round, ours.locked_round]);
-    rounds.sort();
-    rounds.dedup();
-    for round in rounds {
-        for vote_type in [VoteType::Prevote, VoteType::Precommit] {
-            let Some(votes) = sender.machine().votes().get(round, vote_type) else {
-                continue;
-            };
-            let known = receiver.machine().votes().get(round, vote_type);
-            for index in votes.present().ones() {
-                let Some(vote) = votes.get(index) else {
-                    continue;
-                };
-                let is_known = known
-                    .and_then(|known| known.get(index))
-                    .is_some_and(|known| known.block_id == vote.block_id);
-                if !is_known {
-                    messages.push(Message::Vote(vote.clone()));
-                }
-            }
-        }
-    }
-    Ok(messages)
 }

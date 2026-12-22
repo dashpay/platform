@@ -1,0 +1,859 @@
+//! Tells peers what this node has of the current height, and sends them what they lack.
+//!
+//! [`Gossip`] only decides. It gets the peers' messages, a [`View`] of the state machine after
+//! every step, and a tick now and then; what it sends goes through a [`Wire`].
+
+mod peer;
+
+use std::collections::BTreeMap;
+use std::io;
+use std::sync::Arc;
+
+use platform_consensus::machine::{Input, Machine, Output, Peer, RoundState, Step};
+use platform_consensus::proto::consensus as pb;
+use platform_consensus::proto::consensus::message::Sum;
+use platform_consensus::{
+    BitArray, BlockId, ChainState, Commit, ConsensusError, HeightVoteSet, Message, PartSetHeader,
+    ProposerHeartbeat, Time, Vote, VoteSet, VoteType, BLOCK_PART_SIZE, SECOND,
+};
+use rand::rngs::StdRng;
+use rand::seq::IteratorRandom;
+use rand::SeedableRng;
+
+use self::peer::PeerState;
+use crate::store::Store;
+
+/// The channel of the peers' states, and of the messages about silent proposers.
+pub const STATE_CHANNEL: u8 = 0x20;
+/// The channel of proposals and block parts.
+pub const DATA_CHANNEL: u8 = 0x21;
+/// The channel of votes and commits.
+pub const VOTE_CHANNEL: u8 = 0x22;
+/// The channel of answers to claimed majorities.
+pub const VOTE_SET_CHANNEL: u8 = 0x23;
+
+/// How far around the current round heartbeats are passed on.
+const ROUNDS_AHEAD: i32 = 4;
+const MAX_VOTES: usize = 10_000;
+const MAX_BLOCK_SIZE: usize = 104_857_600;
+const MAX_PARTS: usize = MAX_BLOCK_SIZE / BLOCK_PART_SIZE + 1;
+/// What a claim, or a message about a silent proposer, costs of what a peer may send.
+const DEAR: f64 = 100.0;
+const PROPOSAL_COST: f64 = 5.0;
+
+/// The times between two messages, in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GossipSettings {
+    /// How often to look for something to send to a peer.
+    pub interval: i64,
+    /// How often to repeat what a peer may have missed.
+    pub repeat_interval: i64,
+}
+
+impl Default for GossipSettings {
+    fn default() -> Self {
+        Self {
+            interval: 100,
+            repeat_interval: 2000,
+        }
+    }
+}
+
+/// What the state machine has, as of its last step.
+#[derive(Debug, Clone)]
+pub struct View {
+    /// The current height and round.
+    pub state: RoundState,
+    /// The votes.
+    pub votes: HeightVoteSet,
+    /// The chain so far.
+    pub chain: Arc<ChainState>,
+}
+
+impl View {
+    /// What a state machine has now.
+    pub fn of(machine: &Machine) -> Self {
+        Self {
+            state: machine.state().clone(),
+            votes: machine.votes().clone(),
+            chain: machine.chain().clone(),
+        }
+    }
+
+    fn is_validator(&self, pro_tx_hash: &[u8]) -> bool {
+        self.chain.validators.index_of(pro_tx_hash).is_some()
+    }
+
+    fn skips_rounds(&self) -> bool {
+        self.chain.params.proposer_liveness() && self.chain.validators.round_skips_provable()
+    }
+}
+
+/// The way to the peers.
+pub trait Wire {
+    /// Sends a message, or gives `false` when the peer has too many waiting.
+    fn send(&mut self, peer: &str, channel: u8, message: Sum) -> bool;
+}
+
+/// Something a peer did wrong.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Fault {
+    /// No honest peer sends this.
+    #[error("an invalid message: {0}")]
+    Invalid(String),
+    /// This can happen, but not often.
+    #[error("an odd message: {0}")]
+    Odd(&'static str),
+}
+
+impl From<ConsensusError> for Fault {
+    fn from(error: ConsensusError) -> Self {
+        Self::Invalid(error.to_string())
+    }
+}
+
+/// Decides what to tell the peers.
+pub struct Gossip {
+    settings: GossipSettings,
+    /// This node's masternode, when it is one.
+    validator: Option<[u8; 32]>,
+    store: Store,
+    view: Option<Arc<View>>,
+    peers: BTreeMap<String, PeerState>,
+    random: StdRng,
+}
+
+fn round_step(state: &RoundState, now: Time) -> Sum {
+    Sum::NewRoundStep(pb::NewRoundStep {
+        height: state.height,
+        round: state.round,
+        step: state.step as u32,
+        seconds_since_start_time: now.since(state.start_time) / SECOND,
+        last_commit_round: state.last_commit.as_ref().map_or(-1, |commit| commit.round),
+    })
+}
+
+fn valid_block(state: &RoundState) -> Option<Sum> {
+    let parts = state.proposal_parts.as_ref()?;
+    let is_commit = state.step == Step::ApplyCommit
+        || state.commit.as_ref().is_some_and(|commit| {
+            commit.height == state.height && commit.block_id.part_set_header == *parts.header()
+        });
+    Some(Sum::NewValidBlock(pb::NewValidBlock {
+        height: state.height,
+        round: state.round,
+        block_part_set_header: Some(parts.header().to_proto()),
+        block_parts: Some(parts.present().to_proto()),
+        is_commit,
+    }))
+}
+
+fn sum_of(message: &Message) -> Option<Sum> {
+    message.to_proto().sum
+}
+
+fn no_negatives(height: i64, round: i32) -> Result<(), Fault> {
+    if height < 0 || round < 0 {
+        return Err(Fault::Invalid("a negative number".to_string()));
+    }
+    Ok(())
+}
+
+fn bits(bits: Option<&platform_consensus::proto::libs::bits::BitArray>) -> Result<BitArray, Fault> {
+    let bits = bits.map_or_else(|| Ok(BitArray::default()), BitArray::from_proto)?;
+    if bits.size() > MAX_VOTES {
+        return Err(Fault::Invalid("too many votes".to_string()));
+    }
+    Ok(bits)
+}
+
+impl Gossip {
+    /// The gossip of a node. The seed decides which of the missing votes and parts go first.
+    pub fn new(
+        settings: GossipSettings,
+        validator: Option<[u8; 32]>,
+        store: Store,
+        seed: u64,
+    ) -> Self {
+        Self {
+            settings,
+            validator,
+            store,
+            view: None,
+            peers: BTreeMap::new(),
+            random: StdRng::seed_from_u64(seed),
+        }
+    }
+
+    /// Takes in what the state machine has after a step. Before the first one the node syncs, and
+    /// only listens.
+    pub fn follow(&mut self, view: Arc<View>) {
+        self.view = Some(view);
+    }
+
+    /// A peer connected. The times here and below are in milliseconds, from any fixed moment.
+    pub fn peer_up(&mut self, peer: String, pro_tx_hash: Vec<u8>, now: i64) {
+        self.peers.insert(peer, PeerState::new(pro_tx_hash, now));
+    }
+
+    /// A peer is gone.
+    pub fn peer_down(&mut self, peer: &str) {
+        self.peers.remove(peer);
+    }
+
+    /// Handles a peer's message. Gives what the state machine has to hear.
+    pub fn receive(
+        &mut self,
+        from: &Peer,
+        message: Sum,
+        received: Time,
+        now: i64,
+        wire: &mut dyn Wire,
+    ) -> Result<Option<Input>, Fault> {
+        let Some(peer) = self.peers.get_mut(&from.id) else {
+            return Ok(None);
+        };
+        let is_paid = match &message {
+            Sum::Vote(_) | Sum::Commit(_) => peer.vote_budget.spend(1.0, now),
+            Sum::Proposal(_) => peer.data_budget.spend(PROPOSAL_COST, now),
+            Sum::BlockPart(_) | Sum::ProposalPol(_) => peer.data_budget.spend(1.0, now),
+            Sum::VoteSetMaj23(_)
+            | Sum::ProposerHeartbeat(_)
+            | Sum::RoundSkipVote(_)
+            | Sum::RoundSkipCertificate(_) => peer.state_budget.spend(DEAR, now),
+            _ => peer.state_budget.spend(1.0, now),
+        };
+        if !is_paid {
+            return Ok(None);
+        }
+        let message = match message {
+            Sum::NewRoundStep(message) => {
+                self.hear_step(from, &message)?;
+                return Ok(None);
+            }
+            Sum::NewValidBlock(message) => {
+                self.hear_valid_block(from, &message)?;
+                return Ok(None);
+            }
+            Sum::HasCommit(message) => {
+                no_negatives(message.height, message.round)?;
+                peer.says_committed(message.height, message.round);
+                return Ok(None);
+            }
+            Sum::HasVote(message) => {
+                no_negatives(message.height, message.round)?;
+                let vote_type = VoteType::try_from(message.r#type)?;
+                let index = usize::try_from(message.index)
+                    .map_err(|_| Fault::Invalid("a negative number".to_string()))?;
+                if !peer.has_vote(message.height, message.round, vote_type, index) {
+                    return Err(Fault::Odd("a vote of no validator"));
+                }
+                return Ok(None);
+            }
+            Sum::ProposalPol(message) => {
+                no_negatives(message.height, message.proposal_pol_round)?;
+                let votes = bits(message.proposal_pol.as_ref())?;
+                if votes.size() == 0 {
+                    return Err(Fault::Invalid("a proposal for no votes".to_string()));
+                }
+                peer.has_pol(message.height, message.proposal_pol_round, votes);
+                return Ok(None);
+            }
+            Sum::VoteSetMaj23(message) => return self.hear_claim(from, &message, now, wire),
+            Sum::VoteSetBits(message) => {
+                self.hear_votes(from, &message)?;
+                return Ok(None);
+            }
+            message => Message::from_proto(&pb::Message { sum: Some(message) })?,
+        };
+        let Some((message, view)) = message.zip(self.view.as_ref()) else {
+            return Ok(None);
+        };
+        match &message {
+            Message::Proposal(proposal) => peer.has_proposal(proposal),
+            Message::BlockPart {
+                height,
+                round,
+                part,
+            } => peer.has_part(*height, *round, part.index()),
+            Message::Commit(commit) => peer.has_commit(commit),
+            Message::RoundSkipCertificate(certificate) => {
+                peer.has_round_skip(certificate.height, certificate.round);
+            }
+            Message::Vote(vote) => {
+                // Who does not vote waits for the commit.
+                if !self.validator.is_some_and(|own| view.is_validator(&own)) {
+                    return Ok(None);
+                }
+                let height = view.state.height;
+                peer.expect_votes(height, view.chain.validators.validators.len());
+                let Ok(index) = usize::try_from(vote.index) else {
+                    return Err(Fault::Invalid("a negative number".to_string()));
+                };
+                if !peer.has_vote(vote.height, vote.round, vote.vote_type, index) {
+                    return Err(Fault::Odd("a vote of no validator"));
+                }
+            }
+            Message::ProposerHeartbeat(_) | Message::RoundSkipVote(_) => {}
+        }
+        Ok(Some(Input::Message {
+            message,
+            from: Some(from.clone()),
+            received,
+        }))
+    }
+
+    fn hear_step(&mut self, from: &Peer, message: &pb::NewRoundStep) -> Result<(), Fault> {
+        no_negatives(message.height, message.round)?;
+        let step = u8::try_from(message.step)
+            .ok()
+            .and_then(|step| Step::try_from(step).ok())
+            .ok_or_else(|| Fault::Invalid("an unknown step".to_string()))?;
+        if message.last_commit_round < -1 {
+            return Err(Fault::Invalid("a negative number".to_string()));
+        }
+        if let Some(view) = &self.view {
+            let initial = view.chain.initial_height;
+            let is_first = message.height == initial;
+            if message.height < initial || is_first != (message.last_commit_round < 0) {
+                return Err(Fault::Odd("a height the chain does not have"));
+            }
+        }
+        if let Some(peer) = self.peers.get_mut(&from.id) {
+            peer.enter(message.height, message.round, step);
+        }
+        Ok(())
+    }
+
+    fn hear_valid_block(&mut self, from: &Peer, message: &pb::NewValidBlock) -> Result<(), Fault> {
+        no_negatives(message.height, message.round)?;
+        let parts = bits(message.block_parts.as_ref())?;
+        let header = message.block_part_set_header.clone().unwrap_or_default();
+        let is_fit = parts.size() == header.total as usize
+            && (1..=MAX_PARTS).contains(&parts.size())
+            && [0, 32].contains(&header.hash.len());
+        if !is_fit {
+            return Err(Fault::Invalid("the parts of no block".to_string()));
+        }
+        if let Some(peer) = self.peers.get_mut(&from.id) {
+            let is_same_round = message.is_commit || peer.at.round == message.round;
+            if peer.at.height == message.height && is_same_round {
+                let header = PartSetHeader {
+                    total: header.total,
+                    hash: header.hash,
+                };
+                peer.collects(header, parts);
+            }
+        }
+        Ok(())
+    }
+
+    /// Handles a claim that a block has a majority, and answers with the votes this node has for
+    /// it.
+    fn hear_claim(
+        &mut self,
+        from: &Peer,
+        message: &pb::VoteSetMaj23,
+        now: i64,
+        wire: &mut dyn Wire,
+    ) -> Result<Option<Input>, Fault> {
+        no_negatives(message.height, message.round)?;
+        let vote_type = VoteType::try_from(message.r#type)?;
+        let block_id = BlockId::from_proto(message.block_id.as_ref())?;
+        let (height, round) = (message.height, message.round);
+        let Some(view) = self
+            .view
+            .as_ref()
+            .filter(|view| view.state.height == height)
+        else {
+            return Ok(None);
+        };
+        let ours = view
+            .votes
+            .get(round, vote_type)
+            .and_then(|votes| votes.present_for(&block_id))
+            .cloned()
+            .unwrap_or_default();
+        let claim = (height, round, vote_type, block_id.clone());
+        let interval = self.settings.repeat_interval;
+        let Some(peer) = self.peers.get_mut(&from.id) else {
+            return Ok(None);
+        };
+        if peer.wants_answer(claim, ours.ones().count(), now, interval) {
+            let answer = Sum::VoteSetBits(pb::VoteSetBits {
+                height,
+                round,
+                r#type: message.r#type,
+                block_id: message.block_id.clone(),
+                votes: Some(ours.to_proto()),
+            });
+            wire.send(&from.id, VOTE_SET_CHANNEL, answer);
+        }
+        Ok(Some(Input::PeerMajority {
+            peer: from.id.clone(),
+            height,
+            round,
+            vote_type,
+            block_id,
+        }))
+    }
+
+    fn hear_votes(&mut self, from: &Peer, message: &pb::VoteSetBits) -> Result<(), Fault> {
+        no_negatives(message.height, message.round)?;
+        let vote_type = VoteType::try_from(message.r#type)?;
+        let block_id = BlockId::from_proto(message.block_id.as_ref())?;
+        let said = bits(message.votes.as_ref())?;
+        let empty = BitArray::default();
+        let ours = self
+            .view
+            .as_ref()
+            .filter(|view| view.state.height == message.height)
+            .map(|view| {
+                view.votes
+                    .get(message.round, vote_type)
+                    .and_then(|votes| votes.present_for(&block_id))
+                    .unwrap_or(&empty)
+            });
+        if let Some(peer) = self.peers.get_mut(&from.id) {
+            peer.has_votes((message.height, message.round, vote_type), &said, ours);
+        }
+        Ok(())
+    }
+
+    /// Tells the peers what the state machine wants them to hear. Gives whether the output was
+    /// for the peers.
+    pub fn announce(&mut self, output: &Output, now: Time, wire: &mut dyn Wire) -> bool {
+        let sum = match output {
+            Output::NewRoundStep {
+                height,
+                round,
+                step,
+                start_time,
+                last_commit_round,
+            } => Some(Sum::NewRoundStep(pb::NewRoundStep {
+                height: *height,
+                round: *round,
+                step: *step as u32,
+                seconds_since_start_time: now.since(*start_time) / SECOND,
+                last_commit_round: *last_commit_round,
+            })),
+            Output::NewValidBlock {
+                height,
+                round,
+                part_set_header,
+                parts,
+                is_commit,
+            } => Some(Sum::NewValidBlock(pb::NewValidBlock {
+                height: *height,
+                round: *round,
+                block_part_set_header: Some(part_set_header.to_proto()),
+                block_parts: Some(parts.to_proto()),
+                is_commit: *is_commit,
+            })),
+            Output::HasVote(vote) => Some(Sum::HasVote(pb::HasVote {
+                height: vote.height,
+                round: vote.round,
+                r#type: vote.vote_type.into(),
+                index: vote.index,
+            })),
+            Output::HasCommit(commit) => Some(Sum::HasCommit(pb::HasCommit {
+                height: commit.height,
+                round: commit.round,
+            })),
+            Output::Broadcast(Message::ProposerHeartbeat(heartbeat)) => {
+                self.send_heartbeat(heartbeat, None, wire);
+                None
+            }
+            Output::Relay(Message::ProposerHeartbeat(heartbeat), from) => {
+                self.send_heartbeat(heartbeat, from.as_ref(), wire);
+                None
+            }
+            Output::Broadcast(message) | Output::Relay(message, _) => sum_of(message),
+            _ => return false,
+        };
+        if let Some(sum) = sum {
+            for peer in self.peers.keys() {
+                wire.send(peer, STATE_CHANNEL, sum.clone());
+            }
+        }
+        true
+    }
+
+    /// Sends a heartbeat to the validators in rounds nearby.
+    fn send_heartbeat(
+        &self,
+        heartbeat: &ProposerHeartbeat,
+        from: Option<&Peer>,
+        wire: &mut dyn Wire,
+    ) {
+        let Some(view) = &self.view else { return };
+        let Some(sum) = sum_of(&Message::ProposerHeartbeat(heartbeat.clone())) else {
+            return;
+        };
+        for (id, peer) in &self.peers {
+            let is_near = peer.at.height == heartbeat.height
+                && i64::from(peer.at.round).abs_diff(heartbeat.round.into()) <= ROUNDS_AHEAD as u64;
+            let is_sender = from.is_some_and(|from| from.id == *id);
+            if is_near && !is_sender && view.is_validator(&peer.pro_tx_hash) {
+                wire.send(id, STATE_CHANNEL, sum.clone());
+            }
+        }
+    }
+
+    /// Sends the peers what they lack. An error comes from the store.
+    pub fn tick(&mut self, time: Time, now: i64, wire: &mut dyn Wire) -> io::Result<()> {
+        let Some(view) = self.view.clone() else {
+            return Ok(());
+        };
+        let blocks = self.store.range()?;
+        for (id, peer) in &mut self.peers {
+            let mut turn = Turn {
+                view: &view,
+                store: &self.store,
+                first_block: blocks.map(|(first, _)| first),
+                id,
+                is_validator: view.is_validator(&peer.pro_tx_hash),
+                peer,
+                random: &mut self.random,
+                now,
+                repeat_interval: self.settings.repeat_interval,
+                wire,
+            };
+            if turn.peer.next_query <= now {
+                turn.peer.next_query = now + self.settings.repeat_interval;
+                turn.repeat(time)?;
+            }
+            if turn.peer.next_gossip <= now {
+                turn.peer.next_gossip = now + self.settings.interval;
+                turn.send_votes_and_commits()?;
+                turn.send_data()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The height, round and step the peers say they are in.
+    pub fn peer_rounds(&self) -> impl Iterator<Item = (&str, i64, i32, u32)> {
+        self.peers.iter().map(|(id, peer)| {
+            let at = &peer.at;
+            (id.as_str(), at.height, at.round, at.step)
+        })
+    }
+}
+
+/// What is sent to one peer in one tick.
+struct Turn<'a> {
+    view: &'a View,
+    store: &'a Store,
+    first_block: Option<i64>,
+    id: &'a str,
+    peer: &'a mut PeerState,
+    is_validator: bool,
+    random: &'a mut StdRng,
+    now: i64,
+    repeat_interval: i64,
+    wire: &'a mut dyn Wire,
+}
+
+impl Turn<'_> {
+    fn send(&mut self, channel: u8, message: Option<Sum>) -> bool {
+        message.is_some_and(|message| self.wire.send(self.id, channel, message))
+    }
+
+    fn send_message(&mut self, channel: u8, message: &Message) -> bool {
+        self.send(channel, sum_of(message))
+    }
+
+    /// Whether this node can send the blocks from the peer's height on.
+    fn has_blocks_for(&self) -> bool {
+        self.first_block
+            .is_some_and(|first| first <= self.peer.at.height)
+    }
+
+    /// Repeats what the peer may have missed: a lost message must not stop it for good.
+    fn repeat(&mut self, time: Time) -> io::Result<()> {
+        let state = &self.view.state;
+        self.send(STATE_CHANNEL, Some(round_step(state, time)));
+        if let Some(block) = valid_block(state) {
+            self.send(STATE_CHANNEL, Some(block));
+        }
+        if let Some(certificate) = &state.round_skip {
+            let is_new = self.peer.at.height == certificate.height
+                && self.peer.at.step < Step::ApplyCommit as u32
+                && !self
+                    .peer
+                    .knows_round_skip(certificate.height, certificate.round);
+            if is_new {
+                let message = Message::RoundSkipCertificate(certificate.clone());
+                self.send_message(STATE_CHANNEL, &message);
+            }
+        }
+        if self.is_validator {
+            self.claim_majorities()?;
+            self.repeat_round_votes();
+        }
+        Ok(())
+    }
+
+    fn claim_majorities(&mut self) -> io::Result<()> {
+        let view = self.view;
+        let (height, round) = (self.peer.at.height, self.peer.at.round);
+        let mut claims = Vec::new();
+        if view.state.height == height {
+            let rounds = [
+                (round, VoteType::Prevote),
+                (self.peer.at.pol_round, VoteType::Prevote),
+                (round, VoteType::Precommit),
+            ];
+            for (round, vote_type) in rounds {
+                let votes = view.votes.get(round, vote_type);
+                if let Some(block_id) = votes.and_then(VoteSet::majority) {
+                    claims.push((round, vote_type, block_id.clone()));
+                }
+            }
+            claims.dedup();
+        }
+        for (round, vote_type, block_id) in claims {
+            let claim = Sum::VoteSetMaj23(pb::VoteSetMaj23 {
+                height,
+                round,
+                r#type: vote_type.into(),
+                block_id: Some(block_id.to_proto()),
+            });
+            self.send(STATE_CHANNEL, Some(claim));
+        }
+        Ok(())
+    }
+
+    /// Sends a vote of the round a peer is stuck in, whatever it is thought to have: with rounds
+    /// that are skipped, it can have missed the message that would lead it on.
+    fn repeat_round_votes(&mut self) {
+        let view = self.view;
+        let at = &self.peer.at;
+        if !view.skips_rounds() || at.height != view.state.height || at.round < 0 {
+            return;
+        }
+        let (round, step) = (at.round, at.step);
+        let votes = &view.votes;
+        let sets: Vec<&VoteSet> = if round < view.state.round {
+            let later = (round + 1..=view.state.round)
+                .rev()
+                .map(|round| [votes.prevotes(round), votes.precommits(round)])
+                .map(|sets| {
+                    let sets = sets.into_iter().flatten();
+                    sets.filter(|votes| votes.has_any_majority())
+                        .collect::<Vec<_>>()
+                })
+                .find(|sets| !sets.is_empty())
+                .unwrap_or_default();
+            [votes.prevotes(round), votes.precommits(round)]
+                .into_iter()
+                .flatten()
+                .chain(later)
+                .collect()
+        } else if round == view.state.round && round > 0 && step == Step::NewRound as u32 {
+            votes.prevotes(round).into_iter().collect()
+        } else {
+            return;
+        };
+        self.peer.turns += 1;
+        let turns = self.peer.turns;
+        let vote = (0..sets.len()).find_map(|offset| {
+            let votes = sets[(turns + offset) % sets.len()];
+            let index = votes.present().ones().choose(self.random)?;
+            votes.get(index).cloned()
+        });
+        if let Some(vote) = vote {
+            self.send_message(VOTE_CHANNEL, &Message::Vote(vote));
+        }
+    }
+
+    fn send_votes_and_commits(&mut self) -> io::Result<()> {
+        let (now, interval) = (self.now, self.repeat_interval);
+        self.peer.offer_commit_again(now, interval);
+        let (height, peer_height) = (self.view.state.height, self.peer.at.height);
+        if peer_height > 0 && peer_height < height && !self.peer.at.has_commit {
+            return self.send_commit();
+        }
+        if self.is_validator && peer_height == height {
+            self.peer.offer_votes_again(now, interval);
+            while let Some(vote) = self.missing_vote() {
+                if !self.peer.sent_votes.spend(1.0, now)
+                    || !self.send_message(VOTE_CHANNEL, &Message::Vote(vote.clone()))
+                {
+                    break;
+                }
+                self.peer.vote_sent(&vote, now);
+            }
+        }
+        Ok(())
+    }
+
+    /// A vote this node has and the peer needs, by what the peer waits for.
+    fn missing_vote(&mut self) -> Option<Arc<Vote>> {
+        let votes = &self.view.votes;
+        let height = self.view.state.height;
+        let (round, pol_round, step) = {
+            let at = &self.peer.at;
+            (at.round, at.pol_round, at.step)
+        };
+        let mut sets = Vec::with_capacity(4);
+        if round != -1 && round <= self.view.state.round {
+            if step <= Step::Propose as u32 {
+                sets.push(votes.prevotes(pol_round));
+            }
+            if step <= Step::PrevoteWait as u32 {
+                sets.push(votes.prevotes(round));
+            }
+            if step <= Step::PrecommitWait as u32 {
+                sets.push(votes.precommits(round));
+            }
+            sets.push(votes.prevotes(round));
+        }
+        sets.push(votes.prevotes(pol_round));
+        let validators = self.view.chain.validators.validators.len();
+        self.peer.expect_votes(height, validators);
+        for set in sets.into_iter().flatten() {
+            let (round, vote_type) = (set.round(), set.vote_type());
+            let Some(had) = self.peer.votes(height, round, vote_type) else {
+                continue;
+            };
+            let missing = set.present().ones().filter(|index| !had.get(*index));
+            if let Some(index) = missing.choose(self.random) {
+                return set.get(index).cloned();
+            }
+        }
+        None
+    }
+
+    fn send_commit(&mut self) -> io::Result<()> {
+        if self.peer.at.has_commit {
+            return Ok(());
+        }
+        let (height, peer_height) = (self.view.state.height, self.peer.at.height);
+        let commit = if peer_height + 1 == height {
+            self.view.state.last_commit.clone()
+        } else if peer_height < height && self.has_blocks_for() {
+            self.store.commit(peer_height)?.map(Arc::new)
+        } else {
+            None
+        };
+        if let Some(commit) = commit.filter(|commit: &Arc<Commit>| commit.height == peer_height) {
+            if self.send_message(VOTE_CHANNEL, &Message::Commit(commit.clone())) {
+                self.peer.commit_sent(&commit, self.now);
+            }
+        }
+        Ok(())
+    }
+
+    fn send_data(&mut self) -> io::Result<()> {
+        let state = &self.view.state;
+        let (height, round) = (self.peer.at.height, self.peer.at.round);
+        if height == state.height {
+            self.send_parts();
+            if let Some(proposal) = &state.proposal {
+                let is_due = round == state.round && self.is_validator;
+                if is_due && !self.peer.at.has_proposal {
+                    self.send_proposal(proposal.clone());
+                }
+            }
+            return Ok(());
+        }
+        if height > 0 && height < state.height && self.has_blocks_for() {
+            self.catch_up()?;
+        }
+        Ok(())
+    }
+
+    fn send_proposal(&mut self, proposal: platform_consensus::Proposal) {
+        if !self.peer.sent_data.spend(PROPOSAL_COST, self.now)
+            || !self.send_message(DATA_CHANNEL, &Message::Proposal(proposal.clone()))
+        {
+            return;
+        }
+        self.peer.has_proposal(&proposal);
+        if let Some(votes) = self.view.votes.prevotes(proposal.pol_round) {
+            let pol = Sum::ProposalPol(pb::ProposalPol {
+                height: proposal.height,
+                proposal_pol_round: proposal.pol_round,
+                proposal_pol: Some(votes.present().to_proto()),
+            });
+            self.send(DATA_CHANNEL, Some(pol));
+        }
+    }
+
+    /// Sends parts of the block the round collects.
+    fn send_parts(&mut self) {
+        let state = &self.view.state;
+        let Some(parts) = &state.proposal_parts else {
+            return;
+        };
+        if state.round < self.peer.at.round {
+            return;
+        }
+        let collects_same = self.peer.at.part_set_header == *parts.header();
+        if !(self.is_validator && collects_same) && !self.peer.at.has_commit {
+            return;
+        }
+        // Who does not vote learns of the block from its commit.
+        if self.peer.at.parts.is_none() {
+            self.peer.awaits(parts.header());
+        }
+        loop {
+            let had = self.peer.at.parts.clone().unwrap_or_default();
+            let missing = parts.present().ones().filter(|index| !had.get(*index));
+            let Some(part) = missing
+                .choose(self.random)
+                .and_then(|index| parts.get(index))
+            else {
+                return;
+            };
+            let message = Message::BlockPart {
+                height: state.height,
+                round: state.round,
+                part: part.clone(),
+            };
+            if !self.peer.sent_data.spend(1.0, self.now)
+                || !self.send_message(DATA_CHANNEL, &message)
+            {
+                return;
+            }
+            // The peer may be in an earlier round and count the part all the same.
+            if let Some(had) = &mut self.peer.at.parts {
+                had.set(part.index() as usize, true);
+            }
+        }
+    }
+
+    /// Sends parts of an old block, and its commit.
+    fn catch_up(&mut self) -> io::Result<()> {
+        let height = self.peer.at.height;
+        let Some(meta) = self.store.meta(height)? else {
+            return Ok(());
+        };
+        let block_id = BlockId::from_proto(meta.block_id.as_ref()).map_err(io::Error::other)?;
+        if self.peer.at.parts.is_none() {
+            self.peer.awaits(&block_id.part_set_header);
+        }
+        if self.peer.at.part_set_header == block_id.part_set_header {
+            let had = self.peer.at.parts.clone().unwrap_or_default();
+            while let Some(index) = self.peer.catch_up.next(height, &had, self.now) {
+                let Some(part) = self.store.part(height, index as u32)? else {
+                    break;
+                };
+                let message = Message::BlockPart {
+                    height,
+                    round: meta.round,
+                    part,
+                };
+                if !self.peer.sent_data.spend(1.0, self.now)
+                    || !self.send_message(DATA_CHANNEL, &message)
+                {
+                    break;
+                }
+                self.peer.catch_up.sent(index);
+            }
+        }
+        self.send_commit()
+    }
+}

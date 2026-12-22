@@ -26,6 +26,12 @@ impl From<VoteType> for SignedMsgType {
     }
 }
 
+impl From<VoteType> for i32 {
+    fn from(vote_type: VoteType) -> Self {
+        SignedMsgType::from(vote_type).into()
+    }
+}
+
 impl TryFrom<i32> for VoteType {
     type Error = ConsensusError;
 
