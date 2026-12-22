@@ -565,20 +565,17 @@ async fn should_sign_each_input_one_past_its_own_lookups_nonce() {
     };
     let latest = PlatformVersion::latest();
     let own_next = signable_for(&plan, |a| nonce_of(a) + 1, output_script.clone(), latest).await;
-    let swapped = signable_for(
+    // Every input signs the same bytes, which hold every input's nonce, so
+    // the one request the refusing signer sees also covers the last input.
+    let last_input = *plan.inputs.keys().last().expect("two inputs");
+    let last_input_off = signable_for(
         &plan,
-        |a| {
-            let other = funded
-                .iter()
-                .find(|(byte, _)| platform_addr(*byte) != *a)
-                .expect("another address");
-            other.1 + 1
-        },
+        |a| nonce_of(a) + if *a == last_input { 2 } else { 1 },
         output_script,
         latest,
     )
     .await;
-    assert_ne!(own_next, swapped);
+    assert_ne!(own_next, last_input_off);
     assert_eq!(
         signer.asked(),
         own_next,
