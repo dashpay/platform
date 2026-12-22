@@ -2986,7 +2986,16 @@ async fn await_identity_create(
         }
     };
 
-    let executed = wait.proved_execution();
+    // From protocol version 16 the proof holds the keys the create names, not the identity's
+    // whole key set. The SDK owns when those keys are the whole identity and how it is read
+    // otherwise, re-reads included ([`identity_from_created_keys`]); a read that never counts
+    // leaves the create unconfirmed, as a result that could not be read does.
+    if let Some(created) = wait.created_identity_keys() {
+        let identity = identity_from_created_keys(&reader(), created)
+            .await
+            .map_err(|error| unconfirmed(error.to_string()))?;
+        return Ok((identity.id(), identity));
+    }
     let identity = match wait.outcome.into_result() {
         StateTransitionProofResult::VerifiedIdentityWithShieldedNullifiers(
             mut identity,
@@ -3005,17 +3014,6 @@ async fn await_identity_create(
             }
             identity
         }
-        // From protocol version 16 the proof holds the keys the create names, not the
-        // identity's whole key set. The identity takes its id from the notes, not the keys, so
-        // another holder of the same notes (another device, a restored wallet) may have created
-        // it with other keys: it is built from the keys only when the wait's receipt proves this
-        // create executed, and read whole otherwise, a read that fails leaving it unconfirmed.
-        StateTransitionProofResult::VerifiedCreatedIdentityWithShieldedNullifiers(
-            created,
-            _nullifiers,
-        ) => identity_from_created_keys(&reader(), created, executed)
-            .await
-            .map_err(|error| unconfirmed(error.to_string()))?,
         other => {
             warn!(
                 derived_id = %identity_id,
