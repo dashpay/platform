@@ -22,6 +22,7 @@ use tokio::sync::RwLock;
 use super::{inputs_with_next_nonce, AddressFundsFeeStrategy, CoreScript, InputSelection};
 use crate::error::PaymentDelivery;
 use crate::test_support::{platform_address_wallet_in, TEST_PLATFORM_WALLET_MNEMONIC};
+use crate::wallet::PlatformAddressWallet;
 
 fn address_for(byte: u8) -> dashcore::Address {
     PlatformP2PKHAddress::new([byte; 20]).to_address(Network::Testnet)
@@ -440,56 +441,11 @@ async fn should_sign_with_the_planning_read_and_read_nothing_else() {
         .expect_fetch_many::<PlatformAddress, AddressInfo, _, AddressInfos>(query, Some(response))
         .await
         .expect("set fetch_many expectation");
-    let sdk = Arc::new(sdk);
-
-    let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
-    let wallet_id = wm
-        .create_wallet_from_mnemonic(
-            TEST_PLATFORM_WALLET_MNEMONIC,
-            0,
-            WalletAccountCreationOptions::None,
-        )
-        .expect("create wallet");
-    {
-        let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
-        let base_path = DerivationPath::from(vec![
-            ChildNumber::Hardened(ChildIndex::new_const(9)),
-            ChildNumber::Hardened(ChildIndex::new_const(1)),
-            ChildNumber::Hardened(ChildIndex::new_const(17)),
-            ChildNumber::Hardened(ChildIndex::ZERO),
-            ChildNumber::Hardened(ChildIndex::ZERO),
-        ]);
-        let mut pool = AddressPool::new_without_generation(
-            base_path,
-            AddressPoolType::Absent,
-            20,
-            Network::Testnet,
-        );
-        pool.insert(pool_entry(funded_byte, 0))
-            .expect("store funded row");
-        pool.insert(pool_entry(dust_byte, 1))
-            .expect("store dust row");
-        let mut platform_account = ManagedPlatformAccount::new(
-            ChildIndex::new_const(ACCOUNT),
-            ChildIndex::ZERO,
-            pool,
-            false,
-        );
-        platform_account.set_address_credit_balance(
-            PlatformP2PKHAddress::new([funded_byte; 20]),
-            funded_balance,
-            None,
-        );
-        platform_account.set_address_credit_balance(
-            PlatformP2PKHAddress::new([dust_byte; 20]),
-            1,
-            None,
-        );
-        info.core_wallet
-            .accounts
-            .insert_platform_account(platform_account);
-    }
-    let wallet = platform_address_wallet_in(sdk, Arc::new(RwLock::new(wm)), wallet_id);
+    let wallet = wallet_with_cached_balances(
+        Arc::new(sdk),
+        ACCOUNT,
+        &[(funded_byte, funded_balance), (dust_byte, 1)],
+    );
 
     let amount = dpp::dash_to_credits!(0.01);
     let output_script = CoreScript::new_p2pkh([0x55; 20]);
@@ -518,29 +474,12 @@ async fn should_sign_with_the_planning_read_and_read_nothing_else() {
         .await
         .expect("plan from the answered read");
     let signable_at = |nonce: u32| {
-        let inputs = plan
-            .inputs
-            .iter()
-            .map(|(address, credits)| (*address, (nonce, *credits)))
-            .collect();
-        let fee_strategy = plan.fee_strategy.clone();
-        let output_script = output_script.clone();
-        async move {
-            let expected = RefusingAddressSigner::default();
-            let _ = AddressCreditWithdrawalTransition::try_from_inputs_with_signer(
-                inputs,
-                None,
-                fee_strategy,
-                1,
-                Pooling::Never,
-                output_script,
-                &expected,
-                0,
-                pv,
-            )
-            .await;
-            expected.asked()
-        }
+        signable_for(
+            &plan,
+            move |_| nonce,
+            output_script.clone(),
+            PlatformVersion::latest(),
+        )
     };
     assert_ne!(signable_at(7).await, signable_at(8).await);
     assert_eq!(
@@ -548,6 +487,184 @@ async fn should_sign_with_the_planning_read_and_read_nothing_else() {
         signable_at(8).await,
         "signed one past the planning read's nonce 7"
     );
+}
+
+/// A plan whose inputs were read in separate lookups signs each input one
+/// past the nonce its own address returned.
+#[tokio::test]
+async fn should_sign_each_input_one_past_its_own_lookups_nonce() {
+    const ACCOUNT: u32 = 0;
+    let funded = [(0x61u8, 3u32), (0x62u8, 11u32)];
+    let balance: u64 = dpp::dash_to_credits!(0.02);
+
+    let mut one_per_lookup = PlatformVersion::latest().clone();
+    one_per_lookup.drive_abci.query.max_returned_elements = 1;
+    let pv: &'static PlatformVersion = Box::leak(Box::new(one_per_lookup));
+
+    let mut sdk = Sdk::new_mock();
+    for (byte, nonce) in funded {
+        let address = platform_addr(byte);
+        let response: AddressInfos = [(
+            address,
+            Some(AddressInfo {
+                address,
+                nonce,
+                balance,
+            }),
+        )]
+        .into_iter()
+        .collect();
+        sdk.mock()
+            .expect_fetch_many::<PlatformAddress, AddressInfo, _, AddressInfos>(
+                BTreeSet::from([address]),
+                Some(response),
+            )
+            .await
+            .expect("set fetch_many expectation");
+    }
+    let wallet = wallet_with_cached_balances(
+        Arc::new(sdk),
+        ACCOUNT,
+        &funded.map(|(byte, _)| (byte, balance)),
+    );
+
+    let output_script = CoreScript::new_p2pkh([0x55; 20]);
+    let signer = RefusingAddressSigner::default();
+    let error = wallet
+        .withdraw(
+            ACCOUNT,
+            InputSelection::Auto,
+            output_script.clone(),
+            1,
+            AddressFundsFeeStrategy::default(),
+            Some(pv),
+            &signer,
+        )
+        .await
+        .expect_err("the signer refuses");
+    assert!(
+        !signer.asked().is_empty(),
+        "the withdrawal must reach signing, got {error:?}"
+    );
+
+    let plan = wallet
+        .plan_withdrawal(ACCOUNT, None, 1, &signer, Some(pv))
+        .await
+        .expect("plan from the answered reads");
+    assert_eq!(
+        plan.inputs.keys().copied().collect::<Vec<_>>(),
+        funded.map(|(byte, _)| platform_addr(byte)).to_vec(),
+        "both addresses, each from its own lookup, are inputs"
+    );
+    let nonce_of = |address: &PlatformAddress| {
+        funded
+            .iter()
+            .find(|(byte, _)| platform_addr(*byte) == *address)
+            .map(|(_, nonce)| *nonce)
+            .expect("a funded address")
+    };
+    let latest = PlatformVersion::latest();
+    let own_next = signable_for(&plan, |a| nonce_of(a) + 1, output_script.clone(), latest).await;
+    let swapped = signable_for(
+        &plan,
+        |a| {
+            let other = funded
+                .iter()
+                .find(|(byte, _)| platform_addr(*byte) != *a)
+                .expect("another address");
+            other.1 + 1
+        },
+        output_script,
+        latest,
+    )
+    .await;
+    assert_ne!(own_next, swapped);
+    assert_eq!(
+        signer.asked(),
+        own_next,
+        "each input signed one past its own address's nonce"
+    );
+}
+
+/// What a signer is asked to sign for `plan`'s inputs, each at `nonce_of`
+/// its address.
+async fn signable_for(
+    plan: &super::WithdrawalPlan,
+    nonce_of: impl Fn(&PlatformAddress) -> u32,
+    output_script: CoreScript,
+    platform_version: &PlatformVersion,
+) -> Vec<Vec<u8>> {
+    let inputs = plan
+        .inputs
+        .iter()
+        .map(|(address, credits)| (*address, (nonce_of(address), *credits)))
+        .collect();
+    let expected = RefusingAddressSigner::default();
+    let _ = AddressCreditWithdrawalTransition::try_from_inputs_with_signer(
+        inputs,
+        None,
+        plan.fee_strategy.clone(),
+        1,
+        Pooling::Never,
+        output_script,
+        &expected,
+        0,
+        platform_version,
+    )
+    .await;
+    expected.asked()
+}
+
+/// A wallet whose platform account `account` holds one pool row per byte,
+/// with the given cached credit balance.
+fn wallet_with_cached_balances(
+    sdk: Arc<Sdk>,
+    account: u32,
+    rows: &[(u8, u64)],
+) -> PlatformAddressWallet {
+    let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
+    let wallet_id = wm
+        .create_wallet_from_mnemonic(
+            TEST_PLATFORM_WALLET_MNEMONIC,
+            0,
+            WalletAccountCreationOptions::None,
+        )
+        .expect("create wallet");
+    let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
+    let base_path = DerivationPath::from(vec![
+        ChildNumber::Hardened(ChildIndex::new_const(9)),
+        ChildNumber::Hardened(ChildIndex::new_const(1)),
+        ChildNumber::Hardened(ChildIndex::new_const(17)),
+        ChildNumber::Hardened(ChildIndex::ZERO),
+        ChildNumber::Hardened(ChildIndex::ZERO),
+    ]);
+    let mut pool = AddressPool::new_without_generation(
+        base_path,
+        AddressPoolType::Absent,
+        20,
+        Network::Testnet,
+    );
+    for (index, (byte, _)) in rows.iter().enumerate() {
+        pool.insert(pool_entry(*byte, index as u32))
+            .expect("store pool row");
+    }
+    let mut platform_account = ManagedPlatformAccount::new(
+        ChildIndex::new_const(account),
+        ChildIndex::ZERO,
+        pool,
+        false,
+    );
+    for (byte, balance) in rows {
+        platform_account.set_address_credit_balance(
+            PlatformP2PKHAddress::new([*byte; 20]),
+            *balance,
+            None,
+        );
+    }
+    info.core_wallet
+        .accounts
+        .insert_platform_account(platform_account);
+    platform_address_wallet_in(sdk, Arc::new(RwLock::new(wm)), wallet_id)
 }
 
 #[test]
