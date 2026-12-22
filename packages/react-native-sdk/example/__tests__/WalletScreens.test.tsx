@@ -7,6 +7,7 @@
  * @format
  */
 
+import { Platform } from 'react-native';
 import {
   inputValue,
   isShown,
@@ -434,6 +435,70 @@ test("should read the transactions as the screen's wallet sees them, and show an
   );
   expect(text('walletTransactionDetail-amount')).toContain('unavailable');
   expect(text('walletTransactionDetail-fee')).toContain('unknown');
+});
+
+test("should drop the previous wallet's rows and output, and a read still running for it, when the wallet changes", async () => {
+  const row = {
+    txid: 't1',
+    transactionData: '03',
+    context: 1,
+    blockHeight: 0,
+    blockHash: null,
+    blockTimestamp: 0,
+    blockPosition: null,
+    direction: 1,
+    transactionType: 'Standard',
+    transactionTypeKind: 0,
+    netAmount: '-1022600',
+    fee: '22600',
+    label: '',
+    firstSeen: '1',
+    createdAtMs: '0',
+    lastUpdatedMs: '0',
+  };
+  nativeModule.storedTransactions.mockResolvedValueOnce([row]);
+  await open('walletTransactions');
+  await type('storedTransactions-txids-input', 't1');
+  await press('storedTransactions-button');
+  expect(allByTestId('walletTransactions-row-0')).not.toHaveLength(0);
+  expect(text('storedTransactions-output')).not.toBe('');
+
+  await type('walletTransactions-walletId-input', ORPHAN);
+  expect(allByTestId('walletTransactions-row-0')).toHaveLength(0);
+  expect(text('storedTransactions-output')).toBe('');
+  expect(text('storedTransactions-status')).toBe('idle');
+
+  let settleOld: (rows: unknown[]) => void = () => {};
+  nativeModule.storedTransactions.mockReturnValueOnce(
+    new Promise(resolve => {
+      settleOld = resolve;
+    }),
+  );
+  await press('storedTransactions-button');
+  await type('walletTransactions-walletId-input', WALLET);
+  await settle(() => settleOld([row]));
+
+  expect(nativeCalls().storedTransactions).toStrictEqual([
+    ['m', WALLET, ['t1']],
+    ['m', ORPHAN, ['t1']],
+  ]);
+  expect(allByTestId('walletTransactions-row-0')).toHaveLength(0);
+  expect(text('storedTransactions-output')).toBe('');
+});
+
+test("should say on Android that a transaction's direction, amount and fee are the last storing wallet's", async () => {
+  const os = jest.replaceProperty(Platform, 'OS', 'android');
+  try {
+    await open('walletTransactions');
+    expect(renderedStrings('walletTransactions')).toContain(
+      'those of the wallet that stored the row last',
+    );
+    expect(renderedStrings('walletTransactions')).not.toContain(
+      'as the wallet above sees them',
+    );
+  } finally {
+    os.restore();
+  }
 });
 
 test('should check each key with the SDK probe, and repair one that is not usable', async () => {

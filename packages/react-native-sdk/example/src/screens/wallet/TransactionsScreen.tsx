@@ -1,18 +1,24 @@
 /**
  * The wallet's transactions (the reference apps' transaction list): the
- * stored transactions that created or spent the wallet's outputs, as that
- * wallet sees them (a payment to another wallet of the manager is Outgoing
- * here and Incoming there), mempool first, then the newest first. Finding
- * the txids from the outputs is app logic (`walletTxids`), as in both apps;
- * `storedTransactions` reads them for the same `walletId`. Tapping a row
- * opens its detail.
+ * stored transactions that created or spent the wallet's outputs, mempool
+ * first, then the newest first. Finding the txids from the outputs is app
+ * logic (`walletTxids`), as in both apps; `storedTransactions` reads them
+ * for the same `walletId`. Tapping a row opens its detail.
+ *
+ * On iOS the rows are that wallet's side (a payment to another wallet of the
+ * manager is Outgoing here and Incoming there). On Android the direction,
+ * amount and fee are those of whichever wallet stored the row last, so the
+ * screen says so (https://github.com/dashpay/platform/issues/7352).
+ * Changing `walletId` drops the rows and output read for the previous
+ * wallet, and a read still running for it is dropped when it ends.
  *
  * testIDs: `walletTransactions-walletId-input`, the flow
  * `walletTransactions-load` (reads the outputs and fills the txids),
  * `storedTransactions-txids-input` (comma separated), the rows
  * `walletTransactions-row-<n>`.
  */
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
+import { Platform } from 'react-native';
 import { storedTransactions, walletTxos } from '@dashevo/react-native-sdk';
 import type { StoredTransaction } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
@@ -36,6 +42,16 @@ export function TransactionsScreen({ params }: ScreenProps) {
   const [walletId, setWalletId] = useState(params.walletId ?? session.walletId);
   const [txids, setTxids] = useState('');
   const [rows, setRows] = useState<StoredTransaction[]>([]);
+  // Bumped when walletId changes: the rows read for the old wallet are not
+  // this wallet's, and a read still running for it must not refill them.
+  const [clears, setClears] = useState(0);
+  const clearEpoch = useRef(0);
+  const changeWallet = (text: string) => {
+    clearEpoch.current += 1;
+    setClears(count => count + 1);
+    setRows([]);
+    setWalletId(text);
+  };
 
   return (
     <>
@@ -44,7 +60,7 @@ export function TransactionsScreen({ params }: ScreenProps) {
           testID="walletTransactions-walletId-input"
           label="walletId"
           value={walletId}
-          onChangeText={setWalletId}
+          onChangeText={changeWallet}
         />
         <Flow
           name="walletTransactions-load"
@@ -58,7 +74,13 @@ export function TransactionsScreen({ params }: ScreenProps) {
       </Section>
       <Action
         call="storedTransactions"
-        note="The stored rows of these txids (as explorers show them), as the wallet above sees them. Tap one to open it."
+        note={
+          Platform.OS === 'android'
+            ? 'The stored rows of these txids (as explorers show them). On Android the direction, amount and fee are those of the wallet that stored the row last, which can be another wallet of this manager (issue 7352). Tap one to open it.'
+            : 'The stored rows of these txids (as explorers show them), as the wallet above sees them. Tap one to open it.'
+        }
+        clearKey={clears}
+        clearEpoch={clearEpoch}
         run={() =>
           storedTransactions(
             managerId,
