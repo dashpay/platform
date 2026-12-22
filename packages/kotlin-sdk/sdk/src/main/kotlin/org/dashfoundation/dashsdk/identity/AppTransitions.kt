@@ -77,7 +77,7 @@ sealed class AppTransitionOutcome {
     data object InsufficientCredits : AppTransitionOutcome()
 
     /** Platform refused it. */
-    data class Rejected(val reason: String) : AppTransitionOutcome()
+    data class Rejected(val message: String) : AppTransitionOutcome()
 }
 
 /** Why an app's transition was not reviewed or signed. Nothing was sent. */
