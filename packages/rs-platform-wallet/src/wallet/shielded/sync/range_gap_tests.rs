@@ -13,6 +13,7 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use super::{sync_notes_from_stream, NoteSyncOutcome, StoreEpoch};
+use crate::error::PlatformWalletError;
 use crate::wallet::shielded::{
     cancelled_scan_tests::{note_to, opaque_note},
     file_store::FileBackedShieldedStore,
@@ -152,6 +153,41 @@ fn whole(views: &AccountViewingKeys, pool: &[ShieldedEncryptedNote]) -> Vec<Shie
 
 fn assert_stopped_at_gap(scan: &NoteSyncOutcome, case: &str) {
     std::assert_matches!(scan, NoteSyncOutcome::StoppedAtGap, "{case}: {scan:?}");
+}
+
+#[tokio::test]
+async fn should_report_an_inconsistent_tree_proved_by_the_range_after_a_gap() {
+    let subwallets = [subwallet()];
+    let pool = pool(&subwallets[0].1);
+    let (store, path) = open("gap_inconsistent");
+    {
+        let mut store = store.write().await;
+        store.set_tree_sync_height(LATER).unwrap();
+        for raw in pool.iter().chain([&opaque_note(6)]) {
+            let cmx: [u8; 32] = raw.cmx.as_slice().try_into().unwrap();
+            store.append_commitment(&cmx, true).unwrap();
+        }
+    }
+    let batches = gapped(&subwallets[0].1, &pool, 2);
+
+    let result = sync_notes_from_stream(
+        &store,
+        &StoreEpoch::default().watch(),
+        &subwallets,
+        None,
+        &CancellationToken::new(),
+        move |_, _| futures::stream::iter(batches.into_iter().map(Ok)),
+    )
+    .await;
+
+    std::assert_matches!(
+        result,
+        Err(PlatformWalletError::ShieldedTreeInconsistent {
+            local_leaf_count: 7,
+            chain_leaf_count: 6,
+        })
+    );
+    let _ = std::fs::remove_file(&path);
 }
 
 #[tokio::test]

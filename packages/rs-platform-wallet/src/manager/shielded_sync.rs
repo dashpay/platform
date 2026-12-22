@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use dash_async::ThreadRegistry;
 
+use crate::error::PlatformWalletError;
 use crate::events::PlatformEventManager;
 use crate::manager::sync_loop::{
     start_sync_loop, sync_controls, Admission, SyncCoordinator, SyncLoop,
@@ -34,6 +35,16 @@ pub enum WalletShieldedOutcome {
     Skipped,
     /// Error message from a failed sync.
     Err(String),
+    /// The pass found the local commitment tree inconsistent with the chain
+    /// (see [`PlatformWalletError::ShieldedTreeInconsistent`]). Another pass
+    /// cannot repair it; call
+    /// [`PlatformWalletManager::resync_wallet`](crate::PlatformWalletManager::resync_wallet).
+    TreeInconsistent {
+        /// Number of leaves in the local tree after consuming the stream.
+        local_leaf_count: u64,
+        /// Largest commitment count reported by the stream's proofs.
+        chain_leaf_count: u64,
+    },
 }
 
 impl WalletShieldedOutcome {
@@ -228,11 +239,13 @@ impl ShieldedSyncManager {
     /// hasn't been configured, or the wallet has never called `bind_shielded`), if another sync
     /// pass was already in flight, or if the pass's scan was cut short, by [`stop`](Self::stop) or
     /// at a gap between two fetched ranges (the coordinator then reports no wallets).
+    /// A cut-short scan that read proof of an inconsistent tree returns
+    /// `Err(ShieldedTreeInconsistent)` instead.
     pub async fn sync_wallet(
         &self,
         wallet_id: &WalletId,
         force: bool,
-    ) -> Result<Option<ShieldedSyncSummary>, crate::error::PlatformWalletError> {
+    ) -> Result<Option<ShieldedSyncSummary>, PlatformWalletError> {
         let pass_cancel = self.pass_token();
         let coordinator_snapshot: Option<Arc<NetworkShieldedCoordinator>> = {
             let slot = self.coordinator_slot.read().await;
@@ -255,8 +268,18 @@ impl ShieldedSyncManager {
             Some((_, WalletShieldedOutcome::Ok(summary))) => Ok(Some(summary)),
             Some((_, WalletShieldedOutcome::Skipped)) => Ok(None),
             Some((_, WalletShieldedOutcome::Err(e))) => {
-                Err(crate::error::PlatformWalletError::ShieldedSyncFailed(e))
+                Err(PlatformWalletError::ShieldedSyncFailed(e))
             }
+            Some((
+                _,
+                WalletShieldedOutcome::TreeInconsistent {
+                    local_leaf_count,
+                    chain_leaf_count,
+                },
+            )) => Err(PlatformWalletError::ShieldedTreeInconsistent {
+                local_leaf_count,
+                chain_leaf_count,
+            }),
             None => Ok(None),
         }
     }

@@ -222,7 +222,39 @@ final class PlatformWalletStopShieldedSyncTests: XCTestCase {
         gate.signal()
         try await stopTask.value
         assertNothingPublished(manager)
-        XCTAssertNil(manager.shieldedCompletionHeldByStop)
+        XCTAssertTrue(manager.shieldedCompletionsHeldByStop.isEmpty)
+        await manager.shutdown()
+    }
+
+    /// A stop that drains the pass does not repair the tree: the held
+    /// completion that reports it inconsistent is published, also when an
+    /// ordinary one was held after it.
+    func testShouldPublishAHeldInconsistentTreeReportAfterADrainingStop() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let log = EventLog()
+        let recorder = StopRecorder(gate: gate, eventLog: log)
+        let manager = makeManager(handle: 45, recorder: recorder, log: log)
+        var outcome = ShieldedSyncWalletOutcomeFFI()
+        outcome.error_code = PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TREE_INCONSISTENT
+        let event = ShieldedSyncEvent(
+            syncUnixSeconds: 1_000, walletResults: [ShieldedWalletSyncResult(ffi: outcome)])
+
+        let stopTask = Task { try await manager.stopShieldedSync() }
+        try await waitUntilStopStarted(recorder)
+        let generation = manager.shieldedSyncGeneration.current()
+        manager.handleShieldedSyncCompleted(event, generation: generation)
+        manager.handleShieldedSyncCompleted(Self.event(2_000), generation: generation)
+        XCTAssertNil(manager.lastShieldedSyncEvent, "the completions wait for the stop to settle them")
+
+        gate.signal()
+        try await stopTask.value
+
+        XCTAssertEqual(
+            manager.lastShieldedSyncEvent?.walletResults.first?.errorCode,
+            .errorShieldedTreeInconsistent,
+            "the ordinary completion is stale and dropped")
+        XCTAssertTrue(manager.shieldedCompletionsHeldByStop.isEmpty)
         await manager.shutdown()
     }
 
@@ -253,7 +285,7 @@ final class PlatformWalletStopShieldedSyncTests: XCTestCase {
         }
 
         XCTAssertEqual(manager.lastShieldedSyncEvent?.syncUnixSeconds, 1_000)
-        XCTAssertNil(manager.shieldedCompletionHeldByStop)
+        XCTAssertTrue(manager.shieldedCompletionsHeldByStop.isEmpty)
         await manager.shutdown()
     }
 

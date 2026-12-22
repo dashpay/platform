@@ -5,7 +5,7 @@ use crate::error::*;
 use crate::event_handler::{
     DpnsMarketplaceSyncCompletedFn, EventExtensionCallbacks, EventHandlerCallbacks,
     EventHandlerCallbacksExtension, FFIEventHandler, PendingOperationResolvedFn,
-    PlatformAddressSyncPassCompletedFn, ShieldedBalanceChangedFn,
+    PlatformAddressSyncPassCompletedFn, ShieldedBalanceChangedFn, ShieldedSyncOutcomesFn,
     PLATFORM_WALLET_EVENT_CALLBACKS_EXTENSION_VERSION,
 };
 use crate::handle::*;
@@ -661,6 +661,7 @@ unsafe fn event_extension_callbacks(
             on_pending_operation_resolved_fn,
             PendingOperationResolvedFn
         ),
+        shielded_sync_outcomes: slot!(on_shielded_sync_outcomes_fn, ShieldedSyncOutcomesFn),
     }
 }
 
@@ -2023,6 +2024,47 @@ mod tests {
         assert!(read_unknown.wallet_changeset_chain_lock_height.is_none());
         assert!(read_unknown.wallet_changeset_utxo_verdicts.is_none());
         assert!(read_unknown.wallet_dashpay_backfill.is_none());
+    }
+
+    /// A host built before the typed shielded slot declares a struct ending
+    /// before it: it keeps its earlier slots and that one is never read.
+    #[test]
+    fn should_read_the_shielded_outcomes_slot_only_when_the_event_extension_covers_it() {
+        unsafe extern "C" fn dpns(
+            _: *mut c_void,
+            _: *const crate::event_handler::DpnsSyncWalletResultFFI,
+            _: usize,
+            _: u64,
+        ) {
+        }
+        unsafe extern "C" fn outcomes(
+            _: *mut c_void,
+            _: *const crate::shielded_types::ShieldedSyncWalletOutcomeFFI,
+            _: usize,
+            _: u64,
+        ) {
+        }
+        let full = EventHandlerCallbacksExtension {
+            on_dpns_marketplace_sync_completed_fn: Some(dpns),
+            on_pending_operation_resolved_fn: Some(pending_operation_resolved),
+            on_shielded_sync_outcomes_fn: Some(outcomes),
+            ..Default::default()
+        };
+        let older = EventHandlerCallbacksExtension {
+            struct_size: std::mem::offset_of!(
+                EventHandlerCallbacksExtension,
+                on_shielded_sync_outcomes_fn
+            ),
+            ..full
+        };
+
+        let read = unsafe { event_extension_callbacks(&older) };
+        assert!(read.dpns_marketplace_sync_completed.is_some());
+        assert!(read.pending_operation_resolved.is_some());
+        assert!(read.shielded_sync_outcomes.is_none());
+        let read = unsafe { event_extension_callbacks(&full) };
+        assert!(read.dpns_marketplace_sync_completed.is_some());
+        assert!(read.shielded_sync_outcomes.is_some());
     }
 
     /// A host whose `struct_size` stops right after the identity

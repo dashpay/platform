@@ -788,6 +788,19 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// started there would append the commitments it fetched at the wrong positions.
     fn tree_size(&self) -> Result<u64, Self::Error>;
 
+    /// An upper bound on the response heights needed to supply all local leaves.
+    /// `None` means provenance is unknown: a lower chain count cannot prove corruption.
+    fn tree_sync_height(&self) -> Result<Option<u64>, Self::Error> {
+        Ok(None)
+    }
+
+    /// Raise the tree's height bound before appending data from that response.
+    /// Persistent stores must durably order this write before the corresponding
+    /// appends. Stores without provenance retain the default unknown bound.
+    fn set_tree_sync_height(&mut self, _height: u64) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
     /// Sync watermark for `id`: the count of note positions already scanned, i.e. the next global
     /// commitment-tree index to scan. `0` means nothing scanned yet; `N` means positions `0..N` are
     /// done. Exclusive upper bound — *not* the last index scanned (scanning through position `N-1`
@@ -1169,6 +1182,7 @@ pub struct InMemoryShieldedStore {
     marked_positions: Vec<bool>,
     checkpoints: Vec<u32>,
     anchor: [u8; 32],
+    tree_sync_height: Option<u64>,
     private_contact_payments: BTreeMap<(SubwalletId, [u8; 32]), PrivateContactPayment>,
     private_payment_journal: BTreeMap<(WalletId, [u8; 32]), PrivatePaymentRecord>,
     private_payment_journals: BTreeSet<WalletId>,
@@ -1604,6 +1618,15 @@ impl ShieldedStore for InMemoryShieldedStore {
 
     fn tree_size(&self) -> Result<u64, Self::Error> {
         Ok(self.commitments.len() as u64)
+    }
+
+    fn tree_sync_height(&self) -> Result<Option<u64>, Self::Error> {
+        Ok(self.tree_sync_height)
+    }
+
+    fn set_tree_sync_height(&mut self, height: u64) -> Result<(), Self::Error> {
+        self.tree_sync_height = Some(self.tree_sync_height.unwrap_or(0).max(height));
+        Ok(())
     }
 
     fn last_synced_note_index(&self, id: SubwalletId) -> Result<u64, Self::Error> {

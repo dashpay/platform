@@ -759,6 +759,15 @@ pub enum PlatformWalletFFIResultCode {
     /// sent, so check the invitation's identity before claiming again.
     ErrorAssetLockNotChainLocked = 66,
 
+    /// Maps `PlatformWalletError::ShieldedTreeInconsistent`: the local shielded
+    /// commitment tree holds more leaves than a sufficiently fresh sync proves.
+    /// No later sync pass repairs the tree, but passes stop reporting it once
+    /// the chain holds as many commitments as the tree has leaves. Call
+    /// `platform_wallet_manager_resync_wallet`, which builds the tree again and
+    /// keeps notes and spent status. Register `on_shielded_sync_outcomes_fn` in
+    /// `EventHandlerCallbacksExtension` to receive this code per wallet.
+    ErrorShieldedTreeInconsistent = 67,
+
     /// Maps `PlatformWalletError::PrivateContactRequestNeedsPrivateReply`:
     /// the contact requests with that identity came or went privately
     /// (protocol version 15), so a public `contactRequest` to it, in reply or
@@ -986,9 +995,10 @@ pub enum PlatformWalletFFIResultCode {
     /// while the spend is assembled, before any proof is built or anything
     /// broadcast, and the note reservations are released, so nothing left the
     /// wallet: RETRYABLE. For a credit pool note, the next shielded sync
-    /// checkpoints the tree at its size; after a wallet resync, once the scan
-    /// has reached the note again. For a token pool note, a sync gets
-    /// past it only when its scan reads the missing positions: the scan
+    /// checkpoints the tree at its size, unless it reports the tree
+    /// inconsistent (67), which only a wallet resync gets past; after a wallet
+    /// resync, once the scan has reached the note again. For a token pool
+    /// note, a sync gets past it only when its scan reads the missing positions: the scan
     /// resumes from the lowest account watermark rounded down to a chunk
     /// boundary, so a gap before that point returns 88 after every sync until
     /// a scan starts at or before it (a wallet resync restarts the scan from
@@ -2057,6 +2067,9 @@ impl PlatformWalletFFIResult {
             }
             PlatformWalletError::ShieldedNoRecordedAnchor(..) => {
                 PlatformWalletFFIResultCode::ErrorShieldedNoRecordedAnchor
+            }
+            PlatformWalletError::ShieldedTreeInconsistent { .. } => {
+                PlatformWalletFFIResultCode::ErrorShieldedTreeInconsistent
             }
             // Raised before the proof and the broadcast: nothing was sent, so
             // it keeps a retryable code instead of the catch-all a host must
@@ -4533,6 +4546,25 @@ mod tests {
         assert_eq!(
             retry.code,
             PlatformWalletFFIResultCode::ErrorShutdownIncomplete
+        );
+    }
+
+    /// Hosts offer the resync by code alone, so the inconsistent-tree
+    /// verdict must keep its own pinned code rather than flatten.
+    #[test]
+    fn should_map_shielded_tree_inconsistent_to_pinned_code_67() {
+        assert_eq!(
+            PlatformWalletFFIResultCode::ErrorShieldedTreeInconsistent as i32,
+            67
+        );
+        let result: PlatformWalletFFIResult = PlatformWalletError::ShieldedTreeInconsistent {
+            local_leaf_count: 3,
+            chain_leaf_count: 2,
+        }
+        .into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorShieldedTreeInconsistent
         );
     }
 

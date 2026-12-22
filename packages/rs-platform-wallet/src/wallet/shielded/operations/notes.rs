@@ -139,7 +139,8 @@ pub(in crate::wallet::shielded) fn select_recorded_spends<S: ShieldedStore>(
                 Ok(None) if strict => {
                     return Err(PlatformWalletError::ShieldedMerkleWitnessUnavailable(format!(
                         "no checkpoint of the commitment tree covers the note at position {position} yet; \
-                         try again after the next shielded sync, which checkpoints the tree"
+                         try again after the next shielded sync, which checkpoints the tree, or resync the \
+                         wallet first if that sync reports the tree inconsistent"
                     )));
                 }
                 Err(e) if strict => {

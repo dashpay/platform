@@ -490,6 +490,7 @@ class PlatformWalletManager(
             newlySpent: Int,
             balance: Long,
             errorMessage: String?,
+            errorCode: Int,
         ) {
             _syncEvents.tryEmit(
                 WalletSyncEvent.ShieldedResult(
@@ -502,6 +503,7 @@ class PlatformWalletManager(
                     newlySpent = newlySpent,
                     balance = balance,
                     errorMessage = errorMessage,
+                    errorCode = errorCode,
                 ),
             )
         }

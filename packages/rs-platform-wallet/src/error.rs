@@ -1498,6 +1498,21 @@ pub enum PlatformWalletError {
     #[error("Shielded commitment tree update failed: {0}")]
     ShieldedTreeUpdateFailed(String),
 
+    /// The local tree exceeds the maximum proven count from a sync containing
+    /// a response at least as fresh as the tree's recorded height bound.
+    /// Stale responses and unknown tree provenance cannot trigger this error.
+    /// No later pass repairs the tree, but passes stop reporting it once the
+    /// chain holds as many commitments as the tree has leaves. Call
+    /// [`PlatformWalletManager::resync_wallet`](crate::PlatformWalletManager::resync_wallet),
+    /// which builds the tree again and keeps notes and spent status.
+    #[error("Shielded commitment tree has {local_leaf_count} leaves, but a sufficiently fresh sync reports only {chain_leaf_count}; resync the wallet to build the tree again")]
+    ShieldedTreeInconsistent {
+        /// Number of leaves in the local tree after consuming the stream.
+        local_leaf_count: u64,
+        /// Largest commitment count reported by the stream's proofs.
+        chain_leaf_count: u64,
+    },
+
     #[error("Shielded store error: {0}")]
     ShieldedStoreError(String),
 
@@ -2193,7 +2208,9 @@ impl PlatformWalletError {
             | Self::ShieldedNotBound
             | Self::PendingBatchStoreUnavailable
             | Self::IdentityUpdateKeysAlreadyHeld { .. } => NotSent,
-            Self::ShieldedSyncFailed(_) | Self::ShieldedTreeUpdateFailed(_) => NotSent,
+            Self::ShieldedSyncFailed(_)
+            | Self::ShieldedTreeInconsistent { .. }
+            | Self::ShieldedTreeUpdateFailed(_) => NotSent,
             Self::PrivateContactRequestNeedsPrivateReply(_)
             | Self::PrivateContactStoreNotRead(_)
             | Self::PrivateContactPaymentsNotRestored
@@ -2534,6 +2551,7 @@ impl PlatformWalletError {
                 // An addition to plan again from the identity as it is now
                 | Self::IdentityUpdateKeysAlreadyHeld { .. }
                 | Self::ShieldedSyncFailed(_)
+                | Self::ShieldedTreeInconsistent { .. }
                 | Self::ShieldedTreeUpdateFailed(_)
                 | Self::PrivateContactRequestNeedsPrivateReply(_)
                 | Self::PrivateContactPaymentsNotRestored

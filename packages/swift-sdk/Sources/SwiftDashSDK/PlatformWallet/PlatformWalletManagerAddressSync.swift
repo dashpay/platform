@@ -84,7 +84,8 @@ final class PlatformWalletEventHandler: @unchecked Sendable {
         // sync passes arrive through the extension's
         // `on_platform_address_sync_pass_completed_fn`, which carries the
         // pass id (see `makeCallbacksExtension()`).
-        callbacks.on_shielded_sync_completed_fn = shieldedSyncCompletedCallback
+        // `on_shielded_sync_completed_fn` stays nil too: the extension's
+        // `on_shielded_sync_outcomes_fn` carries each failure's result code.
         callbacks.on_shielded_sync_progress_fn = shieldedSyncProgressCallback
         callbacks.on_shielded_tree_progress_fn = shieldedTreeProgressCallback
         return callbacks
@@ -104,6 +105,7 @@ final class PlatformWalletEventHandler: @unchecked Sendable {
         callbacks.on_platform_address_sync_pass_completed_fn =
             platformAddressSyncPassCompletedCallback
         callbacks.on_pending_operation_resolved_fn = pendingOperationResolvedCallback
+        callbacks.on_shielded_sync_outcomes_fn = shieldedSyncCompletedCallback
         return callbacks
     }
 }

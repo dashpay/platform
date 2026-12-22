@@ -269,6 +269,14 @@ pub(super) enum NoteSyncOutcome {
     /// pool holds notes this pass did not read, so the pass is not a completed one and the next
     /// must not be skipped as caught up. See the gap note on [`sync_notes_across`].
     StoppedAtGap,
+    /// The scan completed, and its proofs show the local tree holds more leaves than the chain.
+    /// The pass committed as a completed one does, except that it neither checkpointed the tree
+    /// nor advanced a watermark. `error` is the
+    /// [`PlatformWalletError::ShieldedTreeInconsistent`] to report.
+    TreeInconsistent {
+        result: MultiSyncNotesResult,
+        error: PlatformWalletError,
+    },
 }
 
 impl NoteSyncOutcome {
@@ -313,6 +321,12 @@ const APPEND_SLICE: usize = 256;
 /// Concurrently fetched ranges can be proved at different heights. Stop at a gap as for
 /// cancellation: publish no partial results. A later range might already spend an earlier
 /// receipt. Rewalk from the last completed watermark.
+///
+/// # An inconsistent tree
+///
+/// The chain's proofs may show that the local tree holds more leaves than the chain. A completed
+/// scan then returns [`NoteSyncOutcome::TreeInconsistent`]. One cut short by a stop or a gap
+/// returns the error alone, and only while the store is free and the snapshot still current.
 pub(super) async fn sync_notes_across<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
@@ -372,7 +386,7 @@ where
         return Ok(NoteSyncOutcome::Cancelled);
     }
 
-    let (watermarks, already_have, tree_size) = {
+    let (watermarks, already_have, tree_size, mut tree_height) = {
         let Some(store) = cancel.run_until_cancelled(store.read()).await else {
             debug!("Shielded note sync cancelled while waiting for the store lock");
             return Ok(NoteSyncOutcome::Cancelled);
@@ -389,7 +403,10 @@ where
         let tree_size = store
             .tree_size()
             .map_err(PlatformWalletError::shielded_store)?;
-        (watermarks, min_idx.unwrap_or(0), tree_size)
+        let tree_height = store
+            .tree_sync_height()
+            .map_err(PlatformWalletError::shielded_store)?;
+        (watermarks, min_idx.unwrap_or(0), tree_size, tree_height)
     };
     // A commitment is appended as the tree's next leaf, so the scan must reach the tree's end
     // before it reads anything new: it never starts past `tree_size`. A restored
@@ -404,6 +421,10 @@ where
     );
 
     let mut total_target: u64 = tree_size;
+    // Keep evidence separate from the progress denominator, which is floored
+    // at the local size and would hide excess local leaves.
+    let mut chain_leaf_count: Option<u64> = None;
+    let mut response_height = 0;
 
     let driver_id = &subwallets[0].0;
 
@@ -440,6 +461,8 @@ where
             };
             let batch = item.map_err(|e| PlatformWalletError::ShieldedSyncFailed(e.to_string()))?;
             total_target = total_target.max(batch.total_count);
+            chain_leaf_count = Some(chain_leaf_count.unwrap_or(0).max(batch.total_count));
+            response_height = response_height.max(batch.block_height);
             if batch.start_index > scanned_to && !batch.notes.is_empty() {
                 info!(
                     scanned_to,
@@ -484,12 +507,37 @@ where
                 new_commitments.push(cmx_bytes);
             }
 
-            for slice in new_commitments.chunks(APPEND_SLICE) {
+            // A legacy tree's last existing position must actually be in
+            // this batch before its proof can supply the tree's provenance.
+            let covers_existing_tail = batch.start_index < tree_size
+                && batch.start_index.saturating_add(batch.notes.len() as u64) >= tree_size;
+            let next_tree_height = if new_commitments.is_empty() {
+                tree_height.or(covers_existing_tail.then_some(batch.block_height))
+            } else if tree_size == 0 || covers_existing_tail || tree_height.is_some() {
+                Some(tree_height.unwrap_or(0).max(batch.block_height))
+            } else {
+                None
+            };
+            let mut slices = new_commitments.chunks(APPEND_SLICE);
+            // An empty first slice lets a legacy tree record provenance
+            // even when the proof covers its tail without adding leaves.
+            let first = slices
+                .next()
+                .or_else(|| (next_tree_height != tree_height).then_some(&[][..]));
+            for slice in first.into_iter().chain(slices) {
                 let Some(mut guard) = cancel.run_until_cancelled(store.write()).await else {
                     break 'scan true;
                 };
                 if !snapshot_still_current(&*guard, epoch, subwallets, leaves_committed)? {
                     return Ok(superseded(leaves_committed));
+                }
+                if let Some(height) = next_tree_height.filter(|h| Some(*h) != tree_height) {
+                    // Establish the bound before appending: a failed metadata
+                    // write must not leave new leaves with stale provenance.
+                    guard
+                        .set_tree_sync_height(height)
+                        .map_err(PlatformWalletError::shielded_store)?;
+                    tree_height = Some(height);
                 }
                 for cmx_bytes in slice {
                     guard.append_commitment(cmx_bytes, true).map_err(|e| {
@@ -585,6 +633,22 @@ where
     // caller. See the cancellation and gap notes on `sync_notes_across` for
     // why a consumed prefix must not reach the ledger.
     if cancelled || stopped_at_gap {
+        // Validate against the same snapshot without making stop wait
+        // behind a writer. A later pass rechecks if the store is busy
+        // or cannot be read.
+        if let Ok(guard) = store.try_read() {
+            if matches!(
+                snapshot_still_current(&*guard, epoch, subwallets, leaves_committed),
+                Ok(true)
+            ) {
+                check_tree_size(
+                    leaves_committed,
+                    tree_height,
+                    chain_leaf_count,
+                    response_height,
+                )?;
+            }
+        }
         let outcome = if cancelled {
             NoteSyncOutcome::Cancelled
         } else {
@@ -606,12 +670,33 @@ where
         return Ok(superseded(leaves_committed));
     }
 
-    checkpoint_tree_at(&mut *store, leaves_committed)?;
+    // Notes and spends sit at positions the chain proves, so they are saved whatever the local
+    // tree holds. A note the inconsistent tree misplaces cannot be spent before a resync: a spend
+    // takes a witness only when its root is an anchor Platform recorded.
+    let tree_verdict = || {
+        check_tree_size(
+            leaves_committed,
+            tree_height,
+            chain_leaf_count,
+            response_height,
+        )
+        .err()
+    };
+    let inconsistent = tree_verdict();
+    // Later passes may not report the tree, so a store failure must not replace the verdict.
+    let store_failed = |e: S::Error| match tree_verdict() {
+        Some(verdict) => {
+            warn!(error = %e, "the store failed while saving a pass over an inconsistent tree");
+            verdict
+        }
+        None => PlatformWalletError::shielded_store(e),
+    };
+    if inconsistent.is_none() {
+        checkpoint_tree_at(&mut *store, leaves_committed)?;
+    }
 
     if let (Some(height), false) = (highest_batch_height, scanned_actions.is_empty()) {
-        store
-            .note_spend_scan_height(height)
-            .map_err(PlatformWalletError::shielded_store)?;
+        store.note_spend_scan_height(height).map_err(store_failed)?;
     }
 
     let spent_elsewhere =
@@ -639,12 +724,8 @@ where
                 "Note DECRYPTED"
             );
             let note_data = serialize_note(&d.note);
-            let is_spent = store
-                .is_note_spent(*id, &nullifier)
-                .map_err(PlatformWalletError::shielded_store)?;
-            let held = store
-                .get_note(*id, &nullifier)
-                .map_err(PlatformWalletError::shielded_store)?;
+            let is_spent = store.is_note_spent(*id, &nullifier).map_err(store_failed)?;
+            let held = store.get_note(*id, &nullifier).map_err(store_failed)?;
             let shielded_note = super::store::ShieldedNote {
                 note_data,
                 position: d.position,
@@ -658,9 +739,7 @@ where
                 is_spent,
                 value,
             };
-            store
-                .save_note(*id, &shielded_note)
-                .map_err(PlatformWalletError::shielded_store)?;
+            store.save_note(*id, &shielded_note).map_err(store_failed)?;
             if let Some(memo) = non_zero_memo(&d.memo) {
                 received_memos.entry(*id).or_default().insert(d.cmx, memo);
             }
@@ -683,7 +762,7 @@ where
             };
             let newly = store
                 .record_outgoing_note(*id, &outgoing_note)
-                .map_err(PlatformWalletError::shielded_store)?;
+                .map_err(store_failed)?;
             if newly {
                 debug!(
                     wallet_id = %hex::encode(id.wallet_id),
@@ -710,7 +789,7 @@ where
         scanned_actions.iter().map(|action| &action.nullifier),
         &mut changeset,
     )
-    .map_err(PlatformWalletError::shielded_store)?;
+    .map_err(store_failed)?;
 
     fail_spends_spent_elsewhere(
         &mut *store,
@@ -720,7 +799,7 @@ where
     );
 
     let new_index = scanned_to;
-    for (id, _) in subwallets {
+    for (id, _) in subwallets.iter().filter(|_| inconsistent.is_none()) {
         let advanced = watermarks.get(id).copied().unwrap_or(0).max(new_index);
         store
             .set_last_synced_note_index(*id, advanced)
@@ -735,14 +814,44 @@ where
     );
 
     let scanned_volume = (aligned_start + total_notes_scanned).saturating_sub(already_have);
-    Ok(NoteSyncOutcome::Completed(MultiSyncNotesResult {
+    let result = MultiSyncNotesResult {
         per_subwallet_new_notes,
         per_subwallet_newly_spent: newly_spent_per_subwallet,
         total_scanned: scanned_volume,
         changeset,
         covered_height,
         received_memos,
-    }))
+    };
+    Ok(match inconsistent {
+        None => NoteSyncOutcome::Completed(result),
+        Some(error) => NoteSyncOutcome::TreeInconsistent { result, error },
+    })
+}
+
+/// Compare the local count with the stream's highest proved count only
+/// when the evidence reaches the height known for the local tree.
+fn check_tree_size(
+    local_leaf_count: u64,
+    tree_height: Option<u64>,
+    chain_leaf_count: Option<u64>,
+    response_height: u64,
+) -> Result<(), PlatformWalletError> {
+    if let Some(chain_leaf_count) = chain_leaf_count.filter(|&count| local_leaf_count > count) {
+        if tree_height.is_some_and(|height| response_height >= height) {
+            return Err(PlatformWalletError::ShieldedTreeInconsistent {
+                local_leaf_count,
+                chain_leaf_count,
+            });
+        }
+        debug!(
+            local_leaf_count,
+            chain_leaf_count,
+            ?tree_height,
+            response_height,
+            "Skipping shielded tree count check: source is stale or tree provenance is unknown"
+        );
+    }
+    Ok(())
 }
 
 fn snapshot_still_current<S: ShieldedStore>(
@@ -780,7 +889,15 @@ fn finish_unpublished<S: ShieldedStore>(
     let mut checkpointed = false;
     if leaves_committed > tree_size {
         if let Ok(mut guard) = store.try_write() {
-            if snapshot_still_current(&*guard, epoch, subwallets, leaves_committed)? {
+            let current = snapshot_still_current(&*guard, epoch, subwallets, leaves_committed);
+            // A stop does not fail on an unreadable store: like a busy one, it
+            // leaves the leaves for the next pass to checkpoint.
+            let current = if matches!(outcome, NoteSyncOutcome::Cancelled) {
+                matches!(current, Ok(true))
+            } else {
+                current?
+            };
+            if current {
                 checkpoint_tree_at(&mut *guard, leaves_committed)?;
                 checkpointed = true;
             }
@@ -1100,3 +1217,5 @@ mod range_gap_tests;
 mod lock_contention_tests;
 #[cfg(test)]
 mod spent_elsewhere_tests;
+#[cfg(test)]
+mod tree_consistency_tests;

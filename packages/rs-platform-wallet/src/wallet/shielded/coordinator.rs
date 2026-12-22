@@ -1333,14 +1333,20 @@ impl NetworkShieldedCoordinator {
     /// Cancellation: `cancel` is checked before every network step and between note batches. A scan
     /// cut short keeps the commitments it appended to the local tree and publishes nothing else
     /// (see [`sync_notes_across`]): the pass then returns the empty summary, so the manager reports
-    /// no completion and the host sees no partial ledger. A stop that lands after the scan
-    /// completed skips the remaining network work (spend re-drives, stranded releases,
-    /// identity-shield re-drives) but still runs the store-only steps and flushes the completed
-    /// scan to the host persisters. The caught-up cooldown is never stamped by a cancelled pass.
+    /// no completion and the host sees no partial ledger. The exception is a cut-short scan whose
+    /// prefix proves the local tree inconsistent: that pass fails every wallet with
+    /// `TreeInconsistent`. A stop that lands after the scan completed skips the remaining network
+    /// work (spend re-drives, stranded releases, identity-shield re-drives) but still runs the
+    /// store-only steps and flushes the completed scan to the host persisters. The caught-up
+    /// cooldown is never stamped by a cancelled pass.
     ///
     /// A scan that stops at a gap between two fetched ranges ends the pass the same way: its tree
     /// progress is kept, nothing else is published, the empty summary is returned and the caught-up
     /// cooldown is cleared, so the next pass reads the pool again at once.
+    ///
+    /// A completed scan that finds the tree inconsistent saves its notes and spends, runs every
+    /// later step and flushes to the host, and only then fails every wallet with
+    /// `TreeInconsistent`. It withholds just the tree checkpoint and the scan positions.
     ///
     /// A pass cut short either way returns the default summary: no wallet results and a
     /// `sync_unix_seconds` of 0, which means no pass ran. Every pass that completed, a skipped or
@@ -1407,7 +1413,7 @@ impl NetworkShieldedCoordinator {
         let on_progress = self.progress_handler();
         let on_tree_progress = self.tree_progress_handler();
         let mut superseded_retries = 0;
-        let notes = loop {
+        let (mut notes, inconsistent) = loop {
             match super::sync::sync_notes_across(
                 &self.sdk,
                 &self.store,
@@ -1419,7 +1425,10 @@ impl NetworkShieldedCoordinator {
             )
             .await
             {
-                Ok(NoteSyncOutcome::Completed(r)) => break r,
+                Ok(NoteSyncOutcome::Completed(r)) => break (r, None),
+                Ok(NoteSyncOutcome::TreeInconsistent { result, error }) => {
+                    break (result, Some(error));
+                }
                 Ok(NoteSyncOutcome::Cancelled) => {
                     return self.cut_short_pass_summary("cancelled");
                 }
@@ -1517,7 +1526,6 @@ impl NetworkShieldedCoordinator {
         // height, so deriving over a consumed prefix would freeze a
         // cluster that a later note at the same height could only
         // confirm, never extend.
-        let mut notes = notes;
         if let Err(e) = self
             .derive_activity_into_changeset(
                 &subwallets,
@@ -1545,6 +1553,9 @@ impl NetworkShieldedCoordinator {
 
         let changeset = std::mem::take(&mut notes.changeset);
         self.queue_pass_changeset(&epoch, changeset).await;
+        if let Some(e) = inconsistent {
+            return self.fail_all_wallets(&subwallets, &e);
+        }
 
         let any_activity = notes.total_scanned > 0
             || newly_spent_per_sub.values().any(|&n| n > 0)
@@ -1778,9 +1789,17 @@ impl NetworkShieldedCoordinator {
                 error = %e,
                 "Network-wide shielded sync failed"
             );
-            summary
-                .wallet_results
-                .insert(wallet_id, WalletShieldedOutcome::Err(e.to_string()));
+            let outcome = match *e {
+                PlatformWalletError::ShieldedTreeInconsistent {
+                    local_leaf_count,
+                    chain_leaf_count,
+                } => WalletShieldedOutcome::TreeInconsistent {
+                    local_leaf_count,
+                    chain_leaf_count,
+                },
+                _ => WalletShieldedOutcome::Err(e.to_string()),
+            };
+            summary.wallet_results.insert(wallet_id, outcome);
         }
         summary.sync_unix_seconds = Self::now_unix();
         summary

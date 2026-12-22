@@ -943,10 +943,14 @@ pub unsafe extern "C" fn platform_wallet_manager_is_own_shielded_address(
 /// you want to avoid concurrent passes. Returns an error if the
 /// wallet doesn't exist or the sync itself fails. Wallets with no
 /// bound shielded sub-wallet succeed silently with no observable
-/// state change, and so does a pass whose scan a concurrent
-/// [`platform_wallet_manager_shielded_sync_stop`] cut short: it
-/// published nothing, and the next pass re-walks from the last
-/// completed watermark.
+/// state change, and so does a pass whose scan was cut short, by a
+/// concurrent [`platform_wallet_manager_shielded_sync_stop`] or at a
+/// gap between two fetched ranges: it published nothing, and the next
+/// pass re-walks from the last completed watermark.
+///
+/// Returns `ErrorShieldedTreeInconsistent` (67) when the pass, cut
+/// short or not, read proof that the local commitment tree holds more
+/// leaves than the chain.
 ///
 /// # Safety
 /// - `wallet_id_bytes` must point at 32 readable bytes.
@@ -976,14 +980,16 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_sync_wallet(
 }
 
 /// Recovery errors must remain typed when opening, binding or syncing durable state,
-/// just as they do when submitting or explicitly abandoning a payment.
+/// just as they do when submitting or explicitly abandoning a payment. So must an
+/// inconsistent tree, which only a resync repairs.
 pub(crate) fn map_shielded_error(
     error: PlatformWalletError,
     operation: &str,
 ) -> PlatformWalletFFIResult {
     match error {
         error @ PlatformWalletError::ShieldedRecoveryCorrupted { .. }
-        | error @ PlatformWalletError::ShieldedRecoveryKeysRequired { .. } => error.into(),
+        | error @ PlatformWalletError::ShieldedRecoveryKeysRequired { .. }
+        | error @ PlatformWalletError::ShieldedTreeInconsistent { .. } => error.into(),
         other => PlatformWalletFFIResult::err_from_wallet_error(
             PlatformWalletFFIResultCode::ErrorWalletOperation,
             format!("{operation} failed: {other}"),
@@ -1042,6 +1048,13 @@ mod recovery_error_tests {
                     reason: "account viewing keys required".into(),
                 },
                 PlatformWalletFFIResultCode::ErrorShieldedRecoveryKeysRequired,
+            ),
+            (
+                PlatformWalletError::ShieldedTreeInconsistent {
+                    local_leaf_count: 3,
+                    chain_leaf_count: 2,
+                },
+                PlatformWalletFFIResultCode::ErrorShieldedTreeInconsistent,
             ),
         ] {
             let message = error.to_string();

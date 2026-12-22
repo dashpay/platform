@@ -528,6 +528,7 @@ impl FileBackedShieldedStore {
                  DELETE FROM commitment_tree_checkpoints;
                  DELETE FROM commitment_tree_shards;
                  DELETE FROM commitment_tree_cap;
+                 DELETE FROM shielded_tree_sync_height;
                  DELETE FROM shielded_store_meta WHERE key = 'restart_due';
                  COMMIT;",
             )
@@ -627,6 +628,19 @@ impl FileBackedShieldedStore {
             )
             .map_err(|e| {
                 FileShieldedStoreError::Storage(format!("create pending_spends table: {e}"))
+            })?;
+        // The bound shares the tree's database/WAL: committing it before an
+        // append prevents a restart from pairing new leaves with an old bound.
+        pending_conn
+            .execute(
+                "CREATE TABLE IF NOT EXISTS shielded_tree_sync_height (
+                id INTEGER PRIMARY KEY CHECK (id = 0),
+                height INTEGER NOT NULL CHECK (height >= 0)
+            )",
+                [],
+            )
+            .map_err(|e| {
+                FileShieldedStoreError::Storage(format!("create tree sync height: {e}"))
             })?;
         let columns = {
             let mut statement = pending_conn
@@ -1811,6 +1825,36 @@ impl ShieldedStore for FileBackedShieldedStore {
             .map(|p| u64::from(p) + 1)
             .unwrap_or(0);
         Ok(size)
+    }
+
+    fn tree_sync_height(&self) -> Result<Option<u64>, Self::Error> {
+        let height: Option<i64> = Self::lock_recovery(&self.pending_conn)?
+            .query_row(
+                "SELECT MAX(height) FROM shielded_tree_sync_height",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| FileShieldedStoreError::Storage(format!("read tree sync height: {e}")))?;
+        height
+            .map(u64::try_from)
+            .transpose()
+            .map_err(|e| FileShieldedStoreError::Storage(format!("invalid tree sync height: {e}")))
+    }
+
+    fn set_tree_sync_height(&mut self, height: u64) -> Result<(), Self::Error> {
+        let height = i64::try_from(height).map_err(|e| {
+            FileShieldedStoreError::Storage(format!(
+                "tree sync height exceeds SQLite integer range: {e}"
+            ))
+        })?;
+        Self::lock_recovery(&self.pending_conn)?
+            .execute(
+                "INSERT INTO shielded_tree_sync_height (id, height) VALUES (0, ?1)
+                 ON CONFLICT(id) DO UPDATE SET height = MAX(height, excluded.height)",
+                [height],
+            )
+            .map_err(|e| FileShieldedStoreError::Storage(format!("write tree sync height: {e}")))?;
+        Ok(())
     }
 
     fn last_synced_note_index(&self, id: SubwalletId) -> Result<u64, Self::Error> {

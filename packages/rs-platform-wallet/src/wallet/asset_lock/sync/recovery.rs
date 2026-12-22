@@ -227,6 +227,7 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::ShieldedSpendNotExecuted { .. }
             | PlatformWalletError::MasternodeWithdrawalUnconfirmed { .. }
             | PlatformWalletError::ShieldedSyncFailed(..)
+            | PlatformWalletError::ShieldedTreeInconsistent { .. }
             | PlatformWalletError::ShutdownIncomplete(..)
             | PlatformWalletError::ShieldedTreeUpdateFailed(..)
             | PlatformWalletError::ShieldedStoreError(..)

@@ -1,5 +1,7 @@
 package org.dashfoundation.dashsdk.wallet
 
+import org.dashfoundation.dashsdk.errors.DashSdkError
+
 /**
  * Typed sync events fanned out by [PlatformWalletManager] from the native
  * `EventHandlerCallbacks` vtable (bridged in `rs-unified-sdk-jni/src/events.rs`).
@@ -115,7 +117,7 @@ sealed interface WalletSyncEvent {
     ) : WalletSyncEvent
 
     /**
-     * One wallet's shielded sync result (`on_shielded_sync_completed_fn`,
+     * One wallet's shielded sync result (`on_shielded_sync_outcomes_fn`,
      * per entry).
      */
     data class ShieldedResult(
@@ -128,7 +130,24 @@ sealed interface WalletSyncEvent {
         val newlySpent: Int,
         val balance: Long,
         val errorMessage: String?,
+        /** De-offset `PlatformWalletFFIResultCode`; 0 on success / skipped. */
+        val errorCode: Int = 0,
     ) : WalletSyncEvent {
+        /**
+         * The failure as a typed error, or null on success / skipped.
+         * [DashSdkError.PlatformWallet.ShieldedTreeInconsistent] means only
+         * [PlatformWalletManager.resyncWallet] repairs it.
+         */
+        val error: DashSdkError?
+            get() = if (success || skipped) {
+                null
+            } else {
+                DashSdkError.fromPlatformWalletCode(
+                    errorCode,
+                    errorMessage ?: "shielded sync failed",
+                )
+            }
+
         override fun equals(other: Any?): Boolean =
             other is ShieldedResult &&
                 walletId.contentEquals(other.walletId) &&
@@ -139,7 +158,8 @@ sealed interface WalletSyncEvent {
                 totalScanned == other.totalScanned &&
                 newlySpent == other.newlySpent &&
                 balance == other.balance &&
-                errorMessage == other.errorMessage
+                errorMessage == other.errorMessage &&
+                errorCode == other.errorCode
 
         override fun hashCode(): Int {
             var result = walletId.contentHashCode()

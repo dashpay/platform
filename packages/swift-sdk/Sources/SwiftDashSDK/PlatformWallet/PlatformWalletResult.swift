@@ -297,6 +297,9 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// retry later; `.maybeSent` means the claim may have been sent, so
     /// check the invitation's identity before claiming again.
     case errorAssetLockNotChainLocked = 66
+    /// The local shielded commitment tree is inconsistent with the chain.
+    /// Not repaired by another sync pass: call `resyncWallet(walletId:)`.
+    case errorShieldedTreeInconsistent = 67
     /// The contact requests with that identity came or went privately, so a
     /// public request to it, in reply or as a rotation, would publish the
     /// relationship. Nothing was sent; accept or send it privately.
@@ -405,7 +408,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// selected a note past the leaves its pool's scan kept. Refused while the
     /// spend was assembled, before any proof or broadcast, and the notes were
     /// released: nothing was sent. Retryable: for a credit pool note, after the
-    /// next shielded sync, which checkpoints the tree. For a token pool note, a
+    /// next shielded sync, which checkpoints the tree; if that sync reports the
+    /// tree inconsistent, resync the wallet first. For a token pool note, a
     /// sync gets past it only when its scan reads the missing positions; a gap
     /// before the point the scan resumes from returns this after every sync
     /// until a scan starts at or before it (a wallet resync restarts the scan
@@ -676,6 +680,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorInvitationNotReady
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ASSET_LOCK_NOT_CHAIN_LOCKED:
             self = .errorAssetLockNotChainLocked
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TREE_INCONSISTENT:
+            self = .errorShieldedTreeInconsistent
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PRIVATE_CONTACT_REQUEST_NEEDS_PRIVATE_REPLY:
             self = .errorPrivateContactRequestNeedsPrivateReply
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_BUILD_REQUIRED:
@@ -1468,7 +1474,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// past the leaves its pool's scan kept (code 88). Nothing was proved or
     /// broadcast and the notes were released: Rust classes it `.notSent` and
     /// retryable. For a credit pool note, the next shielded sync checkpoints
-    /// the tree. For a token pool note, a gap before the point the scan
+    /// the tree, or resync the wallet first if it reports the tree
+    /// inconsistent. For a token pool note, a gap before the point the scan
     /// resumes from returns this after every sync until a scan starts at or
     /// before it (a wallet resync restarts the scan from position 0). The
     /// message is the wallet's diagnostic, which says how to get past it.
@@ -1645,6 +1652,11 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     case shieldedRecoveryCorrupted(String, payment: PlatformPaymentClass? = nil)
     /// Recovery needs its account and compatible keys; damaged ciphertext can look the same.
     case shieldedRecoveryKeysRequired(String, payment: PlatformPaymentClass? = nil)
+    /// The local shielded commitment tree holds more leaves than a fresh sync
+    /// proves. Not retryable: call `resyncWallet(walletId:)`, which keeps notes
+    /// and spent status. Kotlin parity:
+    /// `DashSdkError.PlatformWallet.ShieldedTreeInconsistent`.
+    case shieldedTreeInconsistent(String, payment: PlatformPaymentClass? = nil)
     /// The named thing does not exist. For the deferred payment calls this is
     /// the wallet-was-REMOVED case: the token's wallet (or the wallet a payment
     /// was just signed against) is no longer registered in the manager, so there
@@ -1802,6 +1814,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .shieldedIdentityDebitPending(_, let payment),
              .shieldedRecoveryCorrupted(_, let payment),
              .shieldedRecoveryKeysRequired(_, let payment),
+             .shieldedTreeInconsistent(_, let payment),
              .notFound(_, let payment),
              .consensusRejection(_, _, let payment),
              .unknown(_, let payment):
@@ -1939,6 +1952,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .shieldedIdentityDebitPending: return .errorShieldedIdentityDebitPending
         case .shieldedRecoveryCorrupted: return .errorShieldedRecoveryCorrupted
         case .shieldedRecoveryKeysRequired: return .errorShieldedRecoveryKeysRequired
+        case .shieldedTreeInconsistent: return .errorShieldedTreeInconsistent
         case .notFound: return .notFound
         case .consensusRejection, .unknown: return .errorUnknown
         }
@@ -1989,6 +2003,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .shieldedInsufficientBalance(let m, _),
              .shieldedIdentityDebitPending(let m, _),
              .shieldedRecoveryCorrupted(let m, _), .shieldedRecoveryKeysRequired(let m, _),
+             .shieldedTreeInconsistent(let m, _),
              .transactionBroadcastUnconfirmed(let m, _),
              .masternodeWithdrawalUnconfirmed(let m, _),
              .masternodeListUnavailable(let m, _),
@@ -2439,6 +2454,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
             self = .shieldedRecoveryCorrupted(detail, payment: payment)
         case .errorShieldedRecoveryKeysRequired:
             self = .shieldedRecoveryKeysRequired(detail, payment: payment)
+        case .errorShieldedTreeInconsistent:
+            self = .shieldedTreeInconsistent(detail, payment: payment)
         case .notFound:               self = .notFound(detail, payment: payment)
         // The catch-all, which is where a consensus rejection with no
         // dedicated code lands. When Rust stamped its verdict on the result,

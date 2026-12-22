@@ -41,7 +41,7 @@ public struct ShieldedIdentityCreateUnconfirmedError: LocalizedError {
 /// Per-wallet outcome from a completed shielded sync pass.
 ///
 /// Mirrors the Rust-side
-/// [`ShieldedSyncWalletResultFFI`](https://github.com/dashpay/platform/blob/v4.0-dev/packages/rs-platform-wallet-ffi/src/shielded_types.rs)
+/// [`ShieldedSyncWalletOutcomeFFI`](https://github.com/dashpay/platform/blob/v4.0-dev/packages/rs-platform-wallet-ffi/src/shielded_types.rs)
 /// with three states:
 ///
 /// - `success == true`: sync succeeded; the numeric counters are
@@ -50,7 +50,7 @@ public struct ShieldedIdentityCreateUnconfirmedError: LocalizedError {
 ///   so the pass passed it over; both `success` and `errorMessage`
 ///   are vacuous.
 /// - both flags `false` and `errorMessage != nil`: the sync itself
-///   failed.
+///   failed; `error` carries it typed.
 public struct ShieldedWalletSyncResult: Sendable {
     public let walletId: Data
     public let success: Bool
@@ -69,8 +69,19 @@ public struct ShieldedWalletSyncResult: Sendable {
     public let newlySpent: UInt32
     public let balance: UInt64
     public let errorMessage: String?
+    /// Rust's classification of the failure; `.success` on success and
+    /// skipped wallets.
+    public let errorCode: PlatformWalletResultCode
 
-    init(ffi: ShieldedSyncWalletResultFFI) {
+    /// The failure as a typed error, or `nil` on success and skipped wallets.
+    /// `.shieldedTreeInconsistent` means only `resyncWallet(walletId:)` repairs it.
+    public var error: PlatformWalletError? {
+        guard !success, !skipped else { return nil }
+        return PlatformWalletError(code: errorCode, message: errorMessage)
+    }
+
+    init(ffi outcome: ShieldedSyncWalletOutcomeFFI) {
+        let ffi = outcome.result
         var walletId = ffi.wallet_id
         self.walletId = withUnsafeBytes(of: &walletId) { Data($0) }
         self.success = ffi.success
@@ -81,6 +92,7 @@ public struct ShieldedWalletSyncResult: Sendable {
         self.newlySpent = ffi.newly_spent
         self.balance = ffi.balance
         self.errorMessage = ffi.error_message.map { String(cString: $0) }
+        self.errorCode = PlatformWalletResultCode(ffi: outcome.error_code)
     }
 }
 
@@ -91,6 +103,12 @@ public struct ShieldedSyncEvent: Sendable {
 
     public func result(for walletId: Data) -> ShieldedWalletSyncResult? {
         walletResults.first { $0.walletId == walletId }
+    }
+
+    /// Whether the pass found the local commitment tree inconsistent. Such a
+    /// pass fails every wallet, so its results carry no balance or counters.
+    var reportsInconsistentTree: Bool {
+        walletResults.contains { $0.errorCode == .errorShieldedTreeInconsistent }
     }
 }
 
@@ -340,25 +358,29 @@ extension PlatformWalletManager {
         // callback snapshots `shieldedSyncGeneration` at enqueue time; a
         // stop bumps the counter, so a stale event's snapshot no
         // longer matches and is dropped — even if a restart happened in the
-        // same actor turn (the restart does not reset the counter). Shutdown
+        // same actor turn (the restart does not reset the counter). An
+        // inconsistent tree is reported anyway: a stop does not repair it,
+        // and no later pass may report it. Shutdown
         // suppresses callbacks immediately, while leaving the generation
         // valid until admitted local reads finish their MainActor delivery.
-        guard !shutdownRequested, generation == shieldedSyncGeneration.current() else { return }
+        let isCurrent = generation == shieldedSyncGeneration.current()
+        guard !shutdownRequested, isCurrent || event.reportsInconsistentTree else { return }
         // The main actor is free while an async stop drains, so a completion
         // of the pass being stopped arrives with a current generation. Hold
-        // it for the stop to settle (`shieldedCompletionHeldByStop`): dropped
-        // if the stop drains that pass, published if the stop times out and
-        // the pass keeps running.
+        // it for the stop to settle (`shieldedCompletionsHeldByStop`): dropped
+        // if the stop drains that pass (unless it reports an inconsistent
+        // tree), published if the stop times out and the pass keeps running.
         if shieldedStopsInFlight > 0 {
-            shieldedCompletionHeldByStop = (event, generation)
+            shieldedCompletionsHeldByStop.append((event: event, generation: generation))
             return
         }
         lastShieldedSyncEvent = event
         // A completed pass means the per-chunk progress counter for
         // this pass is no longer meaningful — clear so the next pass
         // starts from nil. Also matches the false→true edge UI gating
-        // in ShieldedService's currentSyncElapsed timer.
-        resetCurrentShieldedProgress()
+        // in ShieldedService's currentSyncElapsed timer. A stale event
+        // leaves the progress of a restarted run alone.
+        if isCurrent { resetCurrentShieldedProgress() }
     }
 
     /// Clear the four per-pass live-progress mirrors so the next pass
@@ -655,7 +677,8 @@ extension PlatformWalletManager {
     /// The native stop cancels the loop and the pass in flight, then waits
     /// up to 10 s (the Rust coordinator's drain budget) for that pass to
     /// stop at its next checkpoint; a scan cut short publishes nothing and
-    /// the next pass re-walks from the last completed watermark. On the
+    /// the next pass re-walks from the last completed watermark. Only an
+    /// inconsistent tree is still reported on `lastShieldedSyncEvent`. On the
     /// main actor the wait freezes the UI for as long; the async overload
     /// runs the same stop off the main thread. If the pass does not drain
     /// in time (it is wedged in a host persister, or in a broadcast the
@@ -670,7 +693,8 @@ extension PlatformWalletManager {
         try platform_wallet_manager_shielded_sync_stop(handle).check()
         // The Rust drain returned; bump the generation so any trailing
         // completion event the main actor delivers after this point is
-        // dropped (its snapshot predates this bump).
+        // dropped (its snapshot predates this bump), unless it reports an
+        // inconsistent tree.
         shieldedSyncGeneration.bump()
         // The dropped completion would normally clear the per-pass
         // progress mirrors; do it here so a pass stopped mid-flight
@@ -692,13 +716,15 @@ extension PlatformWalletManager {
     /// its events after this returns.
     ///
     /// Events: while the stop is in flight, progress events that reach the
-    /// main actor are dropped, and a completion is held
-    /// ([`shieldedCompletionHeldByStop`]). A stop that drains the pass bumps
+    /// main actor are dropped, and completions are held
+    /// ([`shieldedCompletionsHeldByStop`]). A stop that drains the pass bumps
     /// the generation and clears the progress mirrors, which drops the held
-    /// completion and the events that pass dispatched but the main actor only
-    /// delivers afterwards. A stop that times out leaves the generation and
+    /// completions and the events that pass dispatched but the main actor only
+    /// delivers afterwards. A completion that reports an inconsistent tree is
+    /// published even so: a stop does not repair the tree, and no later pass
+    /// may report it. A stop that times out leaves the generation and
     /// the mirrors alone, like the blocking overload, and publishes the held
-    /// completion: the pass keeps running, and its events are real data. A
+    /// completions: the pass keeps running, and its events are real data. A
     /// stop that finishes while [`shutdown()`] is draining admitted
     /// operations also leaves the generation alone: the bump would cancel the
     /// local balance reads that drain waits for, and shutdown bumps the
@@ -757,11 +783,14 @@ extension PlatformWalletManager {
             shieldedSyncGeneration.bump()
             resetCurrentShieldedProgress()
         }
-        // The last stop in flight settles the held completion: stale after
-        // the bump above, still current after a timeout.
-        if shieldedStopsInFlight == 1, let held = shieldedCompletionHeldByStop {
-            shieldedCompletionHeldByStop = nil
-            if !shutdownRequested, held.generation == shieldedSyncGeneration.current() {
+        // The last stop in flight settles the held completions: stale after
+        // the bump above (and then published only if they report an
+        // inconsistent tree), still current after a timeout.
+        if shieldedStopsInFlight == 1 {
+            let heldCompletions = shieldedCompletionsHeldByStop
+            shieldedCompletionsHeldByStop = []
+            for held in heldCompletions where !shutdownRequested
+                && (held.generation == shieldedSyncGeneration.current() || held.event.reportsInconsistentTree) {
                 lastShieldedSyncEvent = held.event
                 resetCurrentShieldedProgress()
             }
@@ -3762,10 +3791,10 @@ extension PlatformWalletManager {
     }
 }
 
-/// C trampoline matching `EventHandlerCallbacks.on_shielded_sync_completed_fn`.
+/// C trampoline matching `EventHandlerCallbacksExtension.on_shielded_sync_outcomes_fn`.
 func shieldedSyncCompletedCallback(
     context: UnsafeMutableRawPointer?,
-    resultsPtr: UnsafePointer<ShieldedSyncWalletResultFFI>?,
+    resultsPtr: UnsafePointer<ShieldedSyncWalletOutcomeFFI>?,
     count: UInt,
     syncUnixSeconds: UInt64
 ) {
