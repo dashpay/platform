@@ -318,8 +318,10 @@ documents are gone. To rebuild:
 #    contractId no longer resolves; --force to force it). Overwrites contract-id.testnet.json.
 node src/register.mjs
 
-# 2. Re-seed every testCase from the current plan
-node src/seed.mjs
+# 2. Re-seed every app's testCases from its current plan (with no --app,
+#    seed.mjs seeds only SwiftExampleApp; the lookups are written either way)
+for app in SwiftExampleApp KotlinExampleApp ReactNativeExampleApp-iOS ReactNativeExampleApp-Android \
+  PlatformProtocol Dashmate DashEvoTool JSEvoSDK; do node src/seed.mjs --app "$app"; done
 
 # 3. List the admins again: the list is gone with the old contract
 node src/admin.mjs add <identityId> --label "..."
