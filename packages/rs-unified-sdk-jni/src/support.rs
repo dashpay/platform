@@ -2,7 +2,7 @@
 
 use jni::errors::{Error as JniError, JniError as JniCallError};
 use jni::objects::{JObject, JString, JThrowable, JValue};
-use jni::sys::jint;
+use jni::sys::{jbyteArray, jint};
 use jni::{JNIEnv, JavaVM};
 use platform_wallet_ffi::error::{
     platform_wallet_ffi_result_free, PlatformWalletFFIConsensusErrorKind,
@@ -12,6 +12,7 @@ use rs_sdk_ffi::{DashSDKConsensusErrorKind, FFINetwork};
 use std::ffi::{CStr, CString};
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::ptr;
 use std::sync::OnceLock;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -157,6 +158,35 @@ pub fn throw_pwffi_result(env: &mut JNIEnv, result: &PlatformWalletFFIResult) {
             ],
         )
     });
+}
+
+/// Throw the wallet's handback failure (`MaybeSent`, not retryable) for the
+/// output of a paid call that already ran but cannot be handed to Kotlin. A JVM
+/// exception a failed allocation left pending is replaced, since it would
+/// reach Kotlin without the payment's class and read as a refusal.
+pub fn throw_handback_failure(env: &mut JNIEnv, code: PlatformWalletFFIResultCode, message: &str) {
+    let _ = env.exception_clear();
+    let mut failure = PlatformWalletFFIResult::handback_failure(code, message);
+    throw_pwffi_result(env, &failure);
+    // SAFETY: `failure` owns its message; it is freed once, here.
+    unsafe { platform_wallet_ffi_result_free(&mut failure) };
+}
+
+/// `bytes`, the output of a paid call that already ran, as a Java byte array;
+/// `null` with the handback failure thrown when the JVM cannot allocate it
+/// ([`throw_handback_failure`]).
+pub fn paid_byte_array(env: &mut JNIEnv, bytes: &[u8]) -> jbyteArray {
+    match env.byte_array_from_slice(bytes) {
+        Ok(array) => array.into_raw(),
+        Err(_) => {
+            throw_handback_failure(
+                env,
+                PlatformWalletFFIResultCode::ErrorSerialization,
+                "the call succeeded but its result could not be handed to Kotlin",
+            );
+            ptr::null_mut()
+        }
+    }
 }
 
 /// The held asset lock of `result` under `LockHeld`, in the 36-byte raw

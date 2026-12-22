@@ -1,9 +1,12 @@
 package org.dashfoundation.dashsdk.identity
 
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
+import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -89,6 +92,31 @@ class AppTransitionCodecTest {
         for (hex in listOf("", "00", "7f00000000", "0500000002")) {
             assertEquals(hex, AppTransitionOutcome.Pending, AppTransitionCodec.outcome(bytes(hex)))
         }
+    }
+
+    @Test
+    fun `should report a lost submission result as pending and rethrow a refusal to send`() {
+        fun failure(delivery: PaymentDelivery?) =
+            DashSdkError.fromNative(DashSDKException(1006, "native", null, delivery))
+
+        assertEquals(
+            AppTransitionOutcome.Pending,
+            AppTransitionCodec.submitted { throw failure(PaymentDelivery.MAYBE_SENT) },
+        )
+        for (delivery in listOf(PaymentDelivery.NOT_SENT, null)) {
+            val refusal = failure(delivery)
+            assertSame(
+                refusal,
+                assertThrows(DashSdkError::class.java) { AppTransitionCodec.submitted { throw refusal } },
+            )
+        }
+    }
+
+    @Test
+    fun `should keep a key id above the signed range as its bit pattern`() {
+        val decoded = AppTransitionCodec.review(bytes(review.replace("00000004030102", "ffffffff030102")))
+
+        assertEquals(UInt.MAX_VALUE, decoded.signingKey.id.toUInt())
     }
 
     @Test

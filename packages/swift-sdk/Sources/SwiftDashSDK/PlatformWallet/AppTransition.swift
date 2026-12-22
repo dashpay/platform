@@ -53,11 +53,12 @@ public struct SignedAppTransition: Sendable, Equatable {
     }
 }
 
-/// How one submission of a signed app transition ended. `stale`,
-/// `insufficientCredits` and `rejected` are only reported when no copy of it
-/// can have taken effect.
+/// How one submission of a signed app transition ended. Once a copy may have
+/// reached a node, every outcome but `pending` rests on a proof. `stale`,
+/// `insufficientCredits` and `rejected` are also reported when every node the
+/// first submission reached refused it outright.
 public enum AppTransitionOutcome: Sendable, Equatable {
-    /// Proved on Platform.
+    /// Proved to have executed on Platform.
     case confirmed
     /// A copy may have reached a node and its result is not known. Submit the
     /// same bytes again, with `mayHaveBeenSent: true`, to find out.
@@ -223,7 +224,8 @@ extension ManagedPlatformWallet {
     /// a minute after the broadcast. Pass `mayHaveBeenSent: true` unless this
     /// is known to be the first submission of these bytes.
     ///
-    /// Throwing means nothing was sent. After an identity update is
+    /// Throwing means nothing was sent, for example because the wallet was
+    /// removed. After an identity update is
     /// confirmed, call `refreshIdentity(identityId:)` so the wallet's own
     /// copy follows.
     public func submitAppTransition(
