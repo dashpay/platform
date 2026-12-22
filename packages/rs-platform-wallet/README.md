@@ -41,14 +41,20 @@ and payment operations and `wallet.platform()` for Platform payment addresses.
 - **The manager owns event delivery.** SPV handlers hold weak references to
   the live wallet directory. To close, stop starting operations, call
   `cancel_pending_asset_lock_waits()` so funding calls waiting for a
-  confirmation return (each leaves its lock tracked and its inputs reserved,
-  and writes nothing), wait for your own running calls to return, then await
+  confirmation return (a wait that ends cancelled writes nothing and releases
+  no reservation), wait for your own running calls to return, then await
   `shutdown()` and check `all_clean()` on the report before releasing callback
-  state. Flush the store before you close it: a store that buffers writes
-  keeps a lock's record across a restart only once it is flushed, and the
-  cancellation flushes nothing. If shutdown times out or is cancelled,
-  retry it on the same manager: it retains outstanding joins. Dropping the
-  manager requests cancellation but does not wait for callbacks to finish.
+  state. Run `shutdown()` on a multi-thread Tokio runtime: it panics on a
+  `current_thread` one. Flush the store before you close it: a store that
+  buffers writes keeps a lock's record across a restart only once it is
+  flushed, and the cancellation flushes nothing. Keep the store's backend
+  usable until the last reference to your persister is dropped (through the
+  FFI, until its `release_fn` runs): a detached retry of an asset-lock resume
+  is not in the report, and after a clean one it can still read the store and
+  write the lock's row, a proof it finds for one. If shutdown times out or is
+  cancelled, retry it on the same manager: it retains outstanding joins.
+  Dropping the manager requests cancellation but does not wait for callbacks
+  to finish.
 - **One admission gate per sync worker.** The periodic loop and manual passes
   use the same slot. `stop()` requests cancellation; `quiesce().await` also
   waits for the in-flight pass. A timeout is not a successful drain. The

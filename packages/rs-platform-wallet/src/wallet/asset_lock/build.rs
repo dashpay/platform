@@ -882,8 +882,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// store, which a buffering store keeps until its next flush; a pooled drain, and a lock whose
     /// recipient the store keeps, is made durable before it is sent. A crash before that flush can
     /// lose the row of a lock already sent, so **callers that need crash safety before finality
-    /// flush the wallet** after this method returns. A proof wait the manager cancels ends with
-    /// [`FinalityCancelled`](PlatformWalletError::FinalityCancelled) and flushes nothing: the host's
+    /// flush the wallet** after this method returns. A proof wait that ends with
+    /// [`FinalityCancelled`](PlatformWalletError::FinalityCancelled) flushes nothing: the host's
     /// flush before it closes the store is what keeps the lock's row across a restart.
     ///
     /// ## Parameters

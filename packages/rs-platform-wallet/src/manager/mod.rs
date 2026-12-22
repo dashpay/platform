@@ -1017,6 +1017,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// [`ShutdownReport::all_clean`] before releasing any host callback context. Drop the manager
     /// as well to release its persister before reopening the store.
     ///
+    /// A clean report does not cover a detached retry of an asset-lock resume, deferred until the
+    /// transport was ready: it starts no send once the waits are cancelled, but it can still read
+    /// the store and write the lock's row, a proof it finds for one. It holds a persister
+    /// reference, so keep the store's backend usable until the last reference to the persister is
+    /// dropped (through the FFI, until its `release_fn` runs).
+    ///
     /// 0. End pending asset-lock finality waits ([`Self::cancel_pending_asset_lock_waits`]).
     /// 1. Stop SPV first so no new events arrive, then close payment admission and join DashPay
     ///    payment hooks. Only a clean SPV stop releases outstanding TXO reconciliation guards. An
@@ -1032,6 +1038,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// teardown wait and the remaining phases are bounded. A timeout or cancellation leaves
     /// unfinished joins available for the next shutdown. Treat any non-clean report as potentially
     /// live work.
+    ///
+    /// # Panics
+    ///
+    /// Panics unless it runs on a multi-thread Tokio runtime: on a `current_thread` runtime it
+    /// panics at step 3, with the steps before it already done and no report returned.
     pub async fn shutdown(&self) -> ShutdownReport<WalletWorker> {
         self.cancel_pending_asset_lock_waits();
 
