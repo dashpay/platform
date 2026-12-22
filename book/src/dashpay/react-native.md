@@ -119,8 +119,8 @@ stop a device-to-device transfer, so it does not replace the rules.
   device's screen lock itself.
 
 **R8.** A host that enables R8 (`minifyEnabled`, which the React Native template turns on
-with `enableProguardInReleaseBuilds`) needs no rules of its own: the Kotlin SDK's library
-ships them.
+with `enableProguardInReleaseBuilds`) needs no rules of its own with a Kotlin SDK of version
+5.2.0 or later, whose library ships them.
 
 ## Values across the bridge
 

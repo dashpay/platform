@@ -146,9 +146,9 @@ them instead. See `packages/kotlin-sdk/sdk/src/main/res/xml/`.
 
 ### Android: R8 minification
 
-The Kotlin SDK's library ships the keep rules a host that minifies
-(`minifyEnabled = true`) needs, including the one for the DataStore classes its
-secret store uses. The host adds none of its own.
+From version 5.2.0 the Kotlin SDK's library ships the keep rules a host that
+minifies (`minifyEnabled = true`) needs, including the one for the DataStore
+classes its secret store uses. The host adds none of its own.
 
 ### Android: `androidKeySecurityPolicy`
 
