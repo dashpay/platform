@@ -1560,10 +1560,13 @@ impl NetworkShieldedCoordinator {
     /// (see [`sync_notes_across`]): the pass then returns the empty summary, so the manager reports
     /// no completion and the host sees no partial ledger. The exception is a consumed prefix that
     /// proves the local tree inconsistent: that pass fails every wallet with `TreeInconsistent`
-    /// ([`Self::try_sync`] returns the error), as a completed pass would. A stop that lands after
-    /// the scan completed skips the remaining network work (spend re-drives, stranded releases,
-    /// identity-shield re-drives) but still runs the store-only steps and flushes the completed
-    /// scan to the host persisters. The caught-up cooldown is never stamped by a cancelled pass.
+    /// ([`Self::try_sync`] returns the error), as a completed pass would. A completed pass that
+    /// finds the tree inconsistent saves its notes and spends, runs every step after the scan,
+    /// flushes to the host, and only then fails every wallet that way; it withholds just the tree
+    /// checkpoint and the scan cursors. A stop that lands after the scan completed skips the
+    /// remaining network work (spend re-drives, stranded releases, identity-shield re-drives) but
+    /// still runs the store-only steps and flushes the completed scan to the host persisters. The
+    /// caught-up cooldown is never stamped by a cancelled pass.
     ///
     /// A scan that stops at a gap between two fetched ranges ends the pass the same way: its tree
     /// progress is kept, nothing else is published, the empty summary is returned and the caught-up
@@ -1644,7 +1647,7 @@ impl NetworkShieldedCoordinator {
         let on_progress = self.progress_handler();
         let on_tree_progress = self.tree_progress_handler();
         let mut superseded_retries = 0;
-        let notes = loop {
+        let (notes, inconsistent) = loop {
             match super::sync::sync_notes_across(
                 &self.sdk,
                 &self.store,
@@ -1656,7 +1659,12 @@ impl NetworkShieldedCoordinator {
             )
             .await
             {
-                Ok(NoteSyncOutcome::Completed(r)) => break r,
+                Ok(NoteSyncOutcome::Completed(r)) => break (r, None),
+                // The ledger side committed; the pass runs on and fails every
+                // wallet with the error only after delivering it.
+                Ok(NoteSyncOutcome::TreeInconsistent { result, error }) => {
+                    break (result, Some(error))
+                }
                 Ok(NoteSyncOutcome::Cancelled) => {
                     return Ok(self.cut_short_pass_summary("cancelled"));
                 }
@@ -1801,6 +1809,11 @@ impl NetworkShieldedCoordinator {
 
         let changeset = std::mem::take(&mut notes.changeset);
         self.queue_pass_changeset(&epoch, changeset).await;
+        // Left uncheckpointed with its cursors in place, the inconsistent
+        // tree is reported per wallet so the host can rebuild it.
+        if let Some(error) = inconsistent {
+            return Err(PassFailure { subwallets, error });
+        }
 
         let any_activity = notes.total_scanned > 0
             || newly_spent_per_sub.values().any(|&n| n > 0)
