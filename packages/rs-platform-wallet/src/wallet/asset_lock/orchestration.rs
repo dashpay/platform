@@ -583,6 +583,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::TokenError(..)
         | E::TokenOperationFailed { .. }
         | E::FinalityTimeout(..)
+        | E::FinalityCancelled { .. }
         | E::AssetLockExpired(..)
         | E::AssetLockNotChainLocked { .. }
         | E::ShieldedNoUnspentNotes
@@ -902,8 +903,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// [`Self::resolve_chain_proof_after_is_timeout`] for an identity top-up
     /// paying `identity`. The resume that hands back the credit-output path
     /// re-checks the row under its claim, as the first resume did before the
-    /// InstantSend wait timed out: the unbounded ChainLock wait in between
-    /// is long, and an unbound lock must still record `identity` (and not be
+    /// InstantSend wait timed out: the ChainLock wait in between, bounded
+    /// only by the manager's cancellation, is long, and an unbound lock must still record `identity` (and not be
     /// consumed) when its proof is returned for submission. See
     /// [`authorize_top_up_resume`].
     pub(crate) async fn resolve_top_up_chain_proof_after_is_timeout(
@@ -1245,8 +1246,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 on_out_point(out_point);
                 // 300s is a window for the record or a mined-height lookup to
                 // prove the lock, not a finality timeout: on expiry the caller
-                // falls back to an unbounded ChainLock wait, so a resumed
-                // broadcast lock never fails just because IS was slow.
+                // falls back to a ChainLock wait bounded only by the manager's
+                // cancellation, so a resumed broadcast lock never fails just
+                // because IS was slow.
                 match Box::pin(self.resume_authorized_asset_lock(
                     &out_point,
                     Some(Duration::from_secs(300)),

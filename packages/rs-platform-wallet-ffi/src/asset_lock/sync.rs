@@ -201,11 +201,12 @@ fn parse_outpoint(txid: *const [u8; 32], vout: u32) -> dashcore::OutPoint {
 /// from then on no proof for this transaction can arrive. The wait
 /// cannot see that happen — it wakes on lock events and re-reads the
 /// tracked funding transaction, and looks up where it was mined when the
-/// record cannot prove it — so an unbounded wait is a
+/// record cannot prove it — so on a live manager an unbounded wait is a
 /// `Notify` loop with no terminating event, which pins the calling
-/// host thread permanently rather than merely delaying an answer: the
-/// caller blocks until the big-stack thread polling the resume below
-/// returns.
+/// host thread until the manager cancels its finality waits
+/// ([`platform_wallet_manager_cancel_pending_asset_lock_waits`](crate::platform_wallet_manager_cancel_pending_asset_lock_waits),
+/// or destroy) rather than merely delaying an answer: the caller blocks
+/// until the big-stack thread polling the resume below returns.
 ///
 /// Expiry is non-destructive: the tracked row keeps its status, so a
 /// proof arriving afterwards is returned by the very next resume

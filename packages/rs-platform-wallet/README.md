@@ -39,8 +39,14 @@ and payment operations and `wallet.platform()` for Platform payment addresses.
   pending proof waits. If the transaction may have been sent, reconcile the
   original outpoint through the current wallet before starting another payment.
 - **The manager owns event delivery.** SPV handlers hold weak references to
-  the live wallet directory. Before releasing callback state, await `shutdown()`
-  and check `all_clean()` on the report. If shutdown times out or is cancelled,
+  the live wallet directory. To close, stop starting operations, call
+  `cancel_pending_asset_lock_waits()` so funding calls waiting for a
+  confirmation return (each leaves its lock tracked and its inputs reserved,
+  and writes nothing), wait for your own running calls to return, then await
+  `shutdown()` and check `all_clean()` on the report before releasing callback
+  state. Flush the store before you close it: a store that buffers writes
+  keeps a lock's record across a restart only once it is flushed, and the
+  cancellation flushes nothing. If shutdown times out or is cancelled,
   retry it on the same manager: it retains outstanding joins. Dropping the
   manager requests cancellation but does not wait for callbacks to finish.
 - **One admission gate per sync worker.** The periodic loop and manual passes

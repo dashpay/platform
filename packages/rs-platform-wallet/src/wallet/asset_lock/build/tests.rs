@@ -2256,6 +2256,59 @@ async fn should_not_report_an_accepted_lock_as_not_found_while_awaiting_its_proo
     }
 }
 
+/// The manager cancels the proof wait of a lock it sent: the call fails
+/// holding the lock, whose row stays tracked, and whose only input stays
+/// reserved, so a second build cannot spend it again.
+#[tokio::test]
+async fn should_keep_a_sent_locks_row_and_input_when_its_proof_wait_is_cancelled() {
+    let broadcaster = Arc::new(CountingOkBroadcaster::default());
+    let (manager, signer, _persistence) = funded_asset_lock_manager(Arc::clone(&broadcaster)).await;
+    let (_path, out_point) = manager
+        .broadcast_funded_asset_lock(
+            1_000_000,
+            0,
+            AssetLockFundingType::IdentityRegistration,
+            0,
+            &signer,
+        )
+        .await
+        .expect("the send is accepted");
+    manager.core.finality_cancel.cancel();
+
+    let error = manager
+        .wait_for_funded_asset_lock_proof(&out_point, 0)
+        .await
+        .expect_err("the cancelled wait ends without a proof");
+    assert!(
+        matches!(
+            error.dispatched_source(),
+            PlatformWalletError::FinalityCancelled { out_point: cancelled }
+                if *cancelled == out_point
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::LockHeld(out_point)
+    );
+    assert!(manager
+        .list_tracked_locks()
+        .await
+        .iter()
+        .any(|lock| lock.out_point == out_point && lock.status == AssetLockStatus::Broadcast));
+    let second = manager
+        .broadcast_funded_asset_lock(
+            1_000_000,
+            0,
+            AssetLockFundingType::IdentityRegistration,
+            0,
+            &signer,
+        )
+        .await;
+    assert!(second.is_err(), "the reserved input funded a second lock");
+    assert_eq!(broadcaster.calls(), 1);
+}
+
 /// A caller cancelled while an abandon's generation check waits on the
 /// manager lock, after the row's removal is durable, still has its fence
 /// released and its funding index handed back: the check finishes in its

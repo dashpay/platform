@@ -8,6 +8,7 @@ use super::generation::WalletGeneration;
 
 use dashcore::Address as DashAddress;
 use tokio::sync::{RwLock, RwLockReadGuard};
+use tokio_util::sync::CancellationToken;
 
 use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::address_pool::KeySource;
@@ -34,6 +35,9 @@ pub struct CoreWallet<B: TransactionBroadcaster + ?Sized> {
     /// The operations this wallet sent and does not know the outcome of. A store of its own
     /// until the manager hands the wallet its own ([`Self::with_outbox`]).
     pub(crate) outbox: Arc<Outbox>,
+    /// Ends this wallet's pending asset-lock finality waits. A token of its own until the manager
+    /// hands the wallet its own ([`Self::with_finality_cancel`]).
+    pub(crate) finality_cancel: CancellationToken,
 }
 
 enum AddressBranch {
@@ -67,6 +71,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
             generation,
             ledger,
             outbox: Arc::new(Outbox::in_memory()),
+            finality_cancel: CancellationToken::new(),
         }
     }
 
@@ -79,6 +84,12 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     /// wallet of the manager, purged of a wallet's records when the wallet is removed.
     pub(crate) fn with_outbox(mut self, outbox: Arc<Outbox>) -> Self {
         self.outbox = outbox;
+        self
+    }
+
+    /// The wallet ending its asset-lock finality waits when `cancel`, the manager's, is cancelled.
+    pub(crate) fn with_finality_cancel(mut self, cancel: CancellationToken) -> Self {
+        self.finality_cancel = cancel;
         self
     }
 
@@ -338,6 +349,7 @@ impl<B: TransactionBroadcaster + ?Sized> Clone for CoreWallet<B> {
             generation: Arc::clone(&self.generation),
             ledger: Arc::clone(&self.ledger),
             outbox: Arc::clone(&self.outbox),
+            finality_cancel: self.finality_cancel.clone(),
         }
     }
 }

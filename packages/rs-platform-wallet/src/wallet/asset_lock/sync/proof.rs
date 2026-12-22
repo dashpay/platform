@@ -3,6 +3,7 @@
 use crate::broadcaster::TransactionBroadcaster;
 use crate::WalletResult;
 use std::{future::Future, time::Duration};
+use tokio_util::sync::CancellationToken;
 
 use dashcore::{BlockHash, OutPoint, Txid};
 use dpp::prelude::AssetLockProof;
@@ -16,7 +17,7 @@ use crate::error::PlatformWalletError;
 use crate::wallet::persister::{TransientMissTally, WalletPersister};
 
 use super::super::manager::AssetLockManager;
-use super::super::tracked::AssetLockStatus;
+use super::super::tracked::{AssetLockStatus, TrackedAssetLock};
 use super::locate::{chain_proof_height_from_lookup, HeaderLookup, Located};
 
 const LOCATE_MIN_INTERVAL: Duration = Duration::from_secs(30);
@@ -315,7 +316,8 @@ pub(super) fn record_or_persister_for_poll(
                     txid = %txid,
                     error = %e,
                     "Core tx-record fallback read is permanently failing; waiting on the \
-                     live sync stream instead until this wait's timeout"
+                     live sync stream instead until this wait's timeout, if it has one, or the \
+                     manager's cancellation"
                 );
             }
             None
@@ -330,16 +332,25 @@ pub(super) struct PollReadState {
     transient_misses: crate::wallet::persister::TransientMissTally,
 }
 
+/// Waits for the next lock event, the lookup retry tick, the deadline or the manager's
+/// cancellation. Callers probe the wallet before each call, so a proof already there answers. Any
+/// wake after the cancellation leads to one last pass, which probes the wallet but starts no
+/// lookup ([`AssetLockManager::end_cancelled_wait`]); a cancellation
+/// is polled before a due retry tick. A deadline already passed (an explicit zero timeout)
+/// reports the timeout.
 async fn wait_for_proof_event(
     notified: impl Future<Output = ()>,
     retry_lookup: bool,
     deadline: Option<tokio::time::Instant>,
+    cancel: &CancellationToken,
     out_point: &OutPoint,
 ) -> WalletResult<()> {
     let event = async {
         tokio::select! {
-            _ = notified => {},
-            _ = tokio::time::sleep(LOCATE_RETRY_INTERVAL), if retry_lookup => {},
+            biased;
+            _ = notified => Ok(()),
+            _ = cancel.cancelled() => Ok(()),
+            _ = tokio::time::sleep(LOCATE_RETRY_INTERVAL), if retry_lookup => Ok(()),
         }
     };
     if let Some(limit) = deadline {
@@ -348,11 +359,33 @@ async fn wait_for_proof_event(
         }
         tokio::time::timeout_at(limit, event)
             .await
-            .map_err(|_| PlatformWalletError::FinalityTimeout(*out_point))
+            .map_err(|_| PlatformWalletError::FinalityTimeout(*out_point))?
     } else {
-        event.await;
-        Ok(())
+        event.await
     }
+}
+
+/// How a wait ends once the manager cancelled it.
+enum CancelledEnd {
+    /// The deadline had passed when the cancellation was seen (an explicit zero timeout): the
+    /// wait reports its timeout, as a probe always did.
+    TimedOut,
+    /// The wait ends cancelled, whatever time its last pass then takes.
+    Cancelled,
+}
+
+/// How a wait ends if `cancel` is cancelled now, decided once when the cancellation is seen.
+fn cancelled_end(
+    cancel: &CancellationToken,
+    deadline: Option<tokio::time::Instant>,
+) -> Option<CancelledEnd> {
+    cancel.is_cancelled().then(|| {
+        if deadline.is_some_and(|limit| limit <= tokio::time::Instant::now()) {
+            CancelledEnd::TimedOut
+        } else {
+            CancelledEnd::Cancelled
+        }
+    })
 }
 
 impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
@@ -531,6 +564,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let mut record_header_log = RecordHeaderLog::default();
 
         loop {
+            let cancelled = cancelled_end(&self.core.finality_cancel, deadline);
             let notified = self.lock_notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
@@ -574,6 +608,24 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 }
             }
 
+            // A cancellation seen while the wallet was probed ends the wait here too: it starts
+            // no lookup.
+            match cancelled.or_else(|| cancelled_end(&self.core.finality_cancel, deadline)) {
+                Some(CancelledEnd::TimedOut) => {
+                    return Err(PlatformWalletError::FinalityTimeout(*out_point))
+                }
+                Some(CancelledEnd::Cancelled) => {
+                    return self
+                        .end_cancelled_wait(out_point, |lock| match &lock.proof {
+                            Some(AssetLockProof::Chain(proof)) => {
+                                Some(proof.core_chain_locked_height)
+                            }
+                            _ => None,
+                        })
+                        .await;
+                }
+                None => {}
+            }
             if !record_height_usable {
                 if let Some(h) = self
                     .located_chain_proof_height(out_point, &mut locate_state, deadline)
@@ -590,7 +642,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 }
             }
 
-            wait_for_proof_event(notified, true, deadline, out_point).await?;
+            wait_for_proof_event(
+                notified,
+                true,
+                deadline,
+                &self.core.finality_cancel,
+                out_point,
+            )
+            .await?;
         }
     }
 
@@ -865,6 +924,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
         loop {
             iter += 1;
+            let cancelled = cancelled_end(&self.core.finality_cancel, deadline);
             let notified = self.lock_notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
@@ -945,6 +1005,25 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 }
             }
 
+            // A cancellation seen while the wallet was probed ends the wait here too: it starts
+            // no lookup. Only a wait with time left gets here (a zero timeout reports it), so a
+            // proof on the row is one a resume attached for this transaction, never one a
+            // rejected submission left behind for a probe to hand back.
+            match cancelled.or_else(|| cancelled_end(&self.core.finality_cancel, deadline)) {
+                Some(CancelledEnd::TimedOut) => {
+                    return Err(PlatformWalletError::FinalityTimeout(*out_point))
+                }
+                Some(CancelledEnd::Cancelled) => {
+                    return self
+                        .end_cancelled_wait(out_point, |lock| {
+                            lock.proof
+                                .clone()
+                                .filter(|_| lock.transaction == tracked_tx)
+                        })
+                        .await;
+                }
+                None => {}
+            }
             let look_up = lookup == MinedHeightLookup::WhenRecordCannotProve && record_cannot_prove;
             if look_up {
                 if let Some(height) = self
@@ -964,8 +1043,34 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 }
             }
 
-            wait_for_proof_event(notified, look_up, deadline, out_point).await?;
+            wait_for_proof_event(
+                notified,
+                look_up,
+                deadline,
+                &self.core.finality_cancel,
+                out_point,
+            )
+            .await?;
         }
+    }
+
+    /// How a wait for `out_point` ends once the manager cancelled it: from a proof the lock's
+    /// row holds for the same transaction (`held`), which another resume can attach while the
+    /// wait runs, and otherwise with [`PlatformWalletError::FinalityCancelled`]. It reads the row
+    /// once and writes nothing: the lock stays tracked and its inputs stay reserved, so a later
+    /// resume can finish it.
+    pub(super) async fn end_cancelled_wait<T>(
+        &self,
+        out_point: &OutPoint,
+        held: impl FnOnce(&TrackedAssetLock) -> Option<T>,
+    ) -> WalletResult<T> {
+        let answer = match self.core.read_info().await {
+            Ok(info) => info.tracked_asset_locks.get(out_point).and_then(held),
+            Err(_) => None,
+        };
+        answer.ok_or(PlatformWalletError::FinalityCancelled {
+            out_point: *out_point,
+        })
     }
 }
 

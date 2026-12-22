@@ -1986,6 +1986,11 @@ impl PlatformWalletFFIResult {
             PlatformWalletError::DocumentEraseBusy => {
                 PlatformWalletFFIResultCode::ErrorWalletOperation
             }
+            // A finality wait the manager cancelled while closing: the
+            // message names the lock, which stays tracked for a resume.
+            PlatformWalletError::FinalityCancelled { .. } => {
+                PlatformWalletFFIResultCode::ErrorWalletOperation
+            }
             // A reload refused while the wallet's platform address state was
             // in use: nothing was loaded, and the host loads again later. No
             // code of its own yet; the message says what to do.
@@ -5865,6 +5870,9 @@ mod payment_delivery_tests {
             PlatformWalletError::AssetLockNotTracked(out_point()),
             PlatformWalletError::AssetLockAlreadyConsumed(out_point()),
             PlatformWalletError::FinalityTimeout(out_point()),
+            PlatformWalletError::FinalityCancelled {
+                out_point: out_point(),
+            },
             PlatformWalletError::AssetLockInputContested {
                 out_point: out_point(),
                 input: out_point(),
@@ -5996,6 +6004,34 @@ mod payment_delivery_tests {
             Some(out_point) => (out_point.txid.to_byte_array(), out_point.vout),
             None => ([0; 32], 0),
         }
+    }
+
+    /// A finality wait the manager cancelled reaches the host as a wallet
+    /// operation failure that names the lock it holds and is not retried.
+    #[test]
+    fn should_report_a_cancelled_finality_wait_as_a_held_wallet_operation_failure() {
+        let mut result = PlatformWalletFFIResult::from(PlatformWalletError::FinalityCancelled {
+            out_point: out_point(),
+        });
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorWalletOperation
+        );
+        let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(message.contains(&out_point().to_string()), "{message}");
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::LockHeld
+        );
+        assert_eq!(
+            (result.held_asset_lock.txid, result.held_asset_lock.vout),
+            (out_point().txid.to_byte_array(), out_point().vout)
+        );
+        assert!(!result.retryable);
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
     }
 
     #[test]

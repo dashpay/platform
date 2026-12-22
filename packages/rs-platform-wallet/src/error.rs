@@ -1079,6 +1079,19 @@ pub enum PlatformWalletError {
     /// non-deterministic when multiple unproven locks share that key.
     FinalityTimeout(dashcore::OutPoint),
 
+    /// The wallet manager cancelled its finality waits
+    /// (`PlatformWalletManager::cancel_pending_asset_lock_waits`, `shutdown`, or dropping the
+    /// manager) before a proof for this outpoint arrived, and nothing retries this wait. The lock
+    /// stays tracked and its inputs reserved, so a later resume can finish it. The wait writes and
+    /// flushes nothing: whether a restart finds the lock rests on the host flushing its store
+    /// before closing it.
+    #[error(
+        "Stopped waiting for the confirmation of asset lock {out_point}: the wallet's \
+         confirmation waits were cancelled, and this wait is not retried. The wallet still tracks \
+         the lock, so a later resume can finish it."
+    )]
+    FinalityCancelled { out_point: dashcore::OutPoint },
+
     #[error("Asset lock proof expired (IS proof too old, CL not yet available): {0}")]
     AssetLockExpired(String),
 
@@ -2248,6 +2261,7 @@ impl PlatformWalletError {
             | Self::ShieldedRecoveryCorrupted { .. }
             | Self::ShieldedRecoveryKeysRequired { .. } => NotSent,
             Self::FinalityTimeout(out_point)
+            | Self::FinalityCancelled { out_point, .. }
             | Self::AssetLockInputContested { out_point, .. }
             | Self::AssetLockRecipientMismatch { out_point, .. }
             | Self::AssetLockIdentityRecipientMismatch { out_point, .. }
@@ -2561,6 +2575,7 @@ impl PlatformWalletError {
                 | Self::MasternodeWithdrawalUnconfirmed { .. }
                 | Self::PublicContactRequestUnconfirmed(_)
                 | Self::FinalityTimeout(_)
+                | Self::FinalityCancelled { .. }
                 | Self::AssetLockInputContested { .. }
                 | Self::AssetLockRecipientMismatch { .. }
                 | Self::AssetLockIdentityRecipientMismatch { .. }

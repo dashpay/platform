@@ -287,6 +287,9 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     pub(crate) tracked_masternodes:
         std::sync::Arc<crate::masternode::tracked::TrackedMasternodeRegistry>,
     pub(super) event_adapter_cancel: CancellationToken,
+    /// Ends the asset-lock finality waits of every wallet this manager serves. Cancelled once, for
+    /// the rest of the manager's life: see [`Self::cancel_pending_asset_lock_waits`].
+    pub(super) asset_lock_wait_cancel: CancellationToken,
     pub(super) event_adapter_join: tokio::sync::Mutex<Option<JoinHandle<()>>>,
     pub(super) registry: Arc<ThreadRegistry<WalletWorker>>,
     /// Host-visible hard sync-fault latch. Set (and never cleared for this manager instance's
@@ -340,7 +343,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             broadcaster,
             generation,
         )
-        .with_outbox(Arc::clone(&self.outbox));
+        .with_outbox(Arc::clone(&self.outbox))
+        .with_finality_cancel(self.asset_lock_wait_cancel.clone());
         PlatformWallet::from_core(
             core,
             Arc::clone(&self.lock_notify),
@@ -503,6 +507,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             outbox: Arc::new(outbox),
             tracked_masternodes: std::sync::Arc::new(Default::default()),
             event_adapter_cancel,
+            asset_lock_wait_cancel: CancellationToken::new(),
             event_adapter_join: tokio::sync::Mutex::new(Some(event_adapter_join)),
             registry,
             sync_fault,
@@ -982,10 +987,32 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         Ok(())
     }
 
+    /// End every asset-lock finality wait of this manager's wallets: the InstantSend wait and
+    /// the ChainLock fallback, which has no deadline of its own. A host calls this before it
+    /// waits for its own in-flight operations to finish; [`Self::shutdown`] calls it first, and
+    /// dropping the manager calls it too.
+    ///
+    /// A wait ends with [`PlatformWalletError::FinalityCancelled`], which holds the lock
+    /// ([`PaymentDelivery::LockHeld`](crate::PaymentDelivery::LockHeld)) and is not retryable:
+    /// the lock stays tracked and its inputs reserved, and nothing retries it. A proof the wait's
+    /// last local probe finds, or that the lock's row holds, completes the call instead; that is
+    /// best effort, as a proof can still arrive just after. The wait writes and flushes nothing,
+    /// so a host whose store buffers writes flushes it before closing it: closed without that
+    /// flush, the store can lose the row of a lock built or sent since its last flush, and a
+    /// restart then does not track the lock until a rescan finds it again.
+    /// A wait with a zero timeout still probes the wallet as before.
+    ///
+    /// One-way and idempotent: every later wait of this manager ends the same way, and a resume
+    /// sends nothing, a deferred retry included. Build a new manager to wait for finality again.
+    pub fn cancel_pending_asset_lock_waits(&self) {
+        self.asset_lock_wait_cancel.cancel();
+    }
+
     /// Stop the manager's workers and report each outcome by [`WalletWorker`]. Idempotent. Check
     /// [`ShutdownReport::all_clean`] before releasing any host callback context. Drop the manager
     /// as well to release its persister before reopening the store.
     ///
+    /// 0. End pending asset-lock finality waits ([`Self::cancel_pending_asset_lock_waits`]).
     /// 1. Stop SPV first so no new events arrive, then close payment admission and join DashPay
     ///    payment hooks. Only a clean SPV stop releases outstanding TXO reconciliation guards. An
     ///    in-flight page write can delay teardown.
@@ -1001,6 +1028,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// unfinished joins available for the next shutdown. Treat any non-clean report as potentially
     /// live work.
     pub async fn shutdown(&self) -> ShutdownReport<WalletWorker> {
+        self.cancel_pending_asset_lock_waits();
+
         // Stop serving SPV quorum keys before SPV stops, whether or not the
         // stop is clean: a stopping client must not answer proof lookups.
         #[cfg(feature = "spv-context")]
@@ -1183,6 +1212,7 @@ impl<P: PlatformWalletPersistence + 'static> Drop for PlatformWalletManager<P> {
         self.shielded_sync_manager.stop();
         #[cfg(feature = "spv-context")]
         self.withdraw_spv_quorums();
+        self.cancel_pending_asset_lock_waits();
         self.event_adapter_cancel.cancel();
         #[cfg(feature = "shielded")]
         self.shielded_balance_emitter_cancel.cancel();

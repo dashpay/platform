@@ -24,14 +24,15 @@ use key_wallet::{
     wallet::{managed_wallet_info::ManagedWalletInfo, Wallet},
 };
 use tokio::sync::{Notify, RwLock};
+use tokio_util::sync::CancellationToken;
 
 use super::{BROADCAST_TRANSPORT_READY_WAIT, DEFERRED_RESUME_TRANSPORT_WAIT};
 use crate::{
     broadcast_outcome::test_sdks::cold_sdk_refusing_connections,
     broadcaster::{BroadcastError, TransactionBroadcaster},
     test_support::{
-        cold_mock_sdk_on_network_at, AlwaysMaybeSentBroadcaster, AlwaysRejectedBroadcaster,
-        RecordingPersister, WalletSigner,
+        cold_mock_sdk_on_network_at, wallet_generation, AlwaysMaybeSentBroadcaster,
+        AlwaysRejectedBroadcaster, RecordingPersister, WalletSigner,
     },
     wallet::asset_lock::{
         manager::AssetLockManager,
@@ -1772,6 +1773,23 @@ async fn tracked_lock_with(
     funding_type: AssetLockFundingType,
     status: AssetLockStatus,
 ) -> TrackedLockFixture {
+    tracked_lock_over(
+        sdk,
+        broadcaster,
+        funding_type,
+        status,
+        Arc::new(RecordingPersister::default()),
+    )
+    .await
+}
+
+async fn tracked_lock_over(
+    sdk: dash_sdk::Sdk,
+    broadcaster: Arc<dyn TransactionBroadcaster>,
+    funding_type: AssetLockFundingType,
+    status: AssetLockStatus,
+    persister: Arc<RecordingPersister>,
+) -> TrackedLockFixture {
     let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
     let manager = AssetLockManager::new(
         Arc::new(sdk),
@@ -1779,7 +1797,7 @@ async fn tracked_lock_with(
         wallet_id,
         Arc::new(Notify::new()),
         broadcaster,
-        WalletPersister::new(wallet_id, Arc::new(RecordingPersister::default())),
+        WalletPersister::new(wallet_id, persister),
         Arc::clone(&generation),
     );
     let (transaction, _path) = manager
@@ -3183,6 +3201,8 @@ struct FinalityArrivesWithTheTransport {
     wallet_id: WalletId,
     transaction: Mutex<Option<Transaction>>,
     sends: AtomicU32,
+    /// Cancelled as the finality arrives, when set.
+    cancel_with_it: Mutex<Option<CancellationToken>>,
 }
 
 impl FinalityArrivesWithTheTransport {
@@ -3218,11 +3238,29 @@ impl TransactionBroadcaster for FinalityArrivesWithTheTransport {
                 ),
             ),
         );
+        if let Some(cancel) = self.cancel_with_it.lock().unwrap().as_ref() {
+            cancel.cancel();
+        }
         true
     }
 }
 
 async fn finality_landing_in_the_transport_wait_completes_the_resume(status: AssetLockStatus) {
+    finality_landing_in_the_transport_wait_completes(status, false).await;
+}
+
+/// The finality lands in the transport wait together with the manager's
+/// cancellation: the resume ends with that proof, sending nothing.
+async fn finality_landing_in_a_cancelled_transport_wait_completes_the_resume(
+    status: AssetLockStatus,
+) {
+    finality_landing_in_the_transport_wait_completes(status, true).await;
+}
+
+async fn finality_landing_in_the_transport_wait_completes(
+    status: AssetLockStatus,
+    cancelled: bool,
+) {
     let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
     let sdk = Arc::new(mock_testnet());
     let broadcaster = Arc::new(FinalityArrivesWithTheTransport {
@@ -3230,6 +3268,7 @@ async fn finality_landing_in_the_transport_wait_completes_the_resume(status: Ass
         wallet_id,
         transaction: Mutex::new(None),
         sends: AtomicU32::new(0),
+        cancel_with_it: Mutex::new(None),
     });
     let manager = AssetLockManager::new(
         sdk,
@@ -3252,6 +3291,9 @@ async fn finality_landing_in_the_transport_wait_completes_the_resume(status: Ass
         .unwrap();
     let out_point = OutPoint::new(transaction.txid(), 0);
     *broadcaster.transaction.lock().unwrap() = Some(transaction.clone());
+    if cancelled {
+        *broadcaster.cancel_with_it.lock().unwrap() = Some(manager.core.finality_cancel.clone());
+    }
     {
         let mut wm = wallet_manager.write().await;
         wm.info_mut(&wallet_id).tracked_asset_locks.insert(
@@ -3278,7 +3320,7 @@ async fn finality_landing_in_the_transport_wait_completes_the_resume(status: Ass
         .await
         .expect("a lock made final during the transport wait must still resume");
     assert_matches!(proof, AssetLockProof::Instant(_));
-    assert_eq!(broadcaster.sends(), 1);
+    assert_eq!(broadcaster.sends(), if cancelled { 0 } else { 1 });
     assert_eq!(
         wallet_manager
             .read()
@@ -3300,6 +3342,18 @@ async fn finality_landing_in_the_transport_wait_completes_a_built_resume() {
 #[tokio::test(start_paused = true)]
 async fn finality_landing_in_the_transport_wait_completes_a_broadcast_resume() {
     finality_landing_in_the_transport_wait_completes_the_resume(AssetLockStatus::Broadcast).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_complete_a_built_resume_from_finality_landing_with_the_cancellation() {
+    finality_landing_in_a_cancelled_transport_wait_completes_the_resume(AssetLockStatus::Built)
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_complete_a_broadcast_resume_from_finality_landing_with_the_cancellation() {
+    finality_landing_in_a_cancelled_transport_wait_completes_the_resume(AssetLockStatus::Broadcast)
+        .await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -3526,4 +3580,230 @@ async fn should_complete_an_oversized_row_from_a_local_proof() {
     assert_eq!(row.sends(), 0);
     assert_eq!(row.status().await, Some(AssetLockStatus::InstantSendLocked));
     assert!(!row.persisted_removal());
+}
+
+/// Accepts every send, but its transport never reports ready: the resume
+/// misses the readiness wait, sends anyway, and waits for the proof.
+#[derive(Default)]
+struct UnreadyAcceptingBroadcaster {
+    readiness_waits: AtomicU32,
+}
+
+#[async_trait]
+impl TransactionBroadcaster for UnreadyAcceptingBroadcaster {
+    async fn broadcast(&self, transaction: &Transaction) -> Result<Txid, BroadcastError> {
+        Ok(transaction.txid())
+    }
+
+    async fn wait_until_ready(&self, _timeout: Duration) -> bool {
+        self.readiness_waits.fetch_add(1, Ordering::SeqCst);
+        false
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_schedule_no_retry_for_a_resume_whose_proof_wait_was_cancelled() {
+    let broadcaster = Arc::new(UnreadyAcceptingBroadcaster::default());
+    let fixture = tracked_lock_at(broadcaster.clone(), AssetLockStatus::Built).await;
+    let (result, ()) = tokio::join!(
+        fixture.manager.resume_asset_lock(&fixture.out_point, None),
+        async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            fixture.manager.core.finality_cancel.cancel();
+        }
+    );
+
+    let error = result.unwrap_err();
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::FinalityCancelled { out_point, .. } if *out_point == fixture.out_point
+    );
+    assert_eq!(error.held_asset_lock(), Some(fixture.out_point));
+    assert!(!error.is_retryable());
+    assert!(!fixture.retry_deferred());
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(broadcaster.readiness_waits.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.status().await, Some(AssetLockStatus::Broadcast));
+}
+
+/// The cancellation lands while the resume's read of the row it would defer
+/// waits behind a wallet writer: the resume defers no retry once it gets the
+/// row.
+#[tokio::test(start_paused = true)]
+async fn should_defer_no_retry_when_cancelled_while_the_row_read_waits_for_a_writer() {
+    let broadcaster = Arc::new(UnreadyAcceptingBroadcaster::default());
+    let fixture = tracked_lock_at(broadcaster, AssetLockStatus::Built).await;
+    let approved = fixture
+        .manager
+        .row_needing_a_send(&fixture.out_point)
+        .await
+        .unwrap();
+    let writer = fixture.wallet_manager.write().await;
+    let mut deferral = Box::pin(fixture.manager.defer_resume_while_pending(
+        &fixture.out_point,
+        &approved,
+        None,
+    ));
+    assert!(futures::poll!(deferral.as_mut()).is_pending());
+
+    fixture.manager.core.finality_cancel.cancel();
+    drop(writer);
+    deferral.await;
+
+    assert!(!fixture.retry_deferred());
+}
+
+/// A retry deferred before the cancellation, waiting for the transport, ends
+/// with it and sends nothing once the transport comes up.
+#[tokio::test(start_paused = true)]
+async fn should_end_a_deferred_retry_when_the_waits_are_cancelled() {
+    let broadcaster = Arc::new(StartingUpBroadcaster::comes_up_after(
+        TRANSPORT_COMES_UP_AFTER_THE_CEILING,
+    ));
+    let fixture = tracked_lock_at(broadcaster.clone(), AssetLockStatus::Built).await;
+    let _ = fixture
+        .manager
+        .resume_asset_lock(&fixture.out_point, Some(Duration::from_secs(300)))
+        .await;
+    assert!(fixture.retry_deferred());
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(fixture.retry_deferred());
+
+    fixture.manager.core.finality_cancel.cancel();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    assert!(!fixture.retry_deferred());
+    tokio::time::sleep(DEFERRED_RESUME_TRANSPORT_WAIT).await;
+    assert_eq!(broadcaster.attempts().len(), 1);
+    assert_eq!(fixture.status().await, Some(AssetLockStatus::Built));
+}
+
+/// Down for the first resume, up for a deferred retry's own wait, and holding
+/// that retry's second wait, before its send, until the test releases it.
+#[derive(Default)]
+struct SecondReadinessWaitHeld {
+    waits: AtomicU32,
+    ready: AtomicBool,
+    release: Notify,
+    attempts: Mutex<Vec<Transaction>>,
+}
+
+#[async_trait]
+impl TransactionBroadcaster for SecondReadinessWaitHeld {
+    async fn broadcast(&self, transaction: &Transaction) -> Result<Txid, BroadcastError> {
+        self.attempts.lock().unwrap().push(transaction.clone());
+        if !self.ready.load(Ordering::SeqCst) {
+            return Err(BroadcastError::Rejected {
+                reason: "SPV broadcast not sent: client not started".to_string(),
+            });
+        }
+        Ok(transaction.txid())
+    }
+
+    async fn wait_until_ready(&self, _timeout: Duration) -> bool {
+        match self.waits.fetch_add(1, Ordering::SeqCst) {
+            0 => false,
+            1 => {
+                self.ready.store(true, Ordering::SeqCst);
+                true
+            }
+            _ => {
+                self.release.notified().await;
+                true
+            }
+        }
+    }
+}
+
+/// A deferred retry cancelled while its resume waits for the transport the
+/// second time sends nothing once the transport answers, and writes nothing
+/// to the store: no caller is left to be told about a save, and the host may
+/// already be closing it.
+#[tokio::test(start_paused = true)]
+async fn should_send_nothing_from_a_deferred_retry_cancelled_in_its_second_readiness_wait() {
+    let broadcaster = Arc::new(SecondReadinessWaitHeld::default());
+    let persister = Arc::new(RecordingPersister::default());
+    let fixture = tracked_lock_over(
+        mock_testnet(),
+        broadcaster.clone(),
+        AssetLockFundingType::AssetLockAddressTopUp,
+        AssetLockStatus::Built,
+        Arc::clone(&persister),
+    )
+    .await;
+    let _ = fixture
+        .manager
+        .resume_asset_lock(&fixture.out_point, Some(Duration::from_secs(300)))
+        .await;
+    assert!(fixture.retry_deferred());
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(broadcaster.waits.load(Ordering::SeqCst), 3);
+    assert_eq!(broadcaster.attempts.lock().unwrap().len(), 1);
+    let writes = (persister.stored().len(), persister.flush_count());
+
+    fixture.manager.core.finality_cancel.cancel();
+    broadcaster.release.notify_one();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!((persister.stored().len(), persister.flush_count()), writes);
+
+    assert!(!fixture.retry_deferred());
+    assert_eq!(broadcaster.attempts.lock().unwrap().len(), 1);
+    assert_eq!(fixture.status().await, Some(AssetLockStatus::Built));
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_let_a_fresh_asset_lock_manager_resume_a_lock_whose_proof_wait_was_cancelled() {
+    let broadcaster = Arc::new(RecordingBroadcaster::default());
+    let fixture = tracked_lock_at(broadcaster.clone(), AssetLockStatus::Built).await;
+    let (result, ()) = tokio::join!(
+        fixture.manager.resume_asset_lock(&fixture.out_point, None),
+        async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            fixture.manager.core.finality_cancel.cancel();
+        }
+    );
+    assert_matches!(
+        result.unwrap_err().dispatched_source(),
+        PlatformWalletError::FinalityCancelled { .. }
+    );
+    assert_eq!(fixture.status().await, Some(AssetLockStatus::Broadcast));
+    assert!(fixture.proof().await.is_none());
+    assert_eq!(broadcaster.transactions.lock().unwrap().len(), 1);
+
+    // A fresh asset-lock manager over the same wallet state, its finality
+    // waits not cancelled: the InstantSend lock arrived while nothing waited
+    // for it.
+    let restarted = AssetLockManager::new(
+        Arc::new(mock_testnet()),
+        Arc::clone(&fixture.wallet_manager),
+        fixture.wallet_id,
+        Arc::new(Notify::new()),
+        Arc::clone(&broadcaster),
+        WalletPersister::new(fixture.wallet_id, Arc::new(RecordingPersister::default())),
+        wallet_generation(&fixture.wallet_manager, &fixture.wallet_id),
+    );
+    {
+        let mut wm = fixture.wallet_manager.write().await;
+        let info = wm.info_mut(&fixture.wallet_id);
+        let transaction = info.tracked_asset_locks[&fixture.out_point]
+            .transaction
+            .clone();
+        insert_record(
+            info,
+            record_for(
+                transaction,
+                TransactionContext::InstantSend(InstantLock::default()),
+            ),
+        );
+    }
+    let (proof, _path) = restarted
+        .resume_asset_lock(&fixture.out_point, None)
+        .await
+        .unwrap();
+    assert_matches!(proof, AssetLockProof::Instant(_));
+    assert_eq!(
+        fixture.status().await,
+        Some(AssetLockStatus::InstantSendLocked)
+    );
+    assert_eq!(broadcaster.transactions.lock().unwrap().len(), 1);
 }

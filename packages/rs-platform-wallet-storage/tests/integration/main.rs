@@ -20,6 +20,7 @@ mod secrets_mock_store_test_util;
 mod secrets_scan;
 mod sqlite_account_zero_attribution;
 mod sqlite_accounts_reader;
+mod sqlite_asset_lock_cancelled_wait;
 mod sqlite_asset_locks_filter;
 mod sqlite_auto_backup;
 mod sqlite_backup_restore;

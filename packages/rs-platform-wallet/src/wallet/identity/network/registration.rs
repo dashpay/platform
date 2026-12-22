@@ -111,9 +111,11 @@ impl IdentityWallet {
     /// # Idempotency note
     ///
     /// The IS→CL retry waits for the ChainLock without a bound (a broadcast lock is pending, never
-    /// failed). If the CL retry itself fails, the asset-lock stays tracked (cleanup only runs on
-    /// Platform success), carrying the ChainLock proof, so subsequent registration attempts can
-    /// resume via `FromExistingAssetLock`.
+    /// failed) until the manager cancels its finality waits
+    /// ([`PlatformWalletError::FinalityCancelled`]); a wait cancelled before the ChainLock arrived
+    /// leaves the lock tracked without a proof. If the CL retry fails after the proof arrived, the
+    /// asset-lock stays tracked (cleanup only runs on Platform success), carrying the ChainLock
+    /// proof. Either way subsequent registration attempts can resume via `FromExistingAssetLock`.
     #[allow(clippy::too_many_arguments)]
     pub async fn register_identity_with_funding<S, AS>(
         &self,

@@ -29,7 +29,6 @@ use dpp::shielded::builder::OrchardProver;
 use grovedb_commitment_tree::ProvingKey;
 use key_wallet::account::account_type::StandardAccountType;
 use key_wallet::bip32::{ChildIndex, ExtendedPubKey};
-#[cfg(test)]
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 use key_wallet::signer::{ExtendedPubKeySigner, Signer, SignerMethod};
@@ -69,16 +68,18 @@ use crate::outbox::store::{InMemoryOutboxStore, OutboxStore};
 use crate::spv::SpvRuntime;
 #[cfg(test)]
 use crate::wallet::asset_lock::manager::AssetLockManager;
+use crate::wallet::asset_lock::tracked::TrackedAssetLock;
 use crate::wallet::core::WalletGeneration;
 #[cfg(test)]
 use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
-#[cfg(test)]
-use crate::wallet::platform_wallet::PlatformWallet;
-use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
+use crate::wallet::platform_wallet::{PlatformWallet, PlatformWalletInfo, WalletId};
 #[cfg(test)]
 use crate::wallet::PlatformAddressWallet;
+use crate::PlatformWalletError;
 #[cfg(test)]
 use crate::PlatformWalletManager;
+use dashcore::OutPoint;
+use dpp::prelude::AssetLockProof;
 
 #[cfg(test)]
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
@@ -382,6 +383,55 @@ pub mod core_fixtures {
     ) -> Vec<TransactionRecord> {
         check(info, wallet, tx, context).await.new_records
     }
+}
+
+/// Tracks `lock` in `wallet` as a funding call does once it has built the lock's transaction: the
+/// row joins the wallet and is handed to the store, which a buffering store keeps until a flush.
+pub async fn track_new_asset_lock(wallet: &PlatformWallet, lock: TrackedAssetLock) {
+    let locks = wallet.asset_locks();
+    let changes = locks.track_asset_lock(lock).await;
+    locks.queue_asset_lock_changeset(changes);
+}
+
+/// An address of `wallet`'s identity-registration funding account: a credit output paying
+/// it lets a resume derive the lock's one-time key.
+pub async fn identity_registration_address(wallet: &PlatformWallet) -> Address {
+    let info = wallet.core().read_info().await.expect("read the wallet");
+    let account = info
+        .core_wallet
+        .accounts
+        .identity_registration
+        .as_ref()
+        .expect("the wallet has an identity-registration account");
+    account
+        .all_addresses()
+        .into_iter()
+        .next()
+        .expect("a derived address")
+}
+
+/// Waits for the proof of `wallet`'s lock at `out_point` as a funding call does once the lock is
+/// sent: the InstantSend wait, which asks the network nothing.
+pub async fn wait_for_funded_asset_lock_proof(
+    wallet: &PlatformWallet,
+    out_point: &OutPoint,
+) -> Result<AssetLockProof, PlatformWalletError> {
+    wallet
+        .asset_locks()
+        .wait_for_funded_asset_lock_proof(out_point, 0)
+        .await
+}
+
+/// Waits, with no deadline, for the ChainLock proof of `wallet`'s lock at `out_point`, as identity
+/// registration does once its InstantSend wait timed out.
+pub async fn wait_for_chain_lock_proof(
+    wallet: &PlatformWallet,
+    out_point: &OutPoint,
+) -> Result<AssetLockProof, PlatformWalletError> {
+    wallet
+        .asset_locks()
+        .upgrade_to_chain_lock_proof(out_point, None)
+        .await
 }
 
 /// Builds a testnet wallet manager whose `account_type`/index-0 account holds a single spendable
