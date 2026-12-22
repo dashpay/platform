@@ -133,6 +133,39 @@ struct Range<'a> {
     last: i64,
 }
 
+/// The range of each attribute that a query compares. Gives nothing when one is compared with
+/// something else than a number, as only whole numbers have an order here.
+fn ranges(query: &Query) -> Option<Vec<Range<'_>>> {
+    let mut ranges: Vec<Range<'_>> = Vec::new();
+    for condition in &query.conditions {
+        if !condition.operator.is_range() {
+            continue;
+        }
+        let Argument::Number(bound, _) = &condition.argument else {
+            return None;
+        };
+        let bound = *bound as i64;
+        let (first, last) = match condition.operator {
+            Operator::Less => (i64::MIN, bound.saturating_sub(1)),
+            Operator::LessOrEqual => (i64::MIN, bound),
+            Operator::Greater => (bound.saturating_add(1), i64::MAX),
+            _ => (bound, i64::MAX),
+        };
+        match ranges.iter_mut().find(|range| range.tag == condition.tag) {
+            Some(range) => {
+                range.first = range.first.max(first);
+                range.last = range.last.min(last);
+            }
+            None => ranges.push(Range {
+                tag: &condition.tag,
+                first,
+                last,
+            }),
+        }
+    }
+    Some(ranges)
+}
+
 impl Index {
     pub(crate) fn new(database: Arc<dyn Database>) -> Self {
         Self {
@@ -340,24 +373,17 @@ impl Index {
             | Argument::Date(_, text)
             | Argument::Time(_, text) => text,
         };
-        match condition.operator {
-            Operator::Exists => self.walk(starting_with(&tag), tag.len(), limit, |_, place| {
+        let is_contains = condition.operator == Operator::Contains;
+        let keys = if is_contains || condition.operator == Operator::Exists {
+            starting_with(&tag)
+        } else {
+            starting_with(&value_key(kind, &condition.tag, text))
+        };
+        self.walk(keys, tag.len(), limit, |value, place| {
+            if !is_contains || value.contains(text) {
                 found.insert(place);
-            })?,
-            Operator::Contains => {
-                self.walk(starting_with(&tag), tag.len(), limit, |value, place| {
-                    if value.contains(text) {
-                        found.insert(place);
-                    }
-                })?
             }
-            _ => {
-                let prefix = value_key(kind, &condition.tag, text);
-                self.walk(starting_with(&prefix), tag.len(), limit, |_, place| {
-                    found.insert(place);
-                })?;
-            }
-        }
+        })?;
         Ok(found)
     }
 
@@ -378,62 +404,25 @@ impl Index {
                 return Ok(self.find(&hash)?.into_iter().collect());
             }
         }
-        let mut ranges: Vec<Range<'_>> = Vec::new();
+        let Some(ranges) = ranges(query) else {
+            return Ok(BTreeSet::new());
+        };
+        let in_ranges = ranges.iter().map(|range| self.within(kind, range, limit));
+        let others = query.conditions.iter();
+        let others = others
+            .filter(|condition| !condition.operator.is_range())
+            .map(|condition| self.fitting(kind, condition, limit));
         let mut found: Option<BTreeSet<Place>> = None;
-        for condition in &query.conditions {
-            let (operator, argument) = (condition.operator, &condition.argument);
-            let is_range = !matches!(
-                operator,
-                Operator::Equal | Operator::Contains | Operator::Exists
-            );
-            if !is_range {
-                continue;
-            }
-            // Only whole numbers have an order here.
-            let Argument::Number(bound, _) = argument else {
-                return Ok(BTreeSet::new());
-            };
-            let bound = *bound as i64;
-            let (first, last) = match operator {
-                Operator::Less => (i64::MIN, bound.saturating_sub(1)),
-                Operator::LessOrEqual => (i64::MIN, bound),
-                Operator::Greater => (bound.saturating_add(1), i64::MAX),
-                _ => (bound, i64::MAX),
-            };
-            match ranges.iter_mut().find(|range| range.tag == condition.tag) {
-                Some(range) => {
-                    range.first = range.first.max(first);
-                    range.last = range.last.min(last);
-                }
-                None => ranges.push(Range {
-                    tag: &condition.tag,
-                    first,
-                    last,
-                }),
-            }
-        }
-        let keep = |fitting: BTreeSet<Place>, found: &mut Option<BTreeSet<Place>>| {
-            let kept = match found.take() {
+        for fitting in in_ranges.chain(others) {
+            let fitting = fitting?;
+            let kept = match found {
                 Some(found) => found.intersection(&fitting).copied().collect(),
                 None => fitting,
             };
-            let is_empty = kept.is_empty();
-            *found = Some(kept);
-            is_empty
-        };
-        for range in &ranges {
-            if keep(self.within(kind, range, limit)?, &mut found) {
-                return Ok(BTreeSet::new());
+            if kept.is_empty() {
+                return Ok(kept);
             }
-        }
-        for condition in &query.conditions {
-            let is_plain = matches!(
-                condition.operator,
-                Operator::Equal | Operator::Contains | Operator::Exists
-            );
-            if is_plain && keep(self.fitting(kind, condition, limit)?, &mut found) {
-                return Ok(BTreeSet::new());
-            }
+            found = Some(kept);
         }
         Ok(found.unwrap_or_default())
     }

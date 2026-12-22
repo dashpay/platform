@@ -32,7 +32,7 @@ use tokio::time::{interval, sleep, timeout, Instant, MissedTickBehavior};
 use tower::ServiceExt;
 use tracing::{debug, warn};
 
-use crate::calls::{AppVersion, Calls, Queries, Room, RpcError, Written, MAX_QUERY};
+use crate::calls::{write, AppVersion, Calls, Queries, Room, RpcError, Written, MAX_QUERY};
 use crate::events::{Announcer, Notice, UNTOLD};
 use crate::index::Index;
 use crate::params::{find, Params};
@@ -256,9 +256,9 @@ struct Request {
 }
 
 /// Writes a response around an answer that is written already.
-fn response(id: Option<&Value>, answer: Result<&RawValue, RpcError>) -> String {
+fn response(id: Option<&Value>, answer: Result<&RawValue, &RpcError>) -> String {
     let id = id.map_or_else(String::new, |id| format!(r#""id":{id},"#));
-    let (name, answer) = match &answer {
+    let (name, answer) = match answer {
         Ok(answer) => ("result", answer.get()),
         Err(error) => ("error", &*error.to_json().to_string()),
     };
@@ -300,7 +300,7 @@ impl Server {
 }
 
 async fn answer_requests(State(server): State<Server>, body: Body) -> Response {
-    let refuse = |error| reply(response(None, Err(error)));
+    let refuse = |error| reply(response(None, Err(&error)));
     let body = match timeout(READ_TIME, to_bytes(body, server.max_body)).await {
         Ok(Ok(body)) => body,
         Ok(Err(error)) => {
@@ -349,7 +349,7 @@ async fn answer_requests(State(server): State<Server>, body: Body) -> Response {
         } else {
             server.call(request).await
         };
-        let response = response(Some(&id), answer.as_deref().map_err(Clone::clone));
+        let response = response(Some(&id), answer.as_deref());
         size += response.len();
         responses.push(response);
     }
@@ -409,8 +409,8 @@ async fn send(socket: &mut WebSocket, message: Message) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-fn written(value: &Value) -> Written {
-    to_raw_value(value).map_err(RpcError::internal)
+async fn send_text(socket: &mut WebSocket, text: String) -> Result<(), String> {
+    send(socket, Message::Text(text.into())).await
 }
 
 /// What a listener hears, for one of its queries.
@@ -420,6 +420,28 @@ struct Told<'a> {
     query: &'a str,
     data: &'a RawValue,
     events: &'a RawValue,
+}
+
+/// Tells a listener what happened, once for each of its queries that picks it.
+async fn tell(
+    socket: &mut WebSocket,
+    subscriptions: &[Subscription],
+    notice: &Notice,
+) -> Result<(), String> {
+    for one in subscriptions {
+        if !one.query.matches(&notice.events) {
+            continue;
+        }
+        let told = to_raw_value(&Told {
+            subscription_id: "",
+            query: &one.text,
+            data: &notice.data,
+            events: &notice.text,
+        });
+        let told = told.map_err(|error| error.to_string())?;
+        send_text(socket, response(Some(&one.id), Ok(&told))).await?;
+    }
+    Ok(())
 }
 
 /// A call that is under way, as the text of its response.
@@ -445,29 +467,14 @@ async fn listen(mut server: Server, mut socket: WebSocket) -> Result<(), String>
                 send(&mut socket, Message::Ping(Bytes::new())).await?;
             }
             notice = notices.recv() => match notice {
-                Ok(notice) => {
-                    for one in &subscriptions {
-                        if one.query.matches(&notice.events) {
-                            let told = to_raw_value(&Told {
-                                subscription_id: "",
-                                query: &one.text,
-                                data: &notice.data,
-                                events: &notice.text,
-                            });
-                            let told = told.map_err(|error| error.to_string())?;
-                            let text = response(Some(&one.id), Ok(&told));
-                            send(&mut socket, Message::Text(text.into())).await?;
-                        }
-                    }
-                }
+                Ok(notice) => tell(&mut socket, &subscriptions, &notice).await?,
                 Err(broadcast::error::RecvError::Closed) => return Ok(()),
                 Err(broadcast::error::RecvError::Lagged(_)) if subscriptions.is_empty() => {}
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     // It missed something, which it has to know. Clients connect anew then.
+                    let error = RpcError::internal("subscription terminated by publisher");
                     for one in &subscriptions {
-                        let error = RpcError::internal("subscription terminated by publisher");
-                        let text = response(Some(&one.id), Err(error));
-                        send(&mut socket, Message::Text(text.into())).await?;
+                        send_text(&mut socket, response(Some(&one.id), Err(&error))).await?;
                     }
                     return Err("it is too slow".to_string());
                 }
@@ -475,7 +482,7 @@ async fn listen(mut server: Server, mut socket: WebSocket) -> Result<(), String>
             text = next(&mut call) => {
                 call = None;
                 heard = Instant::now();
-                send(&mut socket, Message::Text(text.into())).await?;
+                send_text(&mut socket, text).await?;
             }
             message = socket.recv(), if call.is_none() => {
                 heard = Instant::now();
@@ -493,8 +500,7 @@ async fn listen(mut server: Server, mut socket: WebSocket) -> Result<(), String>
                     Ok(request) => request,
                     Err(error) => {
                         let error = RpcError::parse(format!("unmarshaling request: {error}"));
-                        let text = response(None, Err(error));
-                        send(&mut socket, Message::Text(text.into())).await?;
+                        send_text(&mut socket, response(None, Err(&error))).await?;
                         continue;
                     }
                 };
@@ -507,7 +513,7 @@ async fn listen(mut server: Server, mut socket: WebSocket) -> Result<(), String>
                     let server = server.clone();
                     call = Some(Box::pin(async move {
                         let answer = server.call(request).await;
-                        response(Some(&id), answer.as_deref().map_err(Clone::clone))
+                        response(Some(&id), answer.as_deref())
                     }));
                     continue;
                 }
@@ -525,9 +531,8 @@ async fn listen(mut server: Server, mut socket: WebSocket) -> Result<(), String>
                 if subscriptions.is_empty() {
                     place = None;
                 }
-                let answer = answer.and_then(|answer| written(&answer));
-                let text = response(Some(&id), answer.as_deref().map_err(Clone::clone));
-                send(&mut socket, Message::Text(text.into())).await?;
+                let text = response(Some(&id), write(answer).as_deref());
+                send_text(&mut socket, text).await?;
             }
         }
     }

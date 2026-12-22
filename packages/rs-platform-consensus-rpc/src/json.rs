@@ -43,7 +43,7 @@ impl Fields {
         Self(Map::new())
     }
 
-    fn set(mut self, name: &str, value: impl Into<Value>) -> Self {
+    fn set(self, name: &str, value: impl Into<Value>) -> Self {
         let value = value.into();
         let is_empty = match &value {
             Value::Null => true,
@@ -53,15 +53,29 @@ impl Fields {
             Value::Array(value) => value.is_empty(),
             Value::Object(_) => false,
         };
-        if !is_empty {
-            self.0.insert(name.to_string(), value);
+        if is_empty {
+            return self;
         }
+        self.always(name, value)
+    }
+
+    /// Sets a field that is there even when it holds nothing.
+    fn always(mut self, name: &str, value: impl Into<Value>) -> Self {
+        self.0.insert(name.to_string(), value.into());
         self
     }
 
     fn done(self) -> Value {
         Value::Object(self.0)
     }
+}
+
+/// A list as Go writes it: `null` when it holds nothing.
+fn list<T>(items: &[T], write: impl Fn(&T) -> Value) -> Value {
+    if items.is_empty() {
+        return Value::Null;
+    }
+    items.iter().map(write).collect()
 }
 
 pub(crate) fn block_id(id: &BlockId) -> Value {
@@ -103,21 +117,16 @@ pub(crate) fn header(header: &pb::Header) -> Value {
 }
 
 fn extensions(extensions: &[pb::VoteExtension]) -> Value {
-    if extensions.is_empty() {
-        return Value::Null;
-    }
-    let extension = |extension: &pb::VoteExtension| {
-        let mut fields = Fields::new()
+    list(extensions, |extension| {
+        let request = extension.sign_request_id.as_ref();
+        let request = request.map(|id| Fields::new().set("sign_request_id", base64(id)).done());
+        Fields::new()
             .set("type", extension.r#type)
             .set("extension", base64(&extension.extension))
             .set("signature", base64(&extension.signature))
-            .0;
-        let request = extension.sign_request_id.as_ref();
-        let request = request.map(|id| Fields::new().set("sign_request_id", base64(id)).done());
-        fields.insert("XSignRequestId".to_string(), request.into());
-        Value::Object(fields)
-    };
-    extensions.iter().map(extension).collect()
+            .always("XSignRequestId", request)
+            .done()
+    })
 }
 
 pub(crate) fn commit(commit: &Commit) -> Value {
@@ -320,27 +329,15 @@ fn public_key(key: Option<&PublicKey>) -> Value {
 }
 
 pub(crate) fn validator(validator: &Validator) -> Value {
-    let mut fields = Map::new();
-    if let Some(key) = &validator.public_key {
-        fields.insert("pub_key".to_string(), bls_key(key));
-    }
-    fields.extend([
-        (
-            "voting_power".to_string(),
-            validator.voting_power.to_string().into(),
-        ),
-        (
-            "pro_tx_hash".to_string(),
-            hex(&validator.pro_tx_hash).into(),
-        ),
+    let key = validator.public_key.as_ref();
+    Fields::new()
+        .set("pub_key", key.map(|key| bls_key(key)))
+        .always("voting_power", validator.voting_power.to_string())
+        .always("pro_tx_hash", hex(&validator.pro_tx_hash))
         // Tenderdash never fills in these two.
-        (
-            "address".to_string(),
-            json!({"NodeID": "", "Hostname": "", "Port": 0}),
-        ),
-        ("proposer_priority".to_string(), "0".into()),
-    ]);
-    Value::Object(fields)
+        .always("address", json!({"NodeID": "", "Hostname": "", "Port": 0}))
+        .always("proposer_priority", "0")
+        .done()
 }
 
 pub(crate) fn validator_update(validators: &ValidatorSet) -> Value {
@@ -352,7 +349,7 @@ pub(crate) fn validator_update(validators: &ValidatorSet) -> Value {
 }
 
 fn validator_set_update(update: &ValidatorSetUpdate) -> Value {
-    let validators = update.validator_updates.iter().map(|validator| {
+    let validators = list(&update.validator_updates, |validator| {
         json!({
             "pub_key": public_key(validator.pub_key.as_ref()),
             "power": validator.power,
@@ -360,17 +357,12 @@ fn validator_set_update(update: &ValidatorSetUpdate) -> Value {
             "node_address": validator.node_address,
         })
     });
-    let validators = match update.validator_updates.len() {
-        0 => Value::Null,
-        _ => validators.collect(),
-    };
-    let mut fields = Fields::new()
-        .set("quorum_hash", base64(&update.quorum_hash))
-        .0;
-    fields.insert("validator_updates".to_string(), validators);
     let key = public_key(update.threshold_public_key.as_ref());
-    fields.insert("threshold_public_key".to_string(), key);
-    Value::Object(fields)
+    Fields::new()
+        .set("quorum_hash", base64(&update.quorum_hash))
+        .always("validator_updates", validators)
+        .always("threshold_public_key", key)
+        .done()
 }
 
 pub(crate) fn params(params: &ConsensusParams) -> Value {
@@ -429,13 +421,12 @@ fn raw_params(params: &pb::ConsensusParams) -> Value {
         .set(
             "evidence",
             params.evidence.as_ref().map(|evidence| {
-                let mut fields = Fields::new()
+                let age = duration(&evidence.max_age_duration).unwrap_or_default();
+                Fields::new()
                     .set("max_age_num_blocks", evidence.max_age_num_blocks)
                     .set("max_bytes", evidence.max_bytes)
-                    .0;
-                let age = duration(&evidence.max_age_duration).unwrap_or_default();
-                fields.insert("max_age_duration".to_string(), age.into());
-                Value::Object(fields)
+                    .always("max_age_duration", age)
+                    .done()
             }),
         )
         .set(
@@ -488,10 +479,7 @@ fn raw_params(params: &pb::ConsensusParams) -> Value {
 }
 
 pub(crate) fn events(events: &[Event]) -> Value {
-    if events.is_empty() {
-        return Value::Null;
-    }
-    let event = |event: &Event| {
+    list(events, |event| {
         let attributes = event.attributes.iter().map(|attribute| {
             json!({
                 "key": attribute.key,
@@ -503,8 +491,7 @@ pub(crate) fn events(events: &[Event]) -> Value {
             .set("type", event.r#type.as_str())
             .set("attributes", attributes.collect::<Vec<_>>())
             .done()
-    };
-    events.iter().map(event).collect()
+    })
 }
 
 pub(crate) fn result(result: &ExecTxResult) -> Value {
@@ -520,10 +507,7 @@ pub(crate) fn result(result: &ExecTxResult) -> Value {
 }
 
 fn results(results: &[ExecTxResult]) -> Value {
-    if results.is_empty() {
-        return Value::Null;
-    }
-    results.iter().map(result).collect()
+    list(results, result)
 }
 
 pub(crate) fn block_results(height: i64, response: &ResponseProcessProposal) -> Value {

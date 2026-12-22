@@ -97,6 +97,12 @@ fn key(kind: u8, height: i64) -> Vec<u8> {
     key
 }
 
+/// The height in a key that [`key`] gave.
+fn height_in(key: &[u8]) -> Option<i64> {
+    let bytes = key.get(1..9)?.try_into().ok()?;
+    Some(u64::from_be_bytes(bytes) as i64)
+}
+
 fn part_key(height: i64, index: u32) -> Vec<u8> {
     let mut key = key(PART, height);
     key.extend(index.to_be_bytes());
@@ -141,11 +147,7 @@ impl Store {
 
     /// The first and the last height with a block.
     pub fn range(&self) -> io::Result<Option<(i64, i64)>> {
-        let height = |key: &[u8]| -> io::Result<i64> {
-            let bytes = key.get(1..9).and_then(|bytes| bytes.try_into().ok());
-            let bytes = bytes.ok_or_else(|| damaged("block", "an odd key"))?;
-            Ok(u64::from_be_bytes(bytes) as i64)
-        };
+        let height = |key: &[u8]| height_in(key).ok_or_else(|| damaged("block", "an odd key"));
         // Without it there are only headers.
         let Some(last) = self.database.get(LAST)? else {
             return Ok(None);
@@ -162,9 +164,7 @@ impl Store {
     /// The first height with a header, which can come before the first block.
     pub fn oldest(&self) -> io::Result<Option<i64>> {
         let first = self.database.scan(&[META], &[META + 1], 1)?;
-        let bytes = first.first().and_then(|(key, _)| key.get(1..9));
-        let bytes = bytes.and_then(|bytes| bytes.try_into().ok());
-        Ok(bytes.map(|bytes| u64::from_be_bytes(bytes) as i64))
+        Ok(first.first().and_then(|(key, _)| height_in(key)))
     }
 
     /// Stores a decided block. It is on disk when this returns.
@@ -253,11 +253,8 @@ impl Store {
 
     /// The height of the block with this hash.
     pub fn height_of(&self, hash: &[u8]) -> io::Result<Option<i64>> {
-        let Some(key) = self.database.get(&hash_key(hash))? else {
-            return Ok(None);
-        };
-        let bytes = key.get(1..9).and_then(|bytes| bytes.try_into().ok());
-        Ok(bytes.map(|bytes| u64::from_be_bytes(bytes) as i64))
+        let key = self.database.get(&hash_key(hash))?;
+        Ok(key.and_then(|key| height_in(&key)))
     }
 
     /// One part of a block.

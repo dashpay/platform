@@ -17,17 +17,18 @@ use platform_consensus::proto::abci::{
     ResponseProcessProposal, ResponseQuery, ResponseVerifyVoteExtension, Snapshot,
 };
 use platform_consensus_node::{AppInfo, Application, Checker, SnapshotSource};
+use platform_consensus_p2p::P2P_VERSION;
 use platform_consensus_rpc::Queries;
 use prost::Message;
+
+use crate::program::{BLOCK_VERSION, VERSION};
 
 /// The largest message.
 const MAX_FRAME: usize = 104_857_600;
 /// How long to wait for the application to listen.
 const PATIENCE: Duration = Duration::from_secs(60);
-/// The versions of the calls and of the blocks that Tenderdash v2.0.0 has.
+/// The version of the calls that this version of Tenderdash has.
 const ABCI_VERSION: &str = "1.5.0";
-const BLOCK_VERSION: u64 = 14;
-const P2P_VERSION: u64 = 11;
 
 /// Reads a message with its length before it.
 pub fn read_frame(reader: &mut impl Read) -> io::Result<Vec<u8>> {
@@ -155,7 +156,7 @@ impl Connection {
 
     fn info(&mut self) -> Result<ResponseInfo, Failure> {
         let request = RequestInfo {
-            version: "2.0.0".to_string(),
+            version: VERSION.to_string(),
             block_version: BLOCK_VERSION,
             p2p_version: P2P_VERSION,
             abci_version: ABCI_VERSION.to_string(),

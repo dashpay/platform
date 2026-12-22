@@ -3,11 +3,12 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::time::Duration;
 
 use platform_consensus::machine::Config;
 use platform_consensus_node::MempoolSettings;
-use platform_consensus_p2p::{NodeAddress, NodeId, PeerSettings};
+use platform_consensus_p2p::PeerSettings;
 use platform_consensus_rpc::RpcSettings;
 use toml::{Table, Value};
 use tracing::warn;
@@ -169,13 +170,18 @@ impl Section<'_> {
         })
     }
 
-    fn peers(&self, name: &str) -> io::Result<Vec<NodeAddress>> {
+    /// What is between commas.
+    fn list<T, C>(&self, name: &str) -> io::Result<C>
+    where
+        T: FromStr<Err: ToString>,
+        C: FromIterator<T>,
+    {
         let text = self.text(name, "")?;
-        let peers = text
+        let items = text
             .split(',')
             .map(str::trim)
-            .filter(|peer| !peer.is_empty());
-        peers.map(|peer| peer.parse().map_err(odd)).collect()
+            .filter(|item| !item.is_empty());
+        items.map(|item| item.parse().map_err(odd)).collect()
     }
 
     /// A number for which Tenderdash takes its default, or no limit, when it is 0.
@@ -199,6 +205,68 @@ impl Section<'_> {
             false => Ok(()),
         }
     }
+}
+
+fn read_signer(keys: &Section<'_>, root: &Path, mode: Mode) -> io::Result<SignerSettings> {
+    let core = keys.text("core-rpc-host", "")?;
+    if mode == Mode::Validator && core.is_empty() {
+        // The key file is there also when another program is to sign.
+        keys.refuse_text("laddr")?;
+    }
+    Ok(match core.is_empty() {
+        true => SignerSettings::File(
+            root.join(keys.text("key-file", "config/priv_validator_key.json")?),
+        ),
+        false => SignerSettings::Core {
+            host: core,
+            user: keys.text("core-rpc-username", "")?,
+            password: keys.text("core-rpc-password", "")?,
+        },
+    })
+}
+
+fn read_peers(p2p: &Section<'_>) -> io::Result<PeerSettings> {
+    p2p.refuse("allowlist-only")?;
+    let limits = PeerSettings::default();
+    Ok(PeerSettings {
+        persistent: p2p.list("persistent-peers")?,
+        bootstrap: p2p.list("bootstrap-peers")?,
+        private: p2p.list("private-peer-ids")?,
+        max_connected: p2p.number_or_zero("max-connections", limits.max_connected)?,
+        max_outgoing: p2p.number_or_zero("max-outgoing-connections", limits.max_outgoing)?,
+        ..limits
+    })
+}
+
+fn read_mempool(pool: &Section<'_>) -> io::Result<MempoolSettings> {
+    if !pool.flag("broadcast", true)? {
+        warn!("this engine passes transactions on, whatever mempool.broadcast says");
+    }
+    let limits = MempoolSettings::default();
+    let age = pool.duration("ttl-duration", Duration::ZERO)?;
+    Ok(MempoolSettings {
+        max_transactions: pool.number("size", limits.max_transactions)?,
+        max_bytes: pool.number("max-txs-bytes", limits.max_bytes)?,
+        max_transaction: pool.number("max-tx-bytes", limits.max_transaction)?,
+        remembered: pool.number("cache-size", limits.remembered)?,
+        remembers_refused: pool.flag("keep-invalid-txs-in-cache", limits.remembers_refused)?,
+        max_blocks: pool.number("ttl-num-blocks", 0)?,
+        max_age: i64::try_from(age.as_millis()).map_err(odd)?,
+    })
+}
+
+fn read_rpc_settings(rpc: &Section<'_>) -> io::Result<RpcSettings> {
+    for name in ["tls-cert-file", "tls-key-file"] {
+        rpc.refuse_text(name)?;
+    }
+    let limits = RpcSettings::default();
+    let check_time = rpc.duration("timeout-broadcast-tx", Duration::from_secs(1))?;
+    Ok(RpcSettings {
+        max_connections: rpc.number_or_zero("max-open-connections", limits.max_connections)?,
+        max_listeners: rpc.number("max-subscription-clients", limits.max_listeners)?,
+        max_body: rpc.number("max-body-bytes", limits.max_body)?,
+        check_time: Some(check_time).filter(|time| !time.is_zero()),
+    })
 }
 
 impl Home {
@@ -234,71 +302,15 @@ impl Home {
             );
         }
 
-        let keys = section("priv-validator");
-        let core = keys.text("core-rpc-host", "")?;
-        if mode == Mode::Validator && core.is_empty() {
-            // The key file is there also when another program is to sign.
-            keys.refuse_text("laddr")?;
-        }
-        let signer = match core.is_empty() {
-            true => SignerSettings::File(
-                root.join(keys.text("key-file", "config/priv_validator_key.json")?),
-            ),
-            false => SignerSettings::Core {
-                host: core,
-                user: keys.text("core-rpc-username", "")?,
-                password: keys.text("core-rpc-password", "")?,
-            },
-        };
+        let signer = read_signer(&section("priv-validator"), root, mode)?;
 
         let p2p = section("p2p");
-        p2p.refuse("allowlist-only")?;
-        let private = p2p.text("private-peer-ids", "")?;
-        let private = private
-            .split(',')
-            .map(str::trim)
-            .filter(|id| !id.is_empty());
-        let limits = PeerSettings::default();
-        let peers = PeerSettings {
-            persistent: p2p.peers("persistent-peers")?,
-            bootstrap: p2p.peers("bootstrap-peers")?,
-            private: private
-                .map(|id| id.parse::<NodeId>().map_err(odd))
-                .collect::<io::Result<_>>()?,
-            max_connected: p2p.number_or_zero("max-connections", limits.max_connected)?,
-            max_outgoing: p2p.number_or_zero("max-outgoing-connections", limits.max_outgoing)?,
-            ..limits
-        };
+        let peers = read_peers(&p2p)?;
         let visit = p2p.duration("max-incoming-connection-time", Duration::ZERO)?;
 
-        let pool = section("mempool");
-        if !pool.flag("broadcast", true)? {
-            warn!("this engine passes transactions on, whatever mempool.broadcast says");
-        }
-        let limits = MempoolSettings::default();
-        let age = pool.duration("ttl-duration", Duration::ZERO)?;
-        let mempool = MempoolSettings {
-            max_transactions: pool.number("size", limits.max_transactions)?,
-            max_bytes: pool.number("max-txs-bytes", limits.max_bytes)?,
-            max_transaction: pool.number("max-tx-bytes", limits.max_transaction)?,
-            remembered: pool.number("cache-size", limits.remembered)?,
-            remembers_refused: pool.flag("keep-invalid-txs-in-cache", limits.remembers_refused)?,
-            max_blocks: pool.number("ttl-num-blocks", 0)?,
-            max_age: i64::try_from(age.as_millis()).map_err(odd)?,
-        };
-
+        let mempool = read_mempool(&section("mempool"))?;
         let rpc = section("rpc");
-        for name in ["tls-cert-file", "tls-key-file"] {
-            rpc.refuse_text(name)?;
-        }
-        let limits = RpcSettings::default();
-        let check_time = rpc.duration("timeout-broadcast-tx", Duration::from_secs(1))?;
-        let rpc_settings = RpcSettings {
-            max_connections: rpc.number_or_zero("max-open-connections", limits.max_connections)?,
-            max_listeners: rpc.number("max-subscription-clients", limits.max_listeners)?,
-            max_body: rpc.number("max-body-bytes", limits.max_body)?,
-            check_time: Some(check_time).filter(|time| !time.is_zero()),
-        };
+        let rpc_settings = read_rpc_settings(&rpc)?;
 
         let telemetry = section("instrumentation");
         let namespace = telemetry.text("namespace", "tendermint")?;
@@ -311,13 +323,13 @@ impl Home {
         let discovery = sync.duration("discovery-time", Duration::from_secs(15))?;
         let blocks = section("consensus");
         let place =
-            |default: &str, name: &str| Ok::<_, io::Error>(root.join(main.text(name, default)?));
+            |name: &str, default: &str| Ok::<_, io::Error>(root.join(main.text(name, default)?));
         Ok(Self {
             mode,
             moniker: main.text("moniker", "engine")?,
-            genesis: place("config/genesis.json", "genesis-file")?,
-            node_key: place("config/node_key.json", "node-key-file")?,
-            data: place("data", "db-dir")?.join("engine"),
+            genesis: place("genesis-file", "config/genesis.json")?,
+            node_key: place("node-key-file", "config/node_key.json")?,
+            data: place("db-dir", "data")?.join("engine"),
             app: abci.text("address", "tcp://127.0.0.1:26658")?,
             signer,
             listen: p2p

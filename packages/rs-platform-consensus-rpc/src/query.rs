@@ -18,6 +18,13 @@ pub(crate) enum Operator {
     Exists,
 }
 
+impl Operator {
+    /// Whether it asks for what lies on one side of a bound.
+    pub(crate) fn is_range(self) -> bool {
+        !matches!(self, Self::Equal | Self::Contains | Self::Exists)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Argument {
     None,
@@ -192,7 +199,6 @@ impl Query {
         }
     }
 
-    /// Whether the events have what the query asks for. No events match nothing.
     /// Whether something fits only when an attribute has this value.
     pub(crate) fn asks_for(&self, tag: &str, value: &str) -> bool {
         self.conditions.iter().any(|condition| {
@@ -202,6 +208,7 @@ impl Query {
         })
     }
 
+    /// Whether the events have what the query asks for. No events match nothing.
     pub(crate) fn matches(&self, events: &[Event]) -> bool {
         !events.is_empty()
             && self
@@ -236,7 +243,7 @@ fn parse_condition(scanner: &mut Scanner<'_>) -> Result<Condition, String> {
         };
         let is_text = matches!(argument, Argument::Text(_));
         let fits = match operator {
-            Operator::Equal | Operator::Exists => true,
+            Operator::Equal => true,
             Operator::Contains => is_text,
             _ => !is_text,
         };

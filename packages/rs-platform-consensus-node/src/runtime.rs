@@ -317,16 +317,7 @@ pub fn start(
                     let next = follower.chain().next_height();
                     height_sender.send_replace(follower.chain().last_height);
                     lock(&blocks).begin(next, stopwatch.now());
-                    let validators = &follower.chain().validators.validators;
-                    // The only validator need not wait for peers. It gives them time to answer
-                    // when there are some, as they can have blocks that it lost.
-                    let patience = match validators.as_slice() {
-                        [only] if Some(only.pro_tx_hash) == own => match has_peers {
-                            true => Some(ONLY_VALIDATOR_PATIENCE),
-                            false => Some(0),
-                        },
-                        _ => None,
-                    };
+                    let patience = patience(&follower, own, has_peers);
                     let app = catch_up(
                         follower,
                         &blocks,
@@ -409,7 +400,9 @@ impl Origin {
         let has_state = state.as_ref().is_some_and(|state| state.last_height > 0);
         let has_blocks = has_state || store.range().map_err(failed)?.is_some();
         if !has_blocks && app.info().map_err(failed)?.height > 0 {
-            let params = state.map_or_else(|| genesis.params.clone(), |state| state.params);
+            let params = state
+                .as_ref()
+                .map_or(&genesis.params, |state| &state.params);
             return Ok(Self::Middle {
                 app,
                 settings,
@@ -417,14 +410,14 @@ impl Origin {
             });
         }
         let follower = Follower::open(app, database, bls, genesis)?;
-        let chain = follower.chain().clone();
+        let chain = follower.chain();
         if chain.last_height > 0 || store.range().map_err(failed)?.is_some() {
             return Ok(Self::Blocks(follower));
         }
         Ok(Self::Middle {
+            threshold: chain.params.voting_power_threshold,
             app: follower.into_app(),
             settings,
-            threshold: chain.params.voting_power_threshold,
         })
     }
 
@@ -478,6 +471,19 @@ impl Origin {
 
 /// How long the only validator waits for a peer to tell of its blocks, in milliseconds.
 const ONLY_VALIDATOR_PATIENCE: i64 = 10_000;
+
+/// How long to wait for a peer to tell of its blocks. Only a node that is the only validator can
+/// go on without any.
+fn patience(follower: &Follower, own: Option<[u8; 32]>, has_peers: bool) -> Option<i64> {
+    match follower.chain().validators.validators.as_slice() {
+        // Peers can have blocks that the only validator lost.
+        [only] if Some(only.pro_tx_hash) == own => match has_peers {
+            true => Some(ONLY_VALIDATOR_PATIENCE),
+            false => Some(0),
+        },
+        _ => None,
+    }
+}
 
 /// Applies the blocks that peers have until there are no more, or until none of them told of its
 /// blocks for the time in `patience`. Gives the application back, or nothing when the node is to
@@ -726,12 +732,10 @@ impl ConsensusTask {
 
     fn look_for_validators(&mut self, view: &View) {
         let validators = &view.chain.validators;
-        let Some(own) = self
-            .own
-            .filter(|_| self.quorum != Some(validators.quorum_hash))
-        else {
+        let Some(own) = self.own else { return };
+        if self.quorum == Some(validators.quorum_hash) {
             return;
-        };
+        }
         self.quorum = Some(validators.quorum_hash);
         let neighbours = neighbours(validators, &own);
         debug!(

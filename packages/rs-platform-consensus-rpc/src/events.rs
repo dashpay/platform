@@ -15,6 +15,7 @@ use tokio::sync::{broadcast, watch};
 use tokio::time::timeout;
 use tracing::error;
 
+use crate::calls::Decided;
 use crate::index::Index;
 use crate::json;
 
@@ -45,10 +46,11 @@ pub(crate) struct Notice {
 }
 
 impl Notice {
-    fn new(events: Vec<Event>, data: &Value) -> io::Result<Self> {
+    fn new(events: Vec<Event>, kind: &str, value: &Value) -> io::Result<Self> {
+        let data = json!({"type": format!("tendermint/event/{kind}"), "value": value});
         Ok(Self {
             text: to_raw_value(&json::events(&events))?,
-            data: to_raw_value(data)?,
+            data: to_raw_value(&data)?,
             events,
         })
     }
@@ -63,10 +65,6 @@ fn event(kind: &str, key: &str, value: &str) -> Event {
             index: false,
         }],
     }
-}
-
-fn data(kind: &str, value: &Value) -> Value {
-    json!({"type": format!("tendermint/event/{kind}"), "value": value})
 }
 
 /// What to tell of a block, in Tenderdash's order.
@@ -84,34 +82,28 @@ fn notices(
     let mut notices = vec![
         Notice::new(
             of_block("NewBlock"),
-            &data(
-                "NewBlock",
-                &json!({
-                    "block": json::block(block),
-                    "block_id": json::block_id(&block.id),
-                    "result_finalize_block": json::response(response),
-                }),
-            ),
+            "NewBlock",
+            &json!({
+                "block": json::block(block),
+                "block_id": json::block_id(&block.id),
+                "result_finalize_block": json::response(response),
+            }),
         )?,
         Notice::new(
             of_block("NewBlockHeader"),
-            &data(
-                "NewBlockHeader",
-                &json!({
-                    "header": json::header(&block.header),
-                    "num_txs": block.transactions.len().to_string(),
-                    "result_process_proposal": json::response(response),
-                }),
-            ),
+            "NewBlockHeader",
+            &json!({
+                "header": json::header(&block.header),
+                "num_txs": block.transactions.len().to_string(),
+                "result_process_proposal": json::response(response),
+            }),
         )?,
     ];
     for evidence in &block.evidence {
         notices.push(Notice::new(
             vec![event("tm", "event", "NewEvidence")],
-            &data(
-                "NewEvidence",
-                &json!({"evidence": json::evidence(evidence), "height": height}),
-            ),
+            "NewEvidence",
+            &json!({"evidence": json::evidence(evidence), "height": height}),
         )?);
     }
     let results = block.transactions.iter().zip(&response.tx_results);
@@ -130,12 +122,13 @@ fn notices(
         if index > 0 {
             value["index"] = index.into();
         }
-        notices.push(Notice::new(events, &data("Tx", &value))?);
+        notices.push(Notice::new(events, "Tx", &value)?);
     }
     if let Some(validators) = validators {
         notices.push(Notice::new(
             vec![event("tm", "event", "ValidatorSetUpdate")],
-            &data("ValidatorSetUpdates", validators),
+            "ValidatorSetUpdates",
+            validators,
         )?);
     }
     Ok(notices)
@@ -161,18 +154,9 @@ async fn rest(height: &mut watch::Receiver<i64>) -> bool {
     timeout(PAUSE, is_gone).await.is_err()
 }
 
-type Decided = (Arc<Block>, ResponseProcessProposal);
-
 impl Announcer {
-    fn block(&self, height: i64) -> io::Result<Option<Decided>> {
-        let block = self.store.block(height)?;
-        Ok(block
-            .map(|(block, _)| block)
-            .zip(self.store.response(height)?))
-    }
-
     fn announce(&self, height: i64) -> io::Result<()> {
-        let Some((block, response)) = self.block(height)? else {
+        let Some(Decided { block, response }) = Decided::read(&self.store, height)? else {
             return Ok(());
         };
         self.index
@@ -230,8 +214,8 @@ impl Announcer {
         let Some((height, last)) = self.index.gap()? else {
             return Ok(false);
         };
-        match self.block(height)? {
-            Some((block, response)) => {
+        match Decided::read(&self.store, height)? {
+            Some(Decided { block, response }) => {
                 self.index
                     .add_older(height, last, &block.transactions, &response)?;
             }

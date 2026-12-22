@@ -21,8 +21,8 @@ use crate::keys::FileSigner;
 
 /// The version of the blocks, and the version of Tenderdash whose peers and clients this engine
 /// can talk to.
-const BLOCK_VERSION: u64 = 14;
-const VERSION: &str = "2.0.0";
+pub(crate) const BLOCK_VERSION: u64 = 14;
+pub(crate) const VERSION: &str = "2.0.0";
 
 /// The application as a node needs it.
 pub struct AppParts {
@@ -146,17 +146,14 @@ pub async fn run(
             .unwrap_or_default(),
     };
     let listener = TcpListener::bind(&home.listen).await?;
-    let parts = match (home.mode, parts) {
-        (Mode::Seed, _) => {
-            tokio::select! {
-                result = run_seed(key, info, router, home.longest_visit, listener) => result?,
-                result = told_to_stop() => result?,
-            }
-            return Ok(());
+    if home.mode == Mode::Seed {
+        tokio::select! {
+            result = run_seed(key, info, router, home.longest_visit, listener) => result?,
+            result = told_to_stop() => result?,
         }
-        (_, None) => return Err("this node needs an application".into()),
-        (_, Some(parts)) => parts,
-    };
+        return Ok(());
+    }
+    let parts = parts.ok_or("this node needs an application")?;
 
     let mut app = parts.app;
     let app_info = app.info()?;

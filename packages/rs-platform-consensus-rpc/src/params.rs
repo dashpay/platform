@@ -166,8 +166,7 @@ impl Params {
         let params = match params {
             Value::Null => Map::new(),
             Value::Object(params) => params,
-            Value::Array(values) if names.is_empty() && values.is_empty() => Map::new(),
-            Value::Array(values) if names.len() == values.len() && !names.is_empty() => {
+            Value::Array(values) if names.len() == values.len() => {
                 let names = names.iter().map(|(name, _)| name.to_string());
                 names.zip(values).collect()
             }

@@ -11,7 +11,7 @@ use platform_consensus::proto::abci::{
 };
 use platform_consensus::proto::crypto::Proof;
 use platform_consensus::{Block, SignatureScheme};
-use platform_consensus_node::{Genesis, NodeHandle, Store, SubmitError, Verdict};
+use platform_consensus_node::{BlockMeta, Genesis, NodeHandle, Store, SubmitError, Verdict};
 use prost::Message;
 use serde_json::value::{to_raw_value, RawValue};
 use serde_json::{json, Value};
@@ -167,7 +167,7 @@ type Answer = Result<Value, RpcError>;
 /// An answer that is written already, so that nobody has to wait for a large one.
 pub(crate) type Written = Result<Box<RawValue>, RpcError>;
 
-fn write(answer: Answer) -> Written {
+pub(crate) fn write(answer: Answer) -> Written {
     to_raw_value(&answer?).map_err(RpcError::internal)
 }
 
@@ -291,7 +291,7 @@ impl Calls {
                 let Some(place) = calls.index.find(&wanted)? else {
                     return Ok(None);
                 };
-                let decided = calls.decided(place.0)?;
+                let decided = Decided::read(calls.store(), place.0)?;
                 Ok::<_, RpcError>(decided.map(|decided| (place, decided)))
             });
             let found = found.await.map_err(RpcError::internal)??;
@@ -448,14 +448,12 @@ impl Calls {
     fn status(&self) -> Answer {
         let (_, last) = self.range()?;
         let first = self.store().oldest()?.unwrap_or_default().min(last);
-        let ends = [first, last].map(|height| self.store().meta(height));
-        let [first_meta, last_meta] = ends;
-        let (first_meta, last_meta) = (first_meta?, last_meta?);
-        let of = |meta: &Option<platform_consensus_node::BlockMeta>| {
-            let header = meta.as_ref().and_then(|meta| meta.header.clone());
-            let id = meta.as_ref().and_then(|meta| meta.block_id.clone());
-            let hash = json::hex(&id.unwrap_or_default().hash);
-            match header {
+        let first_meta = self.store().meta(first)?.unwrap_or_default();
+        let last_meta = self.store().meta(last)?.unwrap_or_default();
+        let of = |meta: &BlockMeta| {
+            let id = meta.block_id.as_ref();
+            let hash = id.map(|id| json::hex(&id.hash)).unwrap_or_default();
+            match &meta.header {
                 Some(header) => (
                     hash,
                     json::hex(&header.app_hash),
@@ -467,8 +465,7 @@ impl Calls {
         let (first_hash, first_app_hash, first_time) = of(&first_meta);
         let (last_hash, last_app_hash, last_time) = of(&last_meta);
         // The version of the last block, which is not the one the application wants.
-        let version = last_meta.as_ref().and_then(|meta| meta.header.as_ref());
-        let version = version.and_then(|header| header.version);
+        let version = last_meta.header.and_then(|header| header.version);
         let version = version.map_or(self.genesis.params.app_version, |version| version.app);
         let info = self.node.router().info();
         let mut validator = json!({"pro_tx_hash": "", "voting_power": 100});
@@ -625,17 +622,10 @@ impl Calls {
         }))
     }
 
-    /// A block with its results, unless it is gone.
-    fn decided(&self, height: i64) -> Result<Option<Decided>, RpcError> {
-        let block = self.store().block(height)?.map(|(block, _)| block);
-        let decided = block.zip(self.store().response(height)?);
-        Ok(decided.map(|(block, response)| Decided { block, response }))
-    }
-
     fn transaction_by_hash(&self, params: &Params) -> Answer {
         let hash = params.hash("hash")?;
         let place = self.index.find(&hash)?.ok_or_else(|| self.missing(&hash))?;
-        let decided = self.decided(place.0)?;
+        let decided = Decided::read(self.store(), place.0)?;
         let is_proven = params.flag("prove")?;
         decided
             .and_then(|decided| decided.answer(place.1, decided.proofs(is_proven).as_ref()))
@@ -702,7 +692,7 @@ impl Calls {
             limit.check()?;
             let height = places.first().map_or(0, |(height, _)| *height);
             // A block may be gone, unlike what the index has of it.
-            let Some(decided) = self.decided(height)? else {
+            let Some(decided) = Decided::read(self.store(), height)? else {
                 continue;
             };
             let proofs = decided.proofs(is_proven);
@@ -844,14 +834,21 @@ impl Calls {
 }
 
 /// A block with what its transactions did.
-struct Decided {
-    block: Arc<Block>,
-    response: ResponseProcessProposal,
+pub(crate) struct Decided {
+    pub(crate) block: Arc<Block>,
+    pub(crate) response: ResponseProcessProposal,
 }
 
 type Proofs = ([u8; 32], Vec<Proof>);
 
 impl Decided {
+    /// The block at a height, unless it is gone.
+    pub(crate) fn read(store: &Store, height: i64) -> io::Result<Option<Self>> {
+        let block = store.block(height)?.map(|(block, _)| block);
+        let decided = block.zip(store.response(height)?);
+        Ok(decided.map(|(block, response)| Self { block, response }))
+    }
+
     fn proofs(&self, is_proven: bool) -> Option<Proofs> {
         is_proven.then(|| {
             let hashes: Vec<_> = self.block.transactions.iter().map(Sha256::digest).collect();

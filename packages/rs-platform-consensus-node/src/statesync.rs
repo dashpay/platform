@@ -164,11 +164,12 @@ impl Wanted {
     fn is_met_by(&self, body: &Sum) -> bool {
         match (self, body) {
             (Self::Header(wanted), Sum::LightBlockResponse(LightBlockResponse { light_block })) => {
-                let signed = light_block
-                    .as_ref()
-                    .map(|light| light.signed_header.as_ref());
-                let header = signed.map(|signed| signed.and_then(|signed| signed.header.as_ref()));
-                header.is_none_or(|header| header.is_some_and(|header| header.height == *wanted))
+                // Without a header it does not say which one is missing.
+                light_block.as_ref().is_none_or(|light| {
+                    let signed = light.signed_header.as_ref();
+                    let header = signed.and_then(|signed| signed.header.as_ref());
+                    header.is_some_and(|header| header.height == *wanted)
+                })
             }
             (Self::Params(wanted), Sum::ParamsResponse(response)) => {
                 response.height == wanted.unsigned_abs()
@@ -367,14 +368,18 @@ impl Mailbox<'_> {
         self.answers.clear();
     }
 
+    /// Whether no request is open and no answer is left to take.
+    fn is_idle(&self) -> bool {
+        self.asked.is_empty() && self.answers.is_empty()
+    }
+
     fn count(&self, peer: u64) -> usize {
         let theirs = self.asked.iter().filter(|asked| asked.peer == peer);
         theirs.count()
     }
 
     /// The peer among some whose turn it is.
-    fn pick(&mut self, peers: impl Iterator<Item = u64>) -> Option<u64> {
-        let peers: Vec<_> = peers.collect();
+    fn pick(&mut self, peers: &[u64]) -> Option<u64> {
         self.turn = self.turn.wrapping_add(1);
         peers.get(self.turn % peers.len().max(1)).copied()
     }
@@ -536,7 +541,7 @@ impl<'a> StateSync<'a> {
         }
         let deadline = Instant::now() + 2 * self.settings.answer_time;
         let mut states: Vec<(ChainState, usize)> = Vec::new();
-        while !self.mailbox.asked.is_empty() || !self.mailbox.answers.is_empty() {
+        while !self.mailbox.is_idle() {
             let Some(answer) = self.mailbox.next(deadline).await? else {
                 break;
             };
@@ -601,7 +606,7 @@ impl<'a> StateSync<'a> {
                 }
                 let free = |peer: &u64| mailbox.count(*peer) < HEADERS_PER_PEER;
                 let free: Vec<_> = left.into_iter().filter(free).collect();
-                let Some(peer) = self.mailbox.pick(free.into_iter()) else {
+                let Some(peer) = self.mailbox.pick(&free) else {
                     wanted.push_front(height);
                     break;
                 };
@@ -614,26 +619,25 @@ impl<'a> StateSync<'a> {
                     wanted.push_back(height);
                 }
             }
-            let is_waiting = !self.mailbox.asked.is_empty() || !self.mailbox.answers.is_empty();
-            if !is_waiting && wanted.is_empty() {
+            let is_idle = self.mailbox.is_idle();
+            if is_idle && wanted.is_empty() {
                 return Ok(found);
             }
             let deadline = Instant::now() + self.settings.answer_time;
             let Some(answer) = self.mailbox.next(deadline).await? else {
-                if is_waiting {
-                    continue;
+                if is_idle {
+                    // Nobody is there to ask.
+                    return Ok(found);
                 }
-                // Nobody is there to ask.
-                return Ok(found);
+                continue;
             };
             let Wanted::Header(height) = answer.wanted else {
                 continue;
             };
-            let light = match answer.body {
-                Some(Sum::LightBlockResponse(LightBlockResponse { light_block })) => light_block,
-                _ => None,
-            };
-            let Some(light) = light else {
+            let Some(Sum::LightBlockResponse(LightBlockResponse {
+                light_block: Some(light),
+            })) = answer.body
+            else {
                 wanted.push_back(height);
                 continue;
             };
@@ -657,19 +661,17 @@ impl<'a> StateSync<'a> {
     fn verify(&mut self, height: i64, light: pb::LightBlock) -> Result<LightBlock, Doubt> {
         let quorum_hash = LightBlock::quorum_hash(&light)
             .ok_or_else(|| Doubt::Bad("it names no quorum".to_string()))?;
-        let known = self.quorum.as_ref();
-        if known.is_none_or(|known| known.quorum_hash != quorum_hash) {
-            let quorums = &self.settings.quorums;
-            let found = quorums
-                .quorum(self.genesis.quorum_type, &quorum_hash)
-                .map_err(Doubt::Unknown)?;
-            let unknown = || Doubt::Unknown("Dash Core does not know its quorum".to_string());
-            self.quorum = Some(found.ok_or_else(unknown)?);
-        }
-        let quorum = self
-            .quorum
-            .as_ref()
-            .ok_or_else(|| Doubt::Unknown("there is no quorum".to_string()))?;
+        let quorum = match &self.quorum {
+            Some(known) if known.quorum_hash == quorum_hash => known,
+            _ => {
+                let quorums = &self.settings.quorums;
+                let found = quorums
+                    .quorum(self.genesis.quorum_type, &quorum_hash)
+                    .map_err(Doubt::Unknown)?;
+                let unknown = || Doubt::Unknown("Dash Core does not know its quorum".to_string());
+                self.quorum.insert(found.ok_or_else(unknown)?)
+            }
+        };
         let chain_id = &self.genesis.chain.chain_id;
         LightBlock::verify(self.bls, chain_id, height, light, quorum, self.threshold)
             .map_err(|error| Doubt::Bad(error.to_string()))
@@ -736,8 +738,9 @@ impl<'a> StateSync<'a> {
                 }
                 let count = attempts.entry(id.clone()).or_default();
                 *count += 1;
-                let peers = self.mailbox.offers.get(offer).cloned().unwrap_or_default();
-                let peer = self.mailbox.pick(peers.into_iter());
+                let peers = self.mailbox.offers.get(offer).into_iter().flatten();
+                let peers: Vec<_> = peers.copied().collect();
+                let peer = self.mailbox.pick(&peers);
                 let Some(peer) = peer.filter(|_| *count <= MAX_ATTEMPTS) else {
                     return Err(Failure::Snapshot("nobody has a chunk of it".to_string()));
                 };
@@ -752,7 +755,7 @@ impl<'a> StateSync<'a> {
                     self.mailbox.listen(Instant::now() + SHORT_PAUSE).await?;
                 }
             }
-            if self.mailbox.asked.is_empty() && self.mailbox.answers.is_empty() {
+            if self.mailbox.is_idle() {
                 return Err(Failure::Snapshot(
                     "the application is not done after the last chunk".to_string(),
                 ));
@@ -764,12 +767,9 @@ impl<'a> StateSync<'a> {
             let Wanted::Chunk(id) = answer.wanted else {
                 continue;
             };
-            let chunk = match answer.body {
-                Some(Sum::ChunkResponse(chunk)) => chunk,
-                _ => {
-                    wanted.push_back(id);
-                    continue;
-                }
+            let Some(Sum::ChunkResponse(chunk)) = answer.body else {
+                wanted.push_back(id);
+                continue;
             };
             let is_it = chunk.height == offer.height
                 && chunk.version == offer.version

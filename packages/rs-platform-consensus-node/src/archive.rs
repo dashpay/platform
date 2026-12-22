@@ -219,24 +219,19 @@ pub(crate) async fn run_archive(
 ) -> io::Result<()> {
     let room = Arc::new(Semaphore::new(MAX_REQUESTS));
     while let Some(event) = events.recv().await {
-        let is_for_peers =
-            matches!(&event, Event::Message { message, .. } if is_request(&message.body));
-        if !is_for_peers {
-            if let Some(listener) = &own {
-                if listener.send(event).is_err() {
+        let (from, message, place) = match event {
+            Event::Message {
+                from,
+                message,
+                place,
+                ..
+            } if is_request(&message.body) => (from, message, place),
+            event => {
+                if own.as_ref().is_some_and(|own| own.send(event).is_err()) {
                     own = None;
                 }
+                continue;
             }
-            continue;
-        }
-        let Event::Message {
-            from,
-            message,
-            place,
-            ..
-        } = event
-        else {
-            continue;
         };
         let (archive, room) = (archive.clone(), room.clone());
         // The peer's share of what may wait bounds how many of these there are.
