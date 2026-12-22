@@ -2315,6 +2315,65 @@ async fn a_consumed_tombstone_absorbs_every_later_status_advance() {
 }
 
 #[tokio::test]
+async fn should_refuse_a_proof_for_a_lock_consumed_meanwhile() {
+    let fixture = tracked_lock_at(
+        Arc::new(RecordingBroadcaster::default()),
+        AssetLockStatus::Broadcast,
+    )
+    .await;
+    fixture
+        .manager
+        .consume_asset_lock(&fixture.out_point)
+        .await
+        .unwrap();
+
+    let error = fixture
+        .manager
+        .attach_asset_lock_proof(&fixture.out_point, chain_proof_at(&fixture, 78))
+        .await
+        .unwrap_err();
+
+    assert_matches!(
+        error,
+        PlatformWalletError::AssetLockAlreadyConsumed(actual) if actual == fixture.out_point);
+    assert_eq!(fixture.status().await, Some(AssetLockStatus::Consumed));
+    assert!(fixture.proof().await.is_none());
+}
+
+/// A row recovered from the chain whose proof was dropped takes the new one without leaving its
+/// status; a pending row takes the status of the proof.
+#[tokio::test]
+async fn should_take_a_proof_with_the_status_the_live_row_calls_for() {
+    for (before, after) in [
+        (AssetLockStatus::Broadcast, AssetLockStatus::ChainLocked),
+        (
+            AssetLockStatus::RecoveredFromChain,
+            AssetLockStatus::RecoveredFromChain,
+        ),
+    ] {
+        let fixture = tracked_lock_at(Arc::new(RecordingBroadcaster::default()), before).await;
+        let proof = chain_proof_at(&fixture, 78);
+
+        let changes = fixture
+            .manager
+            .attach_asset_lock_proof(&fixture.out_point, proof.clone())
+            .await
+            .unwrap();
+
+        assert_eq!(changes.asset_locks[&fixture.out_point].status, after);
+        assert_eq!(fixture.status().await, Some(after));
+        assert_eq!(fixture.proof().await, Some(proof));
+    }
+}
+
+fn chain_proof_at(fixture: &TrackedLockFixture, height: CoreBlockHeight) -> AssetLockProof {
+    AssetLockProof::Chain(ChainAssetLockProof {
+        core_chain_locked_height: height,
+        out_point: fixture.out_point,
+    })
+}
+
+#[tokio::test]
 async fn a_conditional_advance_leaves_a_row_that_moved_on_alone() {
     let fixture = tracked_lock_at(
         Arc::new(RecordingBroadcaster::default()),

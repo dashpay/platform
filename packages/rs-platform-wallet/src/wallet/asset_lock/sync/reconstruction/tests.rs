@@ -479,7 +479,7 @@ async fn recovered_lock_resumes_from_attached_proof() {
 }
 
 #[tokio::test]
-async fn live_flow_advance_overwrites_chain_lock_recovery_classification() {
+async fn should_keep_the_chain_lock_recovery_classification_when_a_live_flow_attaches_its_proof() {
     let (wallet_manager, wallet_id, tx) =
         wallet_with_built_asset_lock(AssetLockFundingType::IdentityRegistration, 0).await;
     let out_point = OutPoint::new(tx.txid(), 0);
@@ -520,18 +520,18 @@ async fn live_flow_advance_overwrites_chain_lock_recovery_classification() {
     );
     let live_proof = dpp::prelude::AssetLockProof::Chain(chain_proof(78, out_point));
     manager
-        .advance_asset_lock_status(&out_point, AssetLockStatus::ChainLocked, Some(live_proof))
+        .attach_asset_lock_proof(&out_point, live_proof)
         .await
         .unwrap();
     {
         let wm = wallet_manager.read().await;
+        let row = &wm.info(&wallet_id).tracked_asset_locks[&out_point];
+        assert_eq!(row.status, AssetLockStatus::RecoveredFromChain);
         assert_eq!(
-            wm.info(&wallet_id)
-                .tracked_asset_locks
-                .get(&out_point)
-                .unwrap()
-                .status,
-            AssetLockStatus::ChainLocked
+            row.proof,
+            Some(dpp::prelude::AssetLockProof::Chain(chain_proof(
+                77, out_point
+            )))
         );
     }
 

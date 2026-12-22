@@ -36,19 +36,21 @@ use dpp::version::{PlatformVersion, PLATFORM_VERSIONS};
 use crate::wallet::asset_lock::funding_account::funding_account_type;
 
 use crate::changeset::AssetLockRecipient;
-use crate::wallet::asset_lock::sync::reconstruction::remove_tracked_asset_locks_for_swept;
+use crate::wallet::asset_lock::sync::reconstruction::{
+    enrich_tracked_asset_locks_from_chain_lock, remove_tracked_asset_locks_for_swept,
+};
 use crate::wallet::asset_lock::HeldLifecycleGate;
 use crate::wallet::core::WalletGeneration;
 
 use crate::{
     broadcaster::{BroadcastError, TransactionBroadcaster},
-    changeset::ClientWalletStartState,
+    changeset::{changeset::AssetLockEntry, ClientWalletStartState},
 };
 use crate::{
     test_support::{
         funded_wallet_manager_dual_standard, funded_wallet_manager_with_contact,
         funded_wallet_manager_with_outputs, AlwaysMaybeSentBroadcaster, AlwaysOkBroadcaster,
-        AlwaysRejectedBroadcaster, WalletSigner,
+        AlwaysRejectedBroadcaster, NoopTestEventHandler, WalletSigner,
     },
     wallet::{
         asset_lock::{
@@ -337,6 +339,16 @@ impl CapturingPersistence {
             let_go.send(()).unwrap();
             has_returned.recv_timeout(Duration::from_secs(10)).unwrap();
         }
+    }
+
+    fn last_stored_row(&self, out_point: &OutPoint) -> AssetLockEntry {
+        self.stored
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|cs| cs.asset_locks.as_ref()?.asset_locks.get(out_point).cloned())
+            .expect("a row was stored for the lock")
     }
 
     fn stored_outpoints(&self) -> Vec<OutPoint> {
@@ -2356,6 +2368,147 @@ async fn should_not_promise_a_swept_lock_is_still_tracked_when_its_proof_wait_is
     let message = error.to_string();
     assert!(message.contains(&out_point.to_string()), "{message}");
     assert!(!message.contains("still tracks"), "{message}");
+}
+
+/// A ChainLock marks a sent lock `RecoveredFromChain` while the funding call waits for its proof:
+/// the call returns that proof and leaves the row's status and proof as the ChainLock set them.
+#[tokio::test]
+async fn should_keep_a_chain_recovered_row_when_a_funding_call_attaches_its_proof() {
+    let broadcaster = Arc::new(CountingOkBroadcaster::default());
+    let (manager, signer, persistence) = funded_asset_lock_manager(broadcaster).await;
+    let (_path, out_point) = manager
+        .broadcast_funded_asset_lock(
+            1_000_000,
+            0,
+            AssetLockFundingType::IdentityRegistration,
+            0,
+            &signer,
+        )
+        .await
+        .expect("the send is accepted");
+    let mut wait = Box::pin(manager.wait_for_funded_asset_lock_proof(&out_point, 0));
+    assert!(wait.as_mut().now_or_never().is_none(), "the wait parks");
+
+    let enriched = enrich_tracked_asset_locks_from_chain_lock(
+        &manager.core.wallet_manager,
+        &manager.core.wallet_id,
+        77,
+        &BTreeMap::from([(AccountType::IdentityRegistration, vec![out_point.txid])]),
+    )
+    .await;
+    assert!(enriched.asset_locks.contains_key(&out_point));
+    manager.queue_asset_lock_changeset(enriched);
+    manager.core.finality_cancel.cancel();
+
+    let proof = wait.await.expect("the row's proof completes the call");
+    let locks = manager.list_tracked_locks().await;
+    assert_eq!(locks[0].status, AssetLockStatus::RecoveredFromChain);
+    assert_eq!(locks[0].proof, Some(proof));
+    assert_eq!(
+        persistence.last_stored_row(&out_point).status,
+        AssetLockStatus::RecoveredFromChain
+    );
+}
+
+/// Accepts every send, but never reports its transport ready, so a resume stays in its transport
+/// wait until it is cancelled.
+struct NeverReadyBroadcaster;
+
+#[async_trait]
+impl TransactionBroadcaster for NeverReadyBroadcaster {
+    async fn broadcast(&self, transaction: &Transaction) -> Result<Txid, BroadcastError> {
+        Ok(transaction.txid())
+    }
+
+    async fn wait_until_ready(&self, _timeout: Duration) -> bool {
+        std::future::pending().await
+    }
+}
+
+/// A ChainLock marks a top-up that records no identity `RecoveredFromChain` after a resume read
+/// its row as `Broadcast`, and the cancelled resume then completes from the proof the ChainLock
+/// left on the row. Platform may have used the lock, so it stays off the list of top-ups waiting
+/// for an identity: in the wallet, in what is stored, and in a manager that loads the store.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_keep_a_chain_recovered_top_up_when_a_cancelled_resume_attaches_its_proof() {
+    let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
+    let persistence = Arc::new(CapturingPersistence {
+        records_identity_recipients: true,
+        restore_stored_locks: std::sync::atomic::AtomicBool::new(true),
+        ..CapturingPersistence::for_wallet(&wallet_manager, wallet_id)
+    });
+    let manager = AssetLockManager::new(
+        Arc::new(mock_testnet()),
+        Arc::clone(&wallet_manager),
+        wallet_id,
+        Arc::new(Notify::new()),
+        Arc::new(NeverReadyBroadcaster),
+        WalletPersister::new(wallet_id, Arc::clone(&persistence) as Arc<_>),
+        generation,
+    );
+    let (_path, out_point) = fund_unbound_top_up(
+        &manager,
+        &signer,
+        Some(AssetLockRecipient::Identity(
+            dpp::prelude::Identifier::from([0x59; 32]),
+        )),
+    )
+    .await
+    .expect("an unbound top-up lock builds and broadcasts");
+    {
+        let mut wm = wallet_manager.write().await;
+        let (_, info) = wm.get_wallet_and_info_mut(&wallet_id).unwrap();
+        let lock = info.tracked_asset_locks.get_mut(&out_point).unwrap();
+        lock.identity_recipient = None;
+        assert_eq!(lock.status, AssetLockStatus::Broadcast);
+        assert!(lock.is_unassigned_identity_top_up());
+    }
+    persistence.forget_recipient(&out_point);
+
+    let mut resume = Box::pin(manager.resume_asset_lock(&out_point, None));
+    assert!(futures::poll!(resume.as_mut()).is_pending());
+    let enriched = enrich_tracked_asset_locks_from_chain_lock(
+        &wallet_manager,
+        &wallet_id,
+        77,
+        &BTreeMap::from([(
+            AccountType::IdentityTopUpNotBoundToIdentity,
+            vec![out_point.txid],
+        )]),
+    )
+    .await;
+    let evidence = enriched.asset_locks[&out_point].proof.clone();
+    assert_matches!(&evidence, Some(AssetLockProof::Chain(chain)) if chain.core_chain_locked_height == 77);
+    manager.queue_asset_lock_changeset(enriched);
+    manager.core.finality_cancel.cancel();
+
+    let (proof, _path) = resume
+        .await
+        .expect("the row's proof completes the cancelled resume");
+    assert_eq!(Some(&proof), evidence.as_ref());
+
+    let live = &manager.list_tracked_locks().await[0];
+    assert_eq!(live.status, AssetLockStatus::RecoveredFromChain);
+    assert_eq!(live.proof, evidence);
+    assert!(!live.is_unassigned_identity_top_up());
+
+    let queued = persistence.last_stored_row(&out_point);
+    assert_eq!(queued.status, AssetLockStatus::RecoveredFromChain);
+    assert_eq!(queued.proof, evidence);
+
+    let restarted = PlatformWalletManager::new(
+        Arc::new(mock_testnet()),
+        persistence,
+        Arc::new(NoopTestEventHandler),
+    );
+    restarted.load_from_persistor().await.unwrap();
+    let reloaded =
+        tokio::task::block_in_place(|| restarted.tracked_asset_locks_blocking(&wallet_id));
+    assert_eq!(reloaded.len(), 1);
+    assert_eq!(reloaded[0].outpoint, out_point);
+    assert_eq!(reloaded[0].status, 5, "RecoveredFromChain");
+    assert_eq!(reloaded[0].chain_lock_height, 77);
+    assert!(!reloaded[0].identity_recipient_unassigned);
 }
 
 /// A caller cancelled while an abandon's generation check waits on the

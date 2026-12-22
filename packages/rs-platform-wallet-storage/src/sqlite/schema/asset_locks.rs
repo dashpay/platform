@@ -170,9 +170,9 @@ pub fn apply(
         // reconstruction/enrichment snapshot can land AFTER the
         // consumption write — this guard makes that arrival order
         // immaterial. Every other transition is deliberately
-        // last-write-wins: non-terminal statuses move both ways (live
-        // advances overwrite `recovered_from_chain`, defensive resumes
-        // re-enter `broadcast`), so terminality is the only ordering
+        // last-write-wins: non-terminal statuses move both ways (a
+        // rejected ChainLock proof takes a row back to `broadcast` or
+        // `is_locked`), so terminality is the only ordering
         // the store can enforce without vetoing legitimate writes.
         // `AssetLockChangeSet::merge` applies the same rule when
         // batches fold before reaching the store.

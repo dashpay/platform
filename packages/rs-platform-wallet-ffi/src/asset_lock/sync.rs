@@ -315,8 +315,8 @@ unsafe fn asset_lock_manager_resume_inner(
 /// Calls `catch_up_asset_lock` internally and drops the returned
 /// `(proof, derivation_path)` tuple — the chain-lock cascade that
 /// `wait_for_proof` drives also queues an `AssetLockChangeSet` via
-/// `advance_asset_lock_status` that writes `statusRaw = 3 +
-/// proofBytes` back to SwiftData, which is the only payload the UI
+/// `attach_asset_lock_proof` that writes the row's status and
+/// `proofBytes` back to SwiftData, which is the only payload the UI
 /// needs. There's no proof or path to plumb out, so the FFI surface
 /// stays free of out-params (and the matching free callbacks).
 ///

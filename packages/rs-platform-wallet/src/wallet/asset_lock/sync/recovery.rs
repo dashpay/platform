@@ -1100,7 +1100,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         transport_missed: &mut bool,
         authorize: &ResumeAuthorization<'_>,
     ) -> WalletResult<(AssetLockProof, DerivationPath)> {
-        let (step, status, account_index) = {
+        let (step, account_index) = {
             let info = self.core.read_info().await?;
             let lock = info
                 .tracked_asset_locks
@@ -1144,7 +1144,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
                 }
             };
-            (step, lock.status.clone(), lock.account_index)
+            (step, lock.account_index)
         };
 
         let mut local_claim = None;
@@ -1183,16 +1183,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .validate_or_upgrade_proof(proof, account_index, out_point)
             .await?;
 
-        let new_status = if status == AssetLockStatus::RecoveredFromChain {
-            AssetLockStatus::RecoveredFromChain
-        } else {
-            match &proof {
-                AssetLockProof::Instant(_) => AssetLockStatus::InstantSendLocked,
-                AssetLockProof::Chain(_) => AssetLockStatus::ChainLocked,
-            }
-        };
         let cs = self
-            .advance_asset_lock_status(out_point, new_status, Some(proof.clone()))
+            .attach_asset_lock_proof(out_point, proof.clone())
             .await?;
         self.queue_asset_lock_changeset(cs);
         drop(local_claim);

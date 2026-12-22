@@ -2180,14 +2180,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .validate_or_upgrade_proof(proof, account_index, out_point)
             .await?;
 
-        // 6. Attach proof — status matches the proof type received —
-        //    and queue the final changeset.
-        let status = match &proof {
-            dpp::prelude::AssetLockProof::Instant(_) => AssetLockStatus::InstantSendLocked,
-            dpp::prelude::AssetLockProof::Chain(_) => AssetLockStatus::ChainLocked,
-        };
+        // 6. Attach the proof to the row and queue the final changeset.
         let cs_final = self
-            .advance_asset_lock_status(out_point, status, Some(proof.clone()))
+            .attach_asset_lock_proof(out_point, proof.clone())
             .await?;
         self.queue_asset_lock_changeset(cs_final);
 
