@@ -28,12 +28,13 @@ use dpp::{
         ConsensusError,
     },
     data_contract::{DataContract, TokenConfiguration},
+    data_contracts::SystemDataContract,
     serialization::PlatformSerializable,
     shielded::SerializedAction,
     state_transition::{
         private_document_create_from_shielded_pool_transition::{
             methods::PrivateDocumentCreateFromShieldedPoolTransitionMethodsV0,
-            PrivateDocumentCreateFromShieldedPoolTransition,
+            v1::PrivateDocumentEntriesTarget, PrivateDocumentCreateFromShieldedPoolTransition,
         },
         shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0,
         shield_transition::v0::ShieldTransitionV0,
@@ -808,7 +809,7 @@ async fn should_save_a_private_payment_durably_before_its_broadcast() {
                 .unwrap();
         }
         let transition = PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
-            identifier(0x44),
+            SystemDataContract::Dashpay.id(),
             "privateContactRequest".to_string(),
             vec![BinaryData::new(vec![9; 589])],
             vec![action.clone(), action.clone()],
@@ -911,7 +912,7 @@ async fn should_release_the_notes_of_a_payment_dropped_while_its_save_waits() {
             .await
             .unwrap();
     let transition = PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
-        identifier(0x44),
+        SystemDataContract::Dashpay.id(),
         "privateContactRequest".to_string(),
         vec![BinaryData::new(vec![9; 589])],
         vec![action.clone(), action],
@@ -1066,7 +1067,7 @@ async fn should_keep_a_private_payment_s_journal_record_unless_it_never_left() {
     let entry = BinaryData::new(vec![9; 589]);
     let commitment = [9u8; 32];
     let transition = PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
-        identifier(0x44),
+        SystemDataContract::Dashpay.id(),
         "privateContactRequest".to_string(),
         vec![entry],
         vec![action.clone(), action],
@@ -1471,6 +1472,82 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_anchor_fetch() {
             .collect::<Vec<_>>(),
         vec![note.nullifier]
     );
+}
+
+/// A private contact request payment may append to other stores too. Its journal records are
+/// kept for the entries DashPay's store gets, and for no other: a record of another entry is
+/// never read back, so it would never be discharged.
+#[test]
+fn should_journal_only_the_entries_a_payment_appends_to_dashpay() {
+    let action = SerializedAction {
+        nullifier: [1; 32],
+        rk: [2; 32],
+        cmx: [3; 32],
+        encrypted_note: vec![4; 216],
+        cv_net: [5; 32],
+        spend_auth_sig: [6; 64],
+    };
+    let target = |data_contract_id, document_type_name: &str, entry| PrivateDocumentEntriesTarget {
+        data_contract_id,
+        document_type_name: document_type_name.to_string(),
+        bucket: 0,
+        entries: vec![entry],
+    };
+    let appending_to = |targets| {
+        PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle_with_targets(
+            targets,
+            vec![action.clone(), action.clone()],
+            0,
+            [7; 32],
+            vec![8; 64],
+            [9; 64],
+            PlatformVersion::latest(),
+        )
+        .unwrap()
+    };
+    let request = BinaryData::new(vec![9; 589]);
+    let others = [
+        target(
+            SystemDataContract::KeyExchange.id(),
+            "keyExchange",
+            BinaryData::new(vec![1; 1_371]),
+        ),
+        target(
+            identifier(0x44),
+            "privateContactRequest",
+            BinaryData::new(vec![2; 589]),
+        ),
+        target(
+            SystemDataContract::Dashpay.id(),
+            "privateNote",
+            BinaryData::new(vec![3; 589]),
+        ),
+    ];
+    let mut mixed = others.to_vec();
+    mixed.insert(
+        1,
+        target(
+            SystemDataContract::Dashpay.id(),
+            "privateContactRequest",
+            request.clone(),
+        ),
+    );
+
+    let payment = appending_to(mixed);
+    assert_eq!(private_document_commitments(&payment), Some(vec![[9; 32]]));
+    let journaled: Vec<([u8; 32], [u8; 32])> = private_document_entries(&payment)
+        .expect("the request's entry reads")
+        .into_iter()
+        .map(|entry| (entry.commitment, entry.entry_hash))
+        .collect();
+    assert_eq!(
+        journaled,
+        vec![([9; 32], Sha256::digest(request.as_slice()).into())]
+    );
+
+    let no_request = appending_to(others.to_vec());
+    assert_eq!(private_document_commitments(&no_request), None);
+    assert!(private_document_entries(&no_request).is_none());
 }
 
 #[tokio::test]

@@ -1,3 +1,4 @@
+import DashSDKFFI
 import SwiftData
 import XCTest
 
@@ -6,19 +7,31 @@ import XCTest
 /// Identity key type 10, ECDSA P-384 (ECDSA on NIST P-384 with SHA-384): a
 /// 49-byte compressed public key whose private key is the 48-byte scalar.
 /// The wallet derives such a key (in the P-384 tree), and stores and shows
-/// it, but does not sign with it: Rust does not sign it from a stored or a
-/// derived private key (`dash_sdk_identity_private_key_signs_key_type` and
-/// `dash_sdk_resolver_signs_identity_key_type`, from dpp's
-/// `KeyType::signs_with_private_key`), so `KeychainSigner` refuses it.
+/// it. `KeychainSigner` signs with it through Rust, a 96-byte signature: the
+/// resolver derive-signs it at its breadcrumb
+/// (`dash_sdk_resolver_signs_identity_key_type`), and its stored 48-byte
+/// scalar signs it too (`dash_sdk_identity_private_key_signs_key_type`, from
+/// dpp's `KeyType::signs_with_private_key`). The key that signs an
+/// identity's key exchanges is of this type.
 @MainActor
 final class EcdsaP384KeyTypeTests: XCTestCase {
 
     private let walletId = Data(repeating: 0xF1, count: 32)
     private let identityId = Data(repeating: 0xF2, count: 32)
-    /// A compressed P-384 point: a 0x02 or 0x03 prefix and the 48-byte x.
+    private let payload = Data(repeating: 0x07, count: 32)
+    /// Data of a compressed P-384 point's shape that is no stored key's: a
+    /// 0x02 or 0x03 prefix and the 48-byte x.
     private let p384PublicKey = Data([0x03] + [UInt8](repeating: 0x84, count: 48))
-    /// A stored private key of the P-384 scalar's size.
+    /// A stored private key: a 48-byte P-384 scalar.
     private let p384PrivateKey = Data(repeating: 0x42, count: 48)
+
+    /// The 49-byte public key of ``p384PrivateKey``, as Rust derives it, so
+    /// the signer's check that the stored private key is the key's passes.
+    private func realP384PublicKey() throws -> Data {
+        let publicKey = try identityKeyData(privateKey: p384PrivateKey, keyType: .ecdsaP384)
+        XCTAssertEqual(publicKey.count, 49)
+        return publicKey
+    }
 
     private func snapshot(
         keyId: UInt32,
@@ -92,11 +105,12 @@ final class EcdsaP384KeyTypeTests: XCTestCase {
 
     /// Seeds the row a build from before ECDSA P-384 support could have
     /// written for key 2: the key type substituted with ECDSA secp256k1 over
-    /// the 49-byte public key, unlinked and found by its
+    /// the 49-byte `publicKeyData`, unlinked and found by its
     /// `(keyId, identityId)` pair, as the upsert's existing-row lookup finds
     /// it.
     private func seedLegacyMislabelledRow(
         in container: ModelContainer,
+        publicKeyData: Data,
         privateKeyKeychainIdentifier: String? = nil
     ) throws {
         let context = ModelContext(container)
@@ -105,7 +119,7 @@ final class EcdsaP384KeyTypeTests: XCTestCase {
             purpose: .transfer,
             securityLevel: .critical,
             keyType: .ecdsaSecp256k1,
-            publicKeyData: p384PublicKey,
+            publicKeyData: publicKeyData,
             identityId: identityId.toBase58String()
         )
         row.privateKeyKeychainIdentifier = privateKeyKeychainIdentifier
@@ -114,19 +128,23 @@ final class EcdsaP384KeyTypeTests: XCTestCase {
     }
 
     /// An ECDSA P-384 key an older build stored as ECDSA secp256k1 is
-    /// relabelled on the next sync, and the signer then refuses it even
-    /// though the older build left a private key reference on the row.
-    func testSignerRefusesAnEcdsaP384KeyRelabelledFromALegacyEcdsaRow() throws {
+    /// relabelled on the next sync. The private key reference the older build
+    /// left on the row then signs for the key in its own scheme, a 96-byte
+    /// signature, and never as ECDSA secp256k1: asked as one, Rust refuses
+    /// the 48-byte private key, which is no secp256k1 key's.
+    func testAnEcdsaP384KeyRelabelledFromALegacyEcdsaRowSignsOnlyAsItsOwnType() throws {
+        let publicKey = try realP384PublicKey()
         let container = try DashModelContainer.createInMemory()
         let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
         let identifier = "identity_privkey.legacy_ecdsa_p384"
         XCTAssertNotNil(keychain.storeKeyData(p384PrivateKey, identifier: identifier))
         addTeardownBlock { keychain.deleteKeyData(identifier: identifier) }
-        try seedLegacyMislabelledRow(in: container, privateKeyKeychainIdentifier: identifier)
+        try seedLegacyMislabelledRow(
+            in: container, publicKeyData: publicKey, privateKeyKeychainIdentifier: identifier)
         let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
 
         persist(handler, [
-            snapshot(keyId: 2, keyType: KeyType.ecdsaP384.rawValue, publicKeyData: p384PublicKey),
+            snapshot(keyId: 2, keyType: KeyType.ecdsaP384.rawValue, publicKeyData: publicKey),
         ])
 
         let rows = try ModelContext(container).fetch(FetchDescriptor<PersistentPublicKey>())
@@ -137,28 +155,28 @@ final class EcdsaP384KeyTypeTests: XCTestCase {
         XCTAssertEqual(row.securityLevelEnum, .medium)
 
         let signer = KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain)
-        let ecdsa = KeyType.ecdsaSecp256k1.rawValue
-        XCTAssertFalse(signer.canSign(publicKey: p384PublicKey, keyType: ecdsa))
-        let result = signer.signOnDemand(
-            publicKey: p384PublicKey,
-            keyType: ecdsa,
-            data: Data(repeating: 0x07, count: 32)
+        let p384 = KeyType.ecdsaP384.rawValue
+        XCTAssertTrue(signer.canSign(publicKey: publicKey, keyType: p384))
+        XCTAssertEqual(
+            try signer.signOnDemand(publicKey: publicKey, keyType: p384, data: payload).get().count,
+            96
         )
-        guard case .failure(.unsupportedKeyType(let keyType)) = result else {
-            return XCTFail("expected unsupportedKeyType, got \(result)")
-        }
-        XCTAssertEqual(keyType, KeyType.ecdsaP384.rawValue)
+        let ecdsa = KeyType.ecdsaSecp256k1.rawValue
+        assertStoredPrivateKeyUnusable(
+            signer.signOnDemand(publicKey: publicKey, keyType: ecdsa, data: payload),
+            keyType: ecdsa
+        )
     }
 
     // MARK: - Signer
 
     /// A signer over a stored row of `keyType` (ECDSA P-384 unless a test
-    /// asks for another) whose 48-byte private key is in the Keychain.
-    /// `breadcrumb` also gives the row a wallet id and derivation path, the
-    /// inputs the derive-sign resolver would use.
+    /// asks for another) holding `publicKeyData`, whose private key in the
+    /// Keychain is the 48-byte ``p384PrivateKey``. The row has no derivation
+    /// breadcrumb, so only the stored private key can sign.
     private func signerWithStoredEcdsaP384Key(
         keyType: KeyType = .ecdsaP384,
-        breadcrumb: Bool = false
+        publicKeyData: Data
     ) throws -> KeychainSigner {
         let container = try DashModelContainer.createInMemory()
         let seed = ModelContext(container)
@@ -171,99 +189,136 @@ final class EcdsaP384KeyTypeTests: XCTestCase {
             purpose: .authentication,
             securityLevel: .medium,
             keyType: keyType,
-            publicKeyData: p384PublicKey,
+            publicKeyData: publicKeyData,
             identityId: identityId.toBase58String()
         )
         row.privateKeyKeychainIdentifier = identifier
-        if breadcrumb {
-            row.walletId = walletId
-            row.identityDerivationPath = "m/9'/1'/5'/0'/0'/0'/2'"
-        }
         seed.insert(row)
         try seed.save()
 
         return KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain)
     }
 
-    /// Rust does not sign an ECDSA P-384 key from a stored private key, so
-    /// the key is neither reported signable nor signed, even when its private
-    /// key is stored.
-    func testSignerRefusesAnEcdsaP384KeyEvenWithAStoredPrivateKey() throws {
-        XCTAssertFalse(
+    /// Rust signs an ECDSA P-384 key from its stored 48-byte scalar, so the
+    /// key is reported signable and signed in its own scheme: a 96-byte
+    /// signature.
+    func testSignerSignsAnEcdsaP384KeyWithItsStoredPrivateKey() throws {
+        XCTAssertTrue(
             IdentityPrivateKeySigner.signsKeyType(KeyType.ecdsaP384.rawValue),
-            "Rust's predicate decides, and it does not sign ECDSA P-384"
+            "Rust's predicate decides, and it signs ECDSA P-384"
         )
-        let signer = try signerWithStoredEcdsaP384Key()
+        let publicKey = try realP384PublicKey()
+        let signer = try signerWithStoredEcdsaP384Key(publicKeyData: publicKey)
 
-        XCTAssertFalse(
-            signer.canSign(publicKey: p384PublicKey, keyType: KeyType.ecdsaP384.rawValue),
-            "an ECDSA P-384 key must not preflight as signable"
-        )
+        XCTAssertTrue(signer.canSign(publicKey: publicKey, keyType: KeyType.ecdsaP384.rawValue))
 
-        let result = signer.signOnDemand(
-            publicKey: p384PublicKey,
+        let signature = try signer.signOnDemand(
+            publicKey: publicKey,
             keyType: KeyType.ecdsaP384.rawValue,
-            data: Data(repeating: 0x07, count: 32)
-        )
-        guard case .failure(.unsupportedKeyType(let keyType)) = result else {
-            return XCTFail("expected unsupportedKeyType, got \(result)")
-        }
-        XCTAssertEqual(keyType, KeyType.ecdsaP384.rawValue)
+            data: payload
+        ).get()
+        XCTAssertEqual(signature.count, 96)
     }
 
-    /// The refusal follows the stored row's type, not the key type byte the
-    /// caller passes, and the error names the row's real type.
-    func testSignerRefusesAStoredEcdsaP384KeyAskedForAsEcdsa() throws {
-        let signer = try signerWithStoredEcdsaP384Key()
+    /// A stored private key that is not the key's does not sign: Rust checks
+    /// the 48-byte scalar against the key's data first, and the request
+    /// completes as key unavailable.
+    func testSignerRefusesAStoredScalarThatIsNotTheEcdsaP384Keys() throws {
+        let signer = try signerWithStoredEcdsaP384Key(publicKeyData: p384PublicKey)
+        let p384 = KeyType.ecdsaP384.rawValue
+
+        assertStoredPrivateKeyUnusable(
+            signer.signOnDemand(publicKey: p384PublicKey, keyType: p384, data: payload),
+            keyType: p384
+        )
+    }
+
+    /// The legacy `canSign(identityPublicKey:)` asks with ECDSA secp256k1; a
+    /// stored ECDSA P-384 row is a key Rust signs with a stored private key,
+    /// so it preflights as signable, but asked to sign as ECDSA secp256k1
+    /// Rust refuses the 48-byte private key and no secp256k1 signature is
+    /// made from it.
+    func testSignerNeverSignsAStoredEcdsaP384KeyAsAnEcdsaSecp256k1Key() throws {
+        let publicKey = try realP384PublicKey()
+        let signer = try signerWithStoredEcdsaP384Key(publicKeyData: publicKey)
         let ecdsa = KeyType.ecdsaSecp256k1.rawValue
 
-        XCTAssertFalse(
-            signer.canSign(identityPublicKey: p384PublicKey),
-            "the legacy preflight must agree with the sign path"
+        XCTAssertTrue(signer.canSign(identityPublicKey: publicKey))
+        assertStoredPrivateKeyUnusable(
+            signer.signOnDemand(publicKey: publicKey, keyType: ecdsa, data: payload),
+            keyType: ecdsa
         )
-        XCTAssertFalse(
-            signer.canSign(publicKey: p384PublicKey, keyType: ecdsa),
-            "the stored row's type decides, not the byte passed"
-        )
-
-        let result = signer.signOnDemand(
-            publicKey: p384PublicKey,
-            keyType: ecdsa,
-            data: Data(repeating: 0x07, count: 32)
-        )
-        guard case .failure(.unsupportedKeyType(let keyType)) = result else {
-            return XCTFail("expected unsupportedKeyType, got \(result)")
-        }
-        XCTAssertEqual(keyType, KeyType.ecdsaP384.rawValue, "the error names the key's real type")
     }
 
-    /// A stored ECDSA P-384 row gets no derive-sign breadcrumb even when it
-    /// carries a wallet id and derivation path: Rust's resolver predicate
-    /// does not derive-sign ECDSA P-384, so the key falls through to the
-    /// stored-key lookup, which refuses it on Rust's predicate.
-    func testEcdsaP384RowYieldsNoDeriveSignBreadcrumb() throws {
-        let signer = try signerWithStoredEcdsaP384Key(breadcrumb: true)
-
-        // No breadcrumb for a request of the row's own type, nor of another.
-        for requested in [KeyType.ecdsaP384, .ecdsaSecp256k1] {
-            XCTAssertNil(
-                signer.resolveIdentityKeyContext(publicKey: p384PublicKey, keyType: requested.rawValue),
-                requested.name
-            )
+    /// Hands the resolver one recovery phrase for any wallet, in memory, so
+    /// it derives through Rust without the real Keychain.
+    private final class FixedMnemonicStorage: WalletStorage {
+        override func retrieveMnemonicUTF8Bytes(for walletId: Data) throws -> Data {
+            Data("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about".utf8)
         }
 
-        // Control: the same row stored as ECDSA secp256k1 does get its
-        // breadcrumb, so the nil above comes from the key type alone.
-        let ecdsaSigner = try signerWithStoredEcdsaP384Key(keyType: .ecdsaSecp256k1, breadcrumb: true)
+        // The resolver reads the passphrase after the mnemonic. This wallet
+        // has none, and the base read would go to the Keychain.
+        override func retrievePassphraseUTF8Bytes(for walletId: Data) throws -> Data? {
+            nil
+        }
+    }
+
+    /// A stored ECDSA P-384 row whose breadcrumb is the key's own slot (the
+    /// path Rust formats for type 10, with the key the wallet derives there)
+    /// yields that breadcrumb for a request of its own type only: a request
+    /// of another type finds the row stored as type 10. Rust's resolver
+    /// derive-signs the type, so it signs there with no private key stored:
+    /// a 96-byte signature.
+    func testEcdsaP384RowYieldsABreadcrumbForItsOwnTypeOnlyAndTheResolverSignsThere() throws {
+        let p384 = KeyType.ecdsaP384.rawValue
+        let storage = FixedMnemonicStorage()
+        let key = try ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId).deriveIdentityAuthKeyAtSlot(
+            identityIndex: 0, keyId: 5, keyType: .ecdsaP384, network: .testnet, storage: storage)
+        XCTAssertEqual(key.publicKeyData.count, 49)
+        XCTAssertEqual(key.privateKeyData.count, 48)
         XCTAssertEqual(
-            ecdsaSigner.resolveIdentityKeyContext(
-                publicKey: p384PublicKey, keyType: KeyType.ecdsaSecp256k1.rawValue),
-            .breadcrumb(walletId: walletId, derivationPath: "m/9'/1'/5'/0'/0'/0'/2'")
+            key.derivationPath,
+            try KeyDerivation.identityKeyDerivationPath(
+                network: .testnet, keyType: p384, identityIndex: 0, keyIndex: 5)
         )
+
+        let container = try DashModelContainer.createInMemory()
+        let context = ModelContext(container)
+        let row = PersistentPublicKey(
+            keyId: 5,
+            purpose: .authentication,
+            securityLevel: .medium,
+            keyType: .ecdsaP384,
+            publicKeyData: key.publicKeyData,
+            identityId: identityId.toBase58String()
+        )
+        row.walletId = walletId
+        row.identityDerivationPath = key.derivationPath
+        context.insert(row)
+        try context.save()
+        let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
+        let signer = KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain, storage: storage)
+
+        XCTAssertEqual(
+            signer.resolveIdentityKeyContext(publicKey: key.publicKeyData, keyType: p384),
+            .breadcrumb(walletId: walletId, derivationPath: key.derivationPath)
+        )
+        XCTAssertEqual(
+            signer.resolveIdentityKeyContext(
+                publicKey: key.publicKeyData, keyType: KeyType.ecdsaSecp256k1.rawValue),
+            .keyTypeDiffers(storedKeyType: p384)
+        )
+        let result = signer.signIdentityKeyOnDemand(publicKey: key.publicKeyData, keyType: p384, data: payload)
+        guard case .success(let signature)? = result else {
+            return XCTFail("expected the resolver to sign at the breadcrumb, got \(String(describing: result))")
+        }
+        XCTAssertEqual(signature.count, 96)
     }
 
-    /// Rust's resolver predicate decides; it never derive-signs ECDSA P-384.
-    func testResolverCannotDeriveSignEcdsaP384() {
-        XCTAssertFalse(KeychainSigner.resolverCanDeriveSign(keyType: KeyType.ecdsaP384.rawValue))
+    /// Rust's resolver predicate decides; it derive-signs ECDSA P-384 keys,
+    /// which the wallet derives in the P-384 tree.
+    func testResolverDeriveSignsEcdsaP384() {
+        XCTAssertTrue(KeychainSigner.resolverCanDeriveSign(keyType: KeyType.ecdsaP384.rawValue))
     }
 }

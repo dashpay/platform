@@ -330,6 +330,14 @@ RCT_EXPORT_MODULE(DashSdkVoting)
   [_impl checkMasternodeVotingKey:managerId proTxHash:proTxHash votingAddress:votingAddress resolve:resolve reject:reject];
 }
 
+- (void)loadAndStoreMasternodeIdentity:(NSString *)managerId
+                                  args:(NSDictionary *)args
+                               resolve:(RCTPromiseResolveBlock)resolve
+                                reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl loadAndStoreMasternodeIdentity:managerId args:args resolve:resolve reject:reject];
+}
+
 - (void)storedMasternodeVoters:(NSString *)managerId
                        resolve:(RCTPromiseResolveBlock)resolve
                         reject:(RCTPromiseRejectBlock)reject

@@ -11,7 +11,6 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::Identifier;
 use grovedb_commitment_tree::Scope;
 use key_wallet::wallet::root_extended_keys::RootExtendedPrivKey;
-use key_wallet_manager::WalletManager;
 use std::sync::{Arc, PoisonError, Weak};
 
 pub(crate) struct PreparedTipAccount {
@@ -101,10 +100,7 @@ fn verify_identity_index(
 
 impl PlatformWallet {
     pub(crate) async fn discovered_tip_accounts(&self) -> WalletResult<Vec<u32>> {
-        let wm = self.wallet_manager().read().await;
-        let info = wm
-            .get_wallet_info(&self.wallet_id())
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id())))?;
+        let info = self.ledger().read().await?;
         // An identity outside this convention can still use ordinary accounts
         // or publish an external address; it must not block wallet-wide sync.
         Ok(info
@@ -180,8 +176,8 @@ impl PlatformWallet {
         if coordinator.clear_generation() != clear_generation {
             return Err(PlatformWalletError::ShieldedNotBound);
         }
-        let wm = self.wallet_manager().read().await;
-        if self.verified_tip_account_in(&wm, seed, identity_id)?.0 != account {
+        let info = self.ledger().read().await?;
+        if self.verified_tip_account_in(&info, seed, identity_id)?.0 != account {
             return Err(PlatformWalletError::InvalidIdentityData(
                 "The identity moved to another slot while its tip account was prepared; \
                  prepare its tip address again"
@@ -201,7 +197,7 @@ impl PlatformWallet {
                     master_key_hash,
                 },
             );
-        drop(wm);
+        drop(info);
         Ok(address)
     }
 
@@ -215,9 +211,8 @@ impl PlatformWallet {
         &self,
         identity_id: &Identifier,
     ) -> Option<u32> {
-        let wm = self.wallet_manager().read().await;
-        let managed = wm
-            .get_wallet_info(&self.wallet_id())?
+        let info = self.ledger().read().await.ok()?;
+        let managed = info
             .identity_manager
             .managed_identity(identity_id)
             .filter(|identity| identity.wallet_id == Some(self.wallet_id()))?;
@@ -319,8 +314,8 @@ impl PlatformWallet {
         seed: &[u8],
         identity_id: &Identifier,
     ) -> WalletResult<(u32, [u8; 20])> {
-        let wm = self.wallet_manager().read().await;
-        self.verified_tip_account_in(&wm, seed, identity_id)
+        let info = self.ledger().read().await?;
+        self.verified_tip_account_in(&info, seed, identity_id)
     }
 
     pub(crate) async fn verified_identity_account(
@@ -335,13 +330,10 @@ impl PlatformWallet {
 
     fn verified_tip_account_in(
         &self,
-        wm: &WalletManager<PlatformWalletInfo>,
+        info: &PlatformWalletInfo,
         seed: &[u8],
         identity_id: &Identifier,
     ) -> WalletResult<(u32, [u8; 20])> {
-        let info = wm
-            .get_wallet_info(&self.wallet_id())
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id())))?;
         let identity = info
             .identity_manager
             .managed_identity(identity_id)

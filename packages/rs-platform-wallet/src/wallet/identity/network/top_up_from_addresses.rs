@@ -349,8 +349,12 @@ impl IdentityWallet {
     {
         let inputs = funding_inputs(inputs)?;
         if scope == TopUpScope::ManagedOnly {
-            let wm = self.core.wallet_manager.read().await;
-            let info = self.current_wallet_info(&wm).map_err(|_| self.removed())?;
+            let info = self
+                .core
+                .ledger()
+                .read()
+                .await
+                .map_err(|_| self.removed())?;
             if info.identity_manager.identity(identity_id).is_none() {
                 return Err(PlatformWalletError::IdentityNotFound(*identity_id));
             }
@@ -391,9 +395,9 @@ impl IdentityWallet {
         metadata: ResponseMetadata,
         _lifecycle: &RwLockReadGuard<'_, ()>,
     ) -> (Credits, bool) {
-        let mut wm = self.core.wallet_manager.write().await;
-        match self
-            .current_wallet_info_mut(&mut wm)
+        let mut state = self.core.ledger().write().await;
+        match state
+            .as_mut()
             .ok()
             .and_then(|info| info.identity_manager.managed_identity_mut(identity_id))
         {
@@ -446,8 +450,11 @@ impl IdentityWallet {
         let reservation = {
             let _lifecycle = self.core.generation().payment_guard().await;
             {
-                let wm = self.core.wallet_manager.read().await;
-                self.current_wallet_info(&wm).map_err(|_| self.removed())?;
+                self.core
+                    .ledger()
+                    .read()
+                    .await
+                    .map_err(|_| self.removed())?;
             }
             self.core.outbox.reserve(
                 self.core.wallet_id,

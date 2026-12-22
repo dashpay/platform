@@ -239,10 +239,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ) -> Option<u64> {
         self.status_needing_a_send(out_point).await?;
         let amount = {
-            let wm = self.core.wallet_manager.read().await;
-            self.core
-                .registered_info(&wm)
-                .and_then(|info| info.tracked_asset_locks.get(out_point))
+            let info = self.core.read_info().await.ok()?;
+            info.tracked_asset_locks
+                .get(out_point)
                 .map(|lock| lock.amount)
         }?;
         if self
@@ -591,6 +590,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::ShieldedSpendTooManyNotes { .. }
         | E::ShieldedWithdrawalAmountOutOfRange { .. }
         | E::WithdrawalAmountOutOfRange { .. }
+        | E::AddressFeeAboveLimit { .. }
         | E::NetworkProtocolVersionUnsupported { .. }
         | E::PlatformShieldCapacityExceeded { .. }
         | E::ShieldedBuildError(..)
@@ -641,6 +641,8 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::KeyExchangeSigningKeyNotHeld { .. }
         | E::KeyExchangeShieldedBalanceNotKnown { .. }
         | E::KeyExchangeKeyNoLongerInForce { .. }
+        | E::KeyExchangeSigningTurnedOff { .. }
+        | E::KeyExchangeSigningCutOffStale { .. }
         | E::KeyExchangeNotSealed(..)
         | E::KeyExchangeSecretNotReopened { .. }
         | E::KeyExchangeSecretNotYetReopened { .. }

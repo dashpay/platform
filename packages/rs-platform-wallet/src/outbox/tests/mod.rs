@@ -137,6 +137,11 @@ impl OutboxStore for ScriptedStore {
         &self,
         wallet_id: WalletId,
     ) -> Result<Vec<PendingOperation>, OutboxStoreError> {
+        // Not recorded in `calls`: a read, which the tests that compare
+        // the whole list of calls do not count.
+        if *self.failing.lock().expect("failing") == Some("open_operations") {
+            return Err(OutboxStoreError::Storage("open_operations failed".into()));
+        }
         self.inner.open_operations(wallet_id)
     }
 

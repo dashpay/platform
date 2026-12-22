@@ -3,24 +3,20 @@ use std::sync::Arc;
 use dpp::prelude::Identifier;
 use dpp::state_transition::StateTransition;
 use key_wallet::bip32::ExtendedPubKey;
-use key_wallet_manager::WalletManager;
-use tokio::sync::RwLock;
 
 use super::private_contact_requests::{store_private_payment_marker, PaymentStarted};
 use crate::broadcaster::TransactionBroadcaster;
-use crate::wallet::core::{CoreWallet, WalletGeneration};
+use crate::wallet::core::CoreWallet;
+use crate::wallet::ledger::{WalletLedger, WalletWrite};
 use crate::wallet::persister::WalletPersister;
-use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 
 pub(super) struct ContactClaim {
-    manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    ledger: Arc<WalletLedger>,
     release: Option<Release>,
     keep_if_started: Option<PaymentStarted>,
 }
 
 struct Release {
-    wallet_id: WalletId,
-    generation: Arc<WalletGeneration>,
     sender: Identifier,
     recipient: Identifier,
     attempt: u64,
@@ -36,20 +32,13 @@ struct DispatchedRequest {
 }
 
 impl Release {
-    fn apply(self, manager: &mut WalletManager<PlatformWalletInfo>) {
-        let sender = generation_info_mut(manager, &self.wallet_id, &self.generation)
-            .and_then(|info| info.identity_manager.managed_identity_mut(&self.sender));
+    fn apply(self, state: &mut WalletWrite<'_>) {
+        let sender = state.identity_manager.managed_identity_mut(&self.sender);
         if let Some(persister) = self.private {
             if let Some(sender) = sender {
                 sender.release_private_reply(&self.recipient, self.attempt);
             }
-            store_private_payment_marker(
-                &persister,
-                manager,
-                &self.wallet_id,
-                &self.generation,
-                &self.sender,
-            );
+            store_private_payment_marker(&persister, state, &self.sender);
         } else if let Some(sender) = sender {
             if sender.release_public_contact_request(&self.recipient, self.attempt) {
                 if let Some(request) = self.dispatched {
@@ -75,10 +64,8 @@ impl ContactClaim {
         private: Option<(&WalletPersister, &PaymentStarted)>,
     ) -> Self {
         Self {
-            manager: Arc::clone(&core.wallet_manager),
+            ledger: Arc::clone(core.ledger()),
             release: Some(Release {
-                wallet_id: core.wallet_id(),
-                generation: Arc::clone(core.generation()),
                 sender,
                 recipient,
                 attempt,
@@ -118,9 +105,11 @@ impl ContactClaim {
 
     pub(super) async fn release(mut self) {
         self.keep_if_started = None;
-        let mut manager = self.manager.write().await;
+        let state = self.ledger.write().await;
         if let Some(release) = self.release.take() {
-            release.apply(&mut manager);
+            if let Ok(mut state) = state {
+                release.apply(&mut state);
+            }
         }
     }
 }
@@ -140,18 +129,20 @@ impl Drop for ContactClaim {
             } else {
                 "a dropped public contact request's claim"
             };
-            apply_detached(&self.manager, what, move |manager| release.apply(manager));
+            apply_detached(&self.ledger, what, move |state| release.apply(state));
         }
     }
 }
 
 fn apply_detached(
-    wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    ledger: &Arc<WalletLedger>,
     what: &'static str,
-    apply: impl FnOnce(&mut WalletManager<PlatformWalletInfo>) + Send + 'static,
+    apply: impl FnOnce(&mut WalletWrite<'_>) + Send + 'static,
 ) {
-    if let Ok(mut wm) = wallet_manager.try_write() {
-        apply(&mut wm);
+    if let Some(state) = ledger.try_write() {
+        if let Ok(mut state) = state {
+            apply(&mut state);
+        }
         return;
     }
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -161,21 +152,10 @@ fn apply_detached(
         );
         return;
     };
-    let wallet_manager = Arc::clone(wallet_manager);
+    let ledger = Arc::clone(ledger);
     runtime.spawn(async move {
-        let mut wm = wallet_manager.write().await;
-        apply(&mut wm);
+        if let Ok(mut state) = ledger.write().await {
+            apply(&mut state);
+        }
     });
-}
-
-/// `wallet_id`'s wallet in `wm` while it is still `generation`: `None` once the wallet was removed,
-/// or re-created under its id, since. A guard that releases what one generation took acts only
-/// through this, so it never touches a replacement's state.
-pub(super) fn generation_info_mut<'w>(
-    wm: &'w mut WalletManager<PlatformWalletInfo>,
-    wallet_id: &WalletId,
-    generation: &Arc<WalletGeneration>,
-) -> Option<&'w mut PlatformWalletInfo> {
-    wm.get_wallet_info_mut(wallet_id)
-        .filter(|info| Arc::ptr_eq(&info.generation, generation))
 }

@@ -78,10 +78,10 @@ class KeystoreSignerInstrumentedTest {
      * Rust decides which key types a stored private key signs
      * ([SignerNative.identityPrivateKeySignsKeyType]). An entry stored under
      * a key of a type it does not sign (BLS, BIP13 script hash, EdDSA,
-     * ML-KEM, ECDSA P-384, ML-DSA-65 ECDSA P-384) is neither reported
-     * signable nor signed, before it is decrypted. Under a post-quantum
-     * signing type (ML-DSA-65, SLH-DSA-SHA2-128s, ML-DSA-65 Hash256,
-     * ML-DSA-44) the
+     * ML-KEM, ML-KEM-768 ECDH P-384) is neither reported
+     * signable nor signed, before it is decrypted. Under ECDSA P-384 or a
+     * post-quantum signing type (ML-DSA-65, SLH-DSA-SHA2-128s, ML-DSA-65
+     * Hash256, ML-DSA-65 ECDSA P-384, ML-DSA-44) the
      * entry is reported signable, but the stored bytes are not the private
      * key of this 32-byte key, so Rust refuses to sign and the request
      * completes as key unavailable rather than with a signature of any
@@ -116,8 +116,8 @@ class KeystoreSignerInstrumentedTest {
             platformAddressDao = database.platformAddressDao(),
         ).use { signer ->
             // BLS12_381, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160, ML_KEM_768,
-            // ML_KEM_1024, ECDSA_P384, ML_KEM_768_ECDH_P384.
-            for (keyType in listOf(1, 3, 4, 6, 7, 10, 13)) {
+            // ML_KEM_1024, ML_KEM_768_ECDH_P384.
+            for (keyType in listOf(1, 3, 4, 6, 7, 13)) {
                 assertFalse("key type $keyType", signer.canSignWith(publicKey, keyType))
                 val refused = signer.signWithStoredKeyForTesting(publicKey, keyType, payload)
                 assertNull("key type $keyType", refused.signature)
@@ -129,8 +129,9 @@ class KeystoreSignerInstrumentedTest {
                 assertNotNull("key type $keyType", refused.message)
             }
 
-            // ML_DSA_65, SLH_DSA_SHA2_128S, ML_DSA_65_HASH256, ML_DSA_65_ECDSA_P384, ML_DSA_44.
-            for (keyType in listOf(5, 8, 9, 11, 12)) {
+            // ML_DSA_65, SLH_DSA_SHA2_128S, ML_DSA_65_HASH256, ECDSA_P384,
+            // ML_DSA_65_ECDSA_P384, ML_DSA_44.
+            for (keyType in listOf(5, 8, 9, 10, 11, 12)) {
                 assertTrue("key type $keyType", signer.canSignWith(publicKey, keyType))
             }
             // Signing decrypts the auth-gated entry, which the CI emulator allows only within
@@ -329,11 +330,12 @@ class KeystoreSignerInstrumentedTest {
      * P-384 scalar). Each is stored, read back byte for byte, reported recoverable, and
      * matched to its key by Rust ([WalletStorage.checkStoredPrivateKey] with
      * [SignerNative.identityPrivateKeyMatch]). The signer signs the ML_DSA_44
-     * key from its stored seed, a 2,420-byte signature, and the
+     * key from its stored seed, a 2,420-byte signature, the ECDSA_P384 key
+     * from its stored scalar, a 96-byte signature, and the
      * ML_DSA_65_ECDSA_P384 key from its stored seed and scalar, a 3,405-byte
      * signature, and neither offers nor signs the others: Rust does not sign
-     * an ML-KEM or ML_KEM_768_ECDH_P384 key, nor an ECDSA_P384 key from a
-     * stored private key, so it refuses them before anything is decrypted.
+     * an ML-KEM or ML_KEM_768_ECDH_P384 key, so it refuses them before
+     * anything is decrypted.
      */
     @Test
     fun storesEveryDerivedPrivateKeySizeAndSignsOnlyTheTypesRustSigns() = runBlocking {
@@ -402,8 +404,9 @@ class KeystoreSignerInstrumentedTest {
                         biometricGate = null,
                         platformAddressDao = database.platformAddressDao(),
                     ).use { signer ->
-                        // ML_DSA_44 and ML_DSA_65_ECDSA_P384, by their signature sizes.
-                        val signatureSize = mapOf(12 to 2420, 11 to 3405)[keyType]
+                        // ML_DSA_44, ECDSA_P384 and ML_DSA_65_ECDSA_P384, by their
+                        // signature sizes.
+                        val signatureSize = mapOf(12 to 2420, 10 to 96, 11 to 3405)[keyType]
                         val signs = signatureSize != null
                         assertEquals("key type $keyType", signs, signer.canSignWith(publicKeyData, keyType))
                         val result = signer.signWithStoredKeyForTesting(publicKeyData, keyType, payload)

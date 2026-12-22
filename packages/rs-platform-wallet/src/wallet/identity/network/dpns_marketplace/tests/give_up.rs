@@ -1294,6 +1294,7 @@ async fn should_hold_a_give_up_signed_by_the_next_key_while_it_is_unconfirmed() 
                         ..Default::default()
                     }),
                     state_before_block: None,
+                    transaction_receipt: None,
                 })),
             })),
         );

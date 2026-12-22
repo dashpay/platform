@@ -30,8 +30,6 @@ use crate::util::witness_signature::{self as strict, Secp256k1Signer};
 use dashcore::{Network, PrivateKey, ScriptBuf};
 use dashcore_crypto::ecdsa::{EcdsaPublicKey, EcdsaRecSignature, EcdsaSecretKey};
 use platform_value::BinaryData;
-use secp256k1::ecdsa::RecoverableSignature;
-use secp256k1::{Message, SecretKey};
 use std::collections::BTreeMap;
 
 fn key(ty: KeyType, private: &[u8]) -> IdentityPublicKey {
@@ -138,7 +136,8 @@ async fn should_normalize_external_secp256k1_for_both_parities_and_encodings() {
             }
             let mut st = transfer();
             st.set_signature_public_key_id(key.id());
-            let data = split_signed_part(&st, &TEST_PLATFORM_V8).unwrap();
+            let data =
+                slot_message(&split_signed_part(&st, &TEST_PLATFORM_V8).unwrap(), 0).unwrap();
             let mut low = dashcore::signer::sign(&data, &sk).unwrap().to_vec();
             parities[usize::from((low[0] - 31) & 1)] = true;
             if !compressed {
@@ -185,7 +184,7 @@ async fn external_p384(ty: KeyType, len: usize) {
     let key = key(ty, &sk);
     let mut st = transfer();
     st.set_signature_public_key_id(key.id());
-    let data = split_signed_part(&st, &TEST_PLATFORM_V8).unwrap();
+    let data = slot_message(&split_signed_part(&st, &TEST_PLATFORM_V8).unwrap(), 0).unwrap();
     let low = data
         .as_slice()
         .sign_by_private_key(&sk, ty, &NativeBlsModule)
@@ -269,8 +268,9 @@ async fn should_sign_the_declared_identity_key_for_every_scheme() {
             }]
         );
         let sig = full.transition.signature().unwrap().as_slice();
-        assert!(valid(&key, &full.signed_part, sig));
-        assert!(!valid(&key, &changed(&full.signed_part), sig));
+        let data = slot_message(&full.signed_part, 0).unwrap();
+        assert!(valid(&key, &data, sig));
+        assert!(!valid(&key, &changed(&data), sig));
         let mut remote = transfer();
         let signature = if ty == KeyType::ECDSA_HASH160 {
             let mut high = high_s_twin(sig);
@@ -292,7 +292,11 @@ async fn should_leave_both_identity_fields_unchanged_on_error() {
     let key = key(KeyType::ECDSA_SECP256K1, &sk);
     let mut candidate = st.clone();
     candidate.set_signature_public_key_id(key.id());
-    let data = split_signed_part(&candidate, &TEST_PLATFORM_V8).unwrap();
+    let data = slot_message(
+        &split_signed_part(&candidate, &TEST_PLATFORM_V8).unwrap(),
+        0,
+    )
+    .unwrap();
     let sig = dashcore::signer::sign(&data, &sk).unwrap();
     let mut bad_header = sig;
     bad_header[0] = 35;
@@ -356,10 +360,8 @@ const LOCK: [u8; 32] = [12; 32];
 fn check_lock(full: &SplitStateTransitionV0) {
     let signature = full.transition.signature().unwrap().as_slice();
     let hash = ripemd160_sha256(&pk(&LOCK));
-    for (data, ok) in [
-        (&full.signed_part, true),
-        (&changed(&full.signed_part), false),
-    ] {
+    let message = slot_message(&full.signed_part, 0).unwrap();
+    for (data, ok) in [(&message, true), (&changed(&message), false)] {
         assert_eq!(
             strict::verify_secp256k1(
                 &hash_double(data),
@@ -373,23 +375,25 @@ fn check_lock(full: &SplitStateTransitionV0) {
 }
 
 fn check_proofs(full: &SplitStateTransitionV0) {
-    for key in full.transition.public_keys_in_creation() {
+    for (key_index, key) in full.transition.public_keys_in_creation().iter().enumerate() {
         if !key.key_type().is_unique_key_type() {
             assert!(key.signature().is_empty());
             continue;
         }
         let pk = IdentityPublicKey::from(key);
-        assert!(valid(&pk, &full.signed_part, key.signature().as_slice()));
-        assert!(!valid(
-            &pk,
-            &changed(&full.signed_part),
-            key.signature().as_slice()
-        ));
+        let index = full
+            .slots
+            .iter()
+            .position(|slot| *slot == SlotDeclaration::ProofOfPossession { key_index })
+            .unwrap();
+        let message = slot_message(&full.signed_part, index).unwrap();
+        assert!(valid(&pk, &message, key.signature().as_slice()));
+        assert!(!valid(&pk, &changed(&message), key.signature().as_slice()));
     }
 }
 
 #[tokio::test]
-async fn should_sign_the_same_identity_creation_message_in_either_order() {
+async fn should_sign_identity_creation_slots_in_either_order() {
     let mut create = create::fixture();
     create.set_asset_lock_proof(lock_proof()).unwrap();
     let IdentityCreateTransition::V0(c) = &mut create;
@@ -399,7 +403,7 @@ async fn should_sign_the_same_identity_creation_message_in_either_order() {
         c.public_keys.push(entry);
     }
     let mut st: StateTransition = create.into();
-    let data = split_signed_part(&st, &TEST_PLATFORM_V8).unwrap();
+    let data = slot_message(&split_signed_part(&st, &TEST_PLATFORM_V8).unwrap(), 0).unwrap();
     let mut external = st.clone();
     let mut high = high_s_twin(&dashcore::signer::sign(&data, &LOCK).unwrap());
     let hash = ripemd160_sha256(&pk(&LOCK));
@@ -426,7 +430,8 @@ async fn should_sign_the_same_identity_creation_message_in_either_order() {
     for (i, (ty, len)) in FULL_KEYS.into_iter().enumerate() {
         let sk = vec![i as u8 + 1; len];
         signing.sign_proof_of_possession(i, &sk).unwrap();
-        let mut sig = data
+        let mut sig = slot_message(signing.signed_part(), i + 1)
+            .unwrap()
             .as_slice()
             .sign_by_private_key(&sk, ty, &NativeBlsModule)
             .unwrap();
@@ -443,7 +448,7 @@ async fn should_sign_the_same_identity_creation_message_in_either_order() {
     signing.sign_asset_lock(&LOCK).unwrap();
     let full = round_trip(signing.into_raw(&TEST_PLATFORM_V8).unwrap());
     assert_eq!(full.transition, external);
-    assert_eq!(full.signed_part, data);
+    assert_eq!(slot_message(&full.signed_part, 0).unwrap(), data);
     assert_eq!(full.slots.len(), FULL_KEYS.len() + 1);
     check_lock(&full);
     check_proofs(&full);
@@ -502,8 +507,15 @@ fn spending<K>(inputs: &BTreeMap<PlatformAddress, AddressInput<K>>) -> StateTran
 
 fn check_inputs(full: &SplitStateTransitionV0, stored: Option<&AddressPublicKey>) {
     let st = &full.transition;
-    for (address, witness) in st.inputs().unwrap().keys().zip(st.address_witnesses()) {
-        let data = &full.signed_part;
+    let positions = full
+        .slots
+        .iter()
+        .enumerate()
+        .filter(|(_, slot)| matches!(slot, SlotDeclaration::Address(_)));
+    for ((index, _), (address, witness)) in
+        positions.zip(st.inputs().unwrap().keys().zip(st.address_witnesses()))
+    {
+        let data = &slot_message(&full.signed_part, index).unwrap();
         address
             .verify_bytes_against_witness(witness, stored, data, &TEST_PLATFORM_V8)
             .unwrap();
@@ -540,7 +552,12 @@ impl Signer<PlatformAddress> for Witnesses {
         address: &PlatformAddress,
         data: &[u8],
     ) -> Result<AddressWitness, ProtocolError> {
-        assert_eq!(data, self.data);
+        let index = self
+            .entries
+            .keys()
+            .position(|a| a == address)
+            .ok_or_else(|| ProtocolError::ExternalSignerError("missing signer".into()))?;
+        assert_eq!(data, slot_message(&self.data, index).unwrap());
         self.entries
             .get(address)
             .cloned()
@@ -582,14 +599,15 @@ async fn should_sign_mixed_address_inputs_and_normalize_every_external_witness()
     let composite = KeyType::ML_DSA_65_ECDSA_P384;
     let ml = KeyType::ML_DSA_65;
     let k = [5; 32];
-    let (script, redeem_script) = multisig(2, &[k, k]);
+    let l = [6; 32];
+    let (script, redeem_script) = multisig(2, &[k, l]);
     let mut local: BTreeMap<_, AddressInput<&[u8]>> = BTreeMap::from([
         (p2pkh(&k), AddressInput::P2pkh(k.as_slice())),
         (
             script,
             AddressInput::P2sh {
                 redeem_script: redeem_script.clone(),
-                signers: BTreeMap::from([(0, k.as_slice()), (1, k.as_slice())]),
+                signers: BTreeMap::from([(0, k.as_slice()), (1, l.as_slice())]),
                 checks: None,
             },
         ),
@@ -692,34 +710,17 @@ async fn should_sign_mixed_address_inputs_and_normalize_every_external_witness()
     kinds.sort();
     assert_eq!(kinds, [3, 4, 5, 6, 7, 8]);
     let mut entries = BTreeMap::new();
-    for (address, mut witness) in local
+    for (index, (address, mut witness)) in local
         .keys()
         .zip(full.transition.address_witnesses().iter().cloned())
+        .enumerate()
     {
-        if let AddressWitness::P2sh { signatures, .. } = &mut witness {
-            assert_eq!(signatures.len(), 2);
-            assert_eq!(signatures[0], signatures[1]);
-            // A device can return two distinct valid signatures for the repeated key.
-            // The split witness must still contain two copies of the first.
-            let digest = hash_double(&full.signed_part);
-            let alternate = RecoverableSignature::sign_ecdsa_recoverable_with_noncedata(
-                Message::from_digest(digest),
-                &SecretKey::from_secret_bytes(k).unwrap(),
-                &[1; 32],
-            );
-            let (recid, bytes) = alternate.serialize_compact();
-            let mut sig = vec![31 + u8::from(recid)];
-            sig.extend(bytes);
-            strict::verify_secp256k1(&digest, &sig, Secp256k1Signer::PublicKey(&pk(&k))).unwrap();
-            signatures[1] = sig.into();
-            assert_ne!(signatures[0], signatures[1]);
-        }
         high_address_signature(&mut witness);
         assert!(address
             .verify_bytes_against_witness(
                 &witness,
                 stored.as_ref(),
-                &full.signed_part,
+                &slot_message(&full.signed_part, index).unwrap(),
                 &TEST_PLATFORM_V8
             )
             .is_err());
@@ -752,7 +753,7 @@ async fn should_sign_mixed_address_inputs_and_normalize_every_external_witness()
 }
 
 #[test]
-fn should_sign_minimal_or_explicit_script_bounds_including_repeated_positions() {
+fn should_sign_minimal_or_explicit_script_bounds_and_refuse_repeated_keys() {
     let k = [1; 32];
     let l = [2; 32];
     let z = [3; 32];
@@ -762,9 +763,9 @@ fn should_sign_minimal_or_explicit_script_bounds_including_repeated_positions() 
         ([k, l, z], [1, 2], None, Some(3)),
         ([k, l, z], [1, 2], Some(2), None),
         ([k, l, z], [0, 1], Some(4), None),
-        ([k, l, k], [0, 2], None, Some(3)),
-        ([k, l, k], [1, 2], None, Some(3)),
-        ([k, k, l], [0, 1], None, Some(2)),
+        ([k, l, k], [0, 2], None, None),
+        ([k, l, k], [1, 2], None, None),
+        ([k, k, l], [0, 1], None, None),
     ] {
         let (address, redeem_script) = multisig(2, &secrets);
         let signers = indices
@@ -782,7 +783,10 @@ fn should_sign_minimal_or_explicit_script_bounds_including_repeated_positions() 
         let st = spending(&inputs);
         let result = st.sign_address_inputs_split(&inputs, &TEST_PLATFORM_V8);
         let Some(checks) = expected else {
-            assert!(result.is_err());
+            assert!(matches!(
+                result,
+                Err(ProtocolError::PlatformSerializationError(_))
+            ));
             continue;
         };
         let signed = result.unwrap();
@@ -802,28 +806,6 @@ fn should_sign_minimal_or_explicit_script_bounds_including_repeated_positions() 
                 .is_err());
         }
     }
-    // Selecting the last K matches the first K in a one-of-three script.
-    let (address, redeem_script) = multisig(1, &[k, l, k]);
-    let inputs = BTreeMap::from([(
-        address,
-        AddressInput::P2sh {
-            redeem_script,
-            signers: BTreeMap::from([(2, k.as_slice())]),
-            checks: None,
-        },
-    )]);
-    let full = round_trip(
-        spending(&inputs)
-            .sign_address_inputs_split(&inputs, &TEST_PLATFORM_V8)
-            .unwrap()
-            .into_raw(&TEST_PLATFORM_V8)
-            .unwrap(),
-    );
-    assert_eq!(
-        full.slots,
-        [SlotDeclaration::Address(AddressSlot::P2sh { checks: 1 })]
-    );
-    check_inputs(&full, None);
 }
 
 #[test]
@@ -915,7 +897,7 @@ fn should_bind_proofs_to_the_updating_identity_key_id() {
     check_proofs(&full);
     assert!(valid(
         &master,
-        &full.signed_part,
+        &slot_message(&full.signed_part, 0).unwrap(),
         full.transition.signature().unwrap().as_slice()
     ));
     st.set_signature_public_key_id(1);
@@ -923,7 +905,7 @@ fn should_bind_proofs_to_the_updating_identity_key_id() {
     let pop = &st.public_keys_in_creation()[0];
     assert!(!valid(
         &IdentityPublicKey::from(pop),
-        &changed,
+        &slot_message(&changed, 1).unwrap(),
         pop.signature().as_slice()
     ));
 }
@@ -970,7 +952,7 @@ fn should_sign_non_bundle_slots_alongside_proof_hashes_and_on_top_up() {
             20 => check_proofs(&full),
             21 => assert!(valid(
                 &signer,
-                &full.signed_part,
+                &slot_message(&full.signed_part, 0).unwrap(),
                 st.signature().unwrap().as_slice()
             )),
             _ => unreachable!(),
@@ -985,9 +967,99 @@ fn should_sign_non_bundle_slots_alongside_proof_hashes_and_on_top_up() {
                 20 => (signer, st.public_keys_in_creation()[0].signature()),
                 _ => (signer, st.signature().unwrap()),
             };
-            assert!(!valid(&key, &other, signature.as_slice()));
+            assert!(!valid(
+                &key,
+                &slot_message(&other, 0).unwrap(),
+                signature.as_slice()
+            ));
         }
     }
     seen.sort();
     assert_eq!(seen, [4, 18, 18, 20, 21]);
+}
+
+#[test]
+fn should_bind_the_same_key_to_separate_asset_lock_and_possession_slots() {
+    let mut create = create::fixture();
+    create.set_asset_lock_proof(lock_proof()).unwrap();
+    let IdentityCreateTransition::V0(c) = &mut create;
+    c.public_keys = vec![key(KeyType::ECDSA_SECP256K1, &LOCK).into()];
+    let mut signing = SplitSigning::new(create.into(), &TEST_PLATFORM_V8).unwrap();
+    signing.sign_asset_lock(&LOCK).unwrap();
+    signing.sign_proof_of_possession(0, &LOCK).unwrap();
+    let full = round_trip(signing.into_raw(&TEST_PLATFORM_V8).unwrap());
+    let lock = full.transition.signature().unwrap().as_slice();
+    let proof = full.transition.public_keys_in_creation()[0]
+        .signature()
+        .as_slice();
+    let hash = ripemd160_sha256(&pk(&LOCK));
+    for (index, signature) in [lock, proof].into_iter().enumerate() {
+        for candidate in [lock, proof] {
+            let valid = if index == 0 {
+                verify_asset_lock_key_entry(&full.signed_part, &hash, candidate)
+            } else {
+                verify_proof_of_possession_entry(
+                    &full.signed_part,
+                    index,
+                    KeyType::ECDSA_SECP256K1,
+                    &pk(&LOCK),
+                    candidate,
+                )
+            };
+            assert_eq!(valid.is_ok(), candidate == signature);
+        }
+    }
+    assert_ne!(lock, proof);
+}
+
+#[test]
+fn should_refuse_copying_a_signature_between_p2pkh_and_two_scripts_sharing_a_key() {
+    let mut inputs: BTreeMap<_, _> = [1, 2]
+        .map(|seed| {
+            let (address, redeem_script) = multisig(1, &[LOCK, [seed; 32]]);
+            (
+                address,
+                AddressInput::P2sh {
+                    redeem_script,
+                    signers: BTreeMap::from([(0, LOCK.as_slice())]),
+                    checks: Some(2),
+                },
+            )
+        })
+        .into_iter()
+        .collect();
+    inputs.insert(p2pkh(&LOCK), AddressInput::P2pkh(LOCK.as_slice()));
+    let signing = spending(&inputs)
+        .sign_address_inputs_split(&inputs, &TEST_PLATFORM_V8)
+        .unwrap();
+    let full = round_trip(signing.into_raw(&TEST_PLATFORM_V8).unwrap());
+    let witnesses = full.transition.address_witnesses();
+    for (index, (address, slot)) in inputs.keys().zip(full.address_slots()).enumerate() {
+        for (source, witness) in witnesses.iter().enumerate() {
+            let signature = match witness {
+                AddressWitness::P2pkh { signature } => signature,
+                AddressWitness::P2sh { signatures, .. } => &signatures[0],
+                _ => unreachable!(),
+            };
+            let mut candidate = witnesses[index].clone();
+            match &mut candidate {
+                AddressWitness::P2pkh { signature: target } => *target = signature.clone(),
+                AddressWitness::P2sh { signatures, .. } => signatures[0] = signature.clone(),
+                _ => unreachable!(),
+            }
+            assert_eq!(
+                verify_address_entry(
+                    &full.signed_part,
+                    index,
+                    address,
+                    slot,
+                    &candidate,
+                    None,
+                    &TEST_PLATFORM_V8
+                )
+                .is_ok(),
+                source == index
+            );
+        }
+    }
 }

@@ -144,7 +144,8 @@ class NewIdentityKeysTest {
     /**
      * Version 16's six keys as Rust gives them: a composite master, an
      * ML_DSA_44 HIGH key, two ML_DSA_65 keys, and the two keys for key
-     * exchanges bound to the key exchange contract's `keyExchange` type.
+     * exchanges bound to the key exchange contract's `keyExchange` type: an
+     * ML_KEM_768_ECDH_P384 key and the ECDSA_P384 key that signs them.
      */
     private fun keyExchangeRows(): List<Row> = listOf(
         // keyType, purpose, securityLevel, public key size, private key size, bound
@@ -153,7 +154,7 @@ class NewIdentityKeysTest {
         listOf(5, 0, 1, 1952, 32, 0),
         listOf(5, 3, 1, 1952, 32, 0),
         listOf(13, 2, 3, 1233, 112, 2),
-        listOf(11, 0, 2, 2001, 80, 2),
+        listOf(10, 0, 3, 49, 48, 2),
     ).mapIndexed { keyId, spec ->
         val (keyType, purpose, level, publicSize, privateSize) = spec
         val bounds = spec[5]
@@ -172,7 +173,7 @@ class NewIdentityKeysTest {
     }
 
     @Test
-    fun `should decode version 16's six keys with their types, 80 byte keys and bounds`() {
+    fun `should decode version 16's six keys with their types, private key sizes and bounds`() {
         val rows = keyExchangeRows()
         NewIdentityKeySet.decode(identityIndex = 7, blob = blob(rows, takesClassicalDashPayKeys = 0)).use { keys ->
             assertEquals(6, keys.size)
@@ -185,11 +186,11 @@ class NewIdentityKeysTest {
                     KeyType.ML_DSA_65,
                     KeyType.ML_DSA_65,
                     KeyType.ML_KEM_768_ECDH_P384,
-                    KeyType.ML_DSA_65_ECDSA_P384,
+                    KeyType.ECDSA_P384,
                 ),
                 keys.keys.map { it.keyType },
             )
-            assertEquals(listOf(80, 32, 32, 32, 112, 80), keys.keys.map { it.privateKey.size })
+            assertEquals(listOf(80, 32, 32, 32, 112, 48), keys.keys.map { it.privateKey.size })
             val keyExchange = ContractBounds.SingleContractDocumentType(ByteArray(32) { 0x4B }, "keyExchange")
             // Rust's bounds reach the registration rows unchanged; nothing is stamped.
             assertEquals(
@@ -203,7 +204,7 @@ class NewIdentityKeysTest {
                     KeyPurpose.AUTHENTICATION to SecurityLevel.CRITICAL,
                     KeyPurpose.TRANSFER to SecurityLevel.CRITICAL,
                     KeyPurpose.DECRYPTION to SecurityLevel.MEDIUM,
-                    KeyPurpose.AUTHENTICATION to SecurityLevel.HIGH,
+                    KeyPurpose.AUTHENTICATION to SecurityLevel.MEDIUM,
                 ),
                 keys.registrationRows().map { it.purpose to it.securityLevel },
             )

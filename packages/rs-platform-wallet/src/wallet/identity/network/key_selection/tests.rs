@@ -105,7 +105,7 @@ fn pick(identity: &Identity) -> Option<&IdentityPublicKey> {
 }
 
 const LEVELS: [SecurityLevel; 2] = [SecurityLevel::HIGH, SecurityLevel::CRITICAL];
-const TYPES: [KeyType; 7] = WALLET_SIGNING_KEY_TYPES;
+const TYPES: [KeyType; 8] = WALLET_SIGNING_KEY_TYPES;
 
 fn hash160(mut key: IdentityPublicKey) -> IdentityPublicKey {
     key.set_key_type(KeyType::ECDSA_HASH160);
@@ -1551,7 +1551,7 @@ fn should_list_only_key_types_a_private_key_signs_for() {
 }
 
 /// The keys a new identity registers where the network has key exchanges: its composite
-/// MASTER key (0) signs identity updates, and the composite HIGH key bound to `keyExchange`
+/// MASTER key (0) signs identity updates, and the P-384 MEDIUM key bound to `keyExchange`
 /// (5) never does. Key 5 signs no transition the wallet picks a key for (a document, a
 /// contract, a token): the HIGH ML-DSA-44 key (1) does, and without it no HIGH key is taken,
 /// key 5 not in its place. Key 5 alone signs an exchange, never the MASTER key, and key 4 is
@@ -1579,7 +1579,7 @@ fn should_keep_the_bound_signing_key_to_key_exchanges_and_the_master_key_to_upda
             KeyType::ML_DSA_65,
             KeyType::ML_DSA_65,
             KeyType::ML_KEM_768_ECDH_P384,
-            KeyType::ML_DSA_65_ECDSA_P384,
+            KeyType::ECDSA_P384,
         ]
     );
     let mut signer = SimpleSigner::default();

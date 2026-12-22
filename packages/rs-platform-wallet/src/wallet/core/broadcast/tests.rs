@@ -11,7 +11,7 @@ use crate::{
         funded_wallet_manager, AlwaysOkBroadcaster, RejectFirstBroadcaster, WalletSigner,
     },
     wallet::{
-        core::{CoreWallet, SpendObservationHandler},
+        core::{CoreWallet, SpendObservationHandler, WalletGeneration},
         reservations::RESERVATION_MAX_AGE_BLOCKS,
     },
     SignedCoreTransaction,
@@ -697,4 +697,29 @@ async fn definitively_rejected_dispatch_installs_no_fence() {
         panic!("a definitively rejected send must leave its inputs free, got {error:?}")
     });
     core.abandon_transaction(&rebuilt).await;
+}
+
+#[tokio::test]
+async fn should_send_nothing_for_a_wallet_registered_again_under_its_id() {
+    let (core, signer, outputs) = funded_core_wallet(
+        account_type_standard(AccountTypePreference::BIP44),
+        Arc::new(AlwaysOkBroadcaster),
+    )
+    .await;
+    let finalized = finalize_tx(&core, AccountTypePreference::BIP44, &outputs, &signer).await;
+    core.wallet_manager
+        .write()
+        .await
+        .get_wallet_info_mut(&core.wallet_id())
+        .unwrap()
+        .generation = Arc::new(WalletGeneration::new());
+
+    let dispatch = core
+        .dispatch_unexpired(finalized.reservation_height(), finalized.transaction())
+        .await;
+    assert!(matches!(dispatch, GuardedDispatch::Stale));
+    assert_matches!(
+        core.broadcast_finalized_transaction(&finalized).await,
+        Err(PlatformWalletError::StaleReservation)
+    );
 }

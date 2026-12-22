@@ -42,7 +42,7 @@ use dpp::version::feature_initial_protocol_versions::{
 };
 use dpp::version::PlatformVersion;
 use drive::drive::Drive;
-use drive_proof_verifier::verify_wait_transaction_receipt;
+use drive_proof_verifier::verify_wait_inclusion;
 #[cfg(target_arch = "wasm32")]
 use futures::{
     future::{select, Either},
@@ -237,7 +237,7 @@ pub fn transition_protocol_requirement(
     transition: &StateTransition,
 ) -> Option<ProtocolRequirement> {
     match transition {
-        // Version 1, which names a bucket, from protocol version 16, and version 0 from 15:
+        // Version 1, which names its targets, from protocol version 16, and version 0 from 15:
         // from the transition's own range, as consensus applies it
         StateTransition::PrivateDocumentCreateFromShieldedPool(_) => Some(ProtocolRequirement {
             protocol_version: *transition.active_version_range().start(),
@@ -1129,6 +1129,32 @@ impl TransitionSubmission<'_> {
         }).await
     }
 
+    /// What `answer` proves of this transaction's inclusion in a block: its receipt, verified
+    /// against the exact bytes submitted, fetching the key of a quorum the provider has not
+    /// cached.
+    ///
+    /// The state before the block is read only beside the receipt: the two state proofs say
+    /// what a block changed, and the receipt that it is the block which holds this
+    /// transaction. An answer that carries the first without the second is refused, as is
+    /// one whose receipt is of another block than the two proofs name
+    /// ([`verify_wait_inclusion`]). `answer` is the answer as it arrived.
+    async fn verified_inclusion(
+        &self,
+        sdk: &Sdk,
+        answer: &WaitForStateTransitionResultResponse,
+    ) -> Result<Option<VerifiedTransactionReceipt>, Error> {
+        let provider = sdk.context_provider_arc();
+        let verified = verify_fetching_quorum_keys(provider.as_ref(), 1, || {
+            verify_wait_inclusion(&self.request().state_transition, answer, provider.as_ref())
+        })
+        .await
+        .map_err(|failure| match failure {
+            KeyFetchFailure::Refused(e) => Error::from(*e),
+            KeyFetchFailure::Decided(e) => *e,
+        })?;
+        Ok(verified.map(Into::into))
+    }
+
     pub(super) async fn wait_with_verifier<F, Fut, E: From<Error> + From<WaitRefusal>>(
         &self,
         sdk: &Sdk,
@@ -1181,6 +1207,18 @@ impl TransitionSubmission<'_> {
             let mut receipt = None;
             let refusal = match &mut state_response.version {
                 Some(wait_for_state_transition_result_response::Version::V0(result)) if !v1 => {
+                    // A version 0 answer carries a receipt, and the state before the block,
+                    // only for a wait that asked for that state. It is held to the same rule
+                    // as a version 1 answer.
+                    if result.transaction_receipt.take().is_some()
+                        || result.state_before_block.is_some()
+                    {
+                        receipt = self
+                            .verified_inclusion(sdk, grpc_response)
+                            .await
+                            .wrap_to_execution_result(&response)?
+                            .inner;
+                    }
                     match &result.result {
                         Some(wait_for_state_transition_result_response_v0::Result::Error(e)) => {
                             Some(e.clone())
@@ -1191,24 +1229,14 @@ impl TransitionSubmission<'_> {
                 Some(wait_for_state_transition_result_response::Version::V1(result)) if v1 => {
                     // Verify once over the exact transaction (without the sidecar). FromProof
                     // below receives only the snapshot and the locally joined transition.
-                    if result.transaction_receipt.take().is_some() {
-                        let provider = sdk.context_provider_arc();
-                        let verified: Option<drive_proof_verifier::VerifiedTransactionReceipt> =
-                            verify_fetching_quorum_keys(provider.as_ref(), 1, || {
-                                verify_wait_transaction_receipt(
-                                    &self.request().state_transition,
-                                    grpc_response,
-                                    provider.as_ref(),
-                                )
-                            })
+                    if result.transaction_receipt.take().is_some()
+                        || result.state_before_block.is_some()
+                    {
+                        receipt = self
+                            .verified_inclusion(sdk, grpc_response)
                             .await
-                            .map_err(|failure| match failure {
-                                KeyFetchFailure::Refused(e) => Error::from(*e),
-                                KeyFetchFailure::Decided(e) => *e,
-                            })
                             .wrap_to_execution_result(&response)?
                             .inner;
-                        receipt = verified.map(Into::into);
                     }
                     match &result.result {
                         Some(wait_for_state_transition_result_response_v1::Result::Error(e)) => {
@@ -1362,6 +1390,9 @@ impl TransitionSubmission<'_> {
 
 #[cfg(test)]
 mod address_nonce_tests;
+
+#[cfg(all(test, feature = "mocks"))]
+mod inclusion_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2008,7 +2039,9 @@ mod transition_protocol_requirement_tests {
     use dpp::platform_value::{BinaryData, Identifier};
     use dpp::shielded::SerializedAction;
     use dpp::state_transition::private_document_create_from_shielded_pool_transition::v0::PrivateDocumentCreateFromShieldedPoolTransitionV0;
-    use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentCreateFromShieldedPoolTransitionV1;
+    use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::{
+        PrivateDocumentCreateFromShieldedPoolTransitionV1, PrivateDocumentEntriesTarget,
+    };
     use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
     #[cfg(feature = "mocks")]
     use dpp::version::PlatformVersion;
@@ -2025,7 +2058,7 @@ mod transition_protocol_requirement_tests {
     }
 
     /// A private document create of version 0 is broadcast from protocol version 15, and one
-    /// of version 1, which names a bucket, from 16, bucket 0 included: a node before 16
+    /// of version 1, which names its targets, from 16, bucket 0 included: a node before 16
     /// refuses it, so the SDK refuses to send it there.
     #[test]
     fn should_require_protocol_16_for_a_private_create_naming_a_bucket() {
@@ -2046,10 +2079,12 @@ mod transition_protocol_requirement_tests {
         let v1 = StateTransition::PrivateDocumentCreateFromShieldedPool(
             PrivateDocumentCreateFromShieldedPoolTransition::V1(
                 PrivateDocumentCreateFromShieldedPoolTransitionV1 {
-                    data_contract_id: Identifier::from([2; 32]),
-                    document_type_name: "secret".to_string(),
-                    bucket: 0,
-                    entries: vec![BinaryData::new(vec![7; 64])],
+                    targets: vec![PrivateDocumentEntriesTarget {
+                        data_contract_id: Identifier::from([2; 32]),
+                        document_type_name: "secret".to_string(),
+                        bucket: 0,
+                        entries: vec![BinaryData::new(vec![7; 64])],
+                    }],
                     actions: vec![action()],
                     value_balance: 1_000,
                     anchor: [8; 32],

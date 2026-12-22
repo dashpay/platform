@@ -91,7 +91,7 @@ pub async fn build_shield_from_identity_transition<
 /// [`build_shield_from_identity_transition`]. The signed part declares the signing key id and
 /// the hash of the proof, so the key is chosen and the bundle proved first; the bundle then
 /// signs the split sighash of its slot, which binds the identity, the amount and the nonce,
-/// and the identity key signs the signed part. The split form must be available at
+/// and the identity key signs its slot message. The split form must be available at
 /// `platform_version`; that is checked before proving.
 #[allow(clippy::too_many_arguments)]
 pub async fn build_split_shield_from_identity_transition<
