@@ -23,7 +23,7 @@
  * of the chosen orphan.
  */
 import React, { useState } from 'react';
-import { Platform, Text } from 'react-native';
+import { Platform } from 'react-native';
 import {
   createWallet,
   deleteWalletKeychainMetadata,
@@ -42,6 +42,7 @@ import { useSession } from '../../session';
 import { usePalette } from '../../theme';
 import { Flow, Row, rowsOf, short } from './parts';
 import { orphanWalletIds, recoveryManager } from './walletLogic';
+import { IdText } from '../../components/identified';
 
 const NETWORK_NAMES = ['mainnet', 'testnet', 'devnet', 'regtest'];
 
@@ -155,13 +156,13 @@ export function StoredWalletsScreen() {
         note="Recover creates the wallet again from its mnemonic, on a manager this app opened for the network its iOS metadata names (else this manager), scanning from its stored birth height or from 0. Delete removes the mnemonic (and on iOS its metadata) once no opened manager stores that wallet."
       >
         {orphans === null ? (
-          <Text
+          <IdText
             testID="walletStored-orphans-unknown"
             style={{ color: palette.muted }}
           >
             Read the stored wallets and the ids with a mnemonic for this
             manager first.
-          </Text>
+          </IdText>
         ) : null}
         {(orphans ?? []).map(id => (
           <Row

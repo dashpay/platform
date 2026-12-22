@@ -75,8 +75,16 @@ fn required_profile_signing_key(
 }
 
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
-    /// Fetch DashPay profile documents from Platform for all managed
-    /// identities and cache them on [`ManagedIdentity`].
+    /// Fetch the DashPay profile of every identity the wallet holds from
+    /// Platform and cache it on [`ManagedIdentity`]. Only a profile that
+    /// changed is stored, and an identity whose profile is gone from Platform
+    /// has its cached one cleared.
+    ///
+    /// Returns how many of the wallet's identities have a profile document on
+    /// Platform, whether or not their cached profile changed. A document with
+    /// no field the wallet keeps still counts, though it is cached as no
+    /// profile. A failed fetch is an error and leaves every cached profile as
+    /// it was.
     pub async fn sync_profiles(&self) -> WalletResult<u32> {
         let identity_ids: Vec<Identifier> = {
             let info = self.core.read_info().await?;
@@ -93,38 +101,32 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         let dashpay_contract = super::dashpay_contract()?;
 
-        let found = match self.fetch_profiles(&dashpay_contract, &identity_ids).await {
-            Ok(found) => found,
-            Err(e) => {
-                tracing::warn!(
-                    error = %e,
-                    "Failed to fetch the own profiles; will retry next sweep"
-                );
-                return Ok(0);
-            }
-        };
-        let fetched: std::collections::BTreeMap<Identifier, Option<DashPayProfile>> = identity_ids
-            .iter()
-            .map(|id| (*id, found.get(id).cloned().flatten()))
-            .collect();
+        // Keyed by owner: a present key is a profile document on Platform, its
+        // value the profile the wallet caches from it.
+        let found = self
+            .fetch_profiles(&dashpay_contract, &identity_ids)
+            .await?;
 
-        let mut changed = 0u32;
-        let mut wm = self.core.wallet_manager.write().await;
-        let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) else {
+        let mut with_profile = 0u32;
+        let Ok(mut info) = self.core.ledger().write().await else {
             return Ok(0);
         };
-        for (identity_id, profile) in fetched {
+        for identity_id in identity_ids {
             let Some(managed) = info.identity_manager.managed_identity_mut(&identity_id) else {
                 continue;
             };
+            let document = found.get(&identity_id);
+            if document.is_some() {
+                with_profile += 1;
+            }
+            let profile = document.cloned().flatten();
             if managed.dashpay().profile == profile {
                 continue;
             }
             managed.set_dashpay_profile(profile, &self.persister);
-            changed += 1;
         }
 
-        Ok(changed)
+        Ok(with_profile)
     }
 }
 
@@ -138,14 +140,22 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let dashpay_contract = self.profile_write_contract(&input).await?;
-
-        let fields = profile_fields(input)?;
-
         let signer = &SigningAttempts::new(signer);
+        // Everything up to the first signature refuses without sending anything.
+        let (dashpay_contract, fields, first_key) = async {
+            let dashpay_contract = self.profile_write_contract(&input).await?;
+            let fields = profile_fields(input)?;
+            let first_key = self
+                .profile_signing_key_now(identity_id, dashpay_contract.id(), signer)
+                .await?;
+            Ok::<_, PlatformWalletError>((dashpay_contract, fields, first_key))
+        }
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
         let (dashpay_contract, fields) = (&dashpay_contract, &fields);
         let (created, owner_balance, metadata) = signer
-            .sign_with_a_usable_key(
+            .sign_with_a_usable_key_after(
+                first_key,
                 || self.profile_signing_key_now(identity_id, dashpay_contract.id(), signer),
                 |signing_key| async move {
                     self.core
@@ -177,14 +187,22 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let dashpay_contract = self.profile_write_contract(&input).await?;
-
-        let fields = profile_fields(input)?;
-
         let signer = &SigningAttempts::new(signer);
+        // Everything up to the first signature refuses without sending anything.
+        let (dashpay_contract, fields, first_key) = async {
+            let dashpay_contract = self.profile_write_contract(&input).await?;
+            let fields = profile_fields(input)?;
+            let first_key = self
+                .profile_signing_key_now(identity_id, dashpay_contract.id(), signer)
+                .await?;
+            Ok::<_, PlatformWalletError>((dashpay_contract, fields, first_key))
+        }
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
         let (dashpay_contract, fields) = (&dashpay_contract, &fields);
         let (merged, owner_balance, metadata) = signer
-            .sign_with_a_usable_key(
+            .sign_with_a_usable_key_after(
+                first_key,
                 || self.profile_signing_key_now(identity_id, dashpay_contract.id(), signer),
                 |signing_key| async move {
                     self.core
@@ -224,10 +242,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         signer: &impl Signer<IdentityPublicKey>,
     ) -> WalletResult<IdentityPublicKey> {
         let identity = {
-            let wm = self.core.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id))
-            })?;
+            let info = self.core.ledger().read().await?;
             let managed = info
                 .identity_manager
                 .managed_identity(identity_id)
@@ -252,8 +267,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         self.persist_proven_owner_balance(identity_id, owner_balance, metadata)
             .await;
         let profile = cacheable_profile(document.properties());
-        let mut wm = self.core.wallet_manager.write().await;
-        if let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) {
+        let mut state = self.core.ledger().write().await;
+        if let Ok(info) = &mut state {
             if let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) {
                 managed.set_dashpay_profile(profile.clone(), &self.persister);
             }
@@ -391,8 +406,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let dashpay_contract = super::dashpay_contract()?;
 
         let plan: Vec<(Identifier, Vec<Identifier>)> = {
-            let wm = self.core.wallet_manager.read().await;
-            let Some(info) = wm.get_wallet_info(&self.core.wallet_id) else {
+            let Ok(info) = self.core.ledger().read().await else {
                 return Ok(0);
             };
             let own: std::collections::BTreeSet<Identifier> = info
@@ -457,8 +471,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         let mut written = 0u32;
         {
-            let mut wm = self.core.wallet_manager.write().await;
-            let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) else {
+            let Ok(mut info) = self.core.ledger().write().await else {
                 return Ok(0);
             };
             for (owner_id, owner_results) in results {

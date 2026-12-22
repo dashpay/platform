@@ -44,7 +44,10 @@ use super::store::{
 };
 
 use super::sync::{EpochWatch, NoteSyncOutcome, StoreEpoch};
-use super::token_pool::{ShieldedTokenPoolBalance, ShieldedTokenPoolWatch, TokenPoolConnection};
+use super::token_pool::{
+    sync_token_pools, ShieldedTokenPoolBalance, ShieldedTokenPoolWatch, TokenPoolConnection,
+};
+use super::token_pool_identity_spend::settle_identity_signed_token_spends;
 use super::CAUGHT_UP_COOLDOWN;
 use crate::error::PlatformWalletError;
 use crate::manager::shielded_sync::{ShieldedSyncPassSummary, WalletShieldedOutcome};
@@ -1322,6 +1325,13 @@ impl NetworkShieldedCoordinator {
     /// re-bind report caught-up and never re-emit notes to the host (it would only work after a
     /// process restart that drops the in-memory state). Clearing it here closes that gap.
     ///
+    /// A host that keeps its own rows through the Clear hands the old scan positions back at the
+    /// next bind. The tree is then still rebuilt from its first leaf, because a scan never starts
+    /// past the tree's end (see [`sync_notes_across`]); what such a host does not get is its notes
+    /// emitted again, which it still holds.
+    ///
+    /// [`sync_notes_across`]: super::sync::sync_notes_across
+    ///
     /// Returns an error if either store reset (subwallet purge or commitment-tree reset) fails. The
     /// caller **must** surface this: the host only wipes its own per-wallet persistence (e.g.
     /// SwiftData rows) after `clear()` succeeds. If a reset fails silently the host could drop its
@@ -1479,6 +1489,11 @@ impl NetworkShieldedCoordinator {
     /// `sync_unix_seconds` of 0, which means no pass ran. Every pass that completed, a skipped or
     /// failed one included, sets the timestamp.
     ///
+    /// Token pools: every pass that is not cancelled scans the watched token pools, one whose
+    /// credit pool scan failed, stopped at a gap or was superseded too often included. The token
+    /// pools keep their own scan state in the wallet's store and publish nothing to the host
+    /// persisters, so a credit pool read that failed does not hold back a token pool spend.
+    ///
     /// [`sync_notes_across`]: super::sync::sync_notes_across
     /// [`PlatformEventManager::on_shielded_sync_completed`]:
     ///     crate::events::PlatformEventManager::on_shielded_sync_completed
@@ -1539,6 +1554,7 @@ impl NetworkShieldedCoordinator {
                     return self.cut_short_pass_summary("cancelled");
                 }
                 Ok(NoteSyncOutcome::StoppedAtGap) => {
+                    self.sync_token_pools_after_incomplete_scan(cancel).await;
                     return self.cut_short_pass_summary("stopped at a gap between fetched ranges");
                 }
                 Ok(NoteSyncOutcome::Superseded) if cancel.is_cancelled() => {
@@ -1561,9 +1577,13 @@ impl NetworkShieldedCoordinator {
                          lifecycle changes; it will run again on the next pass"
                             .to_string(),
                     );
+                    self.sync_token_pools_after_incomplete_scan(cancel).await;
                     return self.fail_all_wallets(&subwallets, &e);
                 }
-                Err(e) => return self.fail_all_wallets(&subwallets, &e),
+                Err(e) => {
+                    self.sync_token_pools_after_incomplete_scan(cancel).await;
+                    return self.fail_all_wallets(&subwallets, &e);
+                }
             }
         };
         let cancelled = cancel.is_cancelled();
@@ -1603,30 +1623,9 @@ impl NetworkShieldedCoordinator {
             }
         }
 
-        let token_pool_activity = if cancel.is_cancelled() {
-            false
-        } else {
-            let token_pools =
-                super::token_pool::sync_token_pools(&*self.sdk, &self.store, &subwallets, cancel)
-                    .await;
-            cancel
-                .run_until_cancelled(
-                    super::token_pool_identity_spend::settle_identity_signed_token_spends(
-                        &self.sdk,
-                        &self.store,
-                    ),
-                )
-                .await;
-            self.release_orphaned_token_reservations(
-                &subwallets,
-                &token_pools.completed,
-                notes.covered_height,
-            )
+        let token_pool_activity = self
+            .sync_watched_token_pools(&epoch, &subwallets, notes.covered_height, cancel)
             .await;
-            token_pools.new_notes > 0
-                || token_pools.newly_spent > 0
-                || !token_pools.failed.is_empty()
-        };
 
         let balances_per_sub = match super::sync::balances_across(&self.store, &subwallets).await {
             Ok(r) => r,
@@ -1650,7 +1649,11 @@ impl NetworkShieldedCoordinator {
         // confirm, never extend.
         let mut notes = notes;
         if let Err(e) = self
-            .derive_activity_into_changeset(&subwallets, &mut notes.changeset)
+            .derive_activity_into_changeset(
+                &subwallets,
+                &notes.received_memos,
+                &mut notes.changeset,
+            )
             .await
         {
             tracing::warn!(error = %e, "Shielded activity derivation failed; skipping this pass");
@@ -1775,6 +1778,75 @@ impl NetworkShieldedCoordinator {
                     error = %e,
                     "Failed to queue shielded changeset from coordinator"
                 );
+            }
+        }
+    }
+
+    /// The token pool step of a pass whose credit pool scan completed: scan the watched token pools
+    /// ([`sync_token_pools`]), settle the identity-paid token pool spends, and release the token
+    /// note reservations of spends that can no longer execute, once the token scans reach the
+    /// height the credit scan covered (`credit_covered_height`). Returns whether the scan found
+    /// anything or failed for a pool.
+    ///
+    /// `epoch` is the watch taken before `subwallets` was read: an account purged or re-keyed
+    /// since gets nothing more from the scan.
+    async fn sync_watched_token_pools(
+        &self,
+        epoch: &EpochWatch<'_>,
+        subwallets: &[(SubwalletId, AccountViewingKeys)],
+        credit_covered_height: Option<u64>,
+        cancel: &CancellationToken,
+    ) -> bool {
+        if cancel.is_cancelled() {
+            return false;
+        }
+        let token_pools = sync_token_pools(
+            &*self.sdk,
+            &self.store,
+            subwallets,
+            &|id| epoch.state_kept(&id),
+            cancel,
+        )
+        .await;
+        cancel
+            .run_until_cancelled(settle_identity_signed_token_spends(&self.sdk, &self.store))
+            .await;
+        self.release_orphaned_token_reservations(
+            subwallets,
+            &token_pools.completed,
+            credit_covered_height,
+        )
+        .await;
+        token_pools.found_activity()
+    }
+
+    /// The token pool step of a pass whose credit pool scan did not complete (a failed read, a gap
+    /// between ranges, or repeated supersession). The token pools do not depend on that scan, so
+    /// the notes a confirmed token pool spend used leave the reserved balance in this pass rather
+    /// than in the first later pass whose credit scan completes.
+    ///
+    /// It only scans. Settling identity-paid token spends (which reads nonces and may send their
+    /// transitions again) and releasing reservations wait for a completed pass, so a pass that
+    /// already failed on the network does not spend longer failing. The accounts are read again,
+    /// under a new epoch watch: a superseded scan's snapshot is out of date. Activity found here
+    /// keeps the next background pass from being skipped as caught up.
+    async fn sync_token_pools_after_incomplete_scan(&self, cancel: &CancellationToken) {
+        if cancel.is_cancelled() {
+            return;
+        }
+        let epoch = self.store_epoch.watch();
+        let subwallets = self.subwallet_snapshot().await;
+        let token_pools = sync_token_pools(
+            &*self.sdk,
+            &self.store,
+            &subwallets,
+            &|id| epoch.state_kept(&id),
+            cancel,
+        )
+        .await;
+        if token_pools.found_activity() {
+            if let Ok(mut guard) = self.last_caught_up_at.lock() {
+                *guard = None;
             }
         }
     }
@@ -2209,6 +2281,7 @@ impl NetworkShieldedCoordinator {
     async fn derive_activity_into_changeset(
         &self,
         subwallets: &[(SubwalletId, AccountViewingKeys)],
+        received_memos: &BTreeMap<SubwalletId, BTreeMap<[u8; 32], Vec<u8>>>,
         changeset: &mut crate::changeset::ShieldedChangeSet,
     ) -> WalletResult<()> {
         use super::activity::{derive_activity_from_scan_data, ScanDeriveInput};
@@ -2269,6 +2342,7 @@ impl NetworkShieldedCoordinator {
                         notes,
                         outgoing,
                         own_addresses,
+                        received_memos: received_memos.get(id).cloned().unwrap_or_default(),
                     },
                     existing_cmxs,
                     store.pending_redrives(*id).map_err(|e| {

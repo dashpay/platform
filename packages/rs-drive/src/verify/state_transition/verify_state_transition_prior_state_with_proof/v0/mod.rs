@@ -3,6 +3,7 @@ use crate::error::drive::DriveError;
 use crate::error::proof::ProofError;
 use crate::error::Error;
 use crate::query::ContractLookupFn;
+use crate::util::common::batch_proof::is_v1_multi_item_batch;
 use crate::verify::grovedb_proof_envelope::require_supported_grovedb_proof_envelope;
 use crate::verify::RootHash;
 use dpp::block::block_info::BlockInfo;
@@ -23,15 +24,19 @@ mod batch_tests;
 mod entries;
 
 impl Drive {
-    /// Credit transfers, top-ups and credit withdrawals of an identity, a batch of one
-    /// document or token item, and the kinds read as entries
+    /// Credit transfers, top-ups and credit withdrawals of an identity, a batch of document
+    /// and token items, and the kinds read as entries
     /// ([`Self::state_transition_prior_state_is_read_as_entries_v0`]).
     ///
-    /// A batch of several items is not read yet: a wait answers one with no state before its
-    /// block, so a node that proved it would prove for nobody.
+    /// A batch is read in the two forms a node proves: one item, or several items in the
+    /// newer wire form, the only form that carries several. The answer is of the form, not
+    /// of the producer: whether a producer proves a batch of several items follows from its
+    /// version, and the reader answers `None` for one that does not.
     ///
     /// The prover asks this too, to say which kinds it proves of a fixed set of keys: the kinds
-    /// read are the kinds whose keys can be listed, so the two answers are one.
+    /// read are the kinds whose keys can be listed, so the two answers are one. For a batch of
+    /// several items the prover adds what this cannot know, whether its own version proves
+    /// one (`Drive::state_transition_proof_has_fixed_keys`).
     pub(crate) fn state_transition_prior_state_is_readable_v0(
         state_transition: &StateTransition,
     ) -> bool {
@@ -40,8 +45,11 @@ impl Drive {
             StateTransition::IdentityCreditTransfer(_)
                 | StateTransition::IdentityTopUp(_)
                 | StateTransition::IdentityCreditWithdrawal(_)
-        ) || matches!(state_transition, StateTransition::Batch(batch) if batch.transitions_len() == 1)
-            || Self::state_transition_prior_state_is_read_as_entries_v0(state_transition)
+        ) || matches!(
+            state_transition,
+            StateTransition::Batch(batch)
+                if batch.transitions_len() == 1 || is_v1_multi_item_batch(batch)
+        ) || Self::state_transition_prior_state_is_read_as_entries_v0(state_transition)
     }
 
     pub(super) fn verify_state_transition_prior_state_with_proof_v0(

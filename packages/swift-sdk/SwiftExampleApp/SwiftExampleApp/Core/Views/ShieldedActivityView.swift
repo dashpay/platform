@@ -130,19 +130,12 @@ extension PersistentShieldedActivity {
         }
     }
 
-    /// Decode the 36-byte Dash memo to text when it is a kind-1 (UTF-8
-    /// text) memo: 4-byte LE kind tag == 1, then up to 32 bytes of UTF-8
-    /// (trailing zeros trimmed). Returns `nil` for an empty / non-text /
-    /// undecodable memo.
+    /// The memo's text, as the wallet reads it
+    /// (`PlatformWalletManager.shieldedMemoText`): a text memo's text, or a
+    /// payment reference that is text. `nil` when the memo carries no text
+    /// to show.
     var memoText: String? {
-        guard memo.count >= 4 else { return nil }
-        let bytes = [UInt8](memo)
-        let kind = UInt32(bytes[0]) | (UInt32(bytes[1]) << 8)
-            | (UInt32(bytes[2]) << 16) | (UInt32(bytes[3]) << 24)
-        guard kind == 1 else { return nil }
-        let payload = bytes[4...].prefix(while: { $0 != 0 })
-        guard !payload.isEmpty, let s = String(bytes: payload, encoding: .utf8) else { return nil }
-        return s
+        PlatformWalletManager.shieldedMemoText(memo)
     }
 
     /// Short hex preview of `entryId` for diagnostics.

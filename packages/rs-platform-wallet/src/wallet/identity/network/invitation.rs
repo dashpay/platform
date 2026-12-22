@@ -63,6 +63,13 @@ impl std::fmt::Debug for Invitation {
     }
 }
 
+/// The invitation a link names, read before a claim looks anything up or sends anything: a
+/// malformed link is refused before dispatch (`NotSent`), with the parser's reason.
+pub fn parse_invitation_link_for_claim(uri: &str) -> WalletResult<ParsedInvitation> {
+    crate::wallet::identity::crypto::parse_invitation_uri(uri)
+        .map_err(|error| PlatformWalletError::from(error).before_dispatch())
+}
+
 fn funding_index_from_path(path: &DerivationPath) -> Option<u32> {
     match path.as_ref().last().copied() {
         Some(ChildNumber::Hardened(index)) | Some(ChildNumber::Normal(index)) => Some(index.get()),
@@ -383,13 +390,11 @@ impl IdentityWallet {
     }
 
     async fn is_current_generation(&self) -> bool {
-        let wm = self.core.wallet_manager.read().await;
-        self.current_wallet_and_info(&wm).is_some()
+        self.core.ledger().is_current().await
     }
 
     async fn holds_identity(&self, identity_id: &Identifier) -> bool {
-        let wm = self.core.wallet_manager.read().await;
-        self.current_wallet_and_info(&wm).is_some_and(|(_, info)| {
+        self.core.ledger().read().await.is_ok_and(|info| {
             let manager = &info.identity_manager;
             manager.identity_index(identity_id).is_some()
                 && manager
@@ -440,9 +445,8 @@ impl IdentityWallet {
         {
             // Only into the wallet this handle was taken for: one removed, or
             // re-created under its id, while the claim ran must not receive it.
-            let mut wm = self.core.wallet_manager.write().await;
-            match self.current_wallet_info_mut(&mut wm) {
-                Ok(info) => info.identity_manager.record_new_identity(
+            match self.core.ledger().write().await {
+                Ok(mut info) => info.identity_manager.record_new_identity(
                     identity.clone(),
                     identity_index,
                     self.core.wallet_id,

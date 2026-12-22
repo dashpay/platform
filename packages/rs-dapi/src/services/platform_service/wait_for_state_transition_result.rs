@@ -424,6 +424,11 @@ impl PlatformServiceImpl {
     /// Otherwise an optional unverified balance comes from Drive at or after
     /// `executed_at_height`. A lagging read returns only its metadata.
     ///
+    /// With `prove_state_before_block`, the proof is of the block that executed
+    /// the transition and `state_before_block` of the block before it, when Drive
+    /// made the pair. That is so for every kind, a merged batch on a V1 wait
+    /// included.
+    ///
     /// When `prove` is set, this never returns an empty result:
     /// - On V1, missing or undecodable transaction bytes and prover refusals or
     ///   failures each produce a distinct non-empty V1 error response.
@@ -470,12 +475,11 @@ impl PlatformServiceImpl {
             }
 
             // The proofs Drive made around the transition's block, when the client asked for
-            // them and the transition was registered with Drive in time. Multi-item batches
-            // never carry `state_before_block`.
+            // them and the transition was registered with Drive in time. A batch of several
+            // items has its pair too, on a V1 wait: a V0 wait for one was refused above.
             // The lookup may take at most half of what is left of the wait, so the proof of
             // current state below still has time when Drive does not answer it.
-            if !is_multi_item
-                && options.prove_state_before_block
+            if options.prove_state_before_block
                 && let Some(budget) = execution_proof_call_budget(deadline, 2)
                 && let Some((before, after)) = self
                     .fetch_state_transition_execution_proof(&tx_bytes, executed_at_height, budget)
@@ -3130,8 +3134,9 @@ mod tests {
                 );
             }
 
-            // 2. V1 wait on a multi-item batch returns `proof` and never
-            // `state_before_block`, even when `prove_state_before_block` is true.
+            // 2. V1 wait on a multi-item batch that asks for the state before the
+            // block returns the pair Drive made: `proof` of the block that executed
+            // the batch and `state_before_block` of the one before it.
             {
                 let tenderdash =
                     LookupTenderdash::answering_in_turn(vec![super::event_wait::Lookup::Found(
@@ -3154,6 +3159,56 @@ mod tests {
                 let Some(WaitResponseProtoVersion::V1(v1)) = response.into_inner().version else {
                     panic!("expected V1 response");
                 };
+                assert_eq!(v1.result, Some(WaitV1Result::Proof(proof_of(10))));
+                assert_eq!(v1.metadata, Some(metadata_at(10)));
+                assert_eq!(
+                    v1.state_before_block,
+                    Some(StateBeforeBlock {
+                        proof: Some(proof_of(9)),
+                        metadata: Some(metadata_at(9)),
+                    })
+                );
+                let calls = fixture.calls();
+                assert!(
+                    calls.contains(&Call::GetExecutionProof(hash_single(&multi_bytes).to_vec())),
+                    "expected GetExecutionProof call: {calls:?}"
+                );
+                assert!(
+                    !calls.iter().any(|call| matches!(call, Call::GetProofs(_))),
+                    "the pair holds the proof, so none of current state is asked for: {calls:?}"
+                );
+            }
+
+            // 2a. Without the flag, or when Drive made no pair, the V1 wait answers a
+            // multi-item batch with a proof of current state and no state before it.
+            for (hash, ask, drive_has_the_pair) in
+                [([25u8; 32], false, true), ([26u8; 32], true, false)]
+            {
+                let tenderdash =
+                    LookupTenderdash::answering_in_turn(vec![super::event_wait::Lookup::Found(
+                        json!({
+                            "hash": hex::encode(hash),
+                            "height": "10",
+                            "index": 0,
+                            "tx_result": { "code": 0, "data": "", "info": "", "log": "" },
+                            "tx": multi_b64,
+                        }),
+                    )])
+                    .await;
+                let mut fixture = if drive_has_the_pair {
+                    Fixture::with_execution_proof(pair(9, 10))
+                } else {
+                    Fixture::new(Registration::Take)
+                };
+                tenderdash.serve(&mut fixture.service, Duration::from_secs(5));
+                let response = fixture
+                    .service
+                    .wait_for_state_transition_result_impl(wait_v1_request(hash, true, ask))
+                    .await
+                    .expect("V1 multi-item wait response");
+                let Some(WaitResponseProtoVersion::V1(v1)) = response.into_inner().version else {
+                    panic!("expected V1 response");
+                };
                 assert_eq!(
                     v1.result,
                     Some(WaitV1Result::Proof(proof_of(CURRENT_HEIGHT)))
@@ -3161,12 +3216,57 @@ mod tests {
                 assert_eq!(v1.metadata, Some(metadata_at(CURRENT_HEIGHT)));
                 assert_eq!(v1.state_before_block, None);
                 let calls = fixture.calls();
-                assert!(calls.contains(&Call::GetProofs(multi_bytes)));
-                assert!(
-                    !calls
+                assert!(calls.contains(&Call::GetProofs(multi_bytes.clone())));
+                assert_eq!(
+                    calls
                         .iter()
                         .any(|call| matches!(call, Call::GetExecutionProof(_))),
-                    "multi-item batch must not query execution proof pair: {calls:?}"
+                    ask,
+                    "the pair is asked for only when the wait asks for it: {calls:?}"
+                );
+            }
+
+            // 2b. A V0 wait for a multi-item batch is refused whether or not it asks
+            // for the state before the block: the pair of one travels on V1 only.
+            {
+                let tenderdash =
+                    LookupTenderdash::answering_in_turn(vec![super::event_wait::Lookup::Found(
+                        json!({
+                            "hash": "27",
+                            "height": "10",
+                            "index": 0,
+                            "tx_result": { "code": 0, "data": "", "info": "", "log": "" },
+                            "tx": multi_b64,
+                        }),
+                    )])
+                    .await;
+                let mut fixture = Fixture::with_execution_proof(pair(9, 10));
+                tenderdash.serve(&mut fixture.service, Duration::from_secs(5));
+                let mut request = wait_v0_request([27; 32], true);
+                let Some(WaitRequestVersion::V0(v0)) = &mut request.get_mut().version else {
+                    unreachable!()
+                };
+                v0.prove_state_before_block = true;
+                let response = fixture
+                    .service
+                    .wait_for_state_transition_result_impl(request)
+                    .await
+                    .expect("V0 wait response");
+                let Some(WaitResponseProtoVersion::V0(v0)) = response.into_inner().version else {
+                    panic!("expected V0 response");
+                };
+                let Some(WaitResult::Error(err)) = &v0.result else {
+                    panic!("expected V0 Error asking for V1, got {:?}", v0.result);
+                };
+                assert_eq!(err.code, Code::FailedPrecondition as u32);
+                assert_eq!(v0.state_before_block, None);
+                let calls = fixture.calls();
+                assert!(
+                    !calls.iter().any(|call| matches!(
+                        call,
+                        Call::GetExecutionProof(_) | Call::GetProofs(_)
+                    )),
+                    "a refused V0 wait asks Drive for no proof: {calls:?}"
                 );
             }
 
@@ -3692,8 +3792,8 @@ mod tests {
             let hash = [24u8; 32];
 
             // Streamed path: V1 wait on a multi-item batch returns `WaitV1Result::Proof`
-            // without `state_before_block` and without querying `GetExecutionProof`,
-            // even when `prove_state_before_block` is true.
+            // of the block that executed it, with the `state_before_block` Drive made
+            // for it, when `prove_state_before_block` is true.
             let tenderdash = LookupTenderdash::start(Duration::ZERO).await;
             let mut fixture = Fixture::with_execution_proof(pair(9, 10));
             tenderdash.serve(&mut fixture.service, Duration::from_secs(5));
@@ -3724,19 +3824,23 @@ mod tests {
             else {
                 panic!("expected V1 response");
             };
+            assert_eq!(v1.result, Some(WaitV1Result::Proof(proof_of(10))));
+            assert_eq!(v1.metadata, Some(metadata_at(10)));
             assert_eq!(
-                v1.result,
-                Some(WaitV1Result::Proof(proof_of(CURRENT_HEIGHT)))
+                v1.state_before_block,
+                Some(StateBeforeBlock {
+                    proof: Some(proof_of(9)),
+                    metadata: Some(metadata_at(9)),
+                })
             );
-            assert_eq!(v1.metadata, Some(metadata_at(CURRENT_HEIGHT)));
-            assert_eq!(v1.state_before_block, None);
             let calls = fixture.calls();
-            assert!(calls.contains(&Call::GetProofs(multi_bytes)));
             assert!(
-                !calls
-                    .iter()
-                    .any(|call| matches!(call, Call::GetExecutionProof(_))),
-                "streamed multi-item batch must not query execution proof pair: {calls:?}"
+                calls.contains(&Call::GetExecutionProof(hash_single(&multi_bytes).to_vec())),
+                "expected GetExecutionProof call: {calls:?}"
+            );
+            assert!(
+                !calls.iter().any(|call| matches!(call, Call::GetProofs(_))),
+                "the pair holds the proof, so none of current state is asked for: {calls:?}"
             );
         }
     }

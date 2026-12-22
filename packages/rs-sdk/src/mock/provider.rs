@@ -7,6 +7,7 @@ use crate::{Error, Sdk};
 use arc_swap::ArcSwapAny;
 use dash_context_provider::{ContextProvider, ContextProviderError};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::accessors::v1::DataContractV1Getters;
 use dpp::data_contract::TokenConfiguration;
 use dpp::prelude::{CoreBlockHeight, DataContract, Identifier};
 use dpp::version::PlatformVersion;
@@ -245,16 +246,29 @@ impl ContextProvider for GrpcContextProvider {
             });
     }
 
+    /// The token configuration cached under `token_id`, else the one in the held contract
+    /// that defines the token: the SDK registers the contract of a token whose proof it reads
+    /// with the token's configuration.
     fn get_token_configuration(
         &self,
         token_id: &Identifier,
     ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
         if let Some(config) = self.token_configurations_cache.get(token_id) {
-            Ok(Some((*config).clone()))
-        } else {
-            tracing::warn!("token config cache miss");
-            Ok(None)
+            return Ok(Some((*config).clone()));
         }
+        let held = self.data_contracts_cache.find_map(|contract| {
+            contract
+                .tokens()
+                .iter()
+                .find_map(|(position, configuration)| {
+                    (contract.token_id(*position).as_ref() == Some(token_id))
+                        .then(|| configuration.clone())
+                })
+        });
+        if held.is_none() {
+            tracing::warn!("token config cache miss");
+        }
+        Ok(held)
     }
 
     fn get_platform_activation_height(&self) -> Result<CoreBlockHeight, ContextProviderError> {
@@ -284,6 +298,13 @@ impl<K: Hash + Eq, V> Cache<K, V> {
     pub fn get(&self, k: &K) -> Option<Arc<V>> {
         let mut guard = self.inner.write().expect("cache lock poisoned");
         guard.get(k).map(Arc::clone)
+    }
+
+    /// The first value `f` maps to `Some`, in no particular order. Reading does not change
+    /// which values are the least recently used.
+    pub fn find_map<R>(&self, f: impl FnMut(&V) -> Option<R>) -> Option<R> {
+        let guard = self.inner.read().expect("cache lock poisoned");
+        guard.iter().map(|(_, value)| value.as_ref()).find_map(f)
     }
 
     /// Insert a new value into the cache.
@@ -362,5 +383,35 @@ mod tests {
         );
         provider.register_data_contract(Arc::new(contract_at_version([0x73; 32], 4)));
         assert_eq!(held(&provider), Some(4), "a newer registration replaces");
+    }
+
+    /// The SDK registers the contract of a token whose last claim it reads, so a held
+    /// contract answers for its tokens' configurations.
+    #[test]
+    fn should_serve_the_token_configuration_of_a_registered_contract() {
+        use dpp::data_contract::accessors::v1::DataContractV1Setters;
+        use dpp::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
+
+        let size = NonZeroUsize::new(8).expect("non-zero");
+        let provider =
+            GrpcContextProvider::new(None, "127.0.0.1", 1, "user", "password", size, size, size)
+                .expect("a provider");
+        let mut contract = contract_at_version([0x74; 32], 1);
+        let configuration =
+            TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive());
+        contract.add_token(2, configuration.clone());
+        let token_id = contract.token_id(2).expect("the token's id");
+        assert!(provider
+            .get_token_configuration(&token_id)
+            .expect("a lookup")
+            .is_none());
+
+        provider.register_data_contract(Arc::new(contract));
+        assert_eq!(
+            provider
+                .get_token_configuration(&token_id)
+                .expect("a lookup"),
+            Some(configuration)
+        );
     }
 }

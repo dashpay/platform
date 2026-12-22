@@ -20,7 +20,6 @@ import { Flow, Row, rowsOf, short } from './parts';
 import {
   contextName,
   directionName,
-  displayTxid,
   duffsToDash,
   sortTransactions,
   walletTxids,
@@ -55,7 +54,7 @@ export function TransactionsScreen({ params }: ScreenProps) {
       </Section>
       <Action
         call="storedTransactions"
-        note="The stored rows of these txids (wire order, as stored). Tap one to open it."
+        note="The stored rows of these txids (as explorers show them). Tap one to open it."
         run={() =>
           storedTransactions(managerId, txids === '' ? [] : txids.split(','))
         }
@@ -76,9 +75,7 @@ export function TransactionsScreen({ params }: ScreenProps) {
             title={`${directionName(row.direction)} ${duffsToDash(
               row.netAmount,
             )} DASH`}
-            detail={`${contextName(row.context)}, ${short(
-              displayTxid(row.txid),
-            )}`}
+            detail={`${contextName(row.context)}, ${short(row.txid)}`}
             onPress={() =>
               push('walletTransactionDetail', { row: JSON.stringify(row) })
             }

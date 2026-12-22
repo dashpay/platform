@@ -77,6 +77,54 @@ which transition consumed the nonce. `Unresolved` keeps the reservation.
 On failure inspect `BatchException.mayStillExecute` and `underlying`. An
 unreadable report or missing recovery record cannot rule out execution.
 
+## Event subscriptions
+
+`Sdk.subscribeToEvents(filters, fromBlockHeight, config)` subscribes to
+committed state transitions that match any of up to 16 filters (protocol
+version 16). The Rust SDK decides the filter rules, the sources, reconnects,
+proofs and checkpoints; the Kotlin SDK carries them across. The example app
+opens **Live Events** from the Platform Queries list.
+
+```kotlin
+val subscription = sdk.subscribeToEvents(
+    filters = listOf(SubscriptionFilter.Documents(contractId, documentTypeName = "note")),
+    fromBlockHeight = savedResumeHeight, // null for a live start
+)
+subscription.events.collect { event ->
+    when (event) {
+        is SubscriptionEvent.StateTransition -> handle(event.parse())
+        is SubscriptionEvent.Checkpoint -> save(subscription.resumeHeight.value)
+        SubscriptionEvent.Interrupted -> pollInstead()
+        SubscriptionEvent.Resumed -> stopPolling()
+    }
+}
+```
+
+- `events` is cold and collected once. It pulls one event from Rust per
+  emission, so a slow collector slows the read. Opening and each read block a
+  thread of the subscription's own, never a shared dispatcher's.
+- `subscription.cancel()` (or `close()`) makes a blocked read return and the
+  flow complete normally. Cancelling the collecting coroutine cancels the read
+  too. The native handle is destroyed as the collection ends.
+- An SDK error ends the flow with that `DashSdkError`, its code kept in
+  `nativeResultCode`; the network refusing the request before protocol version
+  16 is one. Errors are terminal: subscribe again from the resume height.
+- `resumeHeight` is the height to subscribe from next time (the highest
+  checkpoint + 1). It is read after every event and once more as the
+  collection ends, after a cancel or an error too. Save it to continue after a
+  restart.
+- Delivery is at least once, a failed transition is never delivered, and
+  `matchedFilters` is the node's word, not proved.
+
+The wallet manager's own subscription, the state transition watch, wakes the
+platform address and DashPay sync loops on a match.
+`manager.setStreamPlatformAddresses(true)` adds the wallets' platform
+addresses to it (off on every new manager). That tells the nodes streamed from
+which addresses belong together, so the example app keeps it as an opt-in
+preference on the Sync tab and applies it to each manager it builds.
+`isStateTransitionWatchRunning()` and `isStateTransitionWatchStreaming()`
+report the watch.
+
 ## Prerequisites
 
 - JDK 17+

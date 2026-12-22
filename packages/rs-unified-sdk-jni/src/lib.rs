@@ -66,6 +66,7 @@ mod shielded_token_identity;
 mod shielded_token_pools;
 mod shielded_token_purchase;
 mod signer;
+mod subscriptions;
 mod support;
 mod sync_status;
 mod token_group_queries;
@@ -73,6 +74,7 @@ mod token_history;
 mod token_price_tiers;
 mod tokens;
 mod transactions;
+mod transition;
 mod tx_decode;
 #[cfg(feature = "test-hooks")]
 mod verdict_round_test_hook;

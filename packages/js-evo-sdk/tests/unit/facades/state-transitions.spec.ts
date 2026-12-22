@@ -28,6 +28,56 @@ describe('StateTransitionsFacade', () => {
     waitForStateTransitionResultStub = this.sinon.stub(wasmSdk, 'waitForStateTransitionResult').resolves('ok');
   });
 
+  it('should expose both opaque arrays and the Rust transaction id', () => {
+    const transaction = Uint8Array.of(97, 98, 99);
+    const witness = Uint8Array.of(5, 6);
+    const split = new wasmSDKPackage.RawStateTransition(transaction, witness);
+    const legacy = new wasmSDKPackage.RawStateTransition(transaction);
+    try {
+      expect(split.transaction).to.deep.equal(transaction);
+      expect(split.witness).to.deep.equal(witness);
+      expect(legacy.witness).to.equal(undefined);
+      expect(split.id()).to.deep.equal(legacy.id());
+      const id = Array.from(split.id(), (byte) => byte.toString(16).padStart(2, '0')).join('');
+      expect(id).to.equal('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+    } finally {
+      legacy.free();
+      split.free();
+    }
+  });
+
+  it('should forward the pair, wait policy and receipt settings to WASM', async function test() {
+    const broadcast = this.sinon.stub(wasmSdk, 'broadcastRawStateTransition').resolves();
+    const wait = this.sinon.stub(wasmSdk, 'waitForRawStateTransition').resolves();
+    const combined = this.sinon.stub(wasmSdk, 'broadcastRawStateTransitionAndWait').resolves();
+    const receipt = this.sinon.stub(wasmSdk, 'verifiedTransitionReceipt').resolves();
+    const raw = new wasmSDKPackage.RawStateTransition(Uint8Array.of(1), Uint8Array.of(2));
+    const settings = { retries: 2 };
+    try {
+      await client.stateTransitions.broadcastRawStateTransition(raw, settings);
+      await client.stateTransitions.waitForRawStateTransition(raw);
+      await client.stateTransitions.broadcastRawStateTransitionAndWait(raw, 'AffectedState', settings);
+      await client.stateTransitions.verifiedTransitionReceipt(raw, settings);
+      expect(broadcast).to.be.calledOnceWithExactly(raw, settings);
+      expect(wait).to.be.calledOnceWithExactly(raw, undefined, undefined);
+      expect(combined).to.be.calledOnceWithExactly(raw, 'AffectedState', settings);
+      expect(receipt).to.be.calledOnceWithExactly(raw, settings);
+    } finally {
+      raw.free();
+    }
+  });
+
+  it('should return the WASM identity intent directly', async function test() {
+    const intent = {} as wasmSDKPackage.IdentityTransitionIntent;
+    const sign = this.sinon.stub(wasmSdk, 'signIdentityTransition').resolves(intent);
+    const transition = {} as wasmSDKPackage.StateTransition;
+    const key = {} as wasmSDKPackage.IdentityPublicKey;
+    const signer = {} as wasmSDKPackage.IdentitySigner;
+    const result = await client.stateTransitions.signIdentityTransition(transition, key, signer, 1024n);
+    expect(sign).to.be.calledOnceWithExactly(transition, key, signer, 1024n);
+    expect(result).to.equal(intent);
+  });
+
   describe('broadcastStateTransition()', () => {
     it('should forward to broadcastStateTransition', async () => {
       const st = {} as wasmSDKPackage.StateTransition;

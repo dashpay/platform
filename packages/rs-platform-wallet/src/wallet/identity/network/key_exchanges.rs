@@ -695,8 +695,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         report: &mut KeyExchangeSyncReport,
     ) -> Result<(), PlatformWalletError> {
         let replaced: BTreeSet<Identifier> = {
-            let wm = self.core.wallet_manager.read().await;
-            let identities = &self.current_wallet_info(&wm)?.identity_manager;
+            let info = self.core.ledger().read().await?;
+            let identities = &info.identity_manager;
             readers
                 .iter()
                 .filter(|reader| {
@@ -725,8 +725,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
         let identities: Vec<(Identifier, u32, BTreeMap<u8, u64>, BookIncarnation)> = {
-            let wm = self.core.wallet_manager.read().await;
-            let info = self.current_wallet_info(&wm)?;
+            let info = self.core.ledger().read().await?;
             info.identity_manager
                 .wallet_managed_identities(&self.core.wallet_id)
                 .filter_map(|managed| {
@@ -901,8 +900,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         initiator_id: &Identifier,
         exchange_id: &[u8; 32],
     ) -> Result<bool, PlatformWalletError> {
-        let wm = self.core.wallet_manager.read().await;
-        let info = self.current_wallet_info(&wm)?;
+        let info = self.core.ledger().read().await?;
         let Some(book) = info
             .identity_manager
             .wallet_identity(&self.core.wallet_id, owner_id)
@@ -930,8 +928,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         changeset: KeyExchangeChangeSet,
         read_by: &[(Identifier, BookIncarnation)],
     ) -> Result<KeptPage, PlatformWalletError> {
-        let mut wm = self.core.wallet_manager.write().await;
-        let info = self.current_wallet_info_mut(&mut wm)?;
+        let mut info = self.core.ledger().write().await?;
         let identities = &info.identity_manager;
         let replaced: BTreeSet<Identifier> = read_by
             .iter()
@@ -1110,8 +1107,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         counterparty: &Identity,
         at_ms: TimestampMillis,
     ) -> Result<Option<StoredKeyExchange>, PlatformWalletError> {
-        let wm = self.core.wallet_manager.read().await;
-        let info = self.current_wallet_info(&wm)?;
+        let info = self.core.ledger().read().await?;
         let owner = info
             .identity_manager
             .wallet_identity(&self.core.wallet_id, owner_id)
@@ -1192,8 +1188,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
         let (identity_index, key, kept, book) = {
-            let wm = self.core.wallet_manager.read().await;
-            let info = self.current_wallet_info(&wm)?;
+            let info = self.core.ledger().read().await?;
             let owner = info
                 .identity_manager
                 .wallet_identity(&self.core.wallet_id, owner_id)
@@ -1344,8 +1339,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         owner_id: &Identifier,
         book: &BookIncarnation,
     ) -> Result<(), PlatformWalletError> {
-        let wm = self.core.wallet_manager.read().await;
-        let info = self.current_wallet_info(&wm)?;
+        let info = self.core.ledger().read().await?;
         if info
             .identity_manager
             .holds_key_exchange_book(&self.core.wallet_id, owner_id, book)
