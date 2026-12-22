@@ -27,6 +27,8 @@ pub(in crate::execution::validation::state_transition) use action_validation::do
 // Check tx reserves, for an erase it does not validate the state of, the work its refunds cause
 // for other identities, which the block's state validation bills.
 pub(in crate::execution::validation::state_transition) use action_validation::document::document_erase_transition_action::erase_refund_recipient_reservation;
+// And, for a transfer, the read of whether its recipient is an identity (protocol version 16).
+pub(in crate::execution::validation::state_transition) use action_validation::document::document_transfer_transition_action::transfer_recipient_reservation;
 // And what the block's permission decisions may bill it: the role leaves they read for the
 // actor and the totals their rules' conditions read (protocol version 16).
 pub(in crate::execution::validation::state_transition) use action_validation::document::document_permissions::permission_reservation::permission_reservation;

@@ -80,7 +80,8 @@ impl VerifyStateTransitionWasExecutedWithProofResult {
     /// transition affects at the proof's block (transition families whose
     /// proofs cannot be bound to execution: balance top-ups, credit
     /// transfers/withdrawals, address funds movements, shields, no-history
-    /// token operations) — NOT evidence that the transition executed.
+    /// token operations, document deletes from protocol version 16), NOT
+    /// evidence that the transition executed.
     #[wasm_bindgen(getter)]
     pub fn execution_proved(&self) -> bool {
         self.guarantee == StateTransitionProofGuarantee::ExecutionProved

@@ -140,6 +140,19 @@ public final class DashSdkSyncImpl: NSObject, Sendable {
         }
     }
 
+    @objc(resyncWallet:walletId:resolve:reject:)
+    public func resyncWallet(
+        _ managerId: Any?, walletId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let ids = DashSdkCalls.read(reject, { try DashSdkCalls.managerAndWallet(managerId, walletId) }) else {
+            return
+        }
+        DashSdkCalls.run(resolve, reject) {
+            try await self.entry(ids.manager).manager.resyncWallet(walletId: ids.wallet)
+            return nil
+        }
+    }
+
     @objc(addressBanInfo:resolve:reject:)
     public func addressBanInfo(_ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject) {
         guard let manager = managerOnly(managerId, reject) else { return }
@@ -342,15 +355,6 @@ public final class DashSdkSyncImpl: NSObject, Sendable {
         guard let manager = managerOnly(managerId, reject) else { return }
         DashSdkCalls.run(resolve, reject) {
             DashSdkMarshal.decimal(try self.entry(manager).manager.lastShieldedSyncUnixSeconds())
-        }
-    }
-
-    @objc(clearShielded:resolve:reject:)
-    public func clearShielded(_ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject) {
-        guard let manager = managerOnly(managerId, reject) else { return }
-        DashSdkCalls.run(resolve, reject) {
-            try self.entry(manager).manager.clearShielded()
-            return nil
         }
     }
 

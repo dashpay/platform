@@ -81,9 +81,9 @@ export class StateTransitionsFacade {
   /**
    * Broadcasts once and requires proof of execution. A transition whose proof
    * only authenticates the affected state (a merged batch, a balance transfer,
-   * an identity create from protocol version 16, among others) needs a verified
-   * success receipt alongside its state proof. After `ExecutionNotProved`,
-   * reconcile the original transition before resubmitting.
+   * an identity create or a document delete from protocol version 16, among
+   * others) needs a verified success receipt alongside its state proof. After
+   * `ExecutionNotProved`, reconcile the original transition before resubmitting.
    */
   async broadcastAndWait(
     stateTransition: wasm.StateTransition,
@@ -98,7 +98,8 @@ export class StateTransitionsFacade {
    * state the transition affects (balance top-ups, credit transfers and
    * withdrawals, address funds movements, shields, no-history token
    * operations, key limits updates, contract updates, contract moderation
-   * and fee claims, and creates and deletes of indexOnly documents).
+   * and fee claims, creates and deletes of indexOnly documents, and from
+   * protocol version 16 identity creates and deletes of any document).
    * Execution-proved outcomes are accepted too. A snapshot authenticates
    * state at the proof's block; it does not prove this transition executed.
    * The StateTransitionWaitResult preserves the guarantee, proof height,

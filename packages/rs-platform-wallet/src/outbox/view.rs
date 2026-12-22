@@ -32,6 +32,11 @@ pub enum PendingOperationKind {
         /// The identity topped up.
         identity_id: Identifier,
     },
+    /// A withdrawal of an identity's credits to a Core address.
+    IdentityCreditWithdrawal {
+        /// The identity the credits are withdrawn from.
+        identity_id: Identifier,
+    },
     /// A kind this build does not know, stored under this tag.
     Unknown {
         /// The stored tag of the kind.
@@ -114,6 +119,11 @@ impl PendingOperationInfo {
             Some(OperationKind::IdentityTopUpFromAddresses(top_up)) => {
                 PendingOperationKind::IdentityTopUpFromAddresses {
                     identity_id: top_up.identity_id,
+                }
+            }
+            Some(OperationKind::IdentityCreditWithdrawal(withdrawal)) => {
+                PendingOperationKind::IdentityCreditWithdrawal {
+                    identity_id: withdrawal.identity_id,
                 }
             }
             #[cfg(any(test, feature = "test-utils"))]

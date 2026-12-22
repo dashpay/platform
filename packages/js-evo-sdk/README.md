@@ -204,9 +204,10 @@ Only a verified receipt establishes inclusion and the execution code at its
 own block height. An absent receipt leaves merged execution unresolved.
 Strict `broadcastAndWait` and `waitForResponse` accept a result whose proof
 only authenticates the affected state (a merged snapshot, a balance transfer,
-an identity create from protocol version 16, among others) only with a verified
-receipt carrying code zero. A verified nonzero code proves a paid refusal. A V1
-transition refusal without a receipt leaves execution unresolved and raises
+an identity create or a document delete from protocol version 16, among others)
+only with a verified receipt carrying code zero. A verified nonzero code proves
+a paid refusal. A V1 transition refusal without a receipt leaves execution
+unresolved and raises
 `ExecutionNotProved`, except that `broadcastAndWait` still settles a batch's or
 a contract create's or update's refusal when a proved block shows it.
 `broadcastAndWait` returns a proved refusal as Platform's verdict only for those
@@ -872,7 +873,7 @@ contract.config.roles;
 // { editor: { $formatVersion: '0', documentType: 'editor', findBy: { identityId: '$actorId' } } }
 ```
 
-Whether an identity holds a role, or a `when` reading a total holds, is read from state, so only the platform decides an action and refuses one with code 40156 (`DocumentPermissionErrorCode.DocumentActionNotPermitted`). An identity the rules grant a replace of a document it does not own signs it with its own key, naming itself as `signerIdentityId`; the document keeps its owner, and the revision records the writer as `$editorId` (`document.editorId`). Delete, transfer and set price take the same option, and a transfer makes the recipient the owner; an erase names its signer as `identityId`. A successful write on such a type proves the state it leaves, not that this submission executed:
+Whether an identity holds a role, or a `when` reading a total holds, is read from state, so only the platform decides an action and refuses one with code 40156 (`DocumentPermissionErrorCode.DocumentActionNotPermitted`). The error's `documentActionNotPermitted` says what was refused: `action`, `documentId`, `documentTypeName`, `actorId` (the identity that signed) and `reason`, which is `'FieldsNotGranted'` when rules grant the action but none covers every property written, whoever signs, and `'NotPermitted'` when no rule grants the action at all or none that covers what is written permits the signer. It is `undefined` while the result is unconfirmed, whatever a node reported. An identity the rules grant a replace of a document it does not own signs it with its own key, naming itself as `signerIdentityId`; the document keeps its owner, and the revision records the writer as `$editorId` (`document.editorId`). Delete, transfer and set price take the same option, and a transfer makes the recipient the owner; an erase names its signer as `identityId`. A successful write on such a type proves the state it leaves, not that this submission executed:
 
 ```ts
 await sdk.documents.replace({ document: edited, identityKey: editorKey, signer: editorSigner, signerIdentityId: editorIdentityId });

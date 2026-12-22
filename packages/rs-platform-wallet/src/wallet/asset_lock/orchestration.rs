@@ -509,6 +509,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::InvitationClaimedByThisWallet { .. }
         | E::InvitationAlreadyClaimed { .. }
         | E::InvitationKeysAlreadyRegistered { .. }
+        | E::InvitationVoucherTooSmall { .. }
         | E::InvitationNotReady(..)
         | E::Persistence(..)
         | E::ContactRequestNotFound(..)
@@ -626,7 +627,6 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::TokenBurnFromPoolNotPermitted { .. }
         | E::TokenShieldedInsufficientBalance { .. }
         | E::TokenShieldedPoolSpendPending { .. }
-        | E::ShieldedOperationInProgress
         | E::MasternodeVotingKeyNotInWallet { .. }
         | E::KeyExchangeNoShieldedFunds { .. }
         | E::KeyExchangeSigningKeyMissing { .. }

@@ -341,9 +341,9 @@ unresolved without it.
 From protocol version 16 every wait uses V1, which carries a receipt when the
 node can supply one. Strict `broadcastAndWait` and `waitForResponse` accept a
 result whose proof only authenticates the affected state (a merged snapshot, a
-balance transfer, an identity create from protocol version 16, among others)
-only with a verified receipt carrying code zero. A verified nonzero code proves
-a paid refusal. A V1 transition refusal without a receipt raises
+balance transfer, an identity create or a document delete from protocol version
+16, among others) only with a verified receipt carrying code zero. A verified
+nonzero code proves a paid refusal. A V1 transition refusal without a receipt raises
 `ExecutionNotProved`, except that `broadcastAndWait` still settles a batch's or
 a contract create's or update's refusal when a proved block shows it.
 `broadcastAndWait` returns a proved refusal as Platform's verdict only for those

@@ -177,7 +177,7 @@ class AppContainer(private val context: Context) {
         org.dashfoundation.dashsdk.services.PlatformBalanceSyncService(database)
 
     /** Shielded (Orchard) sync state reflected to the UI (A-M4). */
-    val shieldedService = org.dashfoundation.dashsdk.services.ShieldedService(database)
+    val shieldedService = org.dashfoundation.dashsdk.services.ShieldedService()
 
     private var spvOverlayJob: kotlinx.coroutines.Job? = null
     private var rebindJob: kotlinx.coroutines.Job? = null
