@@ -4869,6 +4869,19 @@ extension ManagedPlatformWallet {
     /// withdrawal is 28,360,000 credits (versions 12 and 13: 1,000,000).
     /// Nothing here checks the minimum: a smaller amount is signed and
     /// broadcast, and the node refuses it.
+    ///
+    /// The withdrawal is one of the wallet's pending operations
+    /// (`PlatformWalletManager.pendingOperations(walletId:)`): Rust keeps
+    /// its signed bytes before sending them, sends the same bytes again
+    /// after a restart, and reports its outcome through
+    /// `lastResolvedPendingOperation` once it is proved. While its outcome
+    /// is not known, a second withdrawal of the same identity throws
+    /// `PlatformWalletError.pendingOperationInProgress` and nothing is
+    /// signed. `.earlierOperationExecuted` means an earlier withdrawal
+    /// turned out to have executed; calling again withdraws again. An error
+    /// whose `payment` class is `.maybeSent`, a node's own refusal
+    /// included, leaves the operation open: do not withdraw again until it
+    /// is resolved or the user gives up on it.
     public func withdrawCredits(
         identityId: Identifier,
         amount: UInt64,

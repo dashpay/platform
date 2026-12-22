@@ -276,7 +276,7 @@ impl PlatformWallet {
     ) -> (Credits, Result<DurablyApplied, ApplyError>) {
         let (kept, balance_stored) = self
             .identity()
-            .record_top_up_balance(identity_id, new_balance, metadata, lifecycle)
+            .record_proved_balance(identity_id, new_balance, metadata, lifecycle)
             .await;
         let addresses_stored = self
             .platform()

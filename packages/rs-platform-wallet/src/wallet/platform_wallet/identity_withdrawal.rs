@@ -1,0 +1,342 @@
+//! A withdrawal of an identity's credits to a Core address, sent as a pending operation: the
+//! composite a host calls, and what tells the withdrawal's own outcome and writes it.
+
+use std::future::Future;
+
+use dash_sdk::error::StaleNodeError;
+use dash_sdk::platform::documents::document_query::DocumentQuery;
+use dash_sdk::platform::identity_withdrawals::IdentityWithdrawal as IdentityWithdrawalDocument;
+use dash_sdk::platform::transition::broadcast_request::decode_submission;
+use dash_sdk::platform::{Document, Fetch};
+use dash_sdk::query_types::IdentityBalance;
+use dashcore::Address as DashAddress;
+use dpp::identity::core_script::CoreScript;
+use dpp::prelude::IdentityNonce;
+use dpp::state_transition::identity_credit_withdrawal_transition::accessors::IdentityCreditWithdrawalTransitionAccessorsV0;
+use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
+use dpp::state_transition::split_form::RawStateTransition;
+use dpp::state_transition::StateTransition;
+use dpp::system_data_contracts::withdrawals_contract;
+use dpp::system_data_contracts::withdrawals_contract::v1::document_types::withdrawal;
+use dpp::version::PlatformVersion;
+
+use super::*;
+use crate::broadcast_outcome::carries_consensus_rejection;
+use crate::outbox::kind::{ApplyError, Attribution, DurablyApplied, Evidence, IdentityWithdrawal};
+use crate::outbox::record::{OperationState, PendingOperation};
+use crate::outbox::resolve::{OutcomeSource, Resolution};
+use crate::wallet::identity::network::{
+    unconfirmed_withdrawal, withdrawal_failure, withdrawal_intent_key, SentWithdrawal,
+};
+use crate::WalletResult;
+
+impl PlatformWallet {
+    /// Withdraw `amount` credits of the identity `identity_id`, which this wallet manages, to
+    /// the Core address `to_address`, signing with `signer`.
+    ///
+    /// The withdrawal is a pending operation. Its signed bytes are stored before they are first
+    /// sent, the same bytes are what is sent again after a restart, and its record is closed
+    /// only once proved reads show what became of it and the identity's balance is stored.
+    /// While the record is open, a second withdrawal of the same identity is refused.
+    ///
+    /// # Errors
+    ///
+    /// - [`PlatformWalletError::PendingOperationInProgress`]: an earlier withdrawal of this
+    ///   identity was sent and its outcome is not known yet. Nothing was signed.
+    /// - [`PlatformWalletError::EarlierOperationExecuted`]: an earlier withdrawal of this
+    ///   identity, whose outcome the caller had not heard, turns out to have executed. Nothing
+    ///   was signed; asking again withdraws again.
+    /// - [`PlatformWalletError::PendingOperationStore`]: the record could not be written, so
+    ///   nothing was sent.
+    /// - An unconfirmed result ([`dash_sdk::Error::StateTransitionResultUnconfirmed`]): the
+    ///   withdrawal was sent and no proof shows its outcome yet. Its record stays open and the
+    ///   wallet keeps looking; the host hears of it when it is resolved.
+    /// - A node's own refusal of the transition is returned as it is. It is not proved, so the
+    ///   record stays open until proved reads settle it or the user gives up on it.
+    pub async fn withdraw_identity_credits<S>(
+        &self,
+        identity_id: &Identifier,
+        amount: u64,
+        to_address: &DashAddress,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> WalletResult<()>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+    {
+        self.withdraw_identity_credits_with(
+            self.sdk(),
+            identity_id,
+            self.identity()
+                .sign_withdrawal(identity_id, amount, to_address, signer, settings),
+            async |signed| self.identity().send_signed_withdrawal(self, signed).await,
+        )
+        .await
+    }
+
+    /// A withdrawal of `identity_id` around its two steps, neither started: `sign` (build and
+    /// sign, where the host's signer may prompt) and `send` (broadcast and result wait), with
+    /// the proved reads coming from `source`.
+    ///
+    /// Neither step runs under the lifecycle gate: `sign` may await the host, and the real
+    /// `send` and the resolution take the gate themselves. A seam so a test can script the
+    /// proved reads and the steps.
+    pub(crate) async fn withdraw_identity_credits_with<T>(
+        &self,
+        source: &impl OutcomeSource,
+        identity_id: &Identifier,
+        sign: impl Future<Output = WalletResult<T>>,
+        send: impl AsyncFnOnce(T) -> WalletResult<SentWithdrawal>,
+    ) -> WalletResult<()> {
+        let removed =
+            || PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id()));
+        if !self.core().is_current_generation().await {
+            return Err(removed());
+        }
+        // An earlier withdrawal of this identity whose outcome is not known is settled first:
+        // while it may still execute, a second one would be a second payment.
+        self.settle_earlier_operations_from(source, Some(&withdrawal_intent_key(identity_id)), &[])
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        // Nothing reached the network before `send`: an error building or signing the
+        // withdrawal is a refusal before dispatch, keeping its diagnostic.
+        let signed = sign.await.map_err(PlatformWalletError::before_dispatch)?;
+        if !self.core().is_current_generation().await {
+            return Err(removed());
+        }
+        let SentWithdrawal { operation, waited } = send(signed).await?;
+
+        // The same proved reads a restart resolves the record from. The result wait decides
+        // nothing: its proof shows the identity's balance, not that this transition executed.
+        let resolved = self.outbox().resolve(source, self, operation, None).await;
+        match resolved {
+            Ok(Resolution::Closed(OperationState::Landed { .. })) => return Ok(()),
+            Ok(Resolution::Closed(OperationState::FailedPaid { height, code })) => {
+                return Err(withdrawal_failure(waited.err().unwrap_or_else(|| {
+                    dash_sdk::Error::Generic(format!(
+                        "the withdrawal was included in block {height} with error code {code}; \
+                         its fee was paid and nothing was withdrawn"
+                    ))
+                })));
+            }
+            Ok(Resolution::Closed(OperationState::CannotLand { .. })) => {
+                return Err(withdrawal_failure(waited.err().unwrap_or_else(|| {
+                    dash_sdk::Error::Generic(
+                        "the withdrawal did not execute and no longer can".to_string(),
+                    )
+                })));
+            }
+            Ok(
+                still_open @ (Resolution::Closed(
+                    OperationState::Recorded
+                    | OperationState::Dispatched
+                    | OperationState::Unattributed { .. }
+                    | OperationState::Abandoned,
+                )
+                | Resolution::StillPossible
+                | Resolution::NotYetAttributed { .. }
+                | Resolution::NotApplied { .. }),
+            ) => {
+                tracing::debug!(%operation, ?still_open,
+                    "a withdrawal's outcome is not proved and stored yet");
+            }
+            Err(error) => {
+                tracing::warn!(%operation, %error, "a withdrawal could not be resolved yet");
+            }
+        }
+        match waited {
+            // The node answered that it executed, and the proved reads do not show it yet (a
+            // node behind the block). The record stays open and is resolved later; an error
+            // here would invite a second withdrawal.
+            Ok(proved_balance) => {
+                if let Some((balance, metadata)) = proved_balance {
+                    let lifecycle = self.core().generation_payment_guard().await;
+                    if self.core().is_current_generation().await {
+                        self.identity()
+                            .record_proved_balance(identity_id, balance, metadata, &lifecycle)
+                            .await;
+                    }
+                }
+                Ok(())
+            }
+            Err(refusal) if carries_consensus_rejection(&refusal) => {
+                Err(withdrawal_failure(refusal))
+            }
+            Err(error) => Err(unconfirmed_withdrawal(error)),
+        }
+    }
+
+    /// Whether `evidence` shows that the withdrawal the record holds executed.
+    ///
+    /// A withdrawal that executes stores a `withdrawal` document whose id comes from the
+    /// identity, the nonce and the output script ([`withdrawal_document_id`]). Once the nonce is
+    /// used, by this transition or by another on the same nonce, a proved read of that document
+    /// at or above the height the nonce was used by tells the two apart: present with the
+    /// signed amount and Core fee rate, the withdrawal executed; absent, it did not.
+    ///
+    /// The document's owner may delete it once the withdrawal reached a final status. A record
+    /// still unresolved by then would read the withdrawal as not executed. This wallet deletes
+    /// no withdrawal document, and the resume loop resolves a record long before Core
+    /// completes the payout, so this is accepted.
+    pub(crate) async fn attribute_identity_withdrawal(
+        &self,
+        withdrawal: &IdentityWithdrawal,
+        record: &PendingOperation,
+        evidence: Evidence<'_>,
+    ) -> Result<Attribution, PlatformWalletError> {
+        let consumed_by_height = match evidence {
+            Evidence::GatesConsumed { consumed_by_height } => consumed_by_height,
+            // The wait's proof shows the identity's balance, not that this transition ran, and
+            // the nonce always gives a generic answer.
+            Evidence::WaitProof { .. } | Evidence::NoGenericAnswer => {
+                return Ok(Attribution::Unknown)
+            }
+        };
+        let Some(signed) = signed_withdrawal(record) else {
+            tracing::error!(operation = %record.id,
+                "the stored bytes of a withdrawal do not decode to a withdrawal");
+            return Ok(Attribution::Unknown);
+        };
+        // Without a script Drive pays the identity's own key, which the bytes do not name.
+        let (Some(output_script), true) = (
+            signed.output_script(),
+            signed.identity_id() == withdrawal.identity_id,
+        ) else {
+            return Ok(Attribution::Unknown);
+        };
+        let document_id =
+            withdrawal_document_id(&withdrawal.identity_id, signed.nonce(), &output_script);
+        let contract = self
+            .sdk()
+            .fetch_system_data_contract(withdrawals_contract::ID)
+            .await?
+            .ok_or_else(|| {
+                dash_sdk::Error::MissingDependency(
+                    "withdrawals contract".to_string(),
+                    format!("{}", withdrawals_contract::ID),
+                )
+            })?;
+        let query = DocumentQuery::new(contract, withdrawal::NAME)
+            .map_err(dash_sdk::Error::from)?
+            .with_document_id(&document_id);
+        let (document, metadata) = Document::fetch_with_metadata(self.sdk(), query, None).await?;
+        // A node behind the block that used the nonce shows the documents from before it,
+        // which tells nothing. Asked again later.
+        if metadata.height < consumed_by_height {
+            tracing::debug!(identity = %withdrawal.identity_id, consumed_by_height,
+                proved_at = metadata.height,
+                "the withdrawal document was read before the block that used the nonce");
+            return Ok(Attribution::Unknown);
+        }
+        let Some(document) = document else {
+            return Ok(Attribution::NotLanded);
+        };
+        let stored =
+            IdentityWithdrawalDocument::try_from_document(&document, self.platform().network())?;
+        // Another withdrawal on the same nonce to the same script has the same id. Only one
+        // of the two executed, and the amounts tell which.
+        Ok(
+            if stored.amount == signed.amount()
+                && stored.core_fee_per_byte == signed.core_fee_per_byte()
+            {
+                Attribution::Landed {
+                    height: metadata.height,
+                }
+            } else {
+                Attribution::NotLanded
+            },
+        )
+    }
+
+    /// Write the outcome of the withdrawal `withdrawal` to the wallet's state.
+    ///
+    /// A withdrawal that executed has the identity's balance read again, proved, and stored.
+    /// Any other outcome changes nothing the wallet tracks from this transition.
+    pub(crate) async fn apply_identity_withdrawal_outcome(
+        &self,
+        withdrawal: &IdentityWithdrawal,
+        outcome: &OperationState,
+        lifecycle: &RwLockReadGuard<'_, ()>,
+    ) -> Result<DurablyApplied, ApplyError> {
+        match outcome {
+            OperationState::Landed { height, .. } => {
+                let handler = |error: dash_sdk::Error| {
+                    ApplyError::Handler(Box::new(PlatformWalletError::from(error)))
+                };
+                let (balance, metadata) =
+                    IdentityBalance::fetch_with_metadata(self.sdk(), withdrawal.identity_id, None)
+                        .await
+                        .map_err(handler)?;
+                let balance = balance.ok_or_else(|| {
+                    ApplyError::Handler(Box::new(PlatformWalletError::IdentityBalanceUnavailable(
+                        withdrawal.identity_id,
+                    )))
+                })?;
+                // A node behind the block the withdrawal landed in proves the balance from
+                // before it, and storing that would close the record over a stale balance.
+                if metadata.height < *height {
+                    return Err(handler(dash_sdk::Error::StaleNode(
+                        StaleNodeError::Height {
+                            expected_height: *height,
+                            received_height: metadata.height,
+                            tolerance_blocks: 0,
+                        },
+                    )));
+                }
+                let (_, stored) = self
+                    .identity()
+                    .record_proved_balance(&withdrawal.identity_id, balance, metadata, lifecycle)
+                    .await;
+                if stored {
+                    // The write answered durable itself.
+                    Ok(DurablyApplied::nothing_to_store())
+                } else {
+                    Err(ApplyError::NotStored)
+                }
+            }
+            OperationState::FailedPaid { .. }
+            | OperationState::CannotLand { .. }
+            | OperationState::Unattributed { .. }
+            | OperationState::Abandoned => Ok(DurablyApplied::nothing_to_store()),
+            // Not outcomes: nothing to write, and nothing to close.
+            OperationState::Recorded | OperationState::Dispatched => Err(ApplyError::NotStored),
+        }
+    }
+}
+
+/// The withdrawal the record's latest attempt was signed as, from its stored bytes.
+fn signed_withdrawal(record: &PendingOperation) -> Option<IdentityCreditWithdrawalTransition> {
+    let attempt = record.attempts.last()?;
+    let version = PlatformVersion::get(attempt.protocol_version).ok()?;
+    let raw = RawStateTransition {
+        transaction: attempt.bytes.clone(),
+        witness: attempt.witness.clone(),
+    };
+    match decode_submission(&raw, version).ok()? {
+        StateTransition::IdentityCreditWithdrawal(withdrawal) => Some(withdrawal),
+        _ => None,
+    }
+}
+
+/// The id of the `withdrawal` document an identity credit withdrawal stores when it executes.
+///
+/// Drive derives it in `IdentityCreditWithdrawalTransitionActionV0`, for both versions of the
+/// transition, from the nonce in big-endian bytes followed by the output script. This must
+/// stay the same derivation.
+pub(crate) fn withdrawal_document_id(
+    identity_id: &Identifier,
+    nonce: IdentityNonce,
+    output_script: &CoreScript,
+) -> Identifier {
+    let mut entropy = nonce.to_be_bytes().to_vec();
+    entropy.extend_from_slice(output_script.as_bytes());
+    Document::generate_document_id_v0(
+        &withdrawals_contract::ID,
+        identity_id,
+        withdrawal::NAME,
+        &entropy,
+    )
+}
+
+#[cfg(test)]
+mod tests;

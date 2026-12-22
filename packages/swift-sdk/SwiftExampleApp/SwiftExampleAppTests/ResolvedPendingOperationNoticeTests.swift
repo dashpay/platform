@@ -10,11 +10,14 @@ import SwiftDashSDK
 @MainActor
 final class ResolvedPendingOperationNoticeTests: XCTestCase {
 
-    private func operation(_ status: PendingOperationStatus) -> PendingOperation {
+    private func operation(
+        _ status: PendingOperationStatus,
+        kind: PendingOperationKind = .unknown(tag: 9)
+    ) -> PendingOperation {
         PendingOperation(
             id: Data(repeating: 1, count: 16),
             walletId: Data(repeating: 2, count: 32),
-            kind: .unknown(tag: 9),
+            kind: kind,
             status: status,
             isOpen: false,
             outcomeApplied: true,
@@ -32,6 +35,30 @@ final class ResolvedPendingOperationNoticeTests: XCTestCase {
             PendingOperationsView.resolvedNotice(operation(.landed(height: 77))))
         XCTAssertTrue(notice.contains("executed by block 77"), notice)
         XCTAssertTrue(notice.contains("do not send it again"), notice)
+    }
+
+    func testShouldNameAWithdrawalAndItsIdentityInItsNotice() throws {
+        let identityId = Data(repeating: 5, count: 32)
+        let withdrawal = PendingOperationKind.identityCreditWithdrawal(identityId: identityId)
+
+        let label = PendingOperationsView.kindLabel(withdrawal)
+        XCTAssertTrue(label.hasPrefix("Identity credit withdrawal"), label)
+        XCTAssertTrue(label.contains(String(identityId.toBase58String().prefix(8))), label)
+        XCTAssertNotEqual(
+            label,
+            PendingOperationsView.kindLabel(.identityTopUpFromAddresses(identityId: identityId)))
+        let notice = try XCTUnwrap(PendingOperationsView.resolvedNotice(
+            operation(.landed(height: 77), kind: withdrawal)))
+        XCTAssertTrue(notice.hasPrefix(label), notice)
+        XCTAssertTrue(notice.contains("do not send it again"), notice)
+    }
+
+    /// One text for every kind: it names what any operation may hold.
+    func testShouldWarnThatStoppingIsNotACancelWhateverTheOperationHolds() {
+        let warning = PendingOperationsView.abandonWarning
+        XCTAssertTrue(warning.contains("This is not a cancel"), warning)
+        XCTAssertTrue(warning.contains("the addresses or the identity it spends from"), warning)
+        XCTAssertTrue(warning.contains("you would pay twice"), warning)
     }
 
     func testShouldSayWhatBecameOfAnOperationThatDidNotGoThrough() throws {

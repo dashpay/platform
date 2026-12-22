@@ -98,6 +98,8 @@ pub(crate) use key_selection::{
 mod withdrawal;
 pub(crate) use withdrawal::{
     check_withdrawal_destination, select_owner_withdrawal_key, select_transfer_withdrawal_key,
+    unconfirmed as unconfirmed_withdrawal, withdrawal_failure, withdrawal_intent_key,
+    SentWithdrawal,
 };
 
 mod contact_claim;
