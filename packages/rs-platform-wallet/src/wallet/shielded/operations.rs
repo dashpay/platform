@@ -54,6 +54,7 @@ use dash_sdk::platform::transition::broadcast::{
 use dash_sdk::platform::transition::fetch_inputs_with_nonce;
 use dash_sdk::platform::transition::identity_create_from_shielded_pool::identity_create_from_shielded_pool_transition_at;
 use dash_sdk::platform::transition::outcome::{OutcomeEvidence, TransitionOutcome};
+use dash_sdk::platform::transition::put_identity::identity_from_created_keys;
 use dash_sdk::platform::{ContextProvider, Fetch};
 use dash_sdk::query_types::{IdentityBalance, IdentityNonceFetcher};
 use dpp::address_funds::{
@@ -73,7 +74,7 @@ use dpp::identity::identity_nonce::{
 };
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, IdentityV0, KeyType};
+use dpp::identity::{Identity, IdentityPublicKey, KeyType};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{AddressNonce, Identifier, IdentityNonce};
 use dpp::shielded::builder::{
@@ -93,7 +94,9 @@ use dpp::shielded::shielded_transition_archive_fee;
 use dpp::shielded::{compute_minimum_shielded_fee, compute_shielded_identity_balance_write_fee};
 use dpp::state_transition::identity_top_up_from_shielded_pool_transition::accessors::IdentityTopUpFromShieldedPoolTransitionAccessorsV0;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0;
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofResult,
+};
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::shield_transition::v0::ShieldTransitionV0;
 use dpp::state_transition::shielded_withdrawal_transition::accessors::ShieldedWithdrawalTransitionAccessorsV0;
@@ -2925,11 +2928,17 @@ async fn await_identity_create(
     };
     let reader = || Arc::new(sdk.scoped_to_address(endpoint.clone()));
 
-    let proof_result = match st
-        .wait_for_affected_state::<StateTransitionProofResult>(&reader(), None)
+    // The wait result, not only its proof result: its receipt, when the node includes one, is
+    // the evidence that this create executed
+    let wait = match st
+        .wait_for_outcome(
+            &reader(),
+            StateTransitionProofGuarantee::AffectedState,
+            None,
+        )
         .await
     {
-        Ok(result) => result,
+        Ok(wait) => wait,
         Err(wait_err) => {
             warn!(
                 derived_id = %identity_id,
@@ -2977,7 +2986,8 @@ async fn await_identity_create(
         }
     };
 
-    let identity = match proof_result {
+    let executed = wait.proved_execution();
+    let identity = match wait.outcome.into_result() {
         StateTransitionProofResult::VerifiedIdentityWithShieldedNullifiers(
             mut identity,
             _nullifiers,
@@ -2996,30 +3006,16 @@ async fn await_identity_create(
             identity
         }
         // From protocol version 16 the proof holds the keys the create names, not the
-        // identity's whole key set, and this wait does not prove that this create executed:
-        // the identity is read whole, so that a key an update added since is kept. When it
-        // cannot be read, it is built from what the proof holds: the balance, the revision
-        // and the keys the create names, which are the submitted ones.
+        // identity's whole key set. The identity takes its id from the notes, not the keys, so
+        // another holder of the same notes (another device, a restored wallet) may have created
+        // it with other keys: it is built from the keys only when the wait's receipt proves this
+        // create executed, and read whole otherwise, a read that fails leaving it unconfirmed.
         StateTransitionProofResult::VerifiedCreatedIdentityWithShieldedNullifiers(
             created,
             _nullifiers,
-        ) => match fetch_identity_with_retries(reader, created.id).await {
-            Some(identity) => identity,
-            None => {
-                warn!(
-                    derived_id = %identity_id,
-                    "IdentityCreateFromShieldedPool: the created identity could not be read \
-                     whole; keeping the balance, the revision and the keys the proof holds"
-                );
-                IdentityV0 {
-                    id: created.id,
-                    public_keys: created.loaded_public_keys,
-                    balance: created.balance.unwrap_or_default(),
-                    revision: created.revision.unwrap_or_default(),
-                }
-                .into()
-            }
-        },
+        ) => identity_from_created_keys(&reader(), created, executed)
+            .await
+            .map_err(|error| unconfirmed(error.to_string()))?,
         other => {
             warn!(
                 derived_id = %identity_id,

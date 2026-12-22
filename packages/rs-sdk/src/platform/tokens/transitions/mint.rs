@@ -4,7 +4,7 @@
 //! total supply of a token according to its configured minting rules.
 
 use crate::platform::tokens::builders::mint::TokenMintTransitionBuilder;
-use crate::platform::transition::broadcast::BroadcastStateTransition;
+use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::{Error, Sdk};
 use dpp::balances::credits::TokenAmount;
 use dpp::data_contract::group::GroupSumPower;
@@ -61,6 +61,20 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<MintResult, Error> {
+        self.token_mint_with_wait_result(mint_tokens_transition_builder, signing_key, signer)
+            .await
+            .map(|waited| waited.value)
+    }
+
+    /// [`Sdk::token_mint`] that returns its result with what the wait established: the
+    /// guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    pub async fn token_mint_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        mint_tokens_transition_builder: TokenMintTransitionBuilder,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<MintResult>, Error> {
         let platform_version = self.version();
 
         let put_settings = mint_tokens_transition_builder.settings;
@@ -69,37 +83,170 @@ impl Sdk {
             .sign(self, signing_key, signer, platform_version)
             .await?;
 
-        let proof_result = state_transition
+        state_transition
             // Whether this operation's proof binds execution depends on the token's
             // keeps-history configuration (and group usage), which the SDK cannot
             // know statically: accept the affected-state tag and treat no-history
             // results as height-pinned snapshots, not execution evidence.
-            .broadcast_and_wait_for_affected_state::<StateTransitionProofResult>(self, put_settings)
-            .await?;
+            .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
+                self,
+                put_settings,
+            )
+            .await?
+            .try_map(|proof_result| match proof_result {
+                StateTransitionProofResult::VerifiedTokenBalance(recipient_id_result, new_balance) => {
+                    Ok(MintResult::TokenBalance(recipient_id_result, new_balance))
+                }
+                StateTransitionProofResult::VerifiedTokenActionWithDocument(doc) => {
+                    // This means the token keeps minting history
+                    Ok(MintResult::HistoricalDocument(doc))
+                }
+                StateTransitionProofResult::VerifiedTokenGroupActionWithDocument(power, doc) => {
+                    // This means it's a group action with history
+                    Ok(MintResult::GroupActionWithDocument(power, doc))
+                }
+                StateTransitionProofResult::VerifiedTokenGroupActionWithTokenBalance(power, status, balance) => {
+                    // Group action without history
+                    Ok(MintResult::GroupActionWithBalance(power, status, balance))
+                }
+                _ => Err(Error::DriveProofError(
+                    drive::error::proof::ProofError::UnexpectedResultProof(
+                        "Expected VerifiedTokenBalance, VerifiedTokenActionWithDocument, VerifiedTokenGroupActionWithDocument, or VerifiedTokenGroupActionWithTokenBalance for mint transition".to_string(),
+                    ),
+                    vec![],
+                    Default::default(),
+                )),
+            })
+    }
+}
 
-        match proof_result {
-            StateTransitionProofResult::VerifiedTokenBalance(recipient_id_result, new_balance) => {
-                Ok(MintResult::TokenBalance(recipient_id_result, new_balance))
-            }
-            StateTransitionProofResult::VerifiedTokenActionWithDocument(doc) => {
-                // This means the token keeps minting history
-                Ok(MintResult::HistoricalDocument(doc))
-            }
-            StateTransitionProofResult::VerifiedTokenGroupActionWithDocument(power, doc) => {
-                // This means it's a group action with history
-                Ok(MintResult::GroupActionWithDocument(power, doc))
-            }
-            StateTransitionProofResult::VerifiedTokenGroupActionWithTokenBalance(power, status, balance) => {
-                // Group action without history
-                Ok(MintResult::GroupActionWithBalance(power, status, balance))
-            }
-            _ => Err(Error::DriveProofError(
-                drive::error::proof::ProofError::UnexpectedResultProof(
-                    "Expected VerifiedTokenBalance, VerifiedTokenActionWithDocument, VerifiedTokenGroupActionWithDocument, or VerifiedTokenGroupActionWithTokenBalance for mint transition".to_string(),
-                ),
-                vec![],
-                Default::default(),
-            )),
+#[cfg(all(test, feature = "mocks"))]
+mod wait_result_tests {
+    use super::*;
+    use crate::sdk::put_test_support::{
+        assert_answered_wait, expect_executed, verify_receipts_of_test_quorum, CountingSigner,
+    };
+    use crate::SdkBuilder;
+    use dpp::data_contract::accessors::v0::DataContractV0Getters;
+    use dpp::data_contract::DataContract;
+    use dpp::state_transition::proof_result::StateTransitionProofOutcome;
+    use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
+    use dpp::version::PlatformVersion;
+    use drive_proof_verifier::types::IdentityContractNonceFetcher;
+    use std::sync::Arc;
+
+    const MINTED: TokenAmount = 777;
+    const BALANCE_BEFORE: TokenAmount = 1_000;
+
+    fn issuer_id() -> Identifier {
+        Identifier::new([3; 32])
+    }
+
+    fn contract() -> Arc<DataContract> {
+        Arc::new(
+            load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest())
+                .expect("the contract loads"),
+        )
+    }
+
+    fn signing_key() -> IdentityPublicKey {
+        IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
+            1,
+            Some(1),
+            PlatformVersion::latest(),
+        )
+        .expect("a key")
+        .0
+    }
+
+    fn mint() -> TokenMintTransitionBuilder {
+        TokenMintTransitionBuilder::new(contract(), 0, issuer_id(), MINTED)
+    }
+
+    /// An SDK whose nonce cache is empty and whose issuer has used no nonce yet.
+    async fn sdk() -> Sdk {
+        let mut sdk = SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .expect("a mock sdk");
+        sdk.mock()
+            .expect_fetch(
+                (issuer_id(), contract().id()),
+                Some(IdentityContractNonceFetcher(0)),
+            )
+            .await
+            .expect("the nonce is expected");
+        verify_receipts_of_test_quorum(&sdk);
+        sdk
+    }
+
+    fn balance(amount: TokenAmount) -> StateTransitionProofResult {
+        StateTransitionProofResult::VerifiedTokenBalance(issuer_id(), amount)
+    }
+
+    /// An SDK whose mint is answered as a node that executed it answers, carrying the state
+    /// before the block when `with_state_before`.
+    async fn answered_mint(with_state_before: bool) -> Sdk {
+        let prepared = mint()
+            .sign(
+                &sdk().await,
+                &signing_key(),
+                &CountingSigner::default(),
+                PlatformVersion::latest(),
+            )
+            .await
+            .expect("the mint is signed");
+        let mut sdk = sdk().await;
+        expect_executed(
+            &mut sdk,
+            &prepared,
+            StateTransitionProofOutcome::affected_state(balance(BALANCE_BEFORE + MINTED)),
+            with_state_before.then(|| balance(BALANCE_BEFORE)),
+        )
+        .await;
+        sdk
+    }
+
+    fn minted_balance(result: &MintResult) -> Option<(Identifier, TokenAmount)> {
+        match result {
+            MintResult::TokenBalance(recipient, balance) => Some((*recipient, *balance)),
+            _ => None,
         }
+    }
+
+    #[tokio::test]
+    async fn should_return_the_minted_balance_with_the_state_before_its_block() {
+        let waited = answered_mint(true)
+            .await
+            .token_mint_with_wait_result(mint(), &signing_key(), &CountingSigner::default())
+            .await
+            .expect("the mint is confirmed");
+        let plain = answered_mint(true)
+            .await
+            .token_mint(mint(), &signing_key(), &CountingSigner::default())
+            .await
+            .expect("the mint is confirmed");
+
+        assert_eq!(minted_balance(&waited.value), minted_balance(&plain));
+        assert_eq!(
+            minted_balance(&waited.value),
+            Some((issuer_id(), BALANCE_BEFORE + MINTED))
+        );
+        assert_answered_wait(&waited, Some(balance(BALANCE_BEFORE)));
+    }
+
+    #[tokio::test]
+    async fn should_report_no_state_before_the_block_of_a_mint_when_the_answer_has_none() {
+        let waited = answered_mint(false)
+            .await
+            .token_mint_with_wait_result(mint(), &signing_key(), &CountingSigner::default())
+            .await
+            .expect("the mint is confirmed");
+
+        assert_eq!(
+            minted_balance(&waited.value),
+            Some((issuer_id(), BALANCE_BEFORE + MINTED))
+        );
+        assert_answered_wait(&waited, None);
     }
 }

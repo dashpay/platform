@@ -21,7 +21,7 @@ use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::signature::IdentityNotFoundError;
 use dpp::consensus::ConsensusError;
 use dpp::identity::PartialIdentity;
-use dpp::prelude::Identifier;
+use dpp::prelude::{DataContract, Identifier};
 use dpp::serialization::PlatformSerializableWithPlatformVersion;
 use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
 use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
@@ -33,14 +33,16 @@ use dpp::state_transition::proof_result::{
 };
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
-use drive_proof_verifier::block_proof::fixtures::{owner_answer, TestQuorum, CHAIN_ID};
+use drive_proof_verifier::block_proof::fixtures::{
+    owner_answer, state_proofs_around, TestQuorum, CHAIN_ID,
+};
 
 use rs_dapi_client::{CanRetry, ExecutionResponse, RequestSettings};
 
 /// The block the node reports executed the transfer.
-const HEIGHT: u64 = 42;
+pub(super) const HEIGHT: u64 = 42;
 
-fn transfer() -> StateTransition {
+pub(super) fn transfer() -> StateTransition {
     StateTransition::IdentityCreditTransfer(IdentityCreditTransferTransition::V0(
         IdentityCreditTransferTransitionV0 {
             identity_id: Identifier::from([1; 32]),
@@ -53,7 +55,7 @@ fn transfer() -> StateTransition {
     ))
 }
 
-fn sdk() -> Sdk {
+pub(super) fn sdk() -> Sdk {
     let sdk = SdkBuilder::new_mock()
         .with_version(PlatformVersion::latest())
         .build()
@@ -63,7 +65,7 @@ fn sdk() -> Sdk {
 }
 
 /// One attempt, so that a refused answer ends the wait instead of moving to another node.
-fn one_attempt(prove_state_before_block: Option<bool>) -> PutSettings {
+pub(super) fn one_attempt(prove_state_before_block: Option<bool>) -> PutSettings {
     PutSettings {
         request_settings: RequestSettings {
             retries: Some(0),
@@ -83,42 +85,57 @@ fn metadata_at(height: u64) -> ResponseMetadata {
     }
 }
 
-/// The receipt of the transfer's inclusion with `code` in block [`HEIGHT`].
-fn receipt(transition: &StateTransition, code: u32) -> TransactionReceipt {
+/// The block at [`HEIGHT`] that holds `transition` with `code`: the receipt of its inclusion,
+/// then the proofs of the state the block before it left and of the state it left, naming
+/// their blocks as an honest node's do ([`state_proofs_around`]).
+fn block_of(transition: &StateTransition, code: u32) -> (TransactionReceipt, Proof, Proof) {
     let submission = TransitionSubmission::for_legacy_wait(transition).unwrap();
     let transaction = submission.request().state_transition.clone();
     let mut block = owner_answer(HEIGHT, &[(transaction, code, vec![], 123)], &[0]);
     let tx = block.transactions.pop().unwrap();
-    TransactionReceipt {
+    let block_proof = block.proof.unwrap();
+    let (before, after) = state_proofs_around(&block_proof);
+    let receipt = TransactionReceipt {
         code,
         result_data: tx.result_data,
         gas_used: tx.gas_used,
-        block_proof: block.proof,
+        block_proof: Some(block_proof),
         transaction_proof: tx.proof,
-    }
+    };
+    (receipt, before, after)
 }
 
+/// The receipt of `transition`'s inclusion with `code` in block [`HEIGHT`].
+pub(super) fn receipt(transition: &StateTransition, code: u32) -> TransactionReceipt {
+    block_of(transition, code).0
+}
+
+/// The answer that proves `transition` executed in block [`HEIGHT`], with the state before
+/// that block when given.
 fn proved(
     transition: &StateTransition,
     state_before_block: Option<StateBeforeBlockInResponse>,
 ) -> WaitForStateTransitionResultResponseV1 {
+    let (receipt, _, after) = block_of(transition, 0);
     WaitForStateTransitionResultResponseV1 {
-        result: Some(WaitResult::Proof(Proof::default())),
+        result: Some(WaitResult::Proof(after)),
         metadata: Some(metadata_at(HEIGHT)),
         state_before_block,
-        transaction_receipt: Some(receipt(transition, 0)),
+        transaction_receipt: Some(receipt),
     }
 }
 
-fn before_at(height: u64) -> StateBeforeBlockInResponse {
+/// The state before the block that executed `transition`, its metadata saying it is of block
+/// `height`.
+fn before_at(transition: &StateTransition, height: u64) -> StateBeforeBlockInResponse {
     StateBeforeBlockInResponse {
-        proof: Some(Proof::default()),
+        proof: Some(block_of(transition, 0).1),
         metadata: Some(metadata_at(height)),
     }
 }
 
 /// Answer the wait `settings` send for `transition` with `wait`.
-async fn answer(
+pub(super) async fn answer(
     sdk: &Sdk,
     transition: &StateTransition,
     settings: Option<&PutSettings>,
@@ -170,16 +187,19 @@ async fn wait_verified_as(
             sdk,
             None,
             WaitPolicy::new(require, PlatformVersion::latest()),
-            |_request, response| async move {
+            |_request, response, inclusion, _arrival| async move {
                 let Some(WaitVersion::V1(wait)) = response.version else {
                     panic!("expected a version 1 answer")
                 };
-                // The receipt was verified on its own, before the state proofs are read
-                assert!(wait.transaction_receipt.is_none());
+                // The answer as it arrived, beside the receipt verified once before the state
+                // proofs are read
+                assert!(wait.transaction_receipt.is_some());
+                assert!(inclusion.is_some());
                 Ok(StateTransitionResultAroundBlock {
                     outcome: transfer_outcome(),
                     metadata: wait.metadata.unwrap(),
                     state_before_block: verified(),
+                    receipt: inclusion,
                 })
             },
         )
@@ -224,7 +244,7 @@ async fn should_return_each_kind_of_state_before_the_block_beside_the_state_afte
         for require in [AffectedState, ExecutionProved] {
             let sdk = sdk();
             let transition = transfer();
-            let before = carried.then(|| before_at(HEIGHT - 1));
+            let before = carried.then(|| before_at(&transition, HEIGHT - 1));
             answer(&sdk, &transition, None, proved(&transition, before)).await;
 
             let wait = wait_verified_as(&sdk, &transition, require, verified)
@@ -250,22 +270,77 @@ async fn should_return_each_kind_of_state_before_the_block_beside_the_state_afte
     }
 }
 
+/// A typed result keeps everything the wait established: the typed value comes out of the
+/// result, the state before the block and the receipt are moved across, and a result of
+/// another type fails as the plain typed wait fails.
+#[tokio::test]
+async fn should_keep_the_state_before_the_block_beside_the_typed_value() {
+    for verified in [
+        verified_before as fn() -> StateBeforeBlockVerification,
+        || StateBeforeBlockVerification::NotInResponse,
+    ] {
+        let sdk = sdk();
+        let transition = transfer();
+        answer(&sdk, &transition, None, proved(&transition, None)).await;
+        let wait = wait_verified_as(&sdk, &transition, AffectedState, verified)
+            .await
+            .expect("an ordinary wait result");
+        let receipt = wait.receipt;
+
+        let typed = wait
+            .into_typed::<(PartialIdentity, PartialIdentity)>()
+            .expect("a balance transfer");
+
+        assert_eq!(
+            StateTransitionProofResult::VerifiedBalanceTransfer(
+                typed.value.0.clone(),
+                typed.value.1.clone()
+            ),
+            transfer_outcome().into_result()
+        );
+        assert_eq!(typed.guarantee, AffectedState);
+        assert_eq!(typed.metadata.height, HEIGHT);
+        assert_eq!(typed.receipt, receipt);
+        assert!(typed.is_execution_proved());
+        assert_eq!(typed.state_before_block, verified());
+    }
+
+    let sdk = sdk();
+    let transition = transfer();
+    answer(&sdk, &transition, None, proved(&transition, None)).await;
+    let wait = wait_verified_as(&sdk, &transition, AffectedState, verified_before)
+        .await
+        .expect("an ordinary wait result");
+    let typed_error = wait
+        .into_typed::<DataContract>()
+        .expect_err("a transfer is not a contract");
+    let plain_sdk = self::sdk();
+    answer(&plain_sdk, &transition, None, proved(&transition, None)).await;
+    let plain_error = wait_verified_as(&plain_sdk, &transition, AffectedState, verified_before)
+        .await
+        .expect("an ordinary wait result")
+        .into_result::<DataContract>()
+        .expect_err("a transfer is not a contract");
+    assert_eq!(typed_error.to_string(), plain_error.to_string());
+}
+
 /// A state before the block that does not verify fails the whole wait: the state after the
 /// block is not returned on its own. Each answer here is refused by the proof verifier the
 /// wait runs before it reads either proof.
 #[tokio::test]
 async fn should_fail_the_whole_wait_when_the_state_before_the_block_does_not_verify() {
-    let mut other_chain = before_at(HEIGHT - 1);
+    let transition = transfer();
+    let mut other_chain = before_at(&transition, HEIGHT - 1);
     other_chain.metadata.as_mut().unwrap().chain_id = "another-chain".into();
-    let mut without_proof = before_at(HEIGHT - 1);
+    let mut without_proof = before_at(&transition, HEIGHT - 1);
     without_proof.proof = None;
-    let mut without_metadata = before_at(HEIGHT - 1);
+    let mut without_metadata = before_at(&transition, HEIGHT - 1);
     without_metadata.metadata = None;
     let cases = [
         // Not of the block before: the same block, two before, and a later one
-        before_at(HEIGHT),
-        before_at(HEIGHT - 2),
-        before_at(HEIGHT + 1),
+        before_at(&transition, HEIGHT),
+        before_at(&transition, HEIGHT - 2),
+        before_at(&transition, HEIGHT + 1),
         other_chain,
         without_proof,
         without_metadata,
@@ -273,12 +348,10 @@ async fn should_fail_the_whole_wait_when_the_state_before_the_block_does_not_ver
     for before in cases {
         for require in [AffectedState, ExecutionProved] {
             let sdk = sdk();
-            let transition = transfer();
             let settings = one_attempt(None);
-            let mut wait = proved(&transition, Some(before.clone()));
-            // The receipt proves the transfer is in block 42; leave it out so that only the
-            // state before the block can refuse the answer
-            wait.transaction_receipt = None;
+            // The receipt ties both proofs to the transfer's block 42, so that only the state
+            // before the block can refuse the answer
+            let wait = proved(&transition, Some(before.clone()));
             answer(&sdk, &transition, Some(&settings), wait).await;
 
             let error = transition
@@ -309,7 +382,7 @@ async fn should_fail_the_wait_when_the_pair_does_not_bracket_the_receipts_block(
     let sdk = sdk();
     let transition = transfer();
     let settings = one_attempt(None);
-    let mut wait = proved(&transition, Some(before_at(HEIGHT)));
+    let mut wait = proved(&transition, Some(before_at(&transition, HEIGHT)));
     wait.metadata = Some(metadata_at(HEIGHT + 1));
     answer(&sdk, &transition, Some(&settings), wait).await;
 
@@ -351,7 +424,7 @@ async fn should_not_ask_for_the_state_before_the_block_when_the_settings_say_not
             &sdk,
             Some(settings),
             WaitPolicy::new(AffectedState, PlatformVersion::latest()),
-            |_request, response| async move {
+            |_request, response, inclusion, _arrival| async move {
                 let metadata = match response.version {
                     Some(WaitVersion::V1(wait)) => wait.metadata.unwrap(),
                     _ => panic!("expected a version 1 answer"),
@@ -360,6 +433,7 @@ async fn should_not_ask_for_the_state_before_the_block_when_the_settings_say_not
                     outcome: transfer_outcome(),
                     metadata,
                     state_before_block: StateBeforeBlockVerification::NotInResponse,
+                    receipt: inclusion,
                 })
             },
         )
@@ -445,9 +519,11 @@ async fn should_move_to_another_node_when_a_v1_answer_reports_a_failed_proof() {
     );
 }
 
-/// A refusal that a node proves with a receipt settles a strict wait.
+/// A strict wait hands back a refusal its answer proves together with the receipt that proves
+/// it. Whether that settles the submission is its kind's to say
+/// ([`TransitionSubmission::settle_refusal`]): a credit transfer's stays unconfirmed.
 #[tokio::test]
-async fn should_settle_a_strict_wait_with_a_receipt_of_a_paid_refusal() {
+async fn should_hand_back_a_strict_refusal_with_the_receipt_that_proves_it() {
     let sdk = sdk();
     let transition = transfer();
     let settings = one_attempt(None);
@@ -482,7 +558,8 @@ async fn should_settle_a_strict_wait_with_a_receipt_of_a_paid_refusal() {
     assert_eq!(refusal.error.code, cause.code());
 }
 
-/// The error a wait is read into in [`should_settle_a_strict_wait_with_a_receipt_of_a_paid_refusal`].
+/// The error a wait is read into in
+/// [`should_hand_back_a_strict_refusal_with_the_receipt_that_proves_it`].
 #[derive(Debug)]
 enum WaitRefusalOrError {
     Refusal(WaitRefusal),

@@ -522,6 +522,7 @@ impl ProvedState {
                     ),
                     metadata: Some(self.metadata()),
                     state_before_block: None,
+                    transaction_receipt: None,
                 },
             )),
         };

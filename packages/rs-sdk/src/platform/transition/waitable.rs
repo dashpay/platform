@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use super::broadcast::{convert_proof_result, BroadcastStateTransition};
+use super::broadcast::{
+    convert_proof_result, BroadcastStateTransition, StateTransitionWaitResult, TypedWaitResult,
+};
 use super::broadcast_request::TransitionSubmission;
 use super::put_identity::identity_from_created_keys;
 use super::put_settings::PutSettings;
@@ -13,7 +15,7 @@ use dpp::fee::Credits;
 use dpp::prelude::{DataContract, Identifier, Identity};
 use dpp::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
 use dpp::state_transition::proof_result::{
-    StateTransitionProofGuarantee, StateTransitionProofOutcome, StateTransitionProofResult,
+    StateTransitionProofGuarantee, StateTransitionProofResult,
 };
 use dpp::state_transition::StateTransition;
 use dpp::state_transition::StateTransitionLike;
@@ -32,6 +34,20 @@ pub trait Waitable: Sized {
         settings: Option<PutSettings>,
     ) -> Result<Self, Error>;
 }
+
+/// [`Waitable`] that returns the object with what the wait established: the guarantee, the
+/// owner's balance, the metadata, the receipt and the state before the transition's block.
+/// The transition must have been sent in the legacy form.
+#[async_trait::async_trait]
+pub trait WaitableWithWaitResult: Waitable {
+    /// [`Waitable::wait_for_response`] that returns the object with what the wait established.
+    async fn wait_for_response_with_wait_result(
+        sdk: &Sdk,
+        state_transition: StateTransition,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Self>, Error>;
+}
+
 #[async_trait::async_trait]
 impl Waitable for DataContract {
     async fn wait_for_response(
@@ -39,6 +55,19 @@ impl Waitable for DataContract {
         state_transition: StateTransition,
         settings: Option<PutSettings>,
     ) -> Result<DataContract, Error> {
+        Self::wait_for_response_with_wait_result(sdk, state_transition, settings)
+            .await
+            .map(|waited| waited.value)
+    }
+}
+
+#[async_trait::async_trait]
+impl WaitableWithWaitResult for DataContract {
+    async fn wait_for_response_with_wait_result(
+        sdk: &Sdk,
+        state_transition: StateTransition,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<DataContract>, Error> {
         match &state_transition {
             // A contract update proof authenticates the current contract
             // body — a height-pinned snapshot — and cannot bind this
@@ -50,10 +79,14 @@ impl Waitable for DataContract {
             // still proven executed, which this wait accepts as well.
             StateTransition::DataContractUpdate(_) | StateTransition::DataContractCreate(_) => {
                 state_transition
-                    .wait_for_affected_state(sdk, settings)
+                    .wait_for_affected_state_with_wait_result(sdk, settings)
                     .await
             }
-            _ => state_transition.wait_for_response(sdk, settings).await,
+            _ => {
+                state_transition
+                    .wait_for_response_with_wait_result(sdk, settings)
+                    .await
+            }
         }
     }
 }
@@ -65,10 +98,26 @@ impl Waitable for Document {
         state_transition: StateTransition,
         settings: Option<PutSettings>,
     ) -> Result<Self, Error> {
+        Self::wait_for_response_with_wait_result(sdk, state_transition, settings)
+            .await
+            .map(|waited| waited.value)
+    }
+}
+
+#[async_trait::async_trait]
+impl WaitableWithWaitResult for Document {
+    async fn wait_for_response_with_wait_result(
+        sdk: &Sdk,
+        state_transition: StateTransition,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Self>, Error> {
         let doc_id = single_document_id(&state_transition)?;
-        let mut documents: BTreeMap<Identifier, Option<Document>> =
-            state_transition.wait_for_response(sdk, settings).await?;
-        take_document(&mut documents, doc_id)
+        state_transition
+            .wait_for_response_with_wait_result::<BTreeMap<Identifier, Option<Document>>>(
+                sdk, settings,
+            )
+            .await?
+            .try_map(|mut documents| take_document(&mut documents, doc_id))
     }
 }
 
@@ -91,9 +140,9 @@ pub async fn wait_for_document_and_owner_balance(
     state_transition: StateTransition,
     settings: Option<PutSettings>,
 ) -> Result<(Document, Option<Credits>), Error> {
-    wait_for_document_and_owner_balance_with_metadata(sdk, state_transition, settings)
+    wait_for_document_and_owner_balance_with_wait_result(sdk, state_transition, settings)
         .await
-        .map(|(document, owner_balance, _metadata)| (document, owner_balance))
+        .map(|waited| (waited.value, waited.owner_balance))
 }
 
 /// [`wait_for_document_and_owner_balance`] that also returns the verified
@@ -105,49 +154,48 @@ pub(crate) async fn wait_for_document_and_owner_balance_with_metadata(
     state_transition: StateTransition,
     settings: Option<PutSettings>,
 ) -> Result<(Document, Option<Credits>, ResponseMetadata), Error> {
+    wait_for_document_and_owner_balance_with_wait_result(sdk, state_transition, settings)
+        .await
+        .map(|waited| (waited.value, waited.owner_balance, waited.metadata))
+}
+
+/// [`wait_for_document_and_owner_balance`] that returns the document with what the wait
+/// established: the owner's balance and the metadata, as the other forms do, and the guarantee,
+/// the receipt and the state before the transition's block.
+pub async fn wait_for_document_and_owner_balance_with_wait_result(
+    sdk: &Sdk,
+    state_transition: StateTransition,
+    settings: Option<PutSettings>,
+) -> Result<TypedWaitResult<Document>, Error> {
     let doc_id = single_document_id(&state_transition)?;
     let wait = state_transition
         .wait_for_outcome(sdk, StateTransitionProofGuarantee::AffectedState, settings)
         .await?;
-    document_and_owner_balance(wait.outcome, doc_id)
-        .map(|(document, owner_balance)| (document, owner_balance, wait.metadata))
+    proved_document(wait, doc_id)
 }
 
 impl TransitionSubmission<'_> {
     /// The document this submission's verified proof holds, the proof held to
-    /// `requirement`.
-    pub(crate) async fn wait_for_document(
+    /// `requirement`, with what the wait established.
+    pub(crate) async fn wait_for_document_with_wait_result(
         &self,
         sdk: &Sdk,
         settings: Option<PutSettings>,
         requirement: StateTransitionProofGuarantee,
-    ) -> Result<Document, Error> {
-        self.wait_for_document_with_metadata(sdk, settings, requirement)
-            .await
-            .map(|(document, _, _)| document)
-    }
-
-    pub(crate) async fn wait_for_document_with_metadata(
-        &self,
-        sdk: &Sdk,
-        settings: Option<PutSettings>,
-        requirement: StateTransitionProofGuarantee,
-    ) -> Result<(Document, Option<Credits>, ResponseMetadata), Error> {
+    ) -> Result<TypedWaitResult<Document>, Error> {
         let doc_id = single_document_id(self.transition)?;
         let wait = self.wait_for_outcome(sdk, requirement, settings).await?;
-        document_and_owner_balance(wait.outcome, doc_id)
-            .map(|(document, owner_balance)| (document, owner_balance, wait.metadata))
+        proved_document(wait, doc_id)
     }
 }
 
-fn document_and_owner_balance(
-    outcome: StateTransitionProofOutcome,
+/// The document `doc_id` names out of `wait`, with the rest of what the wait established.
+fn proved_document(
+    wait: StateTransitionWaitResult,
     doc_id: Identifier,
-) -> Result<(Document, Option<Credits>), Error> {
-    let owner_balance = outcome.owner_balance();
-    let result = outcome.into_result();
-    let mut documents: BTreeMap<Identifier, Option<Document>> = convert_proof_result(result)?;
-    take_document(&mut documents, doc_id).map(|document| (document, owner_balance))
+) -> Result<TypedWaitResult<Document>, Error> {
+    wait.into_typed::<BTreeMap<Identifier, Option<Document>>>()?
+        .try_map(|mut documents| take_document(&mut documents, doc_id))
 }
 
 /// The id of the one document a batch transition modifies.
@@ -219,13 +267,17 @@ impl TransitionSubmission<'_> {
             )
             .await
         {
-            Ok(wait) => match wait.outcome.into_result() {
-                // From protocol version 16: the keys the create names, not the whole identity
-                StateTransitionProofResult::VerifiedCreatedIdentity(created) => {
-                    identity_from_created_keys(sdk, created).await
+            Ok(wait) => {
+                // A strict wait returns only a result that proves the create executed
+                let executed = wait.proved_execution();
+                match wait.outcome.into_result() {
+                    // From protocol version 16: the keys the create names, not the whole identity
+                    StateTransitionProofResult::VerifiedCreatedIdentity(created) => {
+                        identity_from_created_keys(sdk, created, executed).await
+                    }
+                    result => convert_proof_result::<Identity>(result),
                 }
-                result => convert_proof_result::<Identity>(result),
-            },
+            }
             // TODO: We need to refactor sdk Error to be able to retrieve gRPC error code and identify conflicts
             Err(Error::AlreadyExists(_)) => {
                 let identity_id = if let StateTransition::IdentityCreate(st) = self.transition {
@@ -258,15 +310,33 @@ impl Waitable for Vote {
         state_transition: StateTransition,
         settings: Option<PutSettings>,
     ) -> Result<Self, Error> {
-        state_transition.wait_for_response(sdk, settings).await
+        Self::wait_for_response_with_wait_result(sdk, state_transition, settings)
+            .await
+            .map(|waited| waited.value)
+    }
+}
+
+#[async_trait::async_trait]
+impl WaitableWithWaitResult for Vote {
+    async fn wait_for_response_with_wait_result(
+        sdk: &Sdk,
+        state_transition: StateTransition,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Self>, Error> {
+        state_transition
+            .wait_for_response_with_wait_result(sdk, settings)
+            .await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::transition::broadcast::StateBeforeBlockVerification;
     use dpp::document::DocumentV0;
-    use dpp::state_transition::proof_result::StateTransitionProofResult;
+    use dpp::state_transition::proof_result::{
+        StateTransitionProofOutcome, StateTransitionProofResult,
+    };
 
     const OWNER_BALANCE: Credits = 2_743_797_100;
 
@@ -282,14 +352,33 @@ mod tests {
         })
     }
 
-    fn proved_document(document: Option<Document>) -> StateTransitionProofResult {
+    fn proved_documents(document: Option<Document>) -> StateTransitionProofResult {
         StateTransitionProofResult::VerifiedDocuments(BTreeMap::from([(document_id(), document)]))
+    }
+
+    /// A wait that verified `outcome`, without a receipt or a state before the block.
+    fn wait_with(outcome: StateTransitionProofOutcome) -> StateTransitionWaitResult {
+        StateTransitionWaitResult {
+            outcome,
+            metadata: ResponseMetadata::default(),
+            receipt: None,
+            state_before_block: StateBeforeBlockVerification::NotInResponse,
+        }
+    }
+
+    /// The document and the owner's balance [`proved_document`] reads out of `outcome`.
+    fn document_and_owner_balance(
+        outcome: StateTransitionProofOutcome,
+        doc_id: Identifier,
+    ) -> Result<(Document, Option<Credits>), Error> {
+        proved_document(wait_with(outcome), doc_id)
+            .map(|waited| (waited.value, waited.owner_balance))
     }
 
     #[test]
     fn should_return_document_and_owner_balance_from_an_execution_proof() {
         let outcome =
-            StateTransitionProofOutcome::execution_proved(proved_document(Some(document())))
+            StateTransitionProofOutcome::execution_proved(proved_documents(Some(document())))
                 .with_owner_balance(Some(OWNER_BALANCE));
 
         let (proved, owner_balance) = document_and_owner_balance(outcome, document_id())
@@ -302,7 +391,7 @@ mod tests {
     #[test]
     fn should_return_no_owner_balance_for_a_proof_made_before_protocol_version_14() {
         let outcome =
-            StateTransitionProofOutcome::execution_proved(proved_document(Some(document())));
+            StateTransitionProofOutcome::execution_proved(proved_documents(Some(document())));
 
         let (proved, owner_balance) = document_and_owner_balance(outcome, document_id())
             .expect("a document-only proof must still give the document");
@@ -314,7 +403,7 @@ mod tests {
     #[test]
     fn should_accept_an_affected_state_outcome_with_its_owner_balance_when_not_required() {
         let outcome =
-            StateTransitionProofOutcome::affected_state(proved_document(Some(document())))
+            StateTransitionProofOutcome::affected_state(proved_documents(Some(document())))
                 .with_owner_balance(Some(OWNER_BALANCE));
 
         let (proved, owner_balance) = document_and_owner_balance(outcome, document_id())
@@ -328,7 +417,7 @@ mod tests {
     fn should_reject_an_outcome_that_does_not_prove_the_sent_document() {
         for result in [
             StateTransitionProofResult::VerifiedDocuments(BTreeMap::new()),
-            proved_document(None),
+            proved_documents(None),
         ] {
             let outcome = StateTransitionProofOutcome::execution_proved(result)
                 .with_owner_balance(Some(OWNER_BALANCE));

@@ -180,10 +180,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let (raw_docs, high_water) = self.fetch_contact_info_docs(identity_id).await?;
 
         let (identity_index, wallet_snapshot) = {
-            let wm = self.core.wallet_manager.read().await;
-            let info = self.core.registered_info(&wm).ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id))
-            })?;
+            let info = self.core.ledger().read().await?;
             let managed = info
                 .identity_manager
                 .managed_identity(identity_id)
@@ -191,10 +188,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             let Some(identity_index) = managed.identity_index else {
                 return Ok((Vec::new(), high_water));
             };
-            let wallet = wm.get_wallet(&self.core.wallet_id).ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id))
-            })?;
-            (identity_index, wallet.clone())
+            (identity_index, info.wallet().clone())
         };
 
         let mut out = Vec::new();
@@ -240,8 +234,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// alias/note/hidden onto the matching established contacts.
     pub async fn sync_contact_infos(&self) -> WalletResult<u32> {
         let (identity_ids, has_resident_keys): (Vec<Identifier>, bool) = {
-            let wm = self.core.wallet_manager.read().await;
-            let Some(info) = self.core.registered_info(&wm) else {
+            let Ok(info) = self.core.ledger().read().await else {
                 return Ok(0);
             };
             let ids = info
@@ -250,10 +243,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .values()
                 .flat_map(|inner| inner.values().map(|m| m.id()))
                 .collect();
-            let has_resident_keys = wm
-                .get_wallet(&self.core.wallet_id)
-                .map(|w| w.has_seed())
-                .unwrap_or(false);
+            let has_resident_keys = info.wallet().has_seed();
             (ids, has_resident_keys)
         };
 
@@ -277,8 +267,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             if infos.is_empty() {
                 continue;
             }
-            let mut wm = self.core.wallet_manager.write().await;
-            let Some(info) = self.core.registered_info_mut(&mut wm) else {
+            let Ok(mut info) = self.core.ledger().write().await else {
                 continue;
             };
             let Some(managed) = info.identity_manager.managed_identity_mut(&identity_id) else {
@@ -315,8 +304,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             op: PendingContactCryptoOp::ContactInfoDecrypt,
             enqueued_at_ms,
         };
-        let mut wm = self.core.wallet_manager.write().await;
-        let Some(info) = self.core.registered_info_mut(&mut wm) else {
+        let Ok(mut info) = self.core.ledger().write().await else {
             return;
         };
         let Some(managed) = info.identity_manager.managed_identity_mut(owner_id) else {
@@ -345,8 +333,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         crypto: &C,
     ) -> WalletResult<usize> {
         let identity_index = {
-            let wm = self.core.wallet_manager.read().await;
-            self.core.registered_info(&wm)
+            let state = self.core.ledger().read().await;
+            state
+                .as_deref()
+                .ok()
                 .and_then(|info| info.identity_manager.managed_identity(owner_id))
                 .and_then(|m| m.identity_index)
                 .ok_or_else(|| {
@@ -383,10 +373,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
 
         let mut applied = 0usize;
-        let mut wm = self.core.wallet_manager.write().await;
-        if let Some(managed) = self
-            .core
-            .registered_info_mut(&mut wm)
+        let mut state = self.core.ledger().write().await;
+        if let Some(managed) = state
+            .as_deref_mut()
+            .ok()
             .and_then(|info| info.identity_manager.managed_identity_mut(owner_id))
         {
             for (contact_id, data) in decoded {
@@ -444,10 +434,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let dashpay_contract = super::dashpay_contract()?;
 
         let (established_count, identity_index, root_key_id) = {
-            let mut wm = self.core.wallet_manager.write().await;
-            let info = self.core.registered_info_mut(&mut wm).ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id))
-            })?;
+            let mut info = self.core.ledger().write().await?;
             let managed = info
                 .identity_manager
                 .managed_identity_mut(identity_id)

@@ -99,7 +99,8 @@ public enum DashModelContainer {
             PersistentPrivateShieldedAddress.self,
             PersistentLockedOutpoint.self,
             PersistentDashpayPaymentAddresses.self,
-            PersistentPlatformP2pqkhAddress.self
+            PersistentPlatformP2pqkhAddress.self,
+            PersistentTransactionAccounting.self
         ]
     }
 

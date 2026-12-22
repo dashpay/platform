@@ -70,10 +70,10 @@ impl PlatformWallet {
     ) -> Result<CoreAddressPrivateKey, CoreAddressKeyError<E>> {
         let address = parse_address(address_str, self.network())?;
         let path = {
-            let manager = self.wallet_manager().blocking_read();
-            let info = manager
-                .get_wallet_info(&self.wallet_id())
-                .ok_or_else(|| self.wallet_not_found())?;
+            let info = self
+                .ledger()
+                .blocking_read()
+                .map_err(|_| self.wallet_not_found())?;
             info.core_wallet
                 .accounts
                 .all_accounts()
@@ -187,10 +187,11 @@ impl PlatformWallet {
         master_key: impl FnOnce() -> Result<ExtendedPrivKey, E>,
     ) -> Result<CoreAddressPrivateKey, CoreAddressKeyError<E>> {
         let has_resident_keys = {
-            let manager = self.wallet_manager().blocking_read();
-            let wallet = manager
-                .get_wallet(&self.wallet_id())
-                .ok_or_else(|| self.wallet_not_found())?;
+            let state = self
+                .ledger()
+                .blocking_read()
+                .map_err(|_| self.wallet_not_found())?;
+            let wallet = state.wallet();
             !wallet.is_external_signable() && !wallet.is_watch_only()
         };
         let master = if has_resident_keys {
@@ -200,23 +201,29 @@ impl PlatformWallet {
         };
 
         let result = {
-            let manager = self.wallet_manager().blocking_read();
-            manager
-                .get_wallet(&self.wallet_id())
-                .ok_or_else(|| self.wallet_not_found())
-                .and_then(|wallet| {
-                    private_key_at(path, address, wallet, master.as_ref(), self.network())
+            self.ledger()
+                .blocking_read()
+                .map_err(|_| self.wallet_not_found())
+                .and_then(|state| {
+                    private_key_at(
+                        path,
+                        address,
+                        state.wallet(),
+                        master.as_ref(),
+                        self.network(),
+                    )
                 })
         };
         Ok(result?)
     }
 
     fn bip44_account(&self) -> WalletResult<Account> {
-        let manager = self.wallet_manager().blocking_read();
-        let wallet = manager
-            .get_wallet(&self.wallet_id())
-            .ok_or_else(|| self.wallet_not_found())?;
-        wallet
+        let state = self
+            .ledger()
+            .blocking_read()
+            .map_err(|_| self.wallet_not_found())?;
+        state
+            .wallet()
             .accounts
             .standard_bip44_accounts
             .get(&ChildIndex::ZERO)
