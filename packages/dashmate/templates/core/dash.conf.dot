@@ -36,7 +36,8 @@ rpcwallet=main
 deprecatedrpc=service
 # From 24.1 on, Core prints the `warnings` of `getblockchaininfo`, `getnetworkinfo`
 # and `getmininginfo` as an array unless the string is requested here. Platform
-# cannot read the array yet. Older Core versions ignore this value.
+# cannot read the array until its pinned dashcore-rpc has dashpay/rust-dashcore#1691;
+# remove this then. Older Core versions ignore this value.
 deprecatedrpc=warnings
 rpcworkqueue=64
 rpcthreads=16
