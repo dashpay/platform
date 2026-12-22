@@ -2310,36 +2310,44 @@ async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
 
 #[tokio::test]
 async fn should_class_a_failed_spend_plan_as_never_sent() {
-    let (lock, keys) = drain_lock_fixture();
-    let (wallet, _persistence, coordinator, _dir, _signer) =
-        signed_wallet_fixture(&lock, keys).await;
-    let coordinator = Arc::new(coordinator);
-    let kind = super::note_selection::ShieldedSpendKind::Transfer;
+    use super::viewing_key_bind_tests::{
+        coordinator_at, platform_wallet_with, temp_dir, BIND_SEED,
+    };
+    use crate::test_support::persisters::RecordingPersister;
 
-    let zero = wallet
-        .shielded_plan_spend(
+    let persister =
+        RecordingPersister::new().attesting(PersistenceCapabilities::SHIELDED_FVK_RESTART);
+    let wallet = platform_wallet_with(Arc::new(persister)).await;
+    let coordinator = coordinator_at(&temp_dir("spend_plan_never_sent"));
+    let kind = super::note_selection::ShieldedSpendKind::Transfer;
+    let plan = |account, amount| {
+        wallet.shielded_plan_spend(
             &coordinator,
-            0,
+            account,
             kind,
-            super::note_selection::ShieldedSpendAmount::Exact(0),
+            super::note_selection::ShieldedSpendAmount::Exact(amount),
         )
+    };
+
+    let not_bound = plan(0, 1).await.unwrap_err();
+    assert_matches!(
+        not_bound.dispatched_source(),
+        PlatformWalletError::ShieldedNotBound
+    );
+    assert_eq!(not_bound.payment_delivery(), PaymentDelivery::NotSent);
+
+    wallet
+        .bind_shielded(&BIND_SEED, &[0], &coordinator)
         .await
-        .unwrap_err();
+        .unwrap();
+    let zero = plan(0, 0).await.unwrap_err();
     assert_matches!(
         zero.dispatched_source(),
         PlatformWalletError::ShieldedBuildError(_)
     );
     assert_eq!(zero.payment_delivery(), PaymentDelivery::NotSent);
 
-    let unbound = wallet
-        .shielded_plan_spend(
-            &coordinator,
-            9,
-            kind,
-            super::note_selection::ShieldedSpendAmount::Exact(1),
-        )
-        .await
-        .unwrap_err();
+    let unbound = plan(9, 1).await.unwrap_err();
     assert_matches!(
         unbound.dispatched_source(),
         PlatformWalletError::ShieldedKeyDerivation(_)

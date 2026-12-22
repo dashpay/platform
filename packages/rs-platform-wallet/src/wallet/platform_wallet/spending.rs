@@ -83,6 +83,7 @@ impl PlatformWallet {
         core_fee_per_byte: u32,
     ) -> WalletResult<ShieldedSpendPlan> {
         async {
+            let _admission = self.admit_shielded_payment(coordinator).await?;
             self.ensure_planning_account(account).await?;
             let address = self.withdrawal_address(to_core_address)?;
             operations::plan_withdrawal(
@@ -106,6 +107,7 @@ impl PlatformWallet {
         kind: super::super::shielded::note_selection::ShieldedSpendKind,
         amount: super::super::shielded::note_selection::ShieldedSpendAmount,
     ) -> WalletResult<super::super::shielded::note_selection::ShieldedSpendPlan> {
+        let _admission = self.admit_shielded_payment(coordinator).await?;
         self.ensure_planning_account(account).await?;
         super::super::shielded::operations::plan_spend(
             &self.core().sdk,

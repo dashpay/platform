@@ -11,8 +11,13 @@ use std::sync::{
 };
 
 use super::{
-    activity::compute_activity_id, keys::OrchardKeySet, shielded_identity_account_index,
-    store::ShieldedStore, tip_payment_tests::output_to, NetworkShieldedCoordinator, SubwalletId,
+    activity::compute_activity_id,
+    keys::OrchardKeySet,
+    note_selection::{ShieldedSpendAmount, ShieldedSpendKind},
+    shielded_identity_account_index,
+    store::ShieldedStore,
+    tip_payment_tests::output_to,
+    NetworkShieldedCoordinator, SubwalletId,
 };
 
 const SEED: [u8; 64] = [0x42; 64];
@@ -188,6 +193,27 @@ async fn assert_refused_while_the_wipe_is_pending(
     refused_for_pending_wipe(
         wallet
             .abandon_shielded_identity_debit(coordinator, 0, [0x33; 32], true)
+            .await,
+    );
+    refused_for_pending_wipe(
+        wallet
+            .shielded_plan_spend(
+                coordinator,
+                0,
+                ShieldedSpendKind::Transfer,
+                ShieldedSpendAmount::Exact(1),
+            )
+            .await,
+    );
+    refused_for_pending_wipe(
+        wallet
+            .shielded_plan_withdrawal(
+                coordinator,
+                0,
+                "not an address",
+                ShieldedSpendAmount::Exact(1),
+                1,
+            )
             .await,
     );
     assert!(coordinator.registered_subwallets().await.is_empty());
