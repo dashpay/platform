@@ -994,13 +994,15 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ///
     /// A wait ends with [`PlatformWalletError::FinalityCancelled`], which holds the lock
     /// ([`PaymentDelivery::LockHeld`](crate::PaymentDelivery::LockHeld)) and is not retryable:
-    /// the lock stays tracked and its inputs reserved, and nothing retries it. A proof the wait's
-    /// last local probe finds, or that the lock's row holds, completes the call instead; that is
-    /// best effort, as a proof can still arrive just after. The wait writes and flushes nothing,
-    /// so a host whose store buffers writes flushes it before closing it: closed without that
-    /// flush, the store can lose the row of a lock built or sent since its last flush, and a
-    /// restart then does not track the lock until a rescan finds it again.
-    /// A wait with a zero timeout still probes the wallet as before.
+    /// the lock stays tracked and its inputs reserved, and nothing retries it. A funding call
+    /// returns that error inside its own, whose payment class says whether the lock is held: a
+    /// call that failed at another step, after a submission Platform rejected for example,
+    /// reports that step's class. A proof the wait's last local probe finds, or that the lock's
+    /// row holds, completes the call instead; that is best effort, as a proof can still arrive
+    /// just after. The wait writes and flushes nothing, so a host whose store buffers writes
+    /// flushes it before closing it: closed without that flush, the store can lose the row of a
+    /// lock built or sent since its last flush, and a restart then does not track the lock until
+    /// a rescan finds it again. A wait with a zero timeout still probes the wallet as before.
     ///
     /// One-way and idempotent: every later wait of this manager ends the same way, and a resume
     /// sends nothing, a deferred retry included. Build a new manager to wait for finality again.
