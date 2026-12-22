@@ -8,9 +8,7 @@ use platform_consensus::proto::abci::{
 };
 use platform_consensus::proto::types::evidence::Sum;
 use platform_consensus::proto::types::{DuplicateVoteEvidence, Evidence, EvidenceList};
-use platform_consensus::{
-    proposal_sign_hash, Block, ChainState, Commit, ConsensusError, PartSet, Time,
-};
+use platform_consensus::{Block, ChainState, Commit, ConsensusError, PartSet, Time};
 use prost::Message;
 use sha2::{Digest, Sha256};
 
@@ -73,17 +71,11 @@ impl<'a> Environment<'a> {
         }
         let member = self.scenario.validator?;
         let quorum = self.scenario.world.quorum_of(&self.chain.validators)?;
-        let set = &quorum.set;
         match request {
             SignRequest::Proposal(proposal) => {
-                let sign_hash = proposal_sign_hash(
-                    &self.chain.chain_id,
-                    set.quorum_type,
-                    &set.quorum_hash,
-                    proposal,
-                );
+                let item = proposal.sign_item(&self.chain.chain_id);
                 Some(Signatures {
-                    signature: quorum.sign(&member, &sign_hash)?,
+                    signature: quorum.sign(&member, &item)?,
                     extensions: Vec::new(),
                 })
             }

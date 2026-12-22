@@ -394,6 +394,7 @@ COPY --parents \
     packages/rs-platform-versioning \
     packages/rs-platform-value-convertible \
     packages/rs-platform-consensus \
+    packages/rs-platform-consensus-safety \
     packages/rs-platform-consensus-sim \
     packages/rs-platform-wallet-ffi \
     packages/rs-drive-abci \
@@ -533,6 +534,7 @@ COPY --parents \
     packages/rs-platform-versioning \
     packages/rs-platform-value-convertible \
     packages/rs-platform-consensus \
+    packages/rs-platform-consensus-safety \
     packages/rs-platform-consensus-sim \
     packages/rs-platform-wallet-ffi \
     packages/rs-drive-abci \
@@ -710,6 +712,7 @@ COPY --parents \
     packages/rs-platform-versioning \
     packages/rs-platform-value-convertible \
     packages/rs-platform-consensus \
+    packages/rs-platform-consensus-safety \
     packages/rs-platform-consensus-sim \
     packages/rs-platform-wallet-ffi \
     packages/rs-unified-sdk-ffi \
@@ -985,6 +988,7 @@ COPY --parents \
     packages/rs-platform-versioning \
     packages/rs-platform-value-convertible \
     packages/rs-platform-consensus \
+    packages/rs-platform-consensus-safety \
     packages/rs-platform-consensus-sim \
     packages/rs-platform-wallet-ffi \
     packages/rs-drive-abci \

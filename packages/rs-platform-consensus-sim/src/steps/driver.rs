@@ -65,22 +65,25 @@ pub struct StepResult {
 }
 
 impl StepResult {
-    /// A digest of the result. All halts have the same one, as each side has its own words for
-    /// them and what came before is lost.
+    /// A digest of the result. Of a step that halted only the requests count: what else it did is
+    /// lost, and each side has its own words for the halt.
     pub fn digest(&self) -> String {
-        if !self.halt.is_empty() {
-            return "halt".to_string();
-        }
         let mut hasher = Sha256::new();
-        let groups = self
-            .outputs
-            .iter()
-            .flat_map(|(group, lines)| std::iter::once(group).chain(lines));
-        for line in self.requests.iter().chain(groups).chain(&self.state) {
+        let mut add = |line: &str| {
             hasher.update(line);
             hasher.update("\n");
+        };
+        self.requests.iter().for_each(|line| add(line));
+        if self.halt.is_empty() {
+            for (group, lines) in &self.outputs {
+                add(group);
+                lines.iter().for_each(|line| add(line));
+            }
+            self.state.iter().for_each(|line| add(line));
+        } else {
+            add("halt");
         }
-        hex::encode(&hasher.finalize()[..4])
+        hex::encode(&hasher.finalize()[..6])
     }
 }
 
@@ -186,6 +189,15 @@ impl StepInput {
                 height: *height,
                 ..step
             },
+        }
+    }
+
+    /// Bytes to read as a message, without handling it.
+    pub fn decode(message: &[u8]) -> Self {
+        Self {
+            kind: "decode",
+            message: hex::encode(message),
+            ..Default::default()
         }
     }
 

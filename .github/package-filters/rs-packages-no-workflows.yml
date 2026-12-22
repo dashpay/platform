@@ -168,6 +168,10 @@ rs-dapi-client: &dapi_client
 platform-consensus: &platform_consensus
   - packages/rs-platform-consensus/**
 
+platform-consensus-safety: &platform_consensus_safety
+  - packages/rs-platform-consensus-safety/**
+  - *platform_consensus
+
 platform-consensus-sim:
   - packages/rs-platform-consensus-sim/**
   - *platform_consensus

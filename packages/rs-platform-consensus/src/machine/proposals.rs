@@ -79,12 +79,9 @@ impl Machine {
                 None => Err(refused("its proposer's key is unknown")),
             };
         };
-        let sign_hash = crate::proposal_sign_hash(
-            &chain.chain_id,
-            chain.validators.quorum_type,
-            &chain.validators.quorum_hash,
-            proposal,
-        );
+        let sign_hash = chain
+            .validators
+            .sign_hash(&proposal.sign_item(&chain.chain_id));
         if !self.bls.verify(public_key, &sign_hash, &proposal.signature) {
             return Err(ConsensusError::Signature("proposal").into());
         }

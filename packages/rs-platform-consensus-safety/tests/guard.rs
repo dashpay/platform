@@ -1,0 +1,365 @@
+//! What the guard signs, refuses and remembers.
+
+use std::cell::RefCell;
+use std::io;
+use std::rc::Rc;
+
+use platform_consensus::machine::SignRequest;
+use platform_consensus::{
+    BlockId, Bls, PartSetHeader, Proposal, QuorumKey, Time, Vote, VoteType, SECOND,
+};
+use platform_consensus_safety::{
+    FileRecord, Guard, GuardError, Quorum, QuorumSigner, Record, RecordStore, Refusal, SignerError,
+    SigningRequest,
+};
+
+const VALIDATOR: [u8; 32] = [9; 32];
+const PRECISION: i64 = SECOND / 2;
+
+/// Signs everything, as Dash Core does, and remembers it.
+#[derive(Clone)]
+struct Signer {
+    key: QuorumKey,
+    signed: Rc<RefCell<Vec<[u8; 32]>>>,
+}
+
+impl QuorumSigner for Signer {
+    fn sign(&mut self, request: &SigningRequest, _: i64) -> Result<Vec<u8>, SignerError> {
+        self.signed.borrow_mut().push(request.sign_hash());
+        Ok(self.key.sign(&request.sign_hash()).to_vec())
+    }
+}
+
+/// A record in memory that outlives its guard.
+#[derive(Clone, Default)]
+struct Memory(Rc<RefCell<Option<Record>>>);
+
+impl RecordStore for Memory {
+    fn load(&mut self) -> io::Result<Option<Record>> {
+        Ok(self.0.borrow().clone())
+    }
+
+    fn save(&mut self, record: &Record) -> io::Result<()> {
+        *self.0.borrow_mut() = Some(record.clone());
+        Ok(())
+    }
+}
+
+struct Bench {
+    store: Memory,
+    signer: Signer,
+    quorum: Quorum,
+    guard: Guard<Memory, Signer>,
+}
+
+fn block(byte: u8) -> BlockId {
+    BlockId {
+        hash: vec![byte; 32],
+        part_set_header: PartSetHeader {
+            total: 1,
+            hash: vec![byte; 32],
+        },
+        state_id: vec![byte; 32],
+    }
+}
+
+impl Bench {
+    fn new() -> Self {
+        let mut bench = Self::without_record();
+        bench.guard.start_new_chain(1, 0).unwrap();
+        bench
+    }
+
+    fn without_record() -> Self {
+        let key = QuorumKey::from_seed(&[1; 32]).unwrap();
+        let quorum = Quorum {
+            chain_id: "chain".to_string(),
+            quorum_type: 106,
+            quorum_hash: [3; 32],
+            public_key: key.public_key().to_vec(),
+        };
+        let signer = Signer {
+            key,
+            signed: Rc::default(),
+        };
+        let store = Memory::default();
+        let guard =
+            Guard::open(store.clone(), signer.clone(), "chain", VALIDATOR, Time(0)).unwrap();
+        Self {
+            store,
+            signer,
+            quorum,
+            guard,
+        }
+    }
+
+    fn restart(&mut self) {
+        self.guard = Guard::open(
+            self.store.clone(),
+            self.signer.clone(),
+            "chain",
+            VALIDATOR,
+            Time(0),
+        )
+        .unwrap();
+    }
+
+    fn vote(
+        &mut self,
+        vote_type: VoteType,
+        (height, round): (i64, i32),
+        block_id: BlockId,
+        lock: Option<(i32, &BlockId)>,
+        pol_round: i32,
+    ) -> Result<(), Refusal> {
+        let vote = vote(vote_type, (height, round), block_id);
+        let request = SignRequest::Vote {
+            vote: &vote,
+            lock,
+            pol_round,
+        };
+        self.guard
+            .sign(&Bls, &self.quorum, request, SECOND)
+            .unwrap()
+            .map(|_| ())
+    }
+
+    fn prevote(&mut self, at: (i64, i32), block_id: BlockId) -> Result<(), Refusal> {
+        self.vote(VoteType::Prevote, at, block_id, None, -1)
+    }
+
+    fn precommit(&mut self, at: (i64, i32), block_id: BlockId) -> Result<(), Refusal> {
+        let lock = block_id.clone();
+        self.vote(VoteType::Precommit, at, block_id, Some((at.1, &lock)), -1)
+    }
+}
+
+fn vote(vote_type: VoteType, (height, round): (i64, i32), block_id: BlockId) -> Vote {
+    Vote {
+        vote_type,
+        height,
+        round,
+        block_id,
+        pro_tx_hash: VALIDATOR,
+        index: 0,
+        signature: Vec::new(),
+        extensions: Vec::new(),
+    }
+}
+
+#[test]
+fn should_sign_each_step_once() {
+    let mut bench = Bench::new();
+    bench.prevote((1, 0), block(1)).unwrap();
+    bench.prevote((1, 0), block(1)).unwrap();
+    assert!(matches!(
+        bench.prevote((1, 0), block(2)),
+        Err(Refusal::Conflict(_))
+    ));
+    assert!(matches!(
+        bench.prevote((1, 0), BlockId::default()),
+        Err(Refusal::Conflict(_))
+    ));
+    bench.precommit((1, 0), block(1)).unwrap();
+    assert!(matches!(
+        bench.prevote((1, 0), block(1)),
+        Err(Refusal::Past { .. })
+    ));
+    assert_eq!(bench.signer.signed.borrow().len(), 3);
+}
+
+#[test]
+fn should_remember_across_restarts() {
+    let mut bench = Bench::new();
+    bench.precommit((5, 2), block(1)).unwrap();
+    bench.restart();
+    assert!(matches!(
+        bench.precommit((5, 2), BlockId::default()),
+        Err(Refusal::Conflict(_))
+    ));
+    assert!(matches!(
+        bench.prevote((5, 1), block(1)),
+        Err(Refusal::Past { .. })
+    ));
+    bench.precommit((5, 2), block(1)).unwrap();
+}
+
+#[test]
+fn should_keep_a_lock_until_newer_prevotes_or_the_next_height() {
+    let mut bench = Bench::new();
+    bench.precommit((1, 2), block(1)).unwrap();
+    bench.restart();
+    bench.prevote((1, 3), block(1)).unwrap();
+    let mut other =
+        |pol_round, round| bench.vote(VoteType::Prevote, (1, round), block(2), None, pol_round);
+    assert!(matches!(other(-1, 4), Err(Refusal::Lock(_))));
+    assert!(matches!(other(1, 4), Err(Refusal::Lock(_))));
+    assert!(matches!(other(4, 4), Err(Refusal::Lock(_))));
+    other(2, 4).unwrap();
+    bench.prevote((1, 5), BlockId::default()).unwrap();
+    bench.prevote((2, 0), block(3)).unwrap();
+}
+
+#[test]
+fn should_precommit_only_the_block_it_is_locked_on() {
+    let mut bench = Bench::new();
+    let (first, second) = (block(1), block(2));
+    let mut precommit = |lock| bench.vote(VoteType::Precommit, (1, 1), first.clone(), lock, -1);
+    assert!(matches!(precommit(None), Err(Refusal::Lock(_))));
+    assert!(matches!(
+        precommit(Some((0, &first))),
+        Err(Refusal::Lock(_))
+    ));
+    assert!(matches!(
+        precommit(Some((1, &second))),
+        Err(Refusal::Lock(_))
+    ));
+    precommit(Some((1, &first))).unwrap();
+}
+
+#[test]
+fn should_treat_other_extensions_as_another_vote() {
+    let mut bench = Bench::new();
+    let mut vote = vote(VoteType::Precommit, (1, 0), block(1));
+    let lock = block(1);
+    let mut sign = |vote: &Vote| {
+        let request = SignRequest::Vote {
+            vote,
+            lock: Some((0, &lock)),
+            pol_round: -1,
+        };
+        bench
+            .guard
+            .sign(&Bls, &bench.quorum, request, SECOND)
+            .unwrap()
+    };
+    vote.extensions = vec![platform_consensus::proto::types::VoteExtension {
+        r#type: 1,
+        extension: vec![1],
+        ..Default::default()
+    }];
+    assert_eq!(sign(&vote).unwrap().extensions.len(), 1);
+    vote.extensions[0].extension = vec![2];
+    assert!(matches!(sign(&vote), Err(Refusal::Conflict(_))));
+}
+
+#[test]
+fn should_sign_one_proposal_a_round() {
+    let mut bench = Bench::new();
+    let mut proposal = Proposal {
+        height: 1,
+        round: 0,
+        pol_round: -1,
+        block_id: block(1),
+        timestamp: Time(5),
+        signature: Vec::new(),
+        core_chain_locked_height: 0,
+        core_chain_lock_update: None,
+    };
+    let mut sign = |proposal: &Proposal| {
+        bench
+            .guard
+            .sign(&Bls, &bench.quorum, SignRequest::Proposal(proposal), SECOND)
+            .unwrap()
+    };
+    sign(&proposal).unwrap();
+    proposal.timestamp = Time(6);
+    assert!(matches!(sign(&proposal), Err(Refusal::Conflict(_))));
+}
+
+#[test]
+fn should_wait_for_two_later_blocks_without_a_record() {
+    let mut bench = Bench::without_record();
+    assert!(matches!(
+        bench.prevote((7, 0), block(1)),
+        Err(Refusal::NotYet { height: 7 })
+    ));
+    let mut follow = |height, seconds: i64| {
+        let time = Time(0).plus(seconds * SECOND);
+        bench.guard.follow_commit(height, time, PRECISION, time);
+    };
+    follow(7, 1);
+    follow(8, 2);
+    // A gap and an earlier time each start the count over.
+    follow(10, 3);
+    follow(11, 1);
+    follow(12, 4);
+    follow(13, 5);
+    assert!(matches!(
+        bench.prevote((13, 0), block(1)),
+        Err(Refusal::NotYet { .. })
+    ));
+    bench.prevote((14, 0), block(1)).unwrap();
+}
+
+#[test]
+fn should_not_trust_a_clock_that_is_behind_the_chain() {
+    let mut bench = Bench::without_record();
+    let mut follow = |height, seconds: i64, clock: i64| {
+        bench.guard.follow_commit(
+            height,
+            Time(0).plus(seconds * SECOND),
+            PRECISION,
+            Time(0).plus(clock * SECOND),
+        );
+    };
+    follow(1, 100, 1);
+    follow(2, 101, 2);
+    follow(3, 101, 102);
+    follow(4, 102, 103);
+    assert!(matches!(
+        bench.prevote((5, 0), block(1)),
+        Err(Refusal::NotYet { .. })
+    ));
+}
+
+#[test]
+fn should_stop_for_good_when_another_process_votes() {
+    let mut bench = Bench::new();
+    bench.prevote((1, 0), block(1)).unwrap();
+    let quorum = bench.quorum.clone();
+    let own = vote(VoteType::Prevote, (1, 0), block(1));
+    bench.guard.follow_own_vote(&quorum, &own).unwrap();
+    bench.precommit((1, 0), block(1)).unwrap();
+    let foreign = vote(VoteType::Prevote, (1, 1), block(1));
+    bench.guard.follow_own_vote(&quorum, &foreign).unwrap();
+    bench.restart();
+    assert!(matches!(
+        bench.prevote((2, 0), block(1)),
+        Err(Refusal::Stopped(_))
+    ));
+}
+
+#[test]
+fn should_refuse_a_record_for_a_chain_that_is_not_new() {
+    let mut bench = Bench::without_record();
+    assert!(matches!(
+        bench.guard.start_new_chain(1, 12),
+        Err(GuardError::NotNew)
+    ));
+}
+
+#[test]
+fn should_keep_its_record_in_a_file_only_one_process_has() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("signing.json");
+    let mut file = FileRecord::open(&path).unwrap();
+    assert!(FileRecord::open(&path).is_err());
+    assert_eq!(file.load().unwrap(), None);
+
+    let mut bench = Bench::new();
+    bench.precommit((3, 1), block(1)).unwrap();
+    let record = bench.guard.record().unwrap().clone();
+    file.save(&record).unwrap();
+    drop(file);
+    assert_eq!(
+        FileRecord::open(&path).unwrap().load().unwrap(),
+        Some(record)
+    );
+
+    let damaged = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("\"height\": 3", "\"height\": 2");
+    std::fs::write(&path, damaged).unwrap();
+    assert!(FileRecord::open(&path).unwrap().load().is_err());
+}

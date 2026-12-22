@@ -1,0 +1,518 @@
+use std::io;
+
+use platform_consensus::machine::{SignRequest, Signatures};
+use platform_consensus::{
+    BlockId, ConsensusError, Proposal, ProposerHeartbeat, RoundSkipVote, SignItem, SignatureScheme,
+    Time, Vote, VoteType,
+};
+use sha2::{Digest, Sha256};
+
+use crate::record::{Lock, Position, Record, RecordStep, RecordStore};
+
+/// The committed blocks in a row that must carry times after an earlier signer stopped.
+const LATER_BLOCKS: u8 = 2;
+
+/// The quorum a validator signs in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Quorum {
+    /// The chain.
+    pub chain_id: String,
+    /// The quorum's type, a Dash Core `LLMQType`.
+    pub quorum_type: u8,
+    /// The quorum, as Dash Core prints its hash.
+    pub quorum_hash: [u8; 32],
+    /// This validator's share of the quorum's public key.
+    pub public_key: Vec<u8>,
+}
+
+/// A request to Dash Core. Only this crate can make one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SigningRequest {
+    quorum_type: u8,
+    quorum_hash: [u8; 32],
+    item: SignItem,
+}
+
+impl SigningRequest {
+    /// The quorum's type.
+    pub fn quorum_type(&self) -> u8 {
+        self.quorum_type
+    }
+
+    /// The quorum, as Dash Core prints its hash.
+    pub fn quorum_hash(&self) -> &[u8; 32] {
+        &self.quorum_hash
+    }
+
+    /// The request ID and the message hash.
+    pub fn item(&self) -> &SignItem {
+        &self.item
+    }
+
+    /// The hash that is signed.
+    pub fn sign_hash(&self) -> [u8; 32] {
+        self.item.hash(self.quorum_type, &self.quorum_hash)
+    }
+}
+
+/// Why a signer gave no signature.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SignerError {
+    /// The signer cannot be reached, is too slow, or answers with an error.
+    #[error("no signature: {0}")]
+    Failed(String),
+    /// The signer does not know this kind of request.
+    #[error("the signer cannot sign this")]
+    Unsupported,
+}
+
+/// Holds the validator's key, as Dash Core does.
+pub trait QuorumSigner {
+    /// Signs a request within `timeout` nanoseconds.
+    fn sign(&mut self, request: &SigningRequest, timeout: i64) -> Result<Vec<u8>, SignerError>;
+}
+
+/// Why the guard asks for no signature. The round goes on without one.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Refusal {
+    /// An earlier signer for this validator may have signed for this height.
+    #[error("height {height} may already have been signed for")]
+    NotYet { height: i64 },
+    /// Another process signs for this validator.
+    #[error("another process signs for this validator: {0}")]
+    Stopped(String),
+    /// The guard signed for a later position.
+    #[error("{asked:?} comes before {signed:?}, which is signed")]
+    Past { asked: Position, signed: Position },
+    /// The guard signed something else at this position.
+    #[error("something else is signed at {0:?}")]
+    Conflict(Position),
+    /// The vote breaks the validator's lock.
+    #[error("the vote breaks the lock: {0}")]
+    Lock(&'static str),
+    /// The request is not one a validator should make.
+    #[error("{0}")]
+    Invalid(String),
+    /// The signer gave no signature, or one that does not verify.
+    #[error(transparent)]
+    Signer(#[from] SignerError),
+}
+
+impl From<ConsensusError> for Refusal {
+    fn from(error: ConsensusError) -> Self {
+        Self::Invalid(error.to_string())
+    }
+}
+
+/// The guard cannot keep its record, so the process must stop.
+#[derive(Debug, thiserror::Error)]
+pub enum GuardError {
+    /// The record cannot be read or written.
+    #[error("the signing record: {0}")]
+    Io(#[from] io::Error),
+    /// The record belongs to another chain or validator.
+    #[error("the signing record belongs to another chain or validator")]
+    WrongRecord,
+    /// A record is only made for the first height of a chain that has none.
+    #[error("a new signing record needs a new chain")]
+    NotNew,
+}
+
+/// How the guard knows that nobody else signs for the heights to come.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Permission {
+    /// It has a record of its own.
+    Recorded(Box<Record>),
+    /// It has none, and waits for blocks from after the time any earlier signer stopped.
+    Waiting {
+        /// No other signer ran after this time.
+        since: Time,
+        /// The last committed height that was seen, and how many blocks up to it are later.
+        seen: Option<(i64, u8)>,
+        /// The first height it may sign for.
+        from: Option<i64>,
+    },
+}
+
+/// Decides what a validator signs, and records it before it does.
+pub struct Guard<R, S> {
+    store: R,
+    signer: S,
+    chain_id: String,
+    pro_tx_hash: [u8; 32],
+    permission: Permission,
+}
+
+impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
+    /// A guard for a validator that signs from `now` on. Any other signer for the same validator
+    /// must have stopped, and a record is only good when no other signer ran since it was
+    /// written: delete it before coming back from Tenderdash.
+    pub fn open(
+        mut store: R,
+        signer: S,
+        chain_id: &str,
+        pro_tx_hash: [u8; 32],
+        now: Time,
+    ) -> Result<Self, GuardError> {
+        let permission = match store.load()? {
+            Some(record) if record.chain_id != chain_id || record.pro_tx_hash != pro_tx_hash => {
+                return Err(GuardError::WrongRecord)
+            }
+            Some(record) => Permission::Recorded(Box::new(record)),
+            None => Permission::Waiting {
+                since: now,
+                seen: None,
+                from: None,
+            },
+        };
+        Ok(Self {
+            store,
+            signer,
+            chain_id: chain_id.to_string(),
+            pro_tx_hash,
+            permission,
+        })
+    }
+
+    /// Makes the record of a validator that signs for a new chain from its first height. An
+    /// operator has to ask for this: on a chain that is not new it lets a validator sign twice.
+    pub fn start_new_chain(
+        &mut self,
+        initial_height: i64,
+        last_height: i64,
+    ) -> Result<(), GuardError> {
+        if last_height != 0 || matches!(self.permission, Permission::Recorded(_)) {
+            return Err(GuardError::NotNew);
+        }
+        let record = Record {
+            chain_id: self.chain_id.clone(),
+            pro_tx_hash: self.pro_tx_hash,
+            position: Position {
+                height: initial_height,
+                round: 0,
+                step: RecordStep::Start,
+            },
+            digest: [0; 32],
+            lock: None,
+            stopped: None,
+        };
+        self.keep(record)
+    }
+
+    /// The record, once there is one.
+    pub fn record(&self) -> Option<&Record> {
+        match &self.permission {
+            Permission::Recorded(record) => Some(record),
+            Permission::Waiting { .. } => None,
+        }
+    }
+
+    fn keep(&mut self, record: Record) -> Result<(), GuardError> {
+        self.store.save(&record)?;
+        self.permission = Permission::Recorded(Box::new(record));
+        Ok(())
+    }
+
+    /// Tells the guard of a committed block, with the time in its header and the precision in
+    /// force at its height. Without a record this is what lets it sign one day.
+    ///
+    /// A block's time is taken from its proposer's clock, which others check. Two blocks in a row
+    /// with times clearly after `since` show that the heights after them began when no other
+    /// signer ran.
+    pub fn follow_commit(&mut self, height: i64, time: Time, precision: i64, now: Time) {
+        let Permission::Waiting { since, seen, from } = &mut self.permission else {
+            return;
+        };
+        if from.is_some() || seen.is_some_and(|(last, _)| height <= last) {
+            return;
+        }
+        if time > now.plus(precision) {
+            // This node's clock is behind, and so may `since` be.
+            *since = (*since).max(time);
+            *seen = Some((height, 0));
+            return;
+        }
+        let margin = precision;
+        let is_later = time > since.plus(precision).plus(margin);
+        let in_row = match *seen {
+            Some((last, count)) if last + 1 == height => count,
+            _ => 0,
+        };
+        let count = if is_later { in_row + 1 } else { 0 };
+        *seen = Some((height, count));
+        if count >= LATER_BLOCKS {
+            *from = Some(height + 1);
+        }
+    }
+
+    /// Tells the guard of a valid vote of this validator that came from the network. One the
+    /// guard did not ask for shows that another process signs for the validator, and the guard
+    /// signs nothing after that.
+    pub fn follow_own_vote(&mut self, quorum: &Quorum, vote: &Vote) -> Result<(), GuardError> {
+        if vote.pro_tx_hash != self.pro_tx_hash {
+            return Ok(());
+        }
+        let position = position_of(vote);
+        let foreign = match &self.permission {
+            Permission::Recorded(record) => {
+                position > record.position
+                    || (position == record.position
+                        && vote_digest(quorum, vote).is_ok_and(|digest| digest != record.digest))
+            }
+            Permission::Waiting { from, .. } => from.is_some_and(|from| vote.height >= from),
+        };
+        if !foreign {
+            return Ok(());
+        }
+        let reason = format!("a vote at {position:?} is not from here");
+        let record = match &self.permission {
+            Permission::Recorded(record) => Record {
+                stopped: Some(record.stopped.clone().unwrap_or(reason)),
+                ..Record::clone(record)
+            },
+            Permission::Waiting { .. } => Record {
+                chain_id: self.chain_id.clone(),
+                pro_tx_hash: self.pro_tx_hash,
+                position,
+                digest: [0; 32],
+                lock: None,
+                stopped: Some(reason),
+            },
+        };
+        self.keep(record)
+    }
+
+    /// Signs what the state machine asks for, or says why not.
+    pub fn sign(
+        &mut self,
+        bls: &dyn SignatureScheme,
+        quorum: &Quorum,
+        request: SignRequest<'_>,
+        timeout: i64,
+    ) -> Result<Result<Signatures, Refusal>, GuardError> {
+        let plan = match request {
+            SignRequest::Proposal(proposal) => self.plan_proposal(quorum, proposal),
+            SignRequest::Vote {
+                vote,
+                lock,
+                pol_round,
+            } => self.plan_vote(quorum, vote, lock, pol_round),
+        };
+        let (record, requests) = match plan {
+            Ok(plan) => plan,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        // The record goes first. A signature that then fails can be asked for again, as the same
+        // request gives the same signature.
+        if self.record() != Some(&record) {
+            self.keep(record)?;
+        }
+        Ok(self.ask(bls, quorum, &requests, timeout))
+    }
+
+    fn ask(
+        &mut self,
+        bls: &dyn SignatureScheme,
+        quorum: &Quorum,
+        requests: &[SigningRequest],
+        timeout: i64,
+    ) -> Result<Signatures, Refusal> {
+        let mut signatures = Vec::with_capacity(requests.len());
+        for request in requests {
+            signatures.push(sign(&mut self.signer, bls, quorum, request, timeout)?);
+        }
+        let signature = signatures.remove(0);
+        Ok(Signatures {
+            signature,
+            extensions: signatures,
+        })
+    }
+
+    fn plan_proposal(
+        &self,
+        quorum: &Quorum,
+        proposal: &Proposal,
+    ) -> Result<(Record, Vec<SigningRequest>), Refusal> {
+        if !proposal.block_id.is_complete() {
+            return Err(Refusal::Invalid("a proposal without a block".to_string()));
+        }
+        let position = Position {
+            height: proposal.height,
+            round: proposal.round,
+            step: RecordStep::Proposal,
+        };
+        let requests = vec![quorum.request(proposal.sign_item(&quorum.chain_id))];
+        self.check(quorum, position, digest(&requests), requests)
+    }
+
+    fn plan_vote(
+        &self,
+        quorum: &Quorum,
+        vote: &Vote,
+        lock: Option<(i32, &BlockId)>,
+        pol_round: i32,
+    ) -> Result<(Record, Vec<SigningRequest>), Refusal> {
+        if vote.pro_tx_hash != self.pro_tx_hash {
+            return Err(Refusal::Invalid("another validator's vote".to_string()));
+        }
+        if !vote.block_id.is_nil() && !vote.block_id.is_complete() {
+            return Err(Refusal::Invalid("half a block ID".to_string()));
+        }
+        let requests = vote_requests(quorum, vote)?;
+        let (mut record, requests) =
+            self.check(quorum, position_of(vote), digest(&requests), requests)?;
+        if vote.block_id.is_nil() {
+            return Ok((record, requests));
+        }
+        let voted = Lock::new(vote.round, &vote.block_id);
+        match vote.vote_type {
+            VoteType::Prevote => {
+                if let Some(held) = &record.lock {
+                    let is_same = held.block_id() == vote.block_id;
+                    if !is_same && !(held.round..vote.round).contains(&pol_round) {
+                        return Err(Refusal::Lock("a prevote for another block"));
+                    }
+                }
+            }
+            VoteType::Precommit => {
+                if lock != Some((vote.round, &vote.block_id)) {
+                    return Err(Refusal::Lock("a precommit without a lock on its block"));
+                }
+                record.lock = Some(voted);
+            }
+        }
+        Ok((record, requests))
+    }
+
+    /// Checks a request against the record, and gives the record it would leave.
+    fn check(
+        &self,
+        quorum: &Quorum,
+        position: Position,
+        digest: [u8; 32],
+        requests: Vec<SigningRequest>,
+    ) -> Result<(Record, Vec<SigningRequest>), Refusal> {
+        if quorum.chain_id != self.chain_id {
+            return Err(Refusal::Invalid("another chain".to_string()));
+        }
+        let height = position.height;
+        let lock = match &self.permission {
+            Permission::Waiting { from, .. } => {
+                if from.is_none_or(|from| height < from) {
+                    return Err(Refusal::NotYet { height });
+                }
+                None
+            }
+            Permission::Recorded(record) => {
+                if let Some(reason) = &record.stopped {
+                    return Err(Refusal::Stopped(reason.clone()));
+                }
+                if position < record.position {
+                    return Err(Refusal::Past {
+                        asked: position,
+                        signed: record.position,
+                    });
+                }
+                if position == record.position && digest != record.digest {
+                    return Err(Refusal::Conflict(position));
+                }
+                record
+                    .lock
+                    .clone()
+                    .filter(|_| record.position.height == height)
+            }
+        };
+        let record = Record {
+            chain_id: self.chain_id.clone(),
+            pro_tx_hash: self.pro_tx_hash,
+            position,
+            digest,
+            lock,
+            stopped: None,
+        };
+        Ok((record, requests))
+    }
+}
+
+impl Quorum {
+    fn request(&self, item: SignItem) -> SigningRequest {
+        SigningRequest {
+            quorum_type: self.quorum_type,
+            quorum_hash: self.quorum_hash,
+            item,
+        }
+    }
+
+    /// Signs a heartbeat. It needs no record: heartbeats say nothing that can conflict, and
+    /// nobody can take one for a vote.
+    pub fn sign_heartbeat(
+        &self,
+        signer: &mut dyn QuorumSigner,
+        bls: &dyn SignatureScheme,
+        heartbeat: &ProposerHeartbeat,
+        timeout: i64,
+    ) -> Result<Vec<u8>, SignerError> {
+        let request = self.request(heartbeat.sign_item(&self.chain_id));
+        sign(signer, bls, self, &request, timeout)
+    }
+
+    /// Signs a vote to skip a round. It needs no record: there is only one such vote a round.
+    pub fn sign_round_skip(
+        &self,
+        signer: &mut dyn QuorumSigner,
+        bls: &dyn SignatureScheme,
+        vote: &RoundSkipVote,
+        timeout: i64,
+    ) -> Result<Vec<u8>, SignerError> {
+        let request = self.request(vote.sign_item(&self.chain_id));
+        sign(signer, bls, self, &request, timeout)
+    }
+}
+
+fn sign<S: QuorumSigner + ?Sized>(
+    signer: &mut S,
+    bls: &dyn SignatureScheme,
+    quorum: &Quorum,
+    request: &SigningRequest,
+    timeout: i64,
+) -> Result<Vec<u8>, SignerError> {
+    let signature = signer.sign(request, timeout)?;
+    if bls.verify(&quorum.public_key, &request.sign_hash(), &signature) {
+        Ok(signature)
+    } else {
+        Err(SignerError::Failed(
+            "the signature does not verify".to_string(),
+        ))
+    }
+}
+
+fn position_of(vote: &Vote) -> Position {
+    Position {
+        height: vote.height,
+        round: vote.round,
+        step: match vote.vote_type {
+            VoteType::Prevote => RecordStep::Prevote,
+            VoteType::Precommit => RecordStep::Precommit,
+        },
+    }
+}
+
+fn vote_requests(quorum: &Quorum, vote: &Vote) -> Result<Vec<SigningRequest>, ConsensusError> {
+    let mut requests = vec![quorum.request(vote.sign_item(&quorum.chain_id))];
+    let items = vote.extension_sign_items(&quorum.chain_id)?;
+    requests.extend(items.into_iter().map(|item| quorum.request(item)));
+    Ok(requests)
+}
+
+fn vote_digest(quorum: &Quorum, vote: &Vote) -> Result<[u8; 32], ConsensusError> {
+    Ok(digest(&vote_requests(quorum, vote)?))
+}
+
+/// What tells apart everything signed at one position.
+fn digest(requests: &[SigningRequest]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    for request in requests {
+        hasher.update(request.sign_hash());
+    }
+    hasher.finalize().into()
+}

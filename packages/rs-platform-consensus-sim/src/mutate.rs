@@ -11,9 +11,7 @@ use platform_consensus::proto::abci::{
 use platform_consensus::proto::crypto::{public_key, PublicKey};
 use platform_consensus::proto::types as pb;
 use platform_consensus::proto::version::Consensus;
-use platform_consensus::{
-    commit_sign_hash, digest, vote_extension_sign_hash, Bls, ChainState, Commit, QuorumKey,
-};
+use platform_consensus::{digest, Bls, ChainState, Commit, QuorumKey, SignItem};
 use prost::Message;
 use prost_types::{Duration, Timestamp};
 
@@ -261,34 +259,57 @@ fn block_id(header: &pb::Header, bytes: &[u8]) -> pb::BlockId {
 
 /// Signs a commit's block and vote extensions where they have a sign hash.
 fn sign(commit: &mut pb::Commit, chain_id: &str, quorum_type: u8, key: &QuorumKey) {
-    let mut unsigned = commit.clone();
-    unsigned.threshold_block_signature = vec![0; 96];
-    unsigned.threshold_vote_extensions.clear();
-    let Ok(read) = Commit::from_proto(&unsigned) else {
+    // Read with one extension at a time, as each may have no sign hash.
+    let read = |extensions: &[pb::VoteExtension]| {
+        Commit::from_proto(&pb::Commit {
+            threshold_block_signature: vec![0; 96],
+            threshold_vote_extensions: extensions.to_vec(),
+            ..commit.clone()
+        })
+    };
+    let Ok(unsigned) = read(&[]) else {
         return;
     };
-    commit.threshold_block_signature = key
-        .sign(&commit_sign_hash(chain_id, quorum_type, &read))
-        .to_vec();
-    for extension in &mut commit.threshold_vote_extensions {
-        if let Ok(Some(hash)) = vote_extension_sign_hash(
-            chain_id,
-            quorum_type,
-            &read.quorum_hash,
-            read.height,
-            read.round,
-            extension,
-        ) {
-            extension.signature = key.sign(&hash).to_vec();
+    let sign = |item: SignItem| {
+        key.sign(&item.hash(quorum_type, &unsigned.quorum_hash))
+            .to_vec()
+    };
+    let mut extensions = commit.threshold_vote_extensions.clone();
+    for extension in &mut extensions {
+        let items = read(std::slice::from_ref(extension))
+            .and_then(|commit| commit.extension_sign_items(chain_id));
+        if let Ok([item]) = items.as_deref() {
+            extension.signature = sign(*item);
         }
     }
+    commit.threshold_block_signature = sign(unsigned.sign_item(chain_id));
+    commit.threshold_vote_extensions = extensions;
 }
 
 const INFINITY: u8 = 0xc0;
 
-fn damage(bytes: &mut Vec<u8>, random: &mut Random) {
-    match random.below(5) {
+pub(crate) fn damage(bytes: &mut Vec<u8>, random: &mut Random) {
+    match random.below(8) {
         _ if bytes.is_empty() => bytes.push(random.draw() as u8),
+        3 => {
+            // Where this ends a number, the number goes on with bits it has no room for.
+            let index = random.below(bytes.len());
+            let mut overlong = vec![bytes[index] | 0x80];
+            overlong.resize(9 - random.below(2), 0x80);
+            overlong.push(random.draw() as u8 & 0x7f);
+            bytes.splice(index..=index, overlong);
+        }
+        4 => {
+            // Whole fields come twice now and then.
+            let start = random.below(bytes.len());
+            let end = start + random.below(bytes.len() - start + 1);
+            let again = bytes[start..end].to_vec();
+            bytes.extend(again);
+        }
+        5 => {
+            let copy = bytes.clone();
+            bytes.extend(copy);
+        }
         0 => bytes.truncate(random.below(bytes.len())),
         1 => bytes.push(random.draw() as u8),
         2 => bytes.clear(),

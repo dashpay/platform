@@ -14,8 +14,11 @@ pub use render::{render_outputs, render_state};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use platform_consensus::machine::{Event, Machine, Output};
-use platform_consensus::Bls;
+use platform_consensus::machine::{Event, Input, Machine, Output};
+use platform_consensus::{Bls, Message};
+use prost::Message as _;
+
+use crate::mutate::{damage, Random};
 
 /// How one step of a run went.
 #[derive(Debug)]
@@ -39,6 +42,8 @@ pub struct Tally {
     pub round: i32,
     /// How often the machine did each kind of thing.
     pub outputs: BTreeMap<&'static str, usize>,
+    /// The messages the run handled, encoded.
+    pub messages: Vec<Vec<u8>>,
     /// Why each side stopped, when both did.
     pub halted: Option<[String; 2]>,
 }
@@ -72,6 +77,9 @@ pub fn compare(
     let mut generator = Generator::new(&scenario);
     for step in 1..=steps {
         let input = generator.next(&machine, &mut scenario);
+        if let Input::Message { message, .. } = &input {
+            tally.messages.push(message.to_proto().encode_to_vec());
+        }
         let mut environment = Environment::new(&mut scenario, &machine);
         let result = machine.step(input.clone(), &mut environment);
         let (requests, answers) = environment.finish();
@@ -114,6 +122,43 @@ pub fn compare(
         }
     }
     Ok((tally, None))
+}
+
+/// Damages the messages of a run and compares which of them each side can read. Gives the number
+/// of messages and of those that both refuse.
+pub fn compare_decoding(
+    go: &mut Go,
+    seed: u64,
+    messages: &[Vec<u8>],
+) -> Result<(usize, Vec<Difference>), Box<dyn std::error::Error>> {
+    let mut random = Random::new(seed);
+    let mut differences = Vec::new();
+    let mut refused = 0;
+    for (step, message) in messages.iter().enumerate() {
+        let mut bytes = message.clone();
+        for _ in 0..=random.below(2) {
+            damage(&mut bytes, &mut random);
+        }
+        let ours = match Message::decode(&bytes) {
+            // The state machine reads no gossip, so what became of that is not compared here.
+            Ok(None) => continue,
+            Ok(Some(message)) => hex::encode(message.to_proto().encode_to_vec()),
+            Err(_) => "refused".to_string(),
+        };
+        refused += usize::from(ours == "refused");
+        let theirs = match go.step(&StepInput::decode(&bytes))? {
+            Theirs::Result(result) => result.outputs.get("decode").cloned().unwrap_or_default(),
+            Theirs::Digest(digest) => vec![digest],
+        };
+        if theirs != [ours.clone()] {
+            differences.push(Difference {
+                step,
+                input: hex::encode(&bytes),
+                lines: vec![format!("engine: {ours}"), format!("Tenderdash: {theirs:?}")],
+            });
+        }
+    }
+    Ok((refused, differences))
 }
 
 fn name(output: &Output) -> &'static str {
@@ -165,8 +210,9 @@ fn differ(step: usize, input: &str, ours: &StepResult, theirs: &Theirs) -> Optio
         }
     };
     match (ours.halt.is_empty(), theirs.halt.is_empty()) {
-        (false, false) => return None,
-        (true, true) => {}
+        // What a halted step did is lost, but not what it asked for on the way.
+        (false, false) if ours.requests == theirs.requests => return None,
+        (false, false) | (true, true) => {}
         _ => {
             return difference(vec![
                 format!("engine halts: {}", ours.halt),

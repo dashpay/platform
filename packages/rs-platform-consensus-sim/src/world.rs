@@ -18,9 +18,9 @@ use platform_consensus::proto::types as pb;
 use platform_consensus::proto::types::VoteExtensionType;
 use platform_consensus::proto::version::Consensus;
 use platform_consensus::{
-    commit_sign_hash, digest, quorum_params, vote_extension_sign_hash, Block, BlockId, ChainState,
-    Changes, Commit, ConsensusError, ConsensusParams, PartSet, QuorumKey, SignatureScheme, Time,
-    Validator, ValidatorSet, Vote, VoteType, MILLISECOND, SECOND, VALIDATOR_POWER,
+    digest, quorum_params, Block, BlockId, ChainState, Changes, Commit, ConsensusError,
+    ConsensusParams, PartSet, QuorumKey, SignItem, SignatureScheme, Time, Validator, ValidatorSet,
+    Vote, VoteType, MILLISECOND, SECOND, VALIDATOR_POWER,
 };
 use prost::Message;
 use sha2::{Digest, Sha256};
@@ -116,13 +116,14 @@ impl World {
 
 impl Quorum {
     /// A member's signature.
-    pub fn sign(&self, member: &[u8; 32], sign_hash: &[u8; 32]) -> Option<Vec<u8>> {
-        Some(self.shares.get(member)?.sign(sign_hash).to_vec())
+    pub fn sign(&self, member: &[u8; 32], item: &SignItem) -> Option<Vec<u8>> {
+        let share = self.shares.get(member)?;
+        Some(share.sign(&self.set.sign_hash(item)).to_vec())
     }
 
     /// The whole quorum's signature.
-    pub fn sign_together(&self, sign_hash: &[u8; 32]) -> Vec<u8> {
-        self.key.sign(sign_hash).to_vec()
+    pub fn sign_together(&self, item: &SignItem) -> Vec<u8> {
+        self.key.sign(&self.set.sign_hash(item)).to_vec()
     }
 
     /// A member's vote, with extensions that are still to be signed.
@@ -151,14 +152,11 @@ impl Quorum {
 
     /// Signs a member's vote.
     pub fn sign_vote(&self, chain_id: &str, vote: &mut Vote) -> Option<()> {
-        let (quorum_type, quorum_hash) = (self.set.quorum_type, &self.set.quorum_hash);
-        let hashes = vote
-            .extension_sign_hashes(chain_id, quorum_type, quorum_hash)
-            .ok()?;
+        let items = vote.extension_sign_items(chain_id).ok()?;
         let member = vote.pro_tx_hash;
-        vote.signature = self.sign(&member, &vote.sign_hash(chain_id, quorum_type, quorum_hash))?;
-        for (extension, sign_hash) in vote.extensions.iter_mut().zip(hashes) {
-            extension.signature = self.sign(&member, &sign_hash)?;
+        vote.signature = self.sign(&member, &vote.sign_item(chain_id))?;
+        for (extension, item) in vote.extensions.iter_mut().zip(items) {
+            extension.signature = self.sign(&member, &item)?;
         }
         Some(())
     }
@@ -169,31 +167,21 @@ impl Quorum {
         chain_id: &str,
         (height, round): (i64, i32),
         block_id: &BlockId,
-        mut extensions: Vec<pb::VoteExtension>,
+        extensions: Vec<pb::VoteExtension>,
     ) -> Option<Commit> {
-        let (quorum_type, quorum_hash) = (self.set.quorum_type, self.set.quorum_hash);
-        for extension in &mut extensions {
-            let sign_hash = vote_extension_sign_hash(
-                chain_id,
-                quorum_type,
-                &quorum_hash,
-                height,
-                round,
-                extension,
-            )
-            .ok()??;
-            extension.signature = self.sign_together(&sign_hash);
-        }
         let mut commit = Commit {
             height,
             round,
             block_id: block_id.clone(),
-            quorum_hash,
+            quorum_hash: self.set.quorum_hash,
             threshold_block_signature: Vec::new(),
             threshold_vote_extensions: extensions,
         };
-        commit.threshold_block_signature =
-            self.sign_together(&commit_sign_hash(chain_id, quorum_type, &commit));
+        let items = commit.extension_sign_items(chain_id).ok()?;
+        commit.threshold_block_signature = self.sign_together(&commit.sign_item(chain_id));
+        for (extension, item) in commit.threshold_vote_extensions.iter_mut().zip(items) {
+            extension.signature = self.sign_together(&item);
+        }
         Some(commit)
     }
 }
@@ -402,10 +390,14 @@ impl App {
     }
 
     /// Answers `VerifyVoteExtension`.
+    ///
+    /// Of some blocks it accepts the votes and still refuses the commits, in even rounds.
     pub fn verify(&self, request: &RequestVerifyVoteExtension) -> ResponseVerifyVoteExtension {
         let expected = self.extensions(&request.hash, request.height, request.round);
+        let is_commit = request.validator_pro_tx_hash.is_empty();
+        let is_picky = is_commit && request.round % 2 == 0 && request.hash[0].is_multiple_of(16);
         ResponseVerifyVoteExtension {
-            status: if request.vote_extensions == expected {
+            status: if request.vote_extensions == expected && !is_picky {
                 VerifyStatus::Accept
             } else {
                 VerifyStatus::Reject

@@ -3,8 +3,8 @@ use std::sync::Arc;
 use crate::proto::consensus as pb;
 use crate::proto::consensus::message::Sum;
 use crate::{
-    Commit, ConsensusError, Part, Proposal, ProposerHeartbeat, RoundSkipCertificate, RoundSkipVote,
-    Vote,
+    decode, Commit, ConsensusError, Part, Proposal, ProposerHeartbeat, RoundSkipCertificate,
+    RoundSkipVote, Vote,
 };
 
 /// The messages that move the state machine. The others only steer gossip.
@@ -34,6 +34,11 @@ pub enum Message {
 }
 
 impl Message {
+    /// Decodes a message a peer sent, and reads it as [`Message::from_proto`] does.
+    pub fn decode(bytes: &[u8]) -> Result<Option<Self>, ConsensusError> {
+        Self::from_proto(&decode(bytes)?)
+    }
+
     /// Reads a message and checks what needs no chain state. Gossip messages give `None`.
     pub fn from_proto(message: &pb::Message) -> Result<Option<Self>, ConsensusError> {
         let malformed = |reason| ConsensusError::malformed("message", reason);

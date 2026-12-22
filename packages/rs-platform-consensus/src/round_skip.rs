@@ -1,7 +1,7 @@
 use crate::crypto::SignatureScheme;
 use crate::evidence::GO_ZERO_TIME;
 use crate::proto::types as pb;
-use crate::sign::{heartbeat_sign_hash, round_skip_sign_hash};
+use crate::sign::{heartbeat_sign_item, round_skip_sign_item, SignItem};
 use crate::{ConsensusError, Time, ValidatorSet};
 
 /// A proposer's sign that it is alive while its round waits for transactions.
@@ -87,6 +87,11 @@ impl ProposerHeartbeat {
         })
     }
 
+    /// What the proposer signs.
+    pub fn sign_item(&self, chain_id: &str) -> SignItem {
+        heartbeat_sign_item(chain_id, self)
+    }
+
     /// The heartbeat as messages hold it.
     pub fn to_proto(&self) -> pb::ProposerHeartbeat {
         pb::ProposerHeartbeat {
@@ -107,12 +112,7 @@ impl ProposerHeartbeat {
         validators: &ValidatorSet,
         public_key: &[u8],
     ) -> Result<(), ConsensusError> {
-        let sign_hash = heartbeat_sign_hash(
-            chain_id,
-            validators.quorum_type,
-            &validators.quorum_hash,
-            self,
-        );
+        let sign_hash = validators.sign_hash(&self.sign_item(chain_id));
         if bls.verify(public_key, &sign_hash, &self.signature) {
             Ok(())
         } else {
@@ -139,6 +139,11 @@ impl RoundSkipVote {
         })
     }
 
+    /// What the validator signs, which is the same for every validator.
+    pub fn sign_item(&self, chain_id: &str) -> SignItem {
+        round_skip_sign_item(chain_id, self.height, self.round)
+    }
+
     /// The vote as messages hold it.
     pub fn to_proto(&self) -> pb::RoundSkipVote {
         pb::RoundSkipVote {
@@ -158,13 +163,7 @@ impl RoundSkipVote {
         validators: &ValidatorSet,
         public_key: &[u8],
     ) -> Result<(), ConsensusError> {
-        let sign_hash = round_skip_sign_hash(
-            chain_id,
-            validators.quorum_type,
-            &validators.quorum_hash,
-            self.height,
-            self.round,
-        );
+        let sign_hash = validators.sign_hash(&self.sign_item(chain_id));
         if bls.verify(public_key, &sign_hash, &self.signature) {
             Ok(())
         } else {
@@ -190,6 +189,11 @@ impl RoundSkipCertificate {
             quorum_hash: hash32(WHAT, &certificate.quorum_hash)?,
             signature: certificate.threshold_signature.clone(),
         })
+    }
+
+    /// What the quorum signs.
+    pub fn sign_item(&self, chain_id: &str) -> SignItem {
+        round_skip_sign_item(chain_id, self.height, self.round)
     }
 
     /// The certificate as messages hold it.
@@ -252,13 +256,7 @@ impl RoundSkipCertificate {
         if self.quorum_hash != validators.quorum_hash {
             return Err(ConsensusError::Mismatch("round skip quorum hash"));
         }
-        let sign_hash = round_skip_sign_hash(
-            chain_id,
-            validators.quorum_type,
-            &validators.quorum_hash,
-            self.height,
-            self.round,
-        );
+        let sign_hash = validators.sign_hash(&self.sign_item(chain_id));
         if bls.verify(
             &validators.threshold_public_key,
             &sign_hash,

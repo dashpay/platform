@@ -3761,6 +3761,9 @@ name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "hex-conservative"
@@ -5620,6 +5623,21 @@ dependencies = [
  "prost-build",
  "prost-types",
  "sha2 0.10.9",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "platform-consensus-safety"
+version = "5.1.1"
+dependencies = [
+ "base64 0.22.1",
+ "hex",
+ "platform-consensus",
+ "prost",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 

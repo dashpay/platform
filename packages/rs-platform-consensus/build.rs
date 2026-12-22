@@ -24,7 +24,10 @@ fn main() -> io::Result<()> {
     .flatten()
     .map(|entry| entry.map(|entry| entry.path()))
     .collect::<io::Result<_>>()?;
+    let out = PathBuf::from(std::env::var("OUT_DIR").map_err(io::Error::other)?);
     prost_build::Config::new()
         .include_file("tenderdash.rs")
+        .enable_type_names()
+        .file_descriptor_set_path(out.join("descriptors.bin"))
         .compile_protos(&files, &["proto"])
 }

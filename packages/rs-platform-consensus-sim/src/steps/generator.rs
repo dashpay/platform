@@ -8,9 +8,9 @@ use platform_consensus::machine::{
 };
 use platform_consensus::proto::types::{DuplicateVoteEvidence, Vote as ProtoVote};
 use platform_consensus::{
-    heartbeat_sign_hash, proposal_sign_hash, round_skip_sign_hash, Block, BlockId, Bls, ChainState,
-    Commit, ConsensusError, Message, Part, PartSet, Proposal, ProposerHeartbeat,
-    RoundSkipCertificate, RoundSkipVote, Time, Vote, VoteType, MILLISECOND, SECOND,
+    Block, BlockId, Bls, ChainState, Commit, ConsensusError, Message, Part, PartSet, Proposal,
+    ProposerHeartbeat, RoundSkipCertificate, RoundSkipVote, Time, Vote, VoteType, MILLISECOND,
+    SECOND,
 };
 use prost::Message as _;
 
@@ -40,6 +40,8 @@ pub struct Scenario {
     pub(super) now: Time,
     pub(super) evidence: Vec<DuplicateVoteEvidence>,
     quorum_number: u64,
+    /// Whether no transactions come, so that rounds wait and are skipped.
+    pub(super) quiet: bool,
     /// Whether validators vote once a round, as far as the generator remembers.
     pub(super) orderly: bool,
 }
@@ -52,7 +54,9 @@ impl Scenario {
         let mut world = World::new(seed, quorum_type, size);
         let quorum = world.quorum(0)?;
         let genesis_time = Time(1_700_000_000_000_000_000);
-        let mut params = genesis_params(random.below(4).min(2) as i32);
+        let quiet = random.below(4) == 0;
+        let consensus_version = if quiet { 2 } else { random.below(4).min(2) };
+        let mut params = genesis_params(consensus_version as i32);
         let mut validators = quorum.set.clone();
         if random.below(5) == 0 {
             let threshold = 100 * (1 + random.below(size)) as u64;
@@ -76,7 +80,7 @@ impl Scenario {
         let validator =
             (random.below(12) != 0).then(|| world.masternode(random.below(size) as u64));
         let orderly = random.below(3) != 0;
-        let create_empty_blocks = random.below(3) == 0;
+        let create_empty_blocks = !quiet && random.below(3) == 0;
         Ok(Self {
             app: App {
                 extends_votes: random.below(3) != 0,
@@ -98,6 +102,7 @@ impl Scenario {
             evidence: Vec::new(),
             quorum_number: 0,
             orderly,
+            quiet,
         })
     }
 
@@ -293,7 +298,13 @@ impl Generator {
             }
         }
         let state = machine.state();
-        match scenario.random.below(30) {
+        let liveness = [6, 6, 7, 7, 8, 8, 8, 9, 24, 24, 25, 25];
+        let draw = if scenario.quiet && scenario.random.below(3) != 0 {
+            liveness[scenario.random.below(liveness.len())]
+        } else {
+            scenario.random.below(30)
+        };
+        match draw {
             0..=4 => {
                 let (at, timeout) = self.timer.take()?;
                 self.past_timers.push(timeout);
@@ -356,7 +367,9 @@ impl Generator {
             } else {
                 Input::PeerConnected(peer(scenario).id)
             }),
-            22 => Some(Input::TransactionsAvailable),
+            22 if !scenario.quiet || scenario.random.below(10) == 0 => {
+                Some(Input::TransactionsAvailable)
+            }
             23 => {
                 scenario.now = scenario
                     .now
@@ -549,16 +562,18 @@ impl Generator {
             6 => proposal.height += 1,
             _ => {}
         }
-        let sign_hash = proposal_sign_hash(
-            &chain.chain_id,
-            quorum.set.quorum_type,
-            &quorum.set.quorum_hash,
-            &proposal,
-        );
         let signer = self.signer(scenario, &quorum, proposer);
-        proposal.signature = quorum.sign(&signer, &sign_hash)?;
+        proposal.signature = quorum.sign(&signer, &proposal.sign_item(&chain.chain_id))?;
         if scenario.random.below(8) != 0 {
             self.plan_parts(scenario, &known, round);
+        }
+        if pol_round >= 0 && known.good && scenario.random.below(3) != 0 {
+            // The prevotes the proposal rests on, which this node may not have seen.
+            for member in members(&chain.validators) {
+                let vote =
+                    Planned::Vote(VoteType::Prevote, pol_round, known.block.id.clone(), member);
+                self.planned.push_back(vote);
+            }
         }
         Some(Message::Proposal(proposal))
     }
@@ -592,7 +607,7 @@ impl Generator {
         } else {
             let offset = match scenario.random.below(20) {
                 0 => -40_000,
-                1 => 2_000,
+                1..=2 => 400 + scenario.random.below(400) as i64,
                 _ => -(scenario.random.below(300) as i64),
             };
             scenario.now.plus(offset * MILLISECOND)
@@ -684,21 +699,16 @@ impl Generator {
             }
             Planned::Skip(round, member) => {
                 let signer = self.signer(scenario, &quorum, member);
-                let sign_hash = round_skip_sign_hash(
-                    &chain.chain_id,
-                    quorum.set.quorum_type,
-                    &quorum.set.quorum_hash,
-                    height,
-                    round,
-                );
-                Message::RoundSkipVote(RoundSkipVote {
+                let mut vote = RoundSkipVote {
                     height,
                     round,
                     pro_tx_hash: member,
                     index: quorum.set.index_of(&member)? as i32
                         + i32::from(scenario.random.below(60) == 0),
-                    signature: quorum.sign(&signer, &sign_hash)?,
-                })
+                    signature: Vec::new(),
+                };
+                vote.signature = quorum.sign(&signer, &vote.sign_item(&chain.chain_id))?;
+                Message::RoundSkipVote(vote)
             }
             Planned::Commit(round, block_id) => {
                 let mut extensions = scenario.app.vote_extensions(&block_id.hash, height, round);
@@ -718,8 +728,10 @@ impl Generator {
                     }
                 }
                 let mut block_id = block_id;
-                if scenario.random.below(40) == 0 {
-                    block_id.state_id = vec![8; 32];
+                match scenario.random.below(40) {
+                    0 => block_id.state_id = vec![8; 32],
+                    1 => block_id.hash = vec![8; 32],
+                    _ => {}
                 }
                 let height = height - i64::from(scenario.random.below(30) == 0);
                 let mut commit =
@@ -770,13 +782,7 @@ impl Generator {
             timestamp: scenario.now.plus(-age * MILLISECOND),
             signature: Vec::new(),
         };
-        let sign_hash = heartbeat_sign_hash(
-            &chain.chain_id,
-            quorum.set.quorum_type,
-            &quorum.set.quorum_hash,
-            &heartbeat,
-        );
-        heartbeat.signature = quorum.sign(&signer, &sign_hash)?;
+        heartbeat.signature = quorum.sign(&signer, &heartbeat.sign_item(&chain.chain_id))?;
         Some(Message::ProposerHeartbeat(heartbeat))
     }
 
@@ -793,13 +799,7 @@ impl Generator {
             timestamp: scenario.now,
             signature: Vec::new(),
         };
-        let sign_hash = heartbeat_sign_hash(
-            &chain.chain_id,
-            quorum.set.quorum_type,
-            &quorum.set.quorum_hash,
-            &heartbeat,
-        );
-        heartbeat.signature = quorum.sign(&member, &sign_hash)?;
+        heartbeat.signature = quorum.sign(&member, &heartbeat.sign_item(&chain.chain_id))?;
         Some(Input::HeartbeatSigned {
             generation: announcement.generation - u64::from(scenario.random.below(10) == 0),
             heartbeat,
@@ -815,14 +815,14 @@ impl Generator {
             1 => SkipSignature::Unsupported,
             _ => {
                 let quorum = scenario.world.quorum_of(&chain.validators)?;
-                let sign_hash = round_skip_sign_hash(
-                    &chain.chain_id,
-                    quorum.set.quorum_type,
-                    &quorum.set.quorum_hash,
-                    silence.height,
-                    silence.round,
-                );
-                match quorum.sign(&member, &sign_hash) {
+                let vote = RoundSkipVote {
+                    height: silence.height,
+                    round: silence.round,
+                    pro_tx_hash: member,
+                    index: 0,
+                    signature: Vec::new(),
+                };
+                match quorum.sign(&member, &vote.sign_item(&chain.chain_id)) {
                     Some(signature) => SkipSignature::Signed(signature),
                     None => SkipSignature::Failed,
                 }
@@ -839,19 +839,13 @@ impl Generator {
         let quorum = scenario.world.quorum_of(&chain.validators)?.clone();
         let height = machine.state().height;
         let round = near(scenario, machine.state().round);
-        let sign_hash = round_skip_sign_hash(
-            &chain.chain_id,
-            quorum.set.quorum_type,
-            &quorum.set.quorum_hash,
-            height,
-            round,
-        );
         let mut certificate = RoundSkipCertificate {
             height,
             round,
             quorum_hash: quorum.set.quorum_hash,
-            signature: quorum.sign_together(&sign_hash),
+            signature: Vec::new(),
         };
+        certificate.signature = quorum.sign_together(&certificate.sign_item(&chain.chain_id));
         match scenario.random.below(12) {
             0 => certificate.signature[7] ^= 1,
             1 => certificate.quorum_hash = [1; 32],

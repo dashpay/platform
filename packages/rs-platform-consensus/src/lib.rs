@@ -27,6 +27,7 @@ mod time;
 mod validator_set;
 mod vote;
 mod vote_set;
+mod wire;
 
 pub use bits::BitArray;
 pub use block::{Block, BlockId, Commit, PartSetHeader, BLOCK_PART_SIZE};
@@ -39,14 +40,12 @@ pub use part_set::{Part, PartSet};
 pub use proposal::Proposal;
 pub use proposer::{proposer, PreviousBlock};
 pub use round_skip::{ProposerHeartbeat, RoundSkipCertificate, RoundSkipVote};
-pub use sign::{
-    commit_sign_hash, heartbeat_sign_hash, proposal_sign_hash, round_skip_sign_hash,
-    vote_extension_sign_hash, MAX_VOTE_EXTENSIONS,
-};
+pub use sign::SignItem;
 pub use time::{Time, MILLISECOND, SECOND};
 pub use validator_set::{quorum_params, Validator, ValidatorSet, VALIDATOR_POWER};
 pub use vote::{Vote, VoteType};
 pub use vote_set::{Electorate, HeightVoteSet, VoteError, VoteSet};
+pub use wire::decode;
 
 /// Tenderdash v2.0.0's messages, generated from the files in `proto/`.
 #[allow(missing_docs, clippy::all, rustdoc::all)]

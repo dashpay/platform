@@ -198,6 +198,11 @@ platform-consensus: &platform_consensus
   - .github/workflows/tests*
   - packages/rs-platform-consensus/**
 
+platform-consensus-safety: &platform_consensus_safety
+  - .github/workflows/tests*
+  - packages/rs-platform-consensus-safety/**
+  - *platform_consensus
+
 platform-consensus-sim:
   - .github/workflows/tests*
   - packages/rs-platform-consensus-sim/**

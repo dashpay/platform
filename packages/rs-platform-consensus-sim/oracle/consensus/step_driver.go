@@ -629,6 +629,22 @@ func (d *stepDriver) handle(input StepInput) {
 			ReceiveTime: time.Unix(0, input.Received).UTC(),
 			ConnID:      input.Conn,
 		}))
+	case "decode":
+		// Only the message's form is judged; the state machine does not see it.
+		pb := new(tmcons.Message)
+		err := proto.Unmarshal(input.Message, pb)
+		var msg Message
+		if err == nil {
+			msg, err = MsgFromProtoMsg(pb)
+		}
+		if err != nil {
+			d.output("decode", "refused")
+			return
+		}
+		encoded, err := MsgToProto(msg)
+		stepMust(err)
+		d.output("decode", hex.EncodeToString(stepMarshal(encoded)))
+		return
 	case "timeout":
 		cs.handleTimeout(ctx, timeoutInfo{
 			Duration: time.Duration(input.Duration),

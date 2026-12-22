@@ -143,6 +143,9 @@ rs-dapi-client:
 platform-consensus:
   - packages/rs-platform-consensus/**
 
+platform-consensus-safety:
+  - packages/rs-platform-consensus-safety/**
+
 platform-consensus-sim:
   - packages/rs-platform-consensus-sim/**
 

@@ -3,8 +3,8 @@ use crate::proto::types::{SignedMsgType, VoteExtensionType};
 
 use crate::crypto::SignatureScheme;
 use crate::evidence::check_vote_extensions;
-use crate::sign::{vote_extension_sign_hash, vote_extension_type, vote_sign_hash};
-use crate::{BlockId, ConsensusError, ValidatorSet, MAX_VOTE_EXTENSIONS};
+use crate::sign::{extension_sign_items, vote_extension_type, vote_sign_item, SignItem};
+use crate::{BlockId, ConsensusError, ValidatorSet};
 
 const SIGNATURE_SIZE: usize = 96;
 
@@ -110,41 +110,20 @@ impl Vote {
         }
     }
 
-    /// The hash the validator signs for the block.
-    pub fn sign_hash(&self, chain_id: &str, quorum_type: u8, quorum_hash: &[u8; 32]) -> [u8; 32] {
-        vote_sign_hash(
+    /// What the validator signs for the block.
+    pub fn sign_item(&self, chain_id: &str) -> SignItem {
+        vote_sign_item(
             chain_id,
-            quorum_type,
-            quorum_hash,
-            self.vote_type.into(),
+            self.vote_type,
             self.height,
             self.round,
             &self.block_id,
         )
     }
 
-    /// The hash the validator signs for each extension.
-    pub fn extension_sign_hashes(
-        &self,
-        chain_id: &str,
-        quorum_type: u8,
-        quorum_hash: &[u8; 32],
-    ) -> Result<Vec<[u8; 32]>, ConsensusError> {
-        if self.extensions.len() > MAX_VOTE_EXTENSIONS {
-            return Err(ConsensusError::TooManyVoteExtensions(self.extensions.len()));
-        }
-        let mut hashes = Vec::with_capacity(self.extensions.len());
-        for extension in &self.extensions {
-            hashes.extend(vote_extension_sign_hash(
-                chain_id,
-                quorum_type,
-                quorum_hash,
-                self.height,
-                self.round,
-                extension,
-            )?);
-        }
-        Ok(hashes)
+    /// What the validator signs for the extensions.
+    pub fn extension_sign_items(&self, chain_id: &str) -> Result<Vec<SignItem>, ConsensusError> {
+        extension_sign_items(chain_id, self.height, self.round, &self.extensions)
     }
 
     /// Checks the validator's signatures over the block and the extensions.
@@ -155,20 +134,21 @@ impl Vote {
         validators: &ValidatorSet,
         public_key: Option<&[u8]>,
     ) -> Result<(), ConsensusError> {
-        let (quorum_type, quorum_hash) = (validators.quorum_type, &validators.quorum_hash);
-        let hashes = self.extension_sign_hashes(chain_id, quorum_type, quorum_hash)?;
+        let items = self.extension_sign_items(chain_id)?;
         let Some(public_key) = public_key else {
             return Err(ConsensusError::Refused(
                 "vote",
                 "the voter's key is unknown",
             ));
         };
-        let sign_hash = self.sign_hash(chain_id, quorum_type, quorum_hash);
-        if !bls.verify(public_key, &sign_hash, &self.signature) {
+        let verify = |item: &SignItem, signature: &[u8]| {
+            bls.verify(public_key, &validators.sign_hash(item), signature)
+        };
+        if !verify(&self.sign_item(chain_id), &self.signature) {
             return Err(ConsensusError::Signature("vote"));
         }
-        for (sign_hash, extension) in hashes.iter().zip(self.recoverable_extensions()) {
-            if !bls.verify(public_key, sign_hash, &extension.signature) {
+        for (item, extension) in items.iter().zip(self.recoverable_extensions()) {
+            if !verify(item, &extension.signature) {
                 return Err(ConsensusError::Signature("vote extension"));
             }
         }
@@ -181,12 +161,11 @@ impl Vote {
         chain_id: &str,
         validators: &ValidatorSet,
     ) -> Result<Vec<u8>, ConsensusError> {
-        let hashes =
-            self.extension_sign_hashes(chain_id, validators.quorum_type, &validators.quorum_hash)?;
-        let mut identity = Vec::with_capacity(hashes.len() * 36);
-        for (extension, hash) in self.recoverable_extensions().zip(hashes) {
+        let items = self.extension_sign_items(chain_id)?;
+        let mut identity = Vec::with_capacity(items.len() * 36);
+        for (extension, item) in self.recoverable_extensions().zip(items) {
             identity.extend(extension.r#type.to_be_bytes());
-            identity.extend(hash);
+            identity.extend(validators.sign_hash(&item));
         }
         Ok(identity)
     }

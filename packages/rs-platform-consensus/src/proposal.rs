@@ -1,6 +1,7 @@
 use crate::evidence::GO_ZERO_TIME;
 use crate::proto::types as pb;
 use crate::proto::types::SignedMsgType;
+use crate::sign::{proposal_sign_item, SignItem};
 use crate::{BlockId, ConsensusError, Time};
 
 /// The proposer's signed announcement of a round's block.
@@ -55,6 +56,11 @@ impl Proposal {
             return malformed("the signature is missing or too long");
         }
         Ok(read)
+    }
+
+    /// What the proposer signs.
+    pub fn sign_item(&self, chain_id: &str) -> SignItem {
+        proposal_sign_item(chain_id, self)
     }
 
     /// The proposal as messages hold it.

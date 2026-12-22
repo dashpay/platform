@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
-use platform_consensus_sim::steps::{compare, Go};
+use platform_consensus_sim::steps::{compare, compare_decoding, Go};
 
 #[derive(Parser)]
 #[command(about)]
@@ -22,6 +22,9 @@ struct Arguments {
     /// The inputs of a run.
     #[arg(long, default_value_t = 400)]
     steps: usize,
+    /// Also damage each run's messages, and compare which of them each side can read.
+    #[arg(long)]
+    decode: bool,
     /// Write the digests of Tenderdash's results here, a line for each run.
     #[arg(long)]
     record: Option<PathBuf>,
@@ -35,11 +38,25 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mut go = Go::run(&arguments.oracle)?;
     let (mut same, mut steps, mut heights, mut halted, mut differ) = (0, 0, 0, 0, 0);
     let mut highest_round = 0;
+    let mut messages = (0, 0);
     let mut recorded = String::new();
     let mut halts = BTreeMap::new();
     let mut outputs = BTreeMap::new();
     for seed in arguments.seed..arguments.seed + arguments.runs {
         let (tally, difference) = compare(&mut go, seed, arguments.steps)?;
+        if arguments.decode {
+            let (refused, differences) = compare_decoding(&mut go, seed, &tally.messages)?;
+            messages.0 += tally.messages.len();
+            messages.1 += refused;
+            for difference in differences {
+                differ += 1;
+                println!(
+                    "seed {seed}, message {}: {}",
+                    difference.step, difference.input
+                );
+                println!("  {}", difference.lines.join("\n  "));
+            }
+        }
         recorded += &format!("{seed} {}\n", go.digests.join(" "));
         steps += tally.steps;
         for (name, count) in &tally.outputs {
@@ -79,6 +96,12 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         );
     }
     println!("outputs: {outputs:?}");
+    if arguments.decode {
+        println!(
+            "{} damaged messages, {} of them unreadable",
+            messages.0, messages.1
+        );
+    }
     println!(
         "{same} runs the same, {differ} differ; {steps} steps, {heights} heights, highest round \
          {highest_round}, {halted} halts on both sides"

@@ -358,7 +358,16 @@ impl Machine {
         }
         let request = SignRequest::Vote {
             vote: &vote,
-            locked_round: self.state.locked_round,
+            lock: self
+                .state
+                .locked
+                .as_ref()
+                .map(|locked| (self.state.locked_round, locked.id())),
+            pol_round: self
+                .state
+                .proposal
+                .as_ref()
+                .map_or(-1, |proposal| proposal.pol_round),
         };
         let Some(signatures) = env.sign(request, timeout)? else {
             return Ok(());

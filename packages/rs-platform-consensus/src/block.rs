@@ -5,8 +5,8 @@ use prost_types::Timestamp;
 use crate::crypto::sha256;
 use crate::digest;
 use crate::evidence::{decode_evidence, evidence_list, GO_ZERO_TIME};
-use crate::sign::vote_extension_type;
-use crate::{ConsensusError, PartSet, Time};
+use crate::sign::{extension_sign_items, vote_extension_type, vote_sign_item, SignItem};
+use crate::{decode, ConsensusError, PartSet, Time, VoteType};
 
 /// The bytes in each part of a block but the last.
 pub const BLOCK_PART_SIZE: usize = 65_536;
@@ -125,7 +125,7 @@ pub struct Commit {
 impl Commit {
     /// Decodes a commit and checks what needs no chain state.
     pub fn decode(bytes: &[u8]) -> Result<Self, ConsensusError> {
-        let commit = pb::Commit::decode(bytes).map_err(|e| ConsensusError::decode("commit", e))?;
+        let commit = decode::<pb::Commit>(bytes)?;
         Self::from_proto(&commit)
     }
 
@@ -139,6 +139,27 @@ impl Commit {
             threshold_block_signature: Vec::new(),
             threshold_vote_extensions: Vec::new(),
         }
+    }
+
+    /// What the quorum signs for the block.
+    pub fn sign_item(&self, chain_id: &str) -> SignItem {
+        vote_sign_item(
+            chain_id,
+            VoteType::Precommit,
+            self.height,
+            self.round,
+            &self.block_id,
+        )
+    }
+
+    /// What the quorum signs for the vote extensions.
+    pub fn extension_sign_items(&self, chain_id: &str) -> Result<Vec<SignItem>, ConsensusError> {
+        extension_sign_items(
+            chain_id,
+            self.height,
+            self.round,
+            &self.threshold_vote_extensions,
+        )
     }
 
     /// The commit as messages hold it.
@@ -217,7 +238,7 @@ impl Block {
     /// Decodes a block and checks what needs no chain state: the header's form, and that it
     /// commits to the transactions, the evidence and the previous commit.
     pub fn decode(bytes: &[u8]) -> Result<Self, ConsensusError> {
-        let block = pb::Block::decode(bytes).map_err(|e| ConsensusError::decode("block", e))?;
+        let block = decode::<pb::Block>(bytes)?;
         let mut header = block
             .header
             .ok_or_else(|| ConsensusError::malformed("block", "no header"))?;

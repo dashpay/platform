@@ -5,7 +5,7 @@ use crate::proto::crypto::{public_key, PublicKey};
 use crate::proto::types as pb;
 
 use crate::crypto::SignatureScheme;
-use crate::sign::{commit_sign_hash, vote_extension_sign_hash, MAX_VOTE_EXTENSIONS};
+use crate::sign::SignItem;
 use crate::{BlockId, Commit, ConsensusError, ConsensusParams};
 
 /// The voting power of every validator.
@@ -334,6 +334,11 @@ impl ValidatorSet {
         merkle::root(&[self.threshold_public_key.as_slice(), &self.quorum_hash])
     }
 
+    /// The hash a member of this quorum signs for an item.
+    pub fn sign_hash(&self, item: &SignItem) -> [u8; 32] {
+        item.hash(self.quorum_type, &self.quorum_hash)
+    }
+
     /// The position of a member.
     pub fn index_of(&self, pro_tx_hash: &[u8]) -> Option<usize> {
         self.validators
@@ -357,39 +362,27 @@ impl ValidatorSet {
             return Err(ConsensusError::Mismatch("commit block ID"));
         }
         let extensions = &commit.threshold_vote_extensions;
-        if extensions.len() > MAX_VOTE_EXTENSIONS {
-            return Err(ConsensusError::TooManyVoteExtensions(extensions.len()));
-        }
-        let mut extension_hashes = Vec::with_capacity(extensions.len());
-        for extension in extensions {
-            extension_hashes.extend(vote_extension_sign_hash(
-                chain_id,
-                self.quorum_type,
-                &self.quorum_hash,
-                height,
-                commit.round,
-                extension,
-            )?);
-        }
+        let extension_items = commit.extension_sign_items(chain_id)?;
         if commit.quorum_hash != self.quorum_hash {
             return Err(ConsensusError::Mismatch("commit quorum hash"));
         }
-        let sign_hash = commit_sign_hash(chain_id, self.quorum_type, commit);
-        if !bls.verify(
-            &self.threshold_public_key,
-            &sign_hash,
+        let verify = |item: &SignItem, signature: &[u8]| {
+            bls.verify(&self.threshold_public_key, &self.sign_hash(item), signature)
+        };
+        if !verify(
+            &commit.sign_item(chain_id),
             &commit.threshold_block_signature,
         ) {
             return Err(ConsensusError::Signature("block"));
         }
-        if extension_hashes.len() != extensions.len() {
+        if extension_items.len() != extensions.len() {
             return Err(ConsensusError::VoteExtensionCount {
-                extensions: extension_hashes.len(),
+                extensions: extension_items.len(),
                 signatures: extensions.len(),
             });
         }
-        for (sign_hash, extension) in extension_hashes.iter().zip(extensions) {
-            if !bls.verify(&self.threshold_public_key, sign_hash, &extension.signature) {
+        for (item, extension) in extension_items.iter().zip(extensions) {
+            if !verify(item, &extension.signature) {
                 return Err(ConsensusError::Signature("vote extension"));
             }
         }

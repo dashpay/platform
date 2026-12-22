@@ -3,8 +3,8 @@
 use platform_consensus::proto::abci::ResponseProcessProposal;
 use platform_consensus::proto::types as pb;
 use platform_consensus::{
-    commit_sign_hash, digest, vote_extension_sign_hash, Block, BlockId, Bls, ChainState, Commit,
-    ConsensusError, ConsensusParams, ValidatorSet, VerifiedBlock,
+    digest, Block, BlockId, Bls, ChainState, Commit, ConsensusError, ConsensusParams, SignItem,
+    ValidatorSet, VerifiedBlock,
 };
 use prost::Message;
 use prost_types::Timestamp;
@@ -99,23 +99,14 @@ fn compare(
     response: &ResponseProcessProposal,
     record: &Record,
 ) -> Result<(), Difference> {
-    let quorum_type = state.validators.quorum_type;
+    let sign_hash = |item: &SignItem| item.hash(state.validators.quorum_type, &commit.quorum_hash);
     let mut part_set_header = block.id.part_set_header.total.to_le_bytes().to_vec();
     part_set_header.extend(&block.id.part_set_header.hash);
-    let mut extension_sign_hashes = Vec::new();
-    for extension in &commit.threshold_vote_extensions {
-        extension_sign_hashes.extend(
-            vote_extension_sign_hash(
-                &state.chain_id,
-                quorum_type,
-                &commit.quorum_hash,
-                commit.height,
-                commit.round,
-                extension,
-            )?
-            .unwrap_or_default(),
-        );
-    }
+    let extension_sign_hashes: Vec<u8> = commit
+        .extension_sign_items(&state.chain_id)?
+        .iter()
+        .flat_map(sign_hash)
+        .collect();
     let digests: [(&'static str, &[u8], &[u8]); 14] = [
         ("header hash", &block.id.hash, &record.header_hash),
         ("part set header", &part_set_header, &record.part_set_header),
@@ -162,7 +153,7 @@ fn compare(
         ),
         (
             "block sign hash",
-            &commit_sign_hash(&state.chain_id, quorum_type, commit),
+            &sign_hash(&commit.sign_item(&state.chain_id)),
             &record.block_sign_hash,
         ),
         (
