@@ -205,10 +205,14 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_AppTransitionNative_s
     wallet_handle: jlong,
     transition: JByteArray,
     reviewed_key_id: jint,
+    reviewed_hash: JByteArray,
     signer_handle: jlong,
 ) -> jbyteArray {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(bytes) = read_bytes(env, &transition, "transition") else {
+            return ptr::null_mut();
+        };
+        let Some(hash) = read_bytes(env, &reviewed_hash, "reviewedHash") else {
             return ptr::null_mut();
         };
         let mut signed = SignedAppTransitionFFI::default();
@@ -218,6 +222,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_AppTransitionNative_s
                 bytes.as_ptr(),
                 bytes.len(),
                 reviewed_key_id as u32,
+                hash.as_ptr(),
+                hash.len(),
                 signer_handle as *mut SignerHandle,
                 &mut signed,
             )

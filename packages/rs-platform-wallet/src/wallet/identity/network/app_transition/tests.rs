@@ -325,14 +325,16 @@ async fn should_review_and_sign_the_vector_as_published() {
             if add_public_keys.len() == 1);
 
     let signed = wallet
-        .sign_app_transition(&unsigned, 0, &signer)
+        .sign_app_transition(&unsigned, 0, &review.transition_hash, &signer)
         .await
         .unwrap();
     assert_eq!(signed.signed_bytes, signed_vector());
     assert_eq!(hex::encode(signed.transaction_id), TRANSACTION_ID);
 
     assert_eq!(
-        wallet.sign_app_transition(&unsigned, 1, &signer).await,
+        wallet
+            .sign_app_transition(&unsigned, 1, &review.transition_hash, &signer)
+            .await,
         Err(AppTransitionError::KeyChanged {
             reviewed: 1,
             current: 0
@@ -340,7 +342,7 @@ async fn should_review_and_sign_the_vector_as_published() {
     );
     assert_matches!(
         wallet
-            .sign_app_transition(&unsigned, 0, &HoldsAllBut::default())
+            .sign_app_transition(&unsigned, 0, &review.transition_hash, &HoldsAllBut::default())
             .await,
         Err(AppTransitionError::SigningFailed(message)) if message.contains("cancelled")
     );
@@ -348,6 +350,59 @@ async fn should_review_and_sign_the_vector_as_published() {
         wallet.submit_app_transition(&unsigned, false).await,
         Err(PlatformWalletError::InvalidParameter(_))
     );
+}
+
+/// Fails the test when it is asked anything.
+#[derive(Debug)]
+struct NeverAsked;
+
+#[async_trait::async_trait]
+impl Signer<IdentityPublicKey> for NeverAsked {
+    async fn sign(
+        &self,
+        _key: &IdentityPublicKey,
+        _data: &[u8],
+    ) -> Result<BinaryData, ProtocolError> {
+        panic!("the signer was asked to sign")
+    }
+
+    async fn sign_create_witness(
+        &self,
+        _key: &IdentityPublicKey,
+        _data: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        panic!("the signer was asked to sign")
+    }
+
+    fn can_sign_with(&self, _key: &IdentityPublicKey) -> bool {
+        panic!("the signer was asked for a key")
+    }
+}
+
+#[tokio::test]
+async fn should_refuse_bytes_other_than_the_reviewed_ones_before_reading_or_signing() {
+    let unsigned = vector();
+    let owner_id = decode_unsigned(&unsigned).unwrap().owner_id().unwrap();
+    let owner = identity(owner_id, [auth(0, SecurityLevel::MASTER)]);
+    // This SDK answers no request, so any read would end in `ReadFailed`.
+    let wallet = wallet_with_identity_on(fixtures::latest_sdk(), owner).await;
+    let reviewed = hash_single(&unsigned);
+    let other = hash_single(signed_vector());
+    for hash in [
+        &other[..],
+        &[],
+        &reviewed[..31],
+        &[reviewed, reviewed].concat(),
+    ] {
+        let refused = wallet
+            .identity()
+            .sign_app_transition(&unsigned, 0, hash, &NeverAsked)
+            .await;
+        assert_matches!(
+            refused,
+            Err(AppTransitionError::Invalid(message)) if message.contains("not the reviewed")
+        );
+    }
 }
 
 #[tokio::test]
