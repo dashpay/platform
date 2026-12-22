@@ -2,6 +2,7 @@ package org.dashfoundation.dashsdk.security
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.Sdk
@@ -9,8 +10,11 @@ import org.dashfoundation.dashsdk.config.SdkConfig
 import org.dashfoundation.dashsdk.ffi.SignerNative
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
+import org.dashfoundation.dashsdk.voting.MasternodeIdentityType
 import org.dashfoundation.dashsdk.voting.MasternodeVotingSigner
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
+import org.dashfoundation.dashsdk.wallet.TeardownGate
+import org.dashfoundation.dashsdk.wallet.loadAndStoreMasternodeIdentity
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -206,6 +210,30 @@ class MasternodeVotingKeySigningTest {
                 runBlocking { manager.withStoredMasternodeVotingKey(identityId) { } }
             }
         }
+    }
+
+    /**
+     * The manager's load-and-store runs under its teardown gate: once the manager is closed
+     * it is refused before anything is loaded or written (no row, no voting key entry).
+     */
+    @Test
+    fun shouldRefuseToLoadAndStoreAMasternodeOnceTheManagerIsClosed() = runBlocking<Unit> {
+        sdk = Sdk.create(SdkConfig(network = Network.TESTNET))
+        val manager = PlatformWalletManager(sdk, Network.TESTNET, database, storage)
+        manager.closeSuspending()
+
+        val refused = assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                manager.loadAndStoreMasternodeIdentity(
+                    proTxHash = ByteArray(32) { 0x55 },
+                    identityType = MasternodeIdentityType.MASTERNODE,
+                    votingPrivateKey = keyOne,
+                )
+            }
+        }
+        assertEquals(TeardownGate.CLOSED_MESSAGE, refused.message)
+        assertTrue(database.identityDao().observeByNetwork(Network.TESTNET.ffiValue).first().isEmpty())
+        assertTrue(storage.listEntryNames().none { it.contains(MasternodeVotingKeyStore.IDENTIFIER_PREFIX) })
     }
 
     /** A readable entry that no identity row names is not a voter. */
