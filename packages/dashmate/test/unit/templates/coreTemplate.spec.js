@@ -13,6 +13,13 @@ describe('Core config template', () => {
     renderServiceTemplates = renderServiceTemplatesFactory(renderTemplateFactory());
   });
 
+  it('should request the deprecated RPC output Platform reads', () => {
+    const dashConf = renderServiceTemplates(config)['core/dash.conf'];
+
+    expect(dashConf.match(/^deprecatedrpc=.*$/gm))
+      .to.deep.equal(['deprecatedrpc=service', 'deprecatedrpc=warnings']);
+  });
+
   it('should let a local node sync from every peer however old its chain is', () => {
     config.set('network', 'local');
 

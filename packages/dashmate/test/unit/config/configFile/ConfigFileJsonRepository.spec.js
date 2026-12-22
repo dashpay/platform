@@ -393,6 +393,20 @@ describe('ConfigFileJsonRepository', () => {
       });
     });
 
+    it('should re-render the Core config from 5.2.0-dev.5 to request the deprecated warnings', () => {
+      const data = JSON.parse(seedConfigFile());
+      data.configFormatVersion = '5.2.0-dev.5';
+      fs.writeFileSync(configFilePath, JSON.stringify(data));
+
+      const render = renderServiceTemplatesFactory(renderTemplateFactory());
+      let rendered;
+      createMigratingRepository().readAndMigrate({}, ([config]) => {
+        rendered = render(config)['core/dash.conf'];
+      });
+
+      expect(rendered?.split('\n')).to.include('deprecatedrpc=warnings');
+    });
+
     it('should render a migrated config without seeds on a forced hard reset', () => {
       const data = JSON.parse(seedConfigFile());
       data.configFormatVersion = '5.1.0-rc.2';

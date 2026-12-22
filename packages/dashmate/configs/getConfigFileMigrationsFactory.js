@@ -2086,6 +2086,8 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
 
         return configFile;
       },
+      // Re-render the Core config to request the deprecated `warnings` string.
+      '5.2.0-dev.6': (configFile) => configFile,
     };
   }
 

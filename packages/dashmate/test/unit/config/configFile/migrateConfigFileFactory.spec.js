@@ -368,7 +368,7 @@ describe('migrateConfigFileFactory', () => {
 
     const migrated = migrateConfigFile(configFileData, release, '5.2.0-dev.5');
 
-    expect(migrated.configFormatVersion).to.equal('5.2.0-dev.5');
+    expect(semver.gte(migrated.configFormatVersion, '5.2.0-dev.5')).to.equal(true);
     const { tenderdash: migratedTestnet } = migrated.configs.testnet.platform.drive;
     expect(migratedTestnet.storage).to.deep.equal({ sidecarPruning: false, sidecarRetention: 0 });
     expect(migratedTestnet.witnessTrustAnchor).to.equal(null);
