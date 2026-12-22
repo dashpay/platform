@@ -295,7 +295,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 
         let load_persister: Arc<dyn PlatformWalletPersistence> = Arc::clone(&self.persister) as _;
         let (mut persisted_platform_addresses, mut host_wallets, retained_markers) =
-            match super::run_blocking_load(move || load_persister.load()).await {
+            match super::run_counted_load(&self.persister_reads, move || load_persister.load())
+                .await
+            {
                 Ok(crate::changeset::ClientStartState {
                     platform_addresses,
                     wallets,

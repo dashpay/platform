@@ -1670,8 +1670,18 @@ class PlatformWalletManager(
      *
      * Idempotent: with no persisted state, leaves [wallets] untouched.
      *
-     * On failure the manager is unchanged and still usable — fix the store
-     * and call again, or destroy the manager and rebuild it.
+     * When the native load fails, no wallet of it is registered (tracked
+     * masternodes it already read stay) and the manager is still usable — fix
+     * the store and call again, or destroy the manager and rebuild it. A
+     * failure or cancellation after the native load leaves its wallets
+     * registered natively, though [wallets] may not list them yet.
+     *
+     * [close] does not wait for this call. Destroying the native manager
+     * waits only for a native load that already started; one that starts
+     * later fails. The rest of this call (key repair, pending deletes, the
+     * Room queries, getWallet and publishing [wallets]) runs after the native
+     * load and can race the teardown, so stop and join your own calls before
+     * closing.
      */
     suspend fun loadPersistedWallets(): List<ManagedPlatformWallet> = withContext(Dispatchers.IO) {
         mapNativeErrors { WalletManagerNative.loadFromPersistor(managerHandle) }
@@ -4698,6 +4708,10 @@ class PlatformWalletManager(
      * network switch runs on the Compose Main dispatcher, so teardown must
      * never block the caller's thread; joins suspend and the blocking JNI
      * teardown hops to [Dispatchers.IO]).
+     *
+     * Of the calls running on the caller's own scopes, only those borrowing
+     * the signer or resolver are awaited; [loadPersistedWallets] is not, so
+     * stop and join it first.
      */
     suspend fun closeSuspending() {
         // Stale any TXO-store reconcile in flight first: it stops at its next

@@ -351,8 +351,8 @@ struct GateState {
     waiting: usize,
 }
 
-/// Holds the writes of a [`GatedPersister`] while it is closed. Cloned handles
-/// share one gate.
+/// Holds the gated calls of a [`GatedPersister`] while it is closed: its writes, and its
+/// `load`s when it was built to gate them. Cloned handles share one gate.
 #[derive(Clone, Default)]
 pub struct Gate {
     state: Arc<(Mutex<GateState>, Condvar)>,
@@ -360,7 +360,7 @@ pub struct Gate {
 
 impl Gate {
     /// Hold every `store`, `store_and_commit` and `flush` that arrives from
-    /// now on.
+    /// now on, and every `load` when the persister gates them.
     pub fn close(&self) {
         locked(&self.state.0).closed = true;
     }
@@ -371,7 +371,7 @@ impl Gate {
         self.state.1.notify_all();
     }
 
-    /// Block until `count` writes are held at the gate.
+    /// Block until `count` calls, writes and gated loads alike, are held at the gate.
     pub fn wait_for_held(&self, count: usize) {
         let mut state = locked(&self.state.0);
         while state.waiting < count {
@@ -402,10 +402,12 @@ impl Gate {
 }
 
 /// Another persister behind a [`Gate`]: its writes wait while the gate is
-/// closed, and everything else goes straight to it.
+/// closed, and so does `load` once [`gating_loads`](Self::gating_loads) opts
+/// it in. Everything else goes straight to it.
 pub struct GatedPersister<P> {
     inner: P,
     gate: Gate,
+    gates_loads: bool,
 }
 
 impl<P> GatedPersister<P> {
@@ -414,7 +416,14 @@ impl<P> GatedPersister<P> {
         Self {
             inner,
             gate: Gate::default(),
+            gates_loads: false,
         }
+    }
+
+    /// Hold every `load` at the gate as well.
+    pub fn gating_loads(mut self) -> Self {
+        self.gates_loads = true;
+        self
     }
 
     /// The gate, to close and open from the test.
@@ -500,6 +509,9 @@ impl<P: PlatformWalletPersistence> PlatformWalletPersistence for GatedPersister<
     }
 
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
+        if self.gates_loads {
+            self.gate.pass();
+        }
         self.inner.load()
     }
 

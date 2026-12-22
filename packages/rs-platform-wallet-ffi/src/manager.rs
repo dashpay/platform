@@ -1137,9 +1137,15 @@ pub unsafe extern "C" fn platform_wallet_manager_create_wallet_from_mnemonic_wit
 /// [`platform_wallet_manager_get_wallet`] per `wallet_id` it knows
 /// about.
 ///
-/// On error the handle stays valid and the manager is unchanged: fix the
-/// store and call again, or destroy the manager and reconstruct it. Reopening
-/// the same store path requires all persister references to be released.
+/// On error the handle stays valid and no wallet of this load is registered;
+/// tracked masternodes it already read stay. Fix the store and call again, or
+/// destroy the manager and reconstruct it; once the manager began shutting
+/// down, every later load fails and only reconstructing helps. A load holds
+/// the handle until it returns, so [`platform_wallet_manager_destroy`] removes
+/// the handle, and shuts the manager down, only after a load already running
+/// has returned; a load called after that fails with an invalid handle.
+/// Reopening the same store path requires all persister references to be
+/// released.
 /// [`platform_wallet_manager_destroy`] drops the manager's own references;
 /// wallet handles, workers and in-flight operations can retain others after
 /// it returns.
