@@ -96,9 +96,7 @@ fn registration(wallet: &Wallet, info: &ManagedWalletInfo) -> PlatformWalletChan
     }
 }
 
-async fn manager(
-    persister: impl Into<Arc<SqlitePersister>>,
-) -> PlatformWalletManager<SqlitePersister> {
+async fn manager(persister: SqlitePersister) -> PlatformWalletManager<SqlitePersister> {
     let manager = PlatformWalletManager::new(
         Arc::new(
             dash_sdk::SdkBuilder::new_mock()
@@ -106,7 +104,7 @@ async fn manager(
                 .build()
                 .unwrap(),
         ),
-        persister.into(),
+        Arc::new(persister),
         Arc::new(NoopHandler),
     );
     manager
@@ -2207,92 +2205,3 @@ fn should_refuse_a_typed_contact_row_whose_script_does_not_match_its_key() {
         REASON,
     );
 }
-
-/// Exercise the actual coin replay after reopening SQLite. A matching lock,
-/// a pre-migration lock and a lock for a different transaction share one wallet.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn should_restore_only_coins_with_matching_verified_instant_locks() {
-    use dashcore::ephemerealdata::instant_lock::InstantLock;
-    use key_wallet::account::StandardAccountType;
-    use key_wallet::managed_account::address_pool::AddressPoolType;
-    use key_wallet::Utxo;
-
-    let wallet = Wallet::from_seed_bytes(
-        [37; 64],
-        Network::Testnet,
-        WalletAccountCreationOptions::Default,
-    )
-    .unwrap();
-    let mut info = ManagedWalletInfo::from_wallet(&wallet, 1);
-    let account = AccountType::Standard {
-        index: ChildIndex::ZERO,
-        standard_account_type: StandardAccountType::BIP44Account,
-    };
-    let source = account_key_source(&wallet, account);
-    let address = with_pool(&mut info, account, AddressPoolType::External, |pool| {
-        pool.next_unused(&source).unwrap()
-    });
-    let (persister, _tmp, path) = common::fresh_persister();
-    let mut changes = registration(&wallet, &info);
-    let mut core = CoreChangeSet::default();
-    let [verified, legacy, mismatched] = [1, 2, 3].map(|byte| Txid::from_byte_array([byte; 32]));
-    for txid in [verified, legacy, mismatched] {
-        core.new_utxos.push(Utxo::new(
-            OutPoint::new(txid, 0),
-            TxOut {
-                value: 50_000,
-                script_pubkey: address.script_pubkey(),
-            },
-            address.clone(),
-            0,
-            false,
-        ));
-        core.instant_locks_for_non_final_records.insert(
-            txid,
-            InstantLock {
-                txid,
-                inputs: vec![OutPoint::new(Txid::from_byte_array([9; 32]), 0)],
-                ..Default::default()
-            },
-        );
-    }
-    changes.core = Some(core);
-    persister.store(wallet.wallet_id, changes).unwrap();
-    {
-        let conn = persister.lock_conn_for_test();
-        conn.execute(
-            "UPDATE core_instant_locks SET verified = 0 WHERE txid = ?1",
-            [AsRef::<[u8]>::as_ref(&legacy)],
-        )
-        .unwrap();
-        conn.execute(
-            "UPDATE core_instant_locks SET islock_blob = \
-             (SELECT islock_blob FROM core_instant_locks WHERE txid = ?1) WHERE txid = ?2",
-            [
-                AsRef::<[u8]>::as_ref(&verified),
-                AsRef::<[u8]>::as_ref(&mismatched),
-            ],
-        )
-        .unwrap();
-    }
-    drop(persister);
-
-    let manager = manager(SqlitePersister::open(SqlitePersisterConfig::new(path)).unwrap()).await;
-    let wm = manager.wallet_manager_arc();
-    let wm = wm.read().await;
-    let restored = &wm.get_wallet_info(&wallet.wallet_id).unwrap().core_wallet;
-    let account = restored.first_bip44_managed_account().unwrap();
-    for txid in [verified, legacy, mismatched] {
-        let coin = account.utxos.get(&OutPoint::new(txid, 0)).unwrap();
-        assert!(!coin.is_confirmed);
-        assert_eq!(coin.is_instantlocked, txid == verified, "{txid}");
-        assert_eq!(
-            restored.instant_send_locks().contains(&txid),
-            txid == verified
-        );
-    }
-    drop(wm);
-    assert!(manager.shutdown().await.all_clean());
-}
-
-mod verified_lock_restore;

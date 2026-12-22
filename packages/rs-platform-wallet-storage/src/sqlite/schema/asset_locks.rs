@@ -21,7 +21,7 @@ use platform_wallet::wallet::platform_wallet::WalletId;
 
 use crate::sqlite::error::WalletStorageError;
 use crate::sqlite::load_ctx::{LoadCtx, LoadSite};
-use crate::sqlite::schema::{blob, core_state};
+use crate::sqlite::schema::blob;
 use crate::sqlite::util::safe_cast::{i64_to_u64, u64_to_i64};
 
 use {
@@ -612,7 +612,7 @@ pub fn status_of(
     let blob_bytes: Vec<u8> = row.get(4)?;
     let status: String = row.get(5)?;
     let recovery = RecoveryColumns::from_row(row)?;
-    let (_, _, mut tracked) = decode_row(
+    let (_, _, tracked) = decode_row(
         &op_bytes,
         account_index,
         &blob_bytes,
@@ -620,8 +620,6 @@ pub fn status_of(
         recovery,
         ctx,
     )?;
-    tracked
-        .restore_instant_proof(|txid| core_state::verified_instant_lock(conn, wallet_id, txid))?;
     Ok(Some(tracked.status))
 }
 
@@ -657,7 +655,7 @@ pub fn load_unconsumed(
         let blob_bytes: Vec<u8> = row.get(4)?;
         let status: String = row.get(5)?;
         let recovery = RecoveryColumns::from_row(row)?;
-        let (acct, outpoint, mut tracked) = decode_row(
+        let (acct, outpoint, tracked) = decode_row(
             &op_bytes,
             account_index,
             &blob_bytes,
@@ -671,9 +669,6 @@ pub fn load_unconsumed(
         {
             continue;
         }
-        tracked.restore_instant_proof(|txid| {
-            core_state::verified_instant_lock(conn, wallet_id, txid)
-        })?;
         out.entry(acct).or_default().insert(outpoint, tracked);
     }
     Ok(out)

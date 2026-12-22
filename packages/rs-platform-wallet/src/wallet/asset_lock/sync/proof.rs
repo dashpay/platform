@@ -15,20 +15,13 @@ use crate::changeset::PersistenceError;
 use crate::error::PlatformWalletError;
 use crate::wallet::persister::{TransientMissTally, WalletPersister};
 
-use super::super::funding_account::funding_family;
 use super::super::manager::AssetLockManager;
 use super::super::tracked::AssetLockStatus;
 use super::locate::{chain_proof_height_from_lookup, HeaderLookup, Located};
-use super::reconstruction::is_reconstruction_candidate;
 
 const LOCATE_MIN_INTERVAL: Duration = Duration::from_secs(30);
 
 const LOCATE_RETRY_INTERVAL: Duration = Duration::from_secs(60);
-
-/// How often a resumed proof wait re-reads the wallet between lock events. A ChainLock dash-spv
-/// defers until initial sync completes, and a proof reconstruction attaches to the tracked entry,
-/// both land without one. Mined-height lookups stay throttled by [`LOCATE_MIN_INTERVAL`].
-const RESUMED_RECHECK_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Longest a single mined-height lookup may hold the ChainLock-proof wait. The wait cannot see lock
 /// events or its deadline while a lookup is in flight, so a stalled DAPI node must not be able to
@@ -244,25 +237,7 @@ pub(in crate::wallet::asset_lock) fn funding_tx_record(
     txid: &Txid,
 ) -> Option<TransactionRecord> {
     let mut record = funding_accounts(accounts, account_index)
-        .find_map(|account| account.transactions().get(txid).cloned())
-        .or_else(|| {
-            accounts.all_accounts().into_iter().find_map(|account| {
-                let record = account.transactions().get(txid)?;
-                // A mempool-only observation has no proof and must not
-                // hide a mined record in the persister.
-                if !is_reconstruction_candidate(record) || record.txid != *txid {
-                    return None;
-                }
-                match &record.context {
-                    TransactionContext::Mempool => None,
-                    TransactionContext::InstantSend(lock) if lock.txid != *txid => None,
-                    _ => Some(record.clone()),
-                }
-            })
-        })?;
-    // An InstantSend lock finalizes the transaction, not one account's record,
-    // and a spend with no change can leave the lock only on the credit
-    // output's account.
+        .find_map(|account| account.transactions().get(txid).cloned())?;
     if !record.is_confirmed() && !matches!(record.context, TransactionContext::InstantSend(_)) {
         let lock = accounts.all_accounts().into_iter().find_map(|account| {
             match &account.transactions().get(txid)?.context {
@@ -299,10 +274,6 @@ pub(in crate::wallet::asset_lock) fn funding_tx_is_finalized(
     txid: &Txid,
 ) -> bool {
     funding_accounts(accounts, account_index).any(|account| account.transaction_is_finalized(txid))
-        || accounts.all_accounts().into_iter().any(|account| {
-            account.transaction_is_finalized(txid)
-                && funding_family(&account.managed_account_type().to_account_type()).is_some()
-        })
 }
 
 pub(in crate::wallet::asset_lock) fn record_holds_local_finality(
@@ -361,17 +332,14 @@ pub(super) struct PollReadState {
 
 async fn wait_for_proof_event(
     notified: impl Future<Output = ()>,
-    recheck: Option<Duration>,
+    retry_lookup: bool,
     deadline: Option<tokio::time::Instant>,
     out_point: &OutPoint,
 ) -> WalletResult<()> {
     let event = async {
-        match recheck {
-            Some(interval) => tokio::select! {
-                _ = notified => {},
-                _ = tokio::time::sleep(interval) => {},
-            },
-            None => notified.await,
+        tokio::select! {
+            _ = notified => {},
+            _ = tokio::time::sleep(LOCATE_RETRY_INTERVAL), if retry_lookup => {},
         }
     };
     if let Some(limit) = deadline {
@@ -622,8 +590,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 }
             }
 
-            wait_for_proof_event(notified, Some(LOCATE_RETRY_INTERVAL), deadline, out_point)
-                .await?;
+            wait_for_proof_event(notified, true, deadline, out_point).await?;
         }
     }
 
@@ -882,7 +849,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let mut record_header_log = RecordHeaderLog::default();
         let mut read_state = PollReadState::default();
         let mut locate_state = LocateState::default();
-        let mut deadline_reread = false;
 
         let (account_index, tracked_tx) = {
             let info = self.core.read_info().await?;
@@ -901,7 +867,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             tokio::pin!(notified);
             notified.as_mut().enable();
 
-            let (wallet_cl_height, in_memory, tracked_proof) = {
+            let (wallet_cl_height, in_memory) = {
                 let info = self.core.read_info().await?;
                 let core = &info.core_wallet;
                 let height = core
@@ -912,9 +878,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 (
                     height,
                     funding_tx_record(&core.accounts, account_index, &out_point.txid),
-                    info.tracked_asset_locks
-                        .get(out_point)
-                        .and_then(|lock| lock.proof.clone()),
                 )
             };
             tracing::debug!(
@@ -925,13 +888,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 in_memory_tx_height = ?in_memory.as_ref().and_then(TransactionRecord::height),
                 "wait_for_proof: iteration"
             );
-            // A resumed lock's record can be evicted by the ChainLock whose
-            // proof reconstruction then attaches to the tracked entry.
-            if lookup == MinedHeightLookup::WhenRecordCannotProve {
-                if let Some(proof) = tracked_proof {
-                    return Ok(proof);
-                }
-            }
             let record = record_or_persister_for_poll(
                 in_memory,
                 &self.persister,
@@ -987,8 +943,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 }
             }
 
-            let resumed = lookup == MinedHeightLookup::WhenRecordCannotProve;
-            let look_up = resumed && record_cannot_prove && !deadline_reread;
+            let look_up = lookup == MinedHeightLookup::WhenRecordCannotProve && record_cannot_prove;
             if look_up {
                 if let Some(height) = self
                     .located_chain_proof_height(out_point, &mut locate_state, deadline)
@@ -1007,15 +962,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 }
             }
 
-            let recheck = resumed.then_some(RESUMED_RECHECK_INTERVAL);
-            match wait_for_proof_event(notified, recheck, deadline, out_point).await {
-                // What landed since the last recheck without a lock event
-                // still counts; the re-read makes no lookup.
-                Err(PlatformWalletError::FinalityTimeout(_)) if resumed && !deadline_reread => {
-                    deadline_reread = true;
-                }
-                result => result?,
-            }
+            wait_for_proof_event(notified, look_up, deadline, out_point).await?;
         }
     }
 }

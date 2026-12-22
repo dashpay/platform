@@ -62,7 +62,7 @@ fn entry(op: OutPoint, status: AssetLockStatus, proof: Option<AssetLockProof>) -
 }
 
 /// Store the three proof shapes (`Chain`, `Instant`, `None`), reopen, and
-/// distinguish the stored proof from the evidence usable on resume.
+/// assert every one rehydrates with its proof intact.
 #[test]
 fn proof_bearing_asset_locks_round_trip_through_persister() {
     let (persister, _tmp, path) = fresh_persister();
@@ -93,21 +93,14 @@ fn proof_bearing_asset_locks_round_trip_through_persister() {
         op_chain,
         entry(op_chain, AssetLockStatus::ChainLocked, Some(chain.clone())),
     );
-    let mut pending = entry(
+    cs.asset_locks.insert(
         op_instant,
-        AssetLockStatus::InstantSendLocked,
-        Some(instant.clone()),
+        entry(
+            op_instant,
+            AssetLockStatus::InstantSendLocked,
+            Some(instant.clone()),
+        ),
     );
-    pending.operation_id = Some([1; 16]);
-    cs.asset_locks.insert(op_instant, pending);
-    let spent = op(0x13);
-    let mut receipt = entry(
-        spent,
-        AssetLockStatus::DrainCompleted,
-        Some(instant.clone()),
-    );
-    receipt.operation_id = Some([2; 16]);
-    cs.asset_locks.insert(spent, receipt);
     cs.asset_locks
         .insert(op_none, entry(op_none, AssetLockStatus::Built, None));
 
@@ -124,16 +117,28 @@ fn proof_bearing_asset_locks_round_trip_through_persister() {
 
     let p2 = reopen(&path);
     let conn = p2.lock_conn_for_test();
-    let ctx = platform_wallet_storage::LoadCtx::strict();
-    let raw = asset_locks::load_state(&conn, &w, &ctx).unwrap();
-    assert_eq!(raw[&0][&op_instant].proof.as_ref(), Some(&instant));
-    let feed = asset_locks::load_unconsumed(&conn, &w, &ctx).unwrap();
-    let locks = &feed[&0];
-    assert_eq!(locks[&op_chain].proof, Some(chain));
-    assert_eq!(locks[&op_none].proof, None);
-    assert_eq!(locks[&op_instant].proof, None);
-    assert_eq!(locks[&op_instant].status, AssetLockStatus::Broadcast);
-    assert_eq!(locks[&op_instant].operation_id, Some([1; 16]));
-    assert_eq!(locks[&spent].status, AssetLockStatus::DrainCompleted);
-    assert_eq!(locks[&spent].proof, Some(instant));
+    let feed = asset_locks::load_unconsumed(&conn, &w, &platform_wallet_storage::LoadCtx::strict())
+        .expect("load must succeed");
+    drop(conn);
+
+    let flat: std::collections::BTreeMap<OutPoint, Option<AssetLockProof>> = feed
+        .into_values()
+        .flat_map(|by_op| by_op.into_iter().map(|(op, t)| (op, t.proof)))
+        .collect();
+
+    assert_eq!(
+        flat.get(&op_chain),
+        Some(&Some(chain)),
+        "Chain proof must survive the persister round-trip"
+    );
+    assert_eq!(
+        flat.get(&op_instant),
+        Some(&Some(instant)),
+        "Instant proof must survive the persister round-trip"
+    );
+    assert_eq!(
+        flat.get(&op_none),
+        Some(&None),
+        "None proof must round-trip as None"
+    );
 }

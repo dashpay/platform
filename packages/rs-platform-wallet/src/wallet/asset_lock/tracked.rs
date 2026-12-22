@@ -1,8 +1,6 @@
 //! Asset lock tracking.
 
-use dashcore::ephemerealdata::instant_lock::InstantLock;
-use dashcore::{OutPoint, Transaction, Txid};
-use dpp::identity::state_transition::asset_lock_proof::instant::InstantAssetLockProof;
+use dashcore::{OutPoint, Transaction};
 use dpp::prelude::AssetLockProof;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
@@ -69,8 +67,7 @@ pub enum AssetLockStatus {
     /// transition OUT of this status is therefore a live writer: an explicit resume completing the
     /// spend (`Consumed` via `consume_asset_lock`) or re-driving the proof pipeline; a resume that
     /// proves nothing new keeps this status (`resume_asset_lock` preserves it rather than
-    /// re-entering the pending window). An automatic `catch_up_asset_lock` is not a live writer:
-    /// nothing spends its proof, so a classification made while it waits stays.
+    /// re-entering the pending window).
     ///
     /// Core-side finality is therefore guaranteed (a `ChainAssetLockProof` from the record's height
     /// is attached at creation), but **Platform-side consumption is unknown**: the lock may have
@@ -164,39 +161,6 @@ impl TrackedAssetLock {
             && self.identity_recipient.is_none()
             && !self.status.is_consumed()
             && self.status != AssetLockStatus::RecoveredFromChain
-    }
-}
-
-impl TrackedAssetLock {
-    /// Restore a cached InstantSend proof only from verified evidence for
-    /// this funding transaction. Broadcast keeps its inputs reserved and
-    /// makes resume probe for local finality before attempting a resend.
-    /// A proof-less scan observation keeps its status: a proof would make it
-    /// look live, and Broadcast would have catch-up rebroadcast it.
-    pub fn restore_instant_proof<E>(
-        &mut self,
-        verified_lock: impl FnOnce(&Txid) -> Result<Option<InstantLock>, E>,
-    ) -> Result<(), E> {
-        if self.status.is_consumed() || !matches!(self.proof, Some(AssetLockProof::Instant(_))) {
-            return Ok(());
-        }
-        match verified_lock(&self.out_point.txid)?
-            .filter(|lock| lock.txid == self.out_point.txid && lock.txid == self.transaction.txid())
-        {
-            Some(lock) => {
-                self.proof = Some(AssetLockProof::Instant(InstantAssetLockProof::new(
-                    lock,
-                    self.transaction.clone(),
-                    self.out_point.vout,
-                )));
-                self.status = AssetLockStatus::InstantSendLocked;
-            }
-            None => {
-                self.proof = None;
-                self.status = AssetLockStatus::Broadcast;
-            }
-        }
-        Ok(())
     }
 }
 

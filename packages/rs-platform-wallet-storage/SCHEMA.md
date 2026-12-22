@@ -97,7 +97,6 @@ erDiagram
         BLOB wallet_id PK
         BLOB txid PK
         BLOB islock_blob "bincode-encoded InstantLock"
-        INTEGER verified "V031: restore only verified locks"
     }
 
     CORE_SYNC_STATE {
@@ -533,29 +532,11 @@ changing accounting. Later repairs cannot replace this recovery copy.
 
 ### `core_instant_locks`
 
-The wallet stores InstantSend locks for transactions awaiting finality.
-Sweeping the transaction or deleting its wallet removes the row.
+InstantSend locks, stored when the lock arrives before the transaction is
+chainlocked. Sweeping the transaction or deleting its wallet removes the row.
 
-V031 adds `verified INTEGER NOT NULL DEFAULT 0 CHECK (verified IN (0, 1))`.
-The pinned dash-spv queues locks awaiting quorum data and delivers them to
-the wallet only after verification. SQLite marks those writes as verified
-and does not reverify signatures. Old rows without verification evidence
-default to 0.
-
-Bulk load, `get_tx_record`, coin restoration and stored sweep claims use the
-same rule. Mined records retain their block context. For an unmined payment,
-the lock must have `verified = 1` and name the transaction in the row key.
-Otherwise the payment reads as unconfirmed, even if its stored record
-contains an InstantSend lock.
-
-The wallet also reconciles two separately stored snapshots on load.
-A confirmed DashPay send whose Core record now reads as mempool returns
-to pending. A resumable asset lock with an InstantSend proof uses the
-verified lock for its funding transaction to rebuild the proof. Without
-that evidence it returns to `Broadcast` and keeps the funding transaction
-and reservations. A scan observation without a cached proof stays proof-less
-until explicit resume or ChainLock promotion. ChainLock proofs and terminal
-receipts remain intact.
+The store does not check signatures: the SPV client hands the wallet verified
+locks only. Rows written before that was so were dropped by V031.
 
 - PK: `(wallet_id, txid)`.
 - FK: `wallet_id → wallets(wallet_id) ON DELETE CASCADE`.
@@ -1106,4 +1087,4 @@ table-rebuild migration, as V004 does.
 | V028 | `V028__asset_lock_minimum_recipient_credits.rs` | Adds the nullable `asset_locks.minimum_recipient_credits INTEGER` column. Existing rows have no known minimum. |
 | V029 | `V029__pending_operations.rs` | Adds the pending operation store: `outbox_operations` (one row per operation a wallet sent, or is about to send, and does not know the outcome of), `outbox_attempts` (its signed transitions, byte for byte) and `outbox_gates` (the resources it holds while open), with a partial unique index that allows one open operation per `(wallet_id, intent_key)` and a trigger that removes a deleted wallet's operations. Attempts and gates are deleted with their operation, by foreign key. No foreign key to `wallets`, because an operation can be recorded before its wallet's row is flushed. Purely additive; an upgraded database starts with no pending operation. |
 | V030 | `V030__outbox_witness.rs` | Adds nullable `outbox_attempts.witness`. Legacy attempts keep NULL. The transition ID still hashes only `bytes`. |
-| V031 | `V031__instant_lock_verified.rs` | Adds `core_instant_locks.verified INTEGER NOT NULL DEFAULT 0 CHECK (verified IN (0, 1))`. Earlier rows no longer establish finality or veto sweep releases until verified again or mined. The typed migration keeps an existing matching column and its values, and rejects other definitions with `ColumnDefinitionMismatch`. |
+| V031 | `V031__drop_unverified_instant_locks.rs` | Deletes every `core_instant_locks` row and returns unmined InstantSend records in `core_transactions` to the mempool, because older builds stored locks that were never verified. Such a payment is final again once its lock arrives or it is mined. |

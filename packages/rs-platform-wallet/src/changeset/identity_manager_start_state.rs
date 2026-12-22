@@ -1,16 +1,12 @@
 //! Lean startup snapshot for [`IdentityManager`](crate::wallet::identity::IdentityManager).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
-use dashcore::Txid;
 use dpp::prelude::Identifier;
-use key_wallet::managed_account::transaction_record::TransactionRecord;
 
 use crate::changeset::IdentityScanStateEntry;
-use crate::wallet::identity::network::sent_payment_status_for_record;
-use crate::wallet::identity::{
-    ManagedIdentity, PaymentDirection, PaymentStatus, RegistrationIndex,
-};
+use crate::wallet::identity::ManagedIdentity;
+use crate::wallet::identity::RegistrationIndex;
 use crate::wallet::platform_wallet::WalletId;
 
 /// Restored [`IdentityManager`](crate::wallet::identity::IdentityManager)
@@ -28,35 +24,6 @@ pub struct IdentityManagerStartState {
 }
 
 impl IdentityManagerStartState {
-    /// A legacy identity snapshot can still say Confirmed after its
-    /// transaction lost its only evidence of finality. Reopen just those
-    /// sends for reconciliation. Missing history says nothing about a send.
-    pub fn reconcile_sent_payment_finality(&mut self, records: &[TransactionRecord]) {
-        let pending: HashSet<_> = records
-            .iter()
-            .filter(|record| sent_payment_status_for_record(record) == PaymentStatus::Pending)
-            .map(|record| record.txid)
-            .collect();
-        if pending.is_empty() {
-            return;
-        }
-        for managed in self
-            .wallet_identities
-            .values_mut()
-            .flat_map(BTreeMap::values_mut)
-            .chain(self.out_of_wallet_identities.values_mut())
-        {
-            for (id, payment) in managed.dashpay_payments_mut() {
-                if payment.direction == PaymentDirection::Sent
-                    && payment.status == PaymentStatus::Confirmed
-                    && id.parse::<Txid>().is_ok_and(|txid| pending.contains(&txid))
-                {
-                    payment.status = PaymentStatus::Pending;
-                }
-            }
-        }
-    }
-
     pub(crate) fn forget_private_contact_scan_state(&mut self) {
         for managed in self
             .wallet_identities

@@ -83,14 +83,6 @@ pub struct CoreChangeSet {
     /// InstantSend locks observed for records that are NOT yet in a chain-locked block (i.e.
     /// records still in `Mempool`, `InstantSend`, or `InBlock` context — anything
     /// `InChainLockedBlock` is excluded since chain-lock finality already supersedes IS).
-    ///
-    /// Populated from `WalletEvent::TransactionInstantLocked` in both delivery orders. Only supply
-    /// verified locks here. The pinned dash-spv queues locks awaiting quorum data and delivers them
-    /// after verification. SQLite trusts this map and does not verify signatures on reload.
-    ///
-    /// Before replaying a serialized changeset from an older or unknown producer, clear this map or
-    /// reverify its locks. The serialized field predates verified-only delivery and carries no
-    /// verification flag.
     pub instant_locks_for_non_final_records: BTreeMap<Txid, InstantLock>,
 
     /// From `WalletEvent::BlockProcessed.height` — advance the wallet's
@@ -465,14 +457,8 @@ impl Merge for CoreChangeSet {
         self.spent_utxos.extend(other.spent_utxos);
         self.new_utxos.extend(other.new_utxos);
 
-        // Filter before replacement so a miskeyed update cannot erase a valid lock still waiting
-        // for its first flush.
-        self.instant_locks_for_non_final_records.extend(
-            other
-                .instant_locks_for_non_final_records
-                .into_iter()
-                .filter(|(txid, lock)| *txid == lock.txid),
-        );
+        self.instant_locks_for_non_final_records
+            .extend(other.instant_locks_for_non_final_records);
 
         if let Some(h) = other.last_processed_height {
             self.last_processed_height = Some(
