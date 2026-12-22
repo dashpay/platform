@@ -25,6 +25,8 @@ use key_wallet::wallet::Wallet;
 #[cfg(feature = "shielded")]
 use key_wallet::PlatformP2PKHAddress;
 use key_wallet_manager::WalletManager;
+
+use super::ledger::WalletLedger;
 use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use super::asset_lock::manager::AssetLockManager;
@@ -637,7 +639,12 @@ impl PlatformWallet {
 
     /// Get a reference to the shared wallet manager lock.
     pub fn wallet_manager(&self) -> &Arc<RwLock<WalletManager<PlatformWalletInfo>>> {
-        &self.core().wallet_manager
+        self.ledger().registry()
+    }
+
+    /// The owner of this registration's state: the one way wallet code reads or changes it.
+    pub(crate) fn ledger(&self) -> &Arc<WalletLedger> {
+        self.core().ledger()
     }
 
     /// Get the lock-free balance for UI reads.
@@ -1241,7 +1248,11 @@ impl PlatformWallet {
         sync_fault: Arc<std::sync::atomic::AtomicBool>,
         durable_cursors: crate::changeset::DurableCursors,
     ) -> Self {
-        let persister = WalletPersister::new(core.wallet_id(), persister);
+        let persister = WalletPersister::for_registration(
+            core.wallet_id(),
+            persister,
+            Arc::clone(core.generation()),
+        );
         let headers: Arc<dyn BlockHeaderSource> = core.broadcaster.clone();
         let locator = Arc::new(DapiSpvLocator::new(Arc::clone(&core.sdk), headers));
         let core = Arc::new(core);
@@ -1410,13 +1421,12 @@ impl PlatformWallet {
             .unwrap_or_default();
 
         {
-            let mut wm = self.wallet_manager().write().await;
-            if !self.platform().is_registered(&wm) {
-                return Err(crate::wallet::ApplyError::WalletNotFound(self.wallet_id()));
-            }
-            let (wallet, info) = wm
-                .get_wallet_mut_and_info_mut(&self.wallet_id())
-                .ok_or(crate::wallet::ApplyError::WalletNotFound(self.wallet_id()))?;
+            let mut state = self
+                .ledger()
+                .write()
+                .await
+                .map_err(|_| crate::wallet::ApplyError::WalletNotFound(self.wallet_id()))?;
+            let (wallet, info) = state.wallet_mut_and_info_mut();
             info.apply_changeset(wallet, changeset)?;
         }
 
@@ -1723,9 +1733,8 @@ fn associated_payment_commitments(
 #[cfg(feature = "shielded")]
 struct PrivatePaymentRestore {
     coordinator: Arc<NetworkShieldedCoordinator>,
-    wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    ledger: Arc<WalletLedger>,
     persister: WalletPersister,
-    generation: Arc<WalletGeneration>,
     restores: Arc<std::sync::Mutex<PrivatePaymentRestores>>,
     wallet_id: WalletId,
     network: dashcore::Network,
@@ -1866,12 +1875,7 @@ impl PrivatePaymentRestore {
                 self.network
             )));
         }
-        let current = {
-            let wm = self.wallet_manager.read().await;
-            wm.get_wallet_info(&self.wallet_id)
-                .is_some_and(|info| Arc::ptr_eq(&info.generation, &self.generation))
-        };
-        if !current {
+        if !self.ledger.is_current().await {
             return Err(PlatformWalletError::WalletNotFound(hex::encode(
                 self.wallet_id,
             )));
@@ -1891,10 +1895,8 @@ impl PrivatePaymentRestore {
             read_private_payment_journal(&mut *store, &self.persister, self.wallet_id, dashpay_id)?
         };
         let (restored, settled) = restore_journaled_private_payments(
-            &self.wallet_manager,
-            &self.generation,
+            &self.ledger,
             &self.persister,
-            self.wallet_id,
             &payments,
             journal_authoritative,
         )
