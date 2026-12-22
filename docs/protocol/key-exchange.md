@@ -25,8 +25,20 @@ always appends to bucket 0. A regular document Batch is
 refused with `DocumentTypePrivateError`. The private transition checks the
 proof, payment, bucket and entry size. It cannot determine whether the bytes
 are a valid exchange. The private entry fee applies with no identity-key read.
-An identity balance alone cannot pay for the append. A request in a different
-contract requires its own shielded transition.
+An identity balance alone cannot pay for the append.
+
+A version 1 transition names its targets, each a contract, a private type, a
+bucket and the entries appended there, and may name up to four. So one
+transition can append an exchange and an entry of another contract, such as
+the first contact request under the exchange: both land in one block or
+neither does, and they pay for one bundle where two transitions pay for two.
+The chain then shows that the two entries were written together.
+
+A writer that sends an exchange and a first entry under it together has not
+read the exchange back, so it has not checked it against a proof of both
+identities' keys at its block. If a key the exchange names was disabled just
+before that block, both readers refuse the exchange, and the entry written
+under it is paid for and never read.
 
 Registration requires at least one declared property. The schema declares
 `exchangeId` at position 0. The entry omits this field and uses the

@@ -1,4 +1,5 @@
 use super::*;
+use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 
 #[allow(clippy::too_many_arguments)]
 pub(in crate::wallet::shielded) async fn settle_affected_state_spend<S: ShieldedStore>(
@@ -375,6 +376,16 @@ pub(crate) fn discharge_read_back_private_payments<S: ShieldedStore>(
     }
 }
 
+/// Every entry `transition` appends, over all the stores it names, in the order it appends
+/// them.
+fn all_entries(transition: &PrivateDocumentCreateFromShieldedPoolTransition) -> Vec<&BinaryData> {
+    transition
+        .targets()
+        .into_iter()
+        .flat_map(|target| target.entries.iter())
+        .collect()
+}
+
 pub(crate) fn private_document_entries(
     state_transition: &StateTransition,
 ) -> Option<Vec<PrivatePaymentEntry>> {
@@ -386,7 +397,7 @@ pub(crate) fn private_document_entries(
     Some(
         commitments
             .into_iter()
-            .zip(transition.entries())
+            .zip(all_entries(transition))
             .map(|(commitment, entry)| PrivatePaymentEntry {
                 commitment,
                 entry_hash: Sha256::digest(entry.as_slice()).into(),
@@ -402,12 +413,12 @@ pub(crate) fn private_document_commitments(
     else {
         return None;
     };
-    if transition.entries().is_empty() {
+    let entries = all_entries(transition);
+    if entries.is_empty() {
         return None;
     }
-    transition
-        .entries()
-        .iter()
+    entries
+        .into_iter()
         .map(|entry| {
             entry
                 .as_slice()

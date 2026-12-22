@@ -55,12 +55,16 @@ describe('PrivateDocumentCreateFromShieldedPoolTransition', () => {
   describe('getters', () => {
     it('should return the target, the entries in order and the value balance', () => {
       const t = createTransition();
-      expect(t.dataContractId).to.be.an.instanceof(wasm.Identifier);
-      expect(t.dataContractId.toString()).to.equal(dataContractId);
-      expect(t.documentTypeName).to.equal('privateContactRequest');
-      expect(t.entries).to.have.lengthOf(2);
-      expect(Buffer.from(t.entries[0])).to.deep.equal(Buffer.from(firstEntry));
-      expect(Buffer.from(t.entries[1])).to.deep.equal(Buffer.from(secondEntry));
+      // Version 0 appends to one store: bucket 0 of its one type
+      expect(t.targets).to.have.lengthOf(1);
+      const [target] = t.targets;
+      expect(target.dataContractId).to.be.an.instanceof(wasm.Identifier);
+      expect(target.dataContractId.toString()).to.equal(dataContractId);
+      expect(target.documentTypeName).to.equal('privateContactRequest');
+      expect(target.bucket).to.equal(0);
+      expect(target.entries).to.have.lengthOf(2);
+      expect(Buffer.from(target.entries[0])).to.deep.equal(Buffer.from(firstEntry));
+      expect(Buffer.from(target.entries[1])).to.deep.equal(Buffer.from(secondEntry));
       expect(t.actions[0]).to.be.an.instanceof(wasm.SerializedOrchardAction);
       expect(t.valueBalance).to.equal(valueBalance);
     });
@@ -78,8 +82,9 @@ describe('PrivateDocumentCreateFromShieldedPoolTransition', () => {
         bindingSignature: ZERO_BINDING_SIG,
       });
       entry.fill(0);
-      t.entries[0].fill(0);
-      expect(Buffer.from(t.entries[0])).to.deep.equal(Buffer.from(new Uint8Array(24).fill(7)));
+      t.targets[0].entries[0].fill(0);
+      expect(Buffer.from(t.targets[0].entries[0]))
+        .to.deep.equal(Buffer.from(new Uint8Array(24).fill(7)));
     });
   });
 

@@ -424,6 +424,47 @@ pub fn compute_private_document_create_from_shielded_pool_fee_v0(
         ))
 }
 
+/// v0 of the fee formula of a `PrivateDocumentCreateFromShieldedPool` of version 1, which
+/// appends to one or several stores under one bundle:
+///
+///   `fee = compute_minimum_shielded_fee_v0(num_actions)
+///          + for each target: entry_count × ((entry_size + entry_overhead_bytes)
+///                                            × (disk + processing) credits/byte
+///                                            + entry_processing_fee)`
+///
+/// The bundle is paid for once, however many stores it appends to, and every entry pays what
+/// it pays in a transition of its own
+/// ([`compute_private_document_create_from_shielded_pool_fee_v0`]): for one target the two
+/// formulas give the same fee. `targets` holds, for each target, how many entries it appends
+/// and the bytes each takes. All arithmetic is checked.
+pub fn compute_private_document_create_targets_fee_v0(
+    num_actions: usize,
+    targets: &[(usize, u32)],
+    platform_version: &PlatformVersion,
+) -> Result<Credits, ProtocolError> {
+    let base_fee = compute_minimum_shielded_fee_v0(num_actions, platform_version)?;
+    targets
+        .iter()
+        .try_fold(base_fee, |fee, (entry_count, entry_size)| {
+            // What these entries add to a bundle's fee: a transition of no action pays for
+            // nothing but its entries, at the same rates.
+            let with_entries = compute_private_document_create_from_shielded_pool_fee_v0(
+                num_actions,
+                *entry_count,
+                *entry_size,
+                platform_version,
+            )?;
+            let entries_fee = with_entries
+                .checked_sub(base_fee)
+                .ok_or(ProtocolError::Overflow(
+                    "private document entries fee underflow",
+                ))?;
+            fee.checked_add(entries_fee).ok_or(ProtocolError::Overflow(
+                "private document create fee overflow",
+            ))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

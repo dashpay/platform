@@ -5,7 +5,6 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::restricted_creation::CreationRestrictionMode;
 use dpp::prelude::ConsensusValidationResult;
-use dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 use dpp::version::PlatformVersion;
 use drive::drive::Drive;
@@ -26,12 +25,13 @@ pub(in crate::execution::validation::state_transition::state_transitions::privat
 impl PrivateDocumentCreateFromShieldedPoolStateTransitionTransformIntoActionValidationV1
     for PrivateDocumentCreateFromShieldedPoolTransition
 {
-    /// Version 0, then one more check on the action it built: the private type must take new
-    /// entries. A private type may declare `creationRestrictionMode` from protocol version 16
-    /// (`parse_private_document` 1), and only as 0 or 2, so anything but "no restrictions"
-    /// means nobody creates. Such a type stays in its contract so that the entries its stores
-    /// hold can still be read, and an append to it is refused without a fee, as every refusal
-    /// of version 0 is.
+    /// Version 0, then one more check on each target of the action it built, in the
+    /// transition's order: the private type must take new entries. A private type may declare
+    /// `creationRestrictionMode` from protocol version 16 (`parse_private_document` 1), and
+    /// only as 0 or 2, so anything but "no restrictions" means nobody creates. Such a type
+    /// stays in its contract so that the entries its stores hold can still be read, and an
+    /// append to it is refused without a fee, as every refusal of version 0 is. One target
+    /// refused refuses the transition: nothing of it is appended.
     fn transform_into_action_v1(
         &self,
         drive: &Drive,
@@ -45,22 +45,24 @@ impl PrivateDocumentCreateFromShieldedPoolStateTransitionTransformIntoActionVali
         else {
             return Ok(result);
         };
-        let creation_restriction_mode = action
-            .data_contract
-            .contract
-            .document_type_for_name(&action.document_type_name)
-            .map(|document_type| document_type.creation_restriction_mode())
-            .unwrap_or(CreationRestrictionMode::NoRestrictions);
-        if creation_restriction_mode == CreationRestrictionMode::NoRestrictions {
-            return Ok(result);
+        for target in &action.targets {
+            let creation_restriction_mode = target
+                .data_contract
+                .contract
+                .document_type_for_name(&target.document_type_name)
+                .map(|document_type| document_type.creation_restriction_mode())
+                .unwrap_or(CreationRestrictionMode::NoRestrictions);
+            if creation_restriction_mode != CreationRestrictionMode::NoRestrictions {
+                return Ok(ConsensusValidationResult::new_with_error(
+                    DocumentCreationNotAllowedError::new(
+                        target.data_contract.contract.id(),
+                        target.document_type_name.clone(),
+                        creation_restriction_mode,
+                    )
+                    .into(),
+                ));
+            }
         }
-        Ok(ConsensusValidationResult::new_with_error(
-            DocumentCreationNotAllowedError::new(
-                self.data_contract_id(),
-                self.document_type_name().to_string(),
-                creation_restriction_mode,
-            )
-            .into(),
-        ))
+        Ok(result)
     }
 }

@@ -865,17 +865,36 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       type: bucket 0 at `[0]`, where a type without buckets has its one store, which is
 ///       unchanged (`insert_empty_private_document_store_operations` 0, edited in place: a type
 ///       of one bucket gets the one store it got before).
-///     - `PrivateDocumentCreateFromShieldedPool` version 1 names the bucket its entries go to
-///       (`STATE_TRANSITION_SERIALIZATION_VERSIONS_V5`, which keeps version 0 the default). Its
-///       sighash binds the bucket: `29 || 1 || SHA-256(contract || type name || bucket ||
-///       entries)`, 34 bytes, so it never equals the 33-byte data of a version 0
-///       (`private_document_create_in_bucket_extra_sighash_data`). Version 1 is not active
+///     - `PrivateDocumentCreateFromShieldedPool` version 1 names the stores its entries go to
+///       (`STATE_TRANSITION_SERIALIZATION_VERSIONS_V5`, which keeps version 0 the default): a
+///       list of targets, each a contract, a private type, a bucket and the entries appended
+///       there. Its sighash binds every target in order: `29 || 1 || SHA-256(target count ||
+///       for each target: contract || type name || bucket || entries)`, 34 bytes, so it never
+///       equals the 33-byte data of a version 0
+///       (`private_document_create_targets_extra_sighash_data`). Version 1 is not active
 ///       before this version and is refused there without a fee
-///       (`PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION`). Version 0 appends to bucket 0.
-///     - The transform refuses a bucket the type does not have without a fee
-///       (`PrivateDocumentBucketNotFoundError`, 40155), as it refuses every other mismatch of
-///       the target. A version 0 transition can never fail that check, so it is judged as
-///       before (`transform_into_action` 0 of the private create, edited in place).
+///       (`PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION`). Version 0 appends to bucket 0
+///       of one type.
+///     - One version 1 transition may append to up to 4 stores
+///       (`max_private_document_targets_per_transition`, `SYSTEM_LIMITS_V6`), of one contract
+///       or of several, under one bundle: entries that belong together, such as a key exchange
+///       and the first document keyed by it, pay for one proof and one bundle and land in one
+///       block or not at all. Basic structure refuses no target or more than 4
+///       (`InvalidPrivateDocumentTargetCountError`, 10433) and two targets naming the same
+///       contract, type and bucket (`DuplicatePrivateDocumentTargetError`, 10434); each
+///       target's entries are held to what version 0 holds a transition's to, and the entries
+///       of all targets together to `max_private_document_entries_per_transition` (16).
+///       Entries of different targets may differ in size.
+///     - The fee of a version 1 transition is the bundle once and every entry at its own size
+///       (`compute_private_document_create_targets_fee`): for one target it is the fee of a
+///       version 0 with the same entries, and for several it is the fee of the transitions
+///       that append them apart, less one bundle's base fee for each target after the first.
+///     - The transform checks every target, in order, as it checks the one target of a
+///       version 0, and refuses the transition without a fee at the first it refuses: a bucket
+///       the type does not have (`PrivateDocumentBucketNotFoundError`, 40155) as every other
+///       mismatch. A version 0 transition has one target and can never fail the bucket check,
+///       so it is judged as before (`transform_into_action` 0 of the private create, edited in
+///       place).
 ///     - `getPrivateDocumentEntries` accepts request V1, which names the bucket a page reads
 ///       (`DRIVE_ABCI_QUERY_VERSIONS_V4`); request V0 reads bucket 0. A bucket the type does
 ///       not have is refused as an invalid argument. A proof of a page binds the bucket's store

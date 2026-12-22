@@ -36,12 +36,13 @@ use dpp::shielded::builder::{
 };
 use dpp::shielded::max_shielded_actions_per_transition;
 use dpp::shielded::{
-    compute_private_document_create_from_shielded_pool_fee,
-    private_document_create_from_shielded_pool_extra_sighash_data_v0,
-    private_document_create_in_bucket_extra_sighash_data_v0, SerializedAction,
+    compute_minimum_shielded_fee, compute_private_document_create_from_shielded_pool_fee,
+    compute_private_document_create_targets_fee, SerializedAction,
 };
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::v0::PrivateDocumentCreateFromShieldedPoolTransitionV0;
-use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentCreateFromShieldedPoolTransitionV1;
+use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::{
+    PrivateDocumentCreateFromShieldedPoolTransitionV1, PrivateDocumentEntriesTarget,
+};
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::split_form::StateTransitionForm;
@@ -162,20 +163,133 @@ fn proven_transition_at(
     entries: Vec<BinaryData>,
     platform_version: &PlatformVersion,
 ) -> (StateTransition, [u8; 32]) {
-    let fee = PoolSpend::Document {
-        name: document_type_name,
-        bucket,
-        entries: &entries,
+    let appended = match bucket {
+        None => Appended::ToType {
+            data_contract_id,
+            document_type_name: document_type_name.to_string(),
+            entries,
+        },
+        Some(bucket) => Appended::ToTargets(vec![PrivateDocumentEntriesTarget {
+            data_contract_id,
+            document_type_name: document_type_name.to_string(),
+            bucket,
+            entries,
+        }]),
+    };
+    proven(appended, platform_version)
+}
+
+/// A transition of version 1 with a real bundle paying the fee for `targets`, whose sighash
+/// binds every one of them in order. Returns it with its anchor.
+fn proven_transition_for_targets(
+    targets: Vec<PrivateDocumentEntriesTarget>,
+) -> (StateTransition, [u8; 32]) {
+    proven(Appended::ToTargets(targets), PlatformVersion::latest())
+}
+
+/// What a test's transition appends: version 0's one type, or version 1's targets.
+enum Appended {
+    ToType {
+        data_contract_id: Identifier,
+        document_type_name: String,
+        entries: Vec<BinaryData>,
+    },
+    ToTargets(Vec<PrivateDocumentEntriesTarget>),
+}
+
+impl Appended {
+    /// The fee before the archive charge.
+    fn flat_fee(&self, platform_version: &PlatformVersion) -> u64 {
+        match self {
+            Self::ToType { entries, .. } => fee_at(entries, platform_version),
+            Self::ToTargets(targets) => targets_fee_at(targets, platform_version),
+        }
     }
-    .quote(
-        BUNDLE_ACTIONS,
-        fee_at(&entries, platform_version),
-        SpendAmount::Net(0),
-        StateTransitionForm::Legacy,
-        platform_version,
-    )
-    .unwrap()
-    .fee;
+
+    /// The transition appending this, with the bundle's parts.
+    fn transition(
+        &self,
+        actions: Vec<SerializedAction>,
+        value_balance: u64,
+        anchor: [u8; 32],
+        proof: Vec<u8>,
+        binding_signature: [u8; 64],
+    ) -> PrivateDocumentCreateFromShieldedPoolTransition {
+        match self {
+            Self::ToType {
+                data_contract_id,
+                document_type_name,
+                entries,
+            } => PrivateDocumentCreateFromShieldedPoolTransition::V0(
+                PrivateDocumentCreateFromShieldedPoolTransitionV0 {
+                    data_contract_id: *data_contract_id,
+                    document_type_name: document_type_name.clone(),
+                    entries: entries.clone(),
+                    actions,
+                    value_balance,
+                    anchor,
+                    proof,
+                    binding_signature,
+                },
+            ),
+            Self::ToTargets(targets) => PrivateDocumentCreateFromShieldedPoolTransition::V1(
+                PrivateDocumentCreateFromShieldedPoolTransitionV1 {
+                    targets: targets.clone(),
+                    actions,
+                    value_balance,
+                    anchor,
+                    proof,
+                    binding_signature,
+                },
+            ),
+        }
+    }
+}
+
+/// The fee, before the archive charge, of one bundle appending to `targets`.
+fn targets_fee_at(
+    targets: &[PrivateDocumentEntriesTarget],
+    platform_version: &PlatformVersion,
+) -> u64 {
+    let sizes: Vec<(usize, u32)> = targets
+        .iter()
+        .map(|target| {
+            (
+                target.entries.len(),
+                target.entries.first().map(|e| e.len() as u32).unwrap_or(0),
+            )
+        })
+        .collect();
+    compute_private_document_create_targets_fee(BUNDLE_ACTIONS, &sizes, platform_version)
+        .expect("fee")
+}
+
+/// A transition appending `appended` with a real bundle (one note of `NOTE_VALUE` in, its
+/// change out) paying exactly the fee `platform_version` charges, signed over the sighash the
+/// transition's version commits to. Returns it with its anchor.
+fn proven(appended: Appended, platform_version: &PlatformVersion) -> (StateTransition, [u8; 32]) {
+    let spend = match &appended {
+        Appended::ToType {
+            document_type_name,
+            entries,
+            ..
+        } => PoolSpend::Document {
+            name: document_type_name,
+            bucket: None,
+            entries,
+        },
+        Appended::ToTargets(targets) => PoolSpend::DocumentTargets(targets),
+    };
+    let fee = spend
+        .quote(
+            BUNDLE_ACTIONS,
+            appended.flat_fee(platform_version),
+            SpendAmount::Net(0),
+            StateTransitionForm::Legacy,
+            platform_version,
+        )
+        .unwrap()
+        .fee;
     let mut rng = StdRng::seed_from_u64(0);
     let pk = get_proving_key();
 
@@ -209,19 +323,12 @@ fn proven_transition_at(
         .unwrap();
     let (unauthorized, _) = builder.build::<i64>(&mut rng).unwrap().unwrap();
 
-    let extra_sighash_data = match bucket {
-        None => private_document_create_from_shielded_pool_extra_sighash_data_v0(
-            &data_contract_id.to_buffer(),
-            document_type_name,
-            &entries,
-        ),
-        Some(bucket) => private_document_create_in_bucket_extra_sighash_data_v0(
-            &data_contract_id.to_buffer(),
-            document_type_name,
-            bucket,
-            &entries,
-        ),
-    };
+    // What the transition's version commits to beside the bundle, which does not depend on
+    // the bundle's own parts
+    let extra_sighash_data = appended
+        .transition(vec![], 0, [0; 32], vec![], [0; 64])
+        .extra_sighash_data(platform_version)
+        .expect("sighash data");
     let bundle_commitment: [u8; 32] = unauthorized.commitment().into();
     let sighash = compute_platform_sighash(&bundle_commitment, &extra_sighash_data);
     let proven = unauthorized.create_proof(pk, &mut rng).unwrap();
@@ -231,32 +338,15 @@ fn proven_transition_at(
         serialize_authorized_bundle_i64(&bundle);
     assert_eq!(actions.len(), BUNDLE_ACTIONS);
     assert_eq!(value_balance as u64, fee, "the bundle pays exactly the fee");
-    let st = match bucket {
-        None => transition(
-            data_contract_id,
-            document_type_name,
-            entries,
+    let st = appended
+        .transition(
             actions,
             value_balance as u64,
             anchor,
             proof,
             binding_signature,
-        ),
-        Some(bucket) => PrivateDocumentCreateFromShieldedPoolTransition::V1(
-            PrivateDocumentCreateFromShieldedPoolTransitionV1 {
-                data_contract_id,
-                document_type_name: document_type_name.to_string(),
-                bucket,
-                entries,
-                actions,
-                value_balance: value_balance as u64,
-                anchor,
-                proof,
-                binding_signature,
-            },
         )
-        .into(),
-    };
+        .into();
     (st, anchor)
 }
 
@@ -1166,11 +1256,312 @@ fn should_refuse_a_bucket_changed_after_the_bundle_was_signed() {
     else {
         panic!("expected a private document create of version 1");
     };
-    v1.bucket = 6;
+    v1.targets[0].bucket = 6;
     assert_matches!(
         single_unpaid_error(&platform, st),
         ConsensusError::StateError(StateError::InvalidShieldedProofError(_))
     );
+}
+
+// ==========================================
+// Several targets (protocol version 16)
+// ==========================================
+
+fn target(
+    data_contract_id: Identifier,
+    document_type_name: &str,
+    bucket: u16,
+    entries: Vec<BinaryData>,
+) -> PrivateDocumentEntriesTarget {
+    PrivateDocumentEntriesTarget {
+        data_contract_id,
+        document_type_name: document_type_name.to_string(),
+        bucket,
+        entries,
+    }
+}
+
+/// One transition appends a key exchange to the key exchange contract and the first contact
+/// request to DashPay: two contracts, two entry sizes, one bundle. Both land in the same
+/// block, each in the store its target names and in no other, and the fee is one bundle and
+/// the two entries, which is what the two transitions that append them apart pay, less one
+/// bundle's base fee and the archive fee of the second transition's own bytes.
+#[test]
+fn should_append_a_key_exchange_and_the_first_contact_request_in_one_transition() {
+    let platform_version = PlatformVersion::latest();
+    let platform = setup_platform();
+    let key_exchanges =
+        load_system_data_contract(SystemDataContract::KeyExchange, platform_version)
+            .expect("key exchange contract");
+    let dashpay = load_system_data_contract(SystemDataContract::Dashpay, platform_version)
+        .expect("DashPay v4");
+    let exchange = entries(1, key_exchange::ENTRY_SIZE);
+    let request = entries(1, 784);
+    let targets = vec![
+        target(
+            key_exchanges.id(),
+            key_exchange::NAME,
+            201,
+            exchange.clone(),
+        ),
+        target(dashpay.id(), "privateContactRequestV2", 77, request.clone()),
+    ];
+    let flat_fee = targets_fee_at(&targets, platform_version);
+    let base_fee = compute_minimum_shielded_fee(BUNDLE_ACTIONS, platform_version).expect("base");
+    assert_eq!(flat_fee, fee(&exchange) + fee(&request) - base_fee);
+    assert_eq!(flat_fee, 194_940_600);
+
+    let (st, anchor) = proven_transition_for_targets(targets);
+    seed_pool(&platform, &anchor);
+    let block = BlockInfo {
+        height: 3,
+        time_ms: 1_700_000_000_123,
+        ..Default::default()
+    };
+    let (fee_results, _) =
+        process_state_transitions(&platform, &[st], block, &platform.state.load());
+    assert_eq!(
+        fee_results[0].total_base_fee(),
+        flat_fee + fee_results[0].archive_fee
+    );
+
+    for (contract, name, appended_to, other, entry) in [
+        (
+            &key_exchanges,
+            key_exchange::NAME,
+            201u16,
+            77u16,
+            &exchange[0],
+        ),
+        (&dashpay, "privateContactRequestV2", 77, 201, &request[0]),
+    ] {
+        let document_type = contract.document_type_for_name(name).expect("the type");
+        let page = |bucket| {
+            platform
+                .drive
+                .fetch_private_document_entries(
+                    contract.id().to_buffer(),
+                    document_type,
+                    bucket,
+                    0,
+                    None,
+                    platform_version,
+                )
+                .expect("expected to read the store")
+        };
+        let appended = page(appended_to);
+        assert_eq!(appended.total_count, 1, "{name}");
+        assert_eq!(appended.entries[0].data, entry.to_vec(), "{name}");
+        assert_eq!(appended.entries[0].block_height, block.height, "{name}");
+        assert_eq!(appended.entries[0].block_time_ms, block.time_ms, "{name}");
+        assert_eq!(page(other).total_count, 0, "{name}: bucket {other}");
+    }
+}
+
+/// Several targets of one contract: each bucket takes its own entries, in its own number.
+#[test]
+fn should_append_to_several_buckets_of_one_type_in_one_transition() {
+    let platform = setup_platform();
+    let contract = register_contract_in_buckets(&platform, 16);
+    let targets = vec![
+        target(contract.id(), "secret", 5, entries(2, ENTRY_SIZE)),
+        target(contract.id(), "secret", 0, entries(1, ENTRY_SIZE)),
+        target(contract.id(), "secret", 15, entries(3, ENTRY_SIZE)),
+    ];
+    let flat_fee = targets_fee_at(&targets, PlatformVersion::latest());
+    let (st, anchor) = proven_transition_for_targets(targets);
+    seed_pool(&platform, &anchor);
+    let platform_state = platform.state.load();
+    let (fee_results, _) =
+        process_state_transitions(&platform, &[st], BlockInfo::default(), &platform_state);
+    assert_eq!(
+        fee_results[0].total_base_fee(),
+        flat_fee + fee_results[0].archive_fee
+    );
+    for (bucket, count) in [(5, 2), (0, 1), (15, 3), (1, 0), (14, 0)] {
+        assert_eq!(
+            bucket_count(&platform, &contract, bucket),
+            count,
+            "bucket {bucket}"
+        );
+    }
+}
+
+/// One target the state refuses refuses the whole transition, without a fee, and nothing is
+/// appended to the targets before it: a bucket the type does not have, a type the contract
+/// does not have, entries of another size than the type takes, and a contract that does not
+/// exist.
+#[test]
+fn should_append_nothing_when_one_target_is_refused() {
+    let platform = setup_platform();
+    let contract = register_contract_in_buckets(&platform, 16);
+    let good = || target(contract.id(), "secret", 3, entries(1, ENTRY_SIZE));
+
+    let (st, anchor) = proven_transition_for_targets(vec![
+        good(),
+        target(contract.id(), "secret", 16, entries(1, ENTRY_SIZE)),
+    ]);
+    seed_pool(&platform, &anchor);
+    assert_matches!(
+        single_unpaid_error(&platform, st),
+        ConsensusError::StateError(StateError::PrivateDocumentBucketNotFoundError(e))
+            if e.bucket() == 16
+    );
+
+    let (st, _) = proven_transition_for_targets(vec![
+        good(),
+        target(contract.id(), "missing", 0, entries(1, ENTRY_SIZE)),
+    ]);
+    assert_matches!(
+        single_unpaid_error(&platform, st),
+        ConsensusError::BasicError(BasicError::InvalidDocumentTypeError(_))
+    );
+
+    let (st, _) = proven_transition_for_targets(vec![
+        good(),
+        target(contract.id(), "secret", 4, entries(1, ENTRY_SIZE + 1)),
+    ]);
+    assert_matches!(
+        single_unpaid_error(&platform, st),
+        ConsensusError::StateError(StateError::PrivateDocumentEntrySizeMismatchError(e))
+            if e.entry_size() == ENTRY_SIZE && e.size() == ENTRY_SIZE + 1
+    );
+
+    let (st, _) = proven_transition_for_targets(vec![
+        good(),
+        target(
+            Identifier::from([9u8; 32]),
+            "secret",
+            0,
+            entries(1, ENTRY_SIZE),
+        ),
+    ]);
+    assert_matches!(
+        single_unpaid_error(&platform, st),
+        ConsensusError::StateError(StateError::DataContractNotFoundError(_))
+    );
+
+    for bucket in [3, 4] {
+        assert_eq!(
+            bucket_count(&platform, &contract, bucket),
+            0,
+            "bucket {bucket}"
+        );
+    }
+}
+
+/// The checks of the targets that need no state run before the proof: more targets than the
+/// limit, and two targets naming the same store.
+#[test]
+fn should_refuse_too_many_targets_and_a_store_named_twice_before_the_proof() {
+    let platform = setup_platform();
+    let unproven = |targets: Vec<PrivateDocumentEntriesTarget>| -> StateTransition {
+        let value_balance = targets_fee_at(&targets, PlatformVersion::latest());
+        PrivateDocumentCreateFromShieldedPoolTransition::V1(
+            PrivateDocumentCreateFromShieldedPoolTransitionV1 {
+                targets,
+                actions: vec![create_dummy_serialized_action()],
+                value_balance,
+                anchor: [42u8; 32],
+                proof: vec![7u8; 100],
+                binding_signature: [0u8; 64],
+            },
+        )
+        .into()
+    };
+    let contract_id = Identifier::from(CONTRACT_ID);
+    let five: Vec<_> = (0..5)
+        .map(|bucket| target(contract_id, "secret", bucket, entries(1, ENTRY_SIZE)))
+        .collect();
+    assert_matches!(
+        single_unpaid_error(&platform, unproven(five)),
+        ConsensusError::BasicError(BasicError::InvalidPrivateDocumentTargetCountError(e))
+            if e.target_count() == 5 && e.max_target_count() == 4
+    );
+    assert_matches!(
+        single_unpaid_error(
+            &platform,
+            unproven(vec![
+                target(contract_id, "secret", 2, entries(1, ENTRY_SIZE)),
+                target(contract_id, "secret", 2, entries(2, ENTRY_SIZE)),
+            ])
+        ),
+        ConsensusError::BasicError(BasicError::DuplicatePrivateDocumentTargetError(e))
+            if e.first_index() == 0 && e.target_index() == 1
+    );
+    assert_matches!(
+        single_unpaid_error(&platform, unproven(vec![])),
+        ConsensusError::BasicError(BasicError::InvalidPrivateDocumentTargetCountError(_))
+    );
+}
+
+/// Every target is bound into the bundle's sighash, in order: a relay that drops a target,
+/// swaps two, or moves an entry from one to the other breaks the proof.
+#[test]
+fn should_refuse_targets_changed_after_the_bundle_was_signed() {
+    let platform = setup_platform();
+    let contract = register_contract_in_buckets(&platform, 16);
+    let targets = || {
+        vec![
+            target(contract.id(), "secret", 5, entries(1, ENTRY_SIZE)),
+            target(
+                contract.id(),
+                "secret",
+                9,
+                vec![BinaryData::new(vec![9u8; ENTRY_SIZE as usize])],
+            ),
+        ]
+    };
+    let (signed, anchor) = proven_transition_for_targets(targets());
+    seed_pool(&platform, &anchor);
+    type Change = fn(&mut PrivateDocumentCreateFromShieldedPoolTransitionV1);
+    let changes: [(&str, Change); 4] = [
+        ("a target dropped", |v1| {
+            v1.targets.pop();
+        }),
+        ("a target moved to another bucket", |v1| {
+            v1.targets[1].bucket = 10
+        }),
+        ("two targets swapped", |v1| v1.targets.swap(0, 1)),
+        ("an entry moved to the other target", |v1| {
+            let first = v1.targets[0].entries[0].clone();
+            let second = v1.targets[1].entries[0].clone();
+            v1.targets[0].entries[0] = second;
+            v1.targets[1].entries[0] = first;
+        }),
+    ];
+    for (name, change) in changes {
+        let mut st = signed.clone();
+        let StateTransition::PrivateDocumentCreateFromShieldedPool(
+            PrivateDocumentCreateFromShieldedPoolTransition::V1(v1),
+        ) = &mut st
+        else {
+            panic!("expected a private document create of version 1");
+        };
+        change(v1);
+        // The fee is checked before the proof, and dropping a target lowers the fee the
+        // transition owes, so that change is refused for a value balance above the fee
+        let refusal = single_unpaid_error(&platform, st);
+        let expected = if name == "a target dropped" {
+            matches!(
+                refusal,
+                ConsensusError::BasicError(BasicError::ShieldedInvalidValueBalanceError(_))
+            )
+        } else {
+            matches!(
+                refusal,
+                ConsensusError::StateError(StateError::InvalidShieldedProofError(_))
+            )
+        };
+        assert!(expected, "{name}: {refusal:?}");
+    }
+    for bucket in [5, 9] {
+        assert_eq!(
+            bucket_count(&platform, &contract, bucket),
+            0,
+            "bucket {bucket}"
+        );
+    }
 }
 
 /// Version 1 exists from protocol version 16: at protocol version 15 it is refused without a
@@ -1182,10 +1573,12 @@ fn should_refuse_version_1_before_protocol_version_16() {
     let value_balance = fee(&entries);
     let st: StateTransition = PrivateDocumentCreateFromShieldedPoolTransition::V1(
         PrivateDocumentCreateFromShieldedPoolTransitionV1 {
-            data_contract_id: Identifier::from(CONTRACT_ID),
-            document_type_name: "secret".to_string(),
-            bucket: 0,
-            entries,
+            targets: vec![PrivateDocumentEntriesTarget {
+                data_contract_id: Identifier::from(CONTRACT_ID),
+                document_type_name: "secret".to_string(),
+                bucket: 0,
+                entries,
+            }],
             actions: vec![create_dummy_serialized_action()],
             value_balance,
             anchor: [42u8; 32],

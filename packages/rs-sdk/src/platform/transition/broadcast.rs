@@ -2039,7 +2039,9 @@ mod transition_protocol_requirement_tests {
     use dpp::platform_value::{BinaryData, Identifier};
     use dpp::shielded::SerializedAction;
     use dpp::state_transition::private_document_create_from_shielded_pool_transition::v0::PrivateDocumentCreateFromShieldedPoolTransitionV0;
-    use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentCreateFromShieldedPoolTransitionV1;
+    use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::{
+        PrivateDocumentCreateFromShieldedPoolTransitionV1, PrivateDocumentEntriesTarget,
+    };
     use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
     #[cfg(feature = "mocks")]
     use dpp::version::PlatformVersion;
@@ -2077,10 +2079,12 @@ mod transition_protocol_requirement_tests {
         let v1 = StateTransition::PrivateDocumentCreateFromShieldedPool(
             PrivateDocumentCreateFromShieldedPoolTransition::V1(
                 PrivateDocumentCreateFromShieldedPoolTransitionV1 {
-                    data_contract_id: Identifier::from([2; 32]),
-                    document_type_name: "secret".to_string(),
-                    bucket: 0,
-                    entries: vec![BinaryData::new(vec![7; 64])],
+                    targets: vec![PrivateDocumentEntriesTarget {
+                        data_contract_id: Identifier::from([2; 32]),
+                        document_type_name: "secret".to_string(),
+                        bucket: 0,
+                        entries: vec![BinaryData::new(vec![7; 64])],
+                    }],
                     actions: vec![action()],
                     value_balance: 1_000,
                     anchor: [8; 32],

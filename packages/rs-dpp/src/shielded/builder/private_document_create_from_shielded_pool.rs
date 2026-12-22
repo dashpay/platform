@@ -8,11 +8,13 @@ use crate::serialization::PlatformSerializable;
 use crate::shielded::SerializedAction;
 use crate::shielded::{
     compute_private_document_create_from_shielded_pool_fee,
-    private_document_create_from_shielded_pool_extra_sighash_data,
-    private_document_create_in_bucket_extra_sighash_data,
+    compute_private_document_create_targets_fee,
 };
 use crate::state_transition::private_document_create_from_shielded_pool_transition::methods::PrivateDocumentCreateFromShieldedPoolTransitionMethodsV0;
 use crate::state_transition::private_document_create_from_shielded_pool_transition::v0::validate_private_document_create_entries;
+use crate::state_transition::private_document_create_from_shielded_pool_transition::v1::{
+    validate_private_document_create_targets, PrivateDocumentEntriesTarget,
+};
 use crate::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 use crate::state_transition::split_form::RawStateTransition;
 use crate::state_transition::state_transitions::shielded::common_validation::ENCRYPTED_NOTE_SIZE;
@@ -37,6 +39,146 @@ fn check_size(
         .map_err(|error| ProtocolError::ShieldedBuildError(error.to_string()))
 }
 
+/// What a private document create appends, which decides the version of the transition a
+/// build makes: version 0's one type, or version 1's targets.
+#[derive(Clone)]
+pub(super) enum Appended {
+    /// Entries of one type, appended to its bucket 0: version 0, at every protocol version.
+    ToType {
+        data_contract_id: Identifier,
+        document_type_name: String,
+        entries: Vec<BinaryData>,
+    },
+    /// Entries of one or several stores, each named with its bucket: version 1, from protocol
+    /// version 16.
+    ToTargets(Vec<PrivateDocumentEntriesTarget>),
+}
+
+impl Appended {
+    /// Version 0 for no bucket, and version 1 with the one target naming `bucket` otherwise.
+    pub(super) fn to_type_or_bucket(
+        data_contract_id: Identifier,
+        document_type_name: String,
+        bucket: Option<u16>,
+        entries: Vec<BinaryData>,
+    ) -> Self {
+        match bucket {
+            None => Self::ToType {
+                data_contract_id,
+                document_type_name,
+                entries,
+            },
+            Some(bucket) => Self::ToTargets(vec![PrivateDocumentEntriesTarget {
+                data_contract_id,
+                document_type_name,
+                bucket,
+                entries,
+            }]),
+        }
+    }
+
+    /// The first error of the checks basic structure makes of what is appended, so that
+    /// nothing is proved for entries or targets consensus refuses.
+    fn refusal(&self, platform_version: &PlatformVersion) -> Option<String> {
+        let result = match self {
+            Self::ToType { entries, .. } => {
+                validate_private_document_create_entries(entries, platform_version)
+            }
+            Self::ToTargets(targets) => {
+                validate_private_document_create_targets(targets, platform_version)
+            }
+        };
+        result
+            .errors
+            .into_iter()
+            .next()
+            .map(|error| error.to_string())
+    }
+
+    /// The fee before the archive charge: the bundle once, and every entry at its size.
+    fn flat_fee(
+        &self,
+        num_actions: usize,
+        platform_version: &PlatformVersion,
+    ) -> Result<Credits, ProtocolError> {
+        // Every entry of a type, or of a target, takes its first one's size once
+        // `Self::refusal` found nothing.
+        let size_of =
+            |entries: &[BinaryData]| entries.first().map_or(0, |entry| entry.len() as u32);
+        match self {
+            Self::ToType { entries, .. } => compute_private_document_create_from_shielded_pool_fee(
+                num_actions,
+                entries.len(),
+                size_of(entries),
+                platform_version,
+            ),
+            Self::ToTargets(targets) => {
+                let sizes: Vec<(usize, u32)> = targets
+                    .iter()
+                    .map(|target| (target.entries.len(), size_of(&target.entries)))
+                    .collect();
+                compute_private_document_create_targets_fee(num_actions, &sizes, platform_version)
+            }
+        }
+    }
+
+    /// What a quote of the archive charge is made for.
+    fn spend(&self) -> PoolSpend<'_> {
+        match self {
+            Self::ToType {
+                document_type_name,
+                entries,
+                ..
+            } => PoolSpend::Document {
+                name: document_type_name,
+                bucket: None,
+                entries,
+            },
+            Self::ToTargets(targets) => PoolSpend::DocumentTargets(targets),
+        }
+    }
+
+    /// The transition appending this, from the bundle's parts.
+    pub(super) fn into_transition(
+        self,
+        actions: Vec<SerializedAction>,
+        value_balance: u64,
+        anchor: [u8; 32],
+        proof: Vec<u8>,
+        binding_signature: [u8; 64],
+        platform_version: &PlatformVersion,
+    ) -> Result<StateTransition, ProtocolError> {
+        match self {
+            Self::ToType {
+                data_contract_id,
+                document_type_name,
+                entries,
+            } => PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
+                data_contract_id,
+                document_type_name,
+                entries,
+                actions,
+                value_balance,
+                anchor,
+                proof,
+                binding_signature,
+                platform_version,
+            ),
+            Self::ToTargets(targets) => {
+                PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle_with_targets(
+                    targets,
+                    actions,
+                    value_balance,
+                    anchor,
+                    proof,
+                    binding_signature,
+                    platform_version,
+                )
+            }
+        }
+    }
+}
+
 /// Build a `PrivateDocumentCreateFromShieldedPool` transition (protocol version 15): append
 /// `entries` to the private document type `document_type_name` of `data_contract_id`, paying the
 /// fee from `spends` and sending the change back to `change_address`.
@@ -53,7 +195,9 @@ fn check_size(
 ///
 /// It builds version 0 of the transition, which appends to bucket 0 of the type, the one store
 /// a type without buckets has, at every protocol version.
-/// [`build_private_document_create_from_shielded_pool_transition_in_bucket`] names another.
+/// [`build_private_document_create_from_shielded_pool_transition_in_bucket`] names another,
+/// and [`build_private_document_create_from_shielded_pool_transition_for_targets`] several
+/// stores at once.
 #[allow(clippy::too_many_arguments)]
 pub fn build_private_document_create_from_shielded_pool_transition<P: OrchardProver>(
     spends: Vec<SpendableNote>,
@@ -69,10 +213,7 @@ pub fn build_private_document_create_from_shielded_pool_transition<P: OrchardPro
 ) -> Result<(StateTransition, Credits), ProtocolError> {
     build(
         spends,
-        data_contract_id,
-        document_type_name,
-        None,
-        entries,
+        Appended::to_type_or_bucket(data_contract_id, document_type_name, None, entries),
         change_address,
         fvk,
         ask,
@@ -83,8 +224,8 @@ pub fn build_private_document_create_from_shielded_pool_transition<P: OrchardPro
 }
 
 /// [`build_private_document_create_from_shielded_pool_transition`], appending the entries to
-/// bucket `bucket` of the type: version 1 of the transition, which names it and whose sighash
-/// binds it (`private_document_create_in_bucket_extra_sighash_data`), from protocol version 16.
+/// bucket `bucket` of the type: version 1 of the transition with that one target, whose sighash
+/// binds it (`private_document_create_targets_extra_sighash_data`), from protocol version 16.
 /// Before it the build is refused, as version 1 does not exist there. That the type has the
 /// bucket is for the caller to know, as consensus checks it against the contract.
 #[allow(clippy::too_many_arguments)]
@@ -103,10 +244,43 @@ pub fn build_private_document_create_from_shielded_pool_transition_in_bucket<P: 
 ) -> Result<(StateTransition, Credits), ProtocolError> {
     build(
         spends,
-        data_contract_id,
-        document_type_name,
-        Some(bucket),
-        entries,
+        Appended::to_type_or_bucket(data_contract_id, document_type_name, Some(bucket), entries),
+        change_address,
+        fvk,
+        ask,
+        anchor,
+        prover,
+        platform_version,
+    )
+}
+
+/// [`build_private_document_create_from_shielded_pool_transition`], appending to several
+/// stores under one bundle: version 1 of the transition with `targets`, each a bucket of a
+/// private document type of a contract with the entries it takes, from protocol version 16.
+///
+/// The bundle is paid for once and each entry pays what it pays alone
+/// (`compute_private_document_create_targets_fee`), so entries that belong together, such as a
+/// key exchange and the first document keyed by it, cost one bundle less than sent apart, and
+/// land in one block or not at all. The targets must pass the checks basic structure makes
+/// (`validate_private_document_create_targets`: from 1 to
+/// `max_private_document_targets_per_transition`, no two the same store, each target's entries
+/// of one size, at most `max_private_document_entries_per_transition` entries over all), which
+/// run before anything is proved. Every target, in order, is bound into the bundle's sighash.
+/// Returns the built transition together with the fee it pays.
+#[allow(clippy::too_many_arguments)]
+pub fn build_private_document_create_from_shielded_pool_transition_for_targets<P: OrchardProver>(
+    spends: Vec<SpendableNote>,
+    targets: Vec<PrivateDocumentEntriesTarget>,
+    change_address: &OrchardAddress,
+    fvk: &FullViewingKey,
+    ask: &SpendAuthorizingKey,
+    anchor: Anchor,
+    prover: &P,
+    platform_version: &PlatformVersion,
+) -> Result<(StateTransition, Credits), ProtocolError> {
+    build(
+        spends,
+        Appended::ToTargets(targets),
         change_address,
         fvk,
         ask,
@@ -131,40 +305,21 @@ pub(super) fn transition_from_bundle(
     binding_signature: [u8; 64],
     platform_version: &PlatformVersion,
 ) -> Result<StateTransition, ProtocolError> {
-    match bucket {
-        None => PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
-            data_contract_id,
-            document_type_name,
-            entries,
+    Appended::to_type_or_bucket(data_contract_id, document_type_name, bucket, entries)
+        .into_transition(
             actions,
             value_balance,
             anchor,
             proof,
             binding_signature,
             platform_version,
-        ),
-        Some(bucket) => PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle_in_bucket(
-            data_contract_id,
-            document_type_name,
-            bucket,
-            entries,
-            actions,
-            value_balance,
-            anchor,
-            proof,
-            binding_signature,
-            platform_version,
-        ),
-    }
+        )
 }
 
 #[allow(clippy::too_many_arguments)]
 fn build<P: OrchardProver>(
     spends: Vec<SpendableNote>,
-    data_contract_id: Identifier,
-    document_type_name: String,
-    bucket: Option<u16>,
-    entries: Vec<BinaryData>,
+    appended: Appended,
     change_address: &OrchardAddress,
     fvk: &FullViewingKey,
     ask: &SpendAuthorizingKey,
@@ -172,31 +327,12 @@ fn build<P: OrchardProver>(
     prover: &P,
     platform_version: &PlatformVersion,
 ) -> Result<(StateTransition, Credits), ProtocolError> {
-    let (quote, change_amount) = plan(
+    let (quote, change_amount, extra_sighash_data) = plan(
         &spends,
-        data_contract_id,
-        &document_type_name,
-        bucket,
-        &entries,
+        &appended,
         StateTransitionForm::Legacy,
         platform_version,
     )?;
-
-    let extra_sighash_data = match bucket {
-        None => private_document_create_from_shielded_pool_extra_sighash_data(
-            &data_contract_id.to_buffer(),
-            &document_type_name,
-            &entries,
-            platform_version,
-        )?,
-        Some(bucket) => private_document_create_in_bucket_extra_sighash_data(
-            &data_contract_id.to_buffer(),
-            &document_type_name,
-            bucket,
-            &entries,
-            platform_version,
-        )?,
-    };
 
     let bundle = build_spend_bundle(
         spends,
@@ -212,11 +348,7 @@ fn build<P: OrchardProver>(
 
     let sb = serialize_authorized_bundle(&bundle);
 
-    let state_transition = transition_from_bundle(
-        data_contract_id,
-        document_type_name,
-        bucket,
-        entries,
+    let state_transition = appended.into_transition(
         sb.actions,
         sb.value_balance as u64,
         sb.anchor,
@@ -254,10 +386,7 @@ pub fn build_split_private_document_create_from_shielded_pool_transition<P: Orch
 ) -> Result<(RawStateTransition, Credits), ProtocolError> {
     build_split(
         spends,
-        data_contract_id,
-        document_type_name,
-        None,
-        entries,
+        Appended::to_type_or_bucket(data_contract_id, document_type_name, None, entries),
         change_address,
         fvk,
         ask,
@@ -289,10 +418,36 @@ pub fn build_split_private_document_create_from_shielded_pool_transition_in_buck
 ) -> Result<(RawStateTransition, Credits), ProtocolError> {
     build_split(
         spends,
-        data_contract_id,
-        document_type_name,
-        Some(bucket),
-        entries,
+        Appended::to_type_or_bucket(data_contract_id, document_type_name, Some(bucket), entries),
+        change_address,
+        fvk,
+        ask,
+        anchor,
+        prover,
+        platform_version,
+    )
+}
+
+/// [`build_split_private_document_create_from_shielded_pool_transition`], appending to several
+/// stores under one bundle: the split form of version 1 of the transition, whose content names
+/// every target. The checks are those of
+/// [`build_private_document_create_from_shielded_pool_transition_for_targets`].
+#[allow(clippy::too_many_arguments)]
+pub fn build_split_private_document_create_from_shielded_pool_transition_for_targets<
+    P: OrchardProver,
+>(
+    spends: Vec<SpendableNote>,
+    targets: Vec<PrivateDocumentEntriesTarget>,
+    change_address: &OrchardAddress,
+    fvk: &FullViewingKey,
+    ask: &SpendAuthorizingKey,
+    anchor: Anchor,
+    prover: &P,
+    platform_version: &PlatformVersion,
+) -> Result<(RawStateTransition, Credits), ProtocolError> {
+    build_split(
+        spends,
+        Appended::ToTargets(targets),
         change_address,
         fvk,
         ask,
@@ -305,10 +460,7 @@ pub fn build_split_private_document_create_from_shielded_pool_transition_in_buck
 #[allow(clippy::too_many_arguments)]
 fn build_split<P: OrchardProver>(
     spends: Vec<SpendableNote>,
-    data_contract_id: Identifier,
-    document_type_name: String,
-    bucket: Option<u16>,
-    entries: Vec<BinaryData>,
+    appended: Appended,
     change_address: &OrchardAddress,
     fvk: &FullViewingKey,
     ask: &SpendAuthorizingKey,
@@ -316,12 +468,10 @@ fn build_split<P: OrchardProver>(
     prover: &P,
     platform_version: &PlatformVersion,
 ) -> Result<(RawStateTransition, Credits), ProtocolError> {
-    let (quote, change_amount) = plan(
+    // The split form signs its own sighash, over the signed part: the extra data is not used.
+    let (quote, change_amount, _) = plan(
         &spends,
-        data_contract_id,
-        &document_type_name,
-        bucket,
-        &entries,
+        &appended,
         StateTransitionForm::Split,
         platform_version,
     )?;
@@ -340,11 +490,7 @@ fn build_split<P: OrchardProver>(
         prover,
         |bundles| {
             let sb = single_bundle(bundles)?;
-            transition_from_bundle(
-                data_contract_id,
-                document_type_name.clone(),
-                bucket,
-                entries.clone(),
+            appended.clone().into_transition(
                 sb.actions,
                 sb.value_balance as u64,
                 sb.anchor,
@@ -359,29 +505,16 @@ fn build_split<P: OrchardProver>(
     Ok((raw, quote.fee))
 }
 
-/// Checks a private document create of `entries` paid from `spends`, before anything is proved,
-/// and returns its fee and the change. A transition that would be over the size limit even
-/// without its proof is refused here.
+/// Checks a private document create of `appended` paid from `spends`, before anything is
+/// proved, and returns its fee, the change and the data its bundle's sighash commits to beside
+/// the bundle. A transition that would be over the size limit even without its proof is
+/// refused here.
 fn plan(
     spends: &[SpendableNote],
-    data_contract_id: Identifier,
-    document_type_name: &str,
-    bucket: Option<u16>,
-    entries: &[BinaryData],
+    appended: &Appended,
     form: StateTransitionForm,
     platform_version: &PlatformVersion,
-) -> Result<(Quote, u64), ProtocolError> {
-    // The entries consensus refuses are refused here, before any proving.
-    if let Some(error) = validate_private_document_create_entries(entries, platform_version)
-        .errors
-        .into_iter()
-        .next()
-    {
-        return Err(ProtocolError::ShieldedBuildError(error.to_string()));
-    }
-    // Every entry now takes the first one's size, at most `max_private_document_entry_size`.
-    let entry_size = entries.first().map(|entry| entry.len() as u32).unwrap_or(0);
-
+) -> Result<(Quote, u64, Vec<u8>), ProtocolError> {
     let total_spent = spends
         .iter()
         .try_fold(0u64, |total, spend| {
@@ -405,12 +538,9 @@ fn plan(
         cv_net: [0; 32],
         spend_auth_sig: [0; 64],
     };
-    // Version 1 refused here, before anything is proved, where it does not exist
-    let without_proof = transition_from_bundle(
-        data_contract_id,
-        document_type_name.to_owned(),
-        bucket,
-        entries.to_vec(),
+    // Version 1 refused here, before anything is proved, where it does not exist: with the
+    // error that says so, before its targets are judged by limits that version has none of
+    let without_proof = appended.clone().into_transition(
         vec![placeholder_action; num_actions],
         0,
         [0; 32],
@@ -418,19 +548,22 @@ fn plan(
         [0; 64],
         platform_version,
     )?;
-    check_size(&without_proof, platform_version)?;
-    let fee = compute_private_document_create_from_shielded_pool_fee(
-        num_actions,
-        entries.len(),
-        entry_size,
-        platform_version,
-    )?;
-    let quote = PoolSpend::Document {
-        name: document_type_name,
-        bucket,
-        entries,
+    // The entries and targets consensus refuses are refused here, before any proving.
+    if let Some(refusal) = appended.refusal(platform_version) {
+        return Err(ProtocolError::ShieldedBuildError(refusal));
     }
-    .quote(
+    check_size(&without_proof, platform_version)?;
+    // What the bundle's sighash commits to is the transition's to say, by its version: the
+    // one place a node reads it from too.
+    let StateTransition::PrivateDocumentCreateFromShieldedPool(transition) = &without_proof else {
+        return Err(ProtocolError::ShieldedBuildError(
+            "a private document create was built as another transition".to_string(),
+        ));
+    };
+    let extra_sighash_data = transition.extra_sighash_data(platform_version)?;
+
+    let fee = appended.flat_fee(num_actions, platform_version)?;
+    let quote = appended.spend().quote(
         num_actions,
         fee,
         SpendAmount::Net(0),
@@ -444,7 +577,7 @@ fn plan(
         )));
     }
     let change_amount = total_spent - fee;
-    Ok((quote, change_amount))
+    Ok((quote, change_amount, extra_sighash_data))
 }
 
 #[cfg(test)]
@@ -455,6 +588,8 @@ mod tests {
         test_orchard_address, test_spendable_note, TestProver,
     };
     use crate::shielded::builder::OrchardProver;
+    use crate::shielded::compute_minimum_shielded_fee;
+    use crate::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentCreateFromShieldedPoolTransitionV1;
     use grovedb_commitment_tree::ExtractedNoteCommitment;
 
     fn keys() -> (FullViewingKey, SpendAuthorizingKey) {
@@ -722,7 +857,8 @@ mod tests {
         let PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) = &transition else {
             panic!("expected version 1, got {transition:?}");
         };
-        assert_eq!(v1.bucket, 7);
+        assert_eq!(v1.targets.len(), 1);
+        assert_eq!(v1.targets[0].bucket, 7);
         assert_eq!(
             transition
                 .extra_sighash_data(platform_version)
@@ -730,6 +866,174 @@ mod tests {
                 .len(),
             34
         );
+    }
+
+    /// A key exchange and the first contact request under it, as two targets of entries of
+    /// different sizes in different contracts.
+    fn two_targets() -> Vec<PrivateDocumentEntriesTarget> {
+        vec![
+            PrivateDocumentEntriesTarget {
+                data_contract_id: Identifier::from([1u8; 32]),
+                document_type_name: "keyExchange".to_string(),
+                bucket: 201,
+                entries: vec![BinaryData::new(vec![1u8; 1371])],
+            },
+            PrivateDocumentEntriesTarget {
+                data_contract_id: Identifier::from([2u8; 32]),
+                document_type_name: "privateContactRequestV2".to_string(),
+                bucket: 0,
+                entries: vec![BinaryData::new(vec![2u8; 784])],
+            },
+        ]
+    }
+
+    fn build_for_targets<P: OrchardProver>(
+        targets: Vec<PrivateDocumentEntriesTarget>,
+        prover: &P,
+        platform_version: &PlatformVersion,
+    ) -> Result<(StateTransition, Credits), ProtocolError> {
+        let (fvk, ask) = keys();
+        let (spend, anchor) = spend_with_its_anchor();
+        build_private_document_create_from_shielded_pool_transition_for_targets(
+            vec![spend],
+            targets,
+            &test_orchard_address(),
+            &fvk,
+            &ask,
+            anchor,
+            prover,
+            platform_version,
+        )
+    }
+
+    /// One bundle appends to several stores: the build proves version 1 naming every target in
+    /// order, and pays one bundle and each entry at its own size, which is less than the two
+    /// transitions that would append them apart by more than one bundle's base fee (the archive
+    /// charge of the second transition's bytes is saved with it).
+    #[test]
+    fn should_build_one_transition_appending_to_several_targets() {
+        let platform_version = PlatformVersion::latest();
+        let (state_transition, fee) =
+            build_for_targets(two_targets(), &TestProver, platform_version)
+                .expect("a build for two targets at the latest version");
+        let StateTransition::PrivateDocumentCreateFromShieldedPool(transition) = &state_transition
+        else {
+            panic!("expected a private document create");
+        };
+        let PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) = transition else {
+            panic!("expected version 1, got {transition:?}");
+        };
+        assert_eq!(v1.targets, two_targets());
+        assert_eq!(v1.value_balance, fee);
+        assert_eq!(v1.actions.len(), 2);
+
+        let flat = compute_private_document_create_targets_fee(
+            2,
+            &[(1, 1371), (1, 784)],
+            platform_version,
+        )
+        .expect("flat fee");
+        assert!(
+            fee >= flat,
+            "{fee} is the flat fee {flat} and the archive charge"
+        );
+
+        let apart: Credits = two_targets()
+            .into_iter()
+            .map(|target| {
+                build_for_targets(vec![target], &TestProver, platform_version)
+                    .expect("a build for one target")
+                    .1
+            })
+            .sum();
+        let base = compute_minimum_shielded_fee(2, platform_version).expect("base fee");
+        assert!(
+            apart - fee >= base,
+            "together {fee}, apart {apart}: at least one base fee of {base} is saved"
+        );
+    }
+
+    /// The sighash data commits to the targets in their order: another order, another bucket
+    /// or one target fewer is other data, so the bundle pays for these appends and no others.
+    #[test]
+    fn should_bind_every_target_and_their_order_into_the_sighash() {
+        let platform_version = PlatformVersion::latest();
+        let data_of = |targets: Vec<PrivateDocumentEntriesTarget>| {
+            let transition = PrivateDocumentCreateFromShieldedPoolTransition::V1(
+                PrivateDocumentCreateFromShieldedPoolTransitionV1 {
+                    targets,
+                    actions: vec![],
+                    value_balance: 1,
+                    anchor: [0; 32],
+                    proof: vec![],
+                    binding_signature: [0; 64],
+                },
+            );
+            transition
+                .extra_sighash_data(platform_version)
+                .expect("sighash data")
+        };
+        let both = data_of(two_targets());
+        assert_eq!(both.len(), 34);
+        assert_eq!(&both[..2], &[29, 1]);
+
+        let mut reordered = two_targets();
+        reordered.reverse();
+        let mut other_bucket = two_targets();
+        other_bucket[0].bucket = 202;
+        let mut other_entry = two_targets();
+        other_entry[1].entries[0] = BinaryData::new(vec![3u8; 784]);
+        let mut other_contract = two_targets();
+        other_contract[1].data_contract_id = Identifier::from([3u8; 32]);
+        let first_only = two_targets()[..1].to_vec();
+        // An entry moved from one target to the other, with every byte of both lists kept
+        let mut moved = two_targets();
+        moved[1].entries.clear();
+        moved[0].entries.push(BinaryData::new(vec![2u8; 784]));
+        for (name, changed) in [
+            ("reordered", reordered),
+            ("another bucket", other_bucket),
+            ("another entry", other_entry),
+            ("another contract", other_contract),
+            ("one target fewer", first_only),
+            ("an entry moved between targets", moved),
+        ] {
+            assert_ne!(data_of(changed), both, "{name}");
+        }
+    }
+
+    /// Targets consensus refuses are refused before anything is proved, and so are targets at
+    /// a protocol version without version 1.
+    #[test]
+    fn should_refuse_targets_consensus_refuses_before_proving() {
+        let platform_version = PlatformVersion::latest();
+        let mut same_store = two_targets();
+        same_store[1] = PrivateDocumentEntriesTarget {
+            entries: vec![BinaryData::new(vec![9u8; 1371])],
+            ..same_store[0].clone()
+        };
+        let too_many: Vec<PrivateDocumentEntriesTarget> = (0..5)
+            .map(|bucket| PrivateDocumentEntriesTarget {
+                bucket,
+                ..two_targets()[0].clone()
+            })
+            .collect();
+        let mut mixed_sizes = two_targets();
+        mixed_sizes[1].entries.push(BinaryData::new(vec![4u8; 783]));
+        for (name, targets) in [
+            ("no target", vec![]),
+            ("the same store twice", same_store),
+            ("more targets than the limit", too_many),
+            ("entries of two sizes in one target", mixed_sizes),
+        ] {
+            let refused = build_for_targets(targets, &UnreachableProver, platform_version);
+            assert!(
+                matches!(refused, Err(ProtocolError::ShieldedBuildError(_))),
+                "{name}: {refused:?}"
+            );
+        }
+        let before = PlatformVersion::get(15).expect("expected protocol version 15");
+        assert!(build_for_targets(two_targets(), &UnreachableProver, before).is_err());
     }
 
     /// Version 1 does not exist at protocol version 15, so a build in a bucket is refused

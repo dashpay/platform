@@ -353,4 +353,5 @@ The first three limits come from the meta-schema, the rest from `SystemLimits`: 
 | `max_schema_pattern_case_folded_code_points` | 4096 (in blocks from protocol version 15; the mempool holds a contract to it at every version) | the code points any one of those patterns may fold when it matches case-insensitively, as estimated from its syntax |
 | `max_private_document_entry_size` | 4096 bytes (protocol version 15), 16,384 bytes (protocol version 16) | a private type's `private.entrySize`, and each entry a `PrivateDocumentCreateFromShieldedPool` appends |
 | `max_private_document_entries_per_transition` | 16 (protocol version 15) | the entries one `PrivateDocumentCreateFromShieldedPool` appends |
+| `max_private_document_targets_per_transition` | 4 (protocol version 16) | the stores one `PrivateDocumentCreateFromShieldedPool` of version 1 appends to, each a bucket of a private type of a contract; its entries over all of them stay within `max_private_document_entries_per_transition` |
 | `max_private_document_buckets` | 256 (protocol version 16) | a private type's `private.buckets`: the stores its entries are spread over, each at the one-byte key of its number |

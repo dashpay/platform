@@ -44,17 +44,20 @@ impl DriveHighLevelOperationConverter for PrivateDocumentCreateFromShieldedPoolT
                         })?;
                     update_balance(&mut ops, new_total_balance);
 
-                    // 4. The entries, in order. The transformer read the store and checked
-                    // every entry takes the type's entry size, so the append cannot fail.
-                    ops.push(DriveOperation::PrivateDocumentOperation(
-                        PrivateDocumentOperationType::AppendEntries {
-                            contract: v0.data_contract,
-                            document_type_name: v0.document_type_name,
-                            bucket: v0.bucket,
-                            entries: v0.entries,
-                            chunk_power: v0.store_chunk_power,
-                        },
-                    ));
+                    // 4. The entries, in order, one append for each store the transition
+                    // names. The transformer read each store and checked every entry takes
+                    // its type's entry size, so no append can fail.
+                    for target in v0.targets {
+                        ops.push(DriveOperation::PrivateDocumentOperation(
+                            PrivateDocumentOperationType::AppendEntries {
+                                contract: target.data_contract,
+                                document_type_name: target.document_type_name,
+                                bucket: target.bucket,
+                                entries: target.entries,
+                                chunk_power: target.store_chunk_power,
+                            },
+                        ));
+                    }
 
                     Ok(ops)
                 }
@@ -76,7 +79,10 @@ mod tests {
     use crate::drive::contract::DataContractFetchInfo;
     use crate::drive::document::private_document_store::PRIVATE_DOCUMENT_STORE_KEY;
     use crate::drive::{Drive, RootTree};
-    use crate::state_transition_action::shielded::private_document_create_from_shielded_pool::v0::PrivateDocumentCreateFromShieldedPoolTransitionActionV0;
+    use crate::state_transition_action::shielded::private_document_create_from_shielded_pool::v0::{
+        PrivateDocumentCreateFromShieldedPoolTransitionActionV0,
+        PrivateDocumentEntriesActionTarget,
+    };
     use crate::state_transition_action::shielded::ShieldedActionNote;
     use crate::util::batch::drive_op_batch::ShieldedPoolOperationType;
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
@@ -88,7 +94,10 @@ mod tests {
     use dpp::data_contract::DataContract;
     use dpp::platform_value::string_encoding::Encoding;
     use dpp::platform_value::Identifier;
-    use dpp::shielded::compute_private_document_create_from_shielded_pool_fee;
+    use dpp::shielded::{
+        compute_private_document_create_from_shielded_pool_fee,
+        compute_private_document_create_targets_fee,
+    };
     use dpp::version::TryFromPlatformVersioned;
     use grovedb::TransactionArg;
     use grovedb_costs::OperationCost;
@@ -152,13 +161,39 @@ mod tests {
         fee_amount: u64,
         current_total_balance: u64,
     ) -> PrivateDocumentCreateFromShieldedPoolTransitionAction {
+        action_for(
+            vec![target(contract, 0, store_chunk_power, entries)],
+            notes,
+            fee_amount,
+            current_total_balance,
+        )
+    }
+
+    /// The store `bucket` of the `secret` type of `contract`, taking `entries`.
+    fn target(
+        contract: Arc<DataContractFetchInfo>,
+        bucket: u16,
+        store_chunk_power: u8,
+        entries: Vec<Vec<u8>>,
+    ) -> PrivateDocumentEntriesActionTarget {
+        PrivateDocumentEntriesActionTarget {
+            data_contract: contract,
+            document_type_name: "secret".to_string(),
+            bucket,
+            entries,
+            store_chunk_power,
+        }
+    }
+
+    fn action_for(
+        targets: Vec<PrivateDocumentEntriesActionTarget>,
+        notes: Vec<ShieldedActionNote>,
+        fee_amount: u64,
+        current_total_balance: u64,
+    ) -> PrivateDocumentCreateFromShieldedPoolTransitionAction {
         PrivateDocumentCreateFromShieldedPoolTransitionAction::V0(
             PrivateDocumentCreateFromShieldedPoolTransitionActionV0 {
-                data_contract: contract,
-                document_type_name: "secret".to_string(),
-                bucket: 0,
-                entries,
-                store_chunk_power,
+                targets,
                 notes,
                 anchor: [9; 32],
                 fee_amount,
@@ -558,7 +593,7 @@ mod tests {
                     u64::MAX / 2,
                 );
                 let PrivateDocumentCreateFromShieldedPoolTransitionAction::V0(v0) = &mut action;
-                v0.bucket = last;
+                v0.targets[0].bucket = last;
                 ops(action).expect("operations")
             };
             let apply = |operations, apply| {
@@ -593,6 +628,147 @@ mod tests {
             )
             .expect("expected to read the last bucket");
         assert_eq!(page.total_count, (max_entries + 2) as u64);
+    }
+
+    /// One transition appends to several stores: the operations append to each in the
+    /// transition's order, after the pool's, and the fee for the bundle and each target's
+    /// entries covers what the whole batch meters. Checked with the most targets a transition
+    /// may name, spread over the first, a middle and the last bucket, with one entry each and
+    /// with the most entries a transition carries shared between them.
+    #[test]
+    fn should_append_to_every_target_and_charge_a_fee_covering_the_metered_cost() {
+        let platform_version = PlatformVersion::latest();
+        let limits = &platform_version.system_limits;
+        let buckets = limits
+            .max_private_document_buckets
+            .expect("protocol version 16 admits buckets");
+        let max_targets = limits
+            .max_private_document_targets_per_transition
+            .expect("protocol version 16 admits several targets")
+            as usize;
+        let max_entries = limits
+            .max_private_document_entries_per_transition
+            .expect("protocol version 15 admits private document creates")
+            as usize;
+        let entry_size = 585u32;
+        let drive = setup_drive_with_initial_state_structure(None);
+        let contract = contract_in_buckets(entry_size, buckets);
+        drive
+            .apply_contract(
+                &contract.contract,
+                BlockInfo::default(),
+                true,
+                None,
+                None,
+                platform_version,
+            )
+            .expect("expected to register the contract");
+        let target_buckets: Vec<u16> = [0, 1, buckets / 2, buckets - 1]
+            .into_iter()
+            .take(max_targets)
+            .collect();
+        assert_eq!(target_buckets.len(), max_targets);
+        let chunk_power = drive
+            .private_document_store_chunk_power_taking_entries(
+                &CONTRACT_ID,
+                "secret",
+                entry_size,
+                0,
+                None,
+                platform_version,
+            )
+            .expect("expected to read the store")
+            .expect("the store takes the type's entries");
+        let transaction = drive.grove.start_transaction();
+        let mut note_index = 1_000u32;
+        let mut appended = vec![0u64; target_buckets.len()];
+        for (round, entries_per_target) in [1, max_entries / max_targets].into_iter().enumerate() {
+            let targets: Vec<PrivateDocumentEntriesActionTarget> = target_buckets
+                .iter()
+                .map(|bucket| {
+                    let entries = (0..entries_per_target)
+                        .map(|i| {
+                            let mut entry = vec![round as u8; entry_size as usize];
+                            entry[0] = i as u8;
+                            entry[1] = *bucket as u8;
+                            entry
+                        })
+                        .collect();
+                    target(contract.clone(), *bucket, chunk_power, entries)
+                })
+                .collect();
+            let sizes: Vec<(usize, u32)> = targets
+                .iter()
+                .map(|target| (target.entries.len(), entry_size))
+                .collect();
+            let fee = compute_private_document_create_targets_fee(2, &sizes, platform_version)
+                .expect("fee");
+            note_index += 2;
+            let transition_operations = || {
+                ops(action_for(
+                    targets.clone(),
+                    vec![
+                        fee_floor_support::note(note_index),
+                        fee_floor_support::note(note_index + 1),
+                    ],
+                    fee,
+                    u64::MAX / 2,
+                ))
+                .expect("operations")
+            };
+            // InsertNullifiers + 2 InsertNote + UpdateTotalBalance, then one append per target
+            let operations = transition_operations();
+            assert_eq!(operations.len(), 4 + targets.len());
+            for (operation, bucket) in operations[4..].iter().zip(&target_buckets) {
+                assert!(
+                    matches!(
+                        operation,
+                        DriveOperation::PrivateDocumentOperation(
+                            PrivateDocumentOperationType::AppendEntries { bucket: appended_to, .. }
+                        ) if appended_to == bucket
+                    ),
+                    "round {round}: appends follow the transition's order"
+                );
+            }
+            let apply = |operations, apply| {
+                drive.apply_drive_operations(
+                    operations,
+                    apply,
+                    &BlockInfo::default(),
+                    Some(&transaction),
+                    platform_version,
+                )
+            };
+            apply(transition_operations(), false)
+                .unwrap_or_else(|e| panic!("round {round}: the transition must estimate: {e}"));
+            let metered = apply(transition_operations(), true).expect("apply");
+            assert!(
+                fee >= metered.total_base_fee(),
+                "round {round}, {entries_per_target} entries to each of {} targets: fixed fee \
+                 {fee} must cover the metered {}",
+                targets.len(),
+                metered.total_base_fee()
+            );
+            for count in appended.iter_mut() {
+                *count += entries_per_target as u64;
+            }
+        }
+        for (bucket, count) in target_buckets.iter().zip(&appended) {
+            let page = drive
+                .fetch_private_document_entries(
+                    CONTRACT_ID,
+                    contract
+                        .contract
+                        .document_type_for_name("secret")
+                        .expect("secret"),
+                    *bucket,
+                    0,
+                    Some(&transaction),
+                    platform_version,
+                )
+                .expect("expected to read the bucket");
+            assert_eq!(page.total_count, *count, "bucket {bucket}");
+        }
     }
 
     /// Basic structure refuses two identical entries in one transition, but the store takes

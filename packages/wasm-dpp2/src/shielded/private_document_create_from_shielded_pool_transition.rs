@@ -46,15 +46,31 @@ interface PrivateDocumentCreateFromShieldedPoolTransitionObjectFields {
     bindingSignature: Uint8Array;
 }
 
+interface PrivateDocumentCreateFromShieldedPoolTransitionBundleObjectFields {
+    actions: SerializedOrchardActionObject[];
+    valueBalance: bigint;
+    anchor: Uint8Array;
+    proof: Uint8Array;
+    bindingSignature: Uint8Array;
+}
+
+/** One store a transition of version 1 appends to, with its entries. */
+export interface PrivateDocumentEntriesTargetObject {
+    dataContractId: Uint8Array;
+    documentTypeName: string;
+    bucket: number;
+    entries: Uint8Array[];
+}
+
 /**
- * Version 0 appends to bucket 0; version 1 (protocol version 16) names the bucket of the
- * private type its entries go to.
+ * Version 0 appends to bucket 0 of one type; version 1 (protocol version 16) names its
+ * targets, one or several, each a bucket of a private type of a contract with its entries.
  */
 export type PrivateDocumentCreateFromShieldedPoolTransitionObject =
     | (PrivateDocumentCreateFromShieldedPoolTransitionObjectFields & { $formatVersion: "0" })
-    | (PrivateDocumentCreateFromShieldedPoolTransitionObjectFields & {
+    | (PrivateDocumentCreateFromShieldedPoolTransitionBundleObjectFields & {
           $formatVersion: "1";
-          bucket: number;
+          targets: PrivateDocumentEntriesTargetObject[];
       });
 
 interface PrivateDocumentCreateFromShieldedPoolTransitionJSONFields {
@@ -68,15 +84,31 @@ interface PrivateDocumentCreateFromShieldedPoolTransitionJSONFields {
     bindingSignature: string;
 }
 
+interface PrivateDocumentCreateFromShieldedPoolTransitionBundleJSONFields {
+    actions: SerializedOrchardActionJSON[];
+    valueBalance: number | string;
+    anchor: string;
+    proof: string;
+    bindingSignature: string;
+}
+
+/** One store a transition of version 1 appends to, with its entries. */
+export interface PrivateDocumentEntriesTargetJSON {
+    dataContractId: string;
+    documentTypeName: string;
+    bucket: number;
+    entries: string[];
+}
+
 /**
- * Version 0 appends to bucket 0; version 1 (protocol version 16) names the bucket of the
- * private type its entries go to.
+ * Version 0 appends to bucket 0 of one type; version 1 (protocol version 16) names its
+ * targets, one or several, each a bucket of a private type of a contract with its entries.
  */
 export type PrivateDocumentCreateFromShieldedPoolTransitionJSON =
     | (PrivateDocumentCreateFromShieldedPoolTransitionJSONFields & { $formatVersion: "0" })
-    | (PrivateDocumentCreateFromShieldedPoolTransitionJSONFields & {
+    | (PrivateDocumentCreateFromShieldedPoolTransitionBundleJSONFields & {
           $formatVersion: "1";
-          bucket: number;
+          targets: PrivateDocumentEntriesTargetJSON[];
       });
 "#;
 
@@ -103,6 +135,46 @@ struct PrivateDocumentCreateFromShieldedPoolTransitionSimpleFields {
     anchor: Vec<u8>,
     proof: Vec<u8>,
     binding_signature: Vec<u8>,
+}
+
+/// One store a `PrivateDocumentCreateFromShieldedPoolTransition` appends to, with its entries.
+#[derive(Clone)]
+#[wasm_bindgen(js_name = PrivateDocumentEntriesTarget)]
+pub struct PrivateDocumentEntriesTargetWasm {
+    data_contract_id: IdentifierWasm,
+    document_type_name: String,
+    bucket: u16,
+    entries: Vec<Vec<u8>>,
+}
+
+#[wasm_bindgen(js_class = PrivateDocumentEntriesTarget)]
+impl PrivateDocumentEntriesTargetWasm {
+    /// The contract that defines the private document type.
+    #[wasm_bindgen(getter = "dataContractId")]
+    pub fn data_contract_id(&self) -> IdentifierWasm {
+        self.data_contract_id
+    }
+
+    /// The private document type the entries are appended to.
+    #[wasm_bindgen(getter = "documentTypeName")]
+    pub fn document_type_name(&self) -> String {
+        self.document_type_name.clone()
+    }
+
+    /// The bucket of the type the entries are appended to.
+    #[wasm_bindgen(getter = "bucket")]
+    pub fn bucket(&self) -> u16 {
+        self.bucket
+    }
+
+    /// The entries, in the order they are appended.
+    #[wasm_bindgen(getter = "entries")]
+    pub fn entries(&self) -> Array {
+        self.entries
+            .iter()
+            .map(|entry| Uint8Array::from(entry.as_slice()))
+            .collect()
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -164,34 +236,25 @@ impl PrivateDocumentCreateFromShieldedPoolTransitionWasm {
         ))
     }
 
-    /// The contract that defines the private document type. Read-only, like every field the
-    /// Orchard binding signature commits to: a wrapper that changed it would produce a
-    /// transition consensus must reject.
-    #[wasm_bindgen(getter = "dataContractId")]
-    pub fn data_contract_id(&self) -> IdentifierWasm {
-        self.0.data_contract_id().into()
-    }
-
-    /// The private document type the entries are appended to.
-    #[wasm_bindgen(getter = "documentTypeName")]
-    pub fn document_type_name(&self) -> String {
-        self.0.document_type_name().to_string()
-    }
-
-    /// The bucket of the type the entries are appended to: the one a transition of version 1
-    /// names (protocol version 16), and 0 for version 0, which names none.
-    #[wasm_bindgen(getter = "bucket")]
-    pub fn bucket(&self) -> u16 {
-        self.0.bucket()
-    }
-
-    /// The entries, in the order they are appended.
-    #[wasm_bindgen(getter = "entries")]
-    pub fn entries(&self) -> Array {
+    /// The stores the transition appends to, each with its entries, in the order they are
+    /// appended: the targets a transition of version 1 names (protocol version 16), and for
+    /// version 0 its one contract and type at bucket 0. Read-only, like every field the Orchard
+    /// binding signature commits to: a wrapper that changed one would produce a transition
+    /// consensus must reject.
+    ///
+    /// The transition has no getter for "its" contract, type, bucket or entries: one of
+    /// version 1 may append to several stores.
+    #[wasm_bindgen(getter = "targets")]
+    pub fn targets(&self) -> Vec<PrivateDocumentEntriesTargetWasm> {
         self.0
-            .entries()
-            .iter()
-            .map(|entry| Uint8Array::from(entry.as_slice()))
+            .targets()
+            .into_iter()
+            .map(|target| PrivateDocumentEntriesTargetWasm {
+                data_contract_id: target.data_contract_id.into(),
+                document_type_name: target.document_type_name.to_string(),
+                bucket: target.bucket,
+                entries: target.entries.iter().map(|entry| entry.to_vec()).collect(),
+            })
             .collect()
     }
 
