@@ -116,7 +116,8 @@ pub(crate) fn refuse_keys_the_network_refuses<'a>(
 
 /// The wallet's error for the SDK's refusal of a new identity's keys, marked as made before
 /// anything was dispatched: a network version this build has no tables for and a version that
-/// could not be proved keep their own errors, and every refusal of the keys themselves is
+/// could not be proved keep their own errors, a check that failed stays the general
+/// [`PlatformWalletError::InvalidIdentityData`], and a refusal of the keys themselves is
 /// [`PlatformWalletError::NewIdentityKeysRefused`].
 pub(crate) fn identity_create_keys_refusal(error: IdentityCreateKeysError) -> PlatformWalletError {
     match error {
@@ -129,9 +130,12 @@ pub(crate) fn identity_create_keys_refusal(error: IdentityCreateKeysError) -> Pl
         },
         IdentityCreateKeysError::NetworkVersion(error) => PlatformWalletError::Sdk(*error),
         refused @ (IdentityCreateKeysError::NotActive { .. }
-        | IdentityCreateKeysError::Refused { .. }
-        | IdentityCreateKeysError::Check(_)) => {
+        | IdentityCreateKeysError::Refused { .. }) => {
             PlatformWalletError::NewIdentityKeysRefused(refused.to_string())
+        }
+        // The check itself failed: no verdict on the keys, so no advice to change them.
+        failed @ IdentityCreateKeysError::Check(_) => {
+            PlatformWalletError::InvalidIdentityData(failed.to_string())
         }
     }
     .before_dispatch()

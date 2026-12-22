@@ -1717,6 +1717,9 @@ fn map_identity_create_result(
         // DashPay pair on a network with key exchanges. It keeps its own code (105) and its
         // key ids and protocol version, as on every other identity create.
         Err(e @ PlatformWalletError::NewIdentityClassicalDashPayKeys { .. }) => e.into(),
+        // Keys Platform's own rules refuse at the network's version keep their code (117)
+        // too, as on every other identity create.
+        Err(e @ PlatformWalletError::NewIdentityKeysRefused(_)) => e.into(),
         // Everything else is a note spend's outcome like any other, so it
         // takes the spend contract's codes and messages.
         Err(e) => map_spend_result(Err(e), IDENTITY_CREATE_FROM_POOL_OPERATION),
