@@ -22,7 +22,7 @@ use super::gated_signer::GatedSigner;
 use super::signing_key::SigningAttempts;
 use super::*;
 use crate::error::PlatformWalletError;
-use crate::util::now_ms;
+use crate::wallet::identity::network::new_identity_keys::network_protocol_version_now;
 use crate::wallet::identity::state::managed_identity::with_raised_limits;
 
 /// What a key limits update of one key would do, worked out from the identity as the wallet holds
@@ -48,14 +48,12 @@ pub struct IdentityKeyLimitsUpdatePreview {
     pub new_expires_at: Option<TimestampMillis>,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn preview_key_limits_update<S>(
     identity: &Identity,
     key_id: KeyID,
     add_budget: Option<Credits>,
     expires_at: Option<TimestampMillis>,
     proved_time: Option<TimestampMillis>,
-    now: TimestampMillis,
     signer: &S,
     platform_version: &PlatformVersion,
 ) -> WalletResult<IdentityKeyLimitsUpdatePreview>
@@ -91,8 +89,8 @@ where
         refuse_outside_temporary_classical_key_bounds(
             key,
             new_total_budget.or(key.total_budget()),
-            new_expires_at.or(key.expires_at()),
-            proved_time.map_or(now, |proved_time| proved_time.max(now)),
+            new_expires_at,
+            proved_time,
             platform_version,
         )?;
     }
@@ -115,20 +113,24 @@ where
 /// network charges for, 40223): a total budget, of at most
 /// `SystemLimits::max_temporary_classical_key_budget`, and an expiry at most
 /// `SystemLimits::max_temporary_classical_key_lifetime_ms` after the time of the block that
-/// takes the update. `total_budget` and `expires_at` are the limits the key would carry.
-/// Which keys are temporary classical keys is dpp's decision, and both figures are read from
-/// the version's tables; where the version has neither, nothing is refused.
+/// takes the update. `total_budget` is the budget the key would carry, and `new_expires_at`
+/// the expiry the update sets, if it sets one. Which keys are temporary classical keys is
+/// dpp's decision, and both figures are read from the version's tables; where the version has
+/// neither, nothing is refused.
 ///
-/// The budget bound is the network's own. The expiry bound is not: the wallet does not know
-/// the time of that block, and takes `latest_known_time` for it, the later of this device's
-/// clock and the last block time the wallet proved. A block is no earlier than the proved
-/// one, so with a clock that is right an expiry refused here is one the network would refuse
-/// too, give or take the time the update takes to reach a block.
+/// The budget bound is the network's own. The expiry is held to a bound no later than the
+/// network's: the wallet does not know the time of the block that will take the update, only
+/// that it is no earlier than `proved_time`, the last block time it proved, and counts from
+/// that. So an expiry let through here is within the network's bound, and one the network
+/// would take can be refused here, by as much as the proved time is old: refreshing the
+/// identity moves it. This device's clock is not used, as it may run ahead of the chain.
+/// With no proved time an update that sets an expiry is refused, and the stored expiry of
+/// one that sets none is not judged.
 fn refuse_outside_temporary_classical_key_bounds(
     key: &IdentityPublicKey,
     total_budget: Option<Credits>,
-    expires_at: Option<TimestampMillis>,
-    latest_known_time: TimestampMillis,
+    new_expires_at: Option<TimestampMillis>,
+    proved_time: Option<TimestampMillis>,
     platform_version: &PlatformVersion,
 ) -> WalletResult<()> {
     let is_temporary = IdentityPublicKeyInCreation::is_temporary_classical_key(
@@ -149,22 +151,41 @@ fn refuse_outside_temporary_classical_key_bounds(
             Some(total_budget) if total_budget <= most => {}
             Some(total_budget) => {
                 return Err(PlatformWalletError::InvalidIdentityData(format!(
-                    "key {key_id} is a temporary key, whose total budget may be at most {most}                      credits: this update would leave it at {total_budget}"
+                    "key {key_id} is a temporary key, whose total budget may be at most {most} \
+                     credits: this update would leave it at {total_budget}"
                 )));
             }
             None => {
                 return Err(PlatformWalletError::InvalidIdentityData(format!(
-                    "key {key_id} is a temporary key without a budget: the network no longer                      raises the limits of such a key"
+                    "key {key_id} is a temporary key without a budget: the network no longer \
+                     raises the limits of such a key"
                 )));
             }
         }
     }
     if let Some(longest) = limits.max_temporary_classical_key_lifetime_ms {
-        let latest = latest_known_time.saturating_add(longest);
-        if !expires_at.is_some_and(|expires_at| expires_at <= latest) {
-            return Err(PlatformWalletError::InvalidIdentityData(format!(
-                "key {key_id} is a temporary key, whose expiry may be at most {longest} ms                  after the block that takes the update: this update would leave it at                  {expires_at:?}, later than {latest}"
-            )));
+        let expires_at = new_expires_at.or(key.expires_at());
+        match proved_time {
+            Some(proved_time) => {
+                let latest = proved_time.saturating_add(longest);
+                if !expires_at.is_some_and(|expires_at| expires_at <= latest) {
+                    return Err(PlatformWalletError::InvalidIdentityData(format!(
+                        "key {key_id} is a temporary key, whose expiry may be at most {longest} \
+                         ms after the block that takes the update: this update would leave it \
+                         at {expires_at:?}, later than {latest}, which is that long after the \
+                         last block time the wallet proved ({proved_time}); refresh the \
+                         identity to move that time, or ask for an earlier expiry"
+                    )));
+                }
+            }
+            None if new_expires_at.is_some() => {
+                return Err(PlatformWalletError::InvalidIdentityData(format!(
+                    "key {key_id} is a temporary key, whose expiry may be at most {longest} ms \
+                     after the block that takes the update, and the wallet has proved no \
+                     block time for this identity to count from; refresh the identity first"
+                )));
+            }
+            None => {}
         }
     }
     Ok(())
@@ -177,7 +198,6 @@ fn preview_to_submit<S>(
     add_budget: Option<Credits>,
     expires_at: Option<TimestampMillis>,
     proved_time: Option<TimestampMillis>,
-    now: TimestampMillis,
     reviewed: Option<&IdentityKeyLimitsUpdatePreview>,
     signer: &S,
     platform_version: &PlatformVersion,
@@ -196,7 +216,6 @@ where
         add_budget,
         expires_at,
         proved_time,
-        now,
         signer,
         platform_version,
     )?;
@@ -214,7 +233,10 @@ where
 impl IdentityWallet {
     /// What [`Self::update_identity_key_limits_with_external_signer`] would do for the same
     /// arguments, without signing or sending anything: the key that would sign, the limits
-    /// the key carries, and the limits the update would set.
+    /// the key carries, and the limits the update would set. Asks the network nothing: a
+    /// temporary classical key is held to its bounds at the protocol version the SDK has
+    /// learned so far, and the update itself holds it to them again at the version the
+    /// network proves then.
     pub async fn preview_identity_key_limits_update<S>(
         &self,
         identity_id: &Identifier,
@@ -233,10 +255,25 @@ impl IdentityWallet {
             add_budget,
             expires_at,
             proved_time,
-            now_ms(),
             signer,
             self.core.sdk.version(),
         )
+    }
+
+    /// The tables of the protocol version the network runs as of this call
+    /// (`Sdk::network_protocol_version_now`, one proved query): what an update about to be
+    /// signed is judged by, since the network judges it by them whatever version the SDK
+    /// builds at, and the SDK's own version may still be an older one before its first
+    /// answer. A failure is marked as made before anything was dispatched.
+    async fn network_platform_version_now(&self) -> WalletResult<&'static PlatformVersion> {
+        let network = network_protocol_version_now(&self.core.sdk).await?;
+        PlatformVersion::get(network).map_err(|_| {
+            PlatformWalletError::NetworkProtocolVersionUnsupported {
+                network,
+                latest_supported: PlatformVersion::latest().protocol_version,
+            }
+            .before_dispatch()
+        })
     }
 
     async fn held_identity(
@@ -285,6 +322,7 @@ impl IdentityWallet {
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
         let attempts = &SigningAttempts::new(signer);
+        let platform_version = self.network_platform_version_now().await?;
         let chosen = std::sync::Mutex::new(None);
         let select_signing_key = || async {
             let (identity, proved_time) = self.held_identity(identity_id).await?;
@@ -294,10 +332,9 @@ impl IdentityWallet {
                 add_budget,
                 expires_at,
                 proved_time,
-                now_ms(),
                 None,
                 attempts,
-                self.core.sdk.version(),
+                platform_version,
             )?;
             let signing_key = identity
                 .public_keys()
@@ -371,10 +408,9 @@ impl IdentityWallet {
             add_budget,
             expires_at,
             proved_time,
-            now_ms(),
             Some(reviewed),
             signer,
-            self.core.sdk.version(),
+            self.network_platform_version_now().await?,
         )?;
         self.submit_key_limits_update(identity, identity_id, key_id, preview, signer, settings)
             .await

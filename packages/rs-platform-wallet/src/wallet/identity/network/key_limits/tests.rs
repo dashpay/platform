@@ -73,7 +73,7 @@ fn master_signer() -> KeyIdSigner {
 }
 
 const DAY: TimestampMillis = 24 * 60 * 60 * 1000;
-/// The device's clock in these tests: a day before the keys expire.
+/// A block time the wallet proved in these tests: a day before the keys expire.
 const NOW: TimestampMillis = EXPIRES_AT - DAY;
 
 fn previewed(
@@ -90,7 +90,6 @@ fn previewed(
         add_budget,
         expires_at,
         proved_time,
-        NOW,
         signer,
         PlatformVersion::latest(),
     )
@@ -111,7 +110,6 @@ fn to_submit(
         add_budget,
         expires_at,
         proved_time,
-        NOW,
         reviewed,
         signer,
         PlatformVersion::latest(),
@@ -146,7 +144,7 @@ fn should_report_the_absolute_limits_the_update_would_set() {
         4,
         Some(500),
         Some(EXPIRES_AT + 1),
-        None,
+        Some(NOW),
         &master_signer(),
     )
     .unwrap();
@@ -294,7 +292,7 @@ fn should_derive_the_change_a_reviewed_preview_stands_for() {
         4,
         Some(500),
         Some(EXPIRES_AT + 1),
-        None,
+        Some(NOW),
         &master_signer(),
     )
     .unwrap();
@@ -487,6 +485,7 @@ async fn should_sign_an_update_with_the_next_key_unless_it_was_reviewed() {
             );
     }
     let identity_wallet = wallet.identity();
+    network_at_the_latest_version(identity_wallet);
 
     let signer = MismatchedStoredKeys::new(&[1]);
     let error = identity_wallet
@@ -543,6 +542,7 @@ async fn should_not_choose_a_key_disabled_while_the_first_was_refused() {
             );
     }
 
+    network_at_the_latest_version(wallet.identity());
     let error = wallet
         .identity()
         .update_identity_key_limits_with_external_signer(
@@ -561,6 +561,15 @@ async fn should_not_choose_a_key_disabled_while_the_first_was_refused() {
         format!("{error:?}").contains("BroadcastStateTransitionRequest"),
         "expected the mock's refusal of the one broadcast, got {error:?}"
     );
+}
+
+/// Has the wallet's mock SDK prove the latest protocol version as the network's.
+fn network_at_the_latest_version(wallet: &IdentityWallet) {
+    wallet
+        .core
+        .sdk
+        .mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+        .unwrap();
 }
 
 /// The bounds of a temporary classical key, as the latest version's tables give them.
@@ -591,57 +600,70 @@ fn should_refuse_a_budget_above_what_a_temporary_key_may_carry() {
 }
 
 #[test]
-fn should_refuse_an_expiry_later_than_a_temporary_key_may_last() {
+fn should_refuse_an_expiry_later_than_a_temporary_key_may_last_from_the_proved_block() {
     let (_, longest) = temporary_key_bounds();
     let signer = master_signer();
+    let proved = Some(NOW);
 
-    // By the device's clock.
-    let extended = previewed(&identity(), 4, None, Some(NOW + longest), None, &signer).unwrap();
+    let extended = previewed(&identity(), 4, None, Some(NOW + longest), proved, &signer).unwrap();
     assert_eq!(extended.new_expires_at, Some(NOW + longest));
-    let result = previewed(&identity(), 4, None, Some(NOW + longest + 1), None, &signer);
-    assert_matches!(
-        &result,
-        Err(PlatformWalletError::InvalidIdentityData(message)) if message.contains("temporary key"));
-
-    // A block the wallet proved later than the device's clock moves the bound with it, and
-    // one proved earlier does not move it back.
-    let proved = Some(NOW + DAY / 2);
-    previewed(
+    let result = previewed(
         &identity(),
         4,
         None,
         Some(NOW + longest + 1),
         proved,
         &signer,
-    )
-    .unwrap();
-    let result = previewed(
+    );
+    assert_matches!(
+        &result,
+        Err(PlatformWalletError::InvalidIdentityData(message))
+            if message.contains("temporary key") && message.contains("refresh the identity"));
+    let result = to_submit(
         &identity(),
         4,
         None,
-        Some(NOW + DAY / 2 + longest + 1),
+        Some(NOW + longest + 1),
         proved,
+        None,
         &signer,
     );
     assert!(result.is_err(), "{result:?}");
+
+    // A later proved block moves the bound with it.
+    let later = Some(NOW + DAY / 2);
     previewed(
         &identity(),
         4,
         None,
-        Some(NOW + longest),
-        Some(NOW - DAY),
+        Some(NOW + longest + 1),
+        later,
         &signer,
     )
     .unwrap();
 }
 
 #[test]
+fn should_refuse_to_set_a_temporary_keys_expiry_with_no_proved_block_time() {
+    let signer = master_signer();
+    let result = previewed(&identity(), 4, None, Some(EXPIRES_AT + 1), None, &signer);
+    assert_matches!(
+        &result,
+        Err(PlatformWalletError::InvalidIdentityData(message))
+            if message.contains("proved no block time"));
+
+    // A budget alone is still raised: the stored expiry is not judged without a time.
+    previewed(&identity(), 4, Some(10), None, None, &signer).unwrap();
+}
+
+#[test]
 fn should_refuse_to_raise_a_temporary_key_stored_without_a_budget_or_far_from_expiry() {
     let (_, longest) = temporary_key_bounds();
     let signer = master_signer();
+    let proved = Some(NOW);
 
     // Key 3 has an expiry and no budget: none can be added, so no update can bring it within.
-    let result = previewed(&identity(), 3, None, Some(EXPIRES_AT + 1), None, &signer);
+    let result = previewed(&identity(), 3, None, Some(EXPIRES_AT + 1), proved, &signer);
     assert_matches!(
         &result,
         Err(PlatformWalletError::InvalidIdentityData(message)) if message.contains("without a budget"));
@@ -651,12 +673,12 @@ fn should_refuse_to_raise_a_temporary_key_stored_without_a_budget_or_far_from_ex
     let key = authentication_key(4, SecurityLevel::HIGH)
         .with_limits(Some(1_000), Some(NOW + longest + DAY));
     far.public_keys_mut().insert(4, key);
-    let result = previewed(&far, 4, Some(10), None, None, &signer);
+    let result = previewed(&far, 4, Some(10), None, proved, &signer);
     assert!(result.is_err(), "{result:?}");
 
     // What the key carries is still reported when no change is asked.
-    previewed(&identity(), 3, None, None, None, &signer).unwrap();
-    previewed(&far, 4, None, None, None, &signer).unwrap();
+    previewed(&identity(), 3, None, None, proved, &signer).unwrap();
+    previewed(&far, 4, None, None, proved, &signer).unwrap();
 }
 
 #[test]
@@ -667,8 +689,7 @@ fn should_hold_no_key_to_temporary_key_bounds_before_protocol_version_16() {
         4,
         Some(most),
         Some(NOW + 2 * longest),
-        None,
-        NOW,
+        Some(NOW),
         &master_signer(),
         PlatformVersion::get(15).unwrap(),
     )
