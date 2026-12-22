@@ -2,10 +2,14 @@
 //!
 //! This module provides FFI functions to top up Platform addresses using asset lock proofs.
 
+use crate::wait_result::{with_wait_result, WaitEvidence};
 use dash_sdk::dpp::address_funds::PlatformAddress;
 use dash_sdk::dpp::fee::Credits;
-use dash_sdk::platform::transition::top_up_address::{remainder_output_fee_strategy, TopUpAddress};
+use dash_sdk::platform::transition::top_up_address::{
+    remainder_output_fee_strategy, TopUpAddressWithWaitResult,
+};
 use std::collections::BTreeMap;
+use std::os::raw::c_char;
 use std::panic::{self, AssertUnwindSafe};
 
 use crate::address::transitions::transfer::AddressSigner;
@@ -76,6 +80,95 @@ pub unsafe extern "C" fn dash_sdk_address_top_up_from_asset_lock(
     fee_from_input_index: u16,
     put_settings: *const DashSDKPutSettings,
 ) -> DashSDKResult {
+    address_top_up_from_asset_lock(
+        sdk_handle,
+        proof_type, // Instant lock parameters
+        instant_lock_bytes,
+        instant_lock_len,
+        transaction_bytes,
+        transaction_len,
+        output_index, // Chain lock parameters
+        core_chain_locked_height,
+        out_point_bytes, // Common parameters
+        asset_lock_private_key,
+        outputs,
+        outputs_count,
+        fee_from_input_index,
+        put_settings,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// The same as [`dash_sdk_address_top_up_from_asset_lock`], and on success it also writes the evidence of the wait
+/// (`crate::wait_result`) to `wait_result_json_out`, to be freed with
+/// `dash_sdk_string_free`. On failure `wait_result_json_out` is left null.
+///
+/// # Safety
+/// - As for [`dash_sdk_address_top_up_from_asset_lock`].
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_address_top_up_from_asset_lock_with_wait_result(
+    sdk_handle: *const SDKHandle,
+    proof_type: DashSDKAssetLockProofType,
+    // Instant lock parameters
+    instant_lock_bytes: *const u8,
+    instant_lock_len: usize,
+    transaction_bytes: *const u8,
+    transaction_len: usize,
+    output_index: u32,
+    // Chain lock parameters
+    core_chain_locked_height: u32,
+    out_point_bytes: *const [u8; 36],
+    // Common parameters
+    asset_lock_private_key: *const [u8; 32],
+    outputs: *const DashSDKAddressTransferOutput,
+    outputs_count: usize,
+    fee_from_input_index: u16,
+    put_settings: *const DashSDKPutSettings,
+    wait_result_json_out: *mut *mut c_char,
+) -> DashSDKResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        address_top_up_from_asset_lock(
+            sdk_handle,
+            proof_type, // Instant lock parameters
+            instant_lock_bytes,
+            instant_lock_len,
+            transaction_bytes,
+            transaction_len,
+            output_index, // Chain lock parameters
+            core_chain_locked_height,
+            out_point_bytes, // Common parameters
+            asset_lock_private_key,
+            outputs,
+            outputs_count,
+            fee_from_input_index,
+            put_settings,
+            evidence,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn address_top_up_from_asset_lock(
+    sdk_handle: *const SDKHandle,
+    proof_type: DashSDKAssetLockProofType,
+    // Instant lock parameters
+    instant_lock_bytes: *const u8,
+    instant_lock_len: usize,
+    transaction_bytes: *const u8,
+    transaction_len: usize,
+    output_index: u32,
+    // Chain lock parameters
+    core_chain_locked_height: u32,
+    out_point_bytes: *const [u8; 36],
+    // Common parameters
+    asset_lock_private_key: *const [u8; 32],
+    outputs: *const DashSDKAddressTransferOutput,
+    outputs_count: usize,
+    fee_from_input_index: u16,
+    put_settings: *const DashSDKPutSettings,
+    evidence: &mut WaitEvidence,
+) -> DashSDKResult {
     // SAFETY: catch_unwind is kept intentionally despite `panic = "abort"` in the release profile.
     // With panic=abort, catch_unwind is optimized away (zero cost). But keeping it:
     // 1. Acts as a safety net if the panic strategy is ever changed (e.g., for debugging)
@@ -97,6 +190,7 @@ pub unsafe extern "C" fn dash_sdk_address_top_up_from_asset_lock(
             outputs_count,
             fee_from_input_index,
             put_settings,
+            evidence,
         )
     }));
 
@@ -134,6 +228,7 @@ unsafe fn dash_sdk_address_top_up_from_asset_lock_inner(
     outputs_count: usize,
     _fee_from_input_index: u16,
     put_settings: *const DashSDKPutSettings,
+    evidence: &mut WaitEvidence,
 ) -> DashSDKResult {
     // Validate parameters
     if sdk_handle.is_null() {
@@ -265,7 +360,7 @@ unsafe fn dash_sdk_address_top_up_from_asset_lock_inner(
     let result: Result<DashSDKAddressInfoMap, FFIError> = wrapper.runtime.block_on(async {
         // Use TopUpAddress trait - we need to call it on the output map
         let address_infos = output_map
-            .top_up(
+            .top_up_with_wait_result(
                 &wrapper.sdk,
                 asset_lock_proof,
                 private_key,
@@ -275,12 +370,12 @@ unsafe fn dash_sdk_address_top_up_from_asset_lock_inner(
             )
             .await
             .map_err(FFIError::from)?;
+        let address_infos = evidence.keep(address_infos);
 
         // Convert to FFI type (same as transfer)
-        let (address_infos, _proof_height) = address_infos;
-        // The `_proof_height` pin matters to callers that PERSIST these
-        // absolutes (the platform-wallet reconcile seam); this raw debug
-        // path only renders the proof entries, so it drops the height.
+        // The proof height matters to callers that PERSIST these absolutes (the
+        // platform-wallet reconcile seam): it is the wait evidence's `metadata.height`.
+        // This raw debug path only renders the proof entries.
         let entries: Vec<DashSDKAddressInfoEntry> = address_infos
             .iter()
             .map(|(address, info_opt)| {

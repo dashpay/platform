@@ -292,8 +292,9 @@ fn validate_roles_and_rules(
         };
         validate_role_sources(role, target, &types, &contract, platform_version)?;
     }
-    // The index a role's lookup finds its members through, judged with each type naming the
-    // role, whose values fill the key beside the acting identity, as an ownerRefersTo's is
+    // The index a role's lookup finds its members through, judged above for every declared role,
+    // is judged again with each type naming the role, whose values fill the key beside the
+    // acting identity, as an ownerRefersTo's is
     for (type_name, document_type) in &types {
         let Some(permissions) = &document_type.permissions else {
             continue;
@@ -574,12 +575,12 @@ enum Classification {
 ///   shortcut source is closed when only its contract owner creates. A by-id leaf is never
 ///   closed.
 /// * **Closed relative to `p`.** Every leaf is closed, or closed relative to `p`: a scope-owner
-///   leaf (by id through `p`, of a permanent type of this contract that never changes hands,
-///   naming the actor as the found document's owner, not inside an expression), or a staff leaf
-///   binding `k: "p"` on a type of this contract that never changes hands, `k` required, frozen
-///   and not a moderator's field, whose creators and changers of what the leaf reads are the
-///   contract owner, closed roles or roles closed relative to `k`; `$owner` and `$creator` too
-///   where every create rule names only scope-owner roles relative to `k`.
+///   leaf (by id through `p`, of a permanent type of this contract that never changes hands, its
+///   `where` only naming the actor as the found document's owner, not inside an expression), or
+///   a staff leaf binding `k: "p"` on a type of this contract that never changes hands, `k`
+///   required, frozen and not a moderator's field, whose creators and changers of what the leaf
+///   reads are the contract owner, closed roles or roles closed relative to `k`; `$owner` and
+///   `$creator` too where every create rule names only scope-owner roles relative to `k`.
 ///
 /// A chain counts the role closed directly by the contract owner, or the scope-owner leaf, as 1,
 /// each further link one more, and a role closed through more than `max_depth`, or through a
@@ -778,7 +779,8 @@ impl<'a> Classifier<'a> {
 
     /// The scope key of `leaf` when it is a scope-owner leaf: by id, alone in its role, of a
     /// permanent type of this contract that never changes hands, its `where` naming the actor
-    /// as the found document's owner.
+    /// as the found document's owner and holding nothing else. What a further entry reads of the
+    /// scope may change, which no check of this form judges, so a leaf holding one roots none.
     fn scope_owner_key(&self, leaf: RoleLeaf<'a>, alone: bool) -> Option<&'a str> {
         let RoleLeaf::ById(by_id) = leaf else {
             return None;
@@ -795,7 +797,8 @@ impl<'a> Classifier<'a> {
             .property_agreement
             .get(ACTOR_ID)
             .is_some_and(|referenced| referenced == OWNER_ID);
-        actor_owns.then_some(by_id.id_property.as_str())
+        let nothing_else = by_id.property_agreement.len() == 1 && by_id.where_conditions.is_empty();
+        (actor_owns && nothing_else).then_some(by_id.id_property.as_str())
     }
 
     /// The chain the subject `subject` of a source's rules stands for, `None` when it is not
@@ -952,11 +955,8 @@ impl<'a> Classifier<'a> {
             if property != scope_key {
                 continue;
             }
-            let key_holds = !may_be_absent(source, source_key)
-                && is_frozen(source, source_key)
-                && !source
-                    .moderator_changeable_fields
-                    .contains(source_key.split('.').next().unwrap_or(source_key));
+            // A field the source's moderators change is never frozen
+            let key_holds = !may_be_absent(source, source_key) && is_frozen(source, source_key);
             if !key_holds {
                 continue;
             }
