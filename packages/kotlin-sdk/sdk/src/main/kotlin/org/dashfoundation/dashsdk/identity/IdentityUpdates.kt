@@ -68,8 +68,9 @@ enum class KeyType(val ffiValue: Int) {
      * ECDSA on NIST P-384 with SHA-384, from protocol version 16, an
      * AUTHENTICATION key only. Its data is the 49-byte compressed public key,
      * its private key the 48-byte scalar, and each of its signatures is
-     * 96 bytes (`r || s`). The wallet derives it from its seed and stores its
-     * private key, but does not sign with this type yet.
+     * 96 bytes (`r || s`). The wallet derives it from its seed (Rust's P-384
+     * tree) and signs with the stored private key, through Rust. The key
+     * that signs an identity's key exchanges is of this type.
      */
     ECDSA_P384(10),
 

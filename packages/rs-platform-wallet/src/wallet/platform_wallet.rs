@@ -2378,7 +2378,7 @@ mod private_contact_request_redrive_tests {
     /// spend is from, instead of being passed over.
     #[test]
     fn should_read_key_exchanges_with_their_buckets_from_unconfirmed_spends() {
-        let entry = |byte: u8| BinaryData::new(vec![byte; 5_120]);
+        let entry = |byte: u8| BinaryData::new(vec![byte; 1_371]);
         let serialized = |transition: StateTransition| {
             transition
                 .serialize_to_bytes()
@@ -2440,9 +2440,9 @@ mod private_contact_request_redrive_tests {
         assert_eq!(
             saved(&redrives).expect("every record reads"),
             vec![
-                (0x6C, vec![1; 5_120]),
-                (0, vec![4; 5_120]),
-                (0xFF, vec![5; 5_120])
+                (0x6C, vec![1; 1_371]),
+                (0, vec![4; 1_371]),
+                (0xFF, vec![5; 1_371])
             ]
         );
         assert_eq!(saved(&[]).expect("no record"), Vec::<(u8, Vec<u8>)>::new());

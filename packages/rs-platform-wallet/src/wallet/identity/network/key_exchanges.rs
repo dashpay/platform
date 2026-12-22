@@ -39,7 +39,7 @@
 //!   (`private_contact_requests_v2`).
 //!
 //! Writing an exchange is the sibling module's (`key_exchange_send`): the initiator signs with
-//! an `ML_DSA_65_ECDSA_P384` key and pays from shielded notes
+//! an `ECDSA_P384` key and pays from shielded notes
 //! (`PlatformWallet::send_key_exchange`). A written exchange enters the book here, read back
 //! from its bucket like any other.
 
@@ -356,7 +356,7 @@ pub struct KeyExchangeSent {
     pub exchange_id: [u8; 32],
     /// The bucket it was appended to.
     pub bucket: u8,
-    /// The initiator's `ML_DSA_65_ECDSA_P384` key that signed it.
+    /// The initiator's `ECDSA_P384` key that signed it.
     pub initiator_key_id: KeyID,
     /// The recipient's `ML_KEM_768_ECDH_P384` key it was written to.
     pub recipient_key_id: KeyID,
