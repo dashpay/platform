@@ -95,6 +95,8 @@ time = { version = "0.3", features = ["parsing", "macros"], optional = true }
 data-contracts = { path = "../data-contracts", optional = true, default-features = false }
 # `json`: a contract held as typed definitions writes a schema back for a caller that asks
 # for one, in every build, through `serde_json` (a dependency of this crate in every build)
+# What the code of a contract declares: the manifest a deployment carries and Drive stores
+dashvm-abi = { path = "../rs-dashvm-abi" }
 platform-value = { path = "../rs-platform-value", features = ["json"] }
 platform-version = { path = "../rs-platform-version" }
 platform-versioning = { path = "../rs-platform-versioning" }
@@ -296,7 +298,7 @@ identity-hashing = ["identity-serialization"]
 message-signing = []
 message-signature-verification = ["bls-signatures"]
 # Unified conversion features (chain: serde → value → json)
-serde-conversion = []
+serde-conversion = ["dashvm-abi/serde"]
 value-conversion = ["serde-conversion", "platform-value"]
 # json-conversion is defined above (value-conversion + platform-value/json)
 

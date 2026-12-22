@@ -127,10 +127,12 @@ use crate::document::{Document, DocumentV0Getters, INITIAL_REVISION};
 use crate::prelude::{BlockHeight, CoreBlockHeight, Revision, TimestampMillis};
 use bincode::{Decode, DecodeUntrusted, Encode};
 use platform_value::btreemap_extensions::BTreeValueMapPathHelper;
+use platform_value::string_encoding::Encoding;
 use platform_value::{Identifier, Value, ValueMapHelper};
 use platform_version::version::PlatformVersion;
 use serde::{Serialize, Serializer};
 use std::borrow::Cow;
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::ops::ControlFlow;
@@ -410,6 +412,8 @@ pub(crate) fn spells_bytes(text: &str, bytes: &[u8]) -> bool {
 /// a stored document or removal record, decoded under the referenced type: an
 /// identifier as `Value::Identifier`, a byte array as one of the bytes values,
 /// never the other.
+///
+/// [`Spelling`] answers the same for many values and one constant.
 fn spelled_by(value: &Value, constant: &str) -> bool {
     match value {
         Value::Text(text) => text == constant,
@@ -418,6 +422,46 @@ fn spelled_by(value: &Value, constant: &str) -> bool {
             .as_bytes_slice()
             .is_ok_and(|bytes| spells_bytes(constant, bytes)),
     }
+}
+
+/// What a string constant spells, read once for all the values it is compared with.
+struct Spelling<'a> {
+    text: &'a str,
+    identifier: Option<[u8; 32]>,
+    bytes: Option<Vec<u8>>,
+}
+
+impl<'a> Spelling<'a> {
+    fn of(text: &'a str) -> Self {
+        let mut identifier = [0u8; 32];
+        let is_identifier = matches!(bs58::decode(text).onto(&mut identifier), Ok(32));
+        Self {
+            text,
+            identifier: is_identifier.then_some(identifier),
+            bytes: hex::decode(text).ok(),
+        }
+    }
+
+    /// Whether `value` is what the constant spells, as [`spelled_by`] says.
+    fn is_of(&self, value: &Value) -> bool {
+        match value {
+            Value::Text(text) => text == self.text,
+            Value::Identifier(identifier) => self.identifier.as_ref() == Some(identifier),
+            value => value
+                .as_bytes_slice()
+                .is_ok_and(|bytes| self.bytes.as_deref() == Some(bytes)),
+        }
+    }
+}
+
+/// Whether one of `elements` is `identifier`, each read as `Value::to_identifier` reads it. A text
+/// is compared with the base58 spelling, which is the only one there is.
+fn holds_identifier(elements: &[Value], identifier: Identifier) -> bool {
+    let spelled = LazyCell::new(|| identifier.to_string(Encoding::Base58));
+    elements.iter().any(|element| match element {
+        Value::Text(text) => *text == *spelled,
+        element => element.to_identifier().ok() == Some(identifier),
+    })
 }
 
 /// How the two sides of a comparison must compare.
@@ -2052,13 +2096,15 @@ impl PropertyConstraint {
                     }
                     // Among the identifiers or byte arrays of a referenced
                     // document as the constant spells them
-                    ContainsNeedle::TextConstant(value) => {
-                        let referenced = array.starts_with(REFERENCED_DOCUMENT_PREFIX);
-                        elements.iter().any(|element| {
-                            element.as_text() == Some(value.as_str())
-                                || (referenced && spelled_by(element, value))
-                        })
+                    ContainsNeedle::TextConstant(value)
+                        if array.starts_with(REFERENCED_DOCUMENT_PREFIX) =>
+                    {
+                        let spelling = Spelling::of(value);
+                        elements.iter().any(|element| spelling.is_of(element))
                     }
+                    ContainsNeedle::TextConstant(value) => elements
+                        .iter()
+                        .any(|element| element.as_text() == Some(value.as_str())),
                     ContainsNeedle::TextProperty(property) => {
                         property.value(data).is_some_and(|value| {
                             elements
@@ -2066,15 +2112,10 @@ impl PropertyConstraint {
                                 .any(|element| element.as_text() == Some(value))
                         })
                     }
-                    ContainsNeedle::IdentifierConstant(value) => elements
-                        .iter()
-                        .any(|element| element.to_identifier().ok() == Some(*value)),
+                    ContainsNeedle::IdentifierConstant(value) => holds_identifier(elements, *value),
                     ContainsNeedle::IdentifierProperty(path) => {
-                        identifier_value(data, system, path).is_some_and(|value| {
-                            elements
-                                .iter()
-                                .any(|element| element.to_identifier().ok() == Some(value))
-                        })
+                        identifier_value(data, system, path)
+                            .is_some_and(|value| holds_identifier(elements, value))
                     }
                 })
             }

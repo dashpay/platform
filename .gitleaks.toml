@@ -46,6 +46,7 @@ paths = [
   '''^packages/js-evo-sdk/tests/unit/facades/(?:documents|tokens)\.spec\.ts$''',
   '''^packages/kotlin-sdk/KotlinExampleApp/app/src/main/java/org/dashfoundation/example/ui/contracts/QueryRegistry\.kt$''',
   '''^packages/rs-dpp/src/(?:data_contract/associated_token/(?:token_distribution_key\.rs|token_distribution_rules/mod\.rs)|tokens/token_payment_info/mod\.rs)$''',
+  '''^packages/rs-dpp/src/smart_contract/golden\.json$''',
   '''^packages/swift-sdk/SwiftExampleApp/SwiftExampleApp/(?:AppState|Views/(?:DiagnosticsView|LocalDataContractsView))\.swift$''',
   '''^packages/swift-sdk/SwiftTests/SwiftDashSDKTests/PlatformQueryOffMainTests\.swift$''',
   '''^packages/wasm-dpp2/tests/unit/TokenDistributionRules\.spec\.ts$''',

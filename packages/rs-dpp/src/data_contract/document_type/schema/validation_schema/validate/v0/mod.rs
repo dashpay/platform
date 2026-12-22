@@ -66,12 +66,12 @@ mod value;
 /// The array length up to which `uniqueItems` compares elements pairwise with the JSON
 /// Schema validator's numeric equality; it compares a longer array's elements by their
 /// JSON value instead.
-const UNIQUE_ITEMS_PAIRWISE_LIMIT: usize = 15;
+pub(super) const UNIQUE_ITEMS_PAIRWISE_LIMIT: usize = 15;
 
 /// The `enum` length up to which the walk compares a value with each allowed value in turn;
 /// it looks a value up among a longer enum's values by [`MemberKey`] instead, which reaches
 /// the same verdict.
-const ENUM_SCAN_LIMIT: usize = 16;
+pub(super) const ENUM_SCAN_LIMIT: usize = 16;
 
 /// A date's digits, as the JSON Schema validator requires them besides the date parse,
 /// which ignores missing zero padding.

@@ -24,6 +24,7 @@ use crate::data_contract::errors::DataContractError;
 use crate::ProtocolError;
 use anyhow::anyhow;
 
+use crate::data_contract::document_type::kept_regex::kept_regex;
 use crate::data_contract::document_type::property_names;
 use crate::data_contract::document_type::ContestedIndexResolution::MasternodeVote;
 #[cfg(feature = "validation")]
@@ -376,14 +377,13 @@ impl From<ContestedIndexFieldMatchRepr> for ContestedIndexFieldMatch {
 /// When the build of a document type from its typed definition compiles the patterns its
 /// contested indexes match values against.
 ///
-/// A build with the `validation` feature compiles each pattern as it reads the index and
-/// refuses one that does not compile, whether or not it applies the rules of registration:
-/// that is the build of a contract a transition carries, in a mempool and in a block, and of
-/// a contract a node reads from its state. A reader of stored bytes nothing has authenticated
-/// yet, a proof's item before the proof is checked against a signed root, must compile
-/// nothing they name, since no rule has bounded how many patterns such bytes hold or what
-/// each takes to compile. It leaves every pattern to its first match ([`LazyRegex`]), where
-/// one that does not compile matches nothing.
+/// A build under the rules of registration compiles each pattern as it reads the index and
+/// refuses one that does not compile. Every other build of a contract leaves them to their first
+/// match ([`LazyRegex`]), where one that does not compile matches nothing: a node reads the
+/// contracts of its state again and again, and their patterns were compiled when they were
+/// registered; and no rule has bounded how many patterns are in stored bytes nothing has
+/// authenticated yet, a proof's item before the proof is checked against a signed root, or what
+/// each takes to compile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContestedPatterns {
     /// Compiled as the index is read, and refused where one does not compile.
@@ -433,7 +433,7 @@ impl LazyRegex {
     /// contested documents would need.
     pub fn is_match(&self, string: &str) -> bool {
         self.regex
-            .get_or_init(|| Regex::new(&self.regex_str).ok())
+            .get_or_init(|| kept_regex(&self.regex_str))
             .as_ref()
             .is_some_and(|regex| regex.is_match(string))
     }

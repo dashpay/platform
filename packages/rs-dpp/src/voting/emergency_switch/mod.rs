@@ -115,6 +115,11 @@ pub enum EmergencySwitch {
     /// and is not gated. It is a switch of its own: the switches of `ML_KEM_768` and
     /// `ECDSA_P384` do not reach it.
     KeyTypeMlKem768EcdhP384 = 17,
+    /// The code of contracts (protocol version 17): no call, upload or deployment of code is
+    /// accepted, scheduled calls wait, and a document write that a contract's code decides on is
+    /// refused. Contracts can still be managed, given to and voted on, and what they hold is
+    /// not touched.
+    SmartContracts = 18,
 }
 
 /// The switches of protocol version 16, in id order.
@@ -139,6 +144,17 @@ const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 18] = [
     EmergencySwitch::KeyTypeMlKem768EcdhP384,
 ];
 
+/// The switches of protocol version 17, in id order.
+const EMERGENCY_SWITCHES_V1: [EmergencySwitch; 19] = {
+    let mut switches = [EmergencySwitch::SmartContracts; 19];
+    let mut index = 0;
+    while index < EMERGENCY_SWITCHES_V0.len() {
+        switches[index] = EMERGENCY_SWITCHES_V0[index];
+        index += 1;
+    }
+    switches
+};
+
 impl EmergencySwitch {
     /// The switch's id: its position in the enum.
     pub fn id(&self) -> u16 {
@@ -154,7 +170,7 @@ impl EmergencySwitch {
     /// The switch a storage key names, among the switches this software knows.
     pub fn from_storage_key(key: &[u8]) -> Option<Self> {
         let id = u16::from_be_bytes(key.try_into().ok()?);
-        EMERGENCY_SWITCHES_V0
+        EMERGENCY_SWITCHES_V1
             .iter()
             .copied()
             .find(|switch| switch.id() == id)
@@ -168,9 +184,10 @@ impl EmergencySwitch {
         match platform_version.dpp.voting_versions.emergency_switches {
             None => Ok(&[]),
             Some(0) => Ok(&EMERGENCY_SWITCHES_V0),
+            Some(1) => Ok(&EMERGENCY_SWITCHES_V1),
             Some(version) => Err(ProtocolError::UnknownVersionMismatch {
                 method: "EmergencySwitch::existing".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             }),
         }
@@ -224,6 +241,7 @@ impl fmt::Display for EmergencySwitch {
             EmergencySwitch::KeyTypeMlDsa65EcdsaP384 => "KeyTypeMlDsa65EcdsaP384",
             EmergencySwitch::KeyTypeMlDsa44 => "KeyTypeMlDsa44",
             EmergencySwitch::KeyTypeMlKem768EcdhP384 => "KeyTypeMlKem768EcdhP384",
+            EmergencySwitch::SmartContracts => "SmartContracts",
         };
         write!(f, "{}", name)
     }
@@ -285,7 +303,7 @@ mod tests {
     #[test]
     fn should_keep_the_bincode_discriminant_equal_to_the_id() {
         let config = bincode::config::standard();
-        for switch in EMERGENCY_SWITCHES_V0 {
+        for switch in EMERGENCY_SWITCHES_V1 {
             let bytes = bincode::encode_to_vec(switch, config).expect("encodes");
             assert_eq!(bytes, vec![switch.id() as u8]);
         }

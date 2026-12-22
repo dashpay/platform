@@ -2822,6 +2822,56 @@ fn should_take_the_system_values_of_a_create_and_of_a_document() {
 
 // ── contains ────────────────────────────────────────────────────────────
 
+/// A constant is read once for a whole list, and each element once. Neither may change what a rule
+/// says.
+#[test]
+fn should_find_in_a_list_what_a_look_at_each_element_finds() {
+    let identifiers = [[4; 32], [0; 32], [255; 32], {
+        let mut leading_zeros = [7; 32];
+        leading_zeros[..3].fill(0);
+        leading_zeros
+    }]
+    .map(Identifier::new);
+    let base58 = identifiers.map(|identifier| identifier.to_string(Encoding::Base58));
+    let bytes = vec![4; 32];
+    let mut texts: Vec<String> = base58.to_vec();
+    texts.extend(
+        ["", "sale", "0a0B", "0a0b", "0a0", "+a", "é0", "1", " 1"].map(ToString::to_string),
+    );
+    texts.push(format!("1{}", base58[0]));
+    texts.push(format!(" {}", base58[0]));
+    texts.push(hex::encode(&bytes));
+    texts.push(hex::encode_upper(&bytes));
+
+    let mut values: Vec<Value> = texts.iter().cloned().map(Value::Text).collect();
+    values.extend(identifiers.map(|identifier| Value::Identifier(identifier.to_buffer())));
+    values.extend([
+        Value::Bytes32([4; 32]),
+        Value::Bytes(bytes),
+        Value::Bytes(vec![]),
+        Value::Bytes(vec![10, 11]),
+        Value::U64(4),
+        Value::Null,
+    ]);
+    for value in &values {
+        for text in &texts {
+            let spelling = Spelling::of(text);
+            assert_eq!(
+                spelling.is_of(value),
+                spelled_by(value, text),
+                "{value:?} and {text}"
+            );
+        }
+        for identifier in identifiers {
+            assert_eq!(
+                holds_identifier(std::slice::from_ref(value), identifier),
+                value.to_identifier().ok() == Some(identifier),
+                "{value:?} and {identifier}"
+            );
+        }
+    }
+}
+
 /// What a `contains` looks for is read as the array's elements are: a const
 /// and a bare path among strings or identifiers, an integer expression
 /// otherwise.

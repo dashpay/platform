@@ -387,6 +387,7 @@ fn serde_with_suffix_for_type(ty: &Type) -> Option<&'static str> {
 const U64_ALIASES: &[&str] = &[
     "BlockHeight",
     "BlockHeightInterval",
+    "ComputationUnits",
     "Credits",
     "Duffs",
     "FeeMultiplier",

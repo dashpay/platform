@@ -53,10 +53,12 @@ impl DocumentType {
         platform_version: &PlatformVersion,
     ) -> Result<BTreeMap<String, DocumentType>, ProtocolError> {
         let mut contract_document_types: BTreeMap<String, DocumentType> = BTreeMap::new();
-        // A build of bytes nothing has authenticated compiles no pattern they name
-        let contested_patterns = match unauthenticated {
-            Some(_) => ContestedPatterns::CompiledOnFirstMatch,
-            None => ContestedPatterns::CompiledOnBuild,
+        // Registration compiles each pattern of a contested index. Reading the contract back
+        // leaves them to their first match: a contract can be read far more often than that
+        let contested_patterns = if full_validation {
+            ContestedPatterns::CompiledOnBuild
+        } else {
+            ContestedPatterns::CompiledOnFirstMatch
         };
 
         if document_definitions.is_empty() && !has_tokens {

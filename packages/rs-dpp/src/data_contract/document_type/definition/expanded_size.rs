@@ -54,6 +54,15 @@ pub fn expanded_definitions_size(
     definitions: Option<&SchemaDefinitions>,
     roles: Option<&BTreeMap<String, ContractRole>>,
 ) -> Result<u64, ProtocolError> {
+    expanded_size_of(document_definitions.values(), definitions, roles)
+}
+
+/// [`expanded_definitions_size`] of document types held in any way.
+pub(in crate::data_contract) fn expanded_size_of<'a>(
+    document_definitions: impl IntoIterator<Item = &'a DocumentTypeDefinition>,
+    definitions: Option<&SchemaDefinitions>,
+    roles: Option<&BTreeMap<String, ContractRole>>,
+) -> Result<u64, ProtocolError> {
     let expanded = match definitions {
         Some(SchemaDefinitions::V0(definitions)) => expanded_sizes(definitions)?,
         None => BTreeMap::new(),
@@ -61,7 +70,7 @@ pub fn expanded_definitions_size(
     // The bytes of each role a type names, measured the first time one does
     let mut role_sizes: BTreeMap<&str, u64> = BTreeMap::new();
     let mut total: u64 = 0;
-    for DocumentTypeDefinition::V0(definition) in document_definitions.values() {
+    for DocumentTypeDefinition::V0(definition) in document_definitions {
         total = total.saturating_add(encoded_size(definition)?);
         if let (Some(roles), Some(rules)) = (roles, &definition.permissions) {
             let named: BTreeSet<&str> = rules

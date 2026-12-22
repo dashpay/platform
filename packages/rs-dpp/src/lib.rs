@@ -14,6 +14,7 @@
 extern crate core;
 
 pub use dashcore;
+pub use dashvm_abi;
 
 #[cfg(feature = "core_key_wallet")]
 pub use key_wallet;
@@ -102,6 +103,7 @@ pub mod decision_proposal;
 pub mod group;
 pub mod moderation_charter;
 pub mod shielded;
+pub mod smart_contract;
 pub mod withdrawal;
 
 pub use async_trait;

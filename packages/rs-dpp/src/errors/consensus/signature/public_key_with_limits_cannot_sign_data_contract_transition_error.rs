@@ -21,7 +21,7 @@ use thiserror::Error;
     PlatformDeserializeUntrusted,
     DecodeUntrusted,
 )]
-#[error("Identity public key {public_key_id} carries a budget or an expiry and can not create or update a data contract: only a key without limits can")]
+#[error("Identity public key {public_key_id} carries a budget or an expiry and can not create or change a data contract or its code: only a key without limits can")]
 #[platform_serialize(unversioned)]
 pub struct PublicKeyWithLimitsCannotSignDataContractTransitionError {
     /*

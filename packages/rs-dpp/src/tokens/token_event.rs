@@ -858,11 +858,30 @@ impl TokenEvent {
         block_info: &BlockInfo,
         platform_version: &PlatformVersion,
     ) -> Result<Document, ProtocolError> {
+        self.build_historical_document_with_entropy_owned(
+            token_id,
+            owner_id,
+            owner_nonce.to_be_bytes().as_slice(),
+            block_info,
+            platform_version,
+        )
+    }
+
+    /// The document of the token history contract that records this event, its id made out of
+    /// `entropy`, which `owner_id` uses for no other event of the token.
+    pub fn build_historical_document_with_entropy_owned(
+        self,
+        token_id: Identifier,
+        owner_id: Identifier,
+        entropy: &[u8],
+        block_info: &BlockInfo,
+        platform_version: &PlatformVersion,
+    ) -> Result<Document, ProtocolError> {
         let document_id = Document::generate_document_id_v0(
             &token_id,
             &owner_id,
             format!("history_{}", self.associated_document_type_name()).as_str(),
-            owner_nonce.to_be_bytes().as_slice(),
+            entropy,
         );
 
         let properties = match self {

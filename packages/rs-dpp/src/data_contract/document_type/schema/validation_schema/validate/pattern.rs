@@ -1,7 +1,9 @@
 //! A `pattern` of a validation schema as the native validator holds it: checked to parse when
 //! the validator is built, and compiled the first time a value reaches it.
 
-use super::super::{converted_regex, validator_regex_parses};
+use super::super::pattern_size::PatternSize;
+use super::super::{converted_regex, validator_regex_syntax};
+use crate::data_contract::document_type::kept_regex::kept_regex;
 use regex::Regex;
 use std::fmt;
 use std::sync::OnceLock;
@@ -23,23 +25,30 @@ pub(super) struct PatternCell {
     /// The compiled pattern, `None` when the `regex` crate does not compile it: unset until a
     /// value first reaches the pattern.
     compiled: OnceLock<Option<Regex>>,
+    size: PatternSize,
 }
 
 impl PatternCell {
     /// `pattern`, uncompiled, or `None` when it does not parse, so that the `regex` crate
-    /// never compiles it ([`validator_regex_parses`]).
+    /// never compiles it ([`validator_regex_syntax`]).
     pub(super) fn parsed(pattern: &str) -> Option<Self> {
-        validator_regex_parses(pattern).then(|| Self {
+        validator_regex_syntax(pattern).map(|syntax| Self {
             converted: converted_regex(pattern),
             compiled: OnceLock::new(),
+            size: PatternSize::of(&syntax),
         })
+    }
+
+    #[cfg(feature = "validation")]
+    pub(super) fn size(&self) -> PatternSize {
+        self.size
     }
 
     /// The compiled pattern, compiled by the first call and kept: `None` when the `regex`
     /// crate does not compile it.
     pub(super) fn regex(&self) -> Option<&Regex> {
         self.compiled
-            .get_or_init(|| Regex::new(&self.converted).ok())
+            .get_or_init(|| kept_regex(&self.converted))
             .as_ref()
     }
 

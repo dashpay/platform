@@ -22,7 +22,7 @@ use platform_version::version::feature_initial_protocol_versions::{
     CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION, EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION,
     PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION,
     PRIVATE_DOCUMENT_CREATE_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
-    YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION,
+    SMART_CONTRACT_INITIAL_PROTOCOL_VERSION, YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION,
 };
 use platform_version::version::{
     PlatformVersion, ProtocolVersion, ALL_VERSIONS, INITIAL_PROTOCOL_VERSION, LATEST_VERSION,
@@ -231,6 +231,10 @@ use crate::state_transition::shielded_withdrawal_transition::{
     ShieldedWithdrawalTransition, ShieldedWithdrawalTransitionSignable,
     ShieldedWithdrawalTransitionSplitContent,
 };
+use crate::state_transition::smart_contract_transition::accessors::SmartContractTransitionAccessorsV0;
+use crate::state_transition::smart_contract_transition::{
+    SmartContractTransition, SmartContractTransitionSignable,
+};
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::state_transitions::document::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use crate::state_transition::state_transitions::ensure_carried_definitions_in_one_form;
@@ -250,6 +254,7 @@ use crate::state_transition::token_unshield_with_shielded_fee_transition::{
 use crate::state_transition::unshield_transition::{
     UnshieldTransition, UnshieldTransitionSignable, UnshieldTransitionSplitContent,
 };
+use crate::voting::emergency_switch::EmergencySwitch;
 use crate::voting::vote_polls::VotePoll;
 use crate::voting::votes::resource_vote::accessors::v0::ResourceVoteGettersV0;
 use crate::voting::votes::Vote;
@@ -268,6 +273,7 @@ macro_rules! call_method {
             StateTransition::DataContractUpdate(st) => st.$method($args),
             StateTransition::ContractUserModeration(st) => st.$method($args),
             StateTransition::ContractFeeClaim(st) => st.$method($args),
+            StateTransition::SmartContract(st) => st.$method($args),
             StateTransition::Batch(st) => st.$method($args),
             StateTransition::IdentityCreate(st) => st.$method($args),
             StateTransition::IdentityTopUp(st) => st.$method($args),
@@ -302,6 +308,7 @@ macro_rules! call_method {
             StateTransition::DataContractUpdate(st) => st.$method(),
             StateTransition::ContractUserModeration(st) => st.$method(),
             StateTransition::ContractFeeClaim(st) => st.$method(),
+            StateTransition::SmartContract(st) => st.$method(),
             StateTransition::Batch(st) => st.$method(),
             StateTransition::IdentityCreate(st) => st.$method(),
             StateTransition::IdentityTopUp(st) => st.$method(),
@@ -339,6 +346,7 @@ macro_rules! call_getter_method_identity_signed {
             StateTransition::DataContractUpdate(st) => Some(st.$method($args)),
             StateTransition::ContractUserModeration(st) => Some(st.$method($args)),
             StateTransition::ContractFeeClaim(st) => Some(st.$method($args)),
+            StateTransition::SmartContract(st) => Some(st.$method($args)),
             StateTransition::Batch(st) => Some(st.$method($args)),
             StateTransition::IdentityCreate(_) => None,
             StateTransition::IdentityTopUp(_) => None,
@@ -373,6 +381,7 @@ macro_rules! call_getter_method_identity_signed {
             StateTransition::DataContractUpdate(st) => Some(st.$method()),
             StateTransition::ContractUserModeration(st) => Some(st.$method()),
             StateTransition::ContractFeeClaim(st) => Some(st.$method()),
+            StateTransition::SmartContract(st) => Some(st.$method()),
             StateTransition::Batch(st) => Some(st.$method()),
             StateTransition::IdentityCreate(_) => None,
             StateTransition::IdentityTopUp(_) => None,
@@ -410,6 +419,7 @@ macro_rules! call_method_identity_signed {
             StateTransition::DataContractUpdate(st) => st.$method($args),
             StateTransition::ContractUserModeration(st) => st.$method($args),
             StateTransition::ContractFeeClaim(st) => st.$method($args),
+            StateTransition::SmartContract(st) => st.$method($args),
             StateTransition::Batch(st) => st.$method($args),
             StateTransition::IdentityCreate(_st) => {}
             StateTransition::IdentityTopUp(_st) => {}
@@ -444,6 +454,7 @@ macro_rules! call_method_identity_signed {
             StateTransition::DataContractUpdate(st) => st.$method(),
             StateTransition::ContractUserModeration(st) => st.$method(),
             StateTransition::ContractFeeClaim(st) => st.$method(),
+            StateTransition::SmartContract(st) => st.$method(),
             StateTransition::Batch(st) => st.$method(),
             StateTransition::IdentityCreate(st) => {}
             StateTransition::IdentityTopUp(st) => {}
@@ -482,6 +493,7 @@ macro_rules! call_errorable_method_identity_signed {
             StateTransition::DataContractUpdate(st) => st.$method($( $arg ),*),
             StateTransition::ContractUserModeration(st) => st.$method($( $arg ),*),
             StateTransition::ContractFeeClaim(st) => st.$method($( $arg ),*),
+            StateTransition::SmartContract(st) => st.$method($( $arg ),*),
             StateTransition::Batch(st) => st.$method($( $arg ),*),
             StateTransition::IdentityCreate(_) => Err(ProtocolError::CorruptedCodeExecution(
                 "identity create can not be called for identity signing".to_string(),
@@ -552,6 +564,7 @@ macro_rules! call_errorable_method_identity_signed {
             StateTransition::DataContractUpdate(st) => st.$method(),
             StateTransition::ContractUserModeration(st) => st.$method(),
             StateTransition::ContractFeeClaim(st) => st.$method(),
+            StateTransition::SmartContract(st) => st.$method(),
             StateTransition::Batch(st) => st.$method(),
             StateTransition::IdentityCreate(_) => Err(ProtocolError::CorruptedCodeExecution(
                 "identity create can not be called for identity signing".to_string(),
@@ -622,10 +635,20 @@ macro_rules! call_errorable_method_identity_signed {
 /// attribute below declares it; the attribute takes a literal, so the number is repeated here.
 pub const STATE_TRANSITION_MAX_ENCODED_BYTES: usize = 112_000;
 
+/// The bincode variant tag of a smart contract transition.
+pub const SMART_CONTRACT_TRANSITION_TAG: u8 = 30;
+
 /// The first byte is the bincode variant tag. Only the one-byte encodings of a contract
-/// create (0) and update (1) get the contract limit. This does not validate the encoding.
+/// create (0) and update (1) get the contract limit, and that of a smart contract transition
+/// (30), which carries code, its own. This does not validate the encoding.
 pub fn state_transition_size_limit(bytes: &[u8], platform_version: &PlatformVersion) -> u64 {
+    let limits = &platform_version.system_limits;
     match bytes.first() {
+        Some(&SMART_CONTRACT_TRANSITION_TAG) => limits
+            .smart_contracts
+            .map_or(limits.max_state_transition_size, |limits| {
+                limits.max_state_transition_size
+            }),
         Some(0 | 1) => {
             platform_version
                 .system_limits
@@ -757,6 +780,7 @@ pub enum StateTransition {
     TokenPurchaseFromShieldedPool(TokenPurchaseFromShieldedPoolTransition),
     #[platform_split]
     PrivateDocumentCreateFromShieldedPool(PrivateDocumentCreateFromShieldedPoolTransition),
+    SmartContract(SmartContractTransition),
 }
 
 /// The decoders `PlatformDeserializeUntrusted` derived, each also holding a contract transition
@@ -988,6 +1012,13 @@ mod json_convertible_tests {
     }
 
     #[test]
+    fn umbrella_round_trip_smart_contract() {
+        let inner =
+            crate::state_transition::smart_contract_transition::json_convertible_tests::fixture();
+        assert_umbrella_round_trip(StateTransition::SmartContract(inner), "smartContract");
+    }
+
+    #[test]
     fn umbrella_identity_credit_transfer() {
         let inner = crate::state_transition::identity_credit_transfer_transition::json_convertible_tests::fixture();
         assert_umbrella_round_trip(
@@ -1171,6 +1202,7 @@ mod json_convertible_tests {
             StateTransition::IdentityKeyLimitsUpdate(crate::state_transition::identity_key_limits_update_transition::json_convertible_tests::fixture()),
             StateTransition::ContractUserModeration(crate::state_transition::contract_user_moderation_transition::json_convertible_tests::fixture()),
             StateTransition::ContractFeeClaim(crate::state_transition::contract_fee_claim_transition::json_convertible_tests::fixture()),
+            StateTransition::SmartContract(crate::state_transition::smart_contract_transition::json_convertible_tests::fixture()),
             StateTransition::IdentityCreditTransfer(crate::state_transition::identity_credit_transfer_transition::json_convertible_tests::fixture()),
             StateTransition::MasternodeVote(crate::state_transition::masternode_vote_transition::json_convertible_tests::fixture()),
             StateTransition::IdentityCreditTransferToAddresses(crate::state_transition::identity_credit_transfer_to_addresses_transition::json_convertible_tests::fixture()),
@@ -1599,10 +1631,17 @@ impl StateTransition {
                 Vote::YesNoVote(_) => YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION,
                 // A vote on an emergency switch exists from protocol version 16, in the same
                 // way: an earlier version rejects it without charging, and no masternode vote
-                // validator selected before 16 ever sees one.
-                Vote::EmergencySwitchVote(_) => {
-                    EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
-                }
+                // validator selected before 16 ever sees one. The switch that stops smart
+                // contracts came with them.
+                Vote::EmergencySwitchVote(vote) => match vote.switch() {
+                    EmergencySwitch::SmartContracts => {
+                        SMART_CONTRACT_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
+                    }
+                    _ => EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION,
+                },
+                // A vote in a poll about a smart contract, from protocol version 17, in the
+                // same way.
+                Vote::ContractVote(_) => SMART_CONTRACT_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION,
             },
             // From protocol version 14 the bundle must bind its kind and its asset lock, which
             // only version 1 does. Version 0 is refused there on its version byte, before any
@@ -1646,6 +1685,7 @@ impl StateTransition {
             | StateTransition::IdentityKeyLimitsUpdate(_)
             | StateTransition::ContractUserModeration(_)
             | StateTransition::ContractFeeClaim(_)
+            | StateTransition::SmartContract(_)
             | StateTransition::TokenShieldedTransferWithShieldedFee(_)
             | StateTransition::TokenUnshieldWithShieldedFee(_)
             | StateTransition::TokenPurchaseFromShieldedPool(_) => self
@@ -1712,6 +1752,7 @@ impl StateTransition {
             Self::DataContractUpdate(_) => "DataContractUpdate".to_string(),
             Self::ContractUserModeration(_) => "ContractUserModeration".to_string(),
             Self::ContractFeeClaim(_) => "ContractFeeClaim".to_string(),
+            Self::SmartContract(st) => format!("SmartContract({})", st.action()),
             Self::Batch(batch_transition) => {
                 let mut document_transition_types = vec![];
                 for transition in batch_transition.transitions_iter() {
@@ -1824,6 +1865,7 @@ impl StateTransition {
             StateTransition::DataContractUpdate(st) => Some(st.signature()),
             StateTransition::ContractUserModeration(st) => Some(st.signature()),
             StateTransition::ContractFeeClaim(st) => Some(st.signature()),
+            StateTransition::SmartContract(st) => Some(st.signature()),
             StateTransition::Batch(st) => Some(st.signature()),
             StateTransition::IdentityCreate(st) => Some(st.signature()),
             StateTransition::IdentityTopUp(st) => Some(st.signature()),
@@ -1882,6 +1924,7 @@ impl StateTransition {
             StateTransition::DataContractUpdate(st) => st.user_fee_increase(),
             StateTransition::ContractUserModeration(st) => st.user_fee_increase(),
             StateTransition::ContractFeeClaim(st) => st.user_fee_increase(),
+            StateTransition::SmartContract(st) => st.user_fee_increase(),
             StateTransition::Batch(st) => st.user_fee_increase(),
             StateTransition::IdentityCreate(st) => st.user_fee_increase(),
             StateTransition::IdentityTopUp(st) => st.user_fee_increase(),
@@ -1960,6 +2003,7 @@ impl StateTransition {
             StateTransition::DataContractUpdate(st) => Some(st.owner_id()),
             StateTransition::ContractUserModeration(st) => Some(st.owner_id()),
             StateTransition::ContractFeeClaim(st) => Some(st.owner_id()),
+            StateTransition::SmartContract(st) => Some(st.owner_id()),
             StateTransition::Batch(st) => Some(st.owner_id()),
             StateTransition::IdentityCreate(st) => Some(st.owner_id()),
             StateTransition::IdentityTopUp(st) => Some(st.owner_id()),
@@ -1996,6 +2040,7 @@ impl StateTransition {
             | StateTransition::DataContractUpdate(_)
             | StateTransition::ContractUserModeration(_)
             | StateTransition::ContractFeeClaim(_)
+            | StateTransition::SmartContract(_)
             | StateTransition::Batch(_)
             | StateTransition::IdentityCreate(_)
             | StateTransition::IdentityTopUp(_)
@@ -2051,6 +2096,10 @@ impl StateTransition {
                 true
             }
             StateTransition::ContractFeeClaim(st) => {
+                st.set_signature(signature);
+                true
+            }
+            StateTransition::SmartContract(st) => {
                 st.set_signature(signature);
                 true
             }
@@ -2128,6 +2177,7 @@ impl StateTransition {
                 st.set_user_fee_increase(user_fee_increase)
             }
             StateTransition::ContractFeeClaim(st) => st.set_user_fee_increase(user_fee_increase),
+            StateTransition::SmartContract(st) => st.set_user_fee_increase(user_fee_increase),
             StateTransition::Batch(st) => st.set_user_fee_increase(user_fee_increase),
             StateTransition::IdentityCreate(st) => st.set_user_fee_increase(user_fee_increase),
             StateTransition::IdentityTopUp(st) => st.set_user_fee_increase(user_fee_increase),
@@ -2246,6 +2296,10 @@ impl StateTransition {
                 st.verify_public_key_is_enabled(identity_public_key)?;
             }
             StateTransition::ContractFeeClaim(st) => {
+                st.verify_public_key_level_and_purpose(identity_public_key, options)?;
+                st.verify_public_key_is_enabled(identity_public_key)?;
+            }
+            StateTransition::SmartContract(st) => {
                 st.verify_public_key_level_and_purpose(identity_public_key, options)?;
                 st.verify_public_key_is_enabled(identity_public_key)?;
             }
@@ -3263,6 +3317,7 @@ impl StateTransitionStructureValidation for StateTransition {
             | StateTransition::DataContractUpdate(_)
             | StateTransition::ContractUserModeration(_)
             | StateTransition::ContractFeeClaim(_)
+            | StateTransition::SmartContract(_)
             | StateTransition::Batch(_)
             | StateTransition::IdentityCreate(_)
             | StateTransition::IdentityTopUp(_)
@@ -3357,6 +3412,14 @@ mod tests {
             let limits = &version.system_limits;
             let general = limits.max_state_transition_size;
             let contract = limits.max_contract_state_transition_size;
+            let smart_contract = limits
+                .smart_contracts
+                .map_or(general, |limits| limits.max_state_transition_size);
+            assert_eq!(
+                smart_contract > general,
+                protocol >= SMART_CONTRACT_INITIAL_PROTOCOL_VERSION
+            );
+            assert!(smart_contract <= STATE_TRANSITION_MAX_ENCODED_BYTES as u64);
             assert!(contract >= general && contract <= STATE_TRANSITION_MAX_ENCODED_BYTES as u64);
             if protocol <= 15 {
                 assert_eq!((general, contract), (20_480, 20_480));
@@ -3383,7 +3446,11 @@ mod tests {
             assert_eq!(state_transition_size_limit(&[], version), general);
             assert_eq!(state_transition_size_limit(&[251, 0, 0], version), general);
             for tag in 0..=u8::MAX {
-                let limit = if tag <= 1 { contract } else { general };
+                let limit = match tag {
+                    0 | 1 => contract,
+                    SMART_CONTRACT_TRANSITION_TAG => smart_contract,
+                    _ => general,
+                };
                 let mut bytes = vec![tag; limit as usize];
                 assert_eq!(state_transition_size_limit(&bytes, version), limit);
                 validate_state_transition_bytes_size(&bytes, version).unwrap();
@@ -3741,12 +3808,45 @@ mod tests {
         }
     }
 
+    #[test]
+    fn should_admit_a_vote_on_a_switch_from_the_version_the_switch_exists_in() {
+        use crate::voting::votes::emergency_switch_vote::EmergencySwitchVote;
+
+        for switch in [
+            EmergencySwitch::StopTransfersToCore,
+            EmergencySwitch::SmartContracts,
+        ] {
+            let transition = StateTransition::MasternodeVote(MasternodeVoteTransition::V0(
+                MasternodeVoteTransitionV0 {
+                    pro_tx_hash: Default::default(),
+                    voter_identity_id: Default::default(),
+                    vote: Vote::EmergencySwitchVote(EmergencySwitchVote::new(switch, true)),
+                    nonce: 1,
+                    signature_public_key_id: 0,
+                    signature: Default::default(),
+                },
+            ));
+            for protocol_version in 1..=LATEST_VERSION {
+                let platform_version =
+                    PlatformVersion::get(protocol_version).expect("expected the version");
+                assert_eq!(
+                    transition
+                        .active_version_range()
+                        .contains(&protocol_version),
+                    switch
+                        .exists(platform_version)
+                        .expect("expected the switches"),
+                    "{switch:?} in protocol version {protocol_version}"
+                );
+            }
+        }
+    }
+
     /// A vote on an emergency switch does not decode before protocol version 16, so the
     /// masternode vote validators selected before it never meet one.
     #[test]
     fn should_make_a_masternode_vote_on_an_emergency_switch_active_from_protocol_version_16() {
         use crate::serialization::PlatformSerializable;
-        use crate::voting::emergency_switch::EmergencySwitch;
         use crate::voting::votes::emergency_switch_vote::EmergencySwitchVote;
 
         let version_15 = PlatformVersion::get(15).expect("protocol version 15");
