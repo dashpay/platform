@@ -123,6 +123,38 @@ GPBObjCClassDeclaration(GetContractDocumentRemovalsResponse_ContractDocumentRemo
 GPBObjCClassDeclaration(GetContractDocumentRemovalsResponse_ContractDocumentRemovals);
 GPBObjCClassDeclaration(GetContractDocumentRemovalsResponse_ContractDocumentRestoration);
 GPBObjCClassDeclaration(GetContractDocumentRemovalsResponse_GetContractDocumentRemovalsResponseV0);
+GPBObjCClassDeclaration(GetContractExecutionRequest);
+GPBObjCClassDeclaration(GetContractExecutionRequest_GetContractExecutionRequestV0);
+GPBObjCClassDeclaration(GetContractExecutionRequest_GetContractExecutionRequestV0_Buckets);
+GPBObjCClassDeclaration(GetContractExecutionRequest_GetContractExecutionRequestV0_Credits);
+GPBObjCClassDeclaration(GetContractExecutionRequest_GetContractExecutionRequestV0_Job);
+GPBObjCClassDeclaration(GetContractExecutionRequest_GetContractExecutionRequestV0_Jobs);
+GPBObjCClassDeclaration(GetContractExecutionRequest_GetContractExecutionRequestV0_Modules);
+GPBObjCClassDeclaration(GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls);
+GPBObjCClassDeclaration(GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Position);
+GPBObjCClassDeclaration(GetContractExecutionRequest_GetContractExecutionRequestV0_PollVote);
+GPBObjCClassDeclaration(GetContractExecutionRequest_GetContractExecutionRequestV0_PollVotes);
+GPBObjCClassDeclaration(GetContractExecutionRequest_GetContractExecutionRequestV0_Polls);
+GPBObjCClassDeclaration(GetContractExecutionRequest_GetContractExecutionRequestV0_Receipts);
+GPBObjCClassDeclaration(GetContractExecutionRequest_GetContractExecutionRequestV0_State);
+GPBObjCClassDeclaration(GetContractExecutionRequest_GetContractExecutionRequestV0_Versions);
+GPBObjCClassDeclaration(GetContractExecutionResponse);
+GPBObjCClassDeclaration(GetContractExecutionResponse_GetContractExecutionResponseV0);
+GPBObjCClassDeclaration(GetContractExecutionResponse_GetContractExecutionResponseV0_Answer);
+GPBObjCClassDeclaration(GetContractExecutionResponse_GetContractExecutionResponseV0_BucketCredits);
+GPBObjCClassDeclaration(GetContractExecutionResponse_GetContractExecutionResponseV0_Buckets);
+GPBObjCClassDeclaration(GetContractExecutionResponse_GetContractExecutionResponseV0_Credits);
+GPBObjCClassDeclaration(GetContractExecutionResponse_GetContractExecutionResponseV0_Module);
+GPBObjCClassDeclaration(GetContractExecutionResponse_GetContractExecutionResponseV0_Modules);
+GPBObjCClassDeclaration(GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPoll);
+GPBObjCClassDeclaration(GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPolls);
+GPBObjCClassDeclaration(GetContractExecutionResponse_GetContractExecutionResponseV0_Record);
+GPBObjCClassDeclaration(GetContractExecutionResponse_GetContractExecutionResponseV0_Records);
+GPBObjCClassDeclaration(GetContractExecutionResponse_GetContractExecutionResponseV0_State);
+GPBObjCClassDeclaration(GetContractExecutionResponse_GetContractExecutionResponseV0_Version);
+GPBObjCClassDeclaration(GetContractExecutionResponse_GetContractExecutionResponseV0_Versions);
+GPBObjCClassDeclaration(GetContractExecutionResponse_GetContractExecutionResponseV0_Vote);
+GPBObjCClassDeclaration(GetContractExecutionResponse_GetContractExecutionResponseV0_Votes);
 GPBObjCClassDeclaration(GetContractFeePotsRequest);
 GPBObjCClassDeclaration(GetContractFeePotsRequest_GetContractFeePotsRequestV0);
 GPBObjCClassDeclaration(GetContractFeePotsResponse);
@@ -23944,6 +23976,2087 @@ typedef struct GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0
 
 @end
 
+#pragma mark - GetContractExecutionRequest
+
+@implementation GetContractExecutionRequest
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct GetContractExecutionRequest__storage_ {
+  uint32_t _has_storage_[2];
+  GetContractExecutionRequest_GetContractExecutionRequestV0 *v0;
+} GetContractExecutionRequest__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0),
+        .number = GetContractExecutionRequest_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionRequest class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionRequest__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetContractExecutionRequest_ClearVersionOneOfCase(GetContractExecutionRequest *message) {
+  GPBDescriptor *descriptor = [GetContractExecutionRequest descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0
+
+@implementation GetContractExecutionRequest_GetContractExecutionRequestV0
+
+@dynamic queryOneOfCase;
+@dynamic state;
+@dynamic versions;
+@dynamic modules;
+@dynamic credits;
+@dynamic buckets;
+@dynamic receipts;
+@dynamic jobs;
+@dynamic job;
+@dynamic polls;
+@dynamic openPolls;
+@dynamic pollVotes;
+@dynamic pollVote;
+@dynamic prove;
+
+typedef struct GetContractExecutionRequest_GetContractExecutionRequestV0__storage_ {
+  uint32_t _has_storage_[2];
+  GetContractExecutionRequest_GetContractExecutionRequestV0_State *state;
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Versions *versions;
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Modules *modules;
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Credits *credits;
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Buckets *buckets;
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Receipts *receipts;
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Jobs *jobs;
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Job *job;
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Polls *polls;
+  GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls *openPolls;
+  GetContractExecutionRequest_GetContractExecutionRequestV0_PollVotes *pollVotes;
+  GetContractExecutionRequest_GetContractExecutionRequestV0_PollVote *pollVote;
+} GetContractExecutionRequest_GetContractExecutionRequestV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "state",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0_State),
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_FieldNumber_State,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0__storage_, state),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "versions",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0_Versions),
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_FieldNumber_Versions,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0__storage_, versions),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "modules",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0_Modules),
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_FieldNumber_Modules,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0__storage_, modules),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "credits",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0_Credits),
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_FieldNumber_Credits,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0__storage_, credits),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "buckets",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0_Buckets),
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_FieldNumber_Buckets,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0__storage_, buckets),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "receipts",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0_Receipts),
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_FieldNumber_Receipts,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0__storage_, receipts),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "jobs",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0_Jobs),
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_FieldNumber_Jobs,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0__storage_, jobs),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "job",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0_Job),
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_FieldNumber_Job,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0__storage_, job),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "polls",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0_Polls),
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_FieldNumber_Polls,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0__storage_, polls),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "openPolls",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls),
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_FieldNumber_OpenPolls,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0__storage_, openPolls),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "pollVotes",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0_PollVotes),
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_FieldNumber_PollVotes,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0__storage_, pollVotes),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "pollVote",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0_PollVote),
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_FieldNumber_PollVote,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0__storage_, pollVote),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "prove",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_FieldNumber_Prove,
+        .hasIndex = 0,
+        .offset = 1,  // Stored in _has_storage_ to save space.
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBool,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionRequest_GetContractExecutionRequestV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionRequest_GetContractExecutionRequestV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "query",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionRequest)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetContractExecutionRequest_GetContractExecutionRequestV0_ClearQueryOneOfCase(GetContractExecutionRequest_GetContractExecutionRequestV0 *message) {
+  GPBDescriptor *descriptor = [GetContractExecutionRequest_GetContractExecutionRequestV0 descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - Enum GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind
+
+GPBEnumDescriptor *GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind_EnumDescriptor(void) {
+  static _Atomic(GPBEnumDescriptor*) descriptor = nil;
+  if (!descriptor) {
+    static const char *valueNames =
+        "VersionReady\000NetworkAction\000";
+    static const int32_t values[] = {
+        GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind_VersionReady,
+        GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind_NetworkAction,
+    };
+    GPBEnumDescriptor *worker =
+        [GPBEnumDescriptor allocDescriptorForName:GPBNSStringifySymbol(GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind)
+                                       valueNames:valueNames
+                                           values:values
+                                            count:(uint32_t)(sizeof(values) / sizeof(int32_t))
+                                     enumVerifier:GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind_IsValidValue];
+    GPBEnumDescriptor *expected = nil;
+    if (!atomic_compare_exchange_strong(&descriptor, &expected, worker)) {
+      [worker release];
+    }
+  }
+  return descriptor;
+}
+
+BOOL GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind_IsValidValue(int32_t value__) {
+  switch (value__) {
+    case GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind_VersionReady:
+    case GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind_NetworkAction:
+      return YES;
+    default:
+      return NO;
+  }
+}
+
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_State
+
+@implementation GetContractExecutionRequest_GetContractExecutionRequestV0_State
+
+@dynamic contractId;
+
+typedef struct GetContractExecutionRequest_GetContractExecutionRequestV0_State__storage_ {
+  uint32_t _has_storage_[1];
+  NSData *contractId;
+} GetContractExecutionRequest_GetContractExecutionRequestV0_State__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "contractId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_State_FieldNumber_ContractId,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_State__storage_, contractId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionRequest_GetContractExecutionRequestV0_State class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionRequest_GetContractExecutionRequestV0_State__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_Versions
+
+@implementation GetContractExecutionRequest_GetContractExecutionRequestV0_Versions
+
+@dynamic contractId;
+@dynamic hasStartAfter, startAfter;
+@dynamic hasLimit, limit;
+
+typedef struct GetContractExecutionRequest_GetContractExecutionRequestV0_Versions__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t startAfter;
+  uint32_t limit;
+  NSData *contractId;
+} GetContractExecutionRequest_GetContractExecutionRequestV0_Versions__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "contractId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_Versions_FieldNumber_ContractId,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_Versions__storage_, contractId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "startAfter",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_Versions_FieldNumber_StartAfter,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_Versions__storage_, startAfter),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "limit",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_Versions_FieldNumber_Limit,
+        .hasIndex = 2,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_Versions__storage_, limit),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeUInt32,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionRequest_GetContractExecutionRequestV0_Versions class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionRequest_GetContractExecutionRequestV0_Versions__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_Modules
+
+@implementation GetContractExecutionRequest_GetContractExecutionRequestV0_Modules
+
+@dynamic contractId;
+@dynamic codeHashesArray, codeHashesArray_Count;
+
+typedef struct GetContractExecutionRequest_GetContractExecutionRequestV0_Modules__storage_ {
+  uint32_t _has_storage_[1];
+  NSData *contractId;
+  NSMutableArray *codeHashesArray;
+} GetContractExecutionRequest_GetContractExecutionRequestV0_Modules__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "contractId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_Modules_FieldNumber_ContractId,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_Modules__storage_, contractId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "codeHashesArray",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_Modules_FieldNumber_CodeHashesArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_Modules__storage_, codeHashesArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeBytes,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionRequest_GetContractExecutionRequestV0_Modules class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionRequest_GetContractExecutionRequestV0_Modules__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_Credits
+
+@implementation GetContractExecutionRequest_GetContractExecutionRequestV0_Credits
+
+@dynamic contractId;
+@dynamic bucketsArray, bucketsArray_Count;
+
+typedef struct GetContractExecutionRequest_GetContractExecutionRequestV0_Credits__storage_ {
+  uint32_t _has_storage_[1];
+  NSData *contractId;
+  NSMutableArray *bucketsArray;
+} GetContractExecutionRequest_GetContractExecutionRequestV0_Credits__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "contractId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_Credits_FieldNumber_ContractId,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_Credits__storage_, contractId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "bucketsArray",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_Credits_FieldNumber_BucketsArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_Credits__storage_, bucketsArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeString,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionRequest_GetContractExecutionRequestV0_Credits class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionRequest_GetContractExecutionRequestV0_Credits__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_Buckets
+
+@implementation GetContractExecutionRequest_GetContractExecutionRequestV0_Buckets
+
+@dynamic contractId;
+@dynamic hasStartAfter, startAfter;
+@dynamic hasLimit, limit;
+
+typedef struct GetContractExecutionRequest_GetContractExecutionRequestV0_Buckets__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t limit;
+  NSData *contractId;
+  NSString *startAfter;
+} GetContractExecutionRequest_GetContractExecutionRequestV0_Buckets__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "contractId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_Buckets_FieldNumber_ContractId,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_Buckets__storage_, contractId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "startAfter",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_Buckets_FieldNumber_StartAfter,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_Buckets__storage_, startAfter),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeString,
+      },
+      {
+        .name = "limit",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_Buckets_FieldNumber_Limit,
+        .hasIndex = 2,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_Buckets__storage_, limit),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeUInt32,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionRequest_GetContractExecutionRequestV0_Buckets class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionRequest_GetContractExecutionRequestV0_Buckets__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_Receipts
+
+@implementation GetContractExecutionRequest_GetContractExecutionRequestV0_Receipts
+
+@dynamic contractId;
+@dynamic receiptIdsArray, receiptIdsArray_Count;
+
+typedef struct GetContractExecutionRequest_GetContractExecutionRequestV0_Receipts__storage_ {
+  uint32_t _has_storage_[1];
+  NSData *contractId;
+  NSMutableArray *receiptIdsArray;
+} GetContractExecutionRequest_GetContractExecutionRequestV0_Receipts__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "contractId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_Receipts_FieldNumber_ContractId,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_Receipts__storage_, contractId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "receiptIdsArray",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_Receipts_FieldNumber_ReceiptIdsArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_Receipts__storage_, receiptIdsArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeBytes,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionRequest_GetContractExecutionRequestV0_Receipts class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionRequest_GetContractExecutionRequestV0_Receipts__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_Jobs
+
+@implementation GetContractExecutionRequest_GetContractExecutionRequestV0_Jobs
+
+@dynamic contractId;
+@dynamic hasStartAfter, startAfter;
+@dynamic hasLimit, limit;
+
+typedef struct GetContractExecutionRequest_GetContractExecutionRequestV0_Jobs__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t limit;
+  NSData *contractId;
+  NSData *startAfter;
+} GetContractExecutionRequest_GetContractExecutionRequestV0_Jobs__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "contractId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_Jobs_FieldNumber_ContractId,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_Jobs__storage_, contractId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "startAfter",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_Jobs_FieldNumber_StartAfter,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_Jobs__storage_, startAfter),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "limit",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_Jobs_FieldNumber_Limit,
+        .hasIndex = 2,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_Jobs__storage_, limit),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeUInt32,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionRequest_GetContractExecutionRequestV0_Jobs class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionRequest_GetContractExecutionRequestV0_Jobs__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_Job
+
+@implementation GetContractExecutionRequest_GetContractExecutionRequestV0_Job
+
+@dynamic contractId;
+@dynamic jobId;
+
+typedef struct GetContractExecutionRequest_GetContractExecutionRequestV0_Job__storage_ {
+  uint32_t _has_storage_[1];
+  NSData *contractId;
+  NSData *jobId;
+} GetContractExecutionRequest_GetContractExecutionRequestV0_Job__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "contractId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_Job_FieldNumber_ContractId,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_Job__storage_, contractId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "jobId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_Job_FieldNumber_JobId,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_Job__storage_, jobId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionRequest_GetContractExecutionRequestV0_Job class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionRequest_GetContractExecutionRequestV0_Job__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_Polls
+
+@implementation GetContractExecutionRequest_GetContractExecutionRequestV0_Polls
+
+@dynamic pollIdsArray, pollIdsArray_Count;
+
+typedef struct GetContractExecutionRequest_GetContractExecutionRequestV0_Polls__storage_ {
+  uint32_t _has_storage_[1];
+  NSMutableArray *pollIdsArray;
+} GetContractExecutionRequest_GetContractExecutionRequestV0_Polls__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "pollIdsArray",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_Polls_FieldNumber_PollIdsArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_Polls__storage_, pollIdsArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeBytes,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionRequest_GetContractExecutionRequestV0_Polls class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionRequest_GetContractExecutionRequestV0_Polls__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls
+
+@implementation GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls
+
+@dynamic kind;
+@dynamic hasStartAfter, startAfter;
+@dynamic hasLimit, limit;
+
+typedef struct GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls__storage_ {
+  uint32_t _has_storage_[1];
+  GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind kind;
+  uint32_t limit;
+  GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Position *startAfter;
+} GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "kind",
+        .dataTypeSpecific.enumDescFunc = GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind_EnumDescriptor,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_FieldNumber_Kind,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls__storage_, kind),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldHasEnumDescriptor | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeEnum,
+      },
+      {
+        .name = "startAfter",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Position),
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_FieldNumber_StartAfter,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls__storage_, startAfter),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "limit",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_FieldNumber_Limit,
+        .hasIndex = 2,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls__storage_, limit),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeUInt32,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+int32_t GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Kind_RawValue(GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls *message) {
+  GPBDescriptor *descriptor = [GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls descriptor];
+  GPBFieldDescriptor *field = [descriptor fieldWithNumber:GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_FieldNumber_Kind];
+  return GPBGetMessageRawEnumField(message, field);
+}
+
+void SetGetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Kind_RawValue(GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls *message, int32_t value) {
+  GPBDescriptor *descriptor = [GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls descriptor];
+  GPBFieldDescriptor *field = [descriptor fieldWithNumber:GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_FieldNumber_Kind];
+  GPBSetMessageRawEnumField(message, field, value);
+}
+
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Position
+
+@implementation GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Position
+
+@dynamic inFavour;
+@dynamic pollId;
+
+typedef struct GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Position__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t inFavour;
+  NSData *pollId;
+} GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Position__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "inFavour",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Position_FieldNumber_InFavour,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Position__storage_, inFavour),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "pollId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Position_FieldNumber_PollId,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Position__storage_, pollId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Position class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Position__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_PollVotes
+
+@implementation GetContractExecutionRequest_GetContractExecutionRequestV0_PollVotes
+
+@dynamic pollId;
+@dynamic hasStartAfter, startAfter;
+@dynamic hasLimit, limit;
+
+typedef struct GetContractExecutionRequest_GetContractExecutionRequestV0_PollVotes__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t limit;
+  NSData *pollId;
+  NSData *startAfter;
+} GetContractExecutionRequest_GetContractExecutionRequestV0_PollVotes__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "pollId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_PollVotes_FieldNumber_PollId,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_PollVotes__storage_, pollId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "startAfter",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_PollVotes_FieldNumber_StartAfter,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_PollVotes__storage_, startAfter),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "limit",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_PollVotes_FieldNumber_Limit,
+        .hasIndex = 2,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_PollVotes__storage_, limit),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeUInt32,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionRequest_GetContractExecutionRequestV0_PollVotes class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionRequest_GetContractExecutionRequestV0_PollVotes__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_PollVote
+
+@implementation GetContractExecutionRequest_GetContractExecutionRequestV0_PollVote
+
+@dynamic pollId;
+@dynamic proTxHash;
+
+typedef struct GetContractExecutionRequest_GetContractExecutionRequestV0_PollVote__storage_ {
+  uint32_t _has_storage_[1];
+  NSData *pollId;
+  NSData *proTxHash;
+} GetContractExecutionRequest_GetContractExecutionRequestV0_PollVote__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "pollId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_PollVote_FieldNumber_PollId,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_PollVote__storage_, pollId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "proTxHash",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionRequest_GetContractExecutionRequestV0_PollVote_FieldNumber_ProTxHash,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetContractExecutionRequest_GetContractExecutionRequestV0_PollVote__storage_, proTxHash),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionRequest_GetContractExecutionRequestV0_PollVote class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionRequest_GetContractExecutionRequestV0_PollVote__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionRequest_GetContractExecutionRequestV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractExecutionResponse
+
+@implementation GetContractExecutionResponse
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct GetContractExecutionResponse__storage_ {
+  uint32_t _has_storage_[2];
+  GetContractExecutionResponse_GetContractExecutionResponseV0 *v0;
+} GetContractExecutionResponse__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0),
+        .number = GetContractExecutionResponse_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionResponse class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionResponse__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetContractExecutionResponse_ClearVersionOneOfCase(GetContractExecutionResponse *message) {
+  GPBDescriptor *descriptor = [GetContractExecutionResponse descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0
+
+@implementation GetContractExecutionResponse_GetContractExecutionResponseV0
+
+@dynamic resultOneOfCase;
+@dynamic answer;
+@dynamic proof;
+@dynamic hasMetadata, metadata;
+
+typedef struct GetContractExecutionResponse_GetContractExecutionResponseV0__storage_ {
+  uint32_t _has_storage_[2];
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Answer *answer;
+  Proof *proof;
+  ResponseMetadata *metadata;
+} GetContractExecutionResponse_GetContractExecutionResponseV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "answer",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0_Answer),
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_FieldNumber_Answer,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0__storage_, answer),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "proof",
+        .dataTypeSpecific.clazz = GPBObjCClass(Proof),
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_FieldNumber_Proof,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0__storage_, proof),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "metadata",
+        .dataTypeSpecific.clazz = GPBObjCClass(ResponseMetadata),
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_FieldNumber_Metadata,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0__storage_, metadata),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionResponse_GetContractExecutionResponseV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionResponse_GetContractExecutionResponseV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "result",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionResponse)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetContractExecutionResponse_GetContractExecutionResponseV0_ClearResultOneOfCase(GetContractExecutionResponse_GetContractExecutionResponseV0 *message) {
+  GPBDescriptor *descriptor = [GetContractExecutionResponse_GetContractExecutionResponseV0 descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_State
+
+@implementation GetContractExecutionResponse_GetContractExecutionResponseV0_State
+
+@dynamic hasState, state;
+
+typedef struct GetContractExecutionResponse_GetContractExecutionResponseV0_State__storage_ {
+  uint32_t _has_storage_[1];
+  NSData *state;
+} GetContractExecutionResponse_GetContractExecutionResponseV0_State__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "state",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_State_FieldNumber_State,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_State__storage_, state),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeBytes,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionResponse_GetContractExecutionResponseV0_State class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionResponse_GetContractExecutionResponseV0_State__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_Version
+
+@implementation GetContractExecutionResponse_GetContractExecutionResponseV0_Version
+
+@dynamic number;
+@dynamic version;
+
+typedef struct GetContractExecutionResponse_GetContractExecutionResponseV0_Version__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t number;
+  NSData *version;
+} GetContractExecutionResponse_GetContractExecutionResponseV0_Version__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "number",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_Version_FieldNumber_Number,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_Version__storage_, number),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "version",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_Version_FieldNumber_Version,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_Version__storage_, version),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionResponse_GetContractExecutionResponseV0_Version class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionResponse_GetContractExecutionResponseV0_Version__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_Versions
+
+@implementation GetContractExecutionResponse_GetContractExecutionResponseV0_Versions
+
+@dynamic versionsArray, versionsArray_Count;
+
+typedef struct GetContractExecutionResponse_GetContractExecutionResponseV0_Versions__storage_ {
+  uint32_t _has_storage_[1];
+  NSMutableArray *versionsArray;
+} GetContractExecutionResponse_GetContractExecutionResponseV0_Versions__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "versionsArray",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0_Version),
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_Versions_FieldNumber_VersionsArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_Versions__storage_, versionsArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionResponse_GetContractExecutionResponseV0_Versions class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionResponse_GetContractExecutionResponseV0_Versions__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_Module
+
+@implementation GetContractExecutionResponse_GetContractExecutionResponseV0_Module
+
+@dynamic codeHash;
+@dynamic hasCode, code;
+
+typedef struct GetContractExecutionResponse_GetContractExecutionResponseV0_Module__storage_ {
+  uint32_t _has_storage_[1];
+  NSData *codeHash;
+  NSData *code;
+} GetContractExecutionResponse_GetContractExecutionResponseV0_Module__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "codeHash",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_Module_FieldNumber_CodeHash,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_Module__storage_, codeHash),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "code",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_Module_FieldNumber_Code,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_Module__storage_, code),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeBytes,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionResponse_GetContractExecutionResponseV0_Module class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionResponse_GetContractExecutionResponseV0_Module__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_Modules
+
+@implementation GetContractExecutionResponse_GetContractExecutionResponseV0_Modules
+
+@dynamic modulesArray, modulesArray_Count;
+
+typedef struct GetContractExecutionResponse_GetContractExecutionResponseV0_Modules__storage_ {
+  uint32_t _has_storage_[1];
+  NSMutableArray *modulesArray;
+} GetContractExecutionResponse_GetContractExecutionResponseV0_Modules__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "modulesArray",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0_Module),
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_Modules_FieldNumber_ModulesArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_Modules__storage_, modulesArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionResponse_GetContractExecutionResponseV0_Modules class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionResponse_GetContractExecutionResponseV0_Modules__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_BucketCredits
+
+@implementation GetContractExecutionResponse_GetContractExecutionResponseV0_BucketCredits
+
+@dynamic bucket;
+@dynamic credits;
+
+typedef struct GetContractExecutionResponse_GetContractExecutionResponseV0_BucketCredits__storage_ {
+  uint32_t _has_storage_[1];
+  NSString *bucket;
+  uint64_t credits;
+} GetContractExecutionResponse_GetContractExecutionResponseV0_BucketCredits__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "bucket",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_BucketCredits_FieldNumber_Bucket,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_BucketCredits__storage_, bucket),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeString,
+      },
+      {
+        .name = "credits",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_BucketCredits_FieldNumber_Credits,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_BucketCredits__storage_, credits),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionResponse_GetContractExecutionResponseV0_BucketCredits class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionResponse_GetContractExecutionResponseV0_BucketCredits__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_Credits
+
+@implementation GetContractExecutionResponse_GetContractExecutionResponseV0_Credits
+
+@dynamic creditsArray, creditsArray_Count;
+
+typedef struct GetContractExecutionResponse_GetContractExecutionResponseV0_Credits__storage_ {
+  uint32_t _has_storage_[1];
+  NSMutableArray *creditsArray;
+} GetContractExecutionResponse_GetContractExecutionResponseV0_Credits__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "creditsArray",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0_BucketCredits),
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_Credits_FieldNumber_CreditsArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_Credits__storage_, creditsArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionResponse_GetContractExecutionResponseV0_Credits class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionResponse_GetContractExecutionResponseV0_Credits__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_Buckets
+
+@implementation GetContractExecutionResponse_GetContractExecutionResponseV0_Buckets
+
+@dynamic namesArray, namesArray_Count;
+
+typedef struct GetContractExecutionResponse_GetContractExecutionResponseV0_Buckets__storage_ {
+  uint32_t _has_storage_[1];
+  NSMutableArray *namesArray;
+} GetContractExecutionResponse_GetContractExecutionResponseV0_Buckets__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "namesArray",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_Buckets_FieldNumber_NamesArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_Buckets__storage_, namesArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeString,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionResponse_GetContractExecutionResponseV0_Buckets class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionResponse_GetContractExecutionResponseV0_Buckets__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_Record
+
+@implementation GetContractExecutionResponse_GetContractExecutionResponseV0_Record
+
+@dynamic id_p;
+@dynamic hasRecord, record;
+
+typedef struct GetContractExecutionResponse_GetContractExecutionResponseV0_Record__storage_ {
+  uint32_t _has_storage_[1];
+  NSData *id_p;
+  NSData *record;
+} GetContractExecutionResponse_GetContractExecutionResponseV0_Record__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "id_p",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_Record_FieldNumber_Id_p,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_Record__storage_, id_p),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "record",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_Record_FieldNumber_Record,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_Record__storage_, record),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeBytes,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionResponse_GetContractExecutionResponseV0_Record class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionResponse_GetContractExecutionResponseV0_Record__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_Records
+
+@implementation GetContractExecutionResponse_GetContractExecutionResponseV0_Records
+
+@dynamic recordsArray, recordsArray_Count;
+
+typedef struct GetContractExecutionResponse_GetContractExecutionResponseV0_Records__storage_ {
+  uint32_t _has_storage_[1];
+  NSMutableArray *recordsArray;
+} GetContractExecutionResponse_GetContractExecutionResponseV0_Records__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "recordsArray",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0_Record),
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_Records_FieldNumber_RecordsArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_Records__storage_, recordsArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionResponse_GetContractExecutionResponseV0_Records class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionResponse_GetContractExecutionResponseV0_Records__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPoll
+
+@implementation GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPoll
+
+@dynamic inFavour;
+@dynamic pollId;
+
+typedef struct GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPoll__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t inFavour;
+  NSData *pollId;
+} GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPoll__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "inFavour",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPoll_FieldNumber_InFavour,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPoll__storage_, inFavour),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "pollId",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPoll_FieldNumber_PollId,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPoll__storage_, pollId),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPoll class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPoll__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPolls
+
+@implementation GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPolls
+
+@dynamic pollsArray, pollsArray_Count;
+
+typedef struct GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPolls__storage_ {
+  uint32_t _has_storage_[1];
+  NSMutableArray *pollsArray;
+} GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPolls__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "pollsArray",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPoll),
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPolls_FieldNumber_PollsArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPolls__storage_, pollsArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPolls class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPolls__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_Vote
+
+@implementation GetContractExecutionResponse_GetContractExecutionResponseV0_Vote
+
+@dynamic proTxHash;
+@dynamic inFavour;
+@dynamic changes;
+
+typedef struct GetContractExecutionResponse_GetContractExecutionResponseV0_Vote__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t changes;
+  NSData *proTxHash;
+} GetContractExecutionResponse_GetContractExecutionResponseV0_Vote__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "proTxHash",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_Vote_FieldNumber_ProTxHash,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_Vote__storage_, proTxHash),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "inFavour",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_Vote_FieldNumber_InFavour,
+        .hasIndex = 1,
+        .offset = 2,  // Stored in _has_storage_ to save space.
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBool,
+      },
+      {
+        .name = "changes",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_Vote_FieldNumber_Changes,
+        .hasIndex = 3,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_Vote__storage_, changes),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionResponse_GetContractExecutionResponseV0_Vote class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionResponse_GetContractExecutionResponseV0_Vote__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_Votes
+
+@implementation GetContractExecutionResponse_GetContractExecutionResponseV0_Votes
+
+@dynamic votesArray, votesArray_Count;
+
+typedef struct GetContractExecutionResponse_GetContractExecutionResponseV0_Votes__storage_ {
+  uint32_t _has_storage_[1];
+  NSMutableArray *votesArray;
+} GetContractExecutionResponse_GetContractExecutionResponseV0_Votes__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "votesArray",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0_Vote),
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_Votes_FieldNumber_VotesArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_Votes__storage_, votesArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionResponse_GetContractExecutionResponseV0_Votes class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionResponse_GetContractExecutionResponseV0_Votes__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_Answer
+
+@implementation GetContractExecutionResponse_GetContractExecutionResponseV0_Answer
+
+@dynamic answerOneOfCase;
+@dynamic state;
+@dynamic versions;
+@dynamic modules;
+@dynamic credits;
+@dynamic buckets;
+@dynamic receipts;
+@dynamic jobs;
+@dynamic polls;
+@dynamic openPolls;
+@dynamic votes;
+
+typedef struct GetContractExecutionResponse_GetContractExecutionResponseV0_Answer__storage_ {
+  uint32_t _has_storage_[2];
+  GetContractExecutionResponse_GetContractExecutionResponseV0_State *state;
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Versions *versions;
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Modules *modules;
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Credits *credits;
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Buckets *buckets;
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Records *receipts;
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Records *jobs;
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Records *polls;
+  GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPolls *openPolls;
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Votes *votes;
+} GetContractExecutionResponse_GetContractExecutionResponseV0_Answer__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "state",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0_State),
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_FieldNumber_State,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_Answer__storage_, state),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "versions",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0_Versions),
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_FieldNumber_Versions,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_Answer__storage_, versions),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "modules",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0_Modules),
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_FieldNumber_Modules,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_Answer__storage_, modules),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "credits",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0_Credits),
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_FieldNumber_Credits,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_Answer__storage_, credits),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "buckets",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0_Buckets),
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_FieldNumber_Buckets,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_Answer__storage_, buckets),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "receipts",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0_Records),
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_FieldNumber_Receipts,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_Answer__storage_, receipts),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "jobs",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0_Records),
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_FieldNumber_Jobs,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_Answer__storage_, jobs),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "polls",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0_Records),
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_FieldNumber_Polls,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_Answer__storage_, polls),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "openPolls",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPolls),
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_FieldNumber_OpenPolls,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_Answer__storage_, openPolls),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "votes",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0_Votes),
+        .number = GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_FieldNumber_Votes,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetContractExecutionResponse_GetContractExecutionResponseV0_Answer__storage_, votes),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetContractExecutionResponse_GetContractExecutionResponseV0_Answer class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetContractExecutionResponse_GetContractExecutionResponseV0_Answer__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "answer",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetContractExecutionResponse_GetContractExecutionResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_ClearAnswerOneOfCase(GetContractExecutionResponse_GetContractExecutionResponseV0_Answer *message) {
+  GPBDescriptor *descriptor = [GetContractExecutionResponse_GetContractExecutionResponseV0_Answer descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
 #pragma mark - GetContestedResourceVoteStateRequest
 
 @implementation GetContestedResourceVoteStateRequest

@@ -97,6 +97,36 @@ CF_EXTERN_C_BEGIN
 @class GetContractDocumentRemovalsResponse_ContractDocumentRemovals;
 @class GetContractDocumentRemovalsResponse_ContractDocumentRestoration;
 @class GetContractDocumentRemovalsResponse_GetContractDocumentRemovalsResponseV0;
+@class GetContractExecutionRequest_GetContractExecutionRequestV0;
+@class GetContractExecutionRequest_GetContractExecutionRequestV0_Buckets;
+@class GetContractExecutionRequest_GetContractExecutionRequestV0_Credits;
+@class GetContractExecutionRequest_GetContractExecutionRequestV0_Job;
+@class GetContractExecutionRequest_GetContractExecutionRequestV0_Jobs;
+@class GetContractExecutionRequest_GetContractExecutionRequestV0_Modules;
+@class GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls;
+@class GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Position;
+@class GetContractExecutionRequest_GetContractExecutionRequestV0_PollVote;
+@class GetContractExecutionRequest_GetContractExecutionRequestV0_PollVotes;
+@class GetContractExecutionRequest_GetContractExecutionRequestV0_Polls;
+@class GetContractExecutionRequest_GetContractExecutionRequestV0_Receipts;
+@class GetContractExecutionRequest_GetContractExecutionRequestV0_State;
+@class GetContractExecutionRequest_GetContractExecutionRequestV0_Versions;
+@class GetContractExecutionResponse_GetContractExecutionResponseV0;
+@class GetContractExecutionResponse_GetContractExecutionResponseV0_Answer;
+@class GetContractExecutionResponse_GetContractExecutionResponseV0_BucketCredits;
+@class GetContractExecutionResponse_GetContractExecutionResponseV0_Buckets;
+@class GetContractExecutionResponse_GetContractExecutionResponseV0_Credits;
+@class GetContractExecutionResponse_GetContractExecutionResponseV0_Module;
+@class GetContractExecutionResponse_GetContractExecutionResponseV0_Modules;
+@class GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPoll;
+@class GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPolls;
+@class GetContractExecutionResponse_GetContractExecutionResponseV0_Record;
+@class GetContractExecutionResponse_GetContractExecutionResponseV0_Records;
+@class GetContractExecutionResponse_GetContractExecutionResponseV0_State;
+@class GetContractExecutionResponse_GetContractExecutionResponseV0_Version;
+@class GetContractExecutionResponse_GetContractExecutionResponseV0_Versions;
+@class GetContractExecutionResponse_GetContractExecutionResponseV0_Vote;
+@class GetContractExecutionResponse_GetContractExecutionResponseV0_Votes;
 @class GetContractFeePotsRequest_GetContractFeePotsRequestV0;
 @class GetContractFeePotsResponse_ContractFeePot;
 @class GetContractFeePotsResponse_ContractFeePotLastClaim;
@@ -917,6 +947,30 @@ GPBEnumDescriptor *GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponse
  * the time this source was generated.
  **/
 BOOL GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVote_Choice_IsValidValue(int32_t value);
+
+#pragma mark - Enum GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind
+
+typedef GPB_ENUM(GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind) {
+  /**
+   * Value used if any message's field encounters a value that is not defined
+   * by this enum. The message will also have C functions to get/set the rawValue
+   * of the field.
+   **/
+  GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind_GPBUnrecognizedEnumeratorValue = kGPBUnrecognizedEnumeratorValue,
+  /** Whether a version is ready to run on the evonodes */
+  GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind_VersionReady = 0,
+
+  /** Whether to act against a contract */
+  GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind_NetworkAction = 1,
+};
+
+GPBEnumDescriptor *GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind_EnumDescriptor(void);
+
+/**
+ * Checks to see if the given value is defined by the enum or was not known at
+ * the time this source was generated.
+ **/
+BOOL GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind_IsValidValue(int32_t value);
 
 #pragma mark - Enum GetContestedResourceVoteStateRequest_GetContestedResourceVoteStateRequestV0_ResultType
 
@@ -11201,6 +11255,709 @@ GPB_FINAL @interface GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResp
 
 @end
 
+#pragma mark - GetContractExecutionRequest
+
+typedef GPB_ENUM(GetContractExecutionRequest_FieldNumber) {
+  GetContractExecutionRequest_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetContractExecutionRequest_Version_OneOfCase) {
+  GetContractExecutionRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetContractExecutionRequest_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetContractExecutionRequest : GPBMessage
+
+@property(nonatomic, readonly) GetContractExecutionRequest_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractExecutionRequest_GetContractExecutionRequestV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetContractExecutionRequest_ClearVersionOneOfCase(GetContractExecutionRequest *message);
+
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0
+
+typedef GPB_ENUM(GetContractExecutionRequest_GetContractExecutionRequestV0_FieldNumber) {
+  GetContractExecutionRequest_GetContractExecutionRequestV0_FieldNumber_State = 1,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_FieldNumber_Versions = 2,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_FieldNumber_Modules = 3,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_FieldNumber_Credits = 4,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_FieldNumber_Buckets = 5,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_FieldNumber_Receipts = 6,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_FieldNumber_Jobs = 7,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_FieldNumber_Job = 8,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_FieldNumber_Polls = 9,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_FieldNumber_OpenPolls = 10,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_FieldNumber_PollVotes = 11,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_FieldNumber_PollVote = 12,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_FieldNumber_Prove = 13,
+};
+
+typedef GPB_ENUM(GetContractExecutionRequest_GetContractExecutionRequestV0_Query_OneOfCase) {
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Query_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Query_OneOfCase_State = 1,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Query_OneOfCase_Versions = 2,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Query_OneOfCase_Modules = 3,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Query_OneOfCase_Credits = 4,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Query_OneOfCase_Buckets = 5,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Query_OneOfCase_Receipts = 6,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Query_OneOfCase_Jobs = 7,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Query_OneOfCase_Job = 8,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Query_OneOfCase_Polls = 9,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Query_OneOfCase_OpenPolls = 10,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Query_OneOfCase_PollVotes = 11,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Query_OneOfCase_PollVote = 12,
+};
+
+GPB_FINAL @interface GetContractExecutionRequest_GetContractExecutionRequestV0 : GPBMessage
+
+@property(nonatomic, readonly) GetContractExecutionRequest_GetContractExecutionRequestV0_Query_OneOfCase queryOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractExecutionRequest_GetContractExecutionRequestV0_State *state;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractExecutionRequest_GetContractExecutionRequestV0_Versions *versions;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractExecutionRequest_GetContractExecutionRequestV0_Modules *modules;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractExecutionRequest_GetContractExecutionRequestV0_Credits *credits;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractExecutionRequest_GetContractExecutionRequestV0_Buckets *buckets;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractExecutionRequest_GetContractExecutionRequestV0_Receipts *receipts;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractExecutionRequest_GetContractExecutionRequestV0_Jobs *jobs;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractExecutionRequest_GetContractExecutionRequestV0_Job *job;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractExecutionRequest_GetContractExecutionRequestV0_Polls *polls;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls *openPolls;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractExecutionRequest_GetContractExecutionRequestV0_PollVotes *pollVotes;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractExecutionRequest_GetContractExecutionRequestV0_PollVote *pollVote;
+
+@property(nonatomic, readwrite) BOOL prove;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'query'.
+ **/
+void GetContractExecutionRequest_GetContractExecutionRequestV0_ClearQueryOneOfCase(GetContractExecutionRequest_GetContractExecutionRequestV0 *message);
+
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_State
+
+typedef GPB_ENUM(GetContractExecutionRequest_GetContractExecutionRequestV0_State_FieldNumber) {
+  GetContractExecutionRequest_GetContractExecutionRequestV0_State_FieldNumber_ContractId = 1,
+};
+
+/**
+ * Whether the contract has code, and what its code may do now
+ **/
+GPB_FINAL @interface GetContractExecutionRequest_GetContractExecutionRequestV0_State : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *contractId;
+
+@end
+
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_Versions
+
+typedef GPB_ENUM(GetContractExecutionRequest_GetContractExecutionRequestV0_Versions_FieldNumber) {
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Versions_FieldNumber_ContractId = 1,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Versions_FieldNumber_StartAfter = 2,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Versions_FieldNumber_Limit = 3,
+};
+
+/**
+ * The versions of the contract, by number
+ **/
+GPB_FINAL @interface GetContractExecutionRequest_GetContractExecutionRequestV0_Versions : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *contractId;
+
+/** The number of the last version of the page before */
+@property(nonatomic, readwrite) uint32_t startAfter;
+
+@property(nonatomic, readwrite) BOOL hasStartAfter;
+/**
+ * The most versions to return. Not set returns the node's default query
+ * limit; 0, or more than that limit, is refused. So for every limit below
+ **/
+@property(nonatomic, readwrite) uint32_t limit;
+
+@property(nonatomic, readwrite) BOOL hasLimit;
+@end
+
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_Modules
+
+typedef GPB_ENUM(GetContractExecutionRequest_GetContractExecutionRequestV0_Modules_FieldNumber) {
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Modules_FieldNumber_ContractId = 1,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Modules_FieldNumber_CodeHashesArray = 2,
+};
+
+/**
+ * The WebAssembly modules with these SHA-256 hashes (32 bytes each)
+ **/
+GPB_FINAL @interface GetContractExecutionRequest_GetContractExecutionRequestV0_Modules : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *contractId;
+
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<NSData*> *codeHashesArray;
+/** The number of items in @c codeHashesArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger codeHashesArray_Count;
+
+@end
+
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_Credits
+
+typedef GPB_ENUM(GetContractExecutionRequest_GetContractExecutionRequestV0_Credits_FieldNumber) {
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Credits_FieldNumber_ContractId = 1,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Credits_FieldNumber_BucketsArray = 2,
+};
+
+/**
+ * The credits in these buckets of the contract. Its tokens are queried as an
+ * identity's are: those in the main bucket under the contract's id
+ **/
+GPB_FINAL @interface GetContractExecutionRequest_GetContractExecutionRequestV0_Credits : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *contractId;
+
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<NSString*> *bucketsArray;
+/** The number of items in @c bucketsArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger bucketsArray_Count;
+
+@end
+
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_Buckets
+
+typedef GPB_ENUM(GetContractExecutionRequest_GetContractExecutionRequestV0_Buckets_FieldNumber) {
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Buckets_FieldNumber_ContractId = 1,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Buckets_FieldNumber_StartAfter = 2,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Buckets_FieldNumber_Limit = 3,
+};
+
+/**
+ * The names of the buckets credits were put in, in order
+ **/
+GPB_FINAL @interface GetContractExecutionRequest_GetContractExecutionRequestV0_Buckets : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *contractId;
+
+/** The last name of the page before */
+@property(nonatomic, readwrite, copy, null_resettable) NSString *startAfter;
+/** Test to see if @c startAfter has been set. */
+@property(nonatomic, readwrite) BOOL hasStartAfter;
+
+@property(nonatomic, readwrite) uint32_t limit;
+
+@property(nonatomic, readwrite) BOOL hasLimit;
+@end
+
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_Receipts
+
+typedef GPB_ENUM(GetContractExecutionRequest_GetContractExecutionRequestV0_Receipts_FieldNumber) {
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Receipts_FieldNumber_ContractId = 1,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Receipts_FieldNumber_ReceiptIdsArray = 2,
+};
+
+GPB_FINAL @interface GetContractExecutionRequest_GetContractExecutionRequestV0_Receipts : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *contractId;
+
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<NSData*> *receiptIdsArray;
+/** The number of items in @c receiptIdsArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger receiptIdsArray_Count;
+
+@end
+
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_Jobs
+
+typedef GPB_ENUM(GetContractExecutionRequest_GetContractExecutionRequestV0_Jobs_FieldNumber) {
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Jobs_FieldNumber_ContractId = 1,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Jobs_FieldNumber_StartAfter = 2,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Jobs_FieldNumber_Limit = 3,
+};
+
+/**
+ * The scheduled calls of the contract, by id
+ **/
+GPB_FINAL @interface GetContractExecutionRequest_GetContractExecutionRequestV0_Jobs : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *contractId;
+
+/** The last id of the page before */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *startAfter;
+/** Test to see if @c startAfter has been set. */
+@property(nonatomic, readwrite) BOOL hasStartAfter;
+
+@property(nonatomic, readwrite) uint32_t limit;
+
+@property(nonatomic, readwrite) BOOL hasLimit;
+@end
+
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_Job
+
+typedef GPB_ENUM(GetContractExecutionRequest_GetContractExecutionRequestV0_Job_FieldNumber) {
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Job_FieldNumber_ContractId = 1,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Job_FieldNumber_JobId = 2,
+};
+
+GPB_FINAL @interface GetContractExecutionRequest_GetContractExecutionRequestV0_Job : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *contractId;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *jobId;
+
+@end
+
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_Polls
+
+typedef GPB_ENUM(GetContractExecutionRequest_GetContractExecutionRequestV0_Polls_FieldNumber) {
+  GetContractExecutionRequest_GetContractExecutionRequestV0_Polls_FieldNumber_PollIdsArray = 1,
+};
+
+GPB_FINAL @interface GetContractExecutionRequest_GetContractExecutionRequestV0_Polls : GPBMessage
+
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<NSData*> *pollIdsArray;
+/** The number of items in @c pollIdsArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger pollIdsArray_Count;
+
+@end
+
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls
+
+typedef GPB_ENUM(GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_FieldNumber) {
+  GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_FieldNumber_Kind = 1,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_FieldNumber_StartAfter = 2,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_FieldNumber_Limit = 3,
+};
+
+/**
+ * The open polls of a kind, those with the fewest votes in favour first
+ **/
+GPB_FINAL @interface GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls : GPBMessage
+
+@property(nonatomic, readwrite) GetContractExecutionRequest_GetContractExecutionRequestV0_PollKind kind;
+
+/** The last poll of the page before */
+@property(nonatomic, readwrite, strong, null_resettable) GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Position *startAfter;
+/** Test to see if @c startAfter has been set. */
+@property(nonatomic, readwrite) BOOL hasStartAfter;
+
+@property(nonatomic, readwrite) uint32_t limit;
+
+@property(nonatomic, readwrite) BOOL hasLimit;
+@end
+
+/**
+ * Fetches the raw value of a @c GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls's @c kind property, even
+ * if the value was not defined by the enum at the time the code was generated.
+ **/
+int32_t GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Kind_RawValue(GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls *message);
+/**
+ * Sets the raw value of an @c GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls's @c kind property, allowing
+ * it to be set to a value that was not defined by the enum at the time the code
+ * was generated.
+ **/
+void SetGetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Kind_RawValue(GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls *message, int32_t value);
+
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Position
+
+typedef GPB_ENUM(GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Position_FieldNumber) {
+  GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Position_FieldNumber_InFavour = 1,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Position_FieldNumber_PollId = 2,
+};
+
+GPB_FINAL @interface GetContractExecutionRequest_GetContractExecutionRequestV0_OpenPolls_Position : GPBMessage
+
+@property(nonatomic, readwrite) uint32_t inFavour;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *pollId;
+
+@end
+
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_PollVotes
+
+typedef GPB_ENUM(GetContractExecutionRequest_GetContractExecutionRequestV0_PollVotes_FieldNumber) {
+  GetContractExecutionRequest_GetContractExecutionRequestV0_PollVotes_FieldNumber_PollId = 1,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_PollVotes_FieldNumber_StartAfter = 2,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_PollVotes_FieldNumber_Limit = 3,
+};
+
+/**
+ * The votes in an open poll, by pro tx hash
+ **/
+GPB_FINAL @interface GetContractExecutionRequest_GetContractExecutionRequestV0_PollVotes : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *pollId;
+
+/** The last pro tx hash of the page before */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *startAfter;
+/** Test to see if @c startAfter has been set. */
+@property(nonatomic, readwrite) BOOL hasStartAfter;
+
+@property(nonatomic, readwrite) uint32_t limit;
+
+@property(nonatomic, readwrite) BOOL hasLimit;
+@end
+
+#pragma mark - GetContractExecutionRequest_GetContractExecutionRequestV0_PollVote
+
+typedef GPB_ENUM(GetContractExecutionRequest_GetContractExecutionRequestV0_PollVote_FieldNumber) {
+  GetContractExecutionRequest_GetContractExecutionRequestV0_PollVote_FieldNumber_PollId = 1,
+  GetContractExecutionRequest_GetContractExecutionRequestV0_PollVote_FieldNumber_ProTxHash = 2,
+};
+
+GPB_FINAL @interface GetContractExecutionRequest_GetContractExecutionRequestV0_PollVote : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *pollId;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *proTxHash;
+
+@end
+
+#pragma mark - GetContractExecutionResponse
+
+typedef GPB_ENUM(GetContractExecutionResponse_FieldNumber) {
+  GetContractExecutionResponse_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetContractExecutionResponse_Version_OneOfCase) {
+  GetContractExecutionResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetContractExecutionResponse_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetContractExecutionResponse : GPBMessage
+
+@property(nonatomic, readonly) GetContractExecutionResponse_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractExecutionResponse_GetContractExecutionResponseV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetContractExecutionResponse_ClearVersionOneOfCase(GetContractExecutionResponse *message);
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0
+
+typedef GPB_ENUM(GetContractExecutionResponse_GetContractExecutionResponseV0_FieldNumber) {
+  GetContractExecutionResponse_GetContractExecutionResponseV0_FieldNumber_Answer = 1,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_FieldNumber_Proof = 2,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_FieldNumber_Metadata = 3,
+};
+
+typedef GPB_ENUM(GetContractExecutionResponse_GetContractExecutionResponseV0_Result_OneOfCase) {
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Result_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Result_OneOfCase_Answer = 1,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Result_OneOfCase_Proof = 2,
+};
+
+GPB_FINAL @interface GetContractExecutionResponse_GetContractExecutionResponseV0 : GPBMessage
+
+@property(nonatomic, readonly) GetContractExecutionResponse_GetContractExecutionResponseV0_Result_OneOfCase resultOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractExecutionResponse_GetContractExecutionResponseV0_Answer *answer;
+
+@property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
+
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'result'.
+ **/
+void GetContractExecutionResponse_GetContractExecutionResponseV0_ClearResultOneOfCase(GetContractExecutionResponse_GetContractExecutionResponseV0 *message);
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_State
+
+typedef GPB_ENUM(GetContractExecutionResponse_GetContractExecutionResponseV0_State_FieldNumber) {
+  GetContractExecutionResponse_GetContractExecutionResponseV0_State_FieldNumber_State = 1,
+};
+
+GPB_FINAL @interface GetContractExecutionResponse_GetContractExecutionResponseV0_State : GPBMessage
+
+/** The serialized execution state. Not set for a contract without code */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *state;
+/** Test to see if @c state has been set. */
+@property(nonatomic, readwrite) BOOL hasState;
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_Version
+
+typedef GPB_ENUM(GetContractExecutionResponse_GetContractExecutionResponseV0_Version_FieldNumber) {
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Version_FieldNumber_Number = 1,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Version_FieldNumber_Version = 2,
+};
+
+GPB_FINAL @interface GetContractExecutionResponse_GetContractExecutionResponseV0_Version : GPBMessage
+
+@property(nonatomic, readwrite) uint32_t number;
+
+/** The serialized version, its manifest included */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *version;
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_Versions
+
+typedef GPB_ENUM(GetContractExecutionResponse_GetContractExecutionResponseV0_Versions_FieldNumber) {
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Versions_FieldNumber_VersionsArray = 1,
+};
+
+GPB_FINAL @interface GetContractExecutionResponse_GetContractExecutionResponseV0_Versions : GPBMessage
+
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<GetContractExecutionResponse_GetContractExecutionResponseV0_Version*> *versionsArray;
+/** The number of items in @c versionsArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger versionsArray_Count;
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_Module
+
+typedef GPB_ENUM(GetContractExecutionResponse_GetContractExecutionResponseV0_Module_FieldNumber) {
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Module_FieldNumber_CodeHash = 1,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Module_FieldNumber_Code = 2,
+};
+
+GPB_FINAL @interface GetContractExecutionResponse_GetContractExecutionResponseV0_Module : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *codeHash;
+
+/** Not set when the contract does not store it */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *code;
+/** Test to see if @c code has been set. */
+@property(nonatomic, readwrite) BOOL hasCode;
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_Modules
+
+typedef GPB_ENUM(GetContractExecutionResponse_GetContractExecutionResponseV0_Modules_FieldNumber) {
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Modules_FieldNumber_ModulesArray = 1,
+};
+
+GPB_FINAL @interface GetContractExecutionResponse_GetContractExecutionResponseV0_Modules : GPBMessage
+
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<GetContractExecutionResponse_GetContractExecutionResponseV0_Module*> *modulesArray;
+/** The number of items in @c modulesArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger modulesArray_Count;
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_BucketCredits
+
+typedef GPB_ENUM(GetContractExecutionResponse_GetContractExecutionResponseV0_BucketCredits_FieldNumber) {
+  GetContractExecutionResponse_GetContractExecutionResponseV0_BucketCredits_FieldNumber_Bucket = 1,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_BucketCredits_FieldNumber_Credits = 2,
+};
+
+GPB_FINAL @interface GetContractExecutionResponse_GetContractExecutionResponseV0_BucketCredits : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSString *bucket;
+
+@property(nonatomic, readwrite) uint64_t credits;
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_Credits
+
+typedef GPB_ENUM(GetContractExecutionResponse_GetContractExecutionResponseV0_Credits_FieldNumber) {
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Credits_FieldNumber_CreditsArray = 1,
+};
+
+GPB_FINAL @interface GetContractExecutionResponse_GetContractExecutionResponseV0_Credits : GPBMessage
+
+/** Every bucket asked for */
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<GetContractExecutionResponse_GetContractExecutionResponseV0_BucketCredits*> *creditsArray;
+/** The number of items in @c creditsArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger creditsArray_Count;
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_Buckets
+
+typedef GPB_ENUM(GetContractExecutionResponse_GetContractExecutionResponseV0_Buckets_FieldNumber) {
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Buckets_FieldNumber_NamesArray = 1,
+};
+
+GPB_FINAL @interface GetContractExecutionResponse_GetContractExecutionResponseV0_Buckets : GPBMessage
+
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<NSString*> *namesArray;
+/** The number of items in @c namesArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger namesArray_Count;
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_Record
+
+typedef GPB_ENUM(GetContractExecutionResponse_GetContractExecutionResponseV0_Record_FieldNumber) {
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Record_FieldNumber_Id_p = 1,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Record_FieldNumber_Record = 2,
+};
+
+GPB_FINAL @interface GetContractExecutionResponse_GetContractExecutionResponseV0_Record : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *id_p;
+
+/** The serialized receipt, job or poll. Not set when it is not stored */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *record;
+/** Test to see if @c record has been set. */
+@property(nonatomic, readwrite) BOOL hasRecord;
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_Records
+
+typedef GPB_ENUM(GetContractExecutionResponse_GetContractExecutionResponseV0_Records_FieldNumber) {
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Records_FieldNumber_RecordsArray = 1,
+};
+
+GPB_FINAL @interface GetContractExecutionResponse_GetContractExecutionResponseV0_Records : GPBMessage
+
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<GetContractExecutionResponse_GetContractExecutionResponseV0_Record*> *recordsArray;
+/** The number of items in @c recordsArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger recordsArray_Count;
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPoll
+
+typedef GPB_ENUM(GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPoll_FieldNumber) {
+  GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPoll_FieldNumber_InFavour = 1,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPoll_FieldNumber_PollId = 2,
+};
+
+GPB_FINAL @interface GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPoll : GPBMessage
+
+@property(nonatomic, readwrite) uint32_t inFavour;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *pollId;
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPolls
+
+typedef GPB_ENUM(GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPolls_FieldNumber) {
+  GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPolls_FieldNumber_PollsArray = 1,
+};
+
+GPB_FINAL @interface GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPolls : GPBMessage
+
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPoll*> *pollsArray;
+/** The number of items in @c pollsArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger pollsArray_Count;
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_Vote
+
+typedef GPB_ENUM(GetContractExecutionResponse_GetContractExecutionResponseV0_Vote_FieldNumber) {
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Vote_FieldNumber_ProTxHash = 1,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Vote_FieldNumber_InFavour = 2,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Vote_FieldNumber_Changes = 3,
+};
+
+GPB_FINAL @interface GetContractExecutionResponse_GetContractExecutionResponseV0_Vote : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *proTxHash;
+
+/** An evonode that withdrew its vote is still listed, with false */
+@property(nonatomic, readwrite) BOOL inFavour;
+
+/** How many times the evonode voted in the poll */
+@property(nonatomic, readwrite) uint32_t changes;
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_Votes
+
+typedef GPB_ENUM(GetContractExecutionResponse_GetContractExecutionResponseV0_Votes_FieldNumber) {
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Votes_FieldNumber_VotesArray = 1,
+};
+
+GPB_FINAL @interface GetContractExecutionResponse_GetContractExecutionResponseV0_Votes : GPBMessage
+
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<GetContractExecutionResponse_GetContractExecutionResponseV0_Vote*> *votesArray;
+/** The number of items in @c votesArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger votesArray_Count;
+
+@end
+
+#pragma mark - GetContractExecutionResponse_GetContractExecutionResponseV0_Answer
+
+typedef GPB_ENUM(GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_FieldNumber) {
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_FieldNumber_State = 1,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_FieldNumber_Versions = 2,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_FieldNumber_Modules = 3,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_FieldNumber_Credits = 4,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_FieldNumber_Buckets = 5,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_FieldNumber_Receipts = 6,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_FieldNumber_Jobs = 7,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_FieldNumber_Polls = 8,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_FieldNumber_OpenPolls = 9,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_FieldNumber_Votes = 10,
+};
+
+typedef GPB_ENUM(GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_Answer_OneOfCase) {
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_Answer_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_Answer_OneOfCase_State = 1,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_Answer_OneOfCase_Versions = 2,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_Answer_OneOfCase_Modules = 3,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_Answer_OneOfCase_Credits = 4,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_Answer_OneOfCase_Buckets = 5,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_Answer_OneOfCase_Receipts = 6,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_Answer_OneOfCase_Jobs = 7,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_Answer_OneOfCase_Polls = 8,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_Answer_OneOfCase_OpenPolls = 9,
+  GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_Answer_OneOfCase_Votes = 10,
+};
+
+/**
+ * What the request asked for. One job or one vote is answered as a list
+ **/
+GPB_FINAL @interface GetContractExecutionResponse_GetContractExecutionResponseV0_Answer : GPBMessage
+
+@property(nonatomic, readonly) GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_Answer_OneOfCase answerOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractExecutionResponse_GetContractExecutionResponseV0_State *state;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractExecutionResponse_GetContractExecutionResponseV0_Versions *versions;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractExecutionResponse_GetContractExecutionResponseV0_Modules *modules;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractExecutionResponse_GetContractExecutionResponseV0_Credits *credits;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractExecutionResponse_GetContractExecutionResponseV0_Buckets *buckets;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractExecutionResponse_GetContractExecutionResponseV0_Records *receipts;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractExecutionResponse_GetContractExecutionResponseV0_Records *jobs;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractExecutionResponse_GetContractExecutionResponseV0_Records *polls;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractExecutionResponse_GetContractExecutionResponseV0_OpenPolls *openPolls;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractExecutionResponse_GetContractExecutionResponseV0_Votes *votes;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'answer'.
+ **/
+void GetContractExecutionResponse_GetContractExecutionResponseV0_Answer_ClearAnswerOneOfCase(GetContractExecutionResponse_GetContractExecutionResponseV0_Answer *message);
+
 #pragma mark - GetContestedResourceVoteStateRequest
 
 typedef GPB_ENUM(GetContestedResourceVoteStateRequest_FieldNumber) {
@@ -17742,8 +18499,8 @@ GPB_FINAL @interface SubscribeToEventsRequest_IdentityFilter : GPBMessage
 /**
  * SENDER matches the identity that signed the transition: Batch,
  * DataContractCreate, DataContractUpdate, ContractUserModeration,
- * ContractFeeClaim, IdentityCreditWithdrawal, IdentityUpdate,
- * IdentityKeyLimitsUpdate, IdentityCreditTransfer,
+ * ContractFeeClaim, SmartContract, IdentityCreditWithdrawal,
+ * IdentityUpdate, IdentityKeyLimitsUpdate, IdentityCreditTransfer,
  * IdentityCreditTransferToAddresses, ShieldFromIdentity, MasternodeVote
  * (the voter identity).
  * RECIPIENT matches the identity the transition credits:

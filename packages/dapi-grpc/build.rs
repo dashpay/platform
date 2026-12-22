@@ -111,7 +111,7 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
     // Derive features for versioned messages
     //
     // "GetConsensusParamsRequest" is excluded as this message does not support proofs
-    const VERSIONED_REQUESTS: [&str; 80] = [
+    const VERSIONED_REQUESTS: [&str; 81] = [
         "GetContractModerationStatusRequest",
         "GetContractModerationEntriesRequest",
         "GetContractDocumentRemovalsRequest",
@@ -158,6 +158,7 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
         "GetMasternodeYesNoVoteRequest",
         "GetEmergencySwitchesRequest",
         "GetEmergencySwitchFlipsRequest",
+        "GetContractExecutionRequest",
         "GetTotalCreditsInPlatformRequest",
         "GetEvonodesProposedEpochBlocksByIdsRequest",
         "GetEvonodesProposedEpochBlocksByRangeRequest",
@@ -209,7 +210,7 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
     // - "GetIdentityByNonUniquePublicKeyHashResponse" (V0 carries two proofs)
     //
     //  "GetEvonodesProposedEpochBlocksResponse" is used for 2 Requests
-    const VERSIONED_RESPONSES: [&str; 73] = [
+    const VERSIONED_RESPONSES: [&str; 74] = [
         "GetContractModerationStatusResponse",
         "GetContractModerationEntriesResponse",
         "GetContractDocumentRemovalsResponse",
@@ -254,6 +255,7 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
         "GetMasternodeYesNoVoteResponse",
         "GetEmergencySwitchesResponse",
         "GetEmergencySwitchFlipsResponse",
+        "GetContractExecutionResponse",
         "GetTotalCreditsInPlatformResponse",
         "GetEvonodesProposedEpochBlocksResponse",
         "GetIdentityTokenBalancesResponse",

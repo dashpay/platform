@@ -51,6 +51,7 @@ pub mod identity_keys_remaining_budgets;
 pub mod identity_token_balance;
 pub mod identity_with_keys;
 pub mod private_document_entries;
+pub mod smart_contracts;
 pub mod state_before_block;
 pub mod token_contract_info;
 pub mod token_direct_purchase;

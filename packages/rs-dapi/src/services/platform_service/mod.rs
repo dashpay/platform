@@ -834,6 +834,12 @@ impl Platform for PlatformServiceImpl {
         dapi_grpc::platform::v0::GetEmergencySwitchFlipsResponse
     );
 
+    drive_method!(
+        get_contract_execution,
+        dapi_grpc::platform::v0::GetContractExecutionRequest,
+        dapi_grpc::platform::v0::GetContractExecutionResponse
+    );
+
     // Token balance methods
     drive_method!(
         get_identity_token_balances,

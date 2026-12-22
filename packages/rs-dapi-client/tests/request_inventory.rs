@@ -12,10 +12,11 @@
 //! `request_inventory/v4.1.1.txt` lists what 4.1 nodes understand: every method and every
 //! field, oneof arm and enum value reachable from a request in v4.1.1's `platform.proto`.
 //! `request_inventory/v5.0.txt` lists the same for 5.0 nodes, whose first protocol version
-//! is 14, and `request_inventory/v5.1.txt` for 5.1 nodes, whose first is 15. This test fails
-//! on anything reachable from a request today that is in none of the lists nor in
-//! [`ADDITIONS`], and on an addition 5.0 nodes do not know that declares 14 or less, or one
-//! 5.1 nodes do not know that declares 15 or less. A feature a later release added inside a
+//! is 14, `request_inventory/v5.1.txt` for 5.1 nodes, whose first is 15, and
+//! `request_inventory/v5.2.txt` for 5.2 nodes, whose first is 16. This test fails on anything
+//! reachable from a request today that is in none of the lists nor in [`ADDITIONS`], and on an
+//! addition nodes of a release do not know that declares the first version of that release or
+//! less. A feature a later release added inside a
 //! method an earlier one added is declared on its own, as one added inside a method 4.1 nodes
 //! know is. It checks each addition's verdict against `needs_protocol_version` on real wire
 //! bytes, and that requests made only of what 4.1 nodes know need no protocol version.
@@ -34,6 +35,10 @@ enum Verdict {
     /// Nodes of every version serve or refuse it alike, without a ban; the reason says how.
     NoGate(&'static str),
 }
+
+/// The releases since 4.1 whose inventories exist, with the first protocol version their nodes
+/// sign.
+const RELEASES: &[(&str, u32)] = &[("v5.0", 14), ("v5.1", 15), ("v5.2", 16)];
 
 /// Request features added since 4.1.1. The verdict of a feature 5.0 added covers everything
 /// reachable only through it; anything a later release adds, inside it or not, is declared
@@ -74,6 +79,8 @@ const ADDITIONS: &[(&str, Verdict)] = &[
     ),
     ("rpc getOwnerTransactionsInBlock GetOwnerTransactionsInBlockRequest", Verdict::Gate(15)),
     ("rpc getBlocks GetBlocksRequest", Verdict::Gate(15)),
+    // Added in 5.3: a 5.2 node does not know the method.
+    ("rpc getContractExecution GetContractExecutionRequest", Verdict::Gate(17)),
     // A 4.1 node drops both and proves the plain page or the inner query instead. The SDK
     // refuses them before protocol 14 from the query they are encoded from, which reads its
     // version tables; the wire request declares nothing.
@@ -249,6 +256,7 @@ requests!(
     GetMasternodeYesNoVoteRequest,
     GetEmergencySwitchesRequest,
     GetEmergencySwitchFlipsRequest,
+    GetContractExecutionRequest,
     GetPrivateDocumentEntriesRequest,
     GetOwnerTransactionsInBlockRequest,
     GetBlocksRequest,
@@ -927,56 +935,36 @@ fn should_declare_every_request_feature_older_nodes_do_not_know() {
     let baseline = baseline();
     let additions = additions();
     let reachable = schema.reachable(&|item| additions.contains_key(item));
-    let five = inventory("v5.0");
-    // Everything 5.0 nodes do not know, also inside what 5.0 added, is declared on its own.
-    let later: Vec<_> = schema
-        .reachable(&|item| additions.contains_key(item) && !five.contains(item))
-        .into_iter()
-        .filter(|item| !five.contains(item) && !additions.contains_key(item.as_str()))
-        .collect();
-    assert!(
-        later.is_empty(),
-        "request features 5.0 nodes do not know, without a verdict in ADDITIONS:\n{}",
-        later
+    let mut reached_past_a_release = Vec::new();
+    for (release, last_version) in RELEASES {
+        let known = inventory(release);
+        // Everything nodes of the release do not know, also inside what it or an earlier one
+        // added, is declared on its own.
+        let reached =
+            schema.reachable(&|item| additions.contains_key(item) && !known.contains(item));
+        let undeclared: Vec<_> = reached
             .iter()
-            .map(|item| format!("  {item}"))
-            .collect::<Vec<_>>()
-            .join("\n")
-    );
-    for (item, verdict) in &additions {
-        if let (false, Verdict::Gate(version)) = (five.contains(*item), verdict) {
-            assert!(
-                *version > 14,
-                "{item}: 5.0 nodes do not know it, so it needs a version after 14, the first \
-                 5.0 nodes sign"
-            );
+            .filter(|item| !known.contains(*item) && !additions.contains_key(item.as_str()))
+            .collect();
+        assert!(
+            undeclared.is_empty(),
+            "request features {release} nodes do not know, without a verdict in ADDITIONS:\n{}",
+            undeclared
+                .iter()
+                .map(|item| format!("  {item}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        for (item, verdict) in &additions {
+            if let (false, Verdict::Gate(version)) = (known.contains(*item), verdict) {
+                assert!(
+                    version > last_version,
+                    "{item}: {release} nodes do not know it, so it needs a version after \
+                     {last_version}, the first they sign"
+                );
+            }
         }
-    }
-    let five_one = inventory("v5.1");
-    // Everything 5.1 nodes do not know, also inside what 5.1 added, is declared on its own.
-    let reached_past_five_one =
-        schema.reachable(&|item| additions.contains_key(item) && !five_one.contains(item));
-    let later_than_five_one: Vec<_> = reached_past_five_one
-        .iter()
-        .filter(|item| !five_one.contains(*item) && !additions.contains_key(item.as_str()))
-        .collect();
-    assert!(
-        later_than_five_one.is_empty(),
-        "request features 5.1 nodes do not know, without a verdict in ADDITIONS:\n{}",
-        later_than_five_one
-            .iter()
-            .map(|item| format!("  {item}"))
-            .collect::<Vec<_>>()
-            .join("\n")
-    );
-    for (item, verdict) in &additions {
-        if let (false, Verdict::Gate(version)) = (five_one.contains(*item), verdict) {
-            assert!(
-                *version > 15,
-                "{item}: 5.1 nodes do not know it, so it needs a version after 15, the first \
-                 5.1 nodes sign"
-            );
-        }
+        reached_past_a_release.extend(reached);
     }
     let undeclared: Vec<_> = reachable
         .iter()
@@ -999,7 +987,7 @@ fn should_declare_every_request_feature_older_nodes_do_not_know() {
         .filter(|item| {
             !reachable
                 .iter()
-                .chain(reached_past_five_one.iter())
+                .chain(reached_past_a_release.iter())
                 .any(|reached| reached == *item)
         })
         .collect();

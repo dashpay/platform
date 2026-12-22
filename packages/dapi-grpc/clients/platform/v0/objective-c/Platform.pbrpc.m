@@ -1207,6 +1207,45 @@
              responseClass:[GetEmergencySwitchFlipsResponse class]];
 }
 
+#pragma mark getContractExecution(GetContractExecutionRequest) returns (GetContractExecutionResponse)
+
+/**
+ * What is kept about contracts with code: their versions and modules, the
+ * credits they hold, their receipts and scheduled calls, and the polls of the
+ * evonodes about them (protocol version 17 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getContractExecutionWithRequest:(GetContractExecutionRequest *)request handler:(void(^)(GetContractExecutionResponse *_Nullable response, NSError *_Nullable error))handler{
+  [[self RPCTogetContractExecutionWithRequest:request handler:handler] start];
+}
+// Returns a not-yet-started RPC object.
+/**
+ * What is kept about contracts with code: their versions and modules, the
+ * credits they hold, their receipts and scheduled calls, and the polls of the
+ * evonodes about them (protocol version 17 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetContractExecutionWithRequest:(GetContractExecutionRequest *)request handler:(void(^)(GetContractExecutionResponse *_Nullable response, NSError *_Nullable error))handler{
+  return [self RPCToMethod:@"getContractExecution"
+            requestsWriter:[GRXWriter writerWithValue:request]
+             responseClass:[GetContractExecutionResponse class]
+        responsesWriteable:[GRXWriteable writeableWithSingleHandler:handler]];
+}
+/**
+ * What is kept about contracts with code: their versions and modules, the
+ * credits they hold, their receipts and scheduled calls, and the polls of the
+ * evonodes about them (protocol version 17 and later)
+ */
+- (GRPCUnaryProtoCall *)getContractExecutionWithMessage:(GetContractExecutionRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions {
+  return [self RPCToMethod:@"getContractExecution"
+                   message:message
+           responseHandler:handler
+               callOptions:callOptions
+             responseClass:[GetContractExecutionResponse class]];
+}
+
 #pragma mark getPrefundedSpecializedBalance(GetPrefundedSpecializedBalanceRequest) returns (GetPrefundedSpecializedBalanceResponse)
 
 - (void)getPrefundedSpecializedBalanceWithRequest:(GetPrefundedSpecializedBalanceRequest *)request handler:(void(^)(GetPrefundedSpecializedBalanceResponse *_Nullable response, NSError *_Nullable error))handler{

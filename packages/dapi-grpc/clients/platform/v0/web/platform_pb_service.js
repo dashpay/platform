@@ -442,6 +442,15 @@ Platform.getEmergencySwitchFlips = {
   responseType: platform_pb.GetEmergencySwitchFlipsResponse
 };
 
+Platform.getContractExecution = {
+  methodName: "getContractExecution",
+  service: Platform,
+  requestStream: false,
+  responseStream: false,
+  requestType: platform_pb.GetContractExecutionRequest,
+  responseType: platform_pb.GetContractExecutionResponse
+};
+
 Platform.getPrefundedSpecializedBalance = {
   methodName: "getPrefundedSpecializedBalance",
   service: Platform,
@@ -2235,6 +2244,37 @@ PlatformClient.prototype.getEmergencySwitchFlips = function getEmergencySwitchFl
     callback = arguments[1];
   }
   var client = grpc.unary(Platform.getEmergencySwitchFlips, {
+    request: requestMessage,
+    host: this.serviceHost,
+    metadata: metadata,
+    transport: this.options.transport,
+    debug: this.options.debug,
+    onEnd: function (response) {
+      if (callback) {
+        if (response.status !== grpc.Code.OK) {
+          var err = new Error(response.statusMessage);
+          err.code = response.status;
+          err.metadata = response.trailers;
+          callback(err, null);
+        } else {
+          callback(null, response.message);
+        }
+      }
+    }
+  });
+  return {
+    cancel: function () {
+      callback = null;
+      client.close();
+    }
+  };
+};
+
+PlatformClient.prototype.getContractExecution = function getContractExecution(requestMessage, metadata, callback) {
+  if (arguments.length === 2) {
+    callback = arguments[1];
+  }
+  var client = grpc.unary(Platform.getContractExecution, {
     request: requestMessage,
     host: this.serviceHost,
     metadata: metadata,
