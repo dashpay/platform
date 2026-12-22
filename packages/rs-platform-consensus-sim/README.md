@@ -1,7 +1,7 @@
 # Scoring the consensus engine
 
 `platform-consensus` implements Tenderdash's consensus protocol in Rust. It is exploratory: no node uses it. This crate
-measures how closely it matches Tenderdash v2.0.0. Four scores matter, and none may drop without a reason.
+measures how closely it matches Tenderdash v2.0.0. None of these scores may drop without a reason.
 
 **History:** the fraction of a network's heights where the engine reaches Tenderdash's verdict and the same digests: the
 header, part set and state ID, the data, evidence, results and last commit hashes, the current and next validator set
@@ -14,6 +14,10 @@ refuses, with no false rejections.
 input: the requests to the application, the signer and the stores, the messages and timeouts, and the state with all its
 votes. The runs mix what an honest network sends with forged and damaged messages, votes for several blocks, refused
 proposals, new validators and parameters, and silent proposers.
+
+**Logs:** the fraction of heights that a released Tenderdash node followed, on a real network, and that the engine's state
+machine decides alike when it gets the messages and timeouts of that node's write-ahead log one by one: the same block in
+the same round, by the same steps.
 
 **Networks:** the fraction of simulated networks that keep their promises: no two nodes decide different blocks, no
 honest validator signs two things at one position, a node that comes back from a crash is where its log leads, and the
@@ -54,6 +58,14 @@ cargo run --release -p platform-consensus-sim --bin reject -- /tmp/corpus/testne
 cargo run --release -p platform-consensus-sim --bin steps -- --oracle /tmp/rce-oracle --runs 1000
 cargo run --release -p platform-consensus-sim --bin simulate -- --runs 1000
 cargo run --release -p platform-consensus-sim --bin mixed -- --tenderdash "$(which tenderdash)" --directory /tmp/mixed
+```
+
+`wal` takes the log of a node that follows a chain, from a copy of its home, and a dump that begins a little before the
+log does:
+
+```bash
+/tmp/rce-oracle -home ~/tenderdash-home-copy -out /tmp/corpus/newest -from "$HEIGHT"
+cargo run --release -p platform-consensus-sim --bin wal -- /tmp/corpus/newest ~/tenderdash-home-copy/data/cs.wal
 ```
 
 `oracle/build.sh` patches the checkout for `steps`: the clock, the timers and three goroutines of the consensus package
