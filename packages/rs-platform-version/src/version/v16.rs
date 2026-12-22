@@ -889,12 +889,13 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       (`compute_private_document_create_targets_fee`): for one target it is the fee of a
 ///       version 0 with the same entries, and for several it is the fee of the transitions
 ///       that append them apart, less one bundle's base fee for each target after the first.
-///     - The transform checks every target, in order, as it checks the one target of a
-///       version 0, and refuses the transition without a fee at the first it refuses: a bucket
-///       the type does not have (`PrivateDocumentBucketNotFoundError`, 40155) as every other
-///       mismatch. A version 0 transition has one target and can never fail the bucket check,
-///       so it is judged as before (`transform_into_action` 0 of the private create, edited in
-///       place).
+///     - The transform checks every target whole, in order, as it checks the one target of a
+///       version 0, and refuses the transition without a fee at the first target it refuses,
+///       whichever check refuses it: a bucket the type does not have
+///       (`PrivateDocumentBucketNotFoundError`, 40155) as every other mismatch, and last, in
+///       generation 1, a type that takes no new entries. A version 0 transition has one target
+///       and can never fail the bucket check, so it is judged as before
+///       (`transform_into_action` 0 of the private create, edited in place).
 ///     - `getPrivateDocumentEntries` accepts request V1, which names the bucket a page reads
 ///       (`DRIVE_ABCI_QUERY_VERSIONS_V4`); request V0 reads bucket 0. A bucket the type does
 ///       not have is refused as an invalid argument. A proof of a page binds the bucket's store

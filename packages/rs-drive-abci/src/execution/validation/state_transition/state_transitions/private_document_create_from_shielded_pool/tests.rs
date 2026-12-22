@@ -1450,6 +1450,42 @@ fn should_append_nothing_when_one_target_is_refused() {
     }
 }
 
+/// Each target is checked whole before the next, so the first target that is refused gives
+/// the refusal, whichever of its checks refuses it: a type that takes no new entries, the
+/// last check of a target, is reported before a later target's missing contract, one of the
+/// first. With the two targets the other way round, the missing contract is reported.
+#[test]
+fn should_report_the_first_target_that_is_refused() {
+    let platform_version = PlatformVersion::latest();
+    let platform = setup_platform();
+    let dashpay = load_system_data_contract(SystemDataContract::Dashpay, platform_version)
+        .expect("DashPay v4");
+    // DashPay v4 keeps `privateContactRequest` and takes no new entry of it
+    let closed = || target(dashpay.id(), "privateContactRequest", 0, entries(1, 589));
+    let missing = || {
+        target(
+            Identifier::from([9u8; 32]),
+            "secret",
+            0,
+            entries(1, ENTRY_SIZE),
+        )
+    };
+
+    let (st, anchor) = proven_transition_for_targets(vec![closed(), missing()]);
+    seed_pool(&platform, &anchor);
+    assert_matches!(
+        single_unpaid_error(&platform, st),
+        ConsensusError::BasicError(BasicError::DocumentCreationNotAllowedError(error))
+            if error.to_string().contains("privateContactRequest")
+    );
+
+    let (st, _) = proven_transition_for_targets(vec![missing(), closed()]);
+    assert_matches!(
+        single_unpaid_error(&platform, st),
+        ConsensusError::StateError(StateError::DataContractNotFoundError(_))
+    );
+}
+
 /// The checks of the targets that need no state run before the proof: more targets than the
 /// limit, and two targets naming the same store.
 #[test]
