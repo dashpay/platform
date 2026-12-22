@@ -159,6 +159,7 @@ For development, the SDK can use Dash Core as a wallet and context provider:
 
 ```rust
 let sdk = SdkBuilder::new(addresses)
+    .with_network(Network::Testnet)
     .with_core("127.0.0.1", 19998, "user", "password")
     .build()?;
 ```
@@ -177,7 +178,9 @@ let sdk = SdkBuilder::new(addresses)
 ```
 
 This creates files like `msg-*.json`, `quorum_pubkey-*.json`, and
-`data_contract-*.json` that can be replayed in mock mode.
+`data_contract-*.json` that can be replayed in mock mode, with a mock SDK set to the
+network they were recorded on:
+`SdkBuilder::new_mock().with_network(network).with_dump_dir(path)`.
 
 ## The Sdk Struct
 

@@ -160,6 +160,8 @@ Follow these steps to conduct network testing:
 
 1. Configure platform address and credentials in `packages/rs-sdk/tests/.env`.
    Note that the `.env` file might already be configured during  project setup (`yarn setup`).
+   Set `DASH_SDK_NETWORK` to the node's network (`mainnet`, `testnet`, `devnet` or `regtest`) unless it is a local
+   network (`regtest`, the default); with another network the SDK refuses the node's proofs.
 2. Run the test without default features, but with `network-testing` feature enabled.
 
 ```bash
