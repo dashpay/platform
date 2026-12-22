@@ -1,0 +1,669 @@
+//! Signing and broadcasting one state transition an app built and cannot sign itself (App
+//! Connect `dashpay://sign`): review, then sign what was reviewed, then submit those bytes.
+//! The host owns the URI, its expiry, the approval and storing the signed bytes.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+use dash_sdk::dapi_client::transport::TransportError;
+use dash_sdk::dapi_client::DapiClientError;
+use dash_sdk::dapi_grpc::tonic::Code;
+use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
+use dash_sdk::platform::transition::put_settings::PutSettings;
+use dash_sdk::platform::{ContextProvider, Fetch};
+use dpp::consensus::basic::BasicError;
+use dpp::consensus::fee::fee_error::FeeError;
+use dpp::consensus::state::state_error::StateError;
+use dpp::consensus::ConsensusError;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use dpp::data_contract::DataContract;
+use dpp::identity::accessors::IdentityGettersV0;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
+use dpp::identity::signer::Signer;
+use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
+use dpp::platform_value::with_value_decode_depth_limit;
+use dpp::prelude::Identifier;
+use dpp::serialization::{PlatformDeserializableUntrusted, PlatformSerializable};
+use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
+use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
+use dpp::state_transition::contract_fee_claim_transition::accessors::ContractFeeClaimTransitionAccessorsV0;
+use dpp::state_transition::contract_user_moderation_transition::accessors::ContractUserModerationTransitionAccessorsV0;
+use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
+use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::StateTransition;
+use dpp::util::hash::hash_single;
+use dpp::version::PlatformVersion;
+use dpp::voting::vote_polls::VotePoll;
+use dpp::voting::votes::resource_vote::accessors::v0::ResourceVoteGettersV0;
+use dpp::voting::votes::Vote;
+use dpp::ProtocolError;
+
+use super::key_selection::PLATFORM_SIGNING_KEY_TYPES;
+use super::state_transition_summary::{summarize, StateTransitionSummary};
+use super::IdentityWallet;
+use crate::error::PlatformWalletError;
+
+/// The transitions an identity key signs: the variant byte in front of the serialized
+/// `StateTransition`, and the newest structure version (the byte after it) this build decodes.
+const IDENTITY_SIGNED_VARIANTS: [(u8, u8); 12] = [
+    (0, 1),  // DataContractCreate
+    (1, 0),  // DataContractUpdate
+    (2, 1),  // Batch
+    (5, 1),  // IdentityCreditWithdrawal
+    (6, 0),  // IdentityUpdate
+    (7, 0),  // IdentityCreditTransfer
+    (8, 0),  // MasternodeVote
+    (9, 0),  // IdentityCreditTransferToAddresses
+    (21, 0), // ShieldFromIdentity
+    (23, 0), // IdentityKeyLimitsUpdate
+    (24, 0), // ContractUserModeration
+    (25, 0), // ContractFeeClaim
+];
+
+/// How long a submission waits for its result before it is reported as pending.
+const RESULT_WAIT: Duration = Duration::from_secs(60);
+
+/// The identity key that signs an app's transition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppTransitionSigningKey {
+    pub id: KeyID,
+    pub purpose: Purpose,
+    pub security_level: SecurityLevel,
+    pub key_type: KeyType,
+}
+
+impl From<&IdentityPublicKey> for AppTransitionSigningKey {
+    fn from(key: &IdentityPublicKey) -> Self {
+        Self {
+            id: key.id(),
+            purpose: key.purpose(),
+            security_level: key.security_level(),
+            key_type: key.key_type(),
+        }
+    }
+}
+
+/// What an app's transition asks for, and the key that would sign it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppTransitionReview {
+    /// The identity whose key signs; the voter identity of a masternode vote.
+    pub owner_id: Identifier,
+    /// SHA-256 of the unsigned transition as the app sent it.
+    pub transition_hash: [u8; 32],
+    pub signing_key: AppTransitionSigningKey,
+    pub summary: StateTransitionSummary,
+}
+
+/// A signed transition that has not been sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedAppTransition {
+    /// What [`IdentityWallet::submit_app_transition`] sends. Store them before the first call.
+    pub signed_bytes: Vec<u8>,
+    /// SHA-256 of `signed_bytes`.
+    pub transaction_id: [u8; 32],
+}
+
+/// Why an app's transition was not reviewed or signed. Nothing was sent.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AppTransitionError {
+    /// A type or version this build does not know, one no identity key signs, or one the
+    /// network does not accept at its current protocol version.
+    #[error("the transition is not supported: {0}")]
+    Unsupported(String),
+    /// Malformed, already signed, or not in its one canonical encoding.
+    #[error("the transition is invalid: {0}")]
+    Invalid(String),
+    #[error("identity {owner_id} is not held by this wallet")]
+    NotHeld { owner_id: Identifier },
+    /// No enabled key without contract bounds, budget or expiry that this wallet holds has
+    /// the purpose and level the transition needs.
+    #[error("no key of the identity that this wallet holds may sign the transition")]
+    NoEligibleKey,
+    /// Another key than the reviewed one would sign now. Review again.
+    #[error("key {current} would sign now, not the reviewed key {reviewed}")]
+    KeyChanged { reviewed: KeyID, current: KeyID },
+    /// Something the checks need could not be read from Platform. Safe to try again.
+    #[error("Platform could not be read: {0}")]
+    ReadFailed(String),
+    /// The signer did not sign.
+    #[error("the signer did not sign the transition: {0}")]
+    SigningFailed(String),
+}
+
+/// How one submission of a signed app transition ended.
+///
+/// `Stale`, `InsufficientCredits` and `Rejected` are only reported when no copy of the
+/// transition can have taken effect.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppTransitionOutcome {
+    Confirmed,
+    /// A copy may have reached a node and its result is not known. Submit the same bytes again.
+    Pending,
+    /// No node took it and no earlier copy was sent. Submitting the same bytes again is safe.
+    NotSent,
+    /// Its nonce or revision is out of date: the app has to rebuild it.
+    Stale,
+    InsufficientCredits,
+    Rejected {
+        message: String,
+    },
+}
+
+struct CheckedTransition {
+    transition: StateTransition,
+    owner_id: Identifier,
+    key: IdentityPublicKey,
+    contracts: BTreeMap<Identifier, Arc<DataContract>>,
+}
+
+impl IdentityWallet {
+    /// Check an unsigned transition an app built (tagged `StateTransition` bytes) and describe
+    /// it for approval, signing and sending nothing.
+    ///
+    /// The checks run in this order: known type and version, exact decode, no signature of its
+    /// own, canonical encoding, active on the network now, its identity held by this wallet, a
+    /// key that may sign it. The identity, and the contracts of a document batch, are read from
+    /// Platform.
+    pub async fn review_app_transition<S>(
+        &self,
+        transition_bytes: &[u8],
+        signer: &S,
+    ) -> Result<AppTransitionReview, AppTransitionError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+    {
+        let checked = self.check_app_transition(transition_bytes, signer).await?;
+        let summary = summarize(&checked.transition, transition_bytes.to_vec())
+            .map_err(|error| AppTransitionError::Invalid(error.to_string()))?;
+        Ok(AppTransitionReview {
+            owner_id: checked.owner_id,
+            transition_hash: hash_single(transition_bytes),
+            signing_key: AppTransitionSigningKey::from(&checked.key),
+            summary,
+        })
+    }
+
+    /// Sign the transition [`Self::review_app_transition`] described, after the same checks,
+    /// with the reviewed key or not at all. Only the signature and the signing key's id change.
+    ///
+    /// Sends nothing: the host stores the signed bytes, then submits them.
+    pub async fn sign_app_transition<S>(
+        &self,
+        transition_bytes: &[u8],
+        reviewed_key_id: KeyID,
+        signer: &S,
+    ) -> Result<SignedAppTransition, AppTransitionError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+    {
+        let checked = self.check_app_transition(transition_bytes, signer).await?;
+        let owner_id = checked.owner_id;
+        let signed = sign_with_reviewed_key(checked, reviewed_key_id, signer).await?;
+        // The host's signing prompt can stay open while the wallet or the identity is removed.
+        self.identity_held_for_app(&owner_id).await?;
+        Ok(signed)
+    }
+
+    /// Send exactly `signed_bytes` and wait for their result.
+    ///
+    /// Pass `may_have_been_sent` as `true` unless this is known to be the first submission of
+    /// these bytes. A refusal then says nothing about the earlier copy, so its result is looked
+    /// up by its hash, and what that does not settle stays [`AppTransitionOutcome::Pending`].
+    ///
+    /// An error means the bytes are not a signed app transition; nothing was sent. The wallet's
+    /// own copy of the identity is not updated: refresh it after an identity update.
+    pub async fn submit_app_transition(
+        &self,
+        signed_bytes: &[u8],
+        may_have_been_sent: bool,
+    ) -> Result<AppTransitionOutcome, AppTransitionError> {
+        let transition = decode_app_transition(signed_bytes)?;
+        if !is_signed(&transition) {
+            return Err(AppTransitionError::Invalid(
+                "it is not signed yet".to_string(),
+            ));
+        }
+        let sdk = &self.core.sdk;
+        // The SDK's own retries keep whether any attempt may have been accepted, which
+        // `broadcast_tracking_delivery` does not report next to the last refusal.
+        let broadcast = transition.broadcast(sdk, None).await;
+        let outcome = settle(broadcast, may_have_been_sent, || async {
+            register_proof_contracts(sdk, &transition).await;
+            let settings = PutSettings {
+                wait_timeout: Some(RESULT_WAIT),
+                ..Default::default()
+            };
+            transition
+                .wait_for_affected_state::<StateTransitionProofResult>(sdk, Some(settings))
+                .await
+                .map(|_| ())
+        })
+        .await;
+        if outcome != AppTransitionOutcome::NotSent {
+            if let Some(owner_id) = transition.owner_id() {
+                sdk.refresh_identity_nonce(&owner_id).await;
+            }
+        }
+        Ok(outcome)
+    }
+
+    async fn check_app_transition<S>(
+        &self,
+        transition_bytes: &[u8],
+        signer: &S,
+    ) -> Result<CheckedTransition, AppTransitionError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+    {
+        let transition = decode_unsigned(transition_bytes)?;
+        let owner_id = transition
+            .owner_id()
+            .ok_or_else(|| AppTransitionError::Unsupported("no identity signs it".to_string()))?;
+        let sdk = &self.core.sdk;
+        let network_version = sdk
+            .network_protocol_version_now()
+            .await
+            .map_err(read_failed)?;
+        check_active(&transition, network_version)?;
+
+        let held = self.identity_held_for_app(&owner_id).await?;
+        let identity = Identity::fetch(sdk, owner_id)
+            .await
+            .map_err(read_failed)?
+            .ok_or_else(|| read_failed(format!("identity {owner_id} was not found")))?;
+        let mut contracts = BTreeMap::new();
+        for id in level_contract_ids(&transition) {
+            contracts.insert(id, fetch_contract(sdk, id).await?);
+        }
+        let key = choose_key(&transition, &identity, &held, &contracts, signer)?.clone();
+        Ok(CheckedTransition {
+            transition,
+            owner_id,
+            key,
+            contracts,
+        })
+    }
+
+    async fn identity_held_for_app(
+        &self,
+        owner_id: &Identifier,
+    ) -> Result<Identity, AppTransitionError> {
+        match self.held_identity(owner_id).await {
+            Ok((identity, _)) => Ok(identity),
+            Err(PlatformWalletError::IdentityNotFound(_)) => Err(AppTransitionError::NotHeld {
+                owner_id: *owner_id,
+            }),
+            Err(error) => Err(read_failed(error)),
+        }
+    }
+}
+
+fn read_failed(error: impl ToString) -> AppTransitionError {
+    AppTransitionError::ReadFailed(error.to_string())
+}
+
+fn is_signed(transition: &StateTransition) -> bool {
+    transition
+        .signature()
+        .is_some_and(|signature| !signature.is_empty())
+}
+
+fn check_known_version(bytes: &[u8]) -> Result<(), AppTransitionError> {
+    let variant = *bytes
+        .first()
+        .ok_or_else(|| AppTransitionError::Invalid("it is empty".to_string()))?;
+    let (_, newest_version) = IDENTITY_SIGNED_VARIANTS
+        .iter()
+        .find(|(known, _)| *known == variant)
+        .ok_or_else(|| {
+            AppTransitionError::Unsupported(format!(
+                "type {variant} is unknown or not signed by an identity key"
+            ))
+        })?;
+    match bytes.get(1) {
+        Some(version) if version > newest_version => Err(AppTransitionError::Unsupported(format!(
+            "type {variant} has unknown structure version {version}"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Decodes a transition an identity key signs, refusing bytes that do not serialize back to
+/// themselves: the decoder accepts more than one encoding of some values.
+fn decode_app_transition(bytes: &[u8]) -> Result<StateTransition, AppTransitionError> {
+    check_known_version(bytes)?;
+    let max_value_depth = PlatformVersion::latest()
+        .system_limits
+        .max_document_value_depth
+        .map(usize::from);
+    let transition = with_value_decode_depth_limit(max_value_depth, || {
+        StateTransition::deserialize_from_bytes_untrusted_exact(bytes)
+    })
+    .map_err(|error| AppTransitionError::Invalid(error.to_string()))?;
+    let canonical = transition
+        .serialize_to_bytes()
+        .map_err(|error| AppTransitionError::Invalid(error.to_string()))?;
+    if canonical != bytes {
+        return Err(AppTransitionError::Invalid(
+            "it is not in its canonical encoding".to_string(),
+        ));
+    }
+    Ok(transition)
+}
+
+fn decode_unsigned(bytes: &[u8]) -> Result<StateTransition, AppTransitionError> {
+    let transition = decode_app_transition(bytes)?;
+    if is_signed(&transition) {
+        return Err(AppTransitionError::Invalid(
+            "it is already signed".to_string(),
+        ));
+    }
+    Ok(transition)
+}
+
+fn check_active(
+    transition: &StateTransition,
+    network_version: u32,
+) -> Result<(), AppTransitionError> {
+    if transition.active_version_range().contains(&network_version) {
+        return Ok(());
+    }
+    Err(AppTransitionError::Unsupported(format!(
+        "{} is not active at the network's protocol version {network_version}",
+        transition.name()
+    )))
+}
+
+/// The contracts whose document types set the level a batch needs. A batch with a token
+/// transition needs CRITICAL whatever its document types say.
+fn level_contract_ids(transition: &StateTransition) -> BTreeSet<Identifier> {
+    let StateTransition::Batch(batch) = transition else {
+        return BTreeSet::new();
+    };
+    batch
+        .transitions_iter()
+        .map(|member| match member {
+            BatchedTransitionRef::Document(document) => Some(document.data_contract_id()),
+            BatchedTransitionRef::Token(_) => None,
+        })
+        .collect::<Option<_>>()
+        .unwrap_or_default()
+}
+
+/// The contracts the result proof of `transition` is verified against.
+fn proof_contract_ids(transition: &StateTransition) -> BTreeSet<Identifier> {
+    match transition {
+        StateTransition::Batch(batch) => batch
+            .transitions_iter()
+            .map(|member| match member {
+                BatchedTransitionRef::Document(document) => document.data_contract_id(),
+                BatchedTransitionRef::Token(token) => token.data_contract_id(),
+            })
+            .collect(),
+        StateTransition::ContractUserModeration(moderation) => {
+            [moderation.data_contract_id()].into()
+        }
+        StateTransition::ContractFeeClaim(claim) => [claim.data_contract_id()].into(),
+        StateTransition::MasternodeVote(vote) => match vote.vote() {
+            Vote::ResourceVote(vote) => match vote.vote_poll() {
+                VotePoll::ContestedDocumentResourceVotePoll(poll) => [poll.contract_id].into(),
+                _ => BTreeSet::new(),
+            },
+            _ => BTreeSet::new(),
+        },
+        _ => BTreeSet::new(),
+    }
+}
+
+async fn fetch_contract(
+    sdk: &dash_sdk::Sdk,
+    id: Identifier,
+) -> Result<Arc<DataContract>, AppTransitionError> {
+    DataContract::fetch(sdk, id)
+        .await
+        .map_err(read_failed)?
+        .map(Arc::new)
+        .ok_or_else(|| read_failed(format!("data contract {id} was not found")))
+}
+
+/// Give the context provider every contract the result proof needs and it lacks. The mobile
+/// provider never fetches one itself, and without it the proof of a transition that landed
+/// does not verify.
+async fn register_proof_contracts(sdk: &dash_sdk::Sdk, transition: &StateTransition) {
+    let Some(provider) = sdk.context_provider() else {
+        return;
+    };
+    for id in proof_contract_ids(transition) {
+        if matches!(provider.get_data_contract(&id, sdk.version()), Ok(Some(_))) {
+            continue;
+        }
+        match fetch_contract(sdk, id).await {
+            Ok(contract) => provider.register_data_contract(contract),
+            Err(error) => {
+                tracing::warn!(contract_id = %id, %error, "app transition: its contract could not be read, so its result may not verify");
+            }
+        }
+    }
+}
+
+fn document_type_level(
+    contracts: &BTreeMap<Identifier, Arc<DataContract>>,
+    contract_id: Identifier,
+    document_type_name: &str,
+) -> Result<SecurityLevel, ProtocolError> {
+    let contract = contracts.get(&contract_id).ok_or_else(|| {
+        ProtocolError::Generic(format!("data contract {contract_id} was not read"))
+    })?;
+    Ok(contract
+        .document_type_for_name(document_type_name)?
+        .security_level_requirement())
+}
+
+/// The key that signs `transition`: enabled, held by `signer`, without contract bounds, budget
+/// or expiry, of the purpose and level Platform requires. The least privileged level first,
+/// then the lowest id. A key `held` already shows disabled is skipped, as the node that
+/// answered with `identity` may be behind.
+fn choose_key<'a, S>(
+    transition: &StateTransition,
+    identity: &'a Identity,
+    held: &Identity,
+    contracts: &BTreeMap<Identifier, Arc<DataContract>>,
+    signer: &S,
+) -> Result<&'a IdentityPublicKey, AppTransitionError>
+where
+    S: Signer<IdentityPublicKey>,
+{
+    let batch_levels = match transition {
+        StateTransition::Batch(batch) => Some(
+            batch
+                .combined_security_level_requirement(Some(|contract_id, name: String| {
+                    document_type_level(contracts, contract_id, &name)
+                }))
+                .map_err(read_failed)?,
+        ),
+        _ => None,
+    };
+    let level_allowed = |key: &IdentityPublicKey| {
+        let level = key.security_level();
+        transition
+            .security_level_requirement(key.purpose())
+            .is_some_and(|levels| levels.contains(&level))
+            && batch_levels
+                .as_ref()
+                .is_none_or(|levels| levels.contains(&level))
+    };
+    let purposes = transition.purpose_requirement().unwrap_or_default();
+    let disabled_here = |id: KeyID| {
+        held.public_keys()
+            .get(&id)
+            .is_some_and(IdentityPublicKeyGettersV0::is_disabled)
+    };
+    identity
+        .public_keys()
+        .values()
+        .filter(|key| {
+            !key.is_disabled()
+                && !disabled_here(key.id())
+                && key.contract_bounds().is_none()
+                && !key.has_limits()
+                && PLATFORM_SIGNING_KEY_TYPES.contains(&key.key_type())
+                && purposes.contains(&key.purpose())
+                && level_allowed(key)
+                && signer.can_sign_with(key)
+        })
+        .min_by_key(|key| (Reverse(key.security_level() as u8), key.id()))
+        .ok_or(AppTransitionError::NoEligibleKey)
+}
+
+async fn sign_with_reviewed_key<S>(
+    checked: CheckedTransition,
+    reviewed_key_id: KeyID,
+    signer: &S,
+) -> Result<SignedAppTransition, AppTransitionError>
+where
+    S: Signer<IdentityPublicKey> + Send + Sync,
+{
+    let CheckedTransition {
+        mut transition,
+        key,
+        contracts,
+        ..
+    } = checked;
+    if key.id() != reviewed_key_id {
+        return Err(AppTransitionError::KeyChanged {
+            reviewed: reviewed_key_id,
+            current: key.id(),
+        });
+    }
+    transition
+        .sign_external(
+            &key,
+            signer,
+            Some(|contract_id, name: String| document_type_level(&contracts, contract_id, &name)),
+        )
+        .await
+        .map_err(|error| AppTransitionError::SigningFailed(error.to_string()))?;
+    let signed_bytes = transition
+        .serialize_to_bytes()
+        .map_err(|error| AppTransitionError::SigningFailed(error.to_string()))?;
+    Ok(SignedAppTransition {
+        transaction_id: hash_single(&signed_bytes),
+        signed_bytes,
+    })
+}
+
+/// What a submission's broadcast, and when that leaves it open the result `wait` looks up,
+/// prove about the transition.
+async fn settle<W, Fut>(
+    broadcast: Result<(), dash_sdk::Error>,
+    may_have_been_sent: bool,
+    wait: W,
+) -> AppTransitionOutcome
+where
+    W: FnOnce() -> Fut,
+    Fut: Future<Output = Result<(), dash_sdk::Error>>,
+{
+    if let Err(error) = broadcast {
+        tracing::info!(%error, may_have_been_sent, "app transition: broadcast not acknowledged");
+        if !may_have_been_accepted(&error) {
+            let refusal = refusal_outcome(&error);
+            match (refusal, may_have_been_sent) {
+                (refusal, false) => return refusal.unwrap_or(AppTransitionOutcome::NotSent),
+                // Nothing reached a node now, so a lookup would not either.
+                (None, true) => return AppTransitionOutcome::Pending,
+                (Some(_), true) => {}
+            }
+        }
+    }
+    match wait().await {
+        Ok(()) => AppTransitionOutcome::Confirmed,
+        Err(error) => {
+            tracing::info!(%error, "app transition: no confirmed result");
+            result_refusal(&error)
+                // A used nonce can be this transition's own, spent by the copy that landed.
+                .filter(|consensus| !is_nonce_refusal(consensus))
+                .map(consensus_outcome)
+                .unwrap_or(AppTransitionOutcome::Pending)
+        }
+    }
+}
+
+/// Whether some attempt of a failed broadcast may have been accepted. The SDK wraps such an
+/// error as unconfirmed; the other kinds are read the same way should one arrive bare.
+fn may_have_been_accepted(error: &dash_sdk::Error) -> bool {
+    match error {
+        dash_sdk::Error::StateTransitionResultUnconfirmed(_)
+        | dash_sdk::Error::AlreadyExists(_)
+        | dash_sdk::Error::TimeoutReached(..)
+        | dash_sdk::Error::Cancelled(_) => true,
+        dash_sdk::Error::NoAvailableAddressesToRetry(inner) => may_have_been_accepted(inner),
+        _ => false,
+    }
+}
+
+/// The final outcome of a broadcast no node accepted, `None` when sending it again can succeed.
+fn refusal_outcome(error: &dash_sdk::Error) -> Option<AppTransitionOutcome> {
+    if let Some(consensus) = error.consensus_error() {
+        return Some(consensus_outcome(consensus));
+    }
+    match error {
+        dash_sdk::Error::NoAvailableAddressesToRetry(inner) => refusal_outcome(inner),
+        // A node's refusal this build cannot decode, or bytes over the size limit.
+        dash_sdk::Error::Protocol(refusal) => Some(AppTransitionOutcome::Rejected {
+            message: refusal.to_string(),
+        }),
+        dash_sdk::Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
+            status,
+        ))) if status.code() == Code::InvalidArgument => Some(AppTransitionOutcome::Rejected {
+            message: status.message().to_string(),
+        }),
+        _ => None,
+    }
+}
+
+/// The consensus error the transition ended with in its block, as the result wait reports it.
+fn result_refusal(error: &dash_sdk::Error) -> Option<&ConsensusError> {
+    match error {
+        dash_sdk::Error::StateTransitionBroadcastError(refusal) => refusal.cause.as_ref(),
+        dash_sdk::Error::NoAvailableAddressesToRetry(inner) => result_refusal(inner),
+        _ => None,
+    }
+}
+
+fn is_nonce_refusal(error: &ConsensusError) -> bool {
+    matches!(
+        error,
+        ConsensusError::StateError(StateError::InvalidIdentityNonceError(_))
+            | ConsensusError::BasicError(BasicError::NonceOutOfBoundsError(_))
+    )
+}
+
+fn consensus_outcome(error: &ConsensusError) -> AppTransitionOutcome {
+    if is_nonce_refusal(error) {
+        return AppTransitionOutcome::Stale;
+    }
+    match error {
+        ConsensusError::StateError(
+            StateError::InvalidIdentityRevisionError(_)
+            | StateError::InvalidDocumentRevisionError(_),
+        ) => AppTransitionOutcome::Stale,
+        ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(_))
+        | ConsensusError::FeeError(FeeError::BalanceIsNotEnoughError(_)) => {
+            AppTransitionOutcome::InsufficientCredits
+        }
+        other => AppTransitionOutcome::Rejected {
+            message: other.to_string(),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests;

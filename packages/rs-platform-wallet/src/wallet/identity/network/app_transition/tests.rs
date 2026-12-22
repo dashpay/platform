@@ -1,0 +1,777 @@
+use super::*;
+use crate::broadcast_outcome::test_sdks;
+use crate::test_support::prelude::*;
+use crate::wallet::identity::network::signing_key::tests::wallet_with_identity_on;
+use crate::wallet::identity::network::StateTransitionSummaryKind;
+use dash_sdk::dapi_grpc::tonic::Status;
+use dash_sdk::error::{ContextProviderError, StateTransitionBroadcastError};
+use dpp::address_funds::AddressWitness;
+use dpp::consensus::fee::balance_is_not_enough_error::BalanceIsNotEnoughError;
+use dpp::consensus::state::identity::invalid_identity_contract_nonce_error::InvalidIdentityNonceError;
+use dpp::consensus::state::identity::invalid_identity_revision_error::InvalidIdentityRevisionError;
+use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
+use dpp::data_contract::TokenConfiguration;
+use dpp::data_contracts::SystemDataContract;
+use dpp::identity::contract_bounds::ContractBounds;
+use dpp::identity::identity_nonce::MergeIdentityNonceResult;
+use dpp::prelude::CoreBlockHeight;
+use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
+use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
+use dpp::state_transition::batch_transition::document_create_transition::v0::DocumentCreateTransitionV0;
+use dpp::state_transition::batch_transition::token_base_transition::v0::TokenBaseTransitionV0;
+use dpp::state_transition::batch_transition::token_transfer_transition::v0::TokenTransferTransitionV0;
+use dpp::state_transition::batch_transition::{
+    BatchTransition, BatchTransitionV1, DocumentCreateTransition, TokenTransferTransition,
+};
+use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
+use dpp::system_data_contracts::load_system_data_contract;
+use simple_signer::signer::SimpleSigner;
+use std::cell::Cell;
+use std::sync::Mutex;
+
+// The `sign` test vector of the App Connect DIP: an identity update adding one DECRYPTION key,
+// signed by the MASTER key 0. The app's transition is `UNSIGNED` followed by its empty
+// signature; the signed one is `UNSIGNED` followed by `SIGNATURE_FIELD`.
+const UNSIGNED: &str = "\
+     060012da8c5025bda98d7aa169fcabdc07236bc7686346f76dd1008137fc7a5a1d3e01010100060002030101\
+     c506e6486ac65281fd872b56b9b61170a47f60056bb99c2e0e0a6ded4de4f881107375626d69747465644368\
+     61727465720021027b68c749e9f223a40fe727a548c55d88e8e024740a96940e8b394390b4b30be241205934\
+     9334ec9b6003180982cd1434bee9709a4fd3ed8095b946e8ba71c81b879705a6b4cde9a14e51ed0cd9b9f22f\
+     53e9c4ea16cdf4a1730caf25611963487689000000";
+const SIGNATURE_FIELD: &str = "\
+     411f55a42dea6da7ce17a0948ca9c620e194c7fcfc41cac16fead13ee9dd5f74138115b4fd3c1b2d391dfb29\
+     fe0a96a276e4bbb8b9b01f807856ce3dc4db2703862f";
+const MASTER_PRIVATE_KEY: &str = "a408ff68fde2f1c49e17508ed047f4348492eb01062d2a3991052d70c8136092";
+const MASTER_PUBLIC_KEY: &str =
+    "03009558c5180044f036b8708dd721b201330abb6a80e567346c179466218eb2dc";
+const TRANSACTION_ID: &str = "a8c688dd1dbec19609467b54b041ee8f6f32fc47968fab346d630273c7bdde9e";
+
+fn vector() -> Vec<u8> {
+    hex::decode(format!("{UNSIGNED}00")).unwrap()
+}
+
+fn signed_vector() -> Vec<u8> {
+    hex::decode(format!("{UNSIGNED}{SIGNATURE_FIELD}")).unwrap()
+}
+
+fn key(id: KeyID, purpose: Purpose, security_level: SecurityLevel) -> IdentityPublicKey {
+    IdentityPublicKeyV0 {
+        id,
+        purpose,
+        security_level,
+        key_type: KeyType::ECDSA_SECP256K1,
+        data: BinaryData::new(vec![id as u8 + 1; 33]),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn auth(id: KeyID, security_level: SecurityLevel) -> IdentityPublicKey {
+    key(id, Purpose::AUTHENTICATION, security_level)
+}
+
+fn bound(mut key: IdentityPublicKey) -> IdentityPublicKey {
+    let IdentityPublicKey::V0(v0) = &mut key else {
+        panic!("a version 0 key");
+    };
+    v0.contract_bounds = Some(ContractBounds::SingleContract { id: identifier(9) });
+    key
+}
+
+fn disabled(mut key: IdentityPublicKey) -> IdentityPublicKey {
+    let IdentityPublicKey::V0(v0) = &mut key else {
+        panic!("a version 0 key");
+    };
+    v0.disabled_at = Some(1);
+    key
+}
+
+fn identity(id: Identifier, keys: impl IntoIterator<Item = IdentityPublicKey>) -> Identity {
+    IdentityV0 {
+        id,
+        public_keys: keys.into_iter().map(|key| (key.id(), key)).collect(),
+        balance: 0,
+        revision: 0,
+    }
+    .into()
+}
+
+/// Holds every key but the ids it names, and signs with none.
+#[derive(Debug, Default)]
+struct HoldsAllBut(Vec<KeyID>);
+
+#[async_trait::async_trait]
+impl Signer<IdentityPublicKey> for HoldsAllBut {
+    async fn sign(
+        &self,
+        _key: &IdentityPublicKey,
+        _data: &[u8],
+    ) -> Result<BinaryData, ProtocolError> {
+        Err(ProtocolError::Generic("the prompt was cancelled".into()))
+    }
+
+    async fn sign_create_witness(
+        &self,
+        _key: &IdentityPublicKey,
+        _data: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        Err(ProtocolError::Generic("the prompt was cancelled".into()))
+    }
+
+    fn can_sign_with(&self, key: &IdentityPublicKey) -> bool {
+        !self.0.contains(&key.id())
+    }
+}
+
+fn credit_transfer() -> StateTransition {
+    IdentityCreditTransferTransitionV0 {
+        identity_id: identifier(1),
+        recipient_id: identifier(2),
+        amount: 1_000,
+        nonce: 1,
+        ..Default::default()
+    }
+    .into()
+}
+
+fn batch(transitions: Vec<BatchedTransition>) -> StateTransition {
+    StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+        owner_id: identifier(1),
+        transitions,
+        ..Default::default()
+    }))
+}
+
+fn dpns_preorder() -> BatchedTransition {
+    let create = DocumentCreateTransitionV0 {
+        base: DocumentBaseTransitionV0 {
+            id: identifier(3),
+            identity_contract_nonce: 1,
+            document_type_name: "preorder".to_string(),
+            data_contract_id: SystemDataContract::DPNS.id(),
+        }
+        .into(),
+        entropy: [7; 32],
+        data: BTreeMap::new(),
+        prefunded_voting_balance: None,
+    };
+    BatchedTransition::Document(DocumentCreateTransition::V0(create).into())
+}
+
+fn token_transfer() -> BatchedTransition {
+    let transfer = TokenTransferTransitionV0 {
+        base: TokenBaseTransitionV0 {
+            identity_contract_nonce: 1,
+            token_contract_position: 0,
+            data_contract_id: identifier(4),
+            token_id: identifier(5),
+            using_group_info: None,
+        }
+        .into(),
+        amount: 10,
+        recipient_id: identifier(2),
+        public_note: None,
+        shared_encrypted_note: None,
+        private_encrypted_note: None,
+    };
+    BatchedTransition::Token(TokenTransferTransition::V0(transfer).into())
+}
+
+fn dpns_contract() -> DataContract {
+    load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest()).unwrap()
+}
+
+fn chosen(
+    transition: &StateTransition,
+    keys: impl IntoIterator<Item = IdentityPublicKey>,
+) -> Result<KeyID, AppTransitionError> {
+    chosen_by(transition, keys, &HoldsAllBut::default())
+}
+
+fn chosen_by(
+    transition: &StateTransition,
+    keys: impl IntoIterator<Item = IdentityPublicKey>,
+    signer: &HoldsAllBut,
+) -> Result<KeyID, AppTransitionError> {
+    let identity = identity(identifier(1), keys);
+    let contracts = [(SystemDataContract::DPNS.id(), Arc::new(dpns_contract()))].into();
+    choose_key(transition, &identity, &identity, &contracts, signer).map(|key| key.id())
+}
+
+#[test]
+fn should_answer_every_refusal_vector_with_its_status() {
+    let unsigned = vector();
+    let changed = |change: &dyn Fn(&mut Vec<u8>)| {
+        let mut bytes = unsigned.clone();
+        change(&mut bytes);
+        bytes
+    };
+    let invalid = [
+        ("already signed", signed_vector()),
+        ("leftover byte", changed(&|bytes| bytes.push(0))),
+        // The revision 1 as a two byte integer.
+        (
+            "padded integer",
+            changed(&|bytes| drop(bytes.splice(34..35, [0xfb, 0, 1]))),
+        ),
+        (
+            "truncated",
+            changed(&|bytes| bytes.truncate(bytes.len() - 1)),
+        ),
+        ("empty", Vec::new()),
+        ("only a type", vec![6]),
+    ];
+    for (name, bytes) in invalid {
+        let refused = decode_unsigned(&bytes);
+        assert_matches!(refused, Err(AppTransitionError::Invalid(_)), "{name}");
+    }
+    let unsupported = [
+        ("unknown type", changed(&|bytes| bytes[0] = 0xfa)),
+        ("unknown version", changed(&|bytes| bytes[1] = 0x7f)),
+        ("not signed by an identity key", vec![3, 0]),
+    ];
+    for (name, bytes) in unsupported {
+        let refused = decode_unsigned(&bytes);
+        assert_matches!(refused, Err(AppTransitionError::Unsupported(_)), "{name}");
+    }
+    decode_unsigned(&unsigned).unwrap();
+}
+
+/// The decoder names an enum tag it does not know, and otherwise runs out of bytes.
+#[test]
+fn should_list_exactly_the_identity_signed_types_and_versions_the_decoder_knows() {
+    let decodes_past = |bytes: &[u8]| {
+        let error = StateTransition::deserialize_from_bytes_untrusted_exact(bytes)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("UnexpectedVariant") || error.contains("UnexpectedEnd"),
+            "{error}"
+        );
+        !error.contains("UnexpectedVariant")
+    };
+    for (variant, newest_version) in IDENTITY_SIGNED_VARIANTS {
+        assert!(decodes_past(&[variant]), "type {variant}");
+        for version in 0..=250 {
+            assert_eq!(
+                decodes_past(&[variant, version]),
+                version <= newest_version,
+                "type {variant}, version {version}"
+            );
+        }
+    }
+}
+
+#[test]
+fn should_refuse_a_transition_not_active_at_the_networks_version() {
+    let transition = decode_unsigned(&vector()).unwrap();
+    let range = transition.active_version_range();
+    check_active(&transition, *range.end()).unwrap();
+    assert_matches!(
+        check_active(&transition, range.end() + 1),
+        Err(AppTransitionError::Unsupported(_))
+    );
+}
+
+#[tokio::test]
+async fn should_review_and_sign_the_vector_as_published() {
+    let unsigned = vector();
+    let owner_id = decode_unsigned(&unsigned).unwrap().owner_id().unwrap();
+    let master: IdentityPublicKey = IdentityPublicKeyV0 {
+        security_level: SecurityLevel::MASTER,
+        data: BinaryData::new(hex::decode(MASTER_PUBLIC_KEY).unwrap()),
+        ..Default::default()
+    }
+    .into();
+    let owner = identity(owner_id, [master.clone(), auth(1, SecurityLevel::CRITICAL)]);
+    let mut signer = SimpleSigner::default();
+    signer.add_identity_public_key(
+        master,
+        hex::decode(MASTER_PRIVATE_KEY).unwrap().try_into().unwrap(),
+    );
+    let mut sdk = fixtures::latest_sdk();
+    sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+        .unwrap();
+    sdk.mock()
+        .expect_fetch(owner_id, Some(owner.clone()))
+        .await
+        .unwrap();
+    let wallet = wallet_with_identity_on(sdk, owner).await;
+    let wallet = wallet.identity();
+
+    let review = wallet
+        .review_app_transition(&unsigned, &signer)
+        .await
+        .unwrap();
+    assert_eq!(review.owner_id, owner_id);
+    assert_eq!(review.transition_hash, hash_single(&unsigned));
+    assert_eq!(
+        review.signing_key,
+        AppTransitionSigningKey {
+            id: 0,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::MASTER,
+            key_type: KeyType::ECDSA_SECP256K1,
+        }
+    );
+    assert!(review.summary.is_complete() && !review.summary.is_signed);
+    assert_matches!(&review.summary.kind,
+        StateTransitionSummaryKind::IdentityUpdate { add_public_keys, .. }
+            if add_public_keys.len() == 1);
+
+    let signed = wallet
+        .sign_app_transition(&unsigned, 0, &signer)
+        .await
+        .unwrap();
+    assert_eq!(signed.signed_bytes, signed_vector());
+    assert_eq!(hex::encode(signed.transaction_id), TRANSACTION_ID);
+
+    assert_eq!(
+        wallet.sign_app_transition(&unsigned, 1, &signer).await,
+        Err(AppTransitionError::KeyChanged {
+            reviewed: 1,
+            current: 0
+        })
+    );
+    assert_matches!(
+        wallet
+            .sign_app_transition(&unsigned, 0, &HoldsAllBut::default())
+            .await,
+        Err(AppTransitionError::SigningFailed(message)) if message.contains("cancelled")
+    );
+    assert_matches!(
+        wallet.submit_app_transition(&unsigned, false).await,
+        Err(AppTransitionError::Invalid(_))
+    );
+}
+
+#[tokio::test]
+async fn should_name_an_identity_the_wallet_does_not_hold_and_report_an_unread_network() {
+    let unsigned = vector();
+    let owner_id = decode_unsigned(&unsigned).unwrap().owner_id().unwrap();
+    let signer = HoldsAllBut::default();
+
+    let sdk = fixtures::latest_sdk();
+    sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+        .unwrap();
+    let wallet = wallet_with_identity_on(sdk, identity(identifier(1), [])).await;
+    let refused = wallet
+        .identity()
+        .review_app_transition(&unsigned, &signer)
+        .await;
+    assert_eq!(refused, Err(AppTransitionError::NotHeld { owner_id }));
+
+    let wallet = wallet_with_identity_on(fixtures::latest_sdk(), identity(owner_id, [])).await;
+    let refused = wallet
+        .identity()
+        .review_app_transition(&unsigned, &signer)
+        .await;
+    assert_matches!(refused, Err(AppTransitionError::ReadFailed(_)));
+}
+
+#[test]
+fn should_choose_the_least_privileged_key_platform_accepts_then_the_lowest_id() {
+    use SecurityLevel::{CRITICAL, HIGH, MASTER, MEDIUM};
+
+    let update = decode_unsigned(&vector()).unwrap();
+    let levels = || [auth(1, CRITICAL), auth(2, HIGH), auth(3, MEDIUM)];
+    assert_eq!(
+        chosen(&update, levels().into_iter().chain([auth(4, MASTER)])),
+        Ok(4)
+    );
+    assert_eq!(
+        chosen(&update, levels()),
+        Err(AppTransitionError::NoEligibleKey)
+    );
+
+    let documents = batch(vec![dpns_preorder()]);
+    assert_eq!(
+        chosen(
+            &documents,
+            [
+                auth(0, MASTER),
+                auth(1, CRITICAL),
+                auth(5, HIGH),
+                auth(2, HIGH),
+                auth(3, MEDIUM),
+                key(4, Purpose::TRANSFER, CRITICAL),
+            ]
+        ),
+        Ok(2)
+    );
+    assert_eq!(
+        chosen(&documents, [auth(0, MASTER), auth(1, CRITICAL)]),
+        Ok(1)
+    );
+
+    let tokens = batch(vec![token_transfer()]);
+    assert_eq!(chosen(&tokens, levels()), Ok(1));
+    let both = batch(vec![dpns_preorder(), token_transfer()]);
+    assert_eq!(chosen(&both, levels()), Ok(1));
+
+    assert_eq!(
+        chosen(
+            &credit_transfer(),
+            [
+                auth(0, MASTER),
+                auth(1, CRITICAL),
+                key(3, Purpose::TRANSFER, CRITICAL),
+            ]
+        ),
+        Ok(3)
+    );
+    assert_eq!(
+        chosen(&credit_transfer(), [auth(1, CRITICAL)]),
+        Err(AppTransitionError::NoEligibleKey)
+    );
+}
+
+#[test]
+fn should_never_choose_a_bound_limited_disabled_or_unheld_key() {
+    use SecurityLevel::{CRITICAL, HIGH};
+
+    let documents = batch(vec![dpns_preorder()]);
+    let unusable = || {
+        [
+            bound(auth(1, HIGH)),
+            auth(2, HIGH).with_limits(Some(1_000), None),
+            auth(3, HIGH).with_limits(None, Some(u64::MAX)),
+            disabled(auth(4, HIGH)),
+            auth(5, HIGH),
+        ]
+    };
+    let signer = HoldsAllBut(vec![5]);
+    assert_eq!(
+        chosen_by(
+            &documents,
+            unusable().into_iter().chain([auth(6, CRITICAL)]),
+            &signer
+        ),
+        Ok(6)
+    );
+    assert_eq!(
+        chosen_by(&documents, unusable(), &signer),
+        Err(AppTransitionError::NoEligibleKey)
+    );
+}
+
+#[test]
+fn should_skip_a_key_the_wallet_already_knows_is_disabled() {
+    let update = decode_unsigned(&vector()).unwrap();
+    let master = auth(0, SecurityLevel::MASTER);
+    let fetched = identity(identifier(1), [master.clone()]);
+    let held = identity(identifier(1), [disabled(master)]);
+    let contracts = BTreeMap::new();
+    assert_eq!(
+        choose_key(
+            &update,
+            &fetched,
+            &held,
+            &contracts,
+            &HoldsAllBut::default()
+        ),
+        Err(AppTransitionError::NoEligibleKey)
+    );
+}
+
+fn used_nonce() -> ConsensusError {
+    InvalidIdentityNonceError::new(
+        identifier(1),
+        Some(4),
+        4,
+        MergeIdentityNonceResult::NonceAlreadyPresentAtTip,
+    )
+    .into()
+}
+
+fn no_credits() -> ConsensusError {
+    IdentityInsufficientBalanceError::new(identifier(1), 1, 2).into()
+}
+
+fn old_revision() -> ConsensusError {
+    InvalidIdentityRevisionError::new(identifier(1), 7).into()
+}
+
+fn other_refusal() -> ConsensusError {
+    use dpp::consensus::signature::{PublicKeyIsDisabledError, SignatureError};
+    ConsensusError::SignatureError(SignatureError::PublicKeyIsDisabledError(
+        PublicKeyIsDisabledError::new(3),
+    ))
+}
+
+fn refused_by_a_node(error: ConsensusError) -> dash_sdk::Error {
+    ProtocolError::ConsensusError(Box::new(error)).into()
+}
+
+fn refused_in_its_block(cause: Option<ConsensusError>) -> dash_sdk::Error {
+    StateTransitionBroadcastError {
+        code: 1,
+        message: "refused".to_string(),
+        cause,
+    }
+    .into()
+}
+
+fn unconfirmed(error: dash_sdk::Error) -> dash_sdk::Error {
+    dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(error))
+}
+
+fn already_known() -> dash_sdk::Error {
+    dash_sdk::Error::AlreadyExists("tx already exists in cache".to_string())
+}
+
+fn no_answer() -> dash_sdk::Error {
+    dash_sdk::Error::TimeoutReached(Duration::from_secs(1), "no answer".to_string())
+}
+
+fn grpc(code: Code) -> dash_sdk::Error {
+    dash_sdk::Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
+        Status::new(code, "refused"),
+    )))
+}
+
+/// The outcome, and whether the result was looked up.
+async fn settled(
+    broadcast: Result<(), dash_sdk::Error>,
+    may_have_been_sent: bool,
+    result: Result<(), dash_sdk::Error>,
+) -> (AppTransitionOutcome, bool) {
+    let looked_up = Cell::new(false);
+    let outcome = settle(broadcast, may_have_been_sent, || {
+        looked_up.set(true);
+        async { result }
+    })
+    .await;
+    (outcome, looked_up.get())
+}
+
+#[tokio::test]
+async fn should_settle_a_first_refusal_without_a_lookup() {
+    use AppTransitionOutcome::{InsufficientCredits, NotSent, Rejected, Stale};
+
+    let rejected = Rejected {
+        message: other_refusal().to_string(),
+    };
+    for (refusal, outcome) in [
+        (used_nonce(), Stale),
+        (old_revision(), Stale),
+        (no_credits(), InsufficientCredits),
+        (
+            BalanceIsNotEnoughError::new(1, 2).into(),
+            InsufficientCredits,
+        ),
+        (other_refusal(), rejected),
+    ] {
+        let broadcast = Err(refused_by_a_node(refusal));
+        assert_eq!(settled(broadcast, false, Ok(())).await, (outcome, false));
+    }
+    assert_eq!(
+        settled(Err(grpc(Code::InvalidArgument)), false, Ok(())).await,
+        (
+            Rejected {
+                message: "refused".to_string()
+            },
+            false
+        )
+    );
+    let undecodable = ProtocolError::PlatformDeserializationError("new error".to_string());
+    assert_matches!(
+        settled(Err(undecodable.into()), false, Ok(())).await,
+        (Rejected { message }, false) if message.contains("new error")
+    );
+    for not_taken in [
+        dash_sdk::Error::DapiClientError(DapiClientError::NoAvailableAddresses),
+        grpc(Code::ResourceExhausted),
+    ] {
+        assert_eq!(
+            settled(Err(not_taken), false, Ok(())).await,
+            (NotSent, false)
+        );
+    }
+}
+
+#[tokio::test]
+async fn should_look_up_a_refusal_when_a_copy_may_have_been_sent() {
+    use AppTransitionOutcome::{Confirmed, Pending};
+
+    for refusal in [used_nonce, old_revision, no_credits, other_refusal] {
+        let broadcast = || Err(refused_by_a_node(refusal()));
+        assert_eq!(
+            settled(broadcast(), true, Ok(())).await,
+            (Confirmed, true),
+            "{}",
+            refusal()
+        );
+        assert_eq!(
+            settled(broadcast(), true, Err(no_answer())).await,
+            (Pending, true),
+            "{}",
+            refusal()
+        );
+    }
+    let unreachable = dash_sdk::Error::DapiClientError(DapiClientError::NoAvailableAddresses);
+    assert_eq!(
+        settled(Err(unreachable), true, Ok(())).await,
+        (Pending, false)
+    );
+}
+
+#[tokio::test]
+async fn should_look_up_a_broadcast_a_node_may_have_accepted() {
+    use AppTransitionOutcome::{Confirmed, Pending};
+
+    for may_have_been_sent in [false, true] {
+        for broadcast in [
+            || Ok(()),
+            || Err(already_known()),
+            || Err(unconfirmed(already_known())),
+            || Err(no_answer()),
+            // An attempt that got no answer, then a node that already saw the nonce used.
+            || Err(unconfirmed(refused_by_a_node(used_nonce()))),
+            || {
+                Err(dash_sdk::Error::NoAvailableAddressesToRetry(Box::new(
+                    unconfirmed(grpc(Code::Unavailable)),
+                )))
+            },
+        ] {
+            assert_eq!(
+                settled(broadcast(), may_have_been_sent, Ok(())).await,
+                (Confirmed, true),
+                "{:?}",
+                broadcast()
+            );
+            assert_eq!(
+                settled(broadcast(), may_have_been_sent, Err(no_answer())).await,
+                (Pending, true),
+                "{:?}",
+                broadcast()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn should_read_only_a_consensus_refusal_in_the_block_as_final() {
+    use AppTransitionOutcome::{InsufficientCredits, Pending, Rejected, Stale};
+
+    let rejected = Rejected {
+        message: other_refusal().to_string(),
+    };
+    for (result, outcome) in [
+        (refused_in_its_block(Some(old_revision())), Stale),
+        (
+            refused_in_its_block(Some(no_credits())),
+            InsufficientCredits,
+        ),
+        (refused_in_its_block(Some(other_refusal())), rejected),
+        (refused_in_its_block(Some(used_nonce())), Pending),
+        (refused_in_its_block(None), Pending),
+        (refused_by_a_node(other_refusal()), Pending),
+        (grpc(Code::Unavailable), Pending),
+    ] {
+        for may_have_been_sent in [false, true] {
+            assert_eq!(
+                settled(Ok(()), may_have_been_sent, Err(copy(&result))).await,
+                (outcome.clone(), true),
+                "{result:?}"
+            );
+        }
+    }
+}
+
+fn copy(error: &dash_sdk::Error) -> dash_sdk::Error {
+    match error {
+        dash_sdk::Error::StateTransitionBroadcastError(refusal) => refusal.clone().into(),
+        dash_sdk::Error::Protocol(ProtocolError::ConsensusError(refusal)) => {
+            refused_by_a_node((**refusal).clone())
+        }
+        dash_sdk::Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
+            status,
+        ))) => grpc(status.code()),
+        other => panic!("no copy of {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn should_report_a_submission_no_node_could_be_reached_for_as_not_sent() {
+    let (sdk, _port) = test_sdks::sdk_refusing_connections();
+    let wallet = wallet_with_identity_on(sdk, identity(identifier(1), [])).await;
+    for (may_have_been_sent, outcome) in [
+        (false, AppTransitionOutcome::NotSent),
+        (true, AppTransitionOutcome::Pending),
+    ] {
+        assert_eq!(
+            wallet
+                .identity()
+                .submit_app_transition(&signed_vector(), may_have_been_sent)
+                .await,
+            Ok(outcome)
+        );
+    }
+}
+
+/// Holds the contracts registered with it.
+#[derive(Default, Clone)]
+struct RegisteredContracts(Arc<Mutex<BTreeMap<Identifier, Arc<DataContract>>>>);
+
+impl ContextProvider for RegisteredContracts {
+    fn get_data_contract(
+        &self,
+        id: &Identifier,
+        _platform_version: &PlatformVersion,
+    ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
+        Ok(self.0.lock().unwrap().get(id).cloned())
+    }
+
+    fn register_data_contract(&self, contract: Arc<DataContract>) {
+        self.0.lock().unwrap().insert(contract.id(), contract);
+    }
+
+    fn get_token_configuration(
+        &self,
+        _token_id: &Identifier,
+    ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
+        Ok(None)
+    }
+
+    fn get_quorum_public_key(
+        &self,
+        _quorum_type: u32,
+        _quorum_hash: [u8; 32],
+        _core_chain_locked_height: u32,
+    ) -> Result<[u8; 48], ContextProviderError> {
+        Err(ContextProviderError::Generic("no quorum keys".to_string()))
+    }
+
+    fn get_platform_activation_height(&self) -> Result<CoreBlockHeight, ContextProviderError> {
+        Ok(1)
+    }
+}
+
+#[tokio::test]
+async fn should_give_the_context_provider_a_contract_the_result_proof_needs() {
+    let contracts = RegisteredContracts::default();
+    let mut sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_version(PlatformVersion::latest())
+        .with_context_provider(contracts.clone())
+        .build()
+        .unwrap();
+    let id = SystemDataContract::DPNS.id();
+    sdk.mock()
+        .expect_fetch(id, Some(dpns_contract()))
+        .await
+        .unwrap();
+
+    let transition = batch(vec![dpns_preorder(), token_transfer()]);
+    assert_eq!(
+        proof_contract_ids(&transition),
+        [id, identifier(4)].into(),
+        "a token's contract is needed too"
+    );
+    // The token's contract cannot be read, which does not keep the other from being registered.
+    register_proof_contracts(&sdk, &transition).await;
+    assert_eq!(
+        contracts.0.lock().unwrap().keys().collect::<Vec<_>>(),
+        [&id]
+    );
+}

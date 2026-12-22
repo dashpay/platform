@@ -159,7 +159,7 @@ impl IdentityWallet {
         )
     }
 
-    async fn held_identity(
+    pub(super) async fn held_identity(
         &self,
         identity_id: &Identifier,
     ) -> WalletResult<(Identity, Option<TimestampMillis>)> {

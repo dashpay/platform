@@ -10,7 +10,12 @@ pub(crate) const DPNS_USERNAMES_PAGE_LIMIT: u32 = DEFAULT_MAX_QUERY_LIMIT as u32
 /// and is merged, never used to drop names — see `ManagedIdentity::apply_fetched_dpns_names`.
 pub(crate) const DPNS_USERNAMES_MAX_PAGES: usize = 10;
 
+mod app_transition;
 mod balance;
+pub use app_transition::{
+    AppTransitionError, AppTransitionOutcome, AppTransitionReview, AppTransitionSigningKey,
+    SignedAppTransition,
+};
 mod batch;
 #[cfg(test)]
 mod test_versions;
