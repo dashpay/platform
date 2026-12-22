@@ -9,6 +9,7 @@ use crate::sdk::SDKWrapper;
 use crate::types::{
     DashSDKPutSettings, DashSDKStateTransitionCreationOptions, SDKHandle, SignerHandle,
 };
+use crate::wait_result::{with_wait_result, WaitEvidence};
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult, FFIError};
 use dash_sdk::dpp::balances::credits::{Credits, TokenAmount};
 use dash_sdk::dpp::data_contract::TokenContractPosition;
@@ -16,8 +17,10 @@ use dash_sdk::dpp::platform_value::string_encoding::Encoding;
 use dash_sdk::dpp::prelude::Identifier;
 use dash_sdk::platform::tokens::builders::set_price::TokenChangeDirectPurchasePriceTransitionBuilder;
 use dash_sdk::platform::tokens::transitions::SetPriceResult;
+use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::platform::IdentityPublicKey;
 use std::ffi::CStr;
+use std::os::raw::c_char;
 use std::sync::Arc;
 
 /// Set token price for direct purchase and wait for confirmation
@@ -37,6 +40,61 @@ pub unsafe extern "C" fn dash_sdk_token_set_price(
     signer_handle: *const SignerHandle,
     put_settings: *const DashSDKPutSettings,
     state_transition_creation_options: *const DashSDKStateTransitionCreationOptions,
+) -> DashSDKResult {
+    token_set_price(
+        sdk_handle,
+        transition_owner_id,
+        params,
+        identity_public_key_handle,
+        signer_handle,
+        put_settings,
+        state_transition_creation_options,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// The same as [`dash_sdk_token_set_price`], and on success it also writes the evidence of the wait
+/// (`crate::wait_result`) to `wait_result_json_out`, to be freed with
+/// `dash_sdk_string_free`. On failure `wait_result_json_out` is left null.
+///
+/// # Safety
+/// - As for [`dash_sdk_token_set_price`].
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_token_set_price_with_wait_result(
+    sdk_handle: *mut SDKHandle,
+    transition_owner_id: *const u8,
+    params: *const DashSDKTokenSetPriceParams,
+    identity_public_key_handle: *const crate::types::IdentityPublicKeyHandle,
+    signer_handle: *const SignerHandle,
+    put_settings: *const DashSDKPutSettings,
+    state_transition_creation_options: *const DashSDKStateTransitionCreationOptions,
+    wait_result_json_out: *mut *mut c_char,
+) -> DashSDKResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        token_set_price(
+            sdk_handle,
+            transition_owner_id,
+            params,
+            identity_public_key_handle,
+            signer_handle,
+            put_settings,
+            state_transition_creation_options,
+            evidence,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn token_set_price(
+    sdk_handle: *mut SDKHandle,
+    transition_owner_id: *const u8,
+    params: *const DashSDKTokenSetPriceParams,
+    identity_public_key_handle: *const crate::types::IdentityPublicKeyHandle,
+    signer_handle: *const SignerHandle,
+    put_settings: *const DashSDKPutSettings,
+    state_transition_creation_options: *const DashSDKStateTransitionCreationOptions,
+    evidence: &mut WaitEvidence,
 ) -> DashSDKResult {
     // Validate parameters
     if sdk_handle.is_null()
@@ -108,7 +166,7 @@ pub unsafe extern "C" fn dash_sdk_token_set_price(
         Err(e) => return DashSDKResult::error(e.into()),
     };
 
-    let result: Result<SetPriceResult, FFIError> = wrapper.runtime.block_on(async {
+    let result: Result<TypedWaitResult<SetPriceResult>, FFIError> = wrapper.runtime.block_on(async {
         // Convert FFI types to Rust types
         let settings = crate::identity::convert_put_settings(put_settings);
         let creation_options = convert_state_transition_creation_options(state_transition_creation_options);
@@ -216,7 +274,7 @@ pub unsafe extern "C" fn dash_sdk_token_set_price(
         // Use SDK method to set price and wait
         let result = wrapper
             .sdk
-            .token_set_price_for_direct_purchase(builder, identity_public_key, signer)
+            .token_set_price_for_direct_purchase_with_wait_result(builder, identity_public_key, signer)
             .await
             .map_err(|e| {
                 FFIError::sdk_call_failed("Failed to set token price and wait", e)
@@ -226,7 +284,10 @@ pub unsafe extern "C" fn dash_sdk_token_set_price(
     });
 
     match result {
-        Ok(_set_price_result) => DashSDKResult::success(std::ptr::null_mut()),
+        Ok(waited) => {
+            let _set_price_result = evidence.keep(waited);
+            DashSDKResult::success(std::ptr::null_mut())
+        }
         Err(e) => DashSDKResult::error(e.into()),
     }
 }

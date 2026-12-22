@@ -1,11 +1,13 @@
 //! Identity credit transfer to addresses operations
 
+use crate::wait_result::{with_wait_result, WaitEvidence};
 use dash_sdk::dpp::address_funds::PlatformAddress;
 use dash_sdk::dpp::fee::Credits;
 use dash_sdk::dpp::identity::accessors::IdentityGettersV0;
 use dash_sdk::dpp::identity::Identity;
-use dash_sdk::platform::transition::transfer_to_addresses::TransferToAddresses;
+use dash_sdk::platform::transition::transfer_to_addresses::TransferToAddressesWithWaitResult;
 use std::collections::BTreeMap;
+use std::os::raw::c_char;
 use std::panic::{self, AssertUnwindSafe};
 
 use crate::identity::helpers::convert_put_settings;
@@ -52,6 +54,61 @@ pub unsafe extern "C" fn dash_sdk_identity_transfer_credits_to_addresses(
     signer_handle: *const crate::types::SignerHandle,
     put_settings: *const DashSDKPutSettings,
 ) -> DashSDKResult {
+    identity_transfer_credits_to_addresses(
+        sdk_handle,
+        identity_handle,
+        outputs,
+        outputs_count,
+        public_key_id,
+        signer_handle,
+        put_settings,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// The same as [`dash_sdk_identity_transfer_credits_to_addresses`], and on success it also writes the evidence of the wait
+/// (`crate::wait_result`) to `wait_result_json_out`, to be freed with
+/// `dash_sdk_string_free`. On failure `wait_result_json_out` is left null.
+///
+/// # Safety
+/// - As for [`dash_sdk_identity_transfer_credits_to_addresses`].
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_identity_transfer_credits_to_addresses_with_wait_result(
+    sdk_handle: *const SDKHandle,
+    identity_handle: *const IdentityHandle,
+    outputs: *const DashSDKAddressTransferOutput,
+    outputs_count: usize,
+    public_key_id: u32,
+    signer_handle: *const crate::types::SignerHandle,
+    put_settings: *const DashSDKPutSettings,
+    wait_result_json_out: *mut *mut c_char,
+) -> DashSDKResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        identity_transfer_credits_to_addresses(
+            sdk_handle,
+            identity_handle,
+            outputs,
+            outputs_count,
+            public_key_id,
+            signer_handle,
+            put_settings,
+            evidence,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn identity_transfer_credits_to_addresses(
+    sdk_handle: *const SDKHandle,
+    identity_handle: *const IdentityHandle,
+    outputs: *const DashSDKAddressTransferOutput,
+    outputs_count: usize,
+    public_key_id: u32,
+    signer_handle: *const crate::types::SignerHandle,
+    put_settings: *const DashSDKPutSettings,
+    evidence: &mut WaitEvidence,
+) -> DashSDKResult {
     // SAFETY: catch_unwind is kept intentionally despite `panic = "abort"` in the release profile.
     // With panic=abort, catch_unwind is optimized away (zero cost). But keeping it:
     // 1. Acts as a safety net if the panic strategy is ever changed (e.g., for debugging)
@@ -66,6 +123,7 @@ pub unsafe extern "C" fn dash_sdk_identity_transfer_credits_to_addresses(
             public_key_id,
             signer_handle,
             put_settings,
+            evidence,
         )
     }));
 
@@ -98,6 +156,7 @@ unsafe fn dash_sdk_identity_transfer_credits_to_addresses_inner(
     public_key_id: u32,
     signer_handle: *const crate::types::SignerHandle,
     put_settings: *const DashSDKPutSettings,
+    evidence: &mut WaitEvidence,
 ) -> DashSDKResult {
     // Validate parameters
     if sdk_handle.is_null() {
@@ -184,8 +243,8 @@ unsafe fn dash_sdk_identity_transfer_credits_to_addresses_inner(
     // Execute the transfer
     let result: Result<DashSDKIdentityTransferToAddressesResult, FFIError> =
         wrapper.runtime.block_on(async {
-            let (address_infos, identity_balance, _proof_height) = identity
-                .transfer_credits_to_addresses(
+            let waited = identity
+                .transfer_credits_to_addresses_with_wait_result(
                     &wrapper.sdk,
                     recipient_map,
                     signing_key,
@@ -195,6 +254,8 @@ unsafe fn dash_sdk_identity_transfer_credits_to_addresses_inner(
                 .await
                 .map_err(FFIError::from)?;
 
+            // The proof height is the evidence's `metadata.height`.
+            let (address_infos, identity_balance) = evidence.keep(waited);
             // Convert address infos to FFI type
             let entries: Vec<DashSDKAddressInfoEntry> = address_infos
                 .iter()

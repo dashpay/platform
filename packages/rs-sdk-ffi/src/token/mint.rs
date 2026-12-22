@@ -9,6 +9,7 @@ use crate::sdk::SDKWrapper;
 use crate::types::{
     DashSDKPutSettings, DashSDKStateTransitionCreationOptions, SDKHandle, SignerHandle,
 };
+use crate::wait_result::{with_wait_result, WaitEvidence};
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult, FFIError};
 use dash_sdk::dpp::balances::credits::TokenAmount;
 use dash_sdk::dpp::data_contract::TokenContractPosition;
@@ -16,8 +17,10 @@ use dash_sdk::dpp::platform_value::string_encoding::Encoding;
 use dash_sdk::dpp::prelude::Identifier;
 use dash_sdk::platform::tokens::builders::mint::TokenMintTransitionBuilder;
 use dash_sdk::platform::tokens::transitions::MintResult;
+use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::platform::IdentityPublicKey;
 use std::ffi::CStr;
+use std::os::raw::c_char;
 use std::sync::Arc;
 
 /// Mint tokens to an identity and wait for confirmation
@@ -37,6 +40,61 @@ pub unsafe extern "C" fn dash_sdk_token_mint(
     signer_handle: *const SignerHandle,
     put_settings: *const DashSDKPutSettings,
     state_transition_creation_options: *const DashSDKStateTransitionCreationOptions,
+) -> DashSDKResult {
+    token_mint(
+        sdk_handle,
+        transition_owner_id,
+        params,
+        identity_public_key_handle,
+        signer_handle,
+        put_settings,
+        state_transition_creation_options,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// The same as [`dash_sdk_token_mint`], and on success it also writes the evidence of the wait
+/// (`crate::wait_result`) to `wait_result_json_out`, to be freed with
+/// `dash_sdk_string_free`. On failure `wait_result_json_out` is left null.
+///
+/// # Safety
+/// - As for [`dash_sdk_token_mint`].
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_token_mint_with_wait_result(
+    sdk_handle: *mut SDKHandle,
+    transition_owner_id: *const u8,
+    params: *const DashSDKTokenMintParams,
+    identity_public_key_handle: *const crate::types::IdentityPublicKeyHandle,
+    signer_handle: *const SignerHandle,
+    put_settings: *const DashSDKPutSettings,
+    state_transition_creation_options: *const DashSDKStateTransitionCreationOptions,
+    wait_result_json_out: *mut *mut c_char,
+) -> DashSDKResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        token_mint(
+            sdk_handle,
+            transition_owner_id,
+            params,
+            identity_public_key_handle,
+            signer_handle,
+            put_settings,
+            state_transition_creation_options,
+            evidence,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn token_mint(
+    sdk_handle: *mut SDKHandle,
+    transition_owner_id: *const u8,
+    params: *const DashSDKTokenMintParams,
+    identity_public_key_handle: *const crate::types::IdentityPublicKeyHandle,
+    signer_handle: *const SignerHandle,
+    put_settings: *const DashSDKPutSettings,
+    state_transition_creation_options: *const DashSDKStateTransitionCreationOptions,
+    evidence: &mut WaitEvidence,
 ) -> DashSDKResult {
     eprintln!("🟦 FFI TOKEN MINT: Function called");
 
@@ -151,7 +209,7 @@ pub unsafe extern "C" fn dash_sdk_token_mint(
     eprintln!("🟦 FFI TOKEN MINT: Amount: {}", params.amount);
 
     eprintln!("🟦 FFI TOKEN MINT: Starting async block");
-    let result: Result<MintResult, FFIError> = wrapper.runtime.block_on(async {
+    let result: Result<TypedWaitResult<MintResult>, FFIError> = wrapper.runtime.block_on(async {
         eprintln!("🟦 FFI TOKEN MINT: Inside async block");
 
         // Convert FFI types to Rust types
@@ -270,7 +328,7 @@ pub unsafe extern "C" fn dash_sdk_token_mint(
         // Use SDK method to mint and wait
         let result = wrapper
             .sdk
-            .token_mint(builder, identity_public_key, signer)
+            .token_mint_with_wait_result(builder, identity_public_key, signer)
             .await
             .map_err(|e| {
                 tracing::error!(error = %e, "FFI TOKEN MINT: failed to mint token");
@@ -281,7 +339,8 @@ pub unsafe extern "C" fn dash_sdk_token_mint(
     });
     tracing::debug!("FFI TOKEN MINT: async block completed");
     match result {
-        Ok(_mint_result) => {
+        Ok(waited) => {
+            let _mint_result = evidence.keep(waited);
             tracing::info!("FFI TOKEN MINT: returning success result");
             DashSDKResult::success(std::ptr::null_mut())
         }
