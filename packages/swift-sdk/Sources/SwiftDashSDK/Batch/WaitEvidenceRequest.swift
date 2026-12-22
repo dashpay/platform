@@ -70,15 +70,6 @@ struct WaitEvidenceRequest<Evidence: Sendable>: Sendable {
         }
         return .success((value, evidence))
     }
-
-    /// The evidence for a failed call that the plain method still reports as
-    /// done: the plain method goes on, and the `...WithWaitResult` method
-    /// throws `failure`, since a failed call writes no evidence.
-    func evidenceOfFailureTreatedAsDone(_ failure: Error) throws -> Evidence {
-        // `discard` reads nothing, so it returns `()` for a null string.
-        guard wanted else { return try decode(nil) }
-        throw failure
-    }
 }
 
 extension WaitEvidenceRequest where Evidence == Void {

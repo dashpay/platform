@@ -1140,6 +1140,13 @@ extension SDK {
     /// `fromIdentity` is the identity that signs: the document's owner, or an identity the
     /// document type's permissions grant the transfer (protocol version 16), whose key and
     /// identity contract nonce then sign it.
+    ///
+    /// A failure is Rust's classification of the outcome, as for every other write. A
+    /// broadcast the node answers with "already exists" is followed by the wait in Rust,
+    /// which returns the transfer's result or an unconfirmed error. Before, this method
+    /// matched the text "already in chain" or "AlreadyExists" in the error and returned
+    /// `["success": true, "message": "Document transfer already processed", ...]`; it now
+    /// throws that error.
     public func documentTransfer(
         contractId: String,
         documentType: String,
@@ -1157,8 +1164,7 @@ extension SDK {
 
     /// ``documentTransfer(contractId:documentType:documentId:fromIdentity:toIdentityId:signer:)``
     /// with the evidence of its wait: what Rust verified beside the transferred document.
-    /// A transfer the plain method reports as already processed (the transition
-    /// was already in the chain) has no evidence, so this throws its error.
+    /// It succeeds and fails exactly as the plain method does.
     public func documentTransferWithWaitResult(
         contractId: String,
         documentType: String,
@@ -1323,25 +1329,6 @@ extension SDK {
                     dash_sdk_error_free(result.error)
                     let failure = SDKError.stateTransitionFailure(
                         errorMsg, ffiError: error, otherwise: SDKError.protocolError)
-
-                    // Check if it's the "already in chain" error
-                    if errorMsg.contains("already in chain") || errorMsg.contains("AlreadyExists") {
-                        print("⚠️ [DOCUMENT TRANSFER] State transition already in chain - treating as success")
-                        let totalTime = Date().timeIntervalSince(startTime)
-                        print("✅ [DOCUMENT TRANSFER] Successfully transferred in \(totalTime) seconds")
-
-                        // The failed call wrote no evidence: the evidence
-                        // form throws `failure` here.
-                        continuation.resume(with: Result {
-                            ([
-                                "success": true,
-                                "message": "Document transfer already processed",
-                                "documentId": documentId,
-                                "toIdentity": toIdentityId
-                            ], try waitEvidence.evidenceOfFailureTreatedAsDone(failure))
-                        })
-                        return
-                    }
 
                     print("❌ [DOCUMENT TRANSFER] Broadcast failed: \(errorMsg)")
                     continuation.resume(throwing: failure)

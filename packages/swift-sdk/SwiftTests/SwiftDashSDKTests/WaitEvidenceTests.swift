@@ -309,16 +309,30 @@ final class WaitEvidenceTests: XCTestCase {
         XCTAssertEqual(try WaitEvidenceRequest.discard.result("value", nil).get().value, "value")
     }
 
-    func testShouldThrowTheFailureWhenOnlyThePlainFormTreatsItAsDone() {
-        let failure = SDKError.protocolError("already in chain")
-        // The plain form goes on; a failed call wrote no evidence, so the
-        // evidence form throws the failure itself.
-        XCTAssertNoThrow(try WaitEvidenceRequest.discard.evidenceOfFailureTreatedAsDone(failure))
-        XCTAssertThrowsError(try WaitEvidenceRequest.keep.evidenceOfFailureTreatedAsDone(failure)) { error in
-            guard case .protocolError("already in chain") = error as? SDKError else {
-                return XCTFail("expected the failure itself, got \(error)")
+    /// `documentTransfer` and `documentTransferWithWaitResult` share one body
+    /// that calls this C twin and throws whatever error it returns, with no
+    /// classification of its own: Rust settles a duplicate broadcast by waiting
+    /// for the same transition. Both forms of the call refuse the same inputs
+    /// with the same error, and the evidence form writes nothing.
+    func testShouldFailTheDocumentTransferAlikeInBothForms() {
+        func refusal(wanted: Bool) -> (code: DashSDKErrorCode?, message: String) {
+            var json: UnsafeMutablePointer<CChar>?
+            let result = withUnsafeMutablePointer(to: &json) { slot in
+                dash_sdk_document_transfer_to_identity_and_wait_with_wait_result(
+                    nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, wanted ? slot : nil)
             }
+            XCTAssertNil(json, "a failed call writes no evidence")
+            guard let error = result.error else {
+                XCTFail("a null SDK handle is refused")
+                return (nil, "")
+            }
+            defer { dash_sdk_error_free(error) }
+            return (error.pointee.code, String(cString: error.pointee.message))
         }
+        let plain = refusal(wanted: false)
+        let withEvidence = refusal(wanted: true)
+        XCTAssertEqual(plain.code, withEvidence.code)
+        XCTAssertEqual(plain.message, withEvidence.message)
     }
 
     /// The C contract itself, through a real twin: a failed call leaves
