@@ -7,6 +7,7 @@
 
 use super::v0::next_block_info;
 use super::CheckTxExecutionEvent;
+use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::check_tx::CheckTxLevel;
 use crate::execution::types::execution_event::ExecutionEvent;
@@ -17,6 +18,7 @@ use crate::execution::validation::state_transition::authorization::{
 use crate::execution::validation::state_transition::batch::{
     prepare_batch_action, validate_batch_state, BatchTransitionCheckTxStateValidatingTransformer,
 };
+use crate::execution::validation::state_transition::processor::advanced_structure_with_state::StateTransitionStructureKnownInStateValidationV0;
 use crate::execution::validation::state_transition::processor::state::StateTransitionStateValidation;
 use crate::execution::validation::state_transition::ValidationMode;
 use crate::platform_types::platform::PlatformRef;
@@ -24,9 +26,11 @@ use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
 use dpp::fee::fee_result::FeeResult;
 use dpp::fee::Credits;
+use dpp::identity::PartialIdentity;
 use dpp::state_transition::StateTransition;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::{DefaultForPlatformVersion, PlatformVersion};
+use drive::drive::identity::key::fetch::IdentityKeysRequest;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionActionAccessorsV0;
 use drive::state_transition_action::batch::batched_transition::document_transition::DocumentTransitionAction;
 use drive::state_transition_action::batch::batched_transition::BatchedTransitionAction;
@@ -77,6 +81,37 @@ pub(super) fn unreserved_reads(
                 .lookup_query_credits_reserved,
         ),
     ))
+}
+
+/// The signer of a batch with the key that signed it, which advanced structure validation reads.
+/// A recheck holds only the balance.
+pub(super) fn signer_for_recheck<C>(
+    platform: &PlatformRef<C>,
+    state_transition: &StateTransition,
+    platform_version: &PlatformVersion,
+) -> Result<PartialIdentity, Error> {
+    let (Some(owner_id), Some(key_id)) = (
+        state_transition.owner_id(),
+        state_transition.signature_public_key_id(),
+    ) else {
+        return Err(ExecutionError::CorruptedCodeExecution(
+            "a batch names its signer and the key that signed it",
+        )
+        .into());
+    };
+    platform
+        .drive
+        .fetch_identity_balance_with_keys(
+            IdentityKeysRequest::new_specific_key_query(owner_id.as_bytes(), key_id),
+            None,
+            platform_version,
+        )?
+        .ok_or_else(|| {
+            ExecutionError::CorruptedCodeExecution(
+                "the signer of a rechecked batch was fetched with its balance",
+            )
+            .into()
+        })
 }
 
 impl CheckTxExecutionEvent<'_> {
@@ -130,9 +165,12 @@ impl CheckTxExecutionEvent<'_> {
             )?,
             None => None,
         };
-        let chargeable = remaining_budget
-            .unwrap_or(Credits::MAX)
-            .min(identity.balance.unwrap_or_default());
+        let balance = identity
+            .balance
+            .ok_or(ExecutionError::CorruptedCodeExecution(
+                "expected a balance on the signer of a sponsored batch",
+            ))?;
+        let chargeable = remaining_budget.unwrap_or(Credits::MAX).min(balance);
         if chargeable
             >= estimated_fee
                 .total_base_fee()
@@ -149,13 +187,22 @@ impl CheckTxExecutionEvent<'_> {
         // The estimate stands as fee validation made it: what this meters is dropped
         let mut execution_context =
             StateTransitionExecutionContext::default_for_platform_version(platform_version)?;
-        // No signer: only advanced structure validation reads what is resolved for one, and
-        // the first check ran it on the action the event was built from
+        // A block judges the totals `propertyConstraints` read in its advanced structure
+        // validation, and other writes move them while a batch waits. The first check, and the
+        // split form on both levels, just ran it against this state. The legacy recheck did not
+        let signer = match (check_tx_level, split) {
+            (CheckTxLevel::Recheck, None) => Some(signer_for_recheck(
+                platform,
+                state_transition,
+                platform_version,
+            )?),
+            _ => None,
+        };
         let result = batch.transform_into_action_validating_against_state_for_check_tx(
             split.map_or(TransitionForm::Legacy, |(input, _)| input.form()),
             platform,
             &next_block_info,
-            None,
+            signer.as_ref(),
             validation_mode,
             &mut execution_context,
             None,
@@ -166,6 +213,21 @@ impl CheckTxExecutionEvent<'_> {
             ));
         }
         let mut action = result.into_data()?;
+        if signer.is_some() {
+            let result = state_transition.validate_advanced_structure_from_state(
+                &next_block_info,
+                platform.config.network,
+                &action,
+                signer.as_ref(),
+                &mut execution_context,
+                platform_version,
+            )?;
+            if !result.is_valid() {
+                return Ok(SimpleConsensusValidationResult::new_with_errors(
+                    result.errors,
+                ));
+            }
+        }
         let result = match split {
             None => state_transition.validate_state(
                 Some(action),

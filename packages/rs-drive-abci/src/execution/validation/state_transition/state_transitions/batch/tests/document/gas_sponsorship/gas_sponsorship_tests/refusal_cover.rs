@@ -227,6 +227,104 @@ async fn should_admit_a_valid_sponsored_creation_whatever_its_signer_holds() {
     }
 }
 
+/// The total a `countOf` reads moves while a batch waits. A block judges it in its advanced
+/// structure validation, so a recheck does too when the signer could not pay for the refusal,
+/// whether they are under the fee minimum or over it
+#[tokio::test]
+async fn should_judge_a_property_constraints_total_again_on_recheck() {
+    const PROPERTY_CONSTRAINT_VIOLATED: u32 = 10422;
+    for protocol_version in versions() {
+        let version = PlatformVersion::get(protocol_version).unwrap();
+        let game = Sponsorship::build_customized(
+            version,
+            GasFeesPaidBy::ContractOwner,
+            false,
+            RICH,
+            RICH,
+            2 * CARD_COST,
+            None,
+            |contract| {
+                let mut schema = contract
+                    .document_type_for_name("card")
+                    .unwrap()
+                    .schema()
+                    .clone();
+                let Value::Array(indices) = schema.get_mut("indices").unwrap().unwrap() else {
+                    panic!("expected the card's indices")
+                };
+                indices
+                    .iter_mut()
+                    .find(|index| index.get("name").unwrap() == Some(&"owner".into()))
+                    .unwrap()
+                    .insert("countable".into(), "countable".into())
+                    .unwrap();
+                schema
+                    .insert(
+                        "propertyConstraints".into(),
+                        platform_value!({ "oneCardEach": {
+                            "lessThanOrEqual": [{ "countOf": ["card", { "$ownerId": "$ownerId" }] }, 1]
+                        } }),
+                    )
+                    .unwrap();
+                contract
+                    .set_document_schema("card", schema, true, &mut Vec::new(), version)
+                    .unwrap();
+            },
+        );
+        let waiting = game.card_creation(GasFeesPaidBy::ContractOwner).await;
+        let balances = [0, 50_000_000, RICH];
+        for credits in balances {
+            set_user_credits(&game, credits);
+            for level in [FirstTimeCheck, Recheck] {
+                assert_eq!(game.check_tx_at(&waiting, level), Vec::<u32>::new());
+            }
+        }
+
+        // Another card of the same user is created first, at the next nonce
+        let card = game.contract.document_type_for_name("card").unwrap();
+        let (mut other, entropy) = game.card_of(&game.user);
+        other
+            .set_id_for_creation(card, &entropy.0, 3, version)
+            .unwrap();
+        let other = BatchTransition::new_document_creation_transition_from_document(
+            other,
+            card,
+            entropy.0,
+            &game.user_key,
+            3,
+            0,
+            Some(TokenPaymentInfo::V0(TokenPaymentInfoV0 {
+                payment_token_contract_id: None,
+                token_contract_position: 0,
+                minimum_token_cost: None,
+                maximum_token_cost: Some(CARD_COST),
+                gas_fees_paid_by: GasFeesPaidBy::ContractOwner,
+            })),
+            &game.user_signer,
+            version,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_matches!(game.process_and_commit(&other), SuccessfulExecution { .. });
+
+        let refused = vec![PROPERTY_CONSTRAINT_VIOLATED];
+        for (credits, expected) in balances.into_iter().zip([refused.clone(), refused, vec![]]) {
+            set_user_credits(&game, credits);
+            assert_eq!(
+                game.check_tx_at(&waiting, Recheck),
+                expected,
+                "{credits} credits, version {protocol_version}"
+            );
+        }
+        let tx = game.platform.drive.grove.start_transaction();
+        assert_matches!(
+            game.process(&waiting, &tx),
+            PaidConsensusError { error, .. } if error.code() == PROPERTY_CONSTRAINT_VIOLATED
+        );
+    }
+}
+
 /// The least the user can hold for check tx to leave the state of `failing` to the block
 pub(super) fn least_credits_left_to_the_block(
     game: &Sponsorship,
@@ -234,6 +332,8 @@ pub(super) fn least_credits_left_to_the_block(
     level: CheckTxLevel,
 ) -> Credits {
     let (mut refused, mut admitted) = (0, dash_to_credits!(0.2));
+    set_user_credits(game, admitted);
+    assert_eq!(game.check_tx_at(failing, level), Vec::<u32>::new());
     while admitted - refused > 1 {
         let middle = refused + (admitted - refused) / 2;
         set_user_credits(game, middle);

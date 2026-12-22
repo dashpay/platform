@@ -2,7 +2,6 @@ use super::v0::{
     next_block_info, recheck_asset_lock, reserve_unvalidated_state_work,
     validate_public_key_hashes_not_in_state_for_check_tx,
 };
-use super::sponsored_refusal::unreserved_reads;
 use super::CheckTxExecutionEvent;
 use crate::error::{execution::ExecutionError, Error};
 use crate::execution::check_tx::CheckTxLevel;
@@ -350,7 +349,7 @@ pub(in crate::execution) fn split_check_tx_event<'a, C: CoreRPCLike>(
         }
     }
     let mut reserved_bounds = Vec::new();
-    let mut unreserved_reads_bound = None;
+    let mut unreserved_reads = None;
     if let (StateTransition::Batch(batch), true, Some(identity)) = (st, sponsored, identity) {
         let result = st.validate_identity_minimum_balance_once_gas_payer_is_known(
             identity,
@@ -394,7 +393,7 @@ pub(in crate::execution) fn split_check_tx_event<'a, C: CoreRPCLike>(
     } else {
         let reservation = reserve_unvalidated_state_work(&action, platform, platform_version)?;
         reserved_bounds = reservation.bounds.clone();
-        unreserved_reads_bound = unreserved_reads(&action, platform_version)?;
+        unreserved_reads = reservation.unreserved_reads;
         context.add_operations(reservation.into_operations());
     }
 
@@ -409,7 +408,7 @@ pub(in crate::execution) fn split_check_tx_event<'a, C: CoreRPCLike>(
         CheckTxExecutionEvent {
             event,
             reserved_bounds,
-            unreserved_reads: unreserved_reads_bound,
+            unreserved_reads,
         },
     )))
 }
