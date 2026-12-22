@@ -357,9 +357,9 @@ pub trait BroadcastStateTransition {
     /// no-history token operations, key limits updates, contract updates,
     /// contract moderation and fee claims, creates and deletes of
     /// indexOnly documents, batches of several items, and from protocol version 16
-    /// identity creates) depend on the receipt: from protocol version 16 every wait asks for
-    /// one, and a node includes it when it can. Without a verified success receipt this
-    /// returns [`Error::ExecutionNotProved`]. Use
+    /// identity creates and deletes of any document) depend on the receipt: from protocol
+    /// version 16 every wait asks for one, and a node includes it when it can. Without a
+    /// verified success receipt this returns [`Error::ExecutionNotProved`]. Use
     /// [`wait_for_affected_state`](Self::wait_for_affected_state) when the affected state is
     /// the intended result, and treat it as a height-pinned snapshot.
     async fn wait_for_response<T: TryFrom<StateTransitionProofResult> + Send>(

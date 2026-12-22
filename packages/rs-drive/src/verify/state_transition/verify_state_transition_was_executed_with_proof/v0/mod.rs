@@ -3461,15 +3461,17 @@ impl Drive {
     /// (`AffectedState`).
     ///
     /// Transition families and token kinds are matched exhaustively. Ordinary
-    /// document transitions bind their document or deletion outcome, except for
-    /// erase, index-only storage, and shielded token payments, whose affected
-    /// state does not identify the specific request that produced it. With
+    /// document transitions bind their document, except for erase, index-only
+    /// storage, and shielded token payments, whose affected state does not
+    /// identify the specific request that produced it. With
     /// `writes_in_the_owners_name` (verifier generation 2, or a producer that writes
-    /// in the owner's name), neither does any write but a create on a document type
-    /// with permissions: another identity may replace or reprice a document in the
-    /// owner's name, transfer it or delete it, and what the proved document records
-    /// (its owner, revision and `$editorId`), or its absence, does not identify the
-    /// write that left it. An owner's transfer to an identity leaves what that
+    /// in the owner's name), neither does a delete on any document type: its proof is
+    /// the document's absence, which an earlier removal, or a document that never
+    /// existed, leaves too. Neither, there, does any write but a create on a document
+    /// type with permissions: another identity may replace or reprice a document in the
+    /// owner's name, or transfer it, and what the proved document records
+    /// (its owner, revision and `$editorId`) does not identify the write that left it.
+    /// An owner's transfer to an identity leaves what that
     /// identity's replace or purchase would, and a moderator's change keeps the
     /// editor of the write before it. With `names_identity_keys` (a producer at generation 2
     /// of `prove_state_transition`), neither does an identity create's: its proof holds the keys
@@ -3522,9 +3524,8 @@ impl Drive {
                 // The verifier errors on an empty batch before the tag is
                 // consulted; classify fail-closed regardless.
                 None => false,
-                // Document proofs bind the exact document (or its absence
-                // after deletion), including contested status and history —
-                // EXCEPT indexOnly types: their snapshot authenticates the
+                // Document proofs bind the exact document, including contested
+                // status and history, EXCEPT on indexOnly types: their snapshot authenticates the
                 // commitment-checked entry (or its absence), which carries
                 // neither id, entropy nor nonce and so cannot bind one
                 // specific transition's execution.
@@ -3533,6 +3534,11 @@ impl Drive {
                         // Protocols through 14 reject erase. Its by-id absence
                         // already held after delete, so it cannot prove this erase ran.
                         DocumentTransition::Erase(_) => false,
+                        // The document's absence by id does not say what removed it, or that
+                        // it ever existed. Where neither the caller nor the producer is at
+                        // protocol version 16, waits carry no receipt that would prove the
+                        // delete executed, and the absence binds it below, as it shipped.
+                        DocumentTransition::Delete(_) if writes_in_the_owners_name => false,
                         _ => {
                             use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
                     use dpp::state_transition::batch_transition::document_base_transition::v1::v1_methods::DocumentBaseTransitionV1Methods;
@@ -3551,9 +3557,9 @@ impl Drive {
                                 })?;
                             let index_only = document_type.index_only();
                             // Any write there but a create may be another identity's, and
-                            // what the proved document, or its absence, records does not tell
-                            // which write left it: a transfer to an identity leaves what its
-                            // purchase does. A create's document id derives from its signer
+                            // what the proved document records does not tell which write left
+                            // it: a transfer to an identity leaves what its purchase does. A
+                            // create's document id derives from its signer
                             let written_by_any_grantee = writes_in_the_owners_name
                                 && document_type.permissions().is_some()
                                 && !matches!(document_transition, DocumentTransition::Create(_));
@@ -4200,6 +4206,9 @@ mod carried_contract_format_tests;
 
 #[cfg(test)]
 mod identity_named_keys_tests;
+
+#[cfg(test)]
+mod delete_tests;
 
 #[cfg(test)]
 mod permission_tests;
@@ -5527,8 +5536,8 @@ mod tests {
         );
         let (_root_hash, proof_result) = result.unwrap();
         assert!(
-            proof_result.is_execution_proved(),
-            "expected ExecutionProved, got {:?}",
+            !proof_result.is_execution_proved(),
+            "expected AffectedState, got {:?}",
             proof_result
         );
         let owner_balance = proof_result.owner_balance();
@@ -5549,9 +5558,8 @@ mod tests {
 
     /// An erase acts on a document that was already deleted, so the by-id
     /// proof shows the same absence whether or not it ran. The classifier must
-    /// report that as affected state, while a delete over the very same proof
-    /// stays execution-proved: a document's absence by id is read as the
-    /// delete's outcome, which is what the SDK's strict wait relies on.
+    /// report that as affected state, and a delete over the very same proof
+    /// too: the absence does not say which of them, if either, left it.
     #[test]
     fn verify_batch_document_erase_is_affected_state_not_execution_proved() {
         use dpp::document::DocumentV0Setters;
@@ -5684,8 +5692,8 @@ mod tests {
             DocumentDeleteTransition::V0(DocumentDeleteTransitionV0 { base: base() }),
         )));
         assert!(
-            delete_outcome.is_execution_proved(),
-            "a delete over the same proof stays execution-proved, got {delete_outcome:?}"
+            !delete_outcome.is_execution_proved(),
+            "a delete over the same proof authenticates affected state only, got {delete_outcome:?}"
         );
     }
 
@@ -7610,7 +7618,8 @@ mod tests {
 
     /// A document write whose token cost is paid from a shielded pool proves the state it leaves:
     /// the proved document, or its absence, does not name the bundle that paid, so two payments
-    /// leave the same proof. The same write paid otherwise proves that it executed. The SDK's
+    /// leave the same proof. The same write paid otherwise proves that it executed, but for a
+    /// delete, whose proof is the document's absence however it is paid. The SDK's
     /// typed document waits take the outcome as the verifier tags it, so they accept the first
     /// rather than refusing a write that landed.
     #[test]
@@ -7752,9 +7761,10 @@ mod tests {
         }
         for payment in [None, Some(TokenPaymentInfo::V0(paid_in_tokens))] {
             for (write, transition) in writes(payment.clone()) {
-                assert!(
+                assert_eq!(
                     binds(transition),
-                    "a {write} paid with {payment:?} proves that it executed"
+                    write != "delete",
+                    "a {write} paid with {payment:?}"
                 );
             }
         }
