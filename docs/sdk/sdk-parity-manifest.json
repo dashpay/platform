@@ -93,10 +93,14 @@
     "platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
     "platform_address_wallet_preflight_withdrawal_with_p2pqkh": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
     "platform_address_wallet_preflight_withdrawal_amount_with_p2pqkh": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
+    "platform_wallet_manager_shielded_shield_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
+    "platform_wallet_manager_shielded_shield_to_recipient_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
+    "platform_wallet_manager_shielded_shield_preflight_with_p2pqkh": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_address_wallet_transfer_typed_within_fee_limit_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/fee_limit.rs",
     "platform_address_wallet_preflight_transfer_with_p2pqkh": "packages/rs-platform-wallet-ffi/src/platform_addresses/fee_limit.rs",
     "platform_address_wallet_withdraw_to_address_within_fee_limit_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/fee_limit.rs",
     "platform_address_wallet_withdraw_amount_to_address_within_fee_limit_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/fee_limit.rs",
+    "platform_wallet_register_identity_from_account_addresses_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/identity_registration_account_addresses.rs",
     "platform_wallet_batch_list_pending": "packages/rs-platform-wallet-ffi/src/batch.rs",
     "platform_wallet_batch_resolve_pending": "packages/rs-platform-wallet-ffi/src/batch.rs",
     "platform_wallet_batch_retry_pending": "packages/rs-platform-wallet-ffi/src/batch.rs",
@@ -123,6 +127,7 @@
     "platform_wallet_get_public_contact_request_unconfirmed": "packages/rs-platform-wallet-ffi/src/private_contact_request.rs",
     "platform_wallet_identity_withdrawals": "packages/rs-platform-wallet-ffi/src/identity_withdrawals.rs",
     "platform_wallet_identity_withdrawals_free": "packages/rs-platform-wallet-ffi/src/identity_withdrawals.rs",
+    "platform_wallet_invitation_amount_check": "packages/rs-platform-wallet-ffi/src/invitation.rs",
     "platform_wallet_invitation_claim_status_for_identity": "packages/rs-platform-wallet-ffi/src/invitation.rs",
     "platform_wallet_invitation_minimum_duffs": "packages/rs-platform-wallet-ffi/src/invitation.rs",
     "platform_wallet_manager_accept_contact_request_replying_in_kind": "packages/rs-platform-wallet-ffi/src/private_contact_request.rs",
@@ -861,27 +866,52 @@
     },
     {
       "id": "dashpay.invitation_claim_status_for_identity",
-      "title": "Invitation claim status tells whether this wallet made the claim",
+      "title": "Invitation claim status: what it holds, whether that may be too small, and whether this wallet made the claim",
       "area": "shared-policy",
       "shared_apis": [
+        "platform_wallet_invitation_amount_check",
         "platform_wallet_invitation_claim_status_for_identity"
       ],
       "required_persistence_capabilities": [],
       "hosts": {
         "swift": {
           "sdk": "supported",
-          "example_app": "not-applicable",
+          "example_app": "supported",
           "restart": "not_applicable",
           "reason": null
         },
         "kotlin": {
-          "sdk": "unsupported",
-          "example_app": "not-applicable",
+          "sdk": "supported",
+          "example_app": "supported",
           "restart": "not_applicable",
-          "reason": "The JNI exposes neither the invitation claim status nor its wallet-aware variant; Android can read the claim's typed outcomes (codes 63-66) but cannot ask before claiming. Bridge platform_wallet_invitation_claim_status_for_identity when an Android caller needs it."
+          "reason": null
         }
       },
       "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/InvitationAmountTests.swift",
+          "id": "testShouldWarnOnlyWhenRustSaysTheInvitationMayBeTooSmall",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftExampleAppTests/InvitationAmountTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/tokens/InvitationClaimStatusTest.kt",
+          "id": "shouldDecodeAClaimStatusWithWhoseClaimItWas",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*InvitationClaimStatusTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/dashpay/InvitationAmountTest.kt",
+          "id": "shouldWarnOnlyWhenRustSaysTheInvitationMayBeTooSmall",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*InvitationAmountTest*'",
+          "covers_restart": false
+        },
         {
           "host": "swift",
           "kind": "unit",
@@ -5610,7 +5640,7 @@
     },
     {
       "id": "addresses.own_p2pqkh_spend",
-      "title": "Spend the wallet's own post-quantum (P2PQKH) Platform addresses: transfer, withdraw to Core, preflight",
+      "title": "Spend the wallet's own post-quantum (P2PQKH) Platform addresses: transfer, withdraw to Core, shield, preflight",
       "area": "shared_policy",
       "shared_apis": [
         "platform_address_wallet_transfer_typed_with_mnemonic_resolver",
@@ -5618,6 +5648,9 @@
         "platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver",
         "platform_address_wallet_preflight_withdrawal_with_p2pqkh",
         "platform_address_wallet_preflight_withdrawal_amount_with_p2pqkh",
+        "platform_wallet_manager_shielded_shield_with_mnemonic_resolver",
+        "platform_wallet_manager_shielded_shield_to_recipient_with_mnemonic_resolver",
+        "platform_wallet_manager_shielded_shield_preflight_with_p2pqkh",
         "platform_address_wallet_transfer_typed_within_fee_limit_with_mnemonic_resolver",
         "platform_address_wallet_preflight_transfer_with_p2pqkh",
         "platform_address_wallet_withdraw_to_address_within_fee_limit_with_mnemonic_resolver",
@@ -5631,7 +5664,7 @@
           "sdk": "supported",
           "example_app": "unsupported",
           "restart": "not_applicable",
-          "reason": "ManagedPlatformAddressWallet's WithP2pqkh calls marshal only; the inputs, the fee and the protocol version they need are platform-wallet's. SwiftExampleApp has no screen for them, and no public network runs protocol version 16, so they have not been run against one."
+          "reason": "ManagedPlatformAddressWallet's WithP2pqkh calls and PlatformWalletManager's shieldedShield...WithP2pqkh calls marshal only; the inputs, the fee and the protocol version they need are platform-wallet's. SwiftExampleApp has no screen for them, and no public network runs protocol version 16, so they have not been run against one."
         },
         "kotlin": {
           "sdk": "partial",
@@ -5666,6 +5699,22 @@
           "covers_restart": false
         },
         {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/shielded_send/shield_p2pqkh_tests.rs",
+          "id": "should_read_the_mnemonic_only_when_a_p2pqkh_address_holds_credits",
+          "command": "cargo test -p platform-wallet-ffi --features shielded --lib shield_p2pqkh_tests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ShieldFromP2pqkhTests.swift",
+          "id": "testShouldHandEveryArgumentToTheExportThatTakesTheResolver",
+          "command": "swift test --package-path packages/swift-sdk --filter ShieldFromP2pqkhTests",
+          "covers_restart": false
+        },
+        {
           "host": "swift",
           "kind": "unit",
           "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/P2pqkhAddressWalletTests.swift",
@@ -5687,6 +5736,47 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/SyncAndAddressSymbolsSmokeTest.kt",
           "id": "shouldBindTheP2pqkhSymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.SyncAndAddressSymbolsSmokeTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "identity.register_from_own_p2pqkh",
+      "title": "Register an identity from the wallet's own post-quantum (P2PQKH) Platform addresses, Rust selecting the account's inputs",
+      "area": "shared_policy",
+      "shared_apis": [
+        "platform_wallet_register_identity_from_account_addresses_with_mnemonic_resolver"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "ManagedPlatformWallet.registerIdentityFromAccountAddresses marshals only; the inputs, the fee kept, who signs for which address and whether the mnemonic is read are platform-wallet's. SwiftExampleApp's CreateIdentityView still registers through the P2PKH-only registerIdentityFromAddresses(accountIndex:amountCredits:), and no public network runs protocol version 16, so the call has not been run against one."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "rs-unified-sdk-jni and the Kotlin SDK do not bridge the export: IdentityRegistration.registerFromAddressesAuto selects among the account's P2PKH addresses only."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/identity_registration_account_addresses/tests.rs",
+          "id": "should_register_from_a_p2pqkh_address_with_a_key_from_the_seed",
+          "command": "cargo test -p platform-wallet-ffi --lib identity_registration_account_addresses",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/AccountAddressRegistrationTests.swift",
+          "id": "testHandsItsArgumentsToTheExportAndReturnsItsIdentity",
+          "command": "swift test --package-path packages/swift-sdk --filter AccountAddressRegistrationTests",
           "covers_restart": false
         }
       ]

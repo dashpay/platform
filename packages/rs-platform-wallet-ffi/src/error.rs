@@ -1220,6 +1220,22 @@ pub enum PlatformWalletFFIResultCode {
     /// (`ERROR_CODE_REGISTRY.md`).
     ErrorP2pqkhAddressStorageUnsupported = 107,
 
+    /// Maps `PlatformWalletError::InvitationVoucherTooSmall`: Platform refused
+    /// a DashPay invitation claim because the voucher does not pay for the
+    /// identity it would create. Platform charges nothing for this refusal and
+    /// does not consume the voucher. An earlier attempt may have reduced
+    /// its balance. The invitee needs a larger invitation. Not retryable,
+    /// classed `MaybeSent`, as every refusal a node answers is. The
+    /// result carries Platform's consensus error.
+    ///
+    /// Message: a STABLE JSON detail object —
+    /// `{"amountDuffs":<u64>,"requiredDuffs":<u64>}`, Platform's figures.
+    /// Swift mirror: `PlatformWalletError.invitationVoucherTooSmall`.
+    ///
+    /// Numbered 109 because 108 is held by a proposed code
+    /// (`ERROR_CODE_REGISTRY.md`).
+    ErrorInvitationVoucherTooSmall = 109,
+
     /// The wallet has no durable pending-batch store.
     ErrorPendingBatchStoreUnavailable = 110,
     /// No stored batch matches this wallet, identity and intent.
@@ -1748,6 +1764,18 @@ fn error_json_detail(error: &PlatformWalletError) -> Option<(PlatformWalletFFIRe
             PlatformWalletFFIResultCode::ErrorInvitationKeysAlreadyRegistered,
             serde_json::json!({
                 "identityId": identity_id.map(|id| id.to_string(Encoding::Base58)),
+            })
+            .to_string(),
+        )),
+        PlatformWalletError::InvitationVoucherTooSmall {
+            amount_duffs,
+            required_duffs,
+            ..
+        } => Some((
+            PlatformWalletFFIResultCode::ErrorInvitationVoucherTooSmall,
+            serde_json::json!({
+                "amountDuffs": amount_duffs,
+                "requiredDuffs": required_duffs,
             })
             .to_string(),
         )),
@@ -2594,6 +2622,7 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::ContestedNameNotTradable { .. }
             | PlatformWalletError::InvitationKeysAlreadyRegistered { .. }
             | PlatformWalletError::InvitationClaimedByThisWallet { .. }
+            | PlatformWalletError::InvitationVoucherTooSmall { .. }
             | PlatformWalletError::IdentityFundingBelowMinimum { .. }
             | PlatformWalletError::PendingOperationInProgress { .. }
             | PlatformWalletError::EarlierOperationExecuted { .. }
@@ -2965,6 +2994,8 @@ pub(crate) fn catch_funding_panic(
 mod tests {
     use super::*;
     use dash_sdk::error::StateTransitionBroadcastError;
+    use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
+    use dpp::consensus::state::state_error::StateError;
 
     /// A failure a host detects after a reported success crosses back with
     /// the class Rust gives its own handback failures, under the host's code
@@ -5159,6 +5190,43 @@ mod tests {
             result.consensus_kind,
             PlatformWalletFFIConsensusErrorKind::State
         );
+    }
+
+    /// Platform's refusal of a claim whose voucher is too small has its own code, 109 (ABI,
+    /// mirrored by hand in the host enums), with both amounts as JSON and the refusal's
+    /// consensus code beside them.
+    #[test]
+    fn should_carry_both_amounts_of_a_voucher_too_small_to_claim() {
+        let refusal = ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(
+            IdentityInsufficientBalanceError::new(
+                Identifier::from([1u8; 32]),
+                300_000_000,
+                465_676_660,
+            ),
+        ));
+        let consensus_code = refusal.code();
+        let result: PlatformWalletFFIResult = PlatformWalletError::InvitationVoucherTooSmall {
+            amount_duffs: 300_000,
+            required_duffs: 465_677,
+            rejection: broadcast_rejection(refusal),
+        }
+        .into();
+
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorInvitationVoucherTooSmall
+        );
+        assert_eq!(result.code as i32, 109);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&message_of(&result)).expect("JSON detail"),
+            serde_json::json!({"amountDuffs": 300_000, "requiredDuffs": 465_677})
+        );
+        assert_eq!(result.consensus_code, consensus_code);
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::MaybeSent
+        );
+        assert!(!result.retryable);
     }
 
     /// The wait-stream shape a state rejection arrives in: accepted by

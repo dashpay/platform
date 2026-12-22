@@ -166,8 +166,10 @@ impl WasmSdk {
     /// Note: This differs from `waitForStateTransitionResult` which takes a hash string.
     /// This method takes the full state transition object and performs proof verification.
     /// It requires proof of execution from the state proof or a verified success receipt.
-    /// An authenticated affected-state snapshot returns `ExecutionNotProved`; use
-    /// `waitForAffectedState` when a snapshot is the intended result.
+    /// A transition whose proof only authenticates the affected state (a merged batch, a
+    /// balance transfer, an identity create from protocol version 16, among others) depends
+    /// on the receipt, which a node includes when it can: without one it returns
+    /// `ExecutionNotProved`. Use `waitForAffectedState` when a snapshot is the intended result.
     ///
     /// @param stateTransition - The state transition that was broadcast
     /// @param settings - Optional put settings (retries, timeout, waitTimeoutMs)
@@ -192,8 +194,10 @@ impl WasmSdk {
 
     /// Broadcasts a state transition and waits for the result.
     ///
-    /// A merged batch needs a verified success receipt in addition to its snapshot.
-    /// After ExecutionNotProved, check the original transaction before resubmitting.
+    /// A transition whose proof only authenticates the affected state (a merged batch, a
+    /// balance transfer, an identity create from protocol version 16, among others) needs a
+    /// verified success receipt in addition to its proof. After ExecutionNotProved, check the
+    /// original transaction before resubmitting.
     ///
     /// @param stateTransition - The state transition to broadcast
     /// @param settings - Optional put settings (retries, timeout, waitTimeoutMs)

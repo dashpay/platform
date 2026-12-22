@@ -27,6 +27,8 @@ use crate::wallet::PlatformWallet;
 pub enum OperationKind {
     /// A top-up of an identity from Platform addresses.
     IdentityTopUpFromAddresses(AddressTopUp),
+    /// A withdrawal of an identity's credits to a Core address.
+    IdentityCreditWithdrawal(IdentityWithdrawal),
     /// A scripted kind for the tests of the engine and of its stores.
     #[cfg(any(test, feature = "test-utils"))]
     Probe(Probe),
@@ -47,6 +49,7 @@ pub struct Probe {
 #[cfg(any(test, feature = "test-utils"))]
 const KIND_PROBE: u16 = 0;
 const KIND_IDENTITY_TOP_UP_FROM_ADDRESSES: u16 = 1;
+const KIND_IDENTITY_CREDIT_WITHDRAWAL: u16 = 2;
 
 /// What a top-up of an identity from Platform addresses was signed over:
 /// what tells its own outcome from another transition's.
@@ -100,6 +103,36 @@ impl AddressTopUp {
             identity_id: Identifier::from(*identity_id),
             balance_before: Credits::from_le_bytes(*balance_before),
             submitted,
+        })
+    }
+}
+
+/// A withdrawal of an identity's credits to a Core address.
+///
+/// Only the identity is kept here. What tells the withdrawal's own outcome
+/// from another transition's (the nonce, the output script, the amount and
+/// the Core fee rate) is read from the signed bytes the record stores, so the
+/// record cannot disagree with what was signed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IdentityWithdrawal {
+    /// The identity the credits are withdrawn from.
+    pub identity_id: Identifier,
+}
+
+impl IdentityWithdrawal {
+    /// The stored payload: version 1, then the identity.
+    fn payload(&self) -> Vec<u8> {
+        let mut payload = vec![1];
+        payload.extend_from_slice(self.identity_id.as_slice());
+        payload
+    }
+
+    fn decode(payload: &[u8]) -> Option<Self> {
+        let (&1, identity_id) = payload.split_first()? else {
+            return None;
+        };
+        Some(Self {
+            identity_id: Identifier::from(<[u8; 32]>::try_from(identity_id).ok()?),
         })
     }
 }
@@ -213,6 +246,7 @@ impl OperationKind {
     pub fn tag(&self) -> u16 {
         match self {
             OperationKind::IdentityTopUpFromAddresses(_) => KIND_IDENTITY_TOP_UP_FROM_ADDRESSES,
+            OperationKind::IdentityCreditWithdrawal(_) => KIND_IDENTITY_CREDIT_WITHDRAWAL,
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(_) => KIND_PROBE,
         }
@@ -222,6 +256,7 @@ impl OperationKind {
     pub fn payload(&self) -> Vec<u8> {
         match self {
             OperationKind::IdentityTopUpFromAddresses(top_up) => top_up.payload(),
+            OperationKind::IdentityCreditWithdrawal(withdrawal) => withdrawal.payload(),
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(probe) => {
                 let (attribution, height) = match probe.attribution {
@@ -242,6 +277,9 @@ impl OperationKind {
         match tag {
             KIND_IDENTITY_TOP_UP_FROM_ADDRESSES => {
                 AddressTopUp::decode(payload).map(OperationKind::IdentityTopUpFromAddresses)
+            }
+            KIND_IDENTITY_CREDIT_WITHDRAWAL => {
+                IdentityWithdrawal::decode(payload).map(OperationKind::IdentityCreditWithdrawal)
             }
             #[cfg(any(test, feature = "test-utils"))]
             KIND_PROBE => {
@@ -267,7 +305,7 @@ impl OperationKind {
     pub(crate) async fn attribute(
         &self,
         context: HandlerContext<'_>,
-        _record: &PendingOperation,
+        record: &PendingOperation,
         evidence: Evidence<'_>,
     ) -> Result<Attribution, PlatformWalletError> {
         match self {
@@ -275,6 +313,12 @@ impl OperationKind {
                 context
                     .wallet
                     .attribute_address_top_up(top_up, evidence)
+                    .await
+            }
+            OperationKind::IdentityCreditWithdrawal(withdrawal) => {
+                context
+                    .wallet
+                    .attribute_identity_withdrawal(withdrawal, record, evidence)
                     .await
             }
             #[cfg(any(test, feature = "test-utils"))]
@@ -300,6 +344,12 @@ impl OperationKind {
                 context
                     .wallet
                     .apply_address_top_up_outcome(top_up, outcome, lifecycle)
+                    .await
+            }
+            OperationKind::IdentityCreditWithdrawal(withdrawal) => {
+                context
+                    .wallet
+                    .apply_identity_withdrawal_outcome(withdrawal, outcome, lifecycle)
                     .await
             }
             #[cfg(any(test, feature = "test-utils"))]

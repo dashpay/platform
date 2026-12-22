@@ -77,6 +77,8 @@ pub unsafe fn convert_put_settings(put_settings: *const DashSDKPutSettings) -> O
             user_fee_increase,
             state_transition_creation_options,
             wait_timeout,
+            // The default: from protocol version 16 a wait asks for the state before the block
+            prove_state_before_block: None,
         })
     }
 }

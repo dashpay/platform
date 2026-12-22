@@ -510,6 +510,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::InvitationClaimedByThisWallet { .. }
         | E::InvitationAlreadyClaimed { .. }
         | E::InvitationKeysAlreadyRegistered { .. }
+        | E::InvitationVoucherTooSmall { .. }
         | E::InvitationNotReady(..)
         | E::Persistence(..)
         | E::ContactRequestNotFound(..)

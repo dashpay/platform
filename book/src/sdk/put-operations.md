@@ -236,8 +236,15 @@ path matters as much as the transaction path: being in a block does not mean a
 transition executed, and the path proves the code. A node sends the state
 before the block only beside the receipt.
 
-The SDK's own waits do not ask for the state before the block and do not return
-it. A caller that does ask reads the answer with
+From protocol version 16 every SDK wait is a version 1 wait that asks for the
+state before the block, unless `PutSettings::prove_state_before_block` is
+`Some(false)`, and returns it as `StateTransitionWaitResult::state_before_block`.
+Below protocol version 16 the SDK waits with version 0 and does not ask. An
+answer without the state before the block is an ordinary one
+(`StateBeforeBlockVerification::NotInResponse`): the wait reached the node after
+the transition's block was finalized, or the node could not build the receipt.
+
+The answer is read with
 `drive_proof_verifier::verify_state_transition_result_around_block`, which
 verifies the signature of each state proof and the receipt, and requires:
 
@@ -246,11 +253,14 @@ verifies the signature of each state proof and the receipt, and requires:
   state before is signed under;
 - a receipt whenever the answer carries the state before the block.
 
-What an SDK wait does check, on every answer, is the receipt against the bytes
-it submitted, that a state proof of the receipt's own height is signed under the
-receipt's block id, and that an answer carrying the state before the block
-carries a receipt of the block between the two proofs. It refuses the answer
-otherwise.
+An SDK wait first checks the receipt against the exact bytes it submitted, that
+a state proof of the receipt's own height is signed under the receipt's block
+id, and that an answer carrying the state before the block carries a receipt of
+the block between the two proofs (`verify_wait_inclusion`). It refuses the
+answer otherwise. For a split-form transition those bytes are not the legacy
+form the state proofs are read with, so the SDK then reads the state proofs with
+`verify_state_transition_result_around_verified_inclusion`, which takes the
+receipt it verified instead of verifying it again and keeps the other rules.
 
 The signature authenticates the state root, protocol version, height, time and
 core-chain-locked height through the state ID, and the vote's chain ID, height,

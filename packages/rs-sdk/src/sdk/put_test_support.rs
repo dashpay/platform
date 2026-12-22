@@ -1,5 +1,6 @@
 //! In-memory transport fixtures for the real public combined put methods.
 use super::{SdkBuilder, SdkInstance};
+use crate::platform::transition::broadcast::default_wait_request;
 use crate::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::{Error, Sdk};
@@ -120,9 +121,7 @@ impl PutFixture {
         self.sdk = Self::new().await.sdk;
         self.signer.0.store(0, Ordering::SeqCst);
         let broadcast = transition.broadcast_request_for_state_transition().unwrap();
-        let wait = transition
-            .wait_for_state_transition_result_request()
-            .unwrap();
+        let wait = default_wait_request(transition.transaction_id().unwrap(), self.sdk.version());
         let SdkInstance::Mock { dapi, .. } = &self.sdk.inner else {
             unreachable!()
         };

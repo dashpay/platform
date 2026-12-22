@@ -126,6 +126,76 @@ unsafe fn invitation_minimum_duffs_inner(
     }
 }
 
+/// Whether an invitation holding `amount_duffs` (from
+/// [`platform_wallet_invitation_claim_status_for_identity`]) looks large enough to claim now, for
+/// a screen to warn before the claim. Advice only: `out_estimated_duffs` errs high, so a claim
+/// with `out_may_be_too_small` set may still succeed, and a host must not refuse it or drop the
+/// link. Platform decides, and its refusal (`ErrorInvitationVoucherTooSmall`) does not consume
+/// the voucher. Forwards to `IdentityWallet::invitation_amount_check_now`. The network is asked
+/// for its protocol version, so call it off the main thread. Both outputs are written only on
+/// success.
+///
+/// Errors: those of [`platform_wallet_invitation_minimum_duffs`].
+///
+/// # Safety
+/// `out_estimated_duffs` and `out_may_be_too_small` must be valid for writes.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_invitation_amount_check(
+    wallet_handle: Handle,
+    amount_duffs: u64,
+    out_estimated_duffs: *mut u64,
+    out_may_be_too_small: *mut bool,
+) -> PlatformWalletFFIResult {
+    catch_panic_to_code(
+        "platform_wallet_invitation_amount_check",
+        PlatformWalletFFIResultCode::ErrorWalletOperation,
+        None,
+        "Nothing was paid; ask again.",
+        || unsafe {
+            invitation_amount_check_inner(
+                wallet_handle,
+                amount_duffs,
+                out_estimated_duffs,
+                out_may_be_too_small,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_invitation_amount_check`] without its panic guard.
+///
+/// # Safety
+/// As [`platform_wallet_invitation_amount_check`].
+unsafe fn invitation_amount_check_inner(
+    wallet_handle: Handle,
+    amount_duffs: u64,
+    out_estimated_duffs: *mut u64,
+    out_may_be_too_small: *mut bool,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_estimated_duffs);
+    check_ptr!(out_may_be_too_small);
+    if let Err(result) = ensure_not_on_runtime("invitation amount check") {
+        return result;
+    }
+    let (_, identity_wallet) = match identity_wallet_of(wallet_handle) {
+        Ok(found) => found,
+        Err(result) => return result,
+    };
+    let checked = block_on_worker(async move {
+        identity_wallet
+            .invitation_amount_check_now(amount_duffs)
+            .await
+    });
+    match checked {
+        Ok(check) => {
+            *out_estimated_duffs = check.estimated_duffs;
+            *out_may_be_too_small = check.may_be_too_small;
+            PlatformWalletFFIResult::ok()
+        }
+        Err(error) => error.into(),
+    }
+}
+
 /// Create a DashPay invitation: fund a one-time asset-lock voucher at the
 /// DIP-13 invitation path and return a shareable `dashpay://invite` link.
 ///
@@ -387,6 +457,8 @@ fn voucher_handoff_failure(
 /// was refused (stale islock, input cap, or a size verdict that may be a
 /// node's) and no ChainLock fallback could be built yet: the claim may have
 /// been sent, so check the invitation's identity before claiming again.
+/// `ErrorInvitationVoucherTooSmall` is Platform's refusal of a voucher that does
+/// not pay for the new identity: this attempt did not consume it.
 ///
 /// On success writes the new identity id to `*out_identity_id` and a handle into
 /// `MANAGED_IDENTITY_STORAGE` to `*out_identity_handle` (release via
@@ -898,6 +970,9 @@ mod tests {
     use super::*;
     use dashcore::ecdsa::EcdsaSecretKey;
     use dashcore::{Network, PrivateKey};
+    use dpp::version::PlatformVersion;
+    use platform_wallet::test_support::{test_platform_wallet_manager_on, NoopTestPersister};
+    use std::sync::Arc;
 
     // Marshalling-boundary coverage. The invitation codec and claim semantics
     // are pinned library-side in `dash_sdk::platform::dashpay`'s invitation
@@ -1400,6 +1475,59 @@ mod tests {
         let result =
             unsafe { platform_wallet_invitation_minimum_duffs(Handle::MAX, std::ptr::null_mut()) };
         assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+    }
+
+    /// The check warns about a voucher below the estimate at the network's own version, and only
+    /// warns: the call succeeds. A network still at version 15 has nothing to warn about.
+    #[test]
+    fn should_warn_about_a_voucher_that_may_be_too_small() {
+        let latest = PlatformVersion::latest().protocol_version;
+        for (version, amount, expected) in [(15, 300_000, false), (latest, 480_000, true)] {
+            let sdk = dash_sdk::SdkBuilder::new_mock()
+                .with_network(Network::Testnet)
+                .build()
+                .expect("a mock SDK");
+            sdk.mock_verified_protocol_version(version)
+                .expect("a mock SDK takes a verified version");
+            let (_manager, wallet) = runtime().block_on(async {
+                let (manager, wallet_id) =
+                    test_platform_wallet_manager_on(sdk, Arc::new(NoopTestPersister)).await;
+                let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+                (manager, wallet)
+            });
+            let handle = PLATFORM_WALLET_STORAGE.insert(wallet);
+            let (mut estimated, mut too_small) = (0u64, !expected);
+            let result = unsafe {
+                platform_wallet_invitation_amount_check(
+                    handle,
+                    amount,
+                    &mut estimated,
+                    &mut too_small,
+                )
+            };
+            PLATFORM_WALLET_STORAGE.remove(handle);
+            assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+            assert_eq!(too_small, expected, "network at version {version}");
+            assert_eq!(estimated > amount, expected);
+        }
+
+        // A failed call writes neither output.
+        let (mut estimated, mut too_small) = (7u64, true);
+        let result = unsafe {
+            platform_wallet_invitation_amount_check(Handle::MAX, 1, &mut estimated, &mut too_small)
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::NotFound);
+        assert_eq!((estimated, too_small), (7, true));
+        let result = unsafe {
+            platform_wallet_invitation_amount_check(
+                Handle::MAX,
+                1,
+                &mut estimated,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+        assert_eq!(estimated, 7);
     }
 
     /// The amount-bound getters hand back the library constants verbatim. This

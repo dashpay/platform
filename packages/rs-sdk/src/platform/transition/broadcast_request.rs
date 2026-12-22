@@ -279,34 +279,45 @@ impl<'a> TransitionSubmission<'a> {
         self.id
     }
 
-    pub(super) fn wait_request_v1(&self) -> WaitForStateTransitionResultRequest {
-        WaitForStateTransitionResultRequest {
-            version: Some(Version::V1(WaitForStateTransitionResultRequestV1 {
-                state_transition_hash: self.id.to_vec(),
-                prove: true,
-                request_user_balance: false,
-                prove_state_before_block: false,
-            })),
-        }
-    }
-
-    pub(super) fn wait_request(&self) -> WaitForStateTransitionResultRequest {
-        wait_request(self.id)
+    /// The version 1 wait, which a node serves from protocol version 16 for every kind of
+    /// state transition, with the receipt of the transaction's inclusion. With
+    /// `prove_state_before_block` it also asks for the proof of the transition's keys at the
+    /// block before the one that executed it.
+    pub(super) fn wait_request_v1(
+        &self,
+        prove_state_before_block: bool,
+    ) -> WaitForStateTransitionResultRequest {
+        wait_request_v1(self.id, prove_state_before_block)
     }
 }
 
-fn wait_request(id: [u8; 32]) -> WaitForStateTransitionResultRequest {
+/// The version 1 wait for the transaction `id` names.
+pub(super) fn wait_request_v1(
+    id: [u8; 32],
+    prove_state_before_block: bool,
+) -> WaitForStateTransitionResultRequest {
+    WaitForStateTransitionResultRequest {
+        version: Some(Version::V1(WaitForStateTransitionResultRequestV1 {
+            state_transition_hash: id.to_vec(),
+            prove: true,
+            request_user_balance: false,
+            prove_state_before_block,
+        })),
+    }
+}
+
+/// The version 0 wait for the transaction `id` names.
+pub(super) fn wait_request(id: [u8; 32]) -> WaitForStateTransitionResultRequest {
     WaitForStateTransitionResultRequest {
         version: Some(Version::V0(WaitForStateTransitionResultRequestV0 {
             state_transition_hash: id.to_vec(),
             prove: true,
             // A proof of an owned, fee-paying transition carries the owner's balance itself.
             request_user_balance: false,
-            // The SDK does not ask for the state before the block on a version 0 wait. A
-            // node sends that state only beside the receipt that proves the transition is
-            // in the block, and `wait_with_verifier` refuses an answer that carries the
-            // state without the receipt. An answer with neither is an ordinary one: the node
-            // made no pair, or could not build the receipt.
+            // The SDK waits with version 0 only below protocol version 16, where no node
+            // proves the state before a block, so it does not ask for it. A node sends that
+            // state only beside the receipt that proves the transition is in the block, and
+            // `wait_with_verifier` refuses an answer that carries the state without the receipt.
             prove_state_before_block: false,
         })),
     }

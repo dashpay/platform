@@ -434,5 +434,5 @@ private fun clearClipboardIfLabelMatches(context: Context, label: String): Boole
  * help copy — [java.math.BigDecimal]-backed like [parseDashToDuffs], so it
  * is exact and locale-independent (the amount field parses "." input).
  */
-private fun bareDash(duffs: Long): String =
+internal fun bareDash(duffs: Long): String =
     java.math.BigDecimal(duffs).movePointLeft(8).stripTrailingZeros().toPlainString()

@@ -5,7 +5,10 @@
 //! The state proofs themselves are read by the proof verifier, which these tests stand in
 //! for: what is under test is what the wait accepts before it reads them.
 
-use super::{StateTransitionWaitResult, TransitionSubmission, WaitPolicy};
+use super::{
+    StateBeforeBlockVerification, StateTransitionResultAroundBlock, StateTransitionWaitResult,
+    TransitionSubmission, WaitPolicy,
+};
 use crate::platform::transition::put_settings::PutSettings;
 use crate::{Error, Sdk, SdkBuilder};
 use dapi_grpc::platform::v0::get_owner_transactions_in_block_response::GetOwnerTransactionsInBlockResponseV0;
@@ -135,7 +138,8 @@ async fn wait_answered_with(
     wait_of_version_answered_with(true, wait.into()).await
 }
 
-/// The same answer as a version 0 wait gets it.
+/// The same answer as a version 0 wait gets it, which the SDK sends only below protocol
+/// version 16.
 fn as_version_0(
     wait: WaitForStateTransitionResultResponseV1,
 ) -> WaitForStateTransitionResultResponse {
@@ -158,11 +162,22 @@ async fn wait_of_version_answered_with(
     let sdk = sdk();
     let transition = transfer();
     let submission = TransitionSubmission::for_legacy_wait(&transition).unwrap();
-    let request = if v1 {
-        submission.wait_request_v1()
-    } else {
-        submission.wait_request()
+    // One attempt, so that a refused answer ends the wait instead of moving to another node
+    let settings = PutSettings {
+        request_settings: RequestSettings {
+            retries: Some(0),
+            ..Default::default()
+        },
+        ..Default::default()
     };
+    // From protocol version 16 every wait is a version 1 wait that asks for the state before
+    // the block; below it, a version 0 wait
+    let policy = if v1 {
+        WaitPolicy::new(AffectedState, PlatformVersion::latest())
+    } else {
+        WaitPolicy::new(AffectedState, PlatformVersion::get(15).unwrap())
+    };
+    let request = policy.wait_request(&submission, Some(&settings));
     sdk.mock_dapi()
         .lock()
         .await
@@ -175,32 +190,30 @@ async fn wait_of_version_answered_with(
             }),
         )
         .unwrap();
-    // One attempt, so that a refused answer ends the wait instead of moving to another node
-    let settings = PutSettings {
-        request_settings: RequestSettings {
-            retries: Some(0),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
 
     let read_state_proofs = AtomicBool::new(false);
     let result = submission
         .wait_with_verifier::<_, _, Error>(
             &sdk,
             Some(settings),
-            WaitPolicy::new(AffectedState, v1, PlatformVersion::latest()),
-            |_request, response| {
+            policy,
+            |_request, response, inclusion, _arrival| {
                 read_state_proofs.store(true, Ordering::SeqCst);
                 async move {
-                    // The receipt was verified on its own, before the state proofs are read
+                    // The answer as it arrived, beside the receipt verified once before the
+                    // state proofs are read
                     let (receipt, metadata) = match response.version {
                         Some(WaitVersion::V0(wait)) => (wait.transaction_receipt, wait.metadata),
                         Some(WaitVersion::V1(wait)) => (wait.transaction_receipt, wait.metadata),
                         None => panic!("expected a versioned answer"),
                     };
-                    assert!(receipt.is_none());
-                    Ok((transfer_outcome(), metadata.unwrap()))
+                    assert_eq!(receipt.is_some(), inclusion.is_some());
+                    Ok(StateTransitionResultAroundBlock {
+                        outcome: transfer_outcome(),
+                        metadata: metadata.unwrap(),
+                        state_before_block: StateBeforeBlockVerification::NotInResponse,
+                        receipt: inclusion,
+                    })
                 }
             },
         )

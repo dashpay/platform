@@ -94,11 +94,12 @@ pub use wallet::identity::network::{
     MASTER_KEY_INDEX, PLATFORM_SIGNING_KEY_TYPES, WALLET_SIGNING_KEY_TYPES,
 };
 pub use wallet::identity::network::{
-    classical_new_identity_keys, invitation_minimum_duffs, key_exchange_key,
-    key_exchange_signing_key, new_identity_funding_minimum, new_identity_funding_minimum_now,
-    new_identity_keys, new_identity_keys_now, new_identity_takes_classical_dashpay_keys,
-    IdentityKeySeedResolver, KeyExchangeKeySlot, NewIdentityKey, NewIdentityKeys,
-    PersistedNewIdentityKey, CLASSICAL_NEW_IDENTITY_KEY_COUNT,
+    classical_new_identity_keys, invitation_amount_check, invitation_minimum_duffs,
+    key_exchange_key, key_exchange_signing_key, new_identity_funding_minimum,
+    new_identity_funding_minimum_now, new_identity_keys, new_identity_keys_now,
+    new_identity_takes_classical_dashpay_keys, IdentityKeySeedResolver, InvitationAmountCheck,
+    KeyExchangeKeySlot, NewIdentityKey, NewIdentityKeys, PersistedNewIdentityKey,
+    CLASSICAL_NEW_IDENTITY_KEY_COUNT,
 };
 pub use wallet::identity::network::{
     private_document_create_fee, private_document_create_fee_for,
