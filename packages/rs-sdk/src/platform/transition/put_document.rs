@@ -290,8 +290,8 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
 }
 
 /// Whether a put of `document` is a replace: it carries a revision other than the initial
-/// revision.
-fn is_replacement(document: &Document) -> bool {
+/// revision. One that carries none is put as a create.
+pub fn is_replacement(document: &Document) -> bool {
     document
         .revision()
         .is_some_and(|revision| revision != INITIAL_REVISION)

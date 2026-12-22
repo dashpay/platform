@@ -441,10 +441,11 @@ impl DocumentPermissionErrorCodeWasm {
 
 /// Why a document type's `permissions` refuse an action.
 ///
-/// `FieldsNotGranted`: no rule granting the action covers every top-level property the create
-/// sets or the replace changes, so no rule could permit it, whoever signs. Change what is
-/// written. `NotPermitted`: rules cover it, but none names the signer as a subject it holds
-/// with a `when` that holds. Another identity, or another state, could permit it.
+/// `FieldsNotGranted`: rules grant the action, but none of them covers every top-level property
+/// the create sets or the replace changes, so no rule could permit it, whoever signs.
+/// `NotPermitted`: no rule grants the action at all, or none that covers what is written names
+/// the signer as a subject it holds with a `when` that holds. Only the type's rules
+/// (`DataContract.documentTypePermissions`) tell whether another signer could do it.
 #[wasm_bindgen(js_name = "DocumentActionRefusal")]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum DocumentActionRefusalWasm {

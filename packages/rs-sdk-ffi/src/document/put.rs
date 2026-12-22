@@ -1,11 +1,12 @@
 //! Document put-to-platform operations
 
-use dash_sdk::dpp::document::{Document, DocumentV0Getters};
+use dash_sdk::dpp::document::Document;
 use dash_sdk::dpp::platform_value::string_encoding::Encoding;
 use dash_sdk::dpp::prelude::{Identifier, UserFeeIncrease};
 use dash_sdk::platform::documents::transitions::{
     DocumentCreateTransitionBuilder, DocumentReplaceTransitionBuilder,
 };
+use dash_sdk::platform::transition::put_document::is_replacement;
 use dash_sdk::platform::IdentityPublicKey;
 use std::ffi::CStr;
 use std::os::raw::c_char;
@@ -95,7 +96,7 @@ pub unsafe extern "C" fn dash_sdk_document_put_to_platform(
         };
 
         // Use the new DocumentCreateTransitionBuilder or DocumentReplaceTransitionBuilder
-        let state_transition = if document.revision().unwrap_or(0) == 1 {
+        let state_transition = if !is_replacement(document) {
             // Create transition for new documents
             let mut builder = DocumentCreateTransitionBuilder::new(
                 data_contract.clone(),
@@ -248,7 +249,7 @@ pub unsafe extern "C" fn dash_sdk_document_put_to_platform_and_wait(
         };
 
         // Use the new builder pattern and SDK methods
-        let confirmed_document = if document.revision().unwrap_or(1) == 1 {
+        let confirmed_document = if !is_replacement(document) {
             // Create transition for new documents
             let mut builder = DocumentCreateTransitionBuilder::new(
                 data_contract.clone(),
@@ -343,7 +344,7 @@ mod tests {
     use crate::DashSDKErrorCode;
 
     use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
-    use dash_sdk::dpp::document::{Document, DocumentV0};
+    use dash_sdk::dpp::document::{Document, DocumentV0, DocumentV0Getters, DocumentV0Setters};
     use dash_sdk::dpp::platform_value::Value;
     use dash_sdk::dpp::prelude::{Identifier, Revision};
 
@@ -699,20 +700,23 @@ mod tests {
         destroy_mock_sdk_handle(sdk_handle);
     }
 
-    /// A document put at its first revision is a create, which only its owner signs. The mock
-    /// SDK holds no nonce, so a put reading one first would fail with the mock's error instead.
+    /// A document put at its first revision, or with none, is a create, which only its owner
+    /// signs. The mock SDK holds no nonce, so a put reading one first would fail with the mock's
+    /// error instead.
     #[test]
     fn should_refuse_to_put_a_first_revision_signed_by_another_identity() {
         let contract = create_mock_data_contract();
         let contract_id = CString::new(contract.id().to_string(Encoding::Base58)).unwrap();
         let sdk_handle = create_mock_sdk_handle_with_current_contracts(vec![*contract]);
-        let document = create_mock_document_with_revision(1);
+        let first_revision = create_mock_document_with_revision(1);
+        let mut no_revision = first_revision.clone();
+        no_revision.set_revision(None);
         let document_type_name = CString::new("testDoc").unwrap();
         let entropy = create_valid_entropy();
         let public_key = create_mock_identity_public_key();
         let signer = create_mock_signer();
         let other_identity = [9u8; 32];
-        assert_ne!(document.owner_id(), Identifier::new(other_identity));
+        assert_ne!(first_revision.owner_id(), Identifier::new(other_identity));
         let creation_options = DashSDKStateTransitionCreationOptions {
             allow_signing_with_any_security_level: false,
             allow_signing_with_any_purpose: false,
@@ -723,36 +727,38 @@ mod tests {
             signer_identity_id: other_identity.as_ptr(),
         };
 
-        let messages = [
-            dash_sdk_document_put_to_platform,
-            dash_sdk_document_put_to_platform_and_wait,
-        ]
-        .map(|put| unsafe {
-            let result = put(
-                sdk_handle,
-                ptr::from_ref(document.as_ref()).cast(),
-                contract_id.as_ptr(),
-                document_type_name.as_ptr(),
-                &entropy,
-                ptr::from_ref(public_key.as_ref()).cast(),
-                ptr::from_ref(signer.as_ref()).cast(),
-                ptr::null(),
-                ptr::null(),
-                &creation_options,
-            );
-            assert!(!result.error.is_null());
-            let message = CStr::from_ptr((*result.error).message)
-                .to_string_lossy()
-                .into_owned();
-            crate::dash_sdk_error_free(result.error);
-            message
-        });
+        let mut messages = Vec::new();
+        for document in [&first_revision, &no_revision] {
+            for put in [
+                dash_sdk_document_put_to_platform,
+                dash_sdk_document_put_to_platform_and_wait,
+            ] {
+                unsafe {
+                    let result = put(
+                        sdk_handle,
+                        ptr::from_ref(document.as_ref()).cast(),
+                        contract_id.as_ptr(),
+                        document_type_name.as_ptr(),
+                        &entropy,
+                        ptr::from_ref(public_key.as_ref()).cast(),
+                        ptr::from_ref(signer.as_ref()).cast(),
+                        ptr::null(),
+                        ptr::null(),
+                        &creation_options,
+                    );
+                    assert!(!result.error.is_null());
+                    let message = CStr::from_ptr((*result.error).message);
+                    messages.push((document.revision(), message.to_string_lossy().into_owned()));
+                    crate::dash_sdk_error_free(result.error);
+                }
+            }
+        }
         destroy_mock_sdk_handle(sdk_handle);
 
-        for message in messages {
+        for (revision, message) in messages {
             assert!(
                 message.contains("a create is signed by the document's owner"),
-                "{message}"
+                "revision {revision:?}: {message}"
             );
         }
     }

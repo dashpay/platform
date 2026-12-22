@@ -300,6 +300,30 @@ async fn should_refuse_a_create_naming_another_signer_before_reserving_a_nonce()
                 .sign(&sdk, &key, &signer, version)
                 .await,
         ),
+        // These setters give the builder options of its own, which name no signer
+        (
+            "create builder with settings and a fee agreement",
+            builder()
+                .with_settings(settings)
+                .with_action_fee_agreement(
+                    DocumentActionFeeAgreementV0 {
+                        owner: 1,
+                        moderators: 0,
+                        fee_multiplier: None,
+                    }
+                    .into(),
+                )
+                .sign(&sdk, &key, &signer, version)
+                .await,
+        ),
+        (
+            "create builder with settings and a contest fund",
+            builder()
+                .with_contest_fund(1)
+                .with_settings(settings)
+                .sign(&sdk, &key, &signer, version)
+                .await,
+        ),
     ];
     for (built, transition) in refused {
         assert!(

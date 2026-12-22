@@ -25,7 +25,6 @@ use crate::data_contract::document_type::accessors::{
     DocumentTypeV0Getters, DocumentTypeV2Getters,
 };
 use crate::data_contract::document_type::methods::versioned_methods::DocumentTypeV0MethodsVersioned;
-use crate::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use crate::data_contract::document_type::property_constraints::{
     DocumentSystemValues, SystemChange,
 };
@@ -1166,10 +1165,7 @@ pub trait DocumentTypeV0Methods: DocumentTypeV0Getters + DocumentTypeV0MethodsVe
         }
     }
 
-    fn max_size(&self, platform_version: &PlatformVersion) -> Result<u16, ProtocolError>
-    where
-        Self: DocumentTypePermissionsGetters,
-    {
+    fn max_size(&self, platform_version: &PlatformVersion) -> Result<u16, ProtocolError> {
         match platform_version
             .dpp
             .contract_versions
@@ -1187,10 +1183,7 @@ pub trait DocumentTypeV0Methods: DocumentTypeV0Getters + DocumentTypeV0MethodsVe
         }
     }
 
-    fn estimated_size(&self, platform_version: &PlatformVersion) -> Result<u16, ProtocolError>
-    where
-        Self: DocumentTypePermissionsGetters,
-    {
+    fn estimated_size(&self, platform_version: &PlatformVersion) -> Result<u16, ProtocolError> {
         match platform_version
             .dpp
             .contract_versions
@@ -1598,6 +1591,7 @@ pub trait DocumentTypeV0Methods: DocumentTypeV0Getters + DocumentTypeV0MethodsVe
 mod tests {
     use super::*;
     use crate::data_contract::config::DataContractConfig;
+    use crate::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
     use crate::data_contract::document_type::{
         DocumentType, CONTRACT_VERSION_STAMP_MAX_SIZE, EDITOR_ID_SIZE, MAX_BASE58_INDEX_KEY_LENGTH,
         MAX_INDEX_SIZE,

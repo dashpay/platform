@@ -94,6 +94,12 @@ impl WasmSdkError {
     /// Preserve the typed cause while identifying the phase of a combined call.
     pub(crate) fn broadcast_and_wait(error: SdkError) -> Self {
         let witnesses_forbidden = error.is_witnesses_forbidden();
+        // Read before the cause is unwrapped: an unconfirmed result carries no verdict
+        // (`SdkError::consensus_error`), whatever its last node reported
+        let document_action_not_permitted = error
+            .consensus_error()
+            .and_then(DocumentActionNotPermittedWasm::of)
+            .map(Box::new);
         let cause = match error {
             SdkError::StateTransitionResultUnconfirmed(cause) => *cause,
             error @ SdkError::StateTransitionBroadcastError(_) => error,
@@ -105,6 +111,7 @@ impl WasmSdkError {
         );
         error.is_retriable = false;
         error.witnesses_forbidden = witnesses_forbidden;
+        error.document_action_not_permitted = document_action_not_permitted;
         error
     }
 
@@ -569,9 +576,9 @@ impl WasmSdkError {
 
     /// What a permissions refusal says (code 40156,
     /// `DocumentPermissionErrorCode.DocumentActionNotPermitted`): the action, the document, the
-    /// identity that signed and the reason. `undefined` for any other error, one whose `code` is
-    /// -1 because its result stayed unconfirmed included, and for a refusal the node reported by
-    /// its code alone.
+    /// identity that signed and the reason. `undefined` for any other error, for a refusal the
+    /// node reported by its code alone, and while the result is unconfirmed: the transition may
+    /// still have executed, whatever a node reported.
     #[wasm_bindgen(getter = "documentActionNotPermitted")]
     pub fn document_action_not_permitted(&self) -> Option<DocumentActionNotPermittedWasm> {
         self.document_action_not_permitted.as_deref().cloned()
@@ -946,10 +953,18 @@ mod tests {
             assert_eq!(Identifier::from(refused.actor_id()), actor_id);
         }
 
-        // The node gave the code without the error, and another refusal
+        let settled = WasmSdkError::broadcast_and_wait(reported(Some(refusal())));
+        assert!(settled.document_action_not_permitted().is_some());
+
+        // The node gave the code without the error, another refusal, and a refusal of a
+        // transition an earlier node may have taken
+        let unconfirmed =
+            || SdkError::StateTransitionResultUnconfirmed(Box::new(reported(Some(refusal()))));
         for error in [
             WasmSdkError::from(reported(None)),
             WasmSdkError::from(refused_by_platform(&contract_user_banned())),
+            WasmSdkError::from(unconfirmed()),
+            WasmSdkError::broadcast_and_wait(unconfirmed()),
         ] {
             assert_eq!(error.document_action_not_permitted(), None);
         }

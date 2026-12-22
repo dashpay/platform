@@ -208,15 +208,18 @@ impl DocumentCreateTransitionBuilder {
             .document_type_for_name(&self.document_type_name)
             .map_err(|e| Error::Protocol(e.into()))?;
 
-        // The signer the other document builders would sign as: the options set on the builder,
-        // or those of the settings
-        let owner_id = self
-            .state_transition_creation_options
-            .or(self
-                .settings
-                .and_then(|settings| settings.state_transition_creation_options))
-            .unwrap_or_default()
-            .create_batch_owner_id(self.document.owner_id())?;
+        // Each is asked: the fee agreement and contest fund setters keep what they are given in
+        // options of the builder's own, which name no signer, beside settings that may
+        let owner_id = self.document.owner_id();
+        let settings_options = self
+            .settings
+            .and_then(|settings| settings.state_transition_creation_options);
+        for options in [self.state_transition_creation_options, settings_options]
+            .into_iter()
+            .flatten()
+        {
+            options.create_batch_owner_id(owner_id)?;
+        }
 
         // A contested create states the most it pays to join its contest
         let state_transition_creation_options = with_contest_fund_to_join(

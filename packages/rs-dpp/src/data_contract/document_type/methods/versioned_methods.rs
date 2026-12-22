@@ -48,7 +48,9 @@ use platform_version::version::PlatformVersion;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-pub trait DocumentTypeV0MethodsVersioned: DocumentTypeV0Getters + DocumentTypeBasicMethods {
+pub trait DocumentTypeV0MethodsVersioned:
+    DocumentTypeV0Getters + DocumentTypeBasicMethods + DocumentTypePermissionsGetters
+{
     fn create_document_from_data_v0(
         &self,
         data: Value,
@@ -672,10 +674,7 @@ pub trait DocumentTypeV0MethodsVersioned: DocumentTypeV0Getters + DocumentTypeBa
     ///
     /// A type with permissions also counts the `$editorId` of a revision an
     /// identity other than the owner wrote ([`Self::editor_id_size`]).
-    fn estimated_size_v1(&self, platform_version: &PlatformVersion) -> Result<u16, ProtocolError>
-    where
-        Self: DocumentTypePermissionsGetters,
-    {
+    fn estimated_size_v1(&self, platform_version: &PlatformVersion) -> Result<u16, ProtocolError> {
         let mut total_size = 0u16;
 
         for document_property in self.flattened_properties().values() {
@@ -698,10 +697,7 @@ pub trait DocumentTypeV0MethodsVersioned: DocumentTypeV0Getters + DocumentTypeBa
     /// Inert at protocol versions 14 and 15, which also select the generations 1 that add it:
     /// the parsers they select give no document type permissions, so it is zero for every type
     /// there.
-    fn editor_id_size(&self) -> u16
-    where
-        Self: DocumentTypePermissionsGetters,
-    {
+    fn editor_id_size(&self) -> u16 {
         if self.permissions().is_some() {
             EDITOR_ID_SIZE
         } else {
@@ -739,10 +735,7 @@ pub trait DocumentTypeV0MethodsVersioned: DocumentTypeV0Getters + DocumentTypeBa
     ///
     /// A type with permissions also counts the `$editorId` of a revision an
     /// identity other than the owner wrote ([`Self::editor_id_size`]).
-    fn max_size_v1(&self, platform_version: &PlatformVersion) -> Result<u16, ProtocolError>
-    where
-        Self: DocumentTypePermissionsGetters,
-    {
+    fn max_size_v1(&self, platform_version: &PlatformVersion) -> Result<u16, ProtocolError> {
         let mut total_size = 0u16;
 
         for document_property in self.flattened_properties().values() {
