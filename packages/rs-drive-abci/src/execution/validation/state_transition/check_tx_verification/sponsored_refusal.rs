@@ -113,19 +113,24 @@ impl CheckTxExecutionEvent<'_> {
         let (
             Some(unreserved_reads),
             StateTransition::Batch(batch),
-            ExecutionEvent::Paid {
-                identity,
-                signing_key_limits,
-                ..
-            },
+            ExecutionEvent::Paid { identity, .. },
         ) = (self.unreserved_reads, state_transition, &self.event)
         else {
             return Ok(SimpleConsensusValidationResult::new());
         };
         let mut unreserved_reads = FeeResult::new_from_processing_fee(unreserved_reads);
         unreserved_reads.apply_user_fee_increase(state_transition.user_fee_increase());
-        let chargeable = signing_key_limits
-            .and_then(|limits| limits.remaining_budget)
+        // Read here rather than off the event, whose limits a recheck does not always load
+        let remaining_budget = match state_transition.signature_public_key_id() {
+            Some(key_id) => platform.drive.fetch_identity_key_remaining_budget(
+                identity.id.to_buffer(),
+                key_id,
+                None,
+                platform_version,
+            )?,
+            None => None,
+        };
+        let chargeable = remaining_budget
             .unwrap_or(Credits::MAX)
             .min(identity.balance.unwrap_or_default());
         if chargeable

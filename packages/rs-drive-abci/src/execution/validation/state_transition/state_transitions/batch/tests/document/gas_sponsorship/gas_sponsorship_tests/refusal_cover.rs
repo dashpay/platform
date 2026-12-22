@@ -9,6 +9,11 @@ use dpp::state_transition::split_form::RawStateTransition;
 /// 0.1 Dash, more than any fee here: a signer who can always pay
 const RICH: Credits = 10_000_000_000;
 
+/// The versions that shipped with gas sponsorship, and the latest
+fn versions() -> [u32; 3] {
+    [14, 15, PlatformVersion::latest().protocol_version]
+}
+
 fn game_at(protocol_version: u32, user_gold: TokenAmount) -> Sponsorship {
     Sponsorship::build(
         PlatformVersion::get(protocol_version).expect("expected a known protocol version"),
@@ -127,14 +132,16 @@ async fn should_admit_a_failing_sponsored_creation_only_if_its_signer_can_pay_at
 }
 
 #[tokio::test]
-async fn should_admit_a_failing_sponsored_creation_only_if_its_signer_can_pay_at_version_16() {
-    assert_failing_creations_are_admitted_only_if_paid(16).await;
+async fn should_admit_a_failing_sponsored_creation_only_if_its_signer_can_pay_at_the_latest_version(
+) {
+    let latest = PlatformVersion::latest().protocol_version;
+    assert_failing_creations_are_admitted_only_if_paid(latest).await;
 }
 
 /// The revision is judged by the transformer, not by the state validation that follows it
 #[tokio::test]
 async fn should_admit_a_failing_sponsored_replacement_only_if_its_signer_can_pay() {
-    for protocol_version in [14, 15, 16] {
+    for protocol_version in versions() {
         let game = game_at(protocol_version, 15);
         game.give_the_user_game_tokens(5);
         let creation = game.card_creation(GasFeesPaidBy::ContractOwner).await;
@@ -155,7 +162,7 @@ async fn should_admit_a_failing_sponsored_replacement_only_if_its_signer_can_pay
 /// A deletion writes next to nothing, so its estimate leaves little beyond the refusal
 #[tokio::test]
 async fn should_admit_a_failing_sponsored_deletion_only_if_its_signer_can_pay() {
-    for protocol_version in [14, 15, 16] {
+    for protocol_version in versions() {
         let game = Sponsorship::build_customized(
             PlatformVersion::get(protocol_version).unwrap(),
             GasFeesPaidBy::ContractOwner,
@@ -204,7 +211,7 @@ async fn should_admit_a_failing_sponsored_deletion_only_if_its_signer_can_pay() 
 /// nor the fee and gas reported for it
 #[tokio::test]
 async fn should_admit_a_valid_sponsored_creation_whatever_its_signer_holds() {
-    for protocol_version in [14, 15, 16] {
+    for protocol_version in versions() {
         let game = game_at(protocol_version, 15);
         let creation = game.card_creation(GasFeesPaidBy::ContractOwner).await;
         for credits in [0, 1_000_000, 50_000_000, 500_000_000, RICH] {
@@ -315,16 +322,15 @@ async fn should_count_every_reference_a_document_may_carry_against_the_signer() 
 }
 
 /// A refusal is charged to the budget of the key that signed, so a budget short of it is no
-/// more use than a balance short of it
+/// more use than a balance short of it, on a recheck as on the first check
 #[tokio::test]
 async fn should_validate_the_state_of_a_sponsored_creation_its_keys_budget_could_not_cover() {
-    for protocol_version in [14, 15, 16] {
-        for (gold, expected) in [
-            (CARD_COST, vec![]),
-            (
-                CARD_COST - 1,
-                vec![IDENTITY_DOES_NOT_HAVE_ENOUGH_TOKEN_BALANCE],
-            ),
+    for protocol_version in versions() {
+        let refused = vec![IDENTITY_DOES_NOT_HAVE_ENOUGH_TOKEN_BALANCE];
+        for (budget, gold, expected) in [
+            (1, CARD_COST, vec![]),
+            (1, CARD_COST - 1, refused),
+            (RICH, CARD_COST - 1, vec![]),
         ] {
             let game = Sponsorship::build(
                 PlatformVersion::get(protocol_version).unwrap(),
@@ -333,10 +339,16 @@ async fn should_validate_the_state_of_a_sponsored_creation_its_keys_budget_could
                 RICH,
                 RICH,
                 gold,
-                Some(1),
+                Some(budget),
             );
             let creation = game.card_creation(GasFeesPaidBy::ContractOwner).await;
-            assert_eq!(game.check_tx(&creation), expected);
+            for level in [FirstTimeCheck, Recheck] {
+                assert_eq!(
+                    game.check_tx_at(&creation, level),
+                    expected,
+                    "budget {budget}, {gold} gold, {level:?}, version {protocol_version}"
+                );
+            }
         }
     }
 }
@@ -344,7 +356,7 @@ async fn should_validate_the_state_of_a_sponsored_creation_its_keys_budget_could
 #[tokio::test]
 async fn should_validate_the_state_of_a_sponsored_creation_in_the_split_form() {
     let version = &TEST_PLATFORM_V8;
-    let game = game_at(16, CARD_COST - 1);
+    let game = game_at(PlatformVersion::latest().protocol_version, CARD_COST - 1);
     let creation = game.card_creation(GasFeesPaidBy::ContractOwner).await;
     let cost = cost_of_the_refusal(
         &game,
