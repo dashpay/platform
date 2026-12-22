@@ -36,7 +36,7 @@ class PendingOperationsFfiTest {
     private lateinit var sdk: Sdk
 
     @Before
-    fun setUp() {
+    fun setUp() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         db = DashDatabase.createInMemory(context)
         walletStorage = WalletStorage(context)
