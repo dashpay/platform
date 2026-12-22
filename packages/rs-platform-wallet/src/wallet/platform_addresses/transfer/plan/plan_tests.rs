@@ -306,7 +306,6 @@ fn should_find_the_most_where_it_is_just_above_the_smallest_output() {
     sends(most + 1).unwrap_err();
 }
 
-/// A recipient of a type the version does not have yet is refused, as the node refuses it.
 /// Two inputs of different witness kinds, neither of which the largest balance alone or both
 /// together can send from: the larger one cannot pay its own fee out of the output, and the
 /// smaller one, with the smaller witness, can.
@@ -350,6 +349,7 @@ fn should_find_no_less_than_the_amount_that_can_be_planned() {
     }
 }
 
+/// A recipient of a type the version does not have yet is refused, as the node refuses it.
 #[test]
 fn should_refuse_to_plan_an_address_type_the_version_does_not_have() {
     let candidates = vec![(p2pkh(1), 3 * DASH)];

@@ -406,12 +406,12 @@ fn most_of_each_input_set(
     p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
     platform_version: &PlatformVersion,
 ) -> Result<Vec<(Credits, Credits)>, PlatformWalletError> {
-    let Some((first, first_amount)) = outputs.iter().next() else {
+    let Some(first) = outputs.keys().next() else {
         return Ok(Vec::new());
     };
     let limits = &platform_version.dpp.state_transitions;
     let min_output = limits.address_funds.min_output_amount.max(1);
-    let others = saturating_sum_credits(outputs.values().copied()).saturating_sub(*first_amount);
+    let others = saturating_sum_credits(outputs.values().skip(1).copied());
     let first_input_pays_the_fee = matches!(
         fee_strategy,
         [AddressFundsFeeStrategyStep::DeductFromInput(0)]
