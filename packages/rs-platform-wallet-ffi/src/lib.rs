@@ -10,6 +10,7 @@
 #![allow(clippy::large_enum_variant)]
 
 pub mod address_private_key;
+pub mod app_transition;
 pub mod asset_lock;
 pub mod asset_lock_persistence;
 pub mod contact;

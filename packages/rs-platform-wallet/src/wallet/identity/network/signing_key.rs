@@ -432,6 +432,40 @@ pub(super) mod tests {
     where
         P: crate::changeset::PlatformWalletPersistence + 'static,
     {
+        wallet_with_identity_in(
+            sdk,
+            persistence,
+            identity(
+                Purpose::AUTHENTICATION,
+                SecurityLevel::CRITICAL,
+                KeyType::ECDSA_SECP256K1,
+            ),
+        )
+        .await
+    }
+
+    /// A wallet on `sdk` that owns `identity`.
+    pub(crate) async fn wallet_with_identity_on(
+        sdk: dash_sdk::Sdk,
+        identity: Identity,
+    ) -> std::sync::Arc<crate::PlatformWallet> {
+        wallet_with_identity_in(
+            sdk,
+            std::sync::Arc::new(crate::wallet::persister::NoPlatformPersistence),
+            identity,
+        )
+        .await
+    }
+
+    /// A wallet on `sdk` and `persistence` that owns `identity`.
+    async fn wallet_with_identity_in<P>(
+        sdk: dash_sdk::Sdk,
+        persistence: std::sync::Arc<P>,
+        identity: Identity,
+    ) -> std::sync::Arc<crate::PlatformWallet>
+    where
+        P: crate::changeset::PlatformWalletPersistence + 'static,
+    {
         use crate::events::{EventHandler, PlatformEventHandler};
         use crate::PlatformWalletManager;
         use key_wallet::wallet::initialization::WalletAccountCreationOptions;
@@ -455,11 +489,7 @@ pub(super) mod tests {
             .unwrap()
             .identity_manager
             .add_identity(
-                identity(
-                    Purpose::AUTHENTICATION,
-                    SecurityLevel::CRITICAL,
-                    KeyType::ECDSA_SECP256K1,
-                ),
+                identity,
                 0,
                 wallet.wallet_id(),
                 &wallet.identity().persister,
