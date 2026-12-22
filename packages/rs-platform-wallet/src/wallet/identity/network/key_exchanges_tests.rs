@@ -7,7 +7,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dash_sdk::platform::emergency_switches::EmergencySwitchStatus;
+use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dash_sdk::platform::emergency_switches::{
+    EmergencySwitch, EmergencySwitchSnapshot, EmergencySwitchStatus, EmergencySwitchStatuses,
+};
 use dash_sdk::platform::key_exchange::{
     key_exchange_buckets_to_scan, prepare_key_exchange, SealedKeyExchange,
     KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
@@ -633,8 +636,8 @@ impl KeyExchangeSource for TestSource {
                 "the node did not answer".to_string(),
             )));
         }
-        Ok(KeyExchangeSigningCutOff::new(
-            &self.ecdsa_p384_switch.lock().unwrap(),
+        Ok(signing_cut_off_of(
+            self.ecdsa_p384_switch.lock().unwrap().clone(),
             *self.cut_off_proved_at.lock().unwrap(),
         ))
     }
@@ -1029,6 +1032,27 @@ async fn should_leave_an_entry_for_later_while_its_identities_are_proved_before_
         .is_some());
 }
 
+/// The signing cut-off of a proved read of the switches at `height`, in which the
+/// `KeyTypeEcdsaP384` switch stands at `status`.
+pub(crate) fn signing_cut_off_of(
+    status: EmergencySwitchStatus,
+    height: u64,
+) -> KeyExchangeSigningCutOff {
+    let metadata = ResponseMetadata {
+        height,
+        protocol_version: dpp::version::PlatformVersion::latest().protocol_version,
+        ..Default::default()
+    };
+    let snapshot = EmergencySwitchSnapshot::new(
+        Some(EmergencySwitchStatuses(
+            [(EmergencySwitch::KeyTypeEcdsaP384, status)].into(),
+        )),
+        &metadata,
+    )
+    .expect("a snapshot");
+    KeyExchangeSigningCutOff::from_snapshot(&snapshot)
+}
+
 /// The status of the `KeyTypeEcdsaP384` switch that three quarters of the evonodes turned off
 /// in a block of time `off_since_ms`.
 pub(crate) fn ecdsa_p384_off_since(off_since_ms: TimestampMillis) -> EmergencySwitchStatus {
@@ -1078,6 +1102,35 @@ async fn should_pass_over_an_exchange_appended_once_ecdsa_p384_is_off() {
         );
     }
     assert_eq!(source.cut_off_reads.load(Ordering::SeqCst), 1);
+}
+
+/// What the cut-off settles is settled before the parties are read: an entry appended once
+/// ECDSA P-384 was off is passed over even when the other party's keys cannot be read, where
+/// that failed read would otherwise end the sync.
+#[tokio::test]
+async fn should_pass_over_an_entry_past_the_cut_off_without_reading_its_parties() {
+    let alice = Party::new(0xAF, &[(5, 0x45)]);
+    let xavier = Party::new(0xCF, &[(5, 0x48)]);
+    let (wallet, persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let sealed = xavier.write_to(&alice, 5, 7);
+    source.append_exchange(&sealed);
+    source.failing_identities.insert(xavier.id);
+    *source.ecdsa_p384_switch.lock().unwrap() = ecdsa_p384_off_since(APPENDED_AT);
+
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced: the party was not read");
+    assert_eq!(report.exchanges_opened, 0);
+    assert_eq!(report.deferred_entries, 0);
+    assert_eq!(
+        persisted_cursors(&persister, &alice.id).get(&sealed.bucket),
+        Some(&1),
+        "past the entry"
+    );
 }
 
 /// An exchange appended before the time ECDSA P-384 was turned off stays valid: a wallet that

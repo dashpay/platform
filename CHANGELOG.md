@@ -20,12 +20,16 @@
   `UnverifiedKeyExchange::verify` and `verify_fetched` take the cut-off as a
   new last argument, a `KeyExchangeSigningCutOff`, which
   `Sdk::fetch_key_exchange_signing_cut_off` reads with a proof. New:
-  `KeyExchangeError::SignedAfterCutOff` (final) and
-  `KeyExchangeCheck::SigningCutOffNotYetProvable` (read the cut-off again).
+  `KeyExchangeError::SignedAfterCutOff` (final),
+  `KeyExchangeCheck::SigningCutOffNotYetProvable` (read the cut-off again) and
+  `UnverifiedKeyExchange::check_signing_cut_off`, what the cut-off alone
+  settles of an entry, before its identities are read.
   The wallet's `sync_key_exchanges` reads the cut-off once per sync, and
   `send_key_exchange` refuses to write once the switch is off, before anything
   is signed or paid (`PlatformWalletError::KeyExchangeSigningTurnedOff`, not
-  retryable). A pause of the switch refuses nothing.
+  retryable), or while the switch is proved only at a block before the
+  identities' proofs (`KeyExchangeSigningCutOffStale`, retryable). A pause of
+  the switch refuses nothing.
 - **dpp, platform-wallet:** a private key signs for a standalone `ECDSA_P384`
   identity key. `KeyType::signs_with_private_key` answers true for it,
   `KeyType::sign_with_private_key` signs with its 48 byte scalar, and

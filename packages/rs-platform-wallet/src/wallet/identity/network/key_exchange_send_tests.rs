@@ -245,6 +245,11 @@ struct WriteSource {
     failing: bool,
     /// The status of the `KeyTypeEcdsaP384` switch: not off unless a test turns it off.
     ecdsa_p384_switch: EmergencySwitchStatus,
+    /// The heights the reads of the switch are proved at, the first read first: the last one
+    /// answers every read after it. Past every identity's proof unless a test lowers it.
+    cut_off_proved_at: Mutex<Vec<u64>>,
+    /// How many times the switch was read.
+    cut_off_reads: AtomicUsize,
 }
 
 impl WriteSource {
@@ -263,6 +268,8 @@ impl WriteSource {
             first_counted_at: Mutex::new(None),
             failing: false,
             ecdsa_p384_switch: EmergencySwitchStatus::default(),
+            cut_off_proved_at: Mutex::new(vec![1_000_000]),
+            cut_off_reads: AtomicUsize::new(0),
         }
     }
 
@@ -339,9 +346,18 @@ impl KeyExchangeWriteSource for WriteSource {
         if self.failing {
             return Err(not_answered());
         }
-        Ok(KeyExchangeSigningCutOff::new(
-            &self.ecdsa_p384_switch,
-            PROVED_AT.height,
+        self.cut_off_reads.fetch_add(1, Ordering::SeqCst);
+        let proved_at = {
+            let mut heights = self.cut_off_proved_at.lock().unwrap();
+            if heights.len() > 1 {
+                heights.remove(0)
+            } else {
+                heights[0]
+            }
+        };
+        Ok(signing_cut_off_of(
+            self.ecdsa_p384_switch.clone(),
+            proved_at,
         ))
     }
 }
@@ -880,6 +896,46 @@ async fn should_refuse_a_send_once_ecdsa_p384_is_off_and_not_during_a_pause() {
     seal(&wallet, &paused, &crypto, &alice, &bob)
         .await
         .expect("a pause stops no send");
+}
+
+/// A switch proved not off at a block before the identities' proofs says nothing of the blocks
+/// since, and a node may serve it from the block before the latest. The send reads it once
+/// more: caught up, the send goes on; still behind, it is refused, retryably, with nothing
+/// signed. A switch that the second read proves off refuses the send for good.
+#[tokio::test]
+async fn should_not_send_on_a_switch_proved_before_the_identities() {
+    let alice = Party::new(0xA0, &[(5, 0x45)]);
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let (wallet, _) = wallet_of(&[&alice]).await;
+    let crypto = WriterCrypto::of(&[&alice]);
+    let behind = PROVED_AT.height - 1;
+
+    // Behind once, then caught up
+    let caught_up = WriteSource::new(&alice, &bob, 5);
+    *caught_up.cut_off_proved_at.lock().unwrap() = vec![behind, PROVED_AT.height];
+    seal(&wallet, &caught_up, &crypto, &alice, &bob)
+        .await
+        .expect("the second read is at the identities' block");
+    assert_eq!(caught_up.cut_off_reads.load(Ordering::SeqCst), 2);
+
+    // Behind both times
+    let signed_before = crypto.signatures();
+    let stale = WriteSource::new(&alice, &bob, 5);
+    *stale.cut_off_proved_at.lock().unwrap() = vec![behind];
+    let refusal = refused(&wallet, &stale, &crypto, &alice, &bob).await;
+    assert!(
+        matches!(
+            refusal,
+            PlatformWalletError::KeyExchangeSigningCutOffStale {
+                proved_at_height,
+                needed_height,
+            } if proved_at_height == behind && needed_height == PROVED_AT.height
+        ),
+        "{refusal:?}"
+    );
+    assert!(refusal.is_retryable());
+    assert_eq!(stale.cut_off_reads.load(Ordering::SeqCst), 2);
+    assert_eq!(crypto.signatures(), signed_before, "nothing was signed");
 }
 
 /// What stops a send before anything is paid, each with its class. Only a proof of the

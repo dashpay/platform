@@ -874,6 +874,17 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             || source.signing_cut_off(),
         )
         .await?;
+        // What the cut-off settles is settled here, before the parties are read: such an
+        // entry costs no identity read, and a party's read that fails cannot hold it up
+        match unverified.check_signing_cut_off(&cut_off) {
+            Ok(None) => {}
+            Ok(Some(_)) => return Ok(OpenedEntry::NotYetProvable),
+            Err(e) => {
+                tracing::debug!(bucket, position = entry.position, error = %e,
+                    "key exchange entry appended once ECDSA P-384 was off; passed over");
+                return Ok(OpenedEntry::PassedOver);
+            }
+        }
         // Each party is read for the key the entry names of it only, however many keys it
         // holds: a key proved absent refuses the entry, and a failed read stops the sync
         let mut needed = BTreeMap::new();

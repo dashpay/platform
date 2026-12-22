@@ -1859,6 +1859,22 @@ pub enum PlatformWalletError {
          appended after that; nothing was signed or sent"
     )]
     KeyExchangeSigningTurnedOff { off_since_ms: u64 },
+
+    /// A key exchange was not written: the `KeyTypeEcdsaP384` emergency
+    /// switch was proved, not off, only at `proved_at_height`, a block before
+    /// `needed_height`, the latest block the send's identities were proved
+    /// at. The switch may have gone off in between, and an exchange written
+    /// then is refused by every reader. The switch was read once more first.
+    /// Raised before anything is sealed or sent. Retryable: the node that
+    /// served the switch is behind.
+    #[error(
+        "The ECDSA P-384 switch was proved at height {proved_at_height}, before height \
+         {needed_height} the identities were proved at; nothing was signed or sent"
+    )]
+    KeyExchangeSigningCutOffStale {
+        proved_at_height: u64,
+        needed_height: u64,
+    },
 }
 
 /// Which read of a lost key exchange copy was behind its block: the owner's identity proof, at
@@ -2175,7 +2191,8 @@ impl PlatformWalletError {
             | Self::KeyExchangeSigningKeyNotHeld { .. }
             | Self::KeyExchangeShieldedBalanceNotKnown { .. }
             | Self::KeyExchangeKeyNoLongerInForce { .. }
-            | Self::KeyExchangeSigningTurnedOff { .. } => NotSent,
+            | Self::KeyExchangeSigningTurnedOff { .. }
+            | Self::KeyExchangeSigningCutOffStale { .. } => NotSent,
             Self::KeyExchangeSecretNotReopened { .. }
             | Self::KeyExchangeSecretNotYetReopened { .. }
             | Self::KeyExchangeNotKept { .. } => NotSent,
@@ -2375,7 +2392,8 @@ impl PlatformWalletError {
                 Self::KeyExchangeProofStale { .. }
                 | Self::KeyExchangeScanBehind { .. }
                 | Self::KeyExchangeShieldedBalanceNotKnown { .. }
-                | Self::KeyExchangeKeyNoLongerInForce { .. } => true,
+                | Self::KeyExchangeKeyNoLongerInForce { .. }
+                | Self::KeyExchangeSigningCutOffStale { .. } => true,
                 Self::KeyExchangeRecipientKeysUnsettled { more_keys, .. } => !more_keys,
                 Self::KeyExchangeSecretNotYetReopened { .. } | Self::KeyExchangeNotKept { .. } => {
                     true

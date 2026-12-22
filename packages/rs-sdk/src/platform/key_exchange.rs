@@ -79,9 +79,7 @@
 //! The envelope, the routing and the use key are client conventions, new compositions of
 //! standard parts, and have not been reviewed by a cryptographer.
 
-use crate::platform::emergency_switches::{
-    EmergencySwitch, EmergencySwitchSnapshot, EmergencySwitchStatus,
-};
+use crate::platform::emergency_switches::{EmergencySwitch, EmergencySwitchSnapshot};
 use crate::platform::private_document_entries::{
     PrivateDocumentEntries, PrivateDocumentEntriesQuery, PrivateDocumentEntry,
 };
@@ -309,17 +307,11 @@ pub struct KeyExchangeSigningCutOff {
 }
 
 impl KeyExchangeSigningCutOff {
-    /// The cut-off `status`, the status of the `KeyTypeEcdsaP384` switch proved at the height
-    /// `proved_at_height`, gives.
-    pub fn new(status: &EmergencySwitchStatus, proved_at_height: u64) -> Self {
-        Self {
-            off_since_ms: status.off_since_ms(),
-            proved_at_height,
-        }
-    }
-
-    /// The cut-off `snapshot`, a proved read of the switches, gives. A snapshot that does not
-    /// list the switch is of a block where it does not exist yet, so it is not off there.
+    /// The cut-off `snapshot`, a proved read of the switches, gives: the status of its
+    /// `KeyTypeEcdsaP384` switch and the height of its block. The one way to build a cut-off,
+    /// so that no other switch's status, and no height of another read, can stand in. A
+    /// snapshot that does not list the switch is of a block where it does not exist yet, so it
+    /// is not off there.
     pub fn from_snapshot(snapshot: &EmergencySwitchSnapshot) -> Self {
         Self {
             off_since_ms: snapshot
@@ -1317,15 +1309,51 @@ impl UnverifiedKeyExchange {
         }
     }
 
+    /// What the signing cut-off alone settles of this entry, which needs neither identity:
+    ///
+    /// - `Err(`[`KeyExchangeError::SignedAfterCutOff`]`)`, final, when the entry was appended
+    ///   at or after the time ECDSA P-384 was turned off;
+    /// - `Ok(Some(`[`KeyExchangeCheck::SigningCutOffNotYetProvable`]`))` when `cut_off` is not
+    ///   off and was proved at a block before the one that appended the entry: read it again;
+    /// - `Ok(None)` when the cut-off refuses nothing and the identities decide.
+    ///
+    /// [`Self::verify`] and [`Self::verify_fetched`] judge this first. A reader calls it before
+    /// it fetches the identities, so that an entry the cut-off already settles costs no
+    /// identity read and cannot be held up by one that fails.
+    pub fn check_signing_cut_off(
+        &self,
+        cut_off: &KeyExchangeSigningCutOff,
+    ) -> Result<Option<KeyExchangeCheck>, KeyExchangeError> {
+        if let Some(off_since_ms) = cut_off.off_since_ms() {
+            if self.block_time_ms >= off_since_ms {
+                return Err(KeyExchangeError::SignedAfterCutOff {
+                    block_time_ms: self.block_time_ms,
+                    off_since_ms,
+                });
+            }
+        }
+        if cut_off.decides_up_to_height() < self.block_height {
+            return Ok(Some(KeyExchangeCheck::SigningCutOffNotYetProvable {
+                entry_height: self.block_height,
+                proved_at_height: cut_off.proved_at_height(),
+            }));
+        }
+        Ok(None)
+    }
+
     /// [`Self::verify`] against the identities [`Sdk::fetch_key_exchange_keys`] fetched and
     /// the cut-off [`Sdk::fetch_key_exchange_signing_cut_off`] fetched.
     /// An identity the entry names that was not fetched is the caller's own failure
-    /// ([`KeyExchangeError::OtherParties`]).
+    /// ([`KeyExchangeError::OtherParties`]), unless the cut-off already settles the entry
+    /// ([`Self::check_signing_cut_off`]), which is judged first.
     pub fn verify_fetched(
         &self,
         keys: &BTreeMap<Identifier, ProvedKeys>,
         cut_off: &KeyExchangeSigningCutOff,
     ) -> Result<KeyExchangeCheck, KeyExchangeError> {
+        if let Some(settled) = self.check_signing_cut_off(cut_off)? {
+            return Ok(settled);
+        }
         let proved = |id: Identifier| {
             keys.get(&id).ok_or(KeyExchangeError::OtherParties {
                 initiator: self.initiator_id(),
@@ -1382,19 +1410,8 @@ impl UnverifiedKeyExchange {
         recipient: &ProvedKeys,
         cut_off: &KeyExchangeSigningCutOff,
     ) -> Result<KeyExchangeCheck, KeyExchangeError> {
-        if let Some(off_since_ms) = cut_off.off_since_ms() {
-            if self.block_time_ms >= off_since_ms {
-                return Err(KeyExchangeError::SignedAfterCutOff {
-                    block_time_ms: self.block_time_ms,
-                    off_since_ms,
-                });
-            }
-        }
-        if cut_off.decides_up_to_height() < self.block_height {
-            return Ok(KeyExchangeCheck::SigningCutOffNotYetProvable {
-                entry_height: self.block_height,
-                proved_at_height: cut_off.proved_at_height(),
-            });
+        if let Some(settled) = self.check_signing_cut_off(cut_off)? {
+            return Ok(settled);
         }
         for (named, proved) in [
             (self.initiator_id(), initiator),
@@ -2225,6 +2242,7 @@ impl Sdk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::emergency_switches::{EmergencySwitchStatus, EmergencySwitchStatuses};
     use dpp::dashcore::hashes::sha256;
     use dpp::dashcore::key::rand::rngs::StdRng;
     use dpp::dashcore::key::rand::SeedableRng;
@@ -2326,7 +2344,33 @@ mod tests {
 
     /// The signing cut-off proved at `height` with ECDSA P-384 not off: it refuses nothing.
     fn not_off_at(height: u64) -> KeyExchangeSigningCutOff {
-        KeyExchangeSigningCutOff::new(&EmergencySwitchStatus::default(), height)
+        cut_off_of(EmergencySwitchStatus::default(), height)
+    }
+
+    /// The signing cut-off of a snapshot proved at `height` in which the `KeyTypeEcdsaP384`
+    /// switch stands at `status`.
+    fn cut_off_of(status: EmergencySwitchStatus, height: u64) -> KeyExchangeSigningCutOff {
+        cut_off_of_switch(EmergencySwitch::KeyTypeEcdsaP384, status, height)
+    }
+
+    /// The signing cut-off of a snapshot proved at `height` in which `switch` stands at
+    /// `status` and no other switch has one.
+    fn cut_off_of_switch(
+        switch: EmergencySwitch,
+        status: EmergencySwitchStatus,
+        height: u64,
+    ) -> KeyExchangeSigningCutOff {
+        let metadata = ResponseMetadata {
+            height,
+            protocol_version: PlatformVersion::latest().protocol_version,
+            ..Default::default()
+        };
+        let snapshot = EmergencySwitchSnapshot::new(
+            Some(EmergencySwitchStatuses([(switch, status)].into())),
+            &metadata,
+        )
+        .expect("a snapshot");
+        KeyExchangeSigningCutOff::from_snapshot(&snapshot)
     }
 
     /// `sealed` as read back from the bucket it was written to.
@@ -2854,7 +2898,7 @@ mod tests {
             opened.verify(
                 &keys_at(&initiator(), APPENDED_AT_HEIGHT),
                 &keys_at(&recipient(), APPENDED_AT_HEIGHT),
-                &KeyExchangeSigningCutOff::new(&off_since(off_since_ms), proved_at_height),
+                &cut_off_of(off_since(off_since_ms), proved_at_height),
             )
         };
         // Off in the entry's own block, or in an earlier one. A proof of a block before the
@@ -2886,7 +2930,7 @@ mod tests {
             opened.verify(
                 &missing,
                 &keys_at(&recipient(), APPENDED_AT_HEIGHT - 1),
-                &KeyExchangeSigningCutOff::new(&off_since(APPENDED_AT), APPENDED_AT_HEIGHT),
+                &cut_off_of(off_since(APPENDED_AT), APPENDED_AT_HEIGHT),
             ),
             Err(KeyExchangeError::SignedAfterCutOff { .. })
         ));
@@ -2933,9 +2977,63 @@ mod tests {
         }
         assert_eq!(not_off_at(before).decides_up_to_height(), before);
         assert_eq!(
-            KeyExchangeSigningCutOff::new(&off_since(APPENDED_AT), before).decides_up_to_height(),
+            cut_off_of(off_since(APPENDED_AT), before).decides_up_to_height(),
             u64::MAX
         );
+    }
+
+    /// The cut-off settles an entry before its identities are looked up: with none fetched,
+    /// an entry appended once P-384 was off is refused and one past a cut-off that is not off
+    /// is deferred, where an entry the cut-off does not settle is the caller's own failure.
+    #[test]
+    fn should_judge_the_cut_off_before_the_fetched_identities() {
+        let sealed = guide_entry();
+        let opened =
+            open_key_exchange_as_initiator(&read(&sealed), &RECOVERY_SECRET).expect("it opens");
+        let none_fetched = BTreeMap::new();
+
+        let off = cut_off_of(off_since(APPENDED_AT), APPENDED_AT_HEIGHT);
+        assert!(matches!(
+            opened.verify_fetched(&none_fetched, &off),
+            Err(KeyExchangeError::SignedAfterCutOff { .. })
+        ));
+        assert!(matches!(
+            opened.check_signing_cut_off(&off),
+            Err(KeyExchangeError::SignedAfterCutOff { .. })
+        ));
+
+        let behind = not_off_at(APPENDED_AT_HEIGHT - 1);
+        assert!(matches!(
+            opened.verify_fetched(&none_fetched, &behind),
+            Ok(KeyExchangeCheck::SigningCutOffNotYetProvable { .. })
+        ));
+        assert!(matches!(
+            opened.check_signing_cut_off(&behind),
+            Ok(Some(KeyExchangeCheck::SigningCutOffNotYetProvable { .. }))
+        ));
+
+        let current = not_off_at(APPENDED_AT_HEIGHT);
+        assert!(matches!(opened.check_signing_cut_off(&current), Ok(None)));
+        let missing = opened
+            .verify_fetched(&none_fetched, &current)
+            .map(|_| ())
+            .expect_err("no identity was fetched");
+        assert!(missing.is_callers_own_failure(), "{missing:?}");
+    }
+
+    /// Only the `KeyTypeEcdsaP384` switch of a snapshot sets the cut-off: another switch that
+    /// is off leaves it not off.
+    #[test]
+    fn should_take_the_cut_off_from_the_ecdsa_p384_switch_alone() {
+        let other = cut_off_of_switch(
+            EmergencySwitch::KeyTypeMlDsa65,
+            off_since(APPENDED_AT),
+            APPENDED_AT_HEIGHT,
+        );
+        assert_eq!(other.off_since_ms(), None);
+        assert_eq!(other.proved_at_height(), APPENDED_AT_HEIGHT);
+        let own = cut_off_of(off_since(APPENDED_AT), APPENDED_AT_HEIGHT);
+        assert_eq!(own.off_since_ms(), Some(APPENDED_AT));
     }
 
     /// A pause of the switch refuses nothing: an entry appended while it runs is verified.
@@ -2953,7 +3051,7 @@ mod tests {
             opened.verify(
                 &keys_at(&initiator(), APPENDED_AT_HEIGHT),
                 &keys_at(&recipient(), APPENDED_AT_HEIGHT),
-                &KeyExchangeSigningCutOff::new(&paused, APPENDED_AT_HEIGHT),
+                &cut_off_of(paused, APPENDED_AT_HEIGHT),
             ),
             Ok(KeyExchangeCheck::Verified(_))
         ));
@@ -2965,9 +3063,7 @@ mod tests {
     #[cfg(feature = "mocks")]
     #[tokio::test]
     async fn should_read_the_cut_off_from_the_ecdsa_p384_switch() {
-        use crate::platform::emergency_switches::{
-            EmergencySwitchStatuses, EmergencySwitchStatusesQuery,
-        };
+        use crate::platform::emergency_switches::EmergencySwitchStatusesQuery;
 
         for (statuses, off_since_ms) in [
             (

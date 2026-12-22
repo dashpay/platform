@@ -20,7 +20,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 176;
+const VARIANT_COUNT: usize = 177;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -201,6 +201,7 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::IdentityKeysNotDerivedAtSlot { .. } => 173,
         E::PendingOperationNotAbandoned { .. } => 174,
         E::KeyExchangeSigningTurnedOff { .. } => 175,
+        E::KeyExchangeSigningCutOffStale { .. } => 176,
     }
 }
 
@@ -932,6 +933,13 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::KeyExchangeSigningKeyNotHeld { identity: id() }, NotSent),
         (E::KeyExchangeSigningTurnedOff { off_since_ms: 1 }, NotSent),
         (
+            E::KeyExchangeSigningCutOffStale {
+                proved_at_height: 1,
+                needed_height: 2,
+            },
+            NotSent,
+        ),
+        (
             E::KeyExchangeShieldedBalanceNotKnown { account: 0 },
             NotSent,
         ),
@@ -1029,6 +1037,8 @@ fn retryable_when_not_sent(error: &PlatformWalletError) -> bool {
             // A paying account no scan of this process has read yet.
             | PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { .. }
             | PlatformWalletError::KeyExchangeKeyNoLongerInForce { .. }
+            // A node behind on the switch: the next send reads it again.
+            | PlatformWalletError::KeyExchangeSigningCutOffStale { .. }
             | PlatformWalletError::KeyExchangeRecipientKeysUnsettled {
                 more_keys: false,
                 ..

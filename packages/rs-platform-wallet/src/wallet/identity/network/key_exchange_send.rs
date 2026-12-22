@@ -339,6 +339,25 @@ fn refuse_stale_proof(
     Ok(())
 }
 
+/// The signing cut-off as `source` proves it now, refused when ECDSA P-384 is off
+/// ([`PlatformWalletError::KeyExchangeSigningTurnedOff`], final). A failed read is the error,
+/// marked as made before anything was dispatched.
+#[cfg(feature = "shielded")]
+async fn read_signing_cut_off(
+    source: &dyn KeyExchangeWriteSource,
+) -> Result<KeyExchangeSigningCutOff, PlatformWalletError> {
+    let cut_off = source
+        .signing_cut_off()
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
+    match cut_off.off_since_ms() {
+        Some(off_since_ms) => {
+            Err(PlatformWalletError::KeyExchangeSigningTurnedOff { off_since_ms })
+        }
+        None => Ok(cut_off),
+    }
+}
+
 /// The identity `id` holding only `keys`: what the SDK's rules, which judge a key of an
 /// identity, are given for an identity read keys only. Its balance and revision are not read
 /// and not used.
@@ -833,6 +852,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// | [`PlatformWalletError::KeyExchangeSigningKeyNotHeld`] | the writer holds such keys, and the seed derives none of them |
     /// | [`PlatformWalletError::KeyExchangeRecipientKeysUnsettled`] | cannot tell: the keys read prove nothing of the rest |
     /// | [`PlatformWalletError::KeyExchangeProofStale`] | try again: the node is behind |
+    /// | [`PlatformWalletError::KeyExchangeSigningCutOffStale`] | try again: the node that served the ECDSA P-384 switch is behind the identities' proofs |
     /// | [`PlatformWalletError::KeyExchangeKeyNoLongerInForce`] | try again: the recipient's key expired while the entry was signed, and the next send reads the keys again |
     /// | a failed read (the SDK's error, wrapped as [`PlatformWalletError::RefusedBeforeDispatch`]) | nothing was sent; `is_retryable()` is false for the wrapper whatever failed, so the caller decides whether to call again |
     /// | [`PlatformWalletError::KeyExchangeNotSealed`] | a wallet fault |
@@ -854,16 +874,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         C: KeyExchangeWriterCryptoProvider + Sync,
     {
         let initiator_id = initiator.id();
-        // Read first: once ECDSA P-384 is off, nothing else about the send matters. A switch
-        // that goes off after this read is not seen, so this narrows the time in which an
-        // exchange is paid for and refused by every reader, and cannot close it.
-        let cut_off = source
-            .signing_cut_off()
-            .await
-            .map_err(PlatformWalletError::before_dispatch)?;
-        if let Some(off_since_ms) = cut_off.off_since_ms() {
-            return Err(PlatformWalletError::KeyExchangeSigningTurnedOff { off_since_ms });
-        }
+        // Read first: once ECDSA P-384 is off, nothing else about the send matters.
+        let cut_off = read_signing_cut_off(source).await?;
         let (recipient_key, recipient_proved_at) = match source
             .recipient_key(*recipient_id, now())
             .await
@@ -896,6 +908,22 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 });
             }
         };
+        // A switch proved not off says nothing of a later block, and a node may serve it
+        // from the block before the latest. So it must be proved at or after the latest block
+        // either identity was proved at: read once more when it is behind, then refused, to
+        // try again. A switch that goes off after that block is not seen, so this narrows the
+        // time in which an exchange is paid for and refused by every reader, and cannot close
+        // it.
+        let needed_height = initiator_proved_at.height.max(recipient_proved_at.height);
+        if cut_off.decides_up_to_height() < needed_height {
+            let cut_off = read_signing_cut_off(source).await?;
+            if cut_off.decides_up_to_height() < needed_height {
+                return Err(PlatformWalletError::KeyExchangeSigningCutOffStale {
+                    proved_at_height: cut_off.proved_at_height(),
+                    needed_height,
+                });
+            }
+        }
         let at_ms = now()
             .max(initiator_proved_at.time_ms)
             .max(recipient_proved_at.time_ms);
