@@ -38,7 +38,9 @@ use dpp::prelude::Identifier;
 use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_single;
 use dpp::version::PlatformVersion;
-use drive_proof_verifier::block_proof::check_block_of_state_proofs;
+use drive_proof_verifier::block_proof::{
+    check_block_of_state_proof, check_block_of_state_proofs, proof_parts,
+};
 use drive_proof_verifier::state_transition_may_have_merged_proof;
 use std::collections::hash_map::RandomState;
 use std::fmt::Display;
@@ -1005,25 +1007,33 @@ fn answer_takes_receipt(
     code != 0 || !reports_error
 }
 
-/// Put `receipt` in the answer, and keep the answer's state before the block only when the
-/// receipt is of the block the two state proofs are around.
+/// Put `receipt` in the answer when it is of the block the answer's proof is of or of an
+/// earlier one, and keep the answer's state before the block only when the receipt is of the
+/// block the two state proofs are around.
 ///
-/// The two proofs say what one block changed. That it is the block which holds the
+/// A proof of the receipt's own height is the state of the receipt's own block, and names it
+/// ([`check_block_of_state_proof`]): a receipt of another block of that height says the
+/// transition is somewhere the proof is not about, so it is left out, and with it the state
+/// before the block. A proof of a later block names a later block, which says nothing about
+/// the receipt's.
+///
+/// The two state proofs say what one block changed. That it is the block which holds the
 /// transition is shown by the receipt alone, so a pair this node cannot put a receipt beside
 /// is not handed out: there was no time or no block data to build one, or its block is not
 /// the one the two proofs name, which a client would refuse
 /// ([`check_block_of_state_proofs`]). The answer then keeps its proof, which is of the block
-/// that executed the transition, and the receipt it has.
+/// that executed the transition.
 fn attach_wait_receipt(
     response: &mut WaitForStateTransitionResultResponse,
     receipt: Option<TransactionReceipt>,
 ) {
-    let (proof, state_before_block, slot) = match &mut response.version {
+    let (proof, metadata, state_before_block, slot) = match &mut response.version {
         Some(wait_for_state_transition_result_response::Version::V0(wait)) => (
             match &wait.result {
                 Some(V0Result::Proof(proof)) => Some(proof),
                 _ => None,
             },
+            wait.metadata.as_ref(),
             &mut wait.state_before_block,
             &mut wait.transaction_receipt,
         ),
@@ -1032,11 +1042,37 @@ fn attach_wait_receipt(
                 Some(V1Result::Proof(proof)) => Some(proof),
                 _ => None,
             },
+            wait.metadata.as_ref(),
             &mut wait.state_before_block,
             &mut wait.transaction_receipt,
         ),
         None => return,
     };
+
+    let receipt = receipt.filter(|receipt| {
+        let (Some(block), Some(proof), Some(metadata)) =
+            (receipt.block_proof.as_ref(), proof, metadata)
+        else {
+            // No proof to hold the receipt to: a refusal, or success without a proof
+            return true;
+        };
+        let Ok((header, _)) = proof_parts(block) else {
+            return false;
+        };
+        let consistent = if metadata.height == header.height {
+            check_block_of_state_proof(block, proof).is_ok()
+        } else {
+            metadata.height > header.height
+        };
+        if !consistent {
+            tracing::warn!(
+                proof_height = metadata.height,
+                receipt_height = header.height,
+                "Drive's proof is not of the block Tenderdash holds the transition in, nor of a later one; not sending the receipt"
+            );
+        }
+        consistent
+    });
 
     if let Some(before) = state_before_block.as_ref() {
         let around_receipt = match (
@@ -3668,17 +3704,35 @@ mod tests {
             let drive_pair = pair_around(&block);
             let (_, after) = sides(&drive_pair);
             // Drive's pair is around another block than the one Tenderdash holds the
-            // transition in
+            // transition in: the receipt is not of the block the proof is of, so it is left
+            // out too
             let mut another = drive_pair.clone();
             let after_side = another.after.as_mut().unwrap().proof.as_mut().unwrap();
             after_side.block_id_hash[0] ^= 1;
             let (_, another_after) = sides(&another);
+            // Drive's proof is of Tenderdash's block, and its state before the block is not of
+            // the block that block follows: the receipt stays, beside the proof of its block
+            let mut another_before = drive_pair.clone();
+            let before_side = another_before
+                .before
+                .as_mut()
+                .unwrap()
+                .proof
+                .as_mut()
+                .unwrap();
+            before_side.block_id_hash[0] ^= 1;
 
             for v1 in [false, true] {
                 for (pair, batch, expected, receipt) in [
                     // No block data
                     (&drive_pair, Lookup::Batch(json!({})), &after, false),
-                    (&another, Lookup::Batch(block.clone()), &another_after, true),
+                    (
+                        &another,
+                        Lookup::Batch(block.clone()),
+                        &another_after,
+                        false,
+                    ),
+                    (&another_before, Lookup::Batch(block.clone()), &after, true),
                 ] {
                     let mut fixture = Fixture::with_execution_proof(pair.clone());
                     let _tenderdash =

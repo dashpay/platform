@@ -16,8 +16,8 @@
 //! block executed the transition is the node's word.
 
 use crate::block_proof::{
-    check_block_of_state_proofs, header_time_ms, result_leaf, transaction_hash, verify_block_proof,
-    verify_transaction_proof, BlockProofError,
+    check_block_of_state_proof, check_block_of_state_proofs, header_time_ms, result_leaf,
+    transaction_hash, verify_block_proof, verify_transaction_proof, BlockProofError,
 };
 use crate::{ContextProvider, Error};
 use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
@@ -97,6 +97,10 @@ fn wait_parts(response: &WaitForStateTransitionResultResponse) -> Option<WaitPar
 /// the snapshot. Without a state proof, use a provider for the intended network
 /// and check the returned chain id against the expected chain.
 ///
+/// A state proof of the receipt's own height must be signed under the receipt's block id
+/// ([`check_block_of_state_proof`]): it is the state that very block left. A later one can
+/// be of any later block.
+///
 /// When the answer carries the state before the block beside its proof, the receipt's block
 /// must be the one between them: its block id the one the answer's proof names, and the block
 /// id its header follows the one the proof of the state before names
@@ -145,9 +149,18 @@ pub fn verify_wait_transaction_receipt(
             }
             .into());
         }
-        if let Some(before) = wait.state_before_block {
-            let before = before.proof.as_ref().ok_or(Error::NoProofInResult)?;
-            check_block_of_state_proofs(block, proof, before)?;
+        match wait.state_before_block {
+            Some(before) => {
+                let before = before.proof.as_ref().ok_or(Error::NoProofInResult)?;
+                check_block_of_state_proofs(block, proof, before)?;
+            }
+            // A proof of the receipt's own height is of the receipt's own block: a block the
+            // quorum signed at that height is the one the chain holds there. A later one
+            // names a later block.
+            None if metadata.height == header.height => {
+                check_block_of_state_proof(block, proof)?;
+            }
+            None => {}
         }
     }
     let consistent = match wait.reported {
@@ -217,9 +230,11 @@ mod tests {
         ];
         let mut block = owner_answer(HEIGHT, &transactions, &[1]);
         let tx = block.transactions.pop().unwrap();
+        // A proof of the receipt's own block, signed under its block id
+        let (_, state) = state_proofs_around(block.proof.as_ref().unwrap());
         Wait {
             result: Some(if code == 0 {
-                WaitResult::Proof(Proof::default())
+                WaitResult::Proof(state)
             } else {
                 WaitResult::Error(WaitError {
                     code,
@@ -366,14 +381,24 @@ mod tests {
             &mut success.transaction_receipt,
             &mut paid.transaction_receipt,
         );
-        for wait in [paid, success] {
-            assert!(matches!(
-                verify(tx, wait),
-                Err(Error::InvalidBlockProof(
-                    BlockProofError::ReceiptResultMismatch { .. }
-                ))
-            ));
-        }
+        // A refusal beside the receipt of an execution
+        assert!(matches!(
+            verify(tx, paid),
+            Err(Error::InvalidBlockProof(
+                BlockProofError::ReceiptResultMismatch { .. }
+            ))
+        ));
+        // A proof of the executing block beside the receipt of a refusal: the two blocks
+        // differ by their results, so the proof is of another block than the receipt's
+        assert!(block_mismatch(verify(tx, success.clone())));
+        // And of a later block, where only the code tells them apart
+        success.metadata.as_mut().unwrap().height += 1;
+        assert!(matches!(
+            verify(tx, success),
+            Err(Error::InvalidBlockProof(
+                BlockProofError::ReceiptResultMismatch { .. }
+            ))
+        ));
         for code in [0, 40001] {
             let mut wait = answer(tx, code);
             wait.transaction_receipt = None;
@@ -530,18 +555,23 @@ mod tests {
         assert!(block_mismatch(verify(tx, wait)));
     }
 
-    /// Without the state before the block, the answer's proof can be of any later block, so
-    /// nothing ties its block id to the receipt's.
+    /// Without the state before the block, a proof of the receipt's own height is still the
+    /// state of the receipt's own block, and must name it. A proof of a later block names a
+    /// later block.
     #[test]
-    fn should_not_compare_block_ids_without_a_state_before_the_block() {
+    fn should_tie_a_proof_of_the_receipts_height_to_the_receipts_block_without_a_pair() {
         let tx = b"submitted";
         let mut wait = pair_answer(tx);
         wait.state_before_block = None;
+        assert!(verify(tx, wait.clone()).unwrap().is_some());
+
         let Some(WaitResult::Proof(proof)) = &mut wait.result else {
             unreachable!()
         };
         proof.block_id_hash[0] ^= 1;
+        assert!(block_mismatch(verify(tx, wait.clone())));
 
+        wait.metadata.as_mut().unwrap().height += 1;
         assert!(verify(tx, wait).unwrap().is_some());
     }
 

@@ -56,9 +56,31 @@ pub fn check_block_fields(
     }
 }
 
+/// Check that `state` is a proof of the state `block` left: that it is signed under the block
+/// id of `block`.
+///
+/// A state proof's signature is over a vote that names its block by `Proof.block_id_hash`
+/// ([`block_id_hash`]). Two blocks a quorum signed at one height have the same height and
+/// different block ids, so this is what ties a block that holds a transaction to a state
+/// proof of the same height.
+///
+/// This compares what the two carry. It verifies no signature.
+pub fn check_block_of_state_proof(
+    block: &TenderdashBlockProof,
+    state: &Proof,
+) -> Result<(), BlockProofError> {
+    let (header, block_id) = proof_parts(block)?;
+    if block_id_hash(block_id)?.as_slice() != state.block_id_hash {
+        return Err(BlockProofError::ReceiptBlockMismatch {
+            height: header.height,
+        });
+    }
+    Ok(())
+}
+
 /// Check that `block` is the block the two state proofs of a wait are around: that its block
-/// id is the one `state` names, and the block id its header follows the one `state_before`
-/// names.
+/// id is the one `state` names ([`check_block_of_state_proof`]), and the block id its header
+/// follows the one `state_before` names.
 ///
 /// A state proof's signature is over a vote that names its block by `Proof.block_id_hash`
 /// ([`block_id_hash`]), so once each proof's signature verifies, this ties the block that
@@ -73,12 +95,10 @@ pub fn check_block_of_state_proofs(
     state: &Proof,
     state_before: &Proof,
 ) -> Result<(), BlockProofError> {
-    let (header, block_id) = proof_parts(block)?;
+    check_block_of_state_proof(block, state)?;
+    let (header, _) = proof_parts(block)?;
     let height = header.height;
 
-    if block_id_hash(block_id)?.as_slice() != state.block_id_hash {
-        return Err(BlockProofError::ReceiptBlockMismatch { height });
-    }
     // A header always names the block it follows; one that does not is of no block a
     // quorum signed
     let previous = header.last_block_id.clone().unwrap_or_default();

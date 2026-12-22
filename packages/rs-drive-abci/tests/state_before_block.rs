@@ -4,12 +4,15 @@
 #[allow(dead_code)]
 mod signed_response;
 
+use dapi_grpc::platform::v0::tenderdash_block_proof::{BlockId, Header};
+use dapi_grpc::platform::v0::wait_for_state_transition_result_response::wait_for_state_transition_result_response_v1::TransactionReceipt;
 use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
     wait_for_state_transition_result_response_v0::Result as WaitResult, StateBeforeBlock, Version,
     WaitForStateTransitionResultResponseV0,
 };
 use dapi_grpc::platform::v0::{
-    BroadcastStateTransitionRequest, Proof, ResponseMetadata, WaitForStateTransitionResultResponse,
+    BroadcastStateTransitionRequest, Proof, ResponseMetadata, TenderdashBlockProof,
+    TenderdashTransactionProof, WaitForStateTransitionResultResponse,
 };
 use dpp::address_funds::PlatformAddress;
 use dpp::block::block_info::BlockInfo;
@@ -44,12 +47,18 @@ use drive::drive::Drive;
 use drive::util::object_size_info::DocumentInfo::DocumentRefInfo;
 use drive::util::object_size_info::{DocumentAndContractInfo, OwnedDocumentInfo};
 use drive::util::test_helpers::setup::setup_drive_with_initial_state_structure;
+use drive_proof_verifier::block_proof::{
+    block_id_hash, header_hash, merkle_root, result_leaf, state_id_hash, transaction_hash,
+    BlockProofError, MerkleTree,
+};
 use drive_proof_verifier::{
     verify_state_transition_result_around_block, ContextProvider, ContextProviderError,
     StateBeforeBlockVerification, StateTransitionResultAroundBlock,
 };
 use serde_json::json;
-use signed_response::{signed_by_quorum, Provider, NEWER_PROTOCOL_VERSION};
+use signed_response::{signed_by_quorum_for_block, Provider, NEWER_PROTOCOL_VERSION};
+use tenderdash_abci::proto::types::{BlockId as SignedBlockId, Commit, PartSetHeader};
+use tenderdash_abci::signatures::Signable;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -159,6 +168,160 @@ fn metadata_at(
     }
 }
 
+/// The quorum among the ones these tests sign with that `hash` names.
+fn quorum_named(hash: &[u8]) -> &'static SigningQuorum {
+    [&TEST_QUORUM, &BEFORE_ROTATION, &AFTER_ROTATION]
+        .into_iter()
+        .find(|quorum| quorum.hash.as_slice() == hash)
+        .expect("a quorum these tests sign with")
+}
+
+/// The gas the transition's execution result reports.
+const GAS_USED: i64 = 1_234;
+
+/// The id of the block these tests' chain has at `height`, for a block before the
+/// transition's. Only its hash is ever compared, with the id the transition's block follows.
+fn earlier_block_id(height: u64) -> BlockId {
+    BlockId {
+        hash: vec![height as u8; 32],
+        part_set_total: 1,
+        part_set_hash: vec![0xbb; 32],
+        state_id: vec![0xcc; 32],
+    }
+}
+
+/// The block at [`BLOCK_HEIGHT`] that holds `transaction` alone, executed, as `quorum` signed
+/// it, following [`earlier_block_id`]: what a node's receipt of the transaction carries.
+fn transition_block(transaction: &[u8], quorum: &SigningQuorum) -> TenderdashBlockProof {
+    let metadata = metadata_at(
+        BLOCK_HEIGHT,
+        PlatformVersion::latest().protocol_version,
+        quorum.core_chain_locked_height,
+    );
+    let header = Header {
+        block_version: 14,
+        app_version: u64::from(metadata.protocol_version),
+        chain_id: metadata.chain_id.clone(),
+        height: BLOCK_HEIGHT,
+        core_chain_locked_height: quorum.core_chain_locked_height,
+        time_seconds: (metadata.time_ms / 1_000) as i64,
+        time_nanos: ((metadata.time_ms % 1_000) * 1_000_000) as i32,
+        last_block_id: Some(earlier_block_id(BLOCK_HEIGHT - 1)),
+        last_commit_hash: vec![1; 32],
+        data_hash: merkle_root(&[transaction_hash(transaction)]).to_vec(),
+        validators_hash: vec![3; 32],
+        next_validators_hash: vec![4; 32],
+        consensus_hash: vec![5; 32],
+        next_consensus_hash: vec![6; 32],
+        app_hash: vec![7; 32],
+        results_hash: merkle_root(&[result_leaf(0, &[], GAS_USED)]).to_vec(),
+        evidence_hash: vec![9; 32],
+        proposer_pro_tx_hash: vec![10; 32],
+        proposed_app_version: u64::from(metadata.protocol_version),
+    };
+    let block_id = BlockId {
+        hash: header_hash(&header).to_vec(),
+        part_set_total: 1,
+        part_set_hash: vec![0xdd; 32],
+        state_id: state_id_hash(&header).unwrap().to_vec(),
+    };
+    sign_block(
+        TenderdashBlockProof {
+            header: Some(header),
+            block_id: Some(block_id),
+            round: 1,
+            quorum_hash: quorum.hash.to_vec(),
+            quorum_type: 106,
+            signature: Vec::new(),
+        },
+        quorum,
+    )
+}
+
+/// `block` with the signature `quorum` gives the precommit vote for it.
+fn sign_block(mut block: TenderdashBlockProof, quorum: &SigningQuorum) -> TenderdashBlockProof {
+    let header = block.header.as_ref().unwrap();
+    let block_id = block.block_id.clone().unwrap();
+    let height = header.height as i64;
+    let round = block.round as i32;
+    let commit = Commit {
+        height,
+        round,
+        block_id: Some(SignedBlockId {
+            hash: block_id.hash,
+            part_set_header: Some(PartSetHeader {
+                total: block_id.part_set_total,
+                hash: block_id.part_set_hash,
+            }),
+            state_id: block_id.state_id,
+        }),
+        quorum_hash: quorum.hash.to_vec(),
+        ..Default::default()
+    };
+    let digest = commit
+        .calculate_sign_hash(&header.chain_id, 106, &quorum.hash, height, round)
+        .unwrap();
+    block.signature = quorum
+        .secret_key()
+        .sign(&digest)
+        .unwrap()
+        .to_bytes()
+        .to_vec();
+    block
+}
+
+/// The hash of the id of the block these tests' chain has at `height`, which a state proof
+/// of that height is signed under, for a chain whose transition's block holds `transaction`
+/// and is signed by `quorum`.
+fn block_id_hash_at(height: u64, transaction: &[u8], quorum: &SigningQuorum) -> Vec<u8> {
+    let block_id = if height == BLOCK_HEIGHT {
+        transition_block(transaction, quorum).block_id.unwrap()
+    } else {
+        earlier_block_id(height)
+    };
+    block_id_hash(&block_id).unwrap().to_vec()
+}
+
+/// The receipt a node sends of `transaction` in the transition's block, signed by `quorum`.
+fn receipt_of(transaction: &[u8], quorum: &SigningQuorum) -> TransactionReceipt {
+    TransactionReceipt {
+        code: 0,
+        result_data: Vec::new(),
+        gas_used: GAS_USED,
+        block_proof: Some(transition_block(transaction, quorum)),
+        transaction_proof: Some(TenderdashTransactionProof {
+            index: 0,
+            total: 1,
+            transaction_path: MerkleTree::new(&[transaction_hash(transaction)], &[0])
+                .paths
+                .remove(0),
+            result_path: MerkleTree::new(&[result_leaf(0, &[], GAS_USED)], &[0])
+                .paths
+                .remove(0),
+        }),
+    }
+}
+
+/// Wraps `bytes`, a proof of `root` at `metadata`, in the signature `quorum` gives the block
+/// of this chain at that height.
+fn signed_for_chain(
+    bytes: Vec<u8>,
+    metadata: &ResponseMetadata,
+    root: [u8; 32],
+    transition: &StateTransition,
+    quorum: &SigningQuorum,
+) -> Proof {
+    let transaction = transition.serialize_to_bytes().unwrap();
+    signed_by_quorum_for_block(
+        bytes,
+        metadata,
+        root,
+        quorum.hash,
+        &quorum.secret_key(),
+        block_id_hash_at(metadata.height, &transaction, quorum),
+    )
+}
+
 fn signed_proof_at(
     drive: &Drive,
     transition: &StateTransition,
@@ -183,7 +346,7 @@ fn signed_proof_at(
     );
 
     (
-        signed_by_quorum(bytes, &metadata, root, quorum.hash, &quorum.secret_key()),
+        signed_for_chain(bytes, &metadata, root, transition, quorum),
         metadata,
     )
 }
@@ -315,7 +478,28 @@ fn response(
     }
 }
 
+/// Verifies `response` as a node sends it: with the receipt of the request's transaction in
+/// the block its own proof is of, signed by the quorum that signed that proof.
 fn verify_with(
+    provider: &dyn ContextProvider,
+    request: BroadcastStateTransitionRequest,
+    mut response: WaitForStateTransitionResultResponse,
+) -> Result<StateTransitionResultAroundBlock, Box<drive_proof_verifier::Error>> {
+    let Some(Version::V0(wait)) = &mut response.version else {
+        unreachable!()
+    };
+    let Some(WaitResult::Proof(proof)) = &wait.result else {
+        unreachable!()
+    };
+    wait.transaction_receipt = Some(receipt_of(
+        &request.state_transition,
+        quorum_named(&proof.quorum_hash),
+    ));
+    verify_as_sent(provider, request, response)
+}
+
+/// Verifies `response` as it is, with whatever receipt it carries.
+fn verify_as_sent(
     provider: &dyn ContextProvider,
     request: BroadcastStateTransitionRequest,
     response: WaitForStateTransitionResultResponse,
@@ -396,6 +580,91 @@ fn should_verify_the_state_before_and_after_the_block_of_a_credit_transfer() {
             Some(fixture.sender_balance - TRANSFER_AMOUNT),
             Some(fixture.recipient_balance_after)
         )
+    );
+}
+
+#[test]
+fn should_return_the_receipt_of_the_transition_in_the_block_between_the_two_states() {
+    let fixture = fixture();
+
+    let verified = verify(
+        fixture.request,
+        response(fixture.after, Some(fixture.before)),
+    )
+    .expect("expected the pair and its receipt to verify");
+
+    let receipt = verified.receipt.expect("the receipt is verified");
+    assert_eq!(receipt.height, BLOCK_HEIGHT);
+    assert_eq!(receipt.height, verified.metadata.height);
+    assert_eq!((receipt.code, receipt.gas_used), (0, GAS_USED));
+    assert!(matches!(
+        verified.state_before_block,
+        StateBeforeBlockVerification::Verified(_)
+    ));
+}
+
+#[test]
+fn should_refuse_the_state_before_the_block_without_the_receipt_of_that_block() {
+    let fixture = fixture();
+
+    let error = verify_as_sent(
+        &Provider,
+        fixture.request,
+        response(fixture.after, Some(fixture.before)),
+    )
+    .expect_err("a pair says nothing of the transition without its receipt");
+
+    assert!(
+        matches!(
+            *error,
+            drive_proof_verifier::Error::InvalidBlockProof(
+                BlockProofError::StateBeforeBlockWithoutReceipt
+            )
+        ),
+        "{error:?}"
+    );
+}
+
+/// A node that names another block of the same height as the transition's, one following
+/// another block and signed by the same quorum, does not get the pair accepted as that
+/// block's change.
+#[test]
+fn should_refuse_the_state_before_the_block_beside_the_receipt_of_another_block() {
+    let fixture = fixture();
+    let mut response = response(fixture.after, Some(fixture.before));
+    let mut receipt = receipt_of(&fixture.request.state_transition, &TEST_QUORUM);
+    let block = receipt.block_proof.take().unwrap();
+    let mut header = block.header.clone().unwrap();
+    header.last_block_id = Some(earlier_block_id(BLOCK_HEIGHT + 100));
+    let block_id = BlockId {
+        hash: header_hash(&header).to_vec(),
+        state_id: state_id_hash(&header).unwrap().to_vec(),
+        ..block.block_id.clone().unwrap()
+    };
+    receipt.block_proof = Some(sign_block(
+        TenderdashBlockProof {
+            header: Some(header),
+            block_id: Some(block_id),
+            ..block
+        },
+        &TEST_QUORUM,
+    ));
+    let Some(Version::V0(wait)) = &mut response.version else {
+        unreachable!()
+    };
+    wait.transaction_receipt = Some(receipt);
+
+    let error = verify_as_sent(&Provider, fixture.request, response)
+        .expect_err("expected the receipt of another block to be refused");
+
+    assert!(
+        matches!(
+            *error,
+            drive_proof_verifier::Error::InvalidBlockProof(BlockProofError::ReceiptBlockMismatch {
+                height: BLOCK_HEIGHT
+            })
+        ),
+        "{error:?}"
     );
 }
 
@@ -487,7 +756,8 @@ fn should_refuse_a_state_before_the_block_that_its_block_did_not_sign() {
 fn should_refuse_a_state_before_the_block_signed_for_another_height() {
     let fixture = fixture();
 
-    // The metadata says the block before, the signature is of the block itself
+    // The metadata says the block before, the signature is of the block itself: it names
+    // the transition's block, not the one the transition's block follows
     let mislabelled = (fixture.after.0.clone(), fixture.before.1.clone());
 
     let error = verify(fixture.request, response(fixture.after, Some(mislabelled)))
@@ -496,8 +766,11 @@ fn should_refuse_a_state_before_the_block_signed_for_another_height() {
     assert!(
         matches!(
             *error,
-            drive_proof_verifier::Error::InvalidSignature { .. }
-                | drive_proof_verifier::Error::SignatureVerificationError { .. }
+            drive_proof_verifier::Error::InvalidBlockProof(
+                BlockProofError::ReceiptPreviousBlockMismatch {
+                    height: BLOCK_HEIGHT
+                }
+            )
         ),
         "{error:?}"
     );
@@ -675,12 +948,12 @@ fn note_fixture(before_protocol_version: u32) -> NoteFixture {
         .root_hash(None, &platform_version.drive.grove_version)
         .unwrap()
         .unwrap();
-    before_proof = signed_by_quorum(
+    before_proof = signed_for_chain(
         before_proof.grovedb_proof,
         &before_metadata,
         root_before,
-        TEST_QUORUM.hash,
-        &TEST_QUORUM.secret_key(),
+        &transition,
+        &TEST_QUORUM,
     );
     let before = (before_proof, before_metadata);
 
@@ -916,12 +1189,12 @@ fn address_transfer_pair(
         .root_hash(None, &platform_version.drive.grove_version)
         .unwrap()
         .unwrap();
-    let before_proof = signed_by_quorum(
+    let before_proof = signed_for_chain(
         before_proof.grovedb_proof,
         &before_metadata,
         root_before,
-        TEST_QUORUM.hash,
-        &TEST_QUORUM.secret_key(),
+        &transition,
+        &TEST_QUORUM,
     );
 
     // What the transfer's block does

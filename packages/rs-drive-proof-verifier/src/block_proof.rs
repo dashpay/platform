@@ -29,7 +29,10 @@ mod merkle;
 mod subscription;
 mod transaction;
 
-pub use block::{check_block_fields, check_block_of_state_proofs, proof_parts, verify_block_proof};
+pub use block::{
+    check_block_fields, check_block_of_state_proof, check_block_of_state_proofs, proof_parts,
+    verify_block_proof,
+};
 pub use error::BlockProofError;
 pub use header::{block_id_hash, check_header, header_hash, header_time_ms, state_id_hash};
 pub use merkle::{merkle_root, root_from_path, MerkleTree};

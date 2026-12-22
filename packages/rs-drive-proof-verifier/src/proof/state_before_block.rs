@@ -14,17 +14,20 @@
 //! snapshots, by block id and not by height alone
 //! ([`check_block_of_state_proofs`](crate::block_proof::check_block_of_state_proofs)). A
 //! version 1 answer carries a receipt whenever the node can build one, and a version 0
-//! answer when the wait asked for the state before the block. A caller that reads the pair
-//! requires it with [`verify_wait_inclusion`](super::wait_receipt::verify_wait_inclusion),
-//! on the answer as it arrived.
+//! answer when the wait asked for the state before the block.
+//! [`verify_state_transition_result_around_block`] refuses a pair that comes without one, as
+//! [`verify_wait_inclusion`](super::wait_receipt::verify_wait_inclusion) does, so it is given
+//! the answer as it arrived.
 //!
 //! The pair shows the change of the block, not of one transition: another transition of the
 //! same block that touched the same keys is part of it.
 
+use super::wait_receipt::VerifiedTransactionReceipt;
 use super::{
     proof_block_info, proof_query_platform_version, verify_state_transition_proof_outcome,
     verify_wait_transaction_receipt, with_contract_lookup,
 };
+use crate::block_proof::BlockProofError;
 use crate::error::MapGroveDbError;
 use crate::verify::{supported_grovedb_proof_bytes, verify_tenderdash_proof, MapProvedBudgetError};
 use crate::{ContextProvider, Error};
@@ -103,6 +106,12 @@ pub struct StateTransitionResultAroundBlock {
     pub metadata: ResponseMetadata,
     /// The state before that block.
     pub state_before_block: StateBeforeBlockVerification,
+    /// The transaction's inclusion in a block with its result code, verified against the
+    /// submitted bytes, when the response carries the receipt. Always present when
+    /// `state_before_block` is not [`StateBeforeBlockVerification::NotInResponse`]: its block
+    /// is then the one `metadata` is of, and its header follows the block the state before it
+    /// is of.
+    pub receipt: Option<VerifiedTransactionReceipt>,
 }
 
 /// Verifies a wait's response as [`FromProof`](super::FromProof) does for
@@ -110,12 +119,17 @@ pub struct StateTransitionResultAroundBlock {
 /// carries it. The state transition is decoded once for both proofs.
 ///
 /// Both proofs are verified against the quorum signature of their own block, the two blocks
-/// must be of the same chain, and they must follow one another. A receipt, when present,
-/// must prove execution in the later block, and name that block and the one before it by
-/// the block ids the two proofs are signed under. Without one, inclusion remains unproved by
-/// the pair: a caller that took the receipt out of the response first, or that must not
-/// accept a pair without one, checks the answer as it arrived with
-/// [`verify_wait_inclusion`](super::wait_receipt::verify_wait_inclusion).
+/// must be of the same chain, and they must follow one another. The two proofs say what one
+/// block changed, not that the transition is in it, so a response that carries the state
+/// before the block must carry the receipt too: the transaction's inclusion with its result
+/// code in the later block, whose block id is the one the later proof is signed under and
+/// whose header follows the block id the earlier one is signed under. A response with the
+/// state before the block and no receipt is refused
+/// ([`BlockProofError::StateBeforeBlockWithoutReceipt`]). Pass the response as it arrived:
+/// a receipt taken out of it beforehand reads as a missing one.
+///
+/// A response without the state before the block is verified with or without a receipt, as
+/// [`FromProof`](super::FromProof) verifies it.
 ///
 /// The state before the block is read when the caller and the node that made the proof are
 /// both at protocol version 16 or later, for every kind whose proof names keys that can be
@@ -146,7 +160,7 @@ where
     let mut response: WaitForStateTransitionResultResponse = response.into();
 
     // Check the receipt while both sides of any proof pair are still present.
-    verify_wait_transaction_receipt(&request.state_transition, &response, provider)?;
+    let receipt = verify_wait_transaction_receipt(&request.state_transition, &response, provider)?;
 
     // Take the prior snapshot out so the response's own proof can be verified without a copy.
     let before = match &mut response.version {
@@ -201,6 +215,11 @@ where
     )?;
     let metadata = metadata.clone();
 
+    // The pair shows a block's change; only the receipt shows it is this transition's block
+    if before.is_some() && receipt.is_none() {
+        return Err(BlockProofError::StateBeforeBlockWithoutReceipt.into());
+    }
+
     let state_before_block = match before {
         None => StateBeforeBlockVerification::NotInResponse,
         Some((proof, before_metadata)) => verify_state_before_block(
@@ -217,6 +236,7 @@ where
         outcome,
         metadata,
         state_before_block,
+        receipt,
     })
 }
 
