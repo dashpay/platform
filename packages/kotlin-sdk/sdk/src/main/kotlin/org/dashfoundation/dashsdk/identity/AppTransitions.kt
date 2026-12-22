@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk.identity
 import java.nio.BufferUnderflowException
 import java.nio.ByteBuffer
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.ffi.AppTransitionNative
 import org.dashfoundation.dashsdk.wallet.TeardownGate
@@ -11,7 +12,12 @@ import org.dashfoundation.dashsdk.wallet.opReturningCompletedResult
 
 // Port of `AppTransition.swift` (packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet).
 
-/** The identity key that signs an app's transition. MASTER deserves a warning. */
+/**
+ * The identity key that signs an app's transition. MASTER deserves a warning.
+ *
+ * @property id the `u32` key id as its bit pattern, so one above [Int.MAX_VALUE] is negative:
+ *   show `id.toUInt()`, and hand [id] itself back to [AppTransitions.sign].
+ */
 data class AppTransitionSigningKey(
     val id: Int,
     val purpose: KeyPurpose,
@@ -47,11 +53,12 @@ class SignedAppTransition(
 )
 
 /**
- * How one submission of a signed app transition ended. [Stale], [InsufficientCredits] and
- * [Rejected] are only reported when no copy of it can have taken effect.
+ * How one submission of a signed app transition ended. Once a copy may have reached a node,
+ * every outcome but [Pending] rests on a proof. [Stale], [InsufficientCredits] and [Rejected]
+ * are also reported when every node the first submission reached refused it outright.
  */
 sealed class AppTransitionOutcome {
-    /** Proved on Platform. */
+    /** Proved to have executed on Platform. */
     data object Confirmed : AppTransitionOutcome()
 
     /**
@@ -90,7 +97,7 @@ sealed class AppTransitionException(message: String) : Exception(message) {
     /** The wallet holds no key of the identity that may sign it. */
     class NoEligibleKey(message: String) : AppTransitionException(message)
 
-    /** [currentKeyId] would sign now, not the reviewed key. Review again. */
+    /** [currentKeyId] (as [AppTransitionSigningKey.id]) would sign now, not the reviewed key. Review again. */
     class KeyChanged(val currentKeyId: Int, message: String) : AppTransitionException(message)
 
     /** Platform could not be read. Safe to try again. */
@@ -155,8 +162,9 @@ class AppTransitions internal constructor(
      * broadcast. Pass [mayHaveBeenSent] as true unless this is known to be the first submission
      * of these bytes.
      *
-     * A [DashSdkError] means nothing was sent; treat any other throwable as
-     * [AppTransitionOutcome.Pending]. After an identity update is confirmed, call
+     * A [DashSdkError] means nothing was sent, for example because the wallet was removed. A
+     * result that could not be handed to Kotlin is [AppTransitionOutcome.Pending]; treat any
+     * other throwable the same way. After an identity update is confirmed, call
      * [IdentityUpdates.refreshIdentity] so the wallet's own copy follows.
      */
     suspend fun submit(
@@ -166,9 +174,9 @@ class AppTransitions internal constructor(
     ): AppTransitionOutcome {
         val bytes = signedBytes.copyOf()
         return gate.opReturningCompletedResult {
-            AppTransitionCodec.outcome(
-                mapNativeErrors { AppTransitionNative.submit(walletHandle, bytes, mayHaveBeenSent) },
-            )
+            AppTransitionCodec.submitted {
+                mapNativeErrors { AppTransitionNative.submit(walletHandle, bytes, mayHaveBeenSent) }
+            }
         }
     }
 }
@@ -195,7 +203,7 @@ internal object AppTransitionCodec {
         val ownerId = buffer.bytes(32)
         val transitionHash = buffer.bytes(32)
         val signingKey = AppTransitionSigningKey(
-            id = buffer.keyId(),
+            id = buffer.int,
             purpose = buffer.u8().let { value -> KeyPurpose.entries.first { it.ffiValue == value } },
             securityLevel = buffer.u8().let { value -> SecurityLevel.entries.first { it.ffiValue == value } },
             keyType = buffer.u8().let { value -> KeyType.entries.first { it.ffiValue == value } },
@@ -231,6 +239,19 @@ internal object AppTransitionCodec {
                 else -> AppTransitionOutcome.Pending
             }
         } catch (e: BufferUnderflowException) {
+            AppTransitionOutcome.Pending
+        }
+
+    /**
+     * [outcome] of the BLOB [submit] returns, or [AppTransitionOutcome.Pending] when it throws
+     * Rust's handback failure ([PaymentDelivery.MAYBE_SENT]): the submission ran, and only its
+     * result was lost.
+     */
+    inline fun submitted(submit: () -> ByteArray): AppTransitionOutcome =
+        try {
+            outcome(submit())
+        } catch (e: DashSdkError) {
+            if (e.delivery != PaymentDelivery.MAYBE_SENT) throw e
             AppTransitionOutcome.Pending
         }
 
@@ -278,7 +299,4 @@ internal object AppTransitionCodec {
     }
 
     private fun ByteBuffer.text(): String = String(bytes(int), Charsets.UTF_8)
-
-    private fun ByteBuffer.keyId(): Int =
-        int.also { require(it >= 0) { "key id ${it.toUInt()} exceeds ${Int.MAX_VALUE}" } }
 }

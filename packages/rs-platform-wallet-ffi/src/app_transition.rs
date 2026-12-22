@@ -8,13 +8,15 @@
 //!
 //! A refusal the wallet answers with is not an error result: the call returns
 //! `Success` and `refusal.status` says what it is. An error result means the
-//! call itself could not run (a null pointer, an unknown handle).
+//! call itself could not run (a null pointer, an unknown handle, a call from
+//! inside a Tokio runtime).
 
 use std::ffi::CString;
 use std::os::raw::c_char;
 use std::ptr;
 use std::slice;
 
+use platform_wallet::error::PlatformWalletError;
 use platform_wallet::wallet::identity::network::{
     AppTransitionError, AppTransitionOutcome, AppTransitionReview, SignedAppTransition,
 };
@@ -27,7 +29,7 @@ use crate::parse_state_transition::{
     platform_wallet_parse_state_transition_free, project_parsed_state_transition,
     ParsedStateTransitionFFI,
 };
-use crate::runtime::block_on_worker;
+use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::utils::platform_wallet_bytes_free;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 
@@ -52,7 +54,7 @@ pub const APP_TRANSITION_STATUS_READ_FAILED: u8 = 6;
 /// `AppTransitionRefusalFFI::status`: the signer did not sign.
 pub const APP_TRANSITION_STATUS_SIGNING_FAILED: u8 = 7;
 
-/// `AppTransitionOutcomeFFI::outcome`: proved on Platform.
+/// `AppTransitionOutcomeFFI::outcome`: proved to have executed on Platform.
 pub const APP_TRANSITION_OUTCOME_CONFIRMED: u8 = 0;
 /// `AppTransitionOutcomeFFI::outcome`: a copy may have reached a node and its
 /// result is not known. Submit the same bytes again.
@@ -264,6 +266,16 @@ impl From<AppTransitionOutcome> for AppTransitionOutcomeFFI {
     }
 }
 
+/// Bytes that are no signed transition keep the code a transition that does not decode has.
+fn submit_error(error: PlatformWalletError) -> PlatformWalletFFIResult {
+    match error {
+        PlatformWalletError::InvalidParameter(message) => {
+            PlatformWalletFFIResult::err(PlatformWalletFFIResultCode::ErrorDeserialization, message)
+        }
+        error => error.into(),
+    }
+}
+
 /// Check the unsigned transition in `transition_bytes` (tagged
 /// `StateTransition` bytes) and describe it for approval, with the key that
 /// would sign it. Signs and sends nothing. Reads Platform.
@@ -285,6 +297,7 @@ pub unsafe extern "C" fn platform_wallet_review_app_transition(
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_review);
     ptr::write(out_review, AppTransitionReviewFFI::default());
+    unwrap_result_or_return!(ensure_not_on_runtime("app transition review"));
     check_ptr!(transition_bytes);
     check_ptr!(signer_handle);
     let bytes = slice::from_raw_parts(transition_bytes, transition_len).to_vec();
@@ -323,6 +336,7 @@ pub unsafe extern "C" fn platform_wallet_sign_app_transition(
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_signed);
     ptr::write(out_signed, SignedAppTransitionFFI::default());
+    unwrap_result_or_return!(ensure_not_on_runtime("app transition signing"));
     check_ptr!(transition_bytes);
     check_ptr!(signer_handle);
     let bytes = slice::from_raw_parts(transition_bytes, transition_len).to_vec();
@@ -349,7 +363,8 @@ pub unsafe extern "C" fn platform_wallet_sign_app_transition(
 /// submission of these bytes: a refusal then says nothing about the earlier
 /// copy, so its result is looked up, and `PENDING` is what remains unknown.
 ///
-/// An error result means nothing was sent. On `Success`, release
+/// An error result means nothing was sent: `NotFound` when the wallet was
+/// removed. On `Success`, release
 /// `*out_outcome` with [`platform_wallet_app_transition_outcome_free`].
 ///
 /// # Safety
@@ -365,6 +380,7 @@ pub unsafe extern "C" fn platform_wallet_submit_app_transition(
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_outcome);
     ptr::write(out_outcome, AppTransitionOutcomeFFI::default());
+    unwrap_result_or_return!(ensure_not_on_runtime("app transition submission"));
     check_ptr!(signed_bytes);
     let bytes = slice::from_raw_parts(signed_bytes, signed_len).to_vec();
 
@@ -376,12 +392,7 @@ pub unsafe extern "C" fn platform_wallet_submit_app_transition(
             .submit_app_transition(&bytes, may_have_been_sent)
             .await
     });
-    let outcome = unwrap_result_or_return!(result.map_err(|error| {
-        PlatformWalletFFIResult::err(
-            PlatformWalletFFIResultCode::ErrorDeserialization,
-            error.to_string(),
-        )
-    }));
+    let outcome = unwrap_result_or_return!(result.map_err(submit_error));
     *out_outcome = outcome.into();
     PlatformWalletFFIResult::ok()
 }

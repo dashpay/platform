@@ -11,10 +11,13 @@ use std::time::Duration;
 use dash_sdk::dapi_client::transport::TransportError;
 use dash_sdk::dapi_client::DapiClientError;
 use dash_sdk::dapi_grpc::tonic::Code;
-use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
+use dash_sdk::platform::blocks::BlocksQuery;
+use dash_sdk::platform::transition::broadcast::{BroadcastStateTransition, WaitForOutcome};
+use dash_sdk::platform::transition::node_status::NodeTransitionStatus;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::{ContextProvider, Fetch};
 use dpp::consensus::basic::BasicError;
+use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::fee::fee_error::FeeError;
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
@@ -37,7 +40,6 @@ use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransiti
 use dpp::state_transition::contract_fee_claim_transition::accessors::ContractFeeClaimTransitionAccessorsV0;
 use dpp::state_transition::contract_user_moderation_transition::accessors::ContractUserModerationTransitionAccessorsV0;
 use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
-use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_single;
 use dpp::version::PlatformVersion;
@@ -68,8 +70,20 @@ const IDENTITY_SIGNED_VARIANTS: [(u8, u8); 12] = [
     (25, 0), // ContractFeeClaim
 ];
 
-/// How long a submission waits for its result before it is reported as pending.
-const RESULT_WAIT: Duration = Duration::from_secs(60);
+/// How long a submission waits for a node to report its result.
+const RESULT_WAIT: Duration = Duration::from_secs(40);
+
+/// How long a submission then looks for the block that proves its result.
+const RECEIPT_WAIT: Duration = Duration::from_secs(20);
+
+/// The pauses between lookups of that block: the node that answers can be behind the one that
+/// reported the result.
+const RECEIPT_RETRY_DELAYS: [Duration; 4] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(3),
+    Duration::from_secs(4),
+];
 
 /// The identity key that signs an app's transition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,10 +154,13 @@ pub enum AppTransitionError {
 
 /// How one submission of a signed app transition ended.
 ///
-/// `Stale`, `InsufficientCredits` and `Rejected` are only reported when no copy of the
-/// transition can have taken effect.
+/// Once a copy may have reached a node, every outcome but `Pending` rests on a proof: that these
+/// exact bytes executed, or that a block holds them with an error. `Stale`,
+/// `InsufficientCredits` and `Rejected` are also reported when every node the first submission
+/// reached refused it outright.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppTransitionOutcome {
+    /// Proved to have executed.
     Confirmed,
     /// A copy may have reached a node and its result is not known. Submit the same bytes again.
     Pending,
@@ -215,37 +232,42 @@ impl IdentityWallet {
     /// Send exactly `signed_bytes` and wait for their result.
     ///
     /// Pass `may_have_been_sent` as `true` unless this is known to be the first submission of
-    /// these bytes. A refusal then says nothing about the earlier copy, so its result is looked
-    /// up by its hash, and what that does not settle stays [`AppTransitionOutcome::Pending`].
+    /// these bytes. A refusal then says nothing about the earlier copy, so the result is looked
+    /// up, and what no proof settles stays [`AppTransitionOutcome::Pending`].
     ///
-    /// An error means the bytes are not a signed app transition; nothing was sent. The wallet's
-    /// own copy of the identity is not updated: refresh it after an identity update.
+    /// An error means nothing was sent: the bytes are not a signed app transition, or the wallet
+    /// was removed ([`PlatformWalletError::WalletRemovedBeforeSend`]). The wallet's own copy of
+    /// the identity is not updated: refresh it after an identity update.
     pub async fn submit_app_transition(
         &self,
         signed_bytes: &[u8],
         may_have_been_sent: bool,
-    ) -> Result<AppTransitionOutcome, AppTransitionError> {
-        let transition = decode_app_transition(signed_bytes)?;
-        if !is_signed(&transition) {
-            return Err(AppTransitionError::Invalid(
-                "it is not signed yet".to_string(),
-            ));
-        }
+    ) -> Result<AppTransitionOutcome, PlatformWalletError> {
+        let transition = decode_signed(signed_bytes)
+            .map_err(|error| PlatformWalletError::InvalidParameter(error.to_string()))?;
         let sdk = &self.sdk;
+        let lifecycle = self.generation.payment_guard().await;
+        let current = self
+            .wallet_manager
+            .read()
+            .await
+            .get_wallet_info(&self.wallet_id)
+            .is_some_and(|info| Arc::ptr_eq(&info.generation, &self.generation));
+        if !current {
+            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                self.wallet_id,
+            )));
+        }
         // The SDK's own retries keep whether any attempt may have been accepted, which
         // `broadcast_tracking_delivery` does not report next to the last refusal.
         let broadcast = transition.broadcast(sdk, None).await;
-        let outcome = settle(broadcast, may_have_been_sent, || async {
-            register_proof_contracts(sdk, &transition).await;
-            let settings = PutSettings {
-                wait_timeout: Some(RESULT_WAIT),
-                ..Default::default()
-            };
-            transition
-                .wait_for_affected_state::<StateTransitionProofResult>(sdk, Some(settings))
-                .await
-                .map(|_| ())
-        })
+        drop(lifecycle);
+        let outcome = settle(
+            broadcast,
+            may_have_been_sent,
+            || wait_for_execution(sdk, &transition),
+            || find_proved_code(|| proved_result_code(sdk, signed_bytes)),
+        )
         .await;
         if outcome != AppTransitionOutcome::NotSent {
             if let Some(owner_id) = transition.owner_id() {
@@ -364,6 +386,16 @@ fn decode_unsigned(bytes: &[u8]) -> Result<StateTransition, AppTransitionError> 
     if is_signed(&transition) {
         return Err(AppTransitionError::Invalid(
             "it is already signed".to_string(),
+        ));
+    }
+    Ok(transition)
+}
+
+fn decode_signed(bytes: &[u8]) -> Result<StateTransition, AppTransitionError> {
+    let transition = decode_app_transition(bytes)?;
+    if !is_signed(&transition) {
+        return Err(AppTransitionError::Invalid(
+            "it is not signed yet".to_string(),
         ));
     }
     Ok(transition)
@@ -560,16 +592,100 @@ where
     })
 }
 
-/// What a submission's broadcast, and when that leaves it open the result `wait` looks up,
-/// prove about the transition.
-async fn settle<W, Fut>(
+/// Wait for a node to report the result, and return whether its answer proves that this
+/// transition executed. The answer for a balance change proves only the balances afterwards.
+async fn wait_for_execution(
+    sdk: &dash_sdk::Sdk,
+    transition: &StateTransition,
+) -> Result<bool, dash_sdk::Error> {
+    register_proof_contracts(sdk, transition).await;
+    let settings = PutSettings {
+        wait_timeout: Some(RESULT_WAIT),
+        ..Default::default()
+    };
+    transition
+        .wait_for_outcome_with_metadata(sdk, Some(settings))
+        .await
+        .map(|(outcome, _)| outcome.is_execution_proved())
+}
+
+/// The result code of exactly `signed_bytes` in the proved block that holds them, `None` when
+/// the node that answered knows of no such block. The node's unproved status only names the
+/// height to read.
+async fn proved_result_code(
+    sdk: &dash_sdk::Sdk,
+    signed_bytes: &[u8],
+) -> Result<Option<u32>, dash_sdk::Error> {
+    if !sdk.prove() {
+        return Err(dash_sdk::Error::Config(
+            "a result needs proof verification".to_string(),
+        ));
+    }
+    let hash = hash_single(signed_bytes);
+    let view = sdk.recent_state_transition_status(hash, None).await?;
+    let NodeTransitionStatus::Committed { height, .. } = view.status else {
+        return Ok(None);
+    };
+    let blocks = sdk
+        .fetch_blocks(BlocksQuery {
+            start_height: height,
+            count: 1,
+        })
+        .await?;
+    Ok(blocks
+        .0
+        .iter()
+        .flat_map(|block| &block.transactions)
+        .find(|transaction| transaction.hash == hash)
+        .map(|transaction| transaction.code))
+}
+
+/// Run `lookup` until it finds a code, with a few short pauses, for at most [`RECEIPT_WAIT`].
+async fn find_proved_code<L, Fut>(lookup: L) -> Option<u32>
+where
+    L: Fn() -> Fut,
+    Fut: Future<Output = Result<Option<u32>, dash_sdk::Error>>,
+{
+    let search = async {
+        let mut delays = RECEIPT_RETRY_DELAYS.into_iter();
+        loop {
+            match lookup().await {
+                Ok(Some(code)) => return Some(code),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::info!(%error, "app transition: its block could not be read");
+                    // No later lookup can answer: proofs are off, or the network does not
+                    // serve it yet.
+                    if matches!(error, dash_sdk::Error::Config(_))
+                        || matches!(error, dash_sdk::Error::ProtocolVersionNotActive { .. })
+                            && !error.is_transient_protocol_version_refusal()
+                    {
+                        return None;
+                    }
+                }
+            }
+            tokio::time::sleep(delays.next()?).await;
+        }
+    };
+    tokio::time::timeout(RECEIPT_WAIT, search)
+        .await
+        .unwrap_or_default()
+}
+
+/// What a submission's broadcast proves about the transition, and when that leaves it open,
+/// what `wait` ([`wait_for_execution`]) and then `proved_code` ([`find_proved_code`]) do. A
+/// refusal `wait` reports is one node's word: it only names the error a proved code stands for.
+async fn settle<W, WaitFut, C, CodeFut>(
     broadcast: Result<(), dash_sdk::Error>,
     may_have_been_sent: bool,
     wait: W,
+    proved_code: C,
 ) -> AppTransitionOutcome
 where
-    W: FnOnce() -> Fut,
-    Fut: Future<Output = Result<(), dash_sdk::Error>>,
+    W: FnOnce() -> WaitFut,
+    WaitFut: Future<Output = Result<bool, dash_sdk::Error>>,
+    C: FnOnce() -> CodeFut,
+    CodeFut: Future<Output = Option<u32>>,
 {
     if let Err(error) = broadcast {
         tracing::info!(%error, may_have_been_sent, "app transition: broadcast not acknowledged");
@@ -583,16 +699,30 @@ where
             }
         }
     }
-    match wait().await {
-        Ok(()) => AppTransitionOutcome::Confirmed,
+    let reported = match wait().await {
+        Ok(true) => return AppTransitionOutcome::Confirmed,
+        Ok(false) => None,
         Err(error) => {
-            tracing::info!(%error, "app transition: no confirmed result");
-            result_refusal(&error)
-                // A used nonce can be this transition's own, spent by the copy that landed.
-                .filter(|consensus| !is_nonce_refusal(consensus))
-                .map(consensus_outcome)
-                .unwrap_or(AppTransitionOutcome::Pending)
+            tracing::info!(%error, "app transition: no result reported");
+            Some(error)
         }
+    };
+    let code = match proved_code().await {
+        None => return AppTransitionOutcome::Pending,
+        Some(0) => return AppTransitionOutcome::Confirmed,
+        Some(code) => code,
+    };
+    match reported
+        .as_ref()
+        .and_then(result_refusal)
+        .filter(|refusal| refusal.code() == code)
+    {
+        // The nonce can be used by a copy of this transition that landed.
+        Some(refusal) if is_nonce_refusal(refusal) => AppTransitionOutcome::Pending,
+        Some(refusal) => consensus_outcome(refusal),
+        None => AppTransitionOutcome::Rejected {
+            message: format!("Platform refused the transition with error code {code}"),
+        },
     }
 }
 
@@ -629,7 +759,7 @@ fn refusal_outcome(error: &dash_sdk::Error) -> Option<AppTransitionOutcome> {
     }
 }
 
-/// The consensus error the transition ended with in its block, as the result wait reports it.
+/// The consensus error a node says the transition ended with in its block, unproved.
 fn result_refusal(error: &dash_sdk::Error) -> Option<&ConsensusError> {
     match error {
         dash_sdk::Error::StateTransitionBroadcastError(refusal) => refusal.cause.as_ref(),

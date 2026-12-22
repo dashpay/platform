@@ -24,7 +24,9 @@
 //! ```
 
 use crate::parse_state_transition::encode_parsed_state_transition;
-use crate::support::{guard, take_pwffi_error, throw_sdk_exception};
+use crate::support::{
+    guard, paid_byte_array, take_pwffi_error, throw_handback_failure, throw_sdk_exception,
+};
 use jni::objects::{JByteArray, JClass};
 use jni::sys::{jboolean, jbyteArray, jint, jlong};
 use jni::JNIEnv;
@@ -35,6 +37,7 @@ use platform_wallet_ffi::app_transition::{
     AppTransitionOutcomeFFI, AppTransitionRefusalFFI, AppTransitionReviewFFI,
     SignedAppTransitionFFI, APP_TRANSITION_STATUS_OK,
 };
+use platform_wallet_ffi::error::PlatformWalletFFIResultCode;
 use platform_wallet_ffi::handle::Handle;
 use rs_sdk_ffi::SignerHandle;
 use std::ffi::CStr;
@@ -117,14 +120,33 @@ unsafe fn encode_outcome(outcome: &AppTransitionOutcomeFFI) -> Result<Vec<u8>, S
     Ok(blob)
 }
 
-/// `blob` as a Java array, or null after throwing.
+/// The BLOB of a review or a signature, which sent nothing, or null after throwing.
 fn hand_back(env: &mut JNIEnv, blob: Result<Vec<u8>, String>) -> jbyteArray {
-    match blob {
-        Ok(blob) => env
-            .byte_array_from_slice(&blob)
-            .map_or(ptr::null_mut(), |array| array.into_raw()),
+    let array = blob.and_then(|blob| {
+        env.byte_array_from_slice(&blob)
+            .map_err(|error| format!("the result could not be handed to Kotlin: {error}"))
+    });
+    match array {
+        Ok(array) => array.into_raw(),
         Err(message) => {
+            let _ = env.exception_clear();
             throw_sdk_exception(env, MARSHALING_ERROR_CODE, &message);
+            ptr::null_mut()
+        }
+    }
+}
+
+/// The BLOB of a submission that already ran, or null after throwing the handback failure
+/// (`MaybeSent`), which Kotlin reads as pending: never as a submission that sent nothing.
+fn hand_back_outcome(env: &mut JNIEnv, blob: Result<Vec<u8>, String>) -> jbyteArray {
+    match blob {
+        Ok(blob) => paid_byte_array(env, &blob),
+        Err(message) => {
+            throw_handback_failure(
+                env,
+                PlatformWalletFFIResultCode::ErrorSerialization,
+                &message,
+            );
             ptr::null_mut()
         }
     }
@@ -237,7 +259,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_AppTransitionNative_s
         }
         let blob = unsafe { encode_outcome(&outcome) };
         unsafe { platform_wallet_app_transition_outcome_free(&mut outcome) };
-        hand_back(env, blob)
+        hand_back_outcome(env, blob)
     })
 }
 
