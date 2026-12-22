@@ -53,6 +53,7 @@ mod document_permissions_tests {
     use dpp::consensus::codes::ErrorWithCode;
     use dpp::consensus::state::document::document_action_not_permitted_error::DocumentActionRefusal;
     use dpp::data_contract::accessors::v0::DataContractV0Setters;
+    use dpp::data_contract::accessors::v1::DataContractV1Getters;
     use dpp::data_contract::config::moderation::ContractModerationReason;
     use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
     use dpp::data_contract::document_type::property_constraints::DocumentSystemValues;
@@ -73,6 +74,9 @@ mod document_permissions_tests {
     use dpp::tests::fixtures::document_permissions::{
         base58, contract_json, find_by_identity, membership_type, versioned_role,
     };
+    use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
+    use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
+    use dpp::tokens::token_payment_info::TokenPaymentInfo;
     use serde_json::json;
     use simple_signer::signer::SimpleSigner;
     use std::collections::BTreeMap;
@@ -881,6 +885,78 @@ mod document_permissions_tests {
                     )
                     .expect("expected to raise the balance");
             }
+        }
+
+        /// The balance of each of the wiki's identities.
+        fn balances(&self) -> BTreeMap<Identifier, Credits> {
+            [
+                &self.contract_owner,
+                &self.author,
+                &self.editor,
+                &self.stranger,
+            ]
+            .into_iter()
+            .map(|member| {
+                let balance = self
+                    .platform
+                    .drive
+                    .fetch_identity_balance(member.id.to_buffer(), None, PlatformVersion::latest())
+                    .expect("expected to fetch the balance")
+                    .expect("expected a balance");
+                (member.id, balance)
+            })
+            .collect()
+        }
+
+        /// The fee of the write `result` executed and what it refunded each identity, after
+        /// checking that it moved the balances from `before` by that fee, which `payer` paid,
+        /// and by those refunds alone.
+        fn settled(
+            &mut self,
+            before: &BTreeMap<Identifier, Credits>,
+            payer: Who,
+            result: &StateTransitionsProcessingResult,
+            because: &str,
+        ) -> (FeeResult, BTreeMap<Identifier, Credits>) {
+            let payer_id = self.member(payer).id;
+            let fee_result = match result.execution_results().as_slice() {
+                [StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. }] => {
+                    fee_result.clone()
+                }
+                other => panic!("{because}: expected the write to execute, got {other:?}"),
+            };
+            let refunds: BTreeMap<Identifier, Credits> = before
+                .keys()
+                .filter_map(|id| {
+                    fee_result
+                        .fee_refunds
+                        .calculate_refunds_amount_for_identity(*id)
+                        .map(|refund| (*id, refund))
+                })
+                .collect();
+            assert_eq!(
+                refunds.len(),
+                fee_result.fee_refunds.0.len(),
+                "{because}: every refund is due to one of the wiki's identities"
+            );
+            let expected: BTreeMap<Identifier, Credits> = before
+                .iter()
+                .map(|(id, balance)| {
+                    let charged = if *id == payer_id {
+                        fee_result.total_base_fee()
+                    } else {
+                        0
+                    };
+                    let refunded = refunds.get(id).copied().unwrap_or_default();
+                    (*id, balance + refunded - charged)
+                })
+                .collect();
+            assert_eq!(
+                self.balances(),
+                expected,
+                "{because}: one identity pays the fee, and each is credited its refund"
+            );
+            (fee_result, refunds)
         }
 
         /// Puts `who` on the contract's banlist.
@@ -3863,5 +3939,228 @@ mod document_permissions_tests {
             4 * allowance,
             "the erase reserves the leaf of @editors and three totals"
         );
+    }
+
+    /// A text of 200 characters, one byte each.
+    fn long_text() -> String {
+        "t".repeat(200)
+    }
+
+    async fn author_page_of(setup: &mut Setup, text: &str) -> Document {
+        let (page, result) = setup
+            .create(
+                Who::Author,
+                "page",
+                &[("title", "Home".into()), ("text", text.into())],
+            )
+            .await;
+        assert_successful(&result, "anyone writes a page");
+        page
+    }
+
+    /// The author's page is stored at the author's expense. An editor who shortens its text pays
+    /// the fee of the write, and the storage it frees is refunded to the author.
+    #[tokio::test]
+    async fn should_refund_the_owner_for_the_storage_a_grantees_shrinking_replace_frees() {
+        let mut setup = Setup::new().await;
+        let page = author_page_of(&mut setup, &long_text()).await;
+
+        let before = setup.balances();
+        let result = setup
+            .replace(Who::Editor, "page", &page, &[("text", "s".into())])
+            .await;
+        let (_, refunds) = setup.settled(&before, Who::Editor, &result, "the editor's shortening");
+
+        assert_eq!(
+            refunds.keys().collect::<Vec<_>>(),
+            vec![&setup.author.id],
+            "the freed storage was the author's, and the editor who freed it is refunded nothing"
+        );
+        assert!(refunds[&setup.author.id] > 0);
+    }
+
+    /// An editor who lengthens the author's page pays for the bytes it adds, and hands them to
+    /// the author with the page: nobody is refunded by the write, and once an editor deletes the
+    /// page the author's refund covers the added bytes too.
+    #[tokio::test]
+    async fn should_charge_a_grantee_for_the_storage_it_adds_and_leave_it_to_the_owner() {
+        let mut setup = Setup::new().await;
+        let grown = author_page_of(&mut setup, "s").await;
+        let fixed = author_page_of(&mut setup, "s").await;
+        // An identity's first write on a contract also stores its nonce there
+        let first = author_page_of(&mut setup, "s").await;
+        let result = setup
+            .replace(Who::Editor, "page", &first, &[("text", "f".into())])
+            .await;
+        assert_successful(&result, "editorsFixText");
+
+        // Both writes record the editor as `$editorId`; only the second adds text
+        let mut added_storage = vec![];
+        for (page, text) in [(&fixed, "f".to_string()), (&grown, long_text())] {
+            let before = setup.balances();
+            let result = setup
+                .replace(Who::Editor, "page", page, &[("text", text.into())])
+                .await;
+            let (fee, refunds) = setup.settled(&before, Who::Editor, &result, "the editor's fix");
+            assert_eq!(refunds, BTreeMap::new(), "the fix frees no storage");
+            added_storage.push(fee.storage_fee);
+        }
+        let per_byte = PlatformVersion::latest()
+            .fee_version
+            .storage
+            .storage_disk_usage_credit_per_byte;
+        assert_eq!(
+            added_storage[0],
+            32 * per_byte,
+            "a fix of the same length stores the `$editorId` alone, not the page again"
+        );
+        let added_bytes = (added_storage[1] - added_storage[0]) / per_byte;
+        assert!(
+            (199..=207).contains(&added_bytes),
+            "the editor pays for the 199 characters it adds and their longer length prefixes, \
+             and for nothing the page already held: {added_bytes} bytes"
+        );
+
+        let mut refunded = vec![];
+        for page in [&fixed, &grown] {
+            let before = setup.balances();
+            let result = setup.delete(Who::Editor, "page", page).await;
+            let (_, refunds) = setup.settled(&before, Who::Editor, &result, "the editor's delete");
+            assert_eq!(
+                refunds.keys().collect::<Vec<_>>(),
+                vec![&setup.author.id],
+                "the storage is the author's, whoever paid for part of it"
+            );
+            refunded.push(refunds[&setup.author.id]);
+        }
+        assert!(
+            refunded[1] > refunded[0],
+            "the author's refund covers the text the editor added: {refunded:?}"
+        );
+    }
+
+    /// Whoever a rule lets delete the author's page, the author is refunded its storage, the
+    /// same amount as by its own delete, and the deleter pays the fee and is refunded nothing.
+    #[tokio::test]
+    async fn should_refund_the_owner_in_full_whoever_a_rule_lets_delete_its_document() {
+        let mut setup = Setup::new().await;
+        let mut refunded = vec![];
+        for deleter in [Who::Author, Who::Editor, Who::ContractOwner] {
+            let page = author_page_of(&mut setup, &long_text()).await;
+            let before = setup.balances();
+            let result = setup.delete(deleter, "page", &page).await;
+            let (_, refunds) = setup.settled(&before, deleter, &result, "the delete");
+            assert_eq!(
+                refunds.keys().collect::<Vec<_>>(),
+                vec![&setup.author.id],
+                "the page's storage is the author's"
+            );
+            refunded.push(refunds[&setup.author.id]);
+        }
+        assert!(refunded[0] > 0);
+        assert_eq!(
+            refunded,
+            vec![refunded[0]; 3],
+            "the refund does not depend on who deletes the page"
+        );
+    }
+
+    /// The wiki whose `page` costs its author one gold to create, the contract owner paying the
+    /// gas of a create that asks for it.
+    fn wiki_sponsoring_pages() -> serde_json::Value {
+        let mut contract = wiki_contract();
+        contract["tokens"] = json!({ "0": {
+            "$formatVersion": "0",
+            "conventions": {
+                "$formatVersion": "0",
+                "localizations": { "en": {
+                    "$formatVersion": "0",
+                    "shouldCapitalize": true,
+                    "singularForm": "gold",
+                    "pluralForm": "gold"
+                } },
+                "decimals": 0
+            },
+            "maxSupply": null
+        } });
+        contract["documentSchemas"]["page"]["tokenCost"] = json!({
+            "create": { "tokenPosition": 0, "amount": 1, "gasFeesPaidBy": 1 }
+        });
+        contract
+    }
+
+    /// The refund follows the storage, not the ownership of the document: a page whose create
+    /// the contract owner sponsored is the author's, its storage the contract owner's, and what
+    /// an editor's shortening and then its delete free is refunded to the contract owner.
+    #[tokio::test]
+    async fn should_refund_the_sponsor_for_the_storage_a_grantee_frees_of_a_sponsored_document() {
+        let mut setup = Setup::with_contract(wiki_sponsoring_pages()).await;
+        let gold = setup.contract.token_id(0).expect("the wiki's gold");
+        add_tokens_to_identity(&setup.platform, gold, setup.author.id, 1);
+
+        let platform_version = PlatformVersion::latest();
+        let page_type = setup
+            .contract
+            .document_type_for_name("page")
+            .expect("the page type");
+        let entropy = Bytes32::random_with_rng(&mut setup.rng);
+        let nonce = setup.author.next_nonce();
+        let mut page = page_type
+            .random_document_with_identifier_and_entropy(
+                &mut setup.rng,
+                setup.author.id,
+                entropy,
+                DocumentFieldFillType::DoNotFillIfNotRequired,
+                DocumentFieldFillSize::AnyDocumentFillSize,
+                platform_version,
+            )
+            .expect("expected a random page");
+        page.set("title", "Home".into());
+        page.set("text", long_text().into());
+        page.set_id_for_creation(page_type, &entropy.0, nonce, platform_version)
+            .expect("expected the creation id");
+        let create = BatchTransition::new_document_creation_transition_from_document(
+            page.clone(),
+            page_type,
+            entropy.0,
+            &setup.author.key,
+            nonce,
+            0,
+            Some(TokenPaymentInfo::V0(TokenPaymentInfoV0 {
+                payment_token_contract_id: None,
+                token_contract_position: 0,
+                minimum_token_cost: None,
+                maximum_token_cost: Some(1),
+                gas_fees_paid_by: GasFeesPaidBy::ContractOwner,
+            })),
+            &setup.author.signer,
+            platform_version,
+            None,
+        )
+        .await
+        .expect("expected the sponsored create");
+        let before = setup.balances();
+        let result = process(&setup.platform, &setup.platform_state, &create);
+        let (_, refunds) =
+            setup.settled(&before, Who::ContractOwner, &result, "the sponsored create");
+        assert_eq!(refunds, BTreeMap::new(), "a create frees no storage");
+
+        let before = setup.balances();
+        let result = setup
+            .replace(Who::Editor, "page", &page, &[("text", "s".into())])
+            .await;
+        let (_, shortened) =
+            setup.settled(&before, Who::Editor, &result, "the editor's shortening");
+        let before = setup.balances();
+        let result = setup.delete(Who::Editor, "page", &page).await;
+        let (_, deleted) = setup.settled(&before, Who::Editor, &result, "the editor's delete");
+        for (refunds, write) in [(shortened, "shortening"), (deleted, "delete")] {
+            assert_eq!(
+                refunds.keys().collect::<Vec<_>>(),
+                vec![&setup.contract_owner.id],
+                "the {write} frees storage the contract owner paid for"
+            );
+            assert!(refunds[&setup.contract_owner.id] > 0);
+        }
     }
 }
