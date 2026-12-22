@@ -5,7 +5,7 @@
 //! balances and a contested name masternodes are voting on.
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use crate::addresses_with_balance::AddressesWithBalance;
     use crate::dpns_ops::dpns_preorder_and_domain_ops;
     use crate::execution::{continue_chain_for_strategy, run_chain_for_strategy};
@@ -73,7 +73,7 @@ mod tests {
     use strategy_tests::transitions::create_state_transitions_for_identities;
     use strategy_tests::{IdentityInsertInfo, StartAddresses, StartIdentities, Strategy};
 
-    const BLOCKS_PER_EPOCH: u64 = 60;
+    pub(in crate::test_cases) const BLOCKS_PER_EPOCH: u64 = 60;
     const CONTESTED_LABEL: &str = "quantum";
 
     /// What a node has committed about the upgrade.
@@ -234,7 +234,7 @@ mod tests {
 
     /// The parameters that continue the chain of `outcome` for `block_count` blocks, and the
     /// strategy it ended with, signing with the keys it ended with and running `operations`.
-    fn continuation(
+    pub(in crate::test_cases) fn continuation(
         outcome: &ChainExecutionOutcome,
         block_count: u64,
         operations: Vec<Operation>,
@@ -324,7 +324,7 @@ mod tests {
             .count()
     }
 
-    fn config() -> PlatformConfig {
+    pub(in crate::test_cases) fn config() -> PlatformConfig {
         PlatformConfig {
             validator_set: ValidatorSetConfig {
                 quorum_size: 30,

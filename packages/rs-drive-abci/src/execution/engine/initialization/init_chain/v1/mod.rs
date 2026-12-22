@@ -39,11 +39,7 @@ where
             .version
             .is_some_and(|v| v.consensus_version >= ConsensusVersion::ConsensusVersion3 as i32);
         let params = if has_full_genesis {
-            validate_activation_params(
-                genesis,
-                i32::from(platform_version.consensus.tenderdash_consensus_version),
-            )
-            .map_err(AbciError::BadRequest)?;
+            validate_activation_params(genesis, platform_version).map_err(AbciError::BadRequest)?;
             genesis.clone()
         } else {
             activation_consensus_params(self.config.network, platform_version)?

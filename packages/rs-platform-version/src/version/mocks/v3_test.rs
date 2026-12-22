@@ -76,6 +76,7 @@ pub const TEST_PLATFORM_V3: PlatformVersion = PlatformVersion {
                     disable_identity_keys: 0,
                     update_masternode_identities: 0,
                     update_operator_identity: 0,
+                    reconcile_payout_keys: None,
                     update_owner_withdrawal_address: 0,
                     update_voter_identity: 0,
                 },

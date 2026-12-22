@@ -7,6 +7,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dash_sdk::platform::emergency_switches::{
+    EmergencySwitch, EmergencySwitchSnapshot, EmergencySwitchStatus, EmergencySwitchStatuses,
+};
 use dash_sdk::platform::key_exchange::{
     key_exchange_buckets_to_scan, prepare_key_exchange, SealedKeyExchange,
     KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
@@ -429,6 +433,15 @@ pub(crate) struct TestSource {
     proved_at_height: Mutex<u64>,
     /// The height the counts are proved at.
     pub(crate) counts_proved_at: Mutex<u64>,
+    /// The status of the `KeyTypeEcdsaP384` switch, proved at [`Self::cut_off_proved_at`]: not
+    /// off unless a test turns it off.
+    pub(crate) ecdsa_p384_switch: Mutex<EmergencySwitchStatus>,
+    /// The height the signing cut-off is proved at: past every entry unless a test lowers it.
+    pub(crate) cut_off_proved_at: Mutex<u64>,
+    /// Whether the read of the signing cut-off fails, as a node that does not answer fails it.
+    pub(crate) failing_cut_off: Mutex<bool>,
+    /// How many times the signing cut-off was read.
+    pub(crate) cut_off_reads: AtomicUsize,
     page_size: usize,
     failing_page: Mutex<Option<(u8, u64)>>,
     pages_read: Mutex<Vec<(u8, u64)>>,
@@ -461,6 +474,10 @@ impl TestSource {
                 .collect(),
             proved_at_height: Mutex::new(1_000_000),
             counts_proved_at: Mutex::new(COUNTS_PROVED_AT),
+            ecdsa_p384_switch: Mutex::new(EmergencySwitchStatus::default()),
+            cut_off_proved_at: Mutex::new(1_000_000),
+            failing_cut_off: Mutex::new(false),
+            cut_off_reads: AtomicUsize::new(0),
             page_size: 100,
             failing_page: Mutex::new(None),
             pages_read: Mutex::new(Vec::new()),
@@ -610,6 +627,19 @@ impl KeyExchangeSource for TestSource {
                 proved_at_height,
             ),
         })
+    }
+
+    async fn signing_cut_off(&self) -> Result<KeyExchangeSigningCutOff, PlatformWalletError> {
+        self.cut_off_reads.fetch_add(1, Ordering::SeqCst);
+        if *self.failing_cut_off.lock().unwrap() {
+            return Err(PlatformWalletError::Sdk(dash_sdk::Error::Generic(
+                "the node did not answer".to_string(),
+            )));
+        }
+        Ok(signing_cut_off_of(
+            self.ecdsa_p384_switch.lock().unwrap().clone(),
+            *self.cut_off_proved_at.lock().unwrap(),
+        ))
     }
 }
 
@@ -1000,6 +1030,208 @@ async fn should_leave_an_entry_for_later_while_its_identities_are_proved_before_
         .await
         .exchange(&alice.id, &sealed.exchange_id)
         .is_some());
+}
+
+/// The signing cut-off of a proved read of the switches at `height`, in which the
+/// `KeyTypeEcdsaP384` switch stands at `status`.
+pub(crate) fn signing_cut_off_of(
+    status: EmergencySwitchStatus,
+    height: u64,
+) -> KeyExchangeSigningCutOff {
+    let metadata = ResponseMetadata {
+        height,
+        protocol_version: dpp::version::PlatformVersion::latest().protocol_version,
+        ..Default::default()
+    };
+    let snapshot = EmergencySwitchSnapshot::new(
+        Some(EmergencySwitchStatuses(
+            [(EmergencySwitch::KeyTypeEcdsaP384, status)].into(),
+        )),
+        &metadata,
+    )
+    .expect("a snapshot");
+    KeyExchangeSigningCutOff::from_snapshot(&snapshot)
+}
+
+/// The status of the `KeyTypeEcdsaP384` switch that three quarters of the evonodes turned off
+/// in a block of time `off_since_ms`.
+pub(crate) fn ecdsa_p384_off_since(off_since_ms: TimestampMillis) -> EmergencySwitchStatus {
+    let off = EmergencySwitchStatus::default()
+        .advance(3, 4, off_since_ms, dpp::version::PlatformVersion::latest())
+        .expect("advances");
+    assert_eq!(off.off_since_ms(), Some(off_since_ms));
+    off
+}
+
+/// Once the network turns ECDSA P-384 off, an exchange appended from that time on is refused,
+/// as final, for the identity that wrote it and for the one it was written to alike: nothing is
+/// kept and the cursor moves past it. The cut-off is read once for the sync.
+#[tokio::test]
+async fn should_pass_over_an_exchange_appended_once_ecdsa_p384_is_off() {
+    let alice = Party::new(0xAB, &[(5, 0x45)]);
+    let xavier = Party::new(0xCB, &[(5, 0x48)]);
+    let (wallet, persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let written = alice.write_to(&xavier, 5, 3);
+    let received = xavier.write_to(&alice, 5, 4);
+    source.append_exchange(&written);
+    source.append_exchange(&received);
+    // Off in the block that appended them. The proof is of a block before the entries': off is
+    // latched, so it decides them all the same.
+    *source.ecdsa_p384_switch.lock().unwrap() = ecdsa_p384_off_since(APPENDED_AT);
+    *source.cut_off_proved_at.lock().unwrap() = 999;
+
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(report.entries_read, 2);
+    assert_eq!(report.exchanges_opened, 0);
+    assert_eq!(report.deferred_entries, 0, "refused, not left for later");
+    let book = book_of(&wallet, &alice.id).await;
+    assert!(book.exchange(&alice.id, &written.exchange_id).is_none());
+    assert!(book.exchange(&xavier.id, &received.exchange_id).is_none());
+    let cursors = persisted_cursors(&persister, &alice.id);
+    for sealed in [&written, &received] {
+        assert!(
+            cursors.get(&sealed.bucket).is_some_and(|next| *next >= 1),
+            "the cursor of bucket {} moved past the entry",
+            sealed.bucket
+        );
+    }
+    assert_eq!(source.cut_off_reads.load(Ordering::SeqCst), 1);
+}
+
+/// What the cut-off settles is settled before the parties are read: an entry appended once
+/// ECDSA P-384 was off is passed over even when the other party's keys cannot be read, where
+/// that failed read would otherwise end the sync.
+#[tokio::test]
+async fn should_pass_over_an_entry_past_the_cut_off_without_reading_its_parties() {
+    let alice = Party::new(0xAF, &[(5, 0x45)]);
+    let xavier = Party::new(0xCF, &[(5, 0x48)]);
+    let (wallet, persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let sealed = xavier.write_to(&alice, 5, 7);
+    source.append_exchange(&sealed);
+    source.failing_identities.insert(xavier.id);
+    *source.ecdsa_p384_switch.lock().unwrap() = ecdsa_p384_off_since(APPENDED_AT);
+
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced: the party was not read");
+    assert_eq!(report.exchanges_opened, 0);
+    assert_eq!(report.deferred_entries, 0);
+    assert_eq!(
+        persisted_cursors(&persister, &alice.id).get(&sealed.bucket),
+        Some(&1),
+        "past the entry"
+    );
+}
+
+/// An exchange appended before the time ECDSA P-384 was turned off stays valid: a wallet that
+/// syncs after the switch went off still keeps it.
+#[tokio::test]
+async fn should_keep_an_exchange_appended_before_ecdsa_p384_was_turned_off() {
+    let alice = Party::new(0xAC, &[(5, 0x45)]);
+    let xavier = Party::new(0xDC, &[(5, 0x48)]);
+    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let sealed = xavier.write_to(&alice, 5, 3);
+    source.append_exchange(&sealed);
+    *source.ecdsa_p384_switch.lock().unwrap() = ecdsa_p384_off_since(APPENDED_AT + 1);
+
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(report.exchanges_opened, 1);
+    assert!(book_of(&wallet, &alice.id)
+        .await
+        .exchange(&xavier.id, &sealed.exchange_id)
+        .is_some());
+}
+
+/// While the cut-off is proved, with ECDSA P-384 not off, only at a block before the one that
+/// appended an entry, the entry is not judged: nothing is kept, the bucket's cursor stops at
+/// it, and the cut-off is asked for once more, as a node may serve the block before the latest.
+/// A later sync, once the proof is at or past the entry's block, keeps the exchange.
+#[tokio::test]
+async fn should_leave_an_entry_for_later_while_the_cut_off_is_proved_before_its_block() {
+    let alice = Party::new(0xAD, &[(5, 0x45)]);
+    let xavier = Party::new(0xCD, &[(5, 0x48)]);
+    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let sealed = xavier.write_to(&alice, 5, 3);
+    source.append_exchange(&sealed);
+    // The entry is at position 0, appended at height 1,000: prove the cut-off at 999
+    *source.cut_off_proved_at.lock().unwrap() = 999;
+
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(report.exchanges_opened, 0);
+    assert_eq!(report.deferred_entries, 1);
+    assert_eq!(source.cut_off_reads.load(Ordering::SeqCst), 2);
+    assert!(book_of(&wallet, &alice.id)
+        .await
+        .exchange(&xavier.id, &sealed.exchange_id)
+        .is_none());
+
+    *source.cut_off_proved_at.lock().unwrap() = 1_000;
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced again");
+    assert_eq!(report.deferred_entries, 0);
+    assert_eq!(report.exchanges_opened, 1, "the entry was read again");
+    assert!(book_of(&wallet, &alice.id)
+        .await
+        .exchange(&xavier.id, &sealed.exchange_id)
+        .is_some());
+}
+
+/// A read of the cut-off that fails never passes an entry over: the sync fails and no cursor
+/// moves, so the next sync reads the entry again and keeps it.
+#[tokio::test]
+async fn should_not_pass_over_an_entry_when_the_cut_off_read_failed() {
+    let alice = Party::new(0xAE, &[(5, 0x45)]);
+    let xavier = Party::new(0xCE, &[(5, 0x48)]);
+    let (wallet, persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let sealed = xavier.write_to(&alice, 5, 7);
+    source.append_exchange(&sealed);
+    *source.failing_cut_off.lock().unwrap() = true;
+
+    let failed = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await;
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(
+        persisted_cursors(&persister, &alice.id).get(&sealed.bucket),
+        None,
+        "no cursor moved"
+    );
+
+    *source.failing_cut_off.lock().unwrap() = false;
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced once the read succeeds");
+    assert_eq!(report.exchanges_opened, 1, "read again, and kept");
 }
 
 /// An exchange's id is derived from its secret, so a copy of a kept entry, appended again in

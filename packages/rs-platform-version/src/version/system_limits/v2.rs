@@ -6,6 +6,7 @@ use crate::version::system_limits::{EmergencySwitchPauseTier, SystemLimits};
 /// from 190,000 credits (190 duffs) to 1,000,000 credits (1000 duffs): the previous floor was
 /// the bare asset-unlock transaction fee and too low a minimum for a Core `TxOut`.
 pub const SYSTEM_LIMITS_V2: SystemLimits = SystemLimits {
+    max_transfer_keys_read_for_withdrawal: None,
     max_document_revisions_erased_per_transition: None,
     max_enum_violation_listed_values: None,
     max_enum_violation_listed_bytes: None,

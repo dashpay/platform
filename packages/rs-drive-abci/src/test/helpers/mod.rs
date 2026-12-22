@@ -12,6 +12,8 @@ pub mod execution_proofs;
 #[cfg(test)]
 pub mod fast_forward_to_block;
 pub mod fee_pools;
+#[cfg(test)]
+pub(crate) mod masternode_history;
 pub mod setup;
 #[cfg(test)]
 pub mod state_mutation_guard;
