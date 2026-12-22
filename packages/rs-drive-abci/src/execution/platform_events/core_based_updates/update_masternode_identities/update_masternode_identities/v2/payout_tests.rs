@@ -11,7 +11,6 @@ use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
 use assert_matches::assert_matches;
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::signature::SignatureError;
-use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::dash_to_credits;
 use dpp::dashcore::address::Payload;
@@ -474,19 +473,14 @@ async fn should_revoke_p2pkh_authority_when_the_script_pays_p2sh_or_a_different_
 }
 
 #[tokio::test]
-async fn should_reuse_old_payout_keys_after_more_than_six_rotations_with_an_explicit_destination() {
+async fn should_reuse_old_payout_keys_after_more_than_six_rotations() {
     let fixture = PayoutFixture::new();
     let transaction = fixture.platform.drive.grove.start_transaction();
     for address in 0x80..0x88 {
         fixture.update(vec![payout([address; 20], 10000)], &transaction);
     }
-    fixture.update(
-        vec![payout(
-            fixture.original_key.public_key_hash().expect("old hash"),
-            10000,
-        )],
-        &transaction,
-    );
+    let original_address = fixture.original_key.public_key_hash().expect("old hash");
+    fixture.update(vec![payout(original_address, 10000)], &transaction);
     let restored = fixture.identity(&transaction);
     assert_eq!(restored.public_keys().len(), 10);
     assert_eq!(
@@ -504,7 +498,8 @@ async fn should_reuse_old_payout_keys_after_more_than_six_rotations_with_an_expl
             .as_slice(),
         [StateTransitionExecutionResult::SuccessfulExecution { .. }]
     );
-    // The inherited default-destination lookup is bounded; revocation does not widen it.
+    // Protocol 16 reads every TRANSFER key under the cap, so the owner withdrawal
+    // pays the restored key even behind eight disabled keys.
     assert_matches!(
         fixture
             .withdraw(
@@ -516,10 +511,25 @@ async fn should_reuse_old_payout_keys_after_more_than_six_rotations_with_an_expl
             )
             .await
             .as_slice(),
-        [StateTransitionExecutionResult::UnpaidConsensusError(
-            ConsensusError::StateError(StateError::IdentityPublicKeyIsDisabledError(error))
-        )] if error.public_key_index() == 9
+        [StateTransitionExecutionResult::SuccessfulExecution { .. }]
     );
+    let documents = fixture
+        .platform
+        .drive
+        .fetch_oldest_withdrawal_documents(Some(&transaction), fixture.version)
+        .expect("withdrawal documents");
+    let scripts: Vec<_> = documents
+        .values()
+        .flatten()
+        .map(|document| {
+            document
+                .properties()
+                .get_bytes("outputScript")
+                .expect("output script")
+        })
+        .collect();
+    assert_eq!(scripts.len(), 2);
+    assert!(scripts.contains(&CoreScript::new_p2pkh(original_address).to_bytes()));
 }
 
 fn recent_keys(

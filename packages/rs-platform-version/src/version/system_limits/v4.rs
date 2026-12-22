@@ -126,6 +126,7 @@ use crate::version::system_limits::{EmergencySwitchPauseTier, SystemLimits};
 ///   the keys of unsigned integer index values, applying its moves in batches of 10,000 moves
 ///   (`max_rekey_batch_moves`). `None` in the earlier tables, which never run the rewrite.
 pub const SYSTEM_LIMITS_V4: SystemLimits = SystemLimits {
+    max_transfer_keys_read_for_withdrawal: None,
     max_document_revisions_erased_per_transition: None,
     max_enum_violation_listed_values: None,
     max_enum_violation_listed_bytes: None,
