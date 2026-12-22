@@ -151,7 +151,7 @@ every request recorded today, with a post-quantum one. The pieces:
   [`docs/protocol/key-exchange.md`](https://github.com/dashpay/platform/blob/v5.2-dev/docs/protocol/key-exchange.md).
 - **Two more identity keys.** An identity is written exchanges at an `ML_KEM_768_ECDH_P384`
   key with purpose `DECRYPTION`, and signs the ones it sends with an `ECDSA_P384` key with
-  purpose `AUTHENTICATION` at the `MEDIUM` level. Both are bound to the key exchange
+  purpose `AUTHENTICATION` at the `MEDIUM` level, with no expiry. Both are bound to the key exchange
   contract's `keyExchange` type. The shared secret is post-quantum. The signature, which
   says who sent the exchange, is classical and 96 bytes; an exchange carries its block
   time, so one appended while P-384 holds stays proved. From version 16 the SDKs' key set for a new identity holds six keys,

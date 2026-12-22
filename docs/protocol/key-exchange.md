@@ -52,7 +52,7 @@ entry or choose a signing key on the parties' behalf.
 
 | Party | Required identity key | Use |
 | --- | --- | --- |
-| Initiator | `ECDSA_P384` (10), `AUTHENTICATION`, level `MEDIUM` | Sign the exchange. The signature must verify. |
+| Initiator | `ECDSA_P384` (10), `AUTHENTICATION`, level `MEDIUM`, no expiry | Sign the exchange. The signature must verify. |
 | Recipient | `ML_KEM_768_ECDH_P384` (13), `DECRYPTION`, bound to this contract's `keyExchange` type | Decapsulate the shared secret. |
 
 An existing authentication key qualifies if it meets the signing
@@ -60,8 +60,10 @@ requirements. It may be unbound. If it has bounds, verify that they authorize
 this contract and type. Never accept a signature of another key type, a
 composite key's included: the entry holds a 96-byte signature and no other.
 An `ECDSA_P384` key above `MEDIUM` is a temporary key, made to be handed out
-for days, and signs no exchange, because an exchange outlasts the key that
-signed it. An initiator without an eligible key must add one before sending.
+for days, and a `MEDIUM` key may carry an expiry too. Neither signs an
+exchange, because an exchange outlasts the key that signed it. A budget
+alone does not rule a key out: it bounds no time, and an exchange spends
+nothing. An initiator without an eligible key must add one before sending.
 Receiving alone requires no signing key.
 
 Protocol version 16 permits six keys at identity creation. The SDK's new

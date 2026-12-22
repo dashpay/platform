@@ -10,7 +10,7 @@
 //! - the initiator encapsulates to the recipient's `ML_KEM_768_ECDH_P384` key (type 13), bound
 //!   to `keyExchange`, which gives both a 32-byte secret;
 //! - the initiator signs the exchange with an `ECDSA_P384` key (type 10), an AUTHENTICATION
-//!   key at MEDIUM. The secret is post-quantum; this signature, which says who wrote the
+//!   key at MEDIUM with no expiry. The secret is post-quantum; this signature, which says who wrote the
 //!   entry, is classical, and 96 bytes. It cannot be forged into the past: an entry carries
 //!   the time of the block that appended it ([`KeyExchangeEntry::block_time_ms`]), which its
 //!   writer does not choose, and a reader judges the key by that time;
@@ -562,12 +562,13 @@ fn why_not_recipient_key(key: &IdentityPublicKey) -> Option<String> {
 }
 
 /// Why `key` is not a key that signs an exchange, `None` when it is: an `ECDSA_P384`
-/// AUTHENTICATION key at MEDIUM, unbound or bound so that it may be used for `keyExchange`.
-/// Whether it is in force is checked apart.
+/// AUTHENTICATION key at MEDIUM with no expiry, unbound or bound so that it may be used for
+/// `keyExchange`. Whether it is in force is checked apart.
 ///
 /// MEDIUM is the level at which Platform takes a lasting `ECDSA_P384` key. Above it the type
-/// is a temporary key, one made to be handed out for a few days: an exchange outlasts the key
-/// that signed it, so such a key signs none.
+/// is a temporary key, one made to be handed out for a few days, and a MEDIUM key may carry
+/// an expiry too: an exchange outlasts the key that signed it, so a key that is handed out for
+/// a time signs none. A budget alone bounds no time, and an exchange spends nothing.
 fn why_not_initiator_key(key: &IdentityPublicKey) -> Option<String> {
     if key.key_type() != KeyType::ECDSA_P384 {
         return Some(format!("is an {} key, not ECDSA_P384", key.key_type()));
@@ -583,6 +584,9 @@ fn why_not_initiator_key(key: &IdentityPublicKey) -> Option<String> {
             "has security level {}, not MEDIUM",
             key.security_level()
         ));
+    }
+    if key.expires_at().is_some() {
+        return Some("has an expiry, and an exchange outlasts the key that signs it".to_string());
     }
     (!bounds_authorize_key_exchange(key.contract_bounds()))
         .then(|| "is bound to something other than the key exchange contract".to_string())
@@ -687,8 +691,8 @@ pub fn key_exchange_initiator_key(
 }
 
 /// The keys of `identity` that can sign an exchange at the block time `at_ms`, lowest key id
-/// first: `ECDSA_P384` AUTHENTICATION keys at MEDIUM, unbound or bound to the key exchange
-/// contract or its `keyExchange` type, in force. An identity without
+/// first: `ECDSA_P384` AUTHENTICATION keys at MEDIUM with no expiry, unbound or bound to the
+/// key exchange contract or its `keyExchange` type, in force. An identity without
 /// one adds one before it starts an exchange; it answers over an exchange written to it without
 /// one.
 pub fn key_exchange_initiator_keys(
@@ -2405,6 +2409,10 @@ mod tests {
         let sealed = guide_entry();
         assert_eq!(sealed.bucket, 108);
         assert_eq!(sealed.entry.len(), KEY_EXCHANGE_ENTRY_LEN);
+        // The entry the SDK seals is the size the contract's type declares: the layout is
+        // `platform_encryption`'s and the size the contract's, and an append of another size
+        // is refused
+        assert_eq!(sealed.entry.len(), key_exchange::ENTRY_SIZE as usize);
         let expected = include_str!("key_exchange_entry_v1.hex").trim();
         assert_eq!(hex::encode(&sealed.entry), expected, "the entry");
         assert_eq!(
@@ -2727,14 +2735,21 @@ mod tests {
                 })],
             )
         };
-        assert!(
-            verify(&expiring(APPENDED_AT + 1), &recipient()).is_ok(),
-            "expires after"
-        );
-        assert!(
-            verify(&expiring(APPENDED_AT), &recipient()).is_err(),
-            "expires at the append time"
-        );
+        // A signing key with an expiry signs no exchange, in force at the append time or not:
+        // an exchange outlasts the key that signed it
+        for expires_at in [APPENDED_AT, APPENDED_AT + 1, u64::MAX] {
+            assert!(
+                matches!(
+                    verify(&expiring(expires_at), &recipient()),
+                    Err(KeyExchangeError::UnusableKey { .. })
+                ),
+                "expires at {expires_at}"
+            );
+            assert!(
+                key_exchange_initiator_keys(&expiring(expires_at), APPENDED_AT - 1).is_empty(),
+                "expires at {expires_at}"
+            );
+        }
     }
 
     /// The entry must name the bucket it was read from, the identities given, and the key that

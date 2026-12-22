@@ -818,7 +818,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// | [`PlatformWalletError::KeyExchangeSigningKeyNotHeld`] | the writer holds such keys, and the seed derives none of them |
     /// | [`PlatformWalletError::KeyExchangeRecipientKeysUnsettled`] | cannot tell: the keys read prove nothing of the rest |
     /// | [`PlatformWalletError::KeyExchangeProofStale`] | try again: the node is behind |
-    /// | [`PlatformWalletError::KeyExchangeKeyNoLongerInForce`] | try again: a key expired while the entry was signed, and the next send reads the keys again |
+    /// | [`PlatformWalletError::KeyExchangeKeyNoLongerInForce`] | try again: the recipient's key expired while the entry was signed, and the next send reads the keys again |
     /// | a failed read (the SDK's error, wrapped as [`PlatformWalletError::RefusedBeforeDispatch`]) | nothing was sent; `is_retryable()` is false for the wrapper whatever failed, so the caller decides whether to call again |
     /// | [`PlatformWalletError::KeyExchangeNotSealed`] | a wallet fault |
     ///
@@ -948,20 +948,13 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             // proofs that have aged past the bound meanwhile
             refuse_stale_proof(initiator_id, initiator_proved_at, now)?;
             refuse_stale_proof(*recipient_id, recipient_proved_at, now)?;
-            // Nor with a key that stopped being in force meanwhile: a key expires at a time
-            // its proof already names, and both were judged before the signer was asked
+            // Nor to a key that stopped being in force meanwhile: the recipient's key may
+            // expire at a time its proof already names, and it was judged before the signer
+            // was asked. The signing key has no expiry (a key with one signs no exchange),
+            // so it cannot run out here.
             let at_handoff = now()
                 .max(initiator_proved_at.time_ms)
                 .max(recipient_proved_at.time_ms);
-            if !key_exchange_initiator_keys(initiator, at_handoff)
-                .iter()
-                .any(|key| key.id() == signing_key_id)
-            {
-                return Err(PlatformWalletError::KeyExchangeKeyNoLongerInForce {
-                    identity: initiator_id,
-                    key_id: signing_key_id,
-                });
-            }
             if key_exchange_recipient_key(&recipient, recipient_key_id, at_handoff).is_err() {
                 return Err(PlatformWalletError::KeyExchangeKeyNoLongerInForce {
                     identity: *recipient_id,

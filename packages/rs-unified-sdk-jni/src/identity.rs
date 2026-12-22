@@ -601,7 +601,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_newIde
 /// Returns the blob of `newIdentityKeys`, in the same layout: `funding_minimum_credits` 0 and
 /// `takes_classical_dashpay_keys` 0 (the keys go in an update, paid from the identity's
 /// balance), then the rows, each with its private key (112 bytes for the `ML_KEM_768_ECDH_P384`
-/// key, 80 for the `ML_DSA_65_ECDSA_P384` key) and its bounds. No rows (`row_count` 0) when the
+/// key, 48 for the `ECDSA_P384` key) and its bounds. No rows (`row_count` 0) when the
 /// identity needs no key. The caller zeroes the array once it has stored the keys; the Rust
 /// rows and the blob's Rust copy are wiped before this returns. Throws `DashSDKException` with
 /// the platform-wallet code offset by 1000 on a failure (`ErrorIdentityNotFound` for an

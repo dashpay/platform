@@ -12,10 +12,10 @@ Its ID on every network is `8hhcyo8oyfQmKH3qQUn3WojfC3VPBUBeHz7jw4GELHiu`.
 
 The recipient registers a `DECRYPTION` key of type `ML_KEM_768_ECDH_P384` bound
 to `keyExchange`. The sender checks the key, encapsulates to it and signs with
-an `ECDSA_P384` authentication key at `MEDIUM` level. Senders without an
-eligible key must add one. After decryption the wallet verifies the signature.
-The two parties can then derive application keys from the same secret. The
-recipient needs no second exchange to reply.
+an `ECDSA_P384` authentication key at `MEDIUM` level with no expiry. Senders
+without an eligible key must add one. After decryption the wallet verifies the
+signature. The two parties can then derive application keys from the same
+secret. The recipient needs no second exchange to reply.
 
 The shared secret is post-quantum. The signature, which says who sent the
 exchange, is classical: 96 bytes where a post-quantum signature takes 3,309 or
