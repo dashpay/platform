@@ -108,8 +108,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .await?;
 
         let mut with_profile = 0u32;
-        let mut wm = self.core.wallet_manager.write().await;
-        let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) else {
+        let Ok(mut info) = self.core.ledger().write().await else {
             return Ok(0);
         };
         for identity_id in identity_ids {
@@ -243,10 +242,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         signer: &impl Signer<IdentityPublicKey>,
     ) -> WalletResult<IdentityPublicKey> {
         let identity = {
-            let wm = self.core.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id))
-            })?;
+            let info = self.core.ledger().read().await?;
             let managed = info
                 .identity_manager
                 .managed_identity(identity_id)
@@ -271,8 +267,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         self.persist_proven_owner_balance(identity_id, owner_balance, metadata)
             .await;
         let profile = cacheable_profile(document.properties());
-        let mut wm = self.core.wallet_manager.write().await;
-        if let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) {
+        let mut state = self.core.ledger().write().await;
+        if let Ok(info) = &mut state {
             if let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) {
                 managed.set_dashpay_profile(profile.clone(), &self.persister);
             }
@@ -410,8 +406,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let dashpay_contract = super::dashpay_contract()?;
 
         let plan: Vec<(Identifier, Vec<Identifier>)> = {
-            let wm = self.core.wallet_manager.read().await;
-            let Some(info) = wm.get_wallet_info(&self.core.wallet_id) else {
+            let Ok(info) = self.core.ledger().read().await else {
                 return Ok(0);
             };
             let own: std::collections::BTreeSet<Identifier> = info
@@ -476,8 +471,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         let mut written = 0u32;
         {
-            let mut wm = self.core.wallet_manager.write().await;
-            let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) else {
+            let Ok(mut info) = self.core.ledger().write().await else {
                 return Ok(0);
             };
             for (owner_id, owner_results) in results {

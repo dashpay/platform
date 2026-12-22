@@ -7,7 +7,8 @@ use dapi_grpc::platform::v0::{
 };
 use dash_context_provider::{ContextProvider, ContextProviderError};
 use drive_proof_verifier::{
-    verify_state_transition_result_around_block, FromProof, StateTransitionResultAroundBlock,
+    verify_state_transition_result_around_verified_inclusion, FromProof,
+    StateTransitionResultAroundBlock, VerifiedTransactionReceipt,
 };
 
 /// The method name a wait's answer is accepted under.
@@ -200,8 +201,13 @@ impl Sdk {
     }
 
     /// Verify a wait's answer for `request`, and the state before the answer's block when the
-    /// answer carries it ([`verify_state_transition_result_around_block`]), fetching the key of
-    /// a quorum the provider has not cached, as [`Self::verify_fetching_quorum_key`] does.
+    /// answer carries it ([`verify_state_transition_result_around_verified_inclusion`]),
+    /// fetching the key of a quorum the provider has not cached, as
+    /// [`Self::verify_fetching_quorum_key`] does.
+    ///
+    /// `response` is the answer as it arrived, and `inclusion` its receipt, verified already
+    /// over the exact bytes submitted, which for a split-form transaction are not `request`'s:
+    /// the state before the block is read only beside it.
     ///
     /// A state before the block that does not verify fails the answer as a whole, as a proof
     /// of the answer's own block that does not verify does: the after side is never returned
@@ -215,15 +221,17 @@ impl Sdk {
         &self,
         request: BroadcastStateTransitionRequest,
         response: WaitForStateTransitionResultResponse,
+        inclusion: Option<VerifiedTransactionReceipt>,
         provider: &dyn ContextProvider,
         arrival: MetadataArrival,
     ) -> Result<StateTransitionResultAroundBlock, Error> {
         let metadata = response.response_metadata()?.clone();
         let version = verifier_version(self.version(), metadata.protocol_version);
         let verify = move || {
-            verify_state_transition_result_around_block(
+            verify_state_transition_result_around_verified_inclusion(
                 request.clone(),
                 response.clone(),
+                inclusion.clone(),
                 provider,
                 version,
             )
@@ -420,6 +428,7 @@ mod tests {
                 result: Some(WaitResult::Proof(proof)),
                 metadata: Some(metadata),
                 state_before_block: None,
+                transaction_receipt: None,
             })),
         };
         (
@@ -2051,11 +2060,13 @@ mod tests {
         let Some(WaitResult::Proof(proof)) = v0.result else {
             panic!("proved wait");
         };
-        // The receipt of the withdrawal in the recorded block, on the recorded chain, signed by
-        // the test quorum
+        // The receipt of the withdrawal in the block before the recorded one, on the recorded
+        // chain, signed by the test quorum. A proof of a later block than the receipt's may be
+        // of any block; one of the receipt's own height would have to be signed under this
+        // fixture block's id, which the recorded proof is not.
         let transaction = transition.serialize_to_bytes().expect("withdrawal bytes");
         let transactions = [(transaction, 0, vec![], 123)];
-        let mut header = block_fixtures::header_of(metadata.height, &transactions);
+        let mut header = block_fixtures::header_of(metadata.height - 1, &transactions);
         header.chain_id = metadata.chain_id.clone();
         let mut block = block_fixtures::owner_answer_of(header, &transactions, &[0]);
         let included = block.transactions.pop().expect("the withdrawal's paths");

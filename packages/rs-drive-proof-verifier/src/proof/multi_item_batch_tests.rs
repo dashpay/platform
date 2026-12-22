@@ -504,6 +504,7 @@ fn should_refuse_a_multi_item_proof_from_an_unknown_producer_version() {
                 result: Some(V0Result::Proof(Proof::default())),
                 metadata: Some(test_metadata(unknown_version)),
                 state_before_block: None,
+                transaction_receipt: None,
             })),
         };
         let err = StateTransitionProofOutcome::maybe_from_proof_with_metadata(
@@ -533,6 +534,7 @@ fn should_refuse_a_multi_item_proof_from_an_unknown_producer_version() {
                 result: Some(V0Result::Proof(Proof::default())),
                 metadata: Some(test_metadata(LATEST_VERSION + 1)),
                 state_before_block: None,
+                transaction_receipt: None,
             })),
         },
         WaitForStateTransitionResultResponse {
@@ -988,6 +990,7 @@ fn should_reject_tampered_root_v0_multi_item_and_state_before_block() {
             result: Some(V0Result::Proof(valid_proof.clone())),
             metadata: Some(metadata.clone()),
             state_before_block: None,
+            transaction_receipt: None,
         })),
     };
     let err = verify_state_transition_proof_outcome_for_query_version(

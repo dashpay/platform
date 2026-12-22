@@ -43,7 +43,7 @@ use dpp::version::feature_initial_protocol_versions::{
     SHIELD_FROM_IDENTITY_INITIAL_PROTOCOL_VERSION, TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
 };
 use dpp::version::PlatformVersion;
-use drive_proof_verifier::verify_wait_transaction_receipt;
+use drive_proof_verifier::verify_wait_inclusion;
 pub use drive_proof_verifier::{
     StateBeforeBlock, StateBeforeBlockVerification, StateTransitionResultAroundBlock,
 };
@@ -165,18 +165,22 @@ pub struct StateTransitionWaitResult {
     /// The verified result, guarantee and owner balance.
     pub outcome: StateTransitionProofOutcome,
     /// The block whose state the proof authenticates. When `state_before_block` is
-    /// [`StateBeforeBlockVerification::Verified`], it is the block the node reports executed
-    /// the transition.
+    /// [`StateBeforeBlockVerification::Verified`], it is the block `receipt` proves holds the
+    /// transition.
     pub metadata: ResponseMetadata,
-    /// Verified inclusion and ABCI code at the transaction's own block.
+    /// Verified inclusion and ABCI code at the transaction's own block. A proof of that
+    /// block's height is signed under its block id. Always present when `state_before_block`
+    /// is not [`StateBeforeBlockVerification::NotInResponse`].
     pub receipt: Option<VerifiedTransactionReceipt>,
     /// The state of the transition's keys at the block before `metadata`'s, verified against
     /// that block's quorum signature, when the answer carries it. A wait asks for it from
-    /// protocol version 16 unless [`PutSettings::prove_state_before_block`] is `Some(false)`;
-    /// a node proves it only when the wait reached it before the transition's block was
-    /// finalized, so [`StateBeforeBlockVerification::NotInResponse`] is an ordinary answer.
-    /// The two blocks show what the block changed, not that this transition is in it: that
-    /// is what `receipt` proves.
+    /// protocol version 16 unless [`PutSettings::prove_state_before_block`] is `Some(false)`.
+    /// A node proves it only when the wait reached it before the transition's block was
+    /// finalized, and sends it only beside the receipt of the transition in that block, so
+    /// [`StateBeforeBlockVerification::NotInResponse`] is an ordinary answer: the wait came too
+    /// late, or the node could not build the receipt. An answer that carries it without the
+    /// receipt, or beside the receipt of another block, is refused. The two blocks show what
+    /// the block changed; `receipt` shows that this transition is in it.
     pub state_before_block: StateBeforeBlockVerification,
 }
 
@@ -1288,21 +1292,57 @@ impl TransitionSubmission<'_> {
             sdk,
             settings,
             policy,
-            |request, response, arrival| async move {
+            |request, response, inclusion, arrival| async move {
                 #[cfg(feature = "mocks")]
                 if let Some((outcome, metadata)) = sdk.take_mock_batch_snapshot(&self.id()).await {
                     return Ok(StateTransitionResultAroundBlock {
                         outcome,
                         metadata,
                         state_before_block: StateBeforeBlockVerification::NotInResponse,
+                        receipt: inclusion,
                     });
                 }
                 let provider = sdk.context_provider_arc();
-                sdk.verify_wait_fetching_quorum_keys(request, response, provider.as_ref(), arrival)
-                    .await
+                sdk.verify_wait_fetching_quorum_keys(
+                    request,
+                    response,
+                    inclusion,
+                    provider.as_ref(),
+                    arrival,
+                )
+                .await
             },
         )
         .await
+    }
+
+    /// What `answer` proves of this transaction's inclusion in a block: its receipt, verified
+    /// against the exact bytes submitted, fetching the key of a quorum the provider has not
+    /// cached.
+    ///
+    /// The state before the block is read only beside the receipt: the two state proofs say
+    /// what a block changed, and the receipt that it is the block which holds this
+    /// transaction. An answer that carries the first without the second is refused, as is
+    /// one whose receipt is of another block than the two proofs name
+    /// ([`verify_wait_inclusion`]). `answer` is the answer as it arrived.
+    ///
+    /// This is the one verification of the receipt: the state proofs are read beside it
+    /// ([`Sdk::verify_wait_fetching_quorum_keys`]), with the transition in the legacy form,
+    /// whose bytes for a split-form transition are not the ones the receipt proves.
+    async fn verified_inclusion(
+        &self,
+        sdk: &Sdk,
+        answer: &WaitForStateTransitionResultResponse,
+    ) -> Result<Option<drive_proof_verifier::VerifiedTransactionReceipt>, Error> {
+        let provider = sdk.context_provider_arc();
+        verify_fetching_quorum_keys(provider.as_ref(), 1, || {
+            verify_wait_inclusion(&self.request().state_transition, answer, provider.as_ref())
+        })
+        .await
+        .map_err(|failure| match failure {
+            KeyFetchFailure::Refused(e) => Error::from(*e),
+            KeyFetchFailure::Decided(e) => *e,
+        })
     }
 
     pub(super) async fn wait_with_verifier<F, Fut, E: From<Error> + From<WaitRefusal>>(
@@ -1316,6 +1356,7 @@ impl TransitionSubmission<'_> {
         F: Fn(
                 BroadcastStateTransitionRequest,
                 WaitForStateTransitionResultResponse,
+                Option<drive_proof_verifier::VerifiedTransactionReceipt>,
                 MetadataArrival,
             ) -> Fut
             + Sync,
@@ -1356,11 +1397,23 @@ impl TransitionSubmission<'_> {
                 }
                 .into()
             };
-            let mut state_response = grpc_response.clone();
             let mut item_index = None;
+            // The receipt, verified once over the exact bytes submitted (without the sidecar)
+            // and before any state proof is read. The state proofs are then read beside it from
+            // the answer as it arrived.
             let mut receipt = None;
-            let refusal = match &mut state_response.version {
+            let refusal = match &grpc_response.version {
                 Some(wait_for_state_transition_result_response::Version::V0(result)) if !v1 => {
+                    // A version 0 answer carries a receipt, and the state before the block,
+                    // only for a wait that asked for that state. It is held to the same rule
+                    // as a version 1 answer.
+                    if result.transaction_receipt.is_some() || result.state_before_block.is_some() {
+                        receipt = self
+                            .verified_inclusion(sdk, grpc_response)
+                            .await
+                            .wrap_to_execution_result(&response)?
+                            .inner;
+                    }
                     match &result.result {
                         Some(wait_for_state_transition_result_response_v0::Result::Error(e)) => {
                             Some(e.clone())
@@ -1369,26 +1422,12 @@ impl TransitionSubmission<'_> {
                     }
                 }
                 Some(wait_for_state_transition_result_response::Version::V1(result)) if v1 => {
-                    // Verify once over the exact transaction (without the sidecar). FromProof
-                    // below receives only the snapshot and the locally joined transition.
-                    if result.transaction_receipt.take().is_some() {
-                        let provider = sdk.context_provider_arc();
-                        let verified: Option<drive_proof_verifier::VerifiedTransactionReceipt> =
-                            verify_fetching_quorum_keys(provider.as_ref(), 1, || {
-                                verify_wait_transaction_receipt(
-                                    &self.request().state_transition,
-                                    grpc_response,
-                                    provider.as_ref(),
-                                )
-                            })
+                    if result.transaction_receipt.is_some() || result.state_before_block.is_some() {
+                        receipt = self
+                            .verified_inclusion(sdk, grpc_response)
                             .await
-                            .map_err(|failure| match failure {
-                                KeyFetchFailure::Refused(e) => Error::from(*e),
-                                KeyFetchFailure::Decided(e) => *e,
-                            })
                             .wrap_to_execution_result(&response)?
                             .inner;
-                        receipt = verified.map(Into::into);
                     }
                     match &result.result {
                         // What a version 0 wait reports as a gRPC status, a version 1 wait
@@ -1451,7 +1490,7 @@ impl TransitionSubmission<'_> {
                 return completed(Err(WaitRefusal {
                     error,
                     item_index,
-                    receipt,
+                    receipt: receipt.map(Into::into),
                 }));
             }
 
@@ -1464,12 +1503,14 @@ impl TransitionSubmission<'_> {
                 } else {
                     self.request().clone()
                 };
-            // A state before the block that does not verify fails the answer as a whole
+            // A state before the block that does not verify fails the answer as a whole. The
+            // reader hands back the receipt it read the state proofs beside.
             let StateTransitionResultAroundBlock {
                 outcome,
                 metadata,
                 state_before_block,
-            } = verify(state_request, state_response, arrival)
+                receipt,
+            } = verify(state_request, grpc_response.clone(), receipt, arrival)
                 .await
                 .wrap_to_execution_result(&response)?
                 .inner;
@@ -1488,7 +1529,7 @@ impl TransitionSubmission<'_> {
             completed(Ok(StateTransitionWaitResult {
                 outcome,
                 metadata,
-                receipt,
+                receipt: receipt.map(Into::into),
                 state_before_block,
             }))
         };
@@ -1573,6 +1614,9 @@ mod state_before_block_tests;
 
 #[cfg(all(test, feature = "mocks"))]
 mod paid_refusal_tests;
+
+#[cfg(all(test, feature = "mocks"))]
+mod inclusion_tests;
 
 #[cfg(test)]
 mod tests {

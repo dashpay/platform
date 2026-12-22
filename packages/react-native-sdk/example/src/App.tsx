@@ -16,6 +16,7 @@ import { EventLog } from './components/EventLog';
 import { SessionBar } from './components/SessionBar';
 import { InFlightProvider } from './inflight';
 import { Navigator } from './navigation/Navigator';
+import { StreamPlatformAddressesApplier } from './screens/sync/PlatformAddressStreaming';
 import { SyncIndicator } from './screens/sync/SyncIndicator';
 import { SessionProvider } from './session';
 import { usePalette } from './theme';
@@ -34,6 +35,7 @@ function Shell() {
     >
       <SessionBar />
       <SyncIndicator />
+      <StreamPlatformAddressesApplier />
       <Navigator homeFooters={{ sync: <EventLog /> }} />
     </SafeAreaView>
   );

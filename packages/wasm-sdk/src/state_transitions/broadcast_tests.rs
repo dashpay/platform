@@ -741,8 +741,10 @@ async fn should_reject_invalid_signature_and_structural_proofs_under_both_polici
 }
 
 /// A node asked in time answers with the state of the create's keys at block 99 beside the
-/// state at block 100. Both are verified against their own block's quorum signature and come
-/// back from the wait: the document is absent before its block and present after it.
+/// state at block 100, and the receipt of the create in block 100, whose block id the proof of
+/// block 100 is signed under and whose header follows the block the other proof names. All
+/// three are verified and come back from the wait: the document is absent before its block and
+/// present after it.
 #[tokio::test]
 async fn should_return_the_verified_state_before_the_block_of_a_signed_pair() {
     for require in [
@@ -761,6 +763,10 @@ async fn should_return_the_verified_state_before_the_block_of_a_signed_pair() {
             StateTransitionProofGuarantee::ExecutionProved
         );
         assert_eq!(wait.metadata.height, 100);
+        let receipt = wait
+            .receipt
+            .expect("the pair comes with the create's receipt");
+        assert_eq!((receipt.block_height, receipt.code), (100, 0));
         let StateTransitionProofResult::VerifiedDocuments(after) = wait.outcome.result() else {
             panic!(
                 "expected the created document, got {}",
@@ -796,7 +802,8 @@ async fn should_return_the_verified_state_before_the_block_of_a_signed_pair() {
 
 /// A state before the block that does not verify, here signed over a root its proof does not
 /// have, fails the whole wait under either policy: the verified state after the block is not
-/// returned on its own.
+/// returned on its own. Its receipt and block ids are an honest node's, so its signature is
+/// what fails.
 #[tokio::test]
 async fn should_fail_the_whole_wait_when_the_state_before_the_block_does_not_verify() {
     for require in [
@@ -814,7 +821,16 @@ async fn should_fail_the_whole_wait_when_the_state_before_the_block_does_not_ver
             SdkError::NoAvailableAddressesToRetry(inner) => *inner,
             error => error,
         };
-        assert!(matches!(error, SdkError::Proof(_)), "{error:?}");
+        assert!(
+            matches!(
+                error,
+                SdkError::Proof(
+                    drive_proof_verifier::Error::InvalidSignature { .. }
+                        | drive_proof_verifier::Error::SignatureVerificationError { .. }
+                )
+            ),
+            "{error:?}"
+        );
         assert_counts(&setup, 0, 1).await;
     }
 }

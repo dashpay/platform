@@ -84,7 +84,9 @@ use dpp::tokens::token_payment_info::{v0::TokenPaymentInfoV0, TokenPaymentInfo};
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use drive_proof_verifier::block_proof::fixtures::CHAIN_ID;
-use drive_proof_verifier::block_proof::fixtures::{block_answer, owner_answer, TestQuorum};
+use drive_proof_verifier::block_proof::fixtures::{
+    block_answer, owner_answer, state_proofs_around, TestQuorum,
+};
 use drive_proof_verifier::types::{
     IdentityContractNonceFetcher, IdentityNonceFetcher, ShieldedNullifierStatus, ShieldedNullifierStatuses,
     TokenShieldedNullifiersQuery,
@@ -1312,10 +1314,17 @@ async fn wait_for_snapshot(
         protocol_version: PlatformVersion::latest().protocol_version,
         ..Default::default()
     };
+    let receipt = included.then(|| receipt(attempt.raw(), 0));
+    // A proof of the receipt's own block is signed under its block id
+    let proof = receipt
+        .as_ref()
+        .and_then(|receipt| receipt.block_proof.as_ref())
+        .map(|block| state_proofs_around(block).1)
+        .unwrap_or_default();
     let wire = WaitForStateTransitionResultResponseV1 {
         metadata: Some(metadata.clone()),
-        result: Some(WaitResult::Proof(Default::default())),
-        transaction_receipt: included.then(|| receipt(attempt.raw(), 0)),
+        result: Some(WaitResult::Proof(proof)),
+        transaction_receipt: receipt,
         ..Default::default()
     };
     answer(sdk, attempt, wire).await;
@@ -1334,7 +1343,7 @@ async fn wait_for_snapshot(
             sdk,
             None,
             WaitPolicy::for_intent(sdk.version()),
-            |request, response, _arrival| async move {
+            |request, response, inclusion, _arrival| async move {
                 assert_eq!(
                     request,
                     attempt
@@ -1346,7 +1355,9 @@ async fn wait_for_snapshot(
                     panic!()
                 };
                 assert!(matches!(result.result, Some(WaitResult::Proof(_))));
-                assert!(result.transaction_receipt.is_none());
+                // The answer as it arrived, beside the receipt verified once over the exact
+                // submitted bytes
+                assert_eq!(result.transaction_receipt.is_some(), inclusion.is_some());
                 Ok(StateTransitionResultAroundBlock {
                     outcome: StateTransitionProofOutcome::affected_state(
                         StateTransitionProofResult::VerifiedBatchFinalState(snapshot()),
@@ -1354,6 +1365,7 @@ async fn wait_for_snapshot(
                     .with_owner_balance(Some(456)),
                     metadata: result.metadata.unwrap(),
                     state_before_block: StateBeforeBlockVerification::NotInResponse,
+                    receipt: inclusion,
                 })
             },
         )

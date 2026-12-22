@@ -259,6 +259,7 @@ impl Fixture {
                 result: Some(WaitResult::Proof(Proof::default())),
                 metadata,
                 state_before_block: None,
+                transaction_receipt: None,
             }),
         };
         let directory = tempfile::tempdir().unwrap();

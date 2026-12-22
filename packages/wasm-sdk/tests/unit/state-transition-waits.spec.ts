@@ -408,19 +408,23 @@ describe('Verified state transition waits', () => {
     it(`should verify an answer carrying the state before the block through ${method}`, async () => {
       await withFixture(async (client, transition, counts) => {
         const wait = await client[method](transition);
-        const { result, metadata } = wait;
+        const { result, metadata, receipt } = wait;
         try {
-          // The state before the block is verified against its own block's signature; the
-          // result is the state after it, as without one.
+          // The state before the block is verified against its own block's signature, beside
+          // the receipt of the create in the block between the two; the result is the state
+          // after it, as without one.
           expect(result).to.be.instanceOf(sdk.VerifiedDocuments);
           expect(wait.executionProved).to.equal(true);
           expect(wait.guarantee).to.equal('ExecutionProved');
           expect(wait.ownerBalance).to.equal(1000000n);
           expect(metadata.height).to.equal(100n);
+          expect(receipt?.blockHeight).to.equal(100n);
+          expect(receipt?.code).to.equal(0);
           expect(counts).to.deep.equal({ broadcasts: Number(method === 'broadcastAndWait'), waits: 1 });
         } finally {
           result.free();
           metadata.free();
+          receipt?.free();
           wait.free();
         }
       }, undefined, 'pair');
@@ -433,8 +437,11 @@ describe('Verified state transition waits', () => {
           throw new Error('Expected a proof error');
         }
         try {
-          // Not the state after the block on its own, and not a refusal of the transition
+          // Not the state after the block on its own, and not a refusal of the transition: the
+          // receipt is there, and the signature of the state before the block fails
           expect(error.kind).to.equal(sdk.WasmSdkErrorKind.Proof);
+          expect(error.message).to.include('signature');
+          expect(error.message).to.not.include('without the receipt');
           expect(error.message.startsWith('Failed to wait for state transition result:'))
             .to.equal(method === 'broadcastAndWait');
           expect(counts).to.deep.equal({ broadcasts: Number(method === 'broadcastAndWait'), waits: 1 });

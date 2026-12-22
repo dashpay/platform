@@ -131,19 +131,21 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         signer: &impl Signer<IdentityPublicKey>,
         action: TokenTransitionActionType,
     ) -> WalletResult<IdentityPublicKey> {
-        let wm = self.core.wallet_manager.read().await;
         // Chosen before the transition is signed, or again after the signer refused a key: either
         // way nothing was sent.
-        let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
-            PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)).before_dispatch()
-        })?;
+        let info = self
+            .core
+            .ledger()
+            .read()
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
 
         let identity = info
             .identity_manager
             .identity(identity_id)
             .map(|m| m.identity.clone())
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
-        drop(wm);
+        drop(info);
 
         let stopped = self.core.sdk.stopped_key_types();
         let working_key_types: Vec<KeyType> = WALLET_SIGNING_KEY_TYPES

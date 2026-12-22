@@ -13,11 +13,13 @@ use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response
     Result as WaitResult, TransactionReceipt,
 };
 use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::WaitForStateTransitionResultResponseV1;
-use dash_sdk::dapi_grpc::platform::v0::{Proof, ResponseMetadata};
+use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::transition::broadcast::default_wait_request;
 use dpp::identity::KeyID;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
-use drive_proof_verifier::block_proof::fixtures::{owner_answer, TestQuorum, CHAIN_ID};
+use drive_proof_verifier::block_proof::fixtures::{
+    owner_answer, state_proofs_around, TestQuorum, CHAIN_ID,
+};
 use dash_sdk::{
     dapi_client::DapiClientError,
     platform::transition::broadcast_request::BroadcastRequestForStateTransition,
@@ -3457,26 +3459,33 @@ async fn await_identity_create_at_revision(
         .broadcast_request_for_state_transition()
         .unwrap()
         .state_transition;
+    // The receipt of the create's inclusion with code 0 at height 42. A proof of that height
+    // is signed under the receipt's block id, as a node's is.
+    let receipt = receipt.then(|| {
+        let mut block = owner_answer(42, &[(transaction, 0, vec![], 123)], &[0]);
+        let tx = block.transactions.pop().unwrap();
+        TransactionReceipt {
+            code: 0,
+            result_data: tx.result_data,
+            gas_used: tx.gas_used,
+            block_proof: block.proof,
+            transaction_proof: tx.proof,
+        }
+    });
+    let proof = receipt
+        .as_ref()
+        .and_then(|receipt| receipt.block_proof.as_ref())
+        .map(|block| state_proofs_around(block).1)
+        .unwrap_or_default();
     let answer = WaitForStateTransitionResultResponseV1 {
-        result: Some(WaitResult::Proof(Proof::default())),
+        result: Some(WaitResult::Proof(proof)),
         metadata: Some(ResponseMetadata {
             height: 42,
             chain_id: CHAIN_ID.into(),
             protocol_version: PlatformVersion::latest().protocol_version,
             ..Default::default()
         }),
-        // The receipt of the create's inclusion with code 0 at height 42
-        transaction_receipt: receipt.then(|| {
-            let mut block = owner_answer(42, &[(transaction, 0, vec![], 123)], &[0]);
-            let tx = block.transactions.pop().unwrap();
-            TransactionReceipt {
-                code: 0,
-                result_data: tx.result_data,
-                gas_used: tx.gas_used,
-                block_proof: block.proof,
-                transaction_proof: tx.proof,
-            }
-        }),
+        transaction_receipt: receipt,
         ..Default::default()
     };
     sdk.mock()

@@ -1071,10 +1071,22 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     (`VerifiedPartialIdentityWithShieldedNullifiers`). A client reads either layout by the
 ///     producer's generation, and with the named keys the state before these kinds is read
 ///     too (note 36).
+///
+/// 38. **A token's schedule after a claim**. Not consensus: it selects how a client verifies
+///     and a node reads a token's pre-programmed distributions. A token's pre-programmed
+///     subtree holds one tree per release time, under its 8 big-endian bytes, and beside them
+///     the tree of each recipient's last claim, under the 1-byte key
+///     `TOKEN_PRE_PROGRAMMED_DISTRIBUTIONS_FOR_IDENTITIES_LAST_CLAIM_KEY`. The query the node
+///     proves ranges over the whole subtree, so once a recipient has claimed it also returns
+///     the last claims, and generation 0 of the verifier and of the unproved read refused them
+///     as a time key that is not 8 bytes. `verify_token_pre_programmed_distributions` 1
+///     (`DRIVE_VERIFY_METHOD_VERSIONS_V5`) and `fetch.pre_programmed_distributions` 1
+///     (`DRIVE_VERSION_V11`) leave out the items whose path is exactly that tree. The query is
+///     unchanged, so a node of any version proves what this verifier reads.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5,
-    drive: DRIVE_VERSION_V11, // changed: epoch query bounds and keyed storage updates (note 33), create_initial_state_structure 5 creates the archive fee pool, generation 1 epoch readers skip root items and include archive shares in totals; create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20); document_replace_transition 1 and document_update_price_transition 2 write in the document owner's name, and document_from_replace_transition_action 2 records the editor (note 28)
+    drive: DRIVE_VERSION_V11, // changed: epoch query bounds and keyed storage updates (note 33), create_initial_state_structure 5 creates the archive fee pool, generation 1 epoch readers skip root items and include archive shares in totals; create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20); document_replace_transition 1 and document_update_price_transition 2 write in the document owner's name, and document_from_replace_transition_action 2 records the editor (note 28); verify_token_pre_programmed_distributions 1 and fetch pre_programmed_distributions 1 leave a token's last claims out of its schedule (note 38)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: add_distribute_block_fees_into_pools_operations 2 collects archive fees, add_process_epoch_change_operations 1 spreads them with add_distribute_archive_fee_to_epochs_operations Some(0), add_epoch_pool_to_proposers_payout_operations 2 widens payout products and add_distribute_fees_from_oldest_unpaid_epoch_pool_to_proposers_operations 2 records archive totals in finalized epochs. validate_fees_of_event (2) and execute_event (3) check and collect the archive fee (note 32). decode_raw_state_transitions 2 selects the wire limit by type (note 9), evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19)
         // With archive pricing, validate_minimum_shielded_fee 1 and the transform_into_action

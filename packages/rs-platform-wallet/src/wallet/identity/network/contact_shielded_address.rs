@@ -29,8 +29,6 @@ use dpp::prelude::Identifier;
 use dpp::util::hash::ripemd160_sha256;
 #[cfg(feature = "shielded")]
 use key_wallet::bip32::KeyDerivationType;
-#[cfg(feature = "shielded")]
-use key_wallet_manager::WalletManager;
 
 #[cfg(feature = "shielded")]
 fn without_address(owner_id: &Identifier, reason: &str) {
@@ -96,8 +94,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         #[cfg(feature = "shielded")]
         {
             let held = {
-                let wm = self.core.wallet_manager.read().await;
-                let Some((held, _)) = self.held_identity_account(&wm, owner_id) else {
+                let state = self.core.ledger().read().await;
+                let Some((held, _)) = self.held_identity_account(state.as_deref().ok(), owner_id)
+                else {
                     return Ok(None);
                 };
                 held
@@ -118,9 +117,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 return Ok(None);
             };
             {
-                let wm = self.core.wallet_manager.read().await;
+                let state = self.core.ledger().read().await;
                 if self
-                    .proved_identity(&wm, owner_id, held, &master_key_hash)
+                    .proved_identity(state.as_deref().ok(), owner_id, held, &master_key_hash)
                     .is_none()
                 {
                     return Ok(None);
@@ -150,8 +149,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 return Ok(None);
             };
             let others = {
-                let wm = self.core.wallet_manager.read().await;
-                let Some(managed) = self.proved_identity(&wm, owner_id, held, &master_key_hash)
+                let state = self.core.ledger().read().await;
+                let Some(managed) =
+                    self.proved_identity(state.as_deref().ok(), owner_id, held, &master_key_hash)
                 else {
                     return Ok(None);
                 };
@@ -219,11 +219,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     #[cfg(feature = "shielded")]
     fn held_identity_account<'a>(
         &self,
-        wm: &'a WalletManager<PlatformWalletInfo>,
+        info: Option<&'a PlatformWalletInfo>,
         owner_id: &Identifier,
     ) -> Option<(IdentityShieldedAccount, &'a ManagedIdentity)> {
-        let Some(managed) = wm
-            .get_wallet_info(&self.core.wallet_id)
+        let Some(managed) = info
             .and_then(|info| info.identity_manager.managed_identity(owner_id))
             .filter(|identity| identity.wallet_id == Some(self.core.wallet_id))
         else {
@@ -244,12 +243,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     #[cfg(feature = "shielded")]
     fn proved_identity<'a>(
         &self,
-        wm: &'a WalletManager<PlatformWalletInfo>,
+        info: Option<&'a PlatformWalletInfo>,
         owner_id: &Identifier,
         proved: IdentityShieldedAccount,
         master_key_hash: &[u8; 20],
     ) -> Option<&'a ManagedIdentity> {
-        let (held, managed) = self.held_identity_account(wm, owner_id)?;
+        let (held, managed) = self.held_identity_account(info, owner_id)?;
         if held != proved {
             without_address(
                 owner_id,

@@ -610,8 +610,7 @@ async fn validate_recipient_addresses(
 ) -> WalletResult<()> {
     validate_recipient_shape(addresses)?;
 
-    let wm = wallet.wallet_manager.read().await;
-    let info = wm.get_wallet_info(&wallet.wallet_id).ok_or_else(|| {
+    let info = wallet.ledger.read().await.map_err(|_| {
         PlatformWalletError::WalletNotFound(format!(
             "Wallet {:?} not found in wallet manager",
             hex::encode(wallet.wallet_id)

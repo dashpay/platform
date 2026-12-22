@@ -32,6 +32,7 @@ import type {
 import { Action } from '../../components/Action';
 import { Section } from '../../components/fields';
 import { useSession } from '../../session';
+import { PlatformAddressStreamingSection } from './PlatformAddressStreaming';
 import {
   ago,
   shortId,
@@ -302,6 +303,8 @@ export function PlatformSyncScreen() {
         run={() => lastPlatformAddressSyncEvent(managerId)}
         onSuccess={showPass}
       />
+
+      <PlatformAddressStreamingSection />
     </>
   );
 }
