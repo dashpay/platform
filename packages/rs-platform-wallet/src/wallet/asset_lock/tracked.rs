@@ -61,8 +61,12 @@ pub enum AssetLockStatus {
     /// proof-less window as soon as its proof resolves (`attach_asset_lock_proof`). A chainlock
     /// promotion can still reach a waiting live lock first. The row then keeps this status and its
     /// ChainLock proof when the flow attaches the proof it waited for: that proof covers Core
-    /// finality only, and the row cannot tell which writer set the status. The transition OUT of
-    /// this status is the completed spend (`Consumed` via `consume_asset_lock`).
+    /// finality only, and the row cannot tell which writer set the status. If the call then
+    /// fails before anything reaches Platform, it reports
+    /// [`PaymentDelivery::MaybeSent`](crate::PaymentDelivery) and names no held lock, where a
+    /// pending lock is `LockHeld`. The lock stays tracked, and an explicit `resume_asset_lock`
+    /// takes it. The transition OUT of this status is the completed spend (`Consumed` via
+    /// `consume_asset_lock`).
     ///
     /// Core-side finality is therefore guaranteed (a `ChainAssetLockProof` from the record's height
     /// is attached at creation), but **Platform-side consumption is unknown**: the lock may have

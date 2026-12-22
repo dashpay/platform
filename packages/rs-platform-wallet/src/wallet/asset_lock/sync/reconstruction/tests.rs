@@ -12,7 +12,8 @@ use super::*;
 use crate::{
     changeset::Merge,
     test_support::{AlwaysRejectedBroadcaster, NoopTestPersister},
-    wallet::asset_lock::manager::AssetLockManager,
+    wallet::asset_lock::{manager::AssetLockManager, orchestration::hold_resumable_lock},
+    PaymentDelivery,
 };
 use key_wallet_manager::WalletId;
 
@@ -478,6 +479,9 @@ async fn recovered_lock_resumes_from_attached_proof() {
     );
 }
 
+/// The row keeps `RecoveredFromChain` and the ChainLock's own proof. A submission that then fails
+/// before it reaches Platform is reported as maybe sent, where a pending lock would be reported as
+/// held. The lock stays tracked: an explicit resume takes it, and a completed spend consumes it.
 #[tokio::test]
 async fn should_keep_the_chain_lock_recovery_classification_when_a_live_flow_attaches_its_proof() {
     let (wallet_manager, wallet_id, tx) =
@@ -535,6 +539,24 @@ async fn should_keep_the_chain_lock_recovery_classification_when_a_live_flow_att
         );
     }
 
+    let unsent = || PlatformWalletError::from(signer_key_unavailable());
+    assert_eq!(
+        hold_resumable_lock(unsent(), Some(out_point)).held_asset_lock(),
+        Some(out_point),
+        "a pending lock is reported as held"
+    );
+    let reported = manager.funded_lock_error(unsent(), Some(out_point)).await;
+    assert_eq!(reported.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_eq!(reported.held_asset_lock(), None);
+    let (proof, _path) = manager
+        .resume_asset_lock(&out_point, Some(Duration::from_secs(1)))
+        .await
+        .expect("an explicit resume takes the lock");
+    assert_eq!(
+        proof,
+        dpp::prelude::AssetLockProof::Chain(chain_proof(77, out_point))
+    );
+
     let _ = manager.consume_asset_lock(&out_point).await.unwrap();
     let wm = wallet_manager.read().await;
     assert_eq!(
@@ -545,4 +567,12 @@ async fn should_keep_the_chain_lock_recovery_classification_when_a_live_flow_att
             .status,
         AssetLockStatus::Consumed
     );
+}
+
+/// The signer has no key for the submission, so nothing is sent to Platform.
+fn signer_key_unavailable() -> dash_sdk::Error {
+    dash_sdk::Error::Protocol(dpp::ProtocolError::Generic(format!(
+        "{}no key",
+        crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX
+    )))
 }

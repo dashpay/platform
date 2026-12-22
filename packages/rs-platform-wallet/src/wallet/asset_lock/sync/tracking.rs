@@ -418,8 +418,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// Attaches `proof` to the row as it stands under the write lock, not as the caller read it
     /// before waiting for the proof. A `RecoveredFromChain` row keeps that status, and its
     /// ChainLock proof if it holds one: finality on Core does not tell whether Platform used the
-    /// lock. Any other row takes `proof` and the status that goes with it. A consumed row is
-    /// refused with [`PlatformWalletError::AssetLockAlreadyConsumed`].
+    /// lock. Such a lock stays tracked and an explicit resume takes it, but a call that fails
+    /// afterwards names no held lock and reports maybe sent. Any other row takes `proof` and the
+    /// status that goes with it. A consumed row is refused with
+    /// [`PlatformWalletError::AssetLockAlreadyConsumed`].
     pub(crate) async fn attach_asset_lock_proof(
         &self,
         out_point: &OutPoint,
