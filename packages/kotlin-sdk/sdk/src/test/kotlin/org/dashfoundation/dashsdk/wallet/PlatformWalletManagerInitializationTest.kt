@@ -20,6 +20,7 @@ class PlatformWalletManagerInitializationTest {
             nativePersistenceCapabilitiesVersion = { 1 },
             nativePersistenceCapabilitiesBits = { 0xbdL },
             nativeDestroy = { cleanup += "destroy" },
+            retirePendingOperationStore = { cleanup += "store" },
             cancelScope = { cleanup += "scope" },
             closeMnemonicResolver = { cleanup += "resolver" },
             closeSigner = { cleanup += "signer" },
@@ -48,6 +49,7 @@ class PlatformWalletManagerInitializationTest {
                     nativePersistenceCapabilitiesVersion = { error("must not run") },
                     nativePersistenceCapabilitiesBits = { error("must not run") },
                     nativeDestroy = { cleanup += "destroy" },
+                    retirePendingOperationStore = { cleanup += "store" },
                     cancelScope = { cleanup += "scope" },
                     closeMnemonicResolver = { cleanup += "resolver" },
                     closeSigner = { cleanup += "signer" },
@@ -55,7 +57,7 @@ class PlatformWalletManagerInitializationTest {
                 )
             }
 
-            assertEquals(listOf("scope", "resolver", "signer", "persistence"), cleanup)
+            assertEquals(listOf("scope", "store", "resolver", "signer", "persistence"), cleanup)
         }
     }
 
@@ -74,6 +76,7 @@ class PlatformWalletManagerInitializationTest {
                     nativePersistenceCapabilitiesVersion = { error("must not run") },
                     nativePersistenceCapabilitiesBits = { error("must not run") },
                     nativeDestroy = { cleanup += "destroy:$it" },
+                    retirePendingOperationStore = { cleanup += "store" },
                     cancelScope = { cleanup += "scope" },
                     closeMnemonicResolver = { cleanup += "resolver" },
                     closeSigner = { cleanup += "signer" },
@@ -82,7 +85,7 @@ class PlatformWalletManagerInitializationTest {
             }
 
             assertEquals(
-                listOf("scope", "destroy:11", "resolver", "signer", "persistence"),
+                listOf("scope", "destroy:11", "store", "resolver", "signer", "persistence"),
                 cleanup,
             )
         }
@@ -104,6 +107,7 @@ class PlatformWalletManagerInitializationTest {
                     cleanup += "destroy"
                     throw destroyFailure
                 },
+                retirePendingOperationStore = { cleanup += "store" },
                 cancelScope = { cleanup += "scope" },
                 closeMnemonicResolver = { cleanup += "resolver" },
                 closeSigner = { cleanup += "signer" },
@@ -113,7 +117,7 @@ class PlatformWalletManagerInitializationTest {
 
         assertSame(initializationFailure, thrown)
         assertEquals(listOf(destroyFailure), thrown.suppressed.toList())
-        assertEquals(listOf("scope", "destroy", "resolver", "signer", "persistence"), cleanup)
+        assertEquals(listOf("scope", "destroy", "store", "resolver", "signer", "persistence"), cleanup)
     }
 
     private class TestInitializationException(message: String) : RuntimeException(message)

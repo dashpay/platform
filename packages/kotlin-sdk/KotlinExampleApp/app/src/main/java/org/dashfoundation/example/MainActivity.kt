@@ -34,6 +34,8 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Before any wallet code runs: Rust reads what this sets once.
+        DebugLaunchHooks.apply(intent, savedInstanceState)
         enableEdgeToEdge()
 
         val container: AppContainer = (application as ExampleApplication).container

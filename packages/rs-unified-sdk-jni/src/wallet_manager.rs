@@ -52,6 +52,7 @@ use crate::destinations::{
 };
 use crate::dpns_marketplace::read_id32 as read_named_id32;
 use crate::events::{build_event_extension, build_event_vtable, KotlinEventCtx};
+use crate::pending_operation_store::{release_unused, store_callbacks};
 use crate::persistence::{
     build_extension, build_vtable, restrict_account_writers, slice_or_empty, KotlinPersistenceCtx,
 };
@@ -71,11 +72,14 @@ use platform_wallet_ffi::error::{
 };
 use platform_wallet_ffi::event_handler::{EventHandlerCallbacks, EventHandlerCallbacksExtension};
 use platform_wallet_ffi::handle::Handle;
-use platform_wallet_ffi::manager::effective_persistence_capabilities;
+use platform_wallet_ffi::manager::{
+    effective_persistence_capabilities, PlatformWalletManagerOptionsFFI,
+};
 use platform_wallet_ffi::persistence::{
     PersistenceCallbacks, PersistenceCallbacksExtension, PersistenceCapabilitiesFFI,
 };
 use platform_wallet_ffi::types::IdentifierArray;
+use platform_wallet_ffi::PendingOperationStoreCallbacksFFI;
 use std::ffi::{c_void, CStr};
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -109,6 +113,10 @@ struct ManagerBundle {
 /// `persistence_bridge` / `event_bridge` are the Kotlin
 /// `NativePersistenceBridge` / `NativeWalletEventBridge` objects, held as
 /// `GlobalRef`s for the manager's lifetime.
+/// `pending_operation_store` is the Kotlin `NativePendingOperationStoreBridge`
+/// the manager keeps pending operations in, or null to keep them in memory.
+/// Its reference is the wallet's from the moment the wallet is called: this
+/// layer releases it only when it fails before that call.
 ///
 /// Returns a boxed [`ManagerBundle`] pointer as jlong (0 on failure,
 /// after throwing).
@@ -119,12 +127,31 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_n
     sdk_handle: jlong,
     persistence_bridge: JObject,
     event_bridge: JObject,
+    pending_operation_store: JObject,
 ) -> jlong {
     guard(&mut env, 0, |env| {
         if sdk_handle == 0 {
             throw_sdk_exception(env, 1, "SDK handle is 0");
             return 0;
         }
+        let store = if pending_operation_store.is_null() {
+            None
+        } else {
+            let Some(store) = store_callbacks(env, &pending_operation_store) else {
+                throw_sdk_exception(env, 99, "NewGlobalRef(pending operation store) failed");
+                return 0;
+            };
+            Some(store)
+        };
+        // Until the wallet is called, a failure below releases the store's
+        // context here.
+        let release_store = |store: &Option<PendingOperationStoreCallbacksFFI>| {
+            if let Some(store) = store {
+                // SAFETY: the table came from `store_callbacks` and has not
+                // been passed to the wallet.
+                unsafe { release_unused(store) };
+            }
+        };
         let Some(BridgePersistence {
             context: persistence_ctx,
             callbacks: persistence,
@@ -132,6 +159,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_n
             declared: persistence_capabilities,
         }) = bridge_persistence(env, &persistence_bridge)
         else {
+            release_store(&store);
             return 0;
         };
 
@@ -141,6 +169,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_n
             Err(_) => {
                 // Reclaim the persistence box we just leaked.
                 unsafe { drop(Box::from_raw(persistence_ctx)) };
+                release_store(&store);
                 throw_sdk_exception(env, 99, "NewGlobalRef(event bridge) failed");
                 return 0;
             }
@@ -150,27 +179,37 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_n
             build_event_vtable(event_ctx as *mut c_void);
         let event_extension: EventHandlerCallbacksExtension = build_event_extension();
 
+        let options = PlatformWalletManagerOptionsFFI {
+            pending_operation_store: store
+                .as_ref()
+                .map_or(ptr::null(), |store| store as *const _),
+            ..PlatformWalletManagerOptionsFFI::default()
+        };
         let mut manager_handle: Handle = 0;
         // SAFETY: Kotlin keeps `sdk_handle` alive for the duration of this
-        // call; the manager clones the Sdk it holds and reads both vtables by
-        // value. The SDK's SPV slot is claimed before the contexts are taken,
-        // so every failure leaves them to the reclaim below.
+        // call; the manager clones the Sdk it holds and reads the vtables and
+        // the options by value. The SDK's SPV slot is claimed before the
+        // persistence and event contexts are taken, so every failure leaves
+        // those two to the reclaim below.
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_manager_create_with_sdk(
+            platform_wallet_ffi::platform_wallet_manager_create_with_sdk_and_options(
                 sdk_handle as *mut SDKHandle,
                 &persistence as *const PersistenceCallbacks,
                 &mut event_callbacks as *const EventHandlerCallbacks,
                 &persistence_capabilities as *const PersistenceCapabilitiesFFI,
                 &persistence_extension,
                 &event_extension,
+                &options,
                 &mut manager_handle as *mut Handle,
             )
         };
         if take_pwffi_error(env, result) {
             // Manager was not created, so it never took ownership of the
-            // context boxes — reclaim them here (the only place this JNI
-            // layer frees them; every success path leaves that to the
-            // native manager's `release_fn`).
+            // persistence and event context boxes — reclaim them here (the
+            // only place this JNI layer frees them; every success path
+            // leaves that to the native manager's `release_fn`). The store's
+            // context is not reclaimed: the wallet read a complete table, so
+            // it has released the context already.
             unsafe {
                 drop(Box::from_raw(persistence_ctx));
                 drop(Box::from_raw(event_ctx));

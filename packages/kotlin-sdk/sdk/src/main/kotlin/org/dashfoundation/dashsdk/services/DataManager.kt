@@ -107,6 +107,10 @@ class DataManager internal constructor(
                 // The post-quantum address rows name their wallet without a
                 // foreign key, so they go with the wallets explicitly.
                 db.platformP2pqkhAddressDao().deleteAll()
+                // Pending operations name their wallet without a foreign
+                // key too. Left behind, an open one would hold its keys
+                // against the same wallet imported again.
+                db.pendingOperationDao().deleteAll()
                 db.accountDao().deleteAll()
                 db.walletDao().deleteAll()
                 db.walletManagerMetadataDao().deleteAll()

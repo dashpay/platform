@@ -52,6 +52,8 @@ interface StorageCountsDao {
 
     @Query("SELECT COUNT(*) FROM pending_inputs") fun countPendingInputs(): Flow<Long>
 
+    @Query("SELECT COUNT(*) FROM pending_operations") fun countPendingOperations(): Flow<Long>
+
     @Query("SELECT COUNT(*) FROM tokens") fun countTokens(): Flow<Long>
 
     @Query("SELECT COUNT(*) FROM token_balances") fun countTokenBalances(): Flow<Long>

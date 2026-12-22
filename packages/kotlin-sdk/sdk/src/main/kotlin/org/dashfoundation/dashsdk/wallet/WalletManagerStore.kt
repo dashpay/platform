@@ -20,9 +20,18 @@ import org.dashfoundation.dashsdk.security.WalletStorage
  * built against so a rebuilt SDK (handle change) invalidates the stale
  * manager. All mutation is serialized by a [Mutex].
  *
- * **Close-after-publish**: on a genuine switch the fresh manager is stored
- * and published to [activeManager] BEFORE any superseded manager is
- * closed, so no observer ever sees a closed manager as active.
+ * **Switching networks is close-after-publish**: the fresh manager is
+ * stored and published to [activeManager] BEFORE the manager of the other
+ * network is closed.
+ *
+ * **Replacing a network's own manager is close-first**: a stale manager
+ * (its SDK was rebuilt, or it was closed) is closed BEFORE the factory
+ * builds its replacement, because the two would use the same rows of
+ * pending operations and one live manager uses a network's rows at a time.
+ * If the stale manager was the active one, [activeManager] is null until
+ * the replacement is published, and stays null if the factory fails.
+ *
+ * Either way no observer ever sees a closed manager as active.
  *
  * The SDK context `S` is passed per activate() call and reaches the
  * factory inside the mutex — never through shared mutable state — so
@@ -61,12 +70,24 @@ internal class WalletManagerCache<S, M>(
                 return@withLock cached
             }
 
-            val stale = cached
+            // The network's own stale manager goes first: its replacement
+            // uses the same pending operation rows. A stale manager that is
+            // the active one is unpublished before it is closed, and its
+            // replacement is published in its place even when the caller
+            // did not ask to switch.
+            val replacesActive = cached != null && _activeManager.value === cached
+            if (cached != null) {
+                if (replacesActive) _activeManager.value = null
+                managers.remove(network)
+                managerSdkHandles.remove(network)
+                runCatching { closeOf(cached) }
+            }
+
             val manager = factory(network, sdk)
             managers[network] = manager
             managerSdkHandles[network] = sdkHandle
 
-            val previousActive = if (makeActive) {
+            val previousActive = if (makeActive || replacesActive) {
                 val prev = _activeManager.value
                 _activeManager.value = manager // publish FIRST
                 prev
@@ -74,16 +95,9 @@ internal class WalletManagerCache<S, M>(
                 null
             }
 
-            // Retire the stale per-network entry AFTER publishing.
-            if (stale != null && stale !== manager) {
-                runCatching { closeOf(stale) }
-            }
-            // Retire the previously-active manager only on a genuine
-            // cross-instance switch.
-            if (previousActive != null &&
-                previousActive !== manager &&
-                previousActive !== stale
-            ) {
+            // Retire the previously-active manager of another network
+            // AFTER publishing.
+            if (previousActive != null && previousActive !== manager) {
                 runCatching { closeOf(previousActive) }
             }
             manager
@@ -147,8 +161,10 @@ class WalletManagerStore(
      * publishing it as [activeManager]. `require`s `sdk.network == network`
      * (the manager is network-locked). Idempotent when the cached manager
      * was built against the same live SDK handle; a rebuilt SDK replaces
-     * the stale manager. Close-after-publish ordering is guaranteed by the
-     * underlying cache.
+     * the stale manager, which is closed before its replacement is built
+     * ([activeManager] is null meanwhile if it was the active one). A
+     * switch to another network publishes the new manager before it closes
+     * the old one. Both orders are the underlying cache's.
      */
     suspend fun activate(
         network: Network,

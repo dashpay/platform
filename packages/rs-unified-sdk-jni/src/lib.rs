@@ -50,6 +50,7 @@ mod mnemonic;
 mod multiple_choice_proposals;
 mod narrow;
 mod parse_state_transition;
+mod pending_operation_store;
 mod pending_operations;
 mod persistence;
 mod platform_address_amounts;

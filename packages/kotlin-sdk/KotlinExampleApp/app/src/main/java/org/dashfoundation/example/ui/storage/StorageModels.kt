@@ -295,6 +295,16 @@ val STORAGE_MODELS: List<StorageModel> = listOf(
         subtitle = { row -> "input ${row.long("inputIndex") ?: 0}" },
     ),
     StorageModel(
+        name = "pendingOperations", displayName = "Pending Operations",
+        tableName = "pending_operations",
+        orderBy = "createdAt DESC", networkColumn = "networkRaw",
+        countFlow = { it.countPendingOperations() },
+        headline = { row -> row.blob("operationId")?.toHex() ?: "(operation)" },
+        // What the row means is Rust's to say (Wallet → Pending Operations);
+        // the body is not decoded here.
+        subtitle = { row -> if (row.bool("isOpen")) "open" else "closed" },
+    ),
+    StorageModel(
         name = "assetLocks", displayName = "Asset Locks", tableName = "asset_locks",
         orderBy = "updatedAt DESC",
         countFlow = { it.countAssetLocks() },

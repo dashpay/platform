@@ -40,6 +40,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import org.dashfoundation.dashsdk.wallet.PendingOperation
 import org.dashfoundation.dashsdk.wallet.PendingOperationStoreStatus
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
@@ -62,8 +63,8 @@ private const val OPEN_OPERATION_REFRESH_MS = 15_000L
  * Every value shown comes from Rust (`PlatformWalletManager.pendingOperations`): Rust
  * resolves and re-sends the operations by itself and decides what each row may do, and this
  * screen only words them. It reads again when it is shown, on pull to refresh, when Rust
- * reports an operation closed (`lastResolvedPendingOperation`), every 15 s while a row is
- * open, and after **Stop Retrying**.
+ * reports an operation closed (`lastResolvedPendingOperation`), when Rust writes a row of
+ * the network to Room, every 15 s while a row is open, and after **Stop Retrying**.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -89,8 +90,12 @@ fun PendingOperationsScreen(
         val access = pendingOperationsAccess(current, walletId)
         // Reads only while the screen is started; leaving it cancels both loops.
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            // Emits the value it holds first, which is the read on entering.
-            current.lastResolvedPendingOperation.collectLatest {
+            // Each emits the value it holds first, which is the read on entering. Room runs
+            // its query again after every write to the table, so the list follows a row
+            // Rust recorded, replaced or removed without waiting for the next poll.
+            val rowWrites = container.database.pendingOperationDao()
+                .observeCount(current.network.ffiValue)
+            combine(current.lastResolvedPendingOperation, rowWrites) { _, _ -> }.collectLatest {
                 model.load(current, access)
                 while (true) {
                     delay(OPEN_OPERATION_REFRESH_MS)

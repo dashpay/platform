@@ -13,8 +13,9 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * Semantics of the [WalletManagerCache] core behind [WalletManagerStore]:
  * network lock (keying), per-network caching / idempotency, stale-handle
- * rebuild, and close-after-publish ordering. Driven with a fake manager so
- * no native library is required.
+ * rebuild (the stale manager is closed before its replacement is built),
+ * and close-after-publish ordering of a network switch. Driven with a fake
+ * manager so no native library is required.
  */
 class WalletManagerCacheTest {
 
@@ -29,6 +30,9 @@ class WalletManagerCacheTest {
     private val built = ArrayList<FakeManager>()
     private var nextId = 0
 
+    /** Runs inside the factory, before the manager is built. */
+    private var onBuild: () -> Unit = {}
+
     private fun newCache(): WalletManagerCache<Long, FakeManager> =
         WalletManagerCache(
             handleOf = { it },
@@ -39,6 +43,7 @@ class WalletManagerCacheTest {
                 closeLog.add(m)
             },
             factory = { network, handle ->
+                onBuild()
                 FakeManager(network, handle, nextId++).also { built.add(it) }
             },
         )
@@ -74,11 +79,65 @@ class WalletManagerCacheTest {
     fun staleHandleRebuildsAndClosesOld() = runTest {
         val cache = newCache()
         val old = cache.activate(Network.TESTNET, sdk = 100L, makeActive = true)
+        var oldClosedBeforeBuild = false
+        var activeWhileBuilding: Any? = "not read"
+        onBuild = {
+            oldClosedBeforeBuild = old.closed
+            activeWhileBuilding = cache.activeManager.value
+        }
         val fresh = cache.activate(Network.TESTNET, sdk = 999L, makeActive = true)
         assertFalse("rebuilt to a new instance", old === fresh)
         assertTrue("stale manager closed on rebuild", old.closed)
+        // The two would use the same rows of pending operations.
+        assertTrue("stale manager closed before its replacement is built", oldClosedBeforeBuild)
+        assertNull("no manager is active while the stale one is replaced", activeWhileBuilding)
         assertSame(fresh, cache.manager(Network.TESTNET))
         assertSame(fresh, cache.activeManager.value)
+    }
+
+    @Test
+    fun shouldLeaveNoActiveManagerWhenTheReplacementCannotBeBuilt() = runTest {
+        val cache = newCache()
+        val old = cache.activate(Network.TESTNET, sdk = 100L, makeActive = true)
+        onBuild = { error("factory failed") }
+
+        val failure = runCatching { cache.activate(Network.TESTNET, sdk = 999L, makeActive = true) }
+
+        assertTrue(failure.isFailure)
+        assertTrue(old.closed)
+        assertNull("a closed manager is never left published", cache.activeManager.value)
+        assertNull(cache.manager(Network.TESTNET))
+
+        // The next activation builds again.
+        onBuild = {}
+        val fresh = cache.activate(Network.TESTNET, sdk = 999L, makeActive = true)
+        assertSame(fresh, cache.activeManager.value)
+        assertFalse(fresh.closed)
+    }
+
+    @Test
+    fun shouldPublishTheReplacementOfTheActiveManagerEvenWhenAskedInTheBackground() = runTest {
+        val cache = newCache()
+        val old = cache.activate(Network.TESTNET, sdk = 100L, makeActive = true)
+
+        val fresh = cache.activate(Network.TESTNET, sdk = 999L, makeActive = false)
+
+        assertTrue(old.closed)
+        assertSame("the active manager was replaced, so its replacement is active", fresh, cache.activeManager.value)
+    }
+
+    @Test
+    fun shouldReplaceABackgroundManagerWithoutTouchingTheActiveOne() = runTest {
+        val cache = newCache()
+        val active = cache.activate(Network.TESTNET, sdk = 100L, makeActive = true)
+        val oldBackground = cache.activate(Network.MAINNET, sdk = 200L, makeActive = false)
+
+        val freshBackground = cache.activate(Network.MAINNET, sdk = 201L, makeActive = false)
+
+        assertTrue(oldBackground.closed)
+        assertFalse(freshBackground.closed)
+        assertFalse(active.closed)
+        assertSame(active, cache.activeManager.value)
     }
 
     @Test
@@ -88,7 +147,15 @@ class WalletManagerCacheTest {
         val cache = newCache()
         val sawClosedActive = booleanArrayOf(false)
         val testnet = cache.activate(Network.TESTNET, 100L, makeActive = true)
+        var previousOpenWhileBuilding = false
+        onBuild = {
+            // A switch to another network stays publish-first: the manager
+            // of the network being left is open, and active, until the new
+            // one is published.
+            previousOpenWhileBuilding = !testnet.closed && cache.activeManager.value === testnet
+        }
         val mainnet = cache.activate(Network.MAINNET, 200L, makeActive = true)
+        assertTrue("the previous network's manager outlives the build", previousOpenWhileBuilding)
 
         // The cross-network switch must have closed testnet…
         assertTrue("previous active closed on switch", testnet.closed)

@@ -14,6 +14,8 @@ import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.UInt64Value
 import org.dashfoundation.dashsdk.persistence.entities.DataContractEntity
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
+import org.dashfoundation.dashsdk.persistence.entities.PendingOperationEntity
+import org.dashfoundation.dashsdk.persistence.entities.PendingOperationGateEntity
 import org.dashfoundation.dashsdk.persistence.entities.PlatformP2pqkhAddressEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenBalanceEntity
 import org.dashfoundation.dashsdk.security.MasternodeVotingKeyStore
@@ -115,6 +117,33 @@ class DataManagerTest {
     }
 
     /** The keys go first: a clear interrupted after them leaves rows to clear again. */
+    @Test
+    fun shouldDeleteThePendingOperationsWhenClearingEverything() = runBlocking {
+        // Left behind, an open one would hold its keys against the same
+        // wallet imported again.
+        val operationId = ByteArray(16) { 4 }
+        db.pendingOperationDao().insert(
+            PendingOperationEntity(
+                operationId = operationId,
+                networkRaw = 1,
+                walletId = ByteArray(32) { 3 },
+                intentKey = "top-up",
+                isOpen = true,
+                createdAt = 1,
+                closedAt = null,
+                body = byteArrayOf(1),
+            ),
+        )
+        db.pendingOperationDao().insertGates(
+            listOf(PendingOperationGateEntity(operationId = operationId, key = byteArrayOf(2))),
+        )
+
+        manager.clearAll()
+
+        assertTrue(db.pendingOperationDao().getAll().isEmpty())
+        assertTrue(db.pendingOperationDao().gateKeys(operationId).isEmpty())
+    }
+
     @Test
     fun shouldDeleteTheVotingKeysBeforeTheRows() = runBlocking {
         var rowsWhenKeysWereDeleted = -1

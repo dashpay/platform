@@ -5871,6 +5871,11 @@ class PlatformWalletPersistenceHandler(
             // of Max transfers the user chose to forget with the wallet
             // (← Swift `WalletDrainCoordinator.forgetWallet`).
             database.walletDrainOperationDao().deleteByWallet(walletId)
+            // Required, not a second line of defence: for a wallet the
+            // manager does not hold, Rust reports success before its own purge.
+            // Through the DAO and not the store object, which runs on its own
+            // thread and belongs to Rust.
+            database.pendingOperationDao().deleteByWallet(walletId)
             database.invitationDao().deleteByWallet(walletId)
             database.platformAddressDao().deleteByWallet(walletId)
             database.shieldedDao().deleteNotesByWallet(walletId)

@@ -33,12 +33,17 @@ internal object WalletManagerNative {
      *   [SdkNative.createAdaptive].
      * @param persistenceBridge the persistence callback receiver.
      * @param eventBridge the wallet-event / error receiver.
+     * @param pendingOperationStore where the manager keeps pending
+     *   operations, or null to keep them in memory (a restart then forgets
+     *   them). Native code owns its reference from the moment it reads the
+     *   store's table, also when the create then fails.
      * @return non-zero bundle handle, or 0 after a thrown exception.
      */
     external fun nativeCreate(
         sdkHandle: Long,
         persistenceBridge: NativePersistenceBridge,
         eventBridge: NativeWalletEventBridge,
+        pendingOperationStore: NativePendingOperationStoreBridge?,
     ): Long
 
     /** The raw manager `Handle` for a bundle (for sync / accessor calls). */

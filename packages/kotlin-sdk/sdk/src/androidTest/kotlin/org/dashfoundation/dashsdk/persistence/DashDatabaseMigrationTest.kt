@@ -1133,13 +1133,51 @@ class DashDatabaseMigrationTest {
         db.close()
     }
 
+    /**
+     * v24 -> v25 (pending operations, dashpay/platform#6308): the
+     * `pending_operations` and `pending_operation_gates` tables, created
+     * empty. A row's gates go with it, and an operation id is stored once.
+     */
+    @Test
+    fun shouldAddThePendingOperationTablesMigrating24To25() {
+        helper.createDatabase(dbName, 24).close()
+
+        val db = helper.runMigrationsAndValidate(dbName, 25, true, DashDatabase.MIGRATION_24_25)
+        db.execSQL("PRAGMA foreign_keys = ON")
+
+        for (table in listOf("pending_operations", "pending_operation_gates")) {
+            db.query("SELECT COUNT(*) FROM $table").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals(0L, c.getLong(0))
+            }
+        }
+        val insert = "INSERT INTO pending_operations (operationId, networkRaw, walletId, intentKey, " +
+            "isOpen, createdAt, closedAt, body) VALUES "
+        db.execSQL(insert + "(x'01', 1, x'AA', 'intent', 1, 10, NULL, x'B0')")
+        // The same operation id is refused.
+        assertThrows(SQLException::class.java) {
+            db.execSQL(insert + "(x'01', 1, x'AA', 'other', 1, 11, NULL, x'B1')")
+        }
+        db.execSQL("INSERT INTO pending_operation_gates (operationId, `key`) VALUES (x'01', x'C0')")
+        // A gate of an operation that is not stored is refused.
+        assertThrows(SQLException::class.java) {
+            db.execSQL("INSERT INTO pending_operation_gates (operationId, `key`) VALUES (x'02', x'C1')")
+        }
+        db.execSQL("DELETE FROM pending_operations WHERE operationId = x'01'")
+        db.query("SELECT COUNT(*) FROM pending_operation_gates").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(0L, c.getLong(0))
+        }
+        db.close()
+    }
+
     /** The requested contiguous path from the pre-u64 v4 schema to latest. */
     @Test
     fun migrate4ToLatest() {
         helper.createDatabase(dbName, 4).close()
         helper.runMigrationsAndValidate(
             dbName,
-            24,
+            25,
             true,
             DashDatabase.MIGRATION_4_5,
             DashDatabase.MIGRATION_5_6,
@@ -1161,16 +1199,17 @@ class DashDatabaseMigrationTest {
             DashDatabase.MIGRATION_21_22,
             DashDatabase.MIGRATION_22_23,
             DashDatabase.MIGRATION_23_24,
+            DashDatabase.MIGRATION_24_25,
         ).close()
     }
 
-    /** The full chain from v1 must also land on a valid v24 schema. */
+    /** The full chain from v1 must also land on a valid v25 schema. */
     @Test
     fun migrateAllTheWayFrom1() {
         helper.createDatabase(dbName, 1).close()
         helper.runMigrationsAndValidate(
             dbName,
-            24,
+            25,
             true,
             DashDatabase.MIGRATION_1_2,
             DashDatabase.MIGRATION_2_3,
@@ -1195,6 +1234,7 @@ class DashDatabaseMigrationTest {
             DashDatabase.MIGRATION_21_22,
             DashDatabase.MIGRATION_22_23,
             DashDatabase.MIGRATION_23_24,
+            DashDatabase.MIGRATION_24_25,
         ).close()
     }
 }

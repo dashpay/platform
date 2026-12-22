@@ -11,7 +11,9 @@ import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.security.WalletStorage
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -58,8 +60,8 @@ class PendingOperationsFfiTest {
                 createDefaultAccounts = true,
             ).walletId
 
-            // The manager is created without a store of the host's.
-            assertEquals(PendingOperationStoreStatus.IN_MEMORY, manager.pendingOperationStoreStatus())
+            // The manager keeps them in Room, so a restart still knows them.
+            assertEquals(PendingOperationStoreStatus.DATABASE, manager.pendingOperationStoreStatus())
             assertEquals(emptyList<PendingOperation>(), manager.pendingOperations(walletId))
             assertNull(manager.lastResolvedPendingOperation.value)
         }
@@ -87,6 +89,50 @@ class PendingOperationsFfiTest {
                 }
             }
             assertEquals(emptyList<PendingOperation>(), manager.pendingOperations(walletId))
+        }
+    }
+
+    @Test
+    fun shouldAnswerRustFromRoomWhileTheManagerLivesAndStopWhenItIsClosed() = runBlocking {
+        val owners = db.pendingOperationStoreOwners
+        val manager = PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage)
+        val store = owners[Network.TESTNET.ffiValue]
+        try {
+            assertNotNull("the manager's store answers for its network", store)
+            assertTrue(store!!.isActive)
+        } finally {
+            manager.close()
+        }
+
+        // A native worker that outlived the manager must not write into
+        // rows the next manager uses.
+        assertTrue(!store!!.isActive)
+        assertNull(owners[Network.TESTNET.ffiValue])
+    }
+
+    @Test
+    fun shouldKeepTheLiveManagersStoreWhenASecondManagerIsRefused() = runBlocking {
+        // A second manager on one adaptive SDK is refused inside the native
+        // create (QuorumSourceFfiTest). Its store was built but never
+        // became the one in use.
+        val regtest = Sdk.create(SdkConfig(network = Network.REGTEST))
+        try {
+            PlatformWalletManager(regtest, Network.REGTEST, db, walletStorage).use { first ->
+                val store = db.pendingOperationStoreOwners[Network.REGTEST.ffiValue]
+                assertNotNull(store)
+
+                val second = runCatching {
+                    PlatformWalletManager(regtest, Network.REGTEST, db, walletStorage)
+                }
+                second.getOrNull()?.close()
+                assertTrue("the second manager must be refused", second.isFailure)
+
+                assertSame(store, db.pendingOperationStoreOwners[Network.REGTEST.ffiValue])
+                assertTrue(store!!.isActive)
+                assertEquals(PendingOperationStoreStatus.DATABASE, first.pendingOperationStoreStatus())
+            }
+        } finally {
+            regtest.closeSuspending()
         }
     }
 }
