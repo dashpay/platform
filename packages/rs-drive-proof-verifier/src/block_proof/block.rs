@@ -149,7 +149,7 @@ pub fn verify_block_proof<'a>(
     let public_key = quorum_public_key(
         network,
         provider,
-        proof.quorum_type,
+        quorum_type,
         quorum_hash,
         header.core_chain_locked_height,
     )?;

@@ -18,6 +18,8 @@ use drive::config::DEFAULT_QUERY_LIMIT;
 use drive::error::proof::ProofError;
 use drive::error::Error as DriveError;
 use drive::verify::grovedb_proof_envelope::require_supported_grovedb_proof_envelope;
+use std::collections::BTreeSet;
+use std::sync::{Mutex, PoisonError};
 
 /// Verifies the proof of a paged query against the page Drive proved, `verify` running Drive's
 /// verify function for a limit.
@@ -241,7 +243,9 @@ pub(crate) fn verify_tenderdash_signature(
 
     // Now, lookup quorum details
     let chain_id = mtd.chain_id.clone();
-    let quorum_type = proof.quorum_type;
+    let quorum_type = u8::try_from(proof.quorum_type).map_err(|_| Error::ResponseDecodeError {
+        error: format!("quorum type out of range: {}", proof.quorum_type),
+    })?;
     let pubkey_bytes = quorum_public_key(
         network,
         provider,
@@ -277,11 +281,7 @@ pub(crate) fn verify_tenderdash_signature(
     let sign_digest = commit
         .calculate_sign_hash(
             &chain_id,
-            quorum_type
-                .try_into()
-                .map_err(|_| Error::ResponseDecodeError {
-                    error: format!("quorum type out of range: {}", quorum_type),
-                })?,
+            quorum_type,
             &quorum_hash,
             height as i64,
             round as i32,
@@ -294,7 +294,7 @@ pub(crate) fn verify_tenderdash_signature(
 
     verify_quorum_signature(
         provider,
-        quorum_type,
+        proof.quorum_type,
         quorum_hash,
         core_locked_height,
         &pubkey_bytes,
@@ -314,32 +314,52 @@ pub(crate) fn verify_tenderdash_signature(
 pub(crate) fn quorum_public_key(
     network: Network,
     provider: &dyn ContextProvider,
-    quorum_type: u32,
+    quorum_type: u8,
     quorum_hash: [u8; 32],
     core_chain_locked_height: u32,
 ) -> Result<[u8; 48], Error> {
-    if !is_platform_quorum_type(network, quorum_type) {
+    if !is_platform_quorum_type(network, quorum_type.into()) {
         if network != Network::Devnet {
             return Err(Error::UnexpectedQuorumType {
-                quorum_type,
+                quorum_type: quorum_type.into(),
                 network,
             });
         }
-        tracing::warn!(
-            expected = u8::from(network.platform_type()),
-            received = quorum_type,
-            "devnet proof is signed by a quorum of another type than the SDK expects; verifying it with the received type"
-        );
+        log_other_devnet_quorum_type(u8::from(network.platform_type()), quorum_type);
     }
 
     provider
-        .get_quorum_public_key(quorum_type, quorum_hash, core_chain_locked_height)
+        .get_quorum_public_key(quorum_type.into(), quorum_hash, core_chain_locked_height)
         .map_err(|error| Error::QuorumKeyUnavailable {
-            quorum_type,
+            quorum_type: quorum_type.into(),
             quorum_hash,
             core_chain_locked_height,
             error,
         })
+}
+
+/// Log that a devnet signs with quorums of type `received` instead of `expected`: a warning the
+/// first time in this process, then debug, as every proof of such a devnet gets here.
+fn log_other_devnet_quorum_type(expected: u8, received: u8) {
+    static WARNED: Mutex<BTreeSet<(u8, u8)>> = Mutex::new(BTreeSet::new());
+
+    let first = WARNED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert((expected, received));
+    if first {
+        tracing::warn!(
+            expected,
+            received,
+            "devnet proof is signed by a quorum of another type than the SDK expects; verifying it with the received type"
+        );
+    } else {
+        tracing::debug!(
+            expected,
+            received,
+            "another devnet proof signed by a quorum of another type than the SDK expects"
+        );
+    }
 }
 
 /// Verify a quorum's threshold `signature` over `sign_digest` with `public_key`, the key
@@ -487,9 +507,9 @@ mod tests {
     }
 
     /// Outside devnets, a proof signed by a quorum of any type other than the network's
-    /// Platform quorum type, one that does not fit a byte included, is refused with an error
-    /// naming the type and the network, and the provider is not asked for the quorum's key. `signed_proof`
-    /// signs for the type it names, so only the type can refuse these proofs.
+    /// Platform quorum type is refused with an error naming the type and the network, and the
+    /// provider is not asked for the quorum's key. `signed_proof_of_type` signs for the type
+    /// it names, so only the type can refuse these proofs.
     #[test]
     fn should_refuse_a_quorum_type_other_than_the_networks_without_a_key_lookup() {
         let (key, _) = test_keypair();
@@ -502,8 +522,6 @@ mod tests {
             (Network::Testnet, 4),
             (Network::Regtest, 100),
             (Network::Regtest, 0),
-            (Network::Regtest, PLATFORM_QUORUM_TYPE + 256),
-            (Network::Regtest, u32::MAX),
         ] {
             let proof = signed_proof_of_type(&key, &metadata, root, quorum_type);
             let provider = ValidKeyContextProvider::serving(&key);
@@ -574,12 +592,36 @@ mod tests {
                 Err(Error::InvalidSignature { .. })
             ));
         }
+    }
 
-        let out_of_range = signed_proof_of_type(&key, &metadata, root, u32::MAX);
-        assert!(matches!(
-            verify(&out_of_range, &ValidKeyContextProvider::serving(&key)),
-            Err(Error::ResponseDecodeError { .. })
-        ));
+    /// A vote names the quorum type in one byte, so no quorum signs for a larger one. 362 is
+    /// regtest's type, 106, with a bit set above that byte.
+    #[test]
+    fn should_refuse_a_quorum_type_that_does_not_fit_a_byte_without_a_key_lookup() {
+        let (key, _) = test_keypair();
+        let metadata = test_metadata();
+        let root = [7; 32];
+
+        for network in [
+            Network::Mainnet,
+            Network::Testnet,
+            Network::Devnet,
+            Network::Regtest,
+        ] {
+            for quorum_type in [362, u32::MAX] {
+                let proof = signed_proof_of_type(&key, &metadata, root, quorum_type);
+                let provider = ValidKeyContextProvider::serving(&key);
+
+                let error = verify_tenderdash_proof(&proof, &metadata, &root, network, &provider)
+                    .expect_err("no quorum has this type");
+
+                assert!(
+                    matches!(error, Error::ResponseDecodeError { .. }),
+                    "type {quorum_type} on {network}: {error:?}"
+                );
+                assert_eq!(provider.lookups.load(Ordering::Relaxed), 0);
+            }
+        }
     }
 
     #[test]

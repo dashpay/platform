@@ -657,6 +657,48 @@ async fn should_not_warn_about_unauthenticated_protocol_versions() {
     assert_eq!(sdk.protocol_version_number(), 13);
 }
 
+/// Proofs a devnet signs with another quorum type than expected verify, and the first one
+/// says so in a warning. The recorded epoch is signed by type 106; a devnet's is 107.
+#[tokio::test]
+async fn should_warn_once_about_the_other_quorum_type_a_devnet_signs_with() {
+    let directory =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/test_epoch_fetch");
+    let sdk = SdkBuilder::new_mock()
+        .with_network(Network::Devnet)
+        .with_dump_dir(&directory)
+        .with_height_tolerance(None)
+        .build()
+        .expect("sdk");
+    let warning = Arc::new(Mutex::new(Vec::new()));
+    let captured = warning.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(move || WarningBuffer(captured.clone()))
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    for _ in 0..2 {
+        let (request, response) = recorded_epoch_response();
+        sdk.parse_proof_with_metadata_and_proof::<GetEpochsInfoRequest, ExtendedEpochInfo>(
+            request,
+            response,
+            "get_epochs_info",
+        )
+        .await
+        .expect("a devnet's proof of another quorum type verifies");
+    }
+
+    let warning =
+        String::from_utf8(warning.lock().expect("warnings").clone()).expect("UTF8 warning");
+    let about_the_type: Vec<_> = warning
+        .lines()
+        .filter(|line| line.contains("expected=107 received=106"))
+        .collect();
+    assert_eq!(about_the_type.len(), 1, "{warning}");
+}
+
 /// What a build reports when a proof holds a form it does not know.
 const UNREADABLE: &str = "UnexpectedVariant { allowed: 0..=1, found: 2 }";
 
