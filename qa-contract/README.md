@@ -73,9 +73,9 @@ stable code table, so a `code` referenced by an immutable testRun can't be
 orphaned *or relabeled*; owner-only creation — add a new tier/category/app by
 creating a doc with the next `code`, **no contract update needed**. Canonical codes:
 
-- **app**: `0`=SwiftExampleApp
+- **app**: `0`=SwiftExampleApp, `1`=KotlinExampleApp, `2`=ReactNativeExampleApp, `3`=PlatformProtocol, `4`=Dashmate, `5`=DashEvoTool
 - **tier**: `0`=Essential, `1`=Common, `2`=Thorough, `3`=Uncommon, `4`=Manual, `5`=Unspecified
-- **category**: `0`=Core, `1`=Identity, `2`=Address, `3`=DPNS, `4`=Voting, `5`=Contract, `6`=Document, `7`=Token, `8`=Shielded, `9`=DashPay, `10`=Group, `11`=System, `12`=MultiWallet
+- **category**: `0`=Core, `1`=Identity, `2`=Address, `3`=DPNS, `4`=Voting, `5`=Contract, `6`=Document, `7`=Token, `8`=Shielded, `9`=DashPay, `10`=System
 
 ### `testCase` — a test definition (mirrors one test-plan row)
 
@@ -239,12 +239,16 @@ Then:
 #    lists the owner as the first admin)
 node src/register.mjs                 # --force to re-register a fresh contract
 
-# 2. Seed testCases from the app's TEST_PLAN.md (idempotent; skips existing)
-node src/seed.mjs                     # all rows of SwiftExampleApp
-node src/seed.mjs --app KotlinExampleApp  # reads packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md
-node src/seed.mjs --ids CORE-01,ID-04 # a subset
-node src/seed.mjs --tier Essential    # filter by tier / --category / --limit
-node src/seed.mjs --update            # push changed rows (replace)
+# 2. Seed testCases from each app's TEST_PLAN.md (idempotent; skips existing)
+node src/seed.mjs                                # all rows of SwiftExampleApp
+node src/seed.mjs --app KotlinExampleApp         # packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md
+node src/seed.mjs --app ReactNativeExampleApp    # packages/react-native-sdk/example/TEST_PLAN.md
+node src/seed.mjs --app PlatformProtocol         # qa-contract/plans/PLATFORM_PROTOCOL_TEST_PLAN.md
+node src/seed.mjs --app Dashmate                 # packages/dashmate/TEST_PLAN.md
+node src/seed.mjs --app DashEvoTool              # qa-contract/plans/DASH_EVO_TOOL_TEST_PLAN.md
+node src/seed.mjs --ids CORE-01,ID-04            # a subset
+node src/seed.mjs --tier Essential               # filter by tier / --category / --limit
+node src/seed.mjs --update                       # push changed rows (replace)
 
 # 3. Let other identities record runs (owner only), then submit a result as
 #    the owner or as any listed admin
@@ -268,10 +272,13 @@ node src/query.mjs --type testRun --recordedBy <identityId>
 qa-contract/
 ├── schema/qa-contract.documents.json   # the six document types (the contract schema)
 ├── contract-id.testnet.json            # committed: live contract ID per network
+├── plans/
+│   ├── PLATFORM_PROTOCOL_TEST_PLAN.md   # PlatformProtocol v5.2 / PV16 test plan
+│   └── DASH_EVO_TOOL_TEST_PLAN.md       # DashEvoTool v5.2 / PV16 test plan
 ├── src/
 │   ├── sdk.mjs                          # SDK load, connect, signer, identity-key, networkId, config
-│   ├── codes.mjs                        # canonical app/tier/category integer codes
-│   ├── parse-test-plan.mjs              # TEST_PLAN.md §4 catalog parser
+│   ├── codes.mjs                        # canonical app/tier/category integer codes + tags
+│   ├── parse-test-plan.mjs              # TEST_PLAN.md §4 catalog parser (7-col & dual-platform 8-col)
 │   ├── register.mjs                     # register the contract
 │   ├── seed.mjs                         # seed lookups + testCases from the plan (idempotent)
 │   ├── admin.mjs                        # list / add / remove the admins who record runs
@@ -279,6 +286,8 @@ qa-contract/
 │   ├── migrate-runs.mjs                 # copy the previous contract's runs onto a new one
 │   ├── query.mjs                        # read back + verify indices
 │   └── derive-identity-key.mjs          # recover signing key from a wallet mnemonic
+├── test/
+│   └── parse-test-plan.test.mjs         # automated parser + schema-bounds verification across all apps
 ├── .env.example
 └── README.md
 ```
