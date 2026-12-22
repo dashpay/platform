@@ -1967,7 +1967,7 @@ async fn should_send_a_pending_top_up_again_between_requests() {
         .settle_due_operations(&ResumePolicy::DEFAULT, &ResumeSchedule::default(), due)
         .await;
 
-    assert_eq!(open, vec![record.id]);
+    assert_eq!(open, Some(vec![record.id]));
     let after = fixture.stored(record.id);
     assert_eq!(after.state, OperationState::Dispatched);
     assert_eq!(after.rebroadcasts, 1);
@@ -2128,7 +2128,7 @@ async fn should_keep_an_abandoned_top_up_closed_when_its_bytes_land_after_all() 
         .await;
 
     assert_spent_address_reconciled(&wallet, &persister, spent).await;
-    assert!(still_open.is_empty());
+    assert_eq!(still_open, Some(Vec::new()));
     let record = wallet
         .outbox()
         .store()

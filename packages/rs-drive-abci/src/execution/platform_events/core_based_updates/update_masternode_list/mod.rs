@@ -2,6 +2,7 @@ mod update_state_masternode_list;
 mod v0;
 mod v1;
 mod v2;
+mod v3;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -80,9 +81,18 @@ where
                 transaction,
                 platform_version,
             ),
+            3 => self.update_masternode_list_v3(
+                platform_state,
+                block_platform_state,
+                core_block_height,
+                is_init_chain,
+                block_info,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "update_masternode_list".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             })),
         }
@@ -676,6 +686,13 @@ mod test {
                             from_scratch,
                         ),
                         2 => platform.update_state_masternode_list_v2(
+                            state,
+                            core_height,
+                            from_scratch,
+                            &transaction,
+                            platform_version,
+                        ),
+                        3 => platform.update_state_masternode_list_v3(
                             state,
                             core_height,
                             from_scratch,

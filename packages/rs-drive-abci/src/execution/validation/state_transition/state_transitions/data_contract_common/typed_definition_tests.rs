@@ -91,6 +91,7 @@ fn platform_with_identity(
     let mut platform = TestPlatformBuilder::new()
         .with_initial_protocol_version(protocol_version)
         .build_with_mock_rpc()
+        .with_no_core_masternodes()
         .set_genesis_state();
     let (identity, signer, key) = setup_identity(&mut platform, seed, balance);
     (platform, identity, signer, key)

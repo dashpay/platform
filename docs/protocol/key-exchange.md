@@ -12,21 +12,33 @@ its owner is the all-zero system identity, and its registry entry is
 ## What the chain stores
 
 The contract has one document type, `keyExchange`, with 256 private stores
-numbered 0 through 255. Each entry is 5,120 bytes before Drive adds its block
+numbered 0 through 255. Each entry is 1,371 bytes before Drive adds its block
 header. Entries are append-only. There is no public document ID, owner,
 recipient, pair index or reference to an exchange. The bucket, block, number
 of entries and encrypted bytes are public. An observer can correlate these
 with other activity, including a public document identifying the parties.
 
-A sender uses the hybrid exchange writer and `PrivateDocumentCreateFromShieldedPool`
+A sender uses the exchange writer and `PrivateDocumentCreateFromShieldedPool`
 version 1 to name the bucket. The generic wallet writer supports only
 single-bucket types. It uses a different envelope and version 0, which
 always appends to bucket 0. A regular document Batch is
 refused with `DocumentTypePrivateError`. The private transition checks the
 proof, payment, bucket and entry size. It cannot determine whether the bytes
 are a valid exchange. The private entry fee applies with no identity-key read.
-An identity balance alone cannot pay for the append. A request in a different
-contract requires its own shielded transition.
+An identity balance alone cannot pay for the append.
+
+A version 1 transition names its targets, each a contract, a private type, a
+bucket and the entries appended there, and may name up to four. So one
+transition can append an exchange and an entry of another contract, such as
+the first contact request under the exchange: both land in one block or
+neither does, and they pay for one bundle where two transitions pay for two.
+The chain then shows that the two entries were written together.
+
+A writer that sends an exchange and a first entry under it together has not
+read the exchange back, so it has not checked it against a proof of both
+identities' keys at its block. If a key the exchange names was disabled just
+before that block, both readers refuse the exchange, and the entry written
+under it is paid for and never read.
 
 Registration requires at least one declared property. The schema declares
 `exchangeId` at position 0. The entry omits this field and uses the
@@ -52,21 +64,67 @@ entry or choose a signing key on the parties' behalf.
 
 | Party | Required identity key | Use |
 | --- | --- | --- |
-| Initiator | `ML_DSA_65_ECDSA_P384` (11), `AUTHENTICATION`, level `HIGH` or `CRITICAL` | Sign the exchange. Prefer `HIGH`. Both signature components must verify. |
+| Initiator | `ECDSA_P384` (10), `AUTHENTICATION`, level `MEDIUM`, no expiry | Sign the exchange. The signature must verify. |
 | Recipient | `ML_KEM_768_ECDH_P384` (13), `DECRYPTION`, bound to this contract's `keyExchange` type | Decapsulate the shared secret. |
 
-An existing base authentication key qualifies if it meets the signing
+An existing authentication key qualifies if it meets the signing
 requirements. It may be unbound. If it has bounds, verify that they authorize
-this contract and type. Never use a master key or accept a standalone ML-DSA
-or ECDSA signature. An initiator without an eligible composite key must add
-one before sending. Receiving alone requires no signing key.
+this contract and type. Never accept a signature of another key type, a
+composite key's included: the entry holds a 96-byte signature and no other.
+An `ECDSA_P384` key above `MEDIUM` is a temporary key, made to be handed out
+for days, and a `MEDIUM` key may carry an expiry too. Neither signs an
+exchange, because an exchange outlasts the key that signed it. A budget
+alone does not rule a key out: it bounds no time, and an exchange spends
+nothing. An initiator without an eligible key must add one before sending.
+Receiving alone requires no signing key.
 
-For example, protocol version 16 permits six keys at identity creation.
-The SDK's four default base keys are `ML_DSA_65`. Choosing type 11 for the
-base `HIGH` authentication key instead would leave two slots for a legacy
-DashPay pair. The wallet could then add type 13 in an identity update. If
-it keeps all four defaults and the legacy pair, both hybrid keys must be
-added later. This example leaves the SDK's registration defaults unchanged.
+Protocol version 16 permits six keys at identity creation. The SDK's new
+identity registers four post-quantum base keys, then the type 13 key bound
+to `keyExchange` at key ID 4 and the type 10 signing key, bound to
+`keyExchange` too, at key ID 5.
+
+### A classical signature beside a post-quantum secret
+
+The shared secret comes from the hybrid encapsulation, so an entry recorded
+today cannot be read by a later quantum computer. The signature says who
+sent the exchange, and it is classical: 96 bytes, where the smallest
+standard post-quantum signature takes 2,420 and a composite one 3,405. An
+entry is paid for by the byte, so this is most of what an exchange costs.
+
+A signature cannot be forged into the past. Drive stamps every entry with
+the height and time of the block that appended it, the reader takes both
+from a proof, and the sender chooses neither. A forged exchange would have
+to be appended at the time it is forged. So an exchange appended while
+P-384 holds stays proved for as long as the chain's history does.
+
+The cut-off is the `KeyTypeEcdsaP384` emergency switch. The evonodes turn
+ECDSA P-384 off with it once the scheme can no longer be trusted, and the
+switch's status records the time of the block that did, `off_since_ms`. The
+signature is checked by the two wallets, not by the chain, so the rule is the
+readers':
+
+- A reader refuses a version 1 entry whose `block_time_ms` is at or after
+  `off_since_ms`. The refusal is final.
+- An entry appended before `off_since_ms` stays valid, for a wallet restored
+  years later too.
+- Off is latched. No vote turns the switch back on and `off_since_ms` never
+  changes, so a status proved off decides every entry, whatever block the
+  proof is of.
+- A status proved not off decides only the entries appended up to the block
+  the proof is of. For a later entry the reader reads the status again, and
+  defers the entry if the proof is still older.
+- A pause of the switch refuses nothing. The status records when a pause ends
+  and not when it began, so a reader cannot prove that an entry was appended
+  during one, and a pause may end without the switch going off.
+
+The chain keeps accepting entries after the switch is off: an entry is paid
+from the shielded pool and signed inside its encrypted bytes, which no node
+reads. A writer that appends one then pays for an entry every reader refuses,
+so a writer reads the switch's status before it signs and writes nothing once
+the switch is off. A status that is not off must be proved at or after the
+latest block anything the writer read for the send was proved at: both
+identities and its reading of the buckets. A later format version with a post-quantum signature is
+what lets identities start exchanges again.
 
 ### Writing and checking an entry
 
@@ -81,33 +139,37 @@ added later. This example leaves the SDK's registration defaults unchanged.
 2. Encapsulate to the recipient's key. The initiator and recipient obtain
    the same 32-byte secret `ss` by encapsulation and decapsulation. Authenticate
    the parties, their key IDs, the encapsulation, the format, the bucket and
-   the exchange ID derived from `ss` with the composite signature.
+   the exchange ID derived from `ss` with the signature.
 3. A verified `getPrivateDocumentEntries` page proves the entry's
    `block_height` and `block_time_ms` in Drive's 16-byte header. After
    decryption, require a proof for **each identity** at or after that
    `block_height`. Retry or defer the entry if either proof is older or if
    a proof or key is unavailable. A proof from the preceding block can
-   miss a key change.
+   miss a key change. Read the `KeyTypeEcdsaP384` switch's status with a
+   proof as well, and apply the cut-off above before anything else: it needs
+   neither identity.
 4. Look up the exact signing and recipient key IDs from the envelope in
    those proved states. Never substitute the latest key. Check both keys
    against the requirements above, verify the intended recipient and verify
-   both halves of the signature. Ignore malformed entries, replays and
+   the signature. Ignore malformed entries, replays and
    invalid signatures. Retain historical keys needed for recovery.
-5. Reject the entry if either key's proved `disabled_at` or `expires_at`
-   is at or before the entry's `block_time_ms`. A later disablement leaves
-   earlier entries readable. Never use the query response time or a
+5. Reject the entry if either key's proved `disabled_at`, or the recipient
+   key's proved `expires_at`, is at or before the entry's `block_time_ms`.
+   Reject it if the signing key has an expiry at all. A later disablement
+   leaves earlier entries readable. Never use the query response time or a
    sender-supplied timestamp.
 
-These checks use the **currently proved expiry**. An identity can extend an
-expired signing key. If the new expiry falls after the entry time, a restored
-wallet can accept an entry that an earlier scan rejected. Current identity
-state also lacks a registration timestamp for each key. It cannot establish
+The recipient key's check uses the **currently proved expiry**. An identity
+can extend an expired recipient key. If the new expiry falls after the entry
+time, a restored wallet can accept an entry that an earlier scan rejected.
+The signing key has no such case: it must have no expiry, and Platform gives
+none to a key registered without one. Current identity state also lacks a registration timestamp for each key. It cannot establish
 when a key was added or the order of registration and append within a block.
 The reader therefore checks the keys in the proved state without claiming
 that they were eligible at the instant of append.
 
 A private DashPay request uses a separate encrypted entry. Legacy requests
-remain readable, with no public fallback for new hybrid requests.
+remain readable, with no public fallback for new requests.
 
 ### Entry layout, format version 1
 
@@ -122,24 +184,26 @@ seal, starting at offset 0.
 | 0 | 1 | Format version, `1`, in clear |
 | 1 | 1,137 | `kem_ciphertext`, in clear |
 | 1,138 | 48 | `recovery` = ChaCha20-Poly1305(`rk`, nonce 0, first 1,138 bytes, `ss`) |
-| 1,186 | 3,934 | `body` = ChaCha20-Poly1305(`ek`, nonce 0, first 1,186 bytes, plaintext) |
+| 1,186 | 185 | `body` = ChaCha20-Poly1305(`ek`, nonce 0, first 1,186 bytes, plaintext) |
 
 ```text
 rk = H("Dash/KeyExchange/v1/recovery" || recovery secret || version || kem_ciphertext)
 ek = H("Dash/KeyExchange/v1/entry" || ss || version)
 ```
 
-The plaintext of `body` occupies 3,918 bytes. Offsets start at its first byte.
+The plaintext of `body` occupies 169 bytes. Offsets start at its first byte.
 
 | Offset | Length | Field |
 | --- | --- | --- |
 | 0 | 32 | Initiator identity ID |
 | 32 | 32 | Recipient identity ID |
-| 64 | 4 | Initiator key ID (type 11), u32 little endian |
+| 64 | 4 | Initiator key ID (type 10), u32 little endian |
 | 68 | 4 | Recipient key ID (type 13), u32 little endian |
 | 72 | 1 | Bucket |
-| 73 | 3,405 | Composite signature over `m` |
-| 3,478 | 440 | Zero padding |
+| 73 | 96 | ECDSA P-384 signature over `m`: `r \|\| s`, 48 bytes each, `s` in the lower half of its range |
+
+Every field has one length, so every entry has the same size, and the body
+carries no padding.
 
 The initiator signs `m` as an identity key signs data. Use the raw 32-byte
 contract and identity IDs and the UTF-8 bytes of `keyExchange` for `type`.
@@ -156,14 +220,14 @@ includes it in `m` when verifying the signature. This binds the signature
 to the shared secret without transmitting the ID.
 
 The clear version byte is authenticated by both seals and the signature.
-Reject an unknown version, nonzero padding or a bucket different from the one
-the entry was read from. Use fresh encapsulation randomness for every entry,
+Reject an entry of another size, an unknown version or a bucket different from
+the one the entry was read from. Use fresh encapsulation randomness for every entry,
 including retries, so each key is used only once with the zero nonce.
 
 Enumerate the recipient's type-13 keys bound to `keyExchange` in the proved
 identity. The current contract-key reference can miss older keys. Apply the
 proof-height and key-status checks above. Each candidate can cost one
-decapsulation and one authentication check of the 3,934-byte body per entry.
+decapsulation and one authentication check of the 185-byte body per entry.
 Decapsulation alone cannot identify the right key. The key that authenticates
 the body must match the recipient key ID inside it.
 
@@ -210,17 +274,17 @@ The following fixed inputs reproduce a version 1 entry.
 | Initiator ID | 32 × `0x22` |
 | Recipient ID | 32 × `0x33` |
 | Recipient type-13 private key | 112 × `0x44` (64-byte ML-KEM seed, then the P-384 scalar), key ID 3, bound to `keyExchange` |
-| Initiator type-11 private key | 80 × `0x55` (32-byte ML-DSA-65 seed, then the P-384 scalar), key ID 2, `AUTHENTICATION` `HIGH` |
+| Initiator type-10 private key | 48 × `0x55` (the P-384 scalar), key ID 2, `AUTHENTICATION` `MEDIUM` |
 | Encapsulation randomness | 80 × `0x77` |
 
-Both signature components are deterministic. The recipient and the recovering
+The signature is deterministic (RFC 6979). The recipient and the recovering
 initiator obtain the same secret and ID. The application key below uses this
 contract, type `keyExchange` and the initiator as writer.
 
 | Output | Value |
 | --- | --- |
 | Bucket | 108 |
-| SHA-256 of the 5,120-byte entry | `36cd3a154bbc70219e4158c9efa7fada6f109b2c1517c68cfb16eff5757840b2` |
+| SHA-256 of the 1,371-byte entry | `792868c7a8c42002db23fe127ffa5520b8376a22e2d8f96f726b6e2900f93c31` |
 | `ss` | `df890bcc4bf27de883432d92c362298276f458ce4780a33321e1fc743237450f` |
 | `exchangeId` | `6a0691df6d5ffb49d4faa87885ffe1479bf01802848030b213112808f93fd17c` |
 | Application key | `d332263f2af89f9cef08047edf1b6e1fbd2a94fcee802b4fdf543b8ff7dd7514` |
@@ -399,9 +463,11 @@ read: a bucket is read to the height its count was proved at once the cursor
 reaches that count, and to the block before an entry the cursor stopped at.
 In each bucket of the type's store, the reader handles entries appended at or
 below `H`, and its cursor stops at the first entry above it, which it reads
-again once `H` has moved. Since writers seal only under exchanges proved
-appended, an entry at or below `H` that no exchange opens is not the reader's,
-and no unmatched entry is kept for a later exchange. A bucket of exchanges that
+again once `H` has moved. Writers seal only under exchanges proved appended,
+or under one the same transition appends, which lands in the entry's own
+block. So the exchange of an entry at or below `H` is at or below `H` too: an
+entry there that no exchange opens is not the reader's, and no unmatched
+entry is kept for a later exchange. A bucket of exchanges that
 is held back (a key the wallet cannot use while locked, a proof from before
 the entry, a failed read) holds `H`, and so the documents, back with it.
 
@@ -413,7 +479,11 @@ one, or 0. A writer reads only that bucket, not the type's other buckets.
 Use a fresh salt for every entry, a retry included. Write under an exchange
 only once a proof shows it appended: an entry appended in a block before its
 exchange's may be passed over by a reader that judged it before reading that
-exchange.
+exchange. The one exception is an entry sent in the same transition as its
+exchange ([What the chain stores](#what-the-chain-stores)). Both land in one
+block or neither does, so a reader that judges the entry has read the
+exchange. The writer still takes the risk described there, that both readers
+refuse the exchange and the entry is never read.
 
 Two devices of one identity that write at once can take the same counter.
 The salts keep each key to one use, so nothing is exposed, but the two

@@ -39,7 +39,7 @@
 //!   (`private_contact_requests_v2`).
 //!
 //! Writing an exchange is the sibling module's (`key_exchange_send`): the initiator signs with
-//! an `ML_DSA_65_ECDSA_P384` key and pays from shielded notes
+//! an `ECDSA_P384` key and pays from shielded notes
 //! (`PlatformWallet::send_key_exchange`). A written exchange enters the book here, read back
 //! from its bucket like any other.
 
@@ -49,7 +49,8 @@ use dash_sdk::platform::dashpay::PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME;
 use dash_sdk::platform::key_exchange::{
     key_exchange_buckets_of, key_exchange_recipient_key, open_key_exchange_as_recipient_with,
     open_key_exchange_with_secret, KeyExchangeCheck, KeyExchangeCounts, KeyExchangeEntry,
-    KeyExchangePage, ProvedKeys, RecipientDecapsulation, RecipientOpening, UnverifiedKeyExchange,
+    KeyExchangePage, KeyExchangeSigningCutOff, ProvedKeys, RecipientDecapsulation,
+    RecipientOpening, UnverifiedKeyExchange,
 };
 use dash_sdk::platform::private_document_exchange::{ExchangeSecret, ExchangeTagKey};
 use dash_sdk::platform::proved_identity::ProvedIdentity;
@@ -197,6 +198,11 @@ pub(crate) trait KeyExchangeSource: Send + Sync {
         id: Identifier,
         key_ids: &BTreeSet<KeyID>,
     ) -> Result<ProvedKeys, PlatformWalletError>;
+    /// When a P-384 signature stopped proving who wrote an exchange, as the network proves it
+    /// now (`Sdk::fetch_key_exchange_signing_cut_off`): one proved read, which a node may serve
+    /// from the block before the latest. Any failure is an error, to read again on a later
+    /// sync.
+    async fn signing_cut_off(&self) -> Result<KeyExchangeSigningCutOff, PlatformWalletError>;
 }
 
 #[async_trait::async_trait]
@@ -224,6 +230,10 @@ impl KeyExchangeSource for dash_sdk::Sdk {
     ) -> Result<ProvedKeys, PlatformWalletError> {
         Ok(self.fetch_key_exchange_identity_keys(id, key_ids).await?)
     }
+
+    async fn signing_cut_off(&self) -> Result<KeyExchangeSigningCutOff, PlatformWalletError> {
+        Ok(self.fetch_key_exchange_signing_cut_off().await?)
+    }
 }
 
 /// What one sync found.
@@ -238,7 +248,8 @@ pub struct KeyExchangeSyncReport {
     /// Exchanges this sync added to a book, one per identity that is a party to one: an exchange
     /// a book already kept, or one kept for an identity removed meanwhile, is not counted.
     pub exchanges_opened: u64,
-    /// Entries left for a later sync because an identity they are checked against was proved
+    /// Entries left for a later sync because an identity they are checked against, or the
+    /// signing cut-off, was proved
     /// only at a block before the one that appended them, or because the exchange they hold
     /// could not be wrapped (see `wrapping_key_unavailable`). Their bucket's cursor stops at
     /// the first such entry, so the next sync reads it again.
@@ -356,7 +367,7 @@ pub struct KeyExchangeSent {
     pub exchange_id: [u8; 32],
     /// The bucket it was appended to.
     pub bucket: u8,
-    /// The initiator's `ML_DSA_65_ECDSA_P384` key that signed it.
+    /// The initiator's `ECDSA_P384` key that signed it.
     pub initiator_key_id: KeyID,
     /// The recipient's `ML_KEM_768_ECDH_P384` key it was written to.
     pub recipient_key_id: KeyID,
@@ -852,6 +863,28 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let Some(unverified) = opened else {
             return Ok(OpenedEntry::PassedOver);
         };
+        // The signing cut-off is read once per sync, and again for an entry of a later block
+        // while ECDSA P-384 is not off. The SDK holds the rule: an entry appended once it is
+        // off is refused, and a failed read stops the sync
+        let cut_off = read_again_if_behind(
+            &mut identities.cut_off,
+            (),
+            entry.block_height,
+            |cut_off: &KeyExchangeSigningCutOff| cut_off.decides_up_to_height(),
+            || source.signing_cut_off(),
+        )
+        .await?;
+        // What the cut-off settles is settled here, before the parties are read: such an
+        // entry costs no identity read, and a party's read that fails cannot hold it up
+        match unverified.check_signing_cut_off(&cut_off) {
+            Ok(None) => {}
+            Ok(Some(_)) => return Ok(OpenedEntry::NotYetProvable),
+            Err(e) => {
+                tracing::debug!(bucket, position = entry.position, error = %e,
+                    "key exchange entry appended once ECDSA P-384 was off; passed over");
+                return Ok(OpenedEntry::PassedOver);
+            }
+        }
         // Each party is read for the key the entry names of it only, however many keys it
         // holds: a key proved absent refuses the entry, and a failed read stops the sync
         let mut needed = BTreeMap::new();
@@ -868,7 +901,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .await?;
             parties.insert(*id, fetched);
         }
-        match unverified.verify_fetched(&parties) {
+        match unverified.verify_fetched(&parties, &cut_off) {
             Ok(KeyExchangeCheck::Verified(exchange)) => {
                 Ok(OpenedEntry::Exchange(Box::new(OpenedExchange {
                     exchange_id: exchange.exchange_id,
@@ -883,7 +916,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     shared_secret: exchange.shared_secret,
                 })))
             }
-            Ok(KeyExchangeCheck::NotYetProvable { .. }) => Ok(OpenedEntry::NotYetProvable),
+            Ok(
+                KeyExchangeCheck::NotYetProvable { .. }
+                | KeyExchangeCheck::SigningCutOffNotYetProvable { .. },
+            ) => Ok(OpenedEntry::NotYetProvable),
             Err(e) if e.is_callers_own_failure() => Err(PlatformWalletError::Sdk(e.into())),
             Err(e) => {
                 tracing::debug!(bucket, position = entry.position, error = %e,
@@ -1406,12 +1442,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     }
 }
 
-/// What one sync has read: the wallet's own identities whole, to try their keys, and the keys
-/// entries name of their parties.
+/// What one sync has read: the wallet's own identities whole, to try their keys, the keys
+/// entries name of their parties, and the signing cut-off (one value, under the unit key, so
+/// that it is read again as the others are).
 #[derive(Default)]
 struct ReadIdentities {
     own: BTreeMap<Identifier, ProvedIdentity>,
     keys: BTreeMap<(Identifier, BTreeSet<KeyID>), ProvedKeys>,
+    cut_off: BTreeMap<(), KeyExchangeSigningCutOff>,
 }
 
 /// What `read` proves, kept in `kept` under `key` and read once per sync, unless an entry of a

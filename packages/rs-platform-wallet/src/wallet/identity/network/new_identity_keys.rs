@@ -78,8 +78,8 @@ pub fn key_exchange_key(
 
 /// The key the identity at `identity_index` of the wallet whose BIP39 seed is `seed` signs the
 /// key exchanges it writes with, at key id `key_id`, with its private key and path: the SDK's
-/// `key_exchange_signing_public_key`, an `ML_DSA_65_ECDSA_P384` AUTHENTICATION key of HIGH
-/// level bound to the `keyExchange` type, derived at the slot of its key id. Bound so, it signs
+/// `key_exchange_signing_public_key`, an `ECDSA_P384` AUTHENTICATION key of MEDIUM level
+/// bound to the `keyExchange` type, derived at the slot of its key id in the Dash P-384 tree. Bound so, it signs
 /// no state transition (Platform refuses it on every one), only the exchanges, whose signature
 /// is inside the encrypted entry.
 ///
@@ -154,7 +154,8 @@ pub struct NewIdentityKey {
     pub key: IdentityPublicKey,
     /// Its private key, in the form dpp signs with (`KeyType::private_key_size`): the 32 byte
     /// scalar of a secp256k1 key, the 32 byte seed of an `ML_DSA_65` or `ML_DSA_44` key, the 80
-    /// byte seed and scalar of an `ML_DSA_65_ECDSA_P384` key.
+    /// byte seed and scalar of an `ML_DSA_65_ECDSA_P384` key, the 48 byte scalar of an
+    /// `ECDSA_P384` key.
     pub private_key: Zeroizing<Vec<u8>>,
     /// The path the wallet derives the key at, for its type ([`identity_key_derivation_path`]):
     /// DIP-9's ECDSA identity path for a secp256k1 key, the hardened or P-384 tree's path of its

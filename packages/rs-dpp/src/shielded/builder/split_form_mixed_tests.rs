@@ -618,10 +618,12 @@ fn ordinary_slots_verify(
                     _ => None,
                 })
                 .zip(inputs.keys().zip(transition.address_witnesses()))
-                .map(|(slot, (address, witness))| {
+                .enumerate()
+                .map(|(index, (slot, (address, witness)))| {
                     let stored = (*address == stored.address()).then_some(&stored);
                     verify_address_entry(
                         signed_part,
+                        index,
                         address,
                         slot,
                         witness,
@@ -652,9 +654,11 @@ fn ordinary_slots_verify(
                 .public_keys
                 .iter()
                 .filter(|key| key.key_type().is_unique_key_type())
-                .map(|key| {
+                .enumerate()
+                .map(|(index, key)| {
                     verify_proof_of_possession_entry(
                         signed_part,
+                        index,
                         key.key_type(),
                         key.data().as_slice(),
                         key.signature().as_slice(),
@@ -751,11 +755,12 @@ fn should_declare_a_p2sh_check_bound_below_the_key_count_in_a_shield() {
     };
     let mut forms = Vec::new();
     let mut p2sh = None;
-    for ((address, witness), slot) in shield
+    for (index, ((address, witness), slot)) in shield
         .inputs
         .keys()
         .zip(&shield.input_witnesses)
         .zip(&full.slots)
+        .enumerate()
     {
         let SlotDeclaration::Address(slot) = slot else {
             panic!("expected an address slot");
@@ -764,19 +769,20 @@ fn should_declare_a_p2sh_check_bound_below_the_key_count_in_a_shield() {
         if *address == inputs.p2sh {
             // The first two of three keys sign: the bound is their last position, two.
             assert_eq!(*slot, AddressSlot::P2sh { checks: 2 });
-            p2sh = Some((address, witness));
+            p2sh = Some((index, address, witness));
         }
     }
     forms.sort();
     assert_eq!(forms, [3, 4, 5, 6, 7, 8], "every witness form");
     // The decoded content cannot hold the bound, so encoding it again declares the script's
     // three keys instead: another signed part, over which the P2SH signatures do not verify.
-    let (address, witness) = p2sh.expect("the P2SH input");
+    let (index, address, witness) = p2sh.expect("the P2SH input");
     let widened = split_signed_part(&full.transition, platform_version()).expect("encoded");
     assert_ne!(widened, full.signed_part);
     assert_eq!(widened.len(), full.signed_part.len());
     assert!(verify_address_entry(
         &widened,
+        index,
         address,
         &AddressSlot::P2sh { checks: 3 },
         witness,
@@ -853,16 +859,19 @@ fn should_prove_possession_of_every_unique_key_of_a_shielded_identity_creation()
             SlotDeclaration::ProofOfPossession { key_index: 2 },
         ]
     );
+    let mut slot_index = 0;
     for (key, expected) in create.public_keys.iter().zip(&expected_keys) {
         assert_eq!(key.data(), expected.data());
         if key.key_type().is_unique_key_type() {
             verify_proof_of_possession_entry(
                 &full.signed_part,
+                slot_index,
                 key.key_type(),
                 key.data().as_slice(),
                 key.signature().as_slice(),
             )
             .expect("proof of possession");
+            slot_index += 1;
         } else {
             assert!(key.signature().is_empty(), "a hash key has no proof");
         }

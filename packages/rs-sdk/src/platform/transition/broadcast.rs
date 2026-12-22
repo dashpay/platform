@@ -423,7 +423,7 @@ pub fn transition_protocol_requirement(
     transition: &StateTransition,
 ) -> Option<ProtocolRequirement> {
     match transition {
-        // Version 1, which names a bucket, from protocol version 16, and version 0 from 15:
+        // Version 1, which names its targets, from protocol version 16, and version 0 from 15:
         // from the transition's own range, as consensus applies it
         StateTransition::PrivateDocumentCreateFromShieldedPool(_) => Some(ProtocolRequirement {
             protocol_version: *transition.active_version_range().start(),
@@ -2494,7 +2494,9 @@ mod transition_protocol_requirement_tests {
     use dpp::platform_value::{BinaryData, Identifier};
     use dpp::shielded::SerializedAction;
     use dpp::state_transition::private_document_create_from_shielded_pool_transition::v0::PrivateDocumentCreateFromShieldedPoolTransitionV0;
-    use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentCreateFromShieldedPoolTransitionV1;
+    use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::{
+        PrivateDocumentCreateFromShieldedPoolTransitionV1, PrivateDocumentEntriesTarget,
+    };
     use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
     #[cfg(feature = "mocks")]
     use dpp::version::PlatformVersion;
@@ -2511,7 +2513,7 @@ mod transition_protocol_requirement_tests {
     }
 
     /// A private document create of version 0 is broadcast from protocol version 15, and one
-    /// of version 1, which names a bucket, from 16, bucket 0 included: a node before 16
+    /// of version 1, which names its targets, from 16, bucket 0 included: a node before 16
     /// refuses it, so the SDK refuses to send it there.
     #[test]
     fn should_require_protocol_16_for_a_private_create_naming_a_bucket() {
@@ -2532,10 +2534,12 @@ mod transition_protocol_requirement_tests {
         let v1 = StateTransition::PrivateDocumentCreateFromShieldedPool(
             PrivateDocumentCreateFromShieldedPoolTransition::V1(
                 PrivateDocumentCreateFromShieldedPoolTransitionV1 {
-                    data_contract_id: Identifier::from([2; 32]),
-                    document_type_name: "secret".to_string(),
-                    bucket: 0,
-                    entries: vec![BinaryData::new(vec![7; 64])],
+                    targets: vec![PrivateDocumentEntriesTarget {
+                        data_contract_id: Identifier::from([2; 32]),
+                        document_type_name: "secret".to_string(),
+                        bucket: 0,
+                        entries: vec![BinaryData::new(vec![7; 64])],
+                    }],
                     actions: vec![action()],
                     value_balance: 1_000,
                     anchor: [8; 32],

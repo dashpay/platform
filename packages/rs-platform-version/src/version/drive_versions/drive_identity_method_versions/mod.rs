@@ -194,6 +194,8 @@ pub struct DriveIdentityKeysBudgetMethodVersions {
 
 #[derive(Clone, Debug, Default)]
 pub struct DriveIdentityKeysFetchMethodVersions {
+    /// Resolve the payout key of a withdrawal without an output script.
+    pub fetch_withdrawal_destination_key: FeatureVersion,
     pub fetch_all_current_identity_keys: FeatureVersion,
     pub fetch_all_identity_keys: FeatureVersion,
     pub fetch_identities_all_keys: FeatureVersion,

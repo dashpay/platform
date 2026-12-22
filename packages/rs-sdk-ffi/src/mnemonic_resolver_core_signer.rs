@@ -1064,7 +1064,7 @@ mod tests {
     use dash_sdk::dpp::identity::identity_public_key::hardened_derivation::derive_seed_tree_identity_private_key;
     use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dash_sdk::dpp::identity::{KeyType, Purpose, SecurityLevel};
-    use dash_sdk::dpp::util::{ml_dsa_65_ecdsa_p384, ml_kem_768_ecdh_p384};
+    use dash_sdk::dpp::util::{ecdsa_p384, ml_kem_768_ecdh_p384};
     use std::ffi::c_void;
     use std::os::raw::c_char;
     use std::str::FromStr;
@@ -1459,11 +1459,11 @@ mod tests {
     /// What the signer does for a key exchange its identity writes. The recovery block it
     /// seals is `platform_encryption::key_exchange_recovery` under the secret at the sender
     /// recovery path, so the signer opens it again from an entry that carries it, and no other
-    /// identity's secret does. Its signature is the `ML_DSA_65_ECDSA_P384` key's the seed
-    /// derives at the key id, both halves, which dpp verifies against that key's data; for a
-    /// key the seed does not derive there, nothing is signed.
+    /// identity's secret does. Its signature is the `ECDSA_P384` key's the seed derives at
+    /// the key id, which dpp verifies against that key's data; for a key the seed does not
+    /// derive there, nothing is signed.
     #[test]
-    fn should_seal_the_recovery_block_and_sign_a_key_exchange_with_the_composite_key() {
+    fn should_seal_the_recovery_block_and_sign_a_key_exchange_with_the_p384_key() {
         let resolver = make_resolver(english_resolve);
         let signer =
             unsafe { MnemonicResolverCoreSigner::new(resolver, [0u8; 32], Network::Testnet) };
@@ -1491,12 +1491,12 @@ mod tests {
             let private_key = derive_seed_tree_identity_private_key(
                 &seed,
                 Network::Testnet,
-                KeyType::ML_DSA_65_ECDSA_P384,
+                KeyType::ECDSA_P384,
                 identity_index,
                 key_index,
             )
-            .expect("the composite key derives");
-            KeyType::ML_DSA_65_ECDSA_P384
+            .expect("the P-384 key derives");
+            KeyType::ECDSA_P384
                 .public_key_data_from_private_key_slice(&private_key, Network::Testnet)
                 .expect("its public key")
         };
@@ -1505,9 +1505,9 @@ mod tests {
             IdentityPublicKey::V0(IdentityPublicKeyV0 {
                 id: key_id,
                 purpose: Purpose::AUTHENTICATION,
-                security_level: SecurityLevel::HIGH,
+                security_level: SecurityLevel::MEDIUM,
                 contract_bounds: None,
-                key_type: KeyType::ML_DSA_65_ECDSA_P384,
+                key_type: KeyType::ECDSA_P384,
                 read_only: false,
                 data: BinaryData::new(data.to_vec()),
                 disabled_at: None,
@@ -1522,12 +1522,9 @@ mod tests {
             signature.len(),
             platform_encryption::KEY_EXCHANGE_SIGNATURE_LEN
         );
-        ml_dsa_65_ecdsa_p384::verify_data_signature(&message, &signature, &registered)
-            .expect("both halves verify against the registered key");
-        assert!(
-            ml_dsa_65_ecdsa_p384::verify_data_signature(&[0x4E; 32], &signature, &registered)
-                .is_err()
-        );
+        ecdsa_p384::verify_data_signature(&message, &signature, &registered)
+            .expect("it verifies against the registered key");
+        assert!(ecdsa_p384::verify_data_signature(&[0x4E; 32], &signature, &registered).is_err());
 
         // An entry carrying the block and the signature opens again with the signer alone
         let header = platform_encryption::KeyExchangeHeader {
@@ -1538,7 +1535,7 @@ mod tests {
             bucket: 0x6C,
         };
         let signature: &[u8; platform_encryption::KEY_EXCHANGE_SIGNATURE_LEN] =
-            signature.as_slice().try_into().expect("3,405 bytes");
+            signature.as_slice().try_into().expect("96 bytes");
         let entry = platform_encryption::seal_key_exchange_entry(
             &header,
             &kem_ciphertext,
@@ -1559,7 +1556,7 @@ mod tests {
             .is_none());
 
         // Another key of the identity, the same key of another identity, and a key id the
-        // hardened tree has no child for: the SDK says the seed does not hold them, so nothing
+        // P-384 tree has no child for: the SDK says the seed does not hold them, so nothing
         // is signed and a caller tries its next key
         for (identity_index, key_index) in [(2, 6), (3, 5), (2, 1 << 31)] {
             let refusal = signer

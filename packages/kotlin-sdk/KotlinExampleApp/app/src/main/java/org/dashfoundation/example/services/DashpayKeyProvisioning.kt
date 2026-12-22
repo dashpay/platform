@@ -63,8 +63,9 @@ object DashpayKeyProvisioning {
      * Each own key's private key is stored under its public key's hex
      * ([org.dashfoundation.dashsdk.identity.NewIdentityKey.publicKeyHex]), the
      * entry the signer reads when Rust asks it to sign as that key, whatever
-     * the key's type (an 80-byte `ML_DSA_65_ECDSA_P384` key and a 112-byte
-     * `ML_KEM_768_ECDH_P384` key included). The rows of [keys] are registered
+     * the key's type (an 80-byte `ML_DSA_65_ECDSA_P384` key, a 112-byte
+     * `ML_KEM_768_ECDH_P384` key and a 48-byte `ECDSA_P384` key included).
+     * The rows of [keys] are registered
      * unchanged, in key id order, with their contract bounds.
      *
      * [includeDashPayKeys] says whether the calling flow wants the pair (every
