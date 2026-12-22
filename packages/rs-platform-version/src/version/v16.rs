@@ -917,7 +917,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     - `validate_permissions` `Some(0)` holds the rules and the roles, under full validation,
 ///       to `max_permission_rules_per_document_type` (16), `max_contract_roles` (16),
 ///       `max_role_delegation_depth` (4) and `max_role_classification_steps` (2,000,000), in
-///       `SYSTEM_LIMITS_V6`, and a role's leaves to the limits of a `refersTo` reference.
+///       `SYSTEM_LIMITS_V6`, and a role's leaves to the limits of a `refersTo` reference. It
+///       refuses a type with permissions declaring a property under a system name.
 ///     - Config V3 carries the roles (`config` at most 3). The default stays 2: a contract
 ///       carries a V3 config where it declares one, and one that does not, a system contract
 ///       included, carries a V2 config as at protocol version 15, so a chain born at this

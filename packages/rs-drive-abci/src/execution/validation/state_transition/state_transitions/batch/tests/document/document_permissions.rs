@@ -1293,10 +1293,11 @@ mod document_permissions_tests {
         assert_eq!(stored.get("normalizedName"), Some(&Value::from("gold")));
     }
 
-    /// `transition` with its document's `normalizedName` set to `value`, signed again with `key`.
-    async fn sending_normalized_name(
+    /// `transition` with its document's `property` set to `value`, signed again with `key`.
+    async fn sending(
         mut transition: StateTransition,
-        value: &str,
+        property: &str,
+        value: Value,
         key: &IdentityPublicKey,
         signer: &SimpleSigner,
     ) -> StateTransition {
@@ -1312,7 +1313,7 @@ mod document_permissions_tests {
             document_transition
                 .data_mut()
                 .expect("the transition carries data")
-                .insert("normalizedName".to_string(), Value::from(value));
+                .insert(property.to_string(), value);
         }
         transition
             .sign_external(key, signer, Some(|_, _| Ok(SecurityLevel::HIGH)))
@@ -1353,8 +1354,14 @@ mod document_permissions_tests {
             PlatformVersion::latest(),
         )
         .await;
-        let transition =
-            sending_normalized_name(transition, "GOLD", &author.key, &author.signer).await;
+        let transition = sending(
+            transition,
+            "normalizedName",
+            "GOLD".into(),
+            &author.key,
+            &author.signer,
+        )
+        .await;
         let result = process(&setup.platform, &setup.platform_state, &transition);
         assert_not_generated(&result, "the author's create");
 
@@ -1386,13 +1393,78 @@ mod document_permissions_tests {
         )
         .await
         .expect("expected the replace transition");
-        let transition =
-            sending_normalized_name(transition, "SILVER", &stranger.key, &stranger.signer).await;
+        let transition = sending(
+            transition,
+            "normalizedName",
+            "SILVER".into(),
+            &stranger.key,
+            &stranger.signer,
+        )
+        .await;
         let result = process(&setup.platform, &setup.platform_state, &transition);
         assert_not_generated(&result, "a grantee's rename");
         let stored = setup.stored("tag", tag.id()).expect("the tag is stored");
         assert_eq!(stored.get("name"), Some(&Value::from("Gold")));
         assert_eq!(stored.get("normalizedName"), Some(&Value::from("gold")));
+    }
+
+    /// No type with permissions declares a property under a system name, so a create or a
+    /// replace sending a value under one is refused by the type's schema, whoever signs it, and
+    /// the stored document keeps its values and its price.
+    #[tokio::test]
+    async fn should_refuse_a_write_sending_a_value_under_a_system_name() {
+        let mut setup = Setup::new().await;
+        let (item, result) = setup
+            .create(
+                Who::Author,
+                "item",
+                &[("name", "Lamp".into()), ("notes", "new".into())],
+            )
+            .await;
+        assert_successful(&result, "anyoneLists");
+        let result = setup.update_price(Who::Author, &item, 500).await;
+        assert_successful(&result, "ownerPrices");
+        let listed = setup.stored("item", item.id()).expect("the item");
+
+        let refused_by_the_schema =
+            |result: &StateTransitionsProcessingResult, because: &str| match result
+                .execution_results()
+                .as_slice()
+            {
+                [StateTransitionExecutionResult::PaidConsensusError {
+                    error: ConsensusError::BasicError(BasicError::JsonSchemaError(_)),
+                    ..
+                }] => {}
+                other => panic!("{because}: expected the schema to refuse it, got {other:?}"),
+            };
+        for name in ["$updatedAt", "$revision", "$ownerId", "$price"] {
+            let author = &mut setup.author;
+            let nonce = author.next_nonce();
+            let (_, create) = create_transition(
+                &setup.contract,
+                "item",
+                &[("name", "Lamp".into()), ("notes", "new".into())],
+                author.id,
+                &author.key,
+                nonce,
+                &author.signer,
+                &mut setup.rng,
+                PlatformVersion::latest(),
+            )
+            .await;
+            let create = sending(create, name, 7u64.into(), &author.key, &author.signer).await;
+            let result = process(&setup.platform, &setup.platform_state, &create);
+            refused_by_the_schema(&result, &format!("a create sending {name}"));
+
+            let replace = setup
+                .replace_transition(Who::Editor, "item", &listed, &[("notes", "checked".into())])
+                .await;
+            let editor = &setup.editor;
+            let replace = sending(replace, name, 7u64.into(), &editor.key, &editor.signer).await;
+            let result = process(&setup.platform, &setup.platform_state, &replace);
+            refused_by_the_schema(&result, &format!("a grantee's replace sending {name}"));
+            assert_eq!(setup.stored("item", item.id()), Some(listed.clone()));
+        }
     }
 
     /// An editor's annotation keeps the item listed, since the editor may not reprice it; the
