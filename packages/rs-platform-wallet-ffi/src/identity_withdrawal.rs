@@ -51,8 +51,9 @@ pub extern "C" fn platform_wallet_default_withdrawal_core_fee_per_byte() -> u32 
 /// operation open: the host must not withdraw again on its own, and a
 /// second call is refused with 101 until the first is resolved. The class
 /// does not say whether the record is open: a withdrawal proved to have
-/// failed in a block, or proved unable to execute, carries the same class
-/// with its record already closed. The pending-operations list says which.
+/// failed in a block, or proved unable to execute, carries the same class,
+/// and its record is closed unless the proved balance is still to be
+/// stored. The pending-operations list says which.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_withdraw_credits_with_signer(
     wallet_handle: Handle,

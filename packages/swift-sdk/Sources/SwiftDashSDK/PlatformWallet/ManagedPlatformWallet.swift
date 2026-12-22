@@ -4883,8 +4883,9 @@ extension ManagedPlatformWallet {
     /// included, usually leaves the operation open: do not withdraw again
     /// until it is resolved or the user gives up on it. The class does not
     /// say whether the record is open: a withdrawal proved to have failed in
-    /// a block carries the same class with its record already closed, so
-    /// read `pendingOperations(walletId:)` to know.
+    /// a block carries the same class, and its record is closed unless
+    /// the proved balance is still to be stored, so read
+    /// `pendingOperations(walletId:)` to know.
     public func withdrawCredits(
         identityId: Identifier,
         amount: UInt64,
