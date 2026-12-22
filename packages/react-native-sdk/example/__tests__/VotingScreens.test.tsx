@@ -225,6 +225,43 @@ test('should not offer a stored identity whose entered key was not stored as a v
   expect(titles.some(title => title.includes('dddddddd'))).toBe(false);
 });
 
+test('should forget a stored voter when a reload of it keeps another key', async () => {
+  const saved = (key: object) => ({
+    kind: 'saved',
+    role: 'owner',
+    identityId: 'ab'.repeat(32),
+    votingKeyCheck: { kind: 'valid' },
+    key,
+    checkRecorded: true,
+  });
+  nativeModule.loadAndStoreMasternodeIdentity
+    .mockResolvedValueOnce(saved({ kind: 'stored', identifier: 'mnvoting.z' }))
+    .mockResolvedValueOnce(
+      saved({ kind: 'conflicting', storedKeyDigest: 'cd'.repeat(32) }),
+    );
+  const voterTitles = async () => {
+    await open('decisionProposal', { proposalId: PROPOSAL });
+    return [...shownTestIds()]
+      .filter(id => /^castDecisionProposalVote-voter-row-\d+-title$/.test(id))
+      .map(id => text(id));
+  };
+  await open('masternodeLoad');
+  await type('masternodeLoad-proTxHash-input', PRO_TX);
+  await type('masternodeLoad-votingKey-input', 'aa'.repeat(32));
+  await press('loadAndStoreMasternodeIdentity-button');
+  expect(
+    (await voterTitles()).some(title => title.includes('abababab')),
+  ).toBe(true);
+
+  await open('masternodeLoad');
+  await type('masternodeLoad-proTxHash-input', PRO_TX);
+  await type('masternodeLoad-votingKey-input', 'bb'.repeat(32));
+  await press('loadAndStoreMasternodeIdentity-button');
+  expect(
+    (await voterTitles()).some(title => title.includes('abababab')),
+  ).toBe(false);
+});
+
 test('should leave an empty alias out and remember nothing when the load refuses', async () => {
   nativeModule.loadAndStoreMasternodeIdentity.mockResolvedValue({
     kind: 'refused',

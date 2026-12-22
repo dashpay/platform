@@ -36,7 +36,7 @@ import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
 import { Rows } from './Rows';
 import { reverseHexBytes } from './support';
-import { rememberVoters } from './voters';
+import { forgetVoter, rememberVoters } from './voters';
 
 const KEY_TYPES: readonly MasternodeKeyType[] = ['voting', 'owner', 'payout'];
 
@@ -135,7 +135,15 @@ export function MasternodeLoadScreen({ params }: ScreenProps) {
       setIdentityId(result.identityId);
     }
     // Offered to the vote screens only when the entered key is the stored
-    // one: a conflicting or failed key would vote with another key, or none.
+    // one: a conflicting or failed key would vote with another key, or none,
+    // so a voter remembered for it earlier is forgotten.
+    if (
+      result?.kind === 'saved' &&
+      result.key.kind !== 'stored' &&
+      result.key.kind !== 'alreadyStored'
+    ) {
+      forgetVoter(result.identityId);
+    }
     if (
       result?.kind === 'saved' &&
       (result.key.kind === 'stored' || result.key.kind === 'alreadyStored')

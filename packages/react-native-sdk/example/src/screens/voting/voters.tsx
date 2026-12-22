@@ -40,6 +40,16 @@ export function rememberVoters(voters: readonly KnownVoter[]): void {
   listeners.forEach(listener => listener());
 }
 
+/** Forgets the voter remembered for `identityId`, if any; the others stay. */
+export function forgetVoter(identityId: string): void {
+  const next = known.filter(entry => entry.identityId !== identityId);
+  if (next.length === known.length) {
+    return;
+  }
+  known = next;
+  listeners.forEach(listener => listener());
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);

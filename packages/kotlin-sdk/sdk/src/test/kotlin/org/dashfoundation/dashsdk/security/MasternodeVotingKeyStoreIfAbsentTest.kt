@@ -215,17 +215,33 @@ class MasternodeVotingKeyStoreIfAbsentTest {
         assertEquals(identifierOf(1), db.identityDao().getByIdentityId(identityId)?.votingPrivateKeyIdentifier)
     }
 
+    /** Stores a key unless its check is invalid, and records every check with the key's address. */
+    private val recordingRules = object : MasternodeVotingKeyRules by rules {
+        override fun outcome(
+            check: MasternodeVotingKeyCheck,
+            votingAddress: MasternodeVotingKeyAddress,
+            slot: MasternodeVotingKeySlot,
+        ) = MasternodeVotingKeyCheckOutcome(
+            storeKey = check !is MasternodeVotingKeyCheck.Invalid,
+            record = MasternodeRecordedVotingKey(check, votingAddress),
+        )
+    }
+
     @Test
-    fun shouldReportTheLoadsCheckRecordedOnceTheEnteredKeyIsStored() = runBlocking<Unit> {
+    fun shouldReportTheLoadsCheckRecordedOnceItIsWrittenOnTheStoredKeysRow() = runBlocking<Unit> {
         val result = keys.storeLoadedIdentity(
             db, loaded(MasternodeVotingKeyCheck.Valid), proTxHash, MasternodeIdentityType.MASTERNODE,
-            testnet, key(2), rules = refusalRules,
+            testnet, key(2), rules = recordingRules,
         )
 
         assertEquals(
             MasternodeLoadedIdentityStore.Saved(MasternodeKeyStoreOutcome.Stored(identifierOf(2)), checkRecorded = true),
             result,
         )
+        val row = db.identityDao().getByIdentityId(identityId)!!
+        assertEquals(MasternodeVotingKeyCheck.Valid, row.votingKeyCheck)
+        assertArrayEquals(ByteArray(20) { 2 }, row.votingKeyCheckAddress)
+        assertEquals(identifierOf(2), row.votingPrivateKeyIdentifier)
     }
 
     @Test
