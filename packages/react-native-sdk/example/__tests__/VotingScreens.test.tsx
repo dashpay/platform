@@ -128,6 +128,87 @@ test("should remember a loaded masternode and fill a vote's voter with it", asyn
   });
 });
 
+test('should store a loaded masternode with its voting key in one call, then vote with it by identity id', async () => {
+  nativeModule.loadAndStoreMasternodeIdentity.mockResolvedValue({
+    kind: 'saved',
+    role: 'voter',
+    identityId: 'cc'.repeat(32),
+    votingKeyCheck: { kind: 'valid' },
+    key: { kind: 'stored', identifier: 'mnvoting.x' },
+    checkRecorded: true,
+  });
+  nativeModule.castMultipleChoiceProposalVote.mockResolvedValue(undefined);
+  await open('masternodeLoad');
+  await type('masternodeLoad-proTxHash-input', PRO_TX);
+  await type('masternodeLoad-votingKey-input', 'aa'.repeat(32));
+  await press('loadAndStoreMasternodeIdentity-identityType-evonode');
+  await type('loadAndStoreMasternodeIdentity-alias-input', 'node');
+  await press('loadAndStoreMasternodeIdentity-button');
+  expect(text('loadAndStoreMasternodeIdentity-row-0-title')).toBe(
+    'Stored the voter identity',
+  );
+  expect(text('loadAndStoreMasternodeIdentity-row-1-title')).toBe(
+    'Voting key: stored',
+  );
+  expect(inputValue('storeMasternodeKey-identityId-input')).toBe(
+    'cc'.repeat(32),
+  );
+
+  await open('multipleChoiceProposal', { proposalId: PROPOSAL });
+  await press('castMultipleChoiceProposalVote-voter-row-0');
+  await press('castMultipleChoiceProposalVote-answer-abstain');
+  await press('castMultipleChoiceProposalVote-button');
+
+  expect(nativeCalls()).toStrictEqual({
+    loadAndStoreMasternodeIdentity: [
+      [
+        'm',
+        {
+          proTxHash: PRO_TX,
+          identityType: 'evonode',
+          votingPrivateKey: 'aa'.repeat(32),
+          alias: 'node',
+        },
+      ],
+    ],
+    castMultipleChoiceProposalVote: [
+      [
+        'm',
+        PROPOSAL,
+        { kind: 'abstain' },
+        { identityId: 'cc'.repeat(32), proTxHash: PRO_TX },
+      ],
+    ],
+  });
+});
+
+test('should leave an empty alias out and remember nothing when the load refuses', async () => {
+  nativeModule.loadAndStoreMasternodeIdentity.mockResolvedValue({
+    kind: 'refused',
+    message: 'not a masternode',
+    votingKeyRefusedFor: null,
+  });
+  await open('masternodeLoad');
+  await type('masternodeLoad-proTxHash-input', PRO_TX);
+  await type('masternodeLoad-votingKey-input', 'aa'.repeat(32));
+  await press('loadAndStoreMasternodeIdentity-button');
+  expect(text('loadAndStoreMasternodeIdentity-row-0-title')).toBe('Refused');
+  expect(inputValue('storeMasternodeKey-identityId-input')).toBe('');
+
+  expect(nativeCalls()).toStrictEqual({
+    loadAndStoreMasternodeIdentity: [
+      [
+        'm',
+        {
+          proTxHash: PRO_TX,
+          identityType: 'masternode',
+          votingPrivateKey: 'aa'.repeat(32),
+        },
+      ],
+    ],
+  });
+});
+
 test('should vote on a contest at ["dash", <encoded label>], for a contender tapped in base58', async () => {
   nativeModule.normalizeDpnsLabel.mockResolvedValue('0xf0rd');
   nativeModule.contestedIndexValueText.mockResolvedValue('\\0xf0rd');
@@ -153,10 +234,6 @@ test('should vote on a contest at ["dash", <encoded label>], for a contender tap
   await press('fetchContestVoteState-row-0');
   await type('castContestedResourceVote-voterIdentityId-input', IDENTITY);
   await type('castContestedResourceVote-voterProTxHash-input', PRO_TX);
-  await type(
-    'castContestedResourceVote-votingKeyIdentifier-input',
-    'mnvoting.x',
-  );
   await press('castContestedResourceVote-button');
 
   expect(nativeCalls()).toStrictEqual({
@@ -172,11 +249,7 @@ test('should vote on a contest at ["dash", <encoded label>], for a contender tap
           indexName: 'parentNameAndLabel',
           indexValues: ['dash', '\\0xf0rd'],
           choice: { kind: 'towardsIdentity', identityId: IDENTITY_BASE58 },
-          voter: {
-            identityId: IDENTITY,
-            proTxHash: PRO_TX,
-            votingKeyIdentifier: 'mnvoting.x',
-          },
+          voter: { identityId: IDENTITY, proTxHash: PRO_TX },
         },
       ],
     ],

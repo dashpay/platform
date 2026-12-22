@@ -2,27 +2,26 @@
  * Loading a masternode or evonode identity to vote with it, the masternode
  * part of both reference apps' Load Identity screens: the voting address of
  * a typed voting key, Rust's load rule (which identity to keep for the
- * masternode, and the key's check), storing the voting key (and, on iOS, the
- * owner and payout keys), and checking a voting key again. Opened with
- * `proTxHash` and `votingAddress` from the voters screen; the fields stay
- * editable.
+ * masternode, and the key's check), storing the loaded identity with its
+ * voting key (`loadAndStoreMasternodeIdentity`, the row and the key the
+ * stored-key votes sign with on both platforms), storing one key into its
+ * slot (and, on iOS, the owner and payout keys), and checking a voting key
+ * again. Opened with `proTxHash` and `votingAddress` from the voters screen;
+ * the fields stay editable.
  *
- * Both reference apps then write the identity's row into the SDK's store
- * themselves, which this app cannot, so it keeps the loaded masternode in
- * its own memory (see `voters.tsx`) and votes with it from there. On iOS the
- * stored voting key signs by identity id alone. On Android the Kotlin SDK
- * records a voting key only on a stored identity row, so storing one rejects
- * unless a native host stored the row, and the stored-key votes cannot sign
- * otherwise (see `voting.ts`, "Stored-key votes on Android").
+ * A loaded or stored masternode is also kept in the app's memory for this
+ * run (see `voters.tsx`), so the vote screens offer it.
  */
 import React, { useState } from 'react';
 import {
   checkMasternodeVotingKey,
+  loadAndStoreMasternodeIdentity,
   loadMasternodeForVoting,
   masternodeVotingAddress,
   storeMasternodeKey,
 } from '@dashevo/react-native-sdk';
 import type {
+  MasternodeIdentityStore,
   MasternodeKeyType,
   MasternodeVotingLoad,
 } from '@dashevo/react-native-sdk';
@@ -41,6 +40,45 @@ import { rememberVoters } from './voters';
 
 const KEY_TYPES: readonly MasternodeKeyType[] = ['voting', 'owner', 'payout'];
 
+type NodeType = 'masternode' | 'evonode';
+const NODE_TYPES: readonly NodeType[] = ['masternode', 'evonode'];
+
+/** The rows that show what `loadAndStoreMasternodeIdentity` did. */
+function storeRows(
+  result: MasternodeIdentityStore,
+): { title: string; detail?: string }[] {
+  switch (result.kind) {
+    case 'saved':
+      return [
+        {
+          title: `Stored the ${result.role} identity`,
+          detail: result.identityId,
+        },
+        {
+          title: `Voting key: ${result.key.kind}`,
+          detail:
+            result.key.kind === 'conflicting'
+              ? `kept the stored key, SHA-256 ${result.key.storedKeyDigest}`
+              : undefined,
+        },
+        {
+          title: `Key check: ${result.votingKeyCheck?.kind ?? 'not given'}${
+            result.checkRecorded ? '' : ' (not recorded)'
+          }`,
+          detail:
+            result.votingKeyCheck !== null &&
+            result.votingKeyCheck.kind !== 'valid'
+              ? result.votingKeyCheck.message
+              : undefined,
+        },
+      ];
+    case 'keyRefused':
+      return [{ title: 'Voting key refused', detail: result.message }];
+    case 'refused':
+      return [{ title: 'Refused', detail: result.message }];
+  }
+}
+
 export function MasternodeLoadScreen({ params }: ScreenProps) {
   const { managerId } = useSession();
   const [proTxHash, setProTxHash] = useState(params.proTxHash ?? '');
@@ -53,6 +91,9 @@ export function MasternodeLoadScreen({ params }: ScreenProps) {
   const [load, setLoad] = useState<MasternodeVotingLoad | null>(null);
   const [identityId, setIdentityId] = useState('');
   const [keyType, setKeyType] = useState<MasternodeKeyType>('voting');
+  const [nodeType, setNodeType] = useState<NodeType>('masternode');
+  const [alias, setAlias] = useState('');
+  const [stored, setStored] = useState<MasternodeIdentityStore | null>(null);
 
   const keyText = { voting: votingKey, owner: ownerKey, payout: payoutKey }[
     keyType
@@ -66,8 +107,24 @@ export function MasternodeLoadScreen({ params }: ScreenProps) {
         {
           identityId: result.identityId,
           proTxHash,
-          votingKeyIdentifier: '',
           label: `Loaded ${result.role} identity ${result.identityId.slice(
+            0,
+            8,
+          )}`,
+        },
+      ]);
+    }
+  };
+
+  const storedIdentity = (result: MasternodeIdentityStore | null) => {
+    setStored(result);
+    if (result?.kind === 'saved') {
+      setIdentityId(result.identityId);
+      rememberVoters([
+        {
+          identityId: result.identityId,
+          proTxHash,
+          label: `Stored ${result.role} identity ${result.identityId.slice(
             0,
             8,
           )}`,
@@ -169,8 +226,42 @@ export function MasternodeLoadScreen({ params }: ScreenProps) {
       </Action>
 
       <Action
+        call="loadAndStoreMasternodeIdentity"
+        note="Uses managerId, the proTxHash and the voting key above. Loads the masternode with the key and stores the loaded identity's row and its voting key, into an empty slot only; the stored-key votes then sign with it on both platforms. Fills identityId."
+        run={() =>
+          loadAndStoreMasternodeIdentity(managerId, {
+            proTxHash,
+            identityType: nodeType,
+            votingPrivateKey: votingKey,
+            ...(alias === '' ? {} : { alias }),
+          })
+        }
+        onSuccess={storedIdentity}
+      >
+        <ChoiceField
+          testID="loadAndStoreMasternodeIdentity-identityType"
+          label="identity type"
+          options={NODE_TYPES}
+          value={nodeType}
+          onChange={setNodeType}
+        />
+        <TextField
+          testID="loadAndStoreMasternodeIdentity-alias-input"
+          label="alias (empty: left out, a stored alias is kept)"
+          value={alias}
+          onChangeText={setAlias}
+        />
+        {stored === null || stored === undefined ? null : (
+          <Rows
+            testID="loadAndStoreMasternodeIdentity"
+            rows={storeRows(stored)}
+          />
+        )}
+      </Action>
+
+      <Action
         call="storeMasternodeKey"
-        note="Uses managerId and the identityId the load returned. Stores the chosen key into its empty slot; a stored key is never replaced. Android stores a voting key only for an identity whose row a native host stored, and no owner or payout key."
+        note="Uses managerId and the identityId the load returned. Stores the chosen key into its empty slot; a stored key is never replaced. Android stores a voting key only for an identity whose row is stored (loadAndStoreMasternodeIdentity stores it), and no owner or payout key."
         run={() => storeMasternodeKey(managerId, identityId, keyType, keyText)}
       >
         <TextField
