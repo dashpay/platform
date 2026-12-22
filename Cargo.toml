@@ -63,6 +63,7 @@ members = [
     "packages/rs-dashvm-abi",
     "packages/rs-dashvm-validation",
     "packages/rs-dashvm",
+    "packages/rs-drive-contracts",
 ]
 
 [workspace.dependencies]
