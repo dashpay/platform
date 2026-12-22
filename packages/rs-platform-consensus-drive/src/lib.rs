@@ -3,4 +3,4 @@
 
 mod app;
 
-pub use app::DriveApplication;
+pub use app::{DriveApplication, DriveChecker};

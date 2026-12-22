@@ -2,6 +2,7 @@
 
 use std::io;
 
+use base64::prelude::{Engine as _, BASE64_STANDARD as BASE64};
 use platform_consensus::{ConsensusParams, Time, MILLISECOND, SECOND};
 use prost_types::Timestamp;
 use serde_json::Value;
@@ -128,7 +129,10 @@ impl Genesis {
         };
         let app_state = match &file["app_state"] {
             Value::Null => Vec::new(),
-            _ => return Err(odd("an application state is not read from here")),
+            state => {
+                let state = state.as_str().and_then(|text| BASE64.decode(text).ok());
+                state.ok_or_else(|| odd("the application state is not in base 64"))?
+            }
         };
         let quorum_type = match unsigned(&file, "validator_quorum_type")? {
             0 => unsigned(&file, "quorum_type")?,
@@ -168,7 +172,8 @@ mod tests {
                 "synchrony": {"message_delay": "32000000000", "precision": "500000000"},
                 "abci": {"recheck_tx": true},
                 "version": {"app_version": "1", "consensus": "0"}
-            }
+            },
+            "app_state": "eyJ2ZXJzaW9uIjoxfQ=="
         }"#;
         let genesis = Genesis::read(text, Time(5)).expect("a genesis");
         assert_eq!(genesis.chain.chain_id, "dash-testnet-51");
@@ -177,6 +182,7 @@ mod tests {
         assert_eq!(genesis.params.propose, 30 * SECOND);
         assert_eq!(genesis.params.message_delay, 32 * SECOND);
         assert_eq!(genesis.params.app_version, 1);
+        assert_eq!(genesis.app_state, br#"{"version":1}"#);
     }
 
     #[test]
@@ -203,6 +209,7 @@ mod tests {
             r#"{"chain_id": "chain", "initial_height": "x"}"#,
             r#"{"chain_id": "chain", "genesis_time": "yesterday"}"#,
             r#"{"chain_id": "chain", "validators": [{}]}"#,
+            r#"{"chain_id": "chain", "app_state": {}}"#,
         ] {
             assert!(Genesis::read(text, Time(0)).is_err(), "{text}");
         }

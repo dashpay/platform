@@ -11,6 +11,7 @@ publish = false
 rocksdb = ["dep:rocksdb"]
 
 [dependencies]
+base64 = "0.22.1"
 platform-consensus = { path = "../rs-platform-consensus" }
 platform-consensus-p2p = { path = "../rs-platform-consensus-p2p" }
 platform-consensus-safety = { path = "../rs-platform-consensus-safety" }
