@@ -129,19 +129,19 @@ impl PlatformWallet {
                     ..
                 },
             ) => {
-                return Err(withdrawal_failure(waited.err().unwrap_or_else(|| {
-                    dash_sdk::Error::Generic(format!(
+                return Err(proved_failure(
+                    waited.err(),
+                    format!(
                         "the withdrawal was included in block {height} with error code {code}; \
                          its fee was paid and nothing was withdrawn"
-                    ))
-                })));
+                    ),
+                ));
             }
             Ok(Resolution::Closed(OperationState::CannotLand { .. })) => {
-                return Err(withdrawal_failure(waited.err().unwrap_or_else(|| {
-                    dash_sdk::Error::Generic(
-                        "the withdrawal did not execute and no longer can".to_string(),
-                    )
-                })));
+                return Err(proved_failure(
+                    waited.err(),
+                    "the withdrawal did not execute and no longer can".to_string(),
+                ));
             }
             Ok(
                 still_open @ (Resolution::Closed(
@@ -323,6 +323,21 @@ impl PlatformWallet {
             OperationState::Recorded | OperationState::Dispatched => Err(ApplyError::NotStored),
         }
     }
+}
+
+/// The error of a withdrawal proved not to have withdrawn anything, as `proved` words it.
+///
+/// A consensus refusal the result wait answered names the reason, and is returned as it is,
+/// so a host still gets its typed error. Any other wait error says less than the proof does
+/// and is kept only as a detail.
+fn proved_failure(waited: Option<dash_sdk::Error>, proved: String) -> PlatformWalletError {
+    withdrawal_failure(match waited {
+        Some(refusal) if carries_consensus_rejection(&refusal) => refusal,
+        Some(error) => {
+            dash_sdk::Error::Generic(format!("{proved} (the result wait answered: {error})"))
+        }
+        None => dash_sdk::Error::Generic(proved),
+    })
 }
 
 /// The withdrawal the record's latest attempt was signed as, from its stored bytes.

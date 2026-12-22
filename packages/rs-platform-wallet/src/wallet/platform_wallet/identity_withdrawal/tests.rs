@@ -736,8 +736,11 @@ async fn should_report_a_proved_paid_failure_whose_balance_is_not_stored_yet() {
         .await
         .unwrap_err();
 
+    // What the proof shows, with the wait's own error only as a detail.
     assert_matches!(&error, PlatformWalletError::InvalidIdentityData(message)
-        if message.contains("the wait timed out"));
+        if message.contains("with error code 40000")
+            && message.contains("its fee was paid")
+            && message.contains("the wait timed out"));
     assert_matches!(
         fixture.pending().state,
         OperationState::FailedPaid { code: 40_000, .. }

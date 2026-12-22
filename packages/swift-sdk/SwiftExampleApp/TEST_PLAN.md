@@ -480,7 +480,7 @@ Each row's **primary home** is its §4 section, but a few rows are cross-cutting
 **By category (§4 section):**
 
 - **Core / Wallet** — `CORE-01..24`
-- **Identity** — `ID-01..24`, `SH-11`, `SH-22`
+- **Identity** — `ID-01..28`, `SH-11`, `SH-22`
 - **Address** (DIP-17 platform addresses): `ADDR-01..14`, `ID-06`, `ID-08`, `ID-11`
 - **DPNS** — `DPNS-01..14`
 - **Voting** — `VOTE-01..13`, `DPNS-05`
