@@ -4880,8 +4880,11 @@ extension ManagedPlatformWallet {
     /// signed. `.earlierOperationExecuted` means an earlier withdrawal
     /// turned out to have executed; calling again withdraws again. An error
     /// whose `payment` class is `.maybeSent`, a node's own refusal
-    /// included, leaves the operation open: do not withdraw again until it
-    /// is resolved or the user gives up on it.
+    /// included, usually leaves the operation open: do not withdraw again
+    /// until it is resolved or the user gives up on it. The class does not
+    /// say whether the record is open: a withdrawal proved to have failed in
+    /// a block carries the same class with its record already closed, so
+    /// read `pendingOperations(walletId:)` to know.
     public func withdrawCredits(
         identityId: Identifier,
         amount: UInt64,
