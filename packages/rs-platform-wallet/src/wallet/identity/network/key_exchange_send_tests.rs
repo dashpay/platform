@@ -1934,6 +1934,7 @@ mod whole_send {
     use dpp::platform_value::BinaryData;
     use dpp::serialization::PlatformSerializable;
     use dpp::shielded::SerializedAction;
+    use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentEntriesTarget;
     use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
     use dpp::system_data_contracts::key_exchange_contract;
     use dpp::version::PlatformVersion;
@@ -2102,11 +2103,13 @@ mod whole_send {
             cv_net: [5; 32],
             spend_auth_sig: [6; 64],
         };
-        PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle_in_bucket(
-            key_exchange_contract::ID,
-            KEY_EXCHANGE_DOCUMENT_TYPE_NAME.to_string(),
-            u16::from(bucket),
-            vec![BinaryData::new(entry)],
+        PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle_with_targets(
+            vec![PrivateDocumentEntriesTarget {
+                data_contract_id: key_exchange_contract::ID,
+                document_type_name: KEY_EXCHANGE_DOCUMENT_TYPE_NAME.to_string(),
+                bucket: u16::from(bucket),
+                entries: vec![BinaryData::new(entry)],
+            }],
             vec![action.clone(), action],
             0,
             [7; 32],

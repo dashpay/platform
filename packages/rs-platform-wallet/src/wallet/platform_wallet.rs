@@ -124,7 +124,9 @@ use {
     dpp::platform_value::BinaryData,
     dpp::serialization::PlatformDeserializableTrusted,
     dpp::shielded::builder::OrchardProver,
-    dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0,
+    dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::{
+        PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0, PrivateDocumentEntriesTargetRef,
+    },
     dpp::state_transition::StateTransition,
     dpp::system_data_contracts::key_exchange_contract,
     sha2::{Digest, Sha256},
@@ -1690,24 +1692,38 @@ fn associated_payment_commitments(
             )))
         }
     };
-    if transition.data_contract_id() != dashpay_id
-        || transition.document_type_name() != PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME
-    {
+    // A transition may append to several stores. The private contact requests it pays for are
+    // the entries of DashPay's type, whatever else it appends to: the caller selects a payment
+    // that appends to that type at all, so this reads it the same way. One that appends to no
+    // store of that type is no private contact request payment.
+    let targets = transition.targets();
+    let is_private_contact_request = |target: &PrivateDocumentEntriesTargetRef<'_>| {
+        target.data_contract_id == dashpay_id
+            && target.document_type_name == PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME
+    };
+    if !targets.iter().any(is_private_contact_request) {
+        let named = targets
+            .iter()
+            .map(|target| format!("{} {}", target.data_contract_id, target.document_type_name))
+            .collect::<Vec<_>>()
+            .join(", ");
         return Err(corrupted(format!(
-            "a saved private contact request payment appends to {} {}, not DashPay's \
-             {PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME}",
-            transition.data_contract_id(),
-            transition.document_type_name()
+            "a saved private contact request payment appends to {named}, not DashPay's \
+             {PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME}"
         )));
     }
-    if transition.entries().is_empty() {
+    let entries: Vec<&BinaryData> = targets
+        .iter()
+        .filter(|target| is_private_contact_request(target))
+        .flat_map(|target| target.entries.iter())
+        .collect();
+    if entries.is_empty() {
         return Err(corrupted(
             "a saved private contact request payment carries no entry".to_string(),
         ));
     }
-    transition
-        .entries()
-        .iter()
+    entries
+        .into_iter()
         .map(|entry| {
             let commitment = entry
                 .as_slice()
@@ -1995,9 +2011,12 @@ where
                 ))
             }
         };
-        if transition.data_contract_id() == dashpay_id
-            && transition.document_type_name() == PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME
-        {
+        // A payment that appends to DashPay's type at all may pay for a private contact
+        // request, whatever else it appends to
+        if transition.targets().iter().any(|target| {
+            target.data_contract_id == dashpay_id
+                && target.document_type_name == PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME
+        }) {
             unjournaled.push((id, redrive));
         }
     }
@@ -2088,27 +2107,26 @@ fn key_exchange_redrive_entries<'a>(
                 ))
             }
         };
-        if transition.data_contract_id() != key_exchange_contract::ID
-            || transition.document_type_name() != KEY_EXCHANGE_DOCUMENT_TYPE_NAME
-        {
-            continue;
+        // A transition may append to several stores: every one of the key exchange type's
+        // carries exchanges, and the others carry none
+        for target in transition.targets() {
+            if target.data_contract_id != key_exchange_contract::ID
+                || target.document_type_name != KEY_EXCHANGE_DOCUMENT_TYPE_NAME
+            {
+                continue;
+            }
+            let bucket = u8::try_from(target.bucket).map_err(|_| {
+                unreadable(
+                    account_index,
+                    format!(
+                        "a saved, unconfirmed key exchange names bucket {}, which the type \
+                         does not have",
+                        target.bucket
+                    ),
+                )
+            })?;
+            entries.extend(target.entries.iter().map(|entry| (bucket, entry.to_vec())));
         }
-        let bucket = u8::try_from(transition.bucket()).map_err(|_| {
-            unreadable(
-                account_index,
-                format!(
-                    "a saved, unconfirmed key exchange names bucket {}, which the type does \
-                     not have",
-                    transition.bucket()
-                ),
-            )
-        })?;
-        entries.extend(
-            transition
-                .entries()
-                .iter()
-                .map(|entry| (bucket, entry.to_vec())),
-        );
     }
     Ok(entries)
 }
@@ -2122,13 +2140,19 @@ fn private_contact_request_redrive_entries<'a>(
         .into_iter()
         .filter_map(|redrive| {
             match StateTransition::deserialize_from_bytes_trusted(&redrive.st_bytes) {
-                Ok(StateTransition::PrivateDocumentCreateFromShieldedPool(transition))
-                    if transition.data_contract_id() == dashpay_id
-                        && transition.document_type_name()
-                            == PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME =>
-                {
-                    Some(transition.entries().to_vec())
-                }
+                // The entries of every store of DashPay's type the transition appends to
+                Ok(StateTransition::PrivateDocumentCreateFromShieldedPool(transition)) => Some(
+                    transition
+                        .targets()
+                        .into_iter()
+                        .filter(|target| {
+                            target.data_contract_id == dashpay_id
+                                && target.document_type_name
+                                    == PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME
+                        })
+                        .flat_map(|target| target.entries.to_vec())
+                        .collect::<Vec<BinaryData>>(),
+                ),
                 _ => None,
             }
         })
@@ -2281,6 +2305,7 @@ mod private_contact_request_redrive_tests {
     use dpp::serialization::PlatformSerializable;
     use dpp::shielded::SerializedAction;
     use dpp::state_transition::private_document_create_from_shielded_pool_transition::methods::PrivateDocumentCreateFromShieldedPoolTransitionMethodsV0;
+    use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentEntriesTarget;
     use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
     use dpp::version::PlatformVersion;
 
@@ -2309,6 +2334,43 @@ mod private_contact_request_redrive_tests {
             PlatformVersion::latest(),
         )
         .unwrap()
+    }
+
+    /// The serialized transition appending to every one of `targets`, each a contract, a type,
+    /// a bucket and its entries.
+    fn serialized_create_for_targets(
+        targets: Vec<(Identifier, &str, u16, Vec<BinaryData>)>,
+    ) -> Vec<u8> {
+        let action = SerializedAction {
+            nullifier: [1; 32],
+            rk: [2; 32],
+            cmx: [3; 32],
+            encrypted_note: vec![4; 216],
+            cv_net: [5; 32],
+            spend_auth_sig: [6; 64],
+        };
+        PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle_with_targets(
+            targets
+                .into_iter()
+                .map(|(data_contract_id, document_type_name, bucket, entries)| {
+                    PrivateDocumentEntriesTarget {
+                        data_contract_id,
+                        document_type_name: document_type_name.to_string(),
+                        bucket,
+                        entries,
+                    }
+                })
+                .collect(),
+            vec![action.clone(), action],
+            0,
+            [7; 32],
+            vec![8; 64],
+            [9; 64],
+            PlatformVersion::latest(),
+        )
+        .expect("a version 1 type 29 transition")
+        .serialize_to_bytes()
+        .expect("the transition serializes")
     }
 
     fn redrive(st_bytes: Vec<u8>) -> PendingRedrive {
@@ -2371,6 +2433,87 @@ mod private_contact_request_redrive_tests {
         );
     }
 
+    /// A transition may append to several stores. Each reader takes the entries of its own type
+    /// wherever its targets stand in the list, those of several buckets included, and none of
+    /// the others'.
+    #[test]
+    fn should_read_each_types_entries_from_a_spend_appending_to_several_stores() {
+        let dashpay_id = dashpay_contract().unwrap().id();
+        let request = |byte: u8| BinaryData::new(vec![byte; 589]);
+        let exchange = |byte: u8| BinaryData::new(vec![byte; 1_371]);
+        let redrives = [
+            // The exchanges stand after another contract's target, and around DashPay's
+            redrive(serialized_create_for_targets(vec![
+                (
+                    Identifier::new([4; 32]),
+                    KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+                    0x11,
+                    vec![exchange(1)],
+                ),
+                (
+                    key_exchange_contract::ID,
+                    KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+                    0x6C,
+                    vec![exchange(2)],
+                ),
+                (
+                    dashpay_id,
+                    PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
+                    0,
+                    vec![request(3), request(4)],
+                ),
+                (
+                    key_exchange_contract::ID,
+                    KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+                    0xFF,
+                    vec![exchange(5)],
+                ),
+            ])),
+            redrive(serialized_create_for_targets(vec![
+                (dashpay_id, "privateNote", 0, vec![request(6)]),
+                (
+                    dashpay_id,
+                    PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
+                    0,
+                    vec![request(7)],
+                ),
+            ])),
+        ];
+        assert_eq!(
+            key_exchange_redrive_entries(redrives.iter().map(|redrive| (3, redrive)))
+                .expect("every record reads"),
+            vec![(0x6C, vec![2; 1_371]), (0xFF, vec![5; 1_371])]
+        );
+        assert_eq!(
+            private_contact_request_redrive_entries(&redrives, dashpay_id),
+            vec![request(3), request(4), request(7)]
+        );
+
+        // A bucket the type does not have may name an exchange nothing here can read, also
+        // behind a target that reads
+        let past_the_buckets = redrive(serialized_create_for_targets(vec![
+            (
+                key_exchange_contract::ID,
+                KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+                0x6C,
+                vec![exchange(1)],
+            ),
+            (
+                key_exchange_contract::ID,
+                KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+                256,
+                vec![exchange(2)],
+            ),
+        ]));
+        assert!(matches!(
+            key_exchange_redrive_entries([(3, &past_the_buckets)]),
+            Err(PlatformWalletError::ShieldedRecoveryCorrupted {
+                account_index: Some(3),
+                ..
+            })
+        ));
+    }
+
     /// Only the entries of type 29 transitions to the key exchange contract's
     /// `keyExchange` type are read, each with the bucket its transition names:
     /// not another contract's and not another type's. A version 0 transition
@@ -2394,11 +2537,13 @@ mod private_contact_request_redrive_tests {
             spend_auth_sig: [6; 64],
         };
         let in_bucket = |contract: Identifier, bucket: u16, entries: Vec<BinaryData>| {
-            PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle_in_bucket(
-                contract,
-                KEY_EXCHANGE_DOCUMENT_TYPE_NAME.to_string(),
-                bucket,
-                entries,
+            PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle_with_targets(
+                vec![PrivateDocumentEntriesTarget {
+                    data_contract_id: contract,
+                    document_type_name: KEY_EXCHANGE_DOCUMENT_TYPE_NAME.to_string(),
+                    bucket,
+                    entries,
+                }],
                 vec![action.clone(), action.clone()],
                 0,
                 [7; 32],

@@ -36,10 +36,11 @@ use serde::{Deserialize, Serialize};
 // module and the function share a name but live in different namespaces).
 pub use compute_minimum_shielded_fee::{
     compute_minimum_shielded_fee, compute_private_document_create_from_shielded_pool_fee,
-    compute_shielded_identity_balance_write_fee, compute_shielded_identity_create_fee,
-    compute_shielded_identity_top_up_fee, compute_shielded_unshield_fee,
-    compute_shielded_verification_fee, compute_shielded_withdrawal_fee,
-    compute_token_pool_paid_shielded_fee, compute_token_purchase_from_shielded_pool_fee,
+    compute_private_document_create_targets_fee, compute_shielded_identity_balance_write_fee,
+    compute_shielded_identity_create_fee, compute_shielded_identity_top_up_fee,
+    compute_shielded_unshield_fee, compute_shielded_verification_fee,
+    compute_shielded_withdrawal_fee, compute_token_pool_paid_shielded_fee,
+    compute_token_purchase_from_shielded_pool_fee,
     compute_token_shielded_transfer_with_shielded_fee_fee,
     compute_token_unshield_with_shielded_fee_fee,
 };
@@ -98,8 +99,8 @@ pub use sighash::{
     identity_top_up_from_shielded_extra_sighash_data_v0,
     private_document_create_from_shielded_pool_extra_sighash_data,
     private_document_create_from_shielded_pool_extra_sighash_data_v0,
-    private_document_create_in_bucket_extra_sighash_data,
-    private_document_create_in_bucket_extra_sighash_data_v0, shield_extra_sighash_data,
+    private_document_create_targets_extra_sighash_data,
+    private_document_create_targets_extra_sighash_data_v0, shield_extra_sighash_data,
     shield_from_asset_lock_extra_sighash_data, shield_from_identity_extra_sighash_data,
     shielded_withdrawal_extra_sighash_data, shielded_withdrawal_extra_sighash_data_v0,
     token_burn_from_pool_extra_sighash_data, token_burn_from_pool_extra_sighash_data_v0,
