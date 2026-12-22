@@ -43,6 +43,8 @@ class StorageModelsTest {
         val model = STORAGE_MODELS.single { it.name == "pendingOperations" }
         assertEquals("pending_operations", model.tableName)
         assertEquals("networkRaw", model.networkColumn)
+        // Rust's times are whole seconds; the detail screen must not read them as milliseconds.
+        assertEquals(setOf("createdAt", "closedAt"), model.secondsColumns)
         val id = ByteArray(16) { 0xAB.toByte() }
         // What a row means is Rust's to say; the body is not decoded here.
         val open = StorageRow(1, mapOf("operationId" to id, "isOpen" to 1L, "body" to byteArrayOf(1)))

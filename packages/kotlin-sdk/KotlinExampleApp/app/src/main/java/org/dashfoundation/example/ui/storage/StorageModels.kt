@@ -54,6 +54,8 @@ class StorageModel(
     val countFlow: (StorageCountsDao) -> Flow<Long>,
     val headline: (StorageRow) -> String,
     val subtitle: (StorageRow) -> String? = { null },
+    /** Columns holding a time in whole seconds, where Room's dates hold milliseconds. */
+    val secondsColumns: Set<String> = emptySet(),
 ) {
     // The Room balance column is retained for schema compatibility only.
     fun detailColumns(row: StorageRow): Map<String, Any?> =
@@ -303,6 +305,8 @@ val STORAGE_MODELS: List<StorageModel> = listOf(
         // What the row means is Rust's to say (Wallet → Pending Operations);
         // the body is not decoded here.
         subtitle = { row -> if (row.bool("isOpen")) "open" else "closed" },
+        // Rust's times, kept as it gave them.
+        secondsColumns = setOf("createdAt", "closedAt"),
     ),
     StorageModel(
         name = "assetLocks", displayName = "Asset Locks", tableName = "asset_locks",
