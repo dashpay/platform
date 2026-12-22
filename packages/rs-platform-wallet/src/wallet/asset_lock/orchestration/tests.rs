@@ -599,7 +599,7 @@ fn explicit_invitation_reclaim_allows_registration_and_topup_only() {
 use crate::{
     test_support::{
         cold_mock_sdk_on_network_at, pinned_mock_sdk_on_network_at, AlwaysRejectedBroadcaster,
-        DurabilityTestPersister, FlushAnswer, NoopTestPersister,
+        DurabilityTestPersister, FlushAnswer, NoopTestPersister, RecordingPersister,
     },
     wallet::asset_lock::{
         manager::AssetLockManager,
@@ -1132,6 +1132,131 @@ fn already_consumed_error(out_point: OutPoint) -> dash_sdk::Error {
         )
         .into(),
     )))
+}
+
+/// Asserts `lock` was recovered from chain with `proof`, and that `persistence`
+/// stored the recovered lock last and flushed after `flushes_before` flushes.
+pub(crate) fn assert_recovered_asset_lock(
+    persistence: &RecordingPersister,
+    flushes_before: usize,
+    lock: &TrackedAssetLock,
+    proof: AssetLockProof,
+) {
+    assert_eq!(lock.status, AssetLockStatus::RecoveredFromChain);
+    assert_eq!(lock.proof, Some(proof));
+    let stored = persistence.stored_changesets();
+    let entry = &stored
+        .last()
+        .unwrap()
+        .asset_locks
+        .as_ref()
+        .unwrap()
+        .asset_locks[&lock.out_point];
+    assert_eq!(entry.status, AssetLockStatus::RecoveredFromChain);
+    assert!(persistence.flush_count() > flushes_before);
+}
+
+#[tokio::test]
+async fn should_reconcile_duplicate_top_up_like_consumed_outpoint() {
+    for duplicate in [false, true] {
+        let persistence = Arc::new(
+            RecordingPersister::new().attesting(PersistenceCapabilities::ASSET_LOCK_RECONCILIATION),
+        );
+        let ctx = instant_reconciliation_context_with(persistence.clone()).await;
+        let flushes_before = persistence.flush_count();
+        let proof = AssetLockProof::Chain(ChainAssetLockProof {
+            core_chain_locked_height: 100,
+            out_point: ctx.out_point,
+        });
+        let error = if duplicate {
+            dash_sdk::Error::AlreadyExists("state transition already in chain".into())
+        } else {
+            already_consumed_error(ctx.out_point)
+        };
+        let result = ctx
+            .manager
+            .reconcile_identity_top_up_result::<()>(Err(error), &ctx.out_point, &proof, None)
+            .await;
+        assert!(
+            matches!(result, Err(PlatformWalletError::AssetLockAlreadyConsumed(actual))
+            if actual == ctx.out_point),
+            "{result:?}"
+        );
+        let lock = tracked_lock(&ctx).await;
+        assert_recovered_asset_lock(&persistence, flushes_before, &lock, proof);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_preserve_duplicate_top_up_signal_when_chain_proof_unavailable() {
+    let ctx = instant_reconciliation_context().await;
+    let result = ctx
+        .manager
+        .reconcile_identity_top_up_result::<()>(
+            Err(dash_sdk::Error::AlreadyExists(
+                "state transition already in chain".into(),
+            )),
+            &ctx.out_point,
+            &ctx.instant_proof,
+            None,
+        )
+        .await;
+    assert!(
+        matches!(result, Err(PlatformWalletError::AssetLockAlreadyConsumed(actual))
+        if actual == ctx.out_point),
+        "{result:?}"
+    );
+    let lock = tracked_lock(&ctx).await;
+    assert_eq!(lock.status, AssetLockStatus::InstantSendLocked);
+    assert_eq!(lock.proof, Some(ctx.instant_proof));
+}
+
+#[tokio::test]
+async fn should_not_reconcile_unconfirmed_duplicate_or_other_submit_as_top_up() {
+    let ctx = instant_reconciliation_context().await;
+    let result = ctx
+        .manager
+        .reconcile_identity_top_up_result::<()>(
+            Err(dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(
+                dash_sdk::Error::AlreadyExists("tx already exists in cache".into()),
+            ))),
+            &ctx.out_point,
+            &ctx.instant_proof,
+            None,
+        )
+        .await;
+    assert!(matches!(
+        result,
+        Err(PlatformWalletError::Sdk(
+            dash_sdk::Error::StateTransitionResultUnconfirmed(_)
+        ))
+    ));
+    let result = ctx
+        .manager
+        .reconcile_asset_lock_submit_result::<()>(
+            Err(dash_sdk::Error::AlreadyExists(
+                "tx already exists in cache".into(),
+            )),
+            &ctx.out_point,
+            &ctx.instant_proof,
+            None,
+        )
+        .await;
+    assert!(matches!(
+        result,
+        Err(PlatformWalletError::Sdk(dash_sdk::Error::AlreadyExists(_)))
+    ));
+    assert_eq!(
+        ctx.manager
+            .reconcile_identity_top_up_result(Ok(42u64), &ctx.out_point, &ctx.instant_proof, None)
+            .await
+            .unwrap(),
+        42
+    );
+    assert_eq!(
+        tracked_lock(&ctx).await.status,
+        AssetLockStatus::InstantSendLocked
+    );
 }
 
 #[tokio::test]

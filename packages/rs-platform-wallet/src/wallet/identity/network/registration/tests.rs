@@ -1,6 +1,7 @@
 use super::super::signing_key::tests::wallet_with_signing_keys_on;
 use super::*;
-use crate::test_support::RecordingPersister;
+use crate::test_support::{test_platform_wallet_manager_with, RecordingPersister};
+use crate::wallet::asset_lock::orchestration::tests::assert_recovered_asset_lock;
 
 use crate::PaymentDelivery;
 
@@ -15,6 +16,7 @@ use crate::{
 };
 
 use dashcore::{BlockHash, InstantLock, Txid};
+use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
 use key_wallet::managed_account::transaction_record::{TransactionDirection, TransactionRecord};
 use key_wallet::transaction_checking::TransactionType;
@@ -45,6 +47,61 @@ impl PlatformWalletPersistence for IdentityRefusingStore {
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         Ok(ClientStartState::default())
     }
+}
+
+#[tokio::test]
+async fn should_reconcile_duplicate_identity_top_up_after_submission() {
+    let persistence = Arc::new(
+        RecordingPersister::new().attesting(PersistenceCapabilities::ASSET_LOCK_RECONCILIATION),
+    );
+    let (manager, wallet_id) = test_platform_wallet_manager_with(persistence.clone()).await;
+    let wallet = manager.get_wallet(&wallet_id).await.unwrap();
+    let wallet = wallet.identity();
+    let transaction = fixtures::transaction(3, vec![], vec![]);
+    let out_point = OutPoint::new(transaction.txid(), 0);
+    let proof = AssetLockProof::Chain(ChainAssetLockProof {
+        core_chain_locked_height: 100,
+        out_point,
+    });
+    let lock = TrackedAssetLock {
+        operation_id: None,
+        out_point,
+        transaction,
+        account_index: 0,
+        funding_type: AssetLockFundingType::IdentityTopUp,
+        identity_index: 0,
+        amount: 10_000,
+        status: AssetLockStatus::ChainLocked,
+        proof: Some(proof.clone()),
+        shielded_recipient: None,
+        identity_recipient: None,
+        minimum_recipient_credits: None,
+    };
+    {
+        let mut wm = wallet.core.wallet_manager.write().await;
+        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        info.tracked_asset_locks.insert(out_point, lock);
+    }
+    let flushes_before = persistence.flush_count();
+
+    let error = wallet
+        .finish_top_up(
+            Err(dash_sdk::Error::AlreadyExists(
+                "state transition already in chain".into(),
+            )),
+            &out_point,
+            &proof,
+            Some(out_point),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, PlatformWalletError::AssetLockAlreadyConsumed(actual) if actual == out_point),
+        "{error:?}"
+    );
+    let wm = wallet.core.wallet_manager.read().await;
+    let lock = &wm.get_wallet_info(&wallet_id).unwrap().tracked_asset_locks[&out_point];
+    assert_recovered_asset_lock(&persistence, flushes_before, lock, proof);
 }
 
 #[tokio::test]

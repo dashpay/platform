@@ -757,6 +757,30 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
+    /// Reconcile a top-up, including the SDK's exact-transition duplicate signal.
+    /// The signal is unauthenticated: retain consumption-unknown state, just as
+    /// for a consumed-outpoint report, without attributing credits to this call.
+    pub(crate) async fn reconcile_identity_top_up_result<T>(
+        &self,
+        result: Result<T, dash_sdk::Error>,
+        out_point: &OutPoint,
+        effective_proof: &AssetLockProof,
+        chain_lock_timeout: Option<Duration>,
+    ) -> Result<T, PlatformWalletError> {
+        if matches!(&result, Err(dash_sdk::Error::AlreadyExists(_))) {
+            return self
+                .reconcile_consumed_asset_lock(out_point, effective_proof, chain_lock_timeout)
+                .await;
+        }
+        self.reconcile_asset_lock_submit_result(
+            result,
+            out_point,
+            effective_proof,
+            chain_lock_timeout,
+        )
+        .await
+    }
+
     pub(crate) async fn reconcile_asset_lock_submit_result<T>(
         &self,
         result: Result<T, dash_sdk::Error>,
@@ -772,6 +796,16 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             return Err(PlatformWalletError::Sdk(error));
         }
 
+        self.reconcile_consumed_asset_lock(out_point, effective_proof, chain_lock_timeout)
+            .await
+    }
+
+    async fn reconcile_consumed_asset_lock<T>(
+        &self,
+        out_point: &OutPoint,
+        effective_proof: &AssetLockProof,
+        chain_lock_timeout: Option<Duration>,
+    ) -> Result<T, PlatformWalletError> {
         let chain_proof = match effective_proof {
             AssetLockProof::Chain(_) => Some(effective_proof.clone()),
             AssetLockProof::Instant(_) => {
@@ -1408,4 +1442,4 @@ fn validate_existing_asset_lock_role(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

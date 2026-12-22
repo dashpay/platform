@@ -931,7 +931,7 @@ pub(super) async fn track_admission<T>(
     })
 }
 
-fn broadcast_may_have_been_accepted(error: &Error) -> bool {
+pub(crate) fn broadcast_may_have_been_accepted(error: &Error) -> bool {
     if error.tenderdash_code() == Some(TenderdashErrorCode::TxAlreadyCommitted) {
         return true;
     }

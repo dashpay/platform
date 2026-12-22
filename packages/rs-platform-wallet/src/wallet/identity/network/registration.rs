@@ -1014,36 +1014,54 @@ impl IdentityWallet {
         };
 
         let proof_out_point = out_point_from_proof(&proof);
+        let (submit_result, effective_proof) = self
+            .asset_locks
+            .with_funded_lock(
+                tracked_out_point,
+                self.asset_locks.submit_with_chain_lock_fallback(
+                    proof,
+                    settings,
+                    None,
+                    "identity top-up",
+                    |proof, s| {
+                        identity.top_up_identity_with_signer_with_metadata(
+                            &self.core.sdk,
+                            proof,
+                            &path,
+                            asset_lock_signer,
+                            s,
+                        )
+                    },
+                ),
+            )
+            .await?;
+        self.finish_top_up(
+            submit_result,
+            &proof_out_point,
+            &effective_proof,
+            tracked_out_point,
+        )
+        .await
+    }
+
+    async fn finish_top_up(
+        &self,
+        submit_result: Result<(u64, ResponseMetadata), dash_sdk::Error>,
+        proof_out_point: &OutPoint,
+        effective_proof: &AssetLockProof,
+        tracked_out_point: Option<OutPoint>,
+    ) -> Result<(u64, ResponseMetadata), PlatformWalletError> {
         let (new_balance, metadata) = self
             .asset_locks
-            .with_funded_lock(tracked_out_point, async {
-                let (submit_result, effective_proof) = self
-                    .asset_locks
-                    .submit_with_chain_lock_fallback(
-                        proof,
-                        settings,
-                        None,
-                        "identity top-up",
-                        |proof, s| {
-                            identity.top_up_identity_with_signer_with_metadata(
-                                &self.core.sdk,
-                                proof,
-                                &path,
-                                asset_lock_signer,
-                                s,
-                            )
-                        },
-                    )
-                    .await?;
-                self.asset_locks
-                    .reconcile_asset_lock_submit_result(
-                        submit_result,
-                        &proof_out_point,
-                        &effective_proof,
-                        None,
-                    )
-                    .await
-            })
+            .with_funded_lock(
+                tracked_out_point,
+                self.asset_locks.reconcile_identity_top_up_result(
+                    submit_result,
+                    proof_out_point,
+                    effective_proof,
+                    None,
+                ),
+            )
             .await?;
         if let Some(out_point) = tracked_out_point {
             // Cleanup failure here can only mean WalletNotFound (the wallet
