@@ -162,19 +162,19 @@ pub fn apply(
     cs: &AssetLockChangeSet,
 ) -> Result<(), WalletStorageError> {
     if !cs.asset_locks.is_empty() {
-        // The upsert's WHERE clause enforces the one terminal lifecycle
-        // rule: a stored `consumed` row is never overwritten by a
-        // non-consumed snapshot. Racing writers persist through
-        // different paths (the wallet-event adapter's batched drain vs
-        // the live flows' synchronous changeset queue), so a stale
-        // reconstruction/enrichment snapshot can land AFTER the
-        // consumption write — this guard makes that arrival order
-        // immaterial. Every other transition is deliberately
-        // last-write-wins: non-terminal statuses move both ways (a
-        // rejected ChainLock proof takes a row back to `broadcast` or
-        // `is_locked`), so terminality is the only ordering
-        // the store can enforce without vetoing legitimate writes.
-        // `AssetLockChangeSet::merge` applies the same rule when
+        // The upsert's WHERE clause enforces the two lifecycle rules a
+        // stale snapshot could break: a stored `consumed` row takes only
+        // a consumed snapshot, and a stored `recovered_from_chain` row
+        // only one at the same status or a consumed one. Racing writers
+        // persist through different paths (the wallet-event adapter's
+        // batched drain vs the live flows' synchronous changeset queue),
+        // so a snapshot taken before either status was set can land AFTER
+        // it — this guard makes that arrival order immaterial. Every
+        // other transition is deliberately last-write-wins: the pending
+        // statuses move both ways (a rejected ChainLock proof takes a row
+        // back to `broadcast` or `is_locked`), so the store cannot order
+        // them without vetoing legitimate writes.
+        // `AssetLockChangeSet::merge` applies the same rules when
         // batches fold before reaching the store.
         // SQLite's scalar MAX returns NULL if either argument is NULL.
         // Keep the stronger floor, including across snapshots missing it.
@@ -194,7 +194,8 @@ pub fn apply(
                 minimum_recipient_credits = COALESCE( \
                     MAX(asset_locks.minimum_recipient_credits, excluded.minimum_recipient_credits), \
                     asset_locks.minimum_recipient_credits, excluded.minimum_recipient_credits) \
-             WHERE asset_locks.status != 'consumed' OR excluded.status = 'consumed'",
+             WHERE asset_locks.status NOT IN ('consumed', 'recovered_from_chain') \
+                OR excluded.status IN ('consumed', asset_locks.status)",
         )?;
         for (op, entry) in &cs.asset_locks {
             let op_bytes = blob::encode_outpoint(op)?;

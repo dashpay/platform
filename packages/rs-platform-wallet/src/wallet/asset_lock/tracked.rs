@@ -90,6 +90,19 @@ impl AssetLockStatus {
         matches!(self, Self::Consumed | Self::DrainCompleted)
     }
 
+    /// Whether a row at this status stays as it is when a snapshot at `incoming` lands after it.
+    /// Writers race, so such a snapshot is stale: nothing leaves `DrainCompleted`, `Consumed` only
+    /// becomes `DrainCompleted`, and `RecoveredFromChain` only ends consumed. The other statuses
+    /// move both ways (a rejected ChainLock proof takes a row back).
+    pub(crate) fn outlasts(&self, incoming: &Self) -> bool {
+        match self {
+            Self::DrainCompleted => true,
+            Self::Consumed => !incoming.is_consumed(),
+            Self::RecoveredFromChain => incoming.is_resumable(),
+            Self::Built | Self::Broadcast | Self::InstantSendLocked | Self::ChainLocked => false,
+        }
+    }
+
     /// Whether a resume can still take the lock on: it has no evidence of a
     /// Platform spend.
     pub fn is_resumable(&self) -> bool {

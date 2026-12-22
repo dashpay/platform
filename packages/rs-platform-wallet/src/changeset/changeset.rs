@@ -1273,9 +1273,7 @@ impl Merge for AssetLockChangeSet {
                 ) {
                     continue;
                 }
-                if existing.status == AssetLockStatus::DrainCompleted
-                    || (existing.status.is_consumed() && !entry.status.is_consumed())
-                {
+                if existing.status.outlasts(&entry.status) {
                     existing.operation_id = entry.operation_id;
                     existing.shielded_recipient = entry.shielded_recipient;
                     existing.identity_recipient = entry.identity_recipient;

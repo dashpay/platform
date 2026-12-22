@@ -561,8 +561,8 @@ async fn tc010b_recovered_from_chain_lock_roundtrip() {
 /// adapter's batched drain persists AFTER the live flow's synchronous
 /// `Consumed` write must NOT regress the durable row — `Consumed` is
 /// terminal and the upsert's WHERE guard rejects the late arrival.
-/// Every other direction stays last-write-wins, including `Consumed`
-/// landing over `RecoveredFromChain`.
+/// `Consumed` landing over `RecoveredFromChain` is the legitimate
+/// direction and still applies.
 #[test]
 fn tc010c_stale_recovery_snapshot_cannot_regress_consumed_row() {
     use dashcore::{OutPoint, Transaction, Txid};
