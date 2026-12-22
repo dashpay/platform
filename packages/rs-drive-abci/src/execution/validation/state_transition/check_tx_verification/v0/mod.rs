@@ -33,6 +33,7 @@ use crate::execution::validation::state_transition::batch::choose_first_reservat
 use crate::execution::validation::state_transition::batch::erase_refund_recipient_reservation;
 use crate::execution::validation::state_transition::batch::permission_reservation;
 use crate::execution::validation::state_transition::batch::reference_lookup_reservation;
+use crate::execution::validation::state_transition::batch::transfer_recipient_reservation;
 use crate::execution::validation::state_transition::common::asset_lock::proof::verify_is_not_spent::AssetLockProofVerifyIsNotSpent;
 use crate::execution::validation::state_transition::processor::address_witnesses::{StateTransitionAddressWitnessValidationV0, StateTransitionHasAddressWitnessValidationV0};
 use crate::execution::validation::state_transition::processor::traits::shielded_proof::{
@@ -1197,13 +1198,15 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
 /// an allowance for each lookup query and the delete of each document a lookup consumes, priced
 /// in the block check tx estimates in), and the permission decisions of its document actions
 /// (`permission_reservation`: an allowance for each role leaf and total a decision may read,
-/// and the fetch of each other contract a leaf reads).
+/// and the fetch of each other contract a leaf reads), and the read of whether the recipient
+/// of each of its transfers is an identity (`transfer_recipient_reservation`).
 /// Fee validation holds the payer to all of them; the gas check tx reports leaves out the
 /// bounds (see `CheckTxReservation`).
 ///
 /// Mempool admission only, at every protocol version: a block validates the state and bills
 /// what it reads. No erase exists before protocol version 15, no lookup before 14 and no
-/// permissions before 16, so their reservations add nothing there.
+/// permissions before 16, and no block reads a transfer's recipient before 16, so their
+/// reservations add nothing there.
 pub(in crate::execution) fn reserve_unvalidated_state_work<C>(
     action: &StateTransitionAction,
     platform: &PlatformRef<C>,
@@ -1212,15 +1215,24 @@ pub(in crate::execution) fn reserve_unvalidated_state_work<C>(
     let mut reserved = choose_first_reservation(action, platform_version)?;
     if let StateTransitionAction::BatchAction(batch) = action {
         for transition in batch.transitions() {
-            if let BatchedTransitionAction::DocumentAction(DocumentTransitionAction::EraseAction(
-                _,
-            )) = transition
-            {
-                reserved.billed.push(erase_refund_recipient_reservation(
-                    platform.drive,
-                    platform.state.last_committed_block_epoch_ref(),
-                    platform_version,
-                )?);
+            match transition {
+                BatchedTransitionAction::DocumentAction(DocumentTransitionAction::EraseAction(
+                    _,
+                )) => {
+                    reserved.billed.push(erase_refund_recipient_reservation(
+                        platform.drive,
+                        platform.state.last_committed_block_epoch_ref(),
+                        platform_version,
+                    )?);
+                }
+                BatchedTransitionAction::DocumentAction(
+                    DocumentTransitionAction::TransferAction(_),
+                ) => {
+                    reserved
+                        .billed
+                        .extend(transfer_recipient_reservation(platform_version)?);
+                }
+                _ => {}
             }
         }
     }
