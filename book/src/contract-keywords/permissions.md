@@ -171,13 +171,15 @@ The document type a leaf finds its members in, the **membership type**, is held 
 - The keys a `findBy` finds members by are frozen once written on it: its documents are never replaced, or `immutable` lists each key without a condition. `$id`, `$creatorId` and the creation times never change; `$ownerId` counts as frozen only on a type whose documents never change hands.
 - Nothing the role reads of it, a `findBy` key, a `where` property or an `inList` list, sits under a field its moderators change (`moderatorAbilities.changeFields`), or moderators could grant or revoke the role on documents they do not own. Such a role is refused, not made open.
 - A `where` equality valued `"$actorId"` faces `$ownerId`, `$creatorId` or an identifier property of the membership type; a `notEqual` bounded by `"$actorId"` faces an identifier property, and a `contains` an array of identifiers.
+- An optional `deletableDocument` reference by id, which a replace may clear once its document is deleted, does not count as frozen though `immutable` lists it: it may not be a `findBy` key, and a role whose `where` reads one is [closed](#open-and-closed-roles) only when trusted subjects alone may replace it.
+- These rules, and that a `findBy` through an index names exactly the properties of a unique one, hold for every declared role, whether or not a type names it.
 
 ### Open and closed roles
 
 A role is only as strong as the type its members' documents live in. A leaf is **closed** when only trusted subjects can put a member into it or change what it reads:
 
 - its membership type is in this contract and never changes hands;
-- every rule that may create a membership document, or change a property the leaf reads, names only `$contractOwner` or closed roles (on a type without permissions: `creationRestrictionMode: 1`). `$owner` and `$creator` in those rules count as trusted only when every create rule of the membership type names only `$contractOwner`: only then is every membership document's owner the contract owner;
+- every rule that may create a membership document, or change or clear a property the leaf reads, names only `$contractOwner` or closed roles (on a type without permissions: `creationRestrictionMode: 1`). `$owner` and `$creator` in those rules count as trusted only when every create rule of the membership type names only `$contractOwner`: only then is every membership document's owner the contract owner;
 - a property the leaf reads that a `generatedFrom` function fills, unless that property is frozen once written, changes with the function's parameters, which then count as read too, and none of them is a field the membership type's moderators change.
 
 A by-id leaf (`findBy: { "$id": ... }`) is never closed for the whole contract: at most it is closed [within a scope](#roles-closed-within-a-scope). A role is closed when every leaf is. Every other role is **open**, a profile anyone creates for themselves included. A closed role may be closed through other closed roles, the contract owner appointing admins and admins enrolling members, up to a chain of 4. A longer chain or a cycle (members enrolling members) makes a role open; it is not an error.
@@ -199,7 +201,7 @@ A rule naming an open role lists actions from one row only.
 
 A role may be closed relative to a scope document instead of the whole contract: the owner of a repository or a team appoints staff who act on documents naming that scope only. Two kinds of leaf make such a role:
 
-- **The scope owner.** A by-id leaf, alone in its role: `findBy: { "$id": "<scope property>" }` with `where: { "$ownerId": "$actorId" }`, finding a type of this contract whose documents never disappear (`canBeDeleted: false`, no `ttl`, no moderator delete) and never change hands. The scope property is the role's **scope key**.
+- **The scope owner.** A by-id leaf, alone in its role: `findBy: { "$id": "<scope property>" }` with exactly `where: { "$ownerId": "$actorId" }` (a further entry leaves the role open), finding a type of this contract whose documents never disappear (`canBeDeleted: false`, no `ttl`, no moderator delete) and never change hands. The scope property is the role's **scope key**.
 - **Staff.** A `findBy` leaf that binds the scope: one of its keys is filled from the scope key of the acted-on document (`"repositoryId": "repositoryId"`), beside the actor (`"identityId": "$actorId"`). The staff type is a type of this contract that never changes hands, and on it that key is required, frozen once written and not a field its moderators change. Every rule that may create a staff document, or change what the leaf reads, names only `$contractOwner`, roles closed contract-wide, or roles closed relative to that same key on the staff type, the scope owner's role included. `$owner` and `$creator` count there only when every create rule of the staff type names only the scope owner's role. A staff lookup that does not bind the scope key is not closed relative to it, so a staff document of one repository never answers for another.
 
 What follows from it:

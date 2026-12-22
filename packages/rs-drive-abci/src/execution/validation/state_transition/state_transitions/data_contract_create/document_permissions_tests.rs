@@ -472,7 +472,8 @@ async fn create_transition_with_nonce(
 }
 
 /// Another contract the club's roles may name: profiles one per owner, badges whose holder may
-/// change, rosters listing members, and cards that keep history and may be deleted.
+/// change, seats whose immutable sponsor a replace may clear, rosters listing members, and cards
+/// that keep history and may be deleted.
 fn membership_registry() -> Value {
     json!({
         "$formatVersion": "1",
@@ -496,6 +497,26 @@ fn membership_registry() -> Value {
                 "indices": [{ "name": "byHolder", "properties": [{ "holderId": "asc" }], "unique": true }],
                 "properties": { "holderId": { "type": "identifier", "position": 0 } },
                 "required": ["holderId"],
+                "additionalProperties": false
+            },
+            "seat": {
+                "type": "object",
+                "documentsMutable": true,
+                "canBeDeleted": true,
+                "indices": [
+                    { "name": "bySponsor", "properties": [{ "sponsorId": "asc" }], "unique": true },
+                    { "name": "byCode", "properties": [{ "code": "asc" }], "unique": true }
+                ],
+                "immutable": ["sponsorId", "code"],
+                "properties": {
+                    "sponsorId": {
+                        "type": "identifier",
+                        "refersTo": { "type": "deletableDocument", "documentType": "profile" },
+                        "position": 0
+                    },
+                    "code": { "type": "string", "maxLength": 63, "position": 1 }
+                },
+                "required": ["code"],
                 "additionalProperties": false
             },
             "roster": {
@@ -763,6 +784,16 @@ async fn should_check_a_role_no_type_names_against_the_other_contract() {
             40137,
         ),
         (
+            "a findBy key a replace may clear",
+            unnamed(json!({ "documentType": "seat", "findBy": { "sponsorId": "$actorId" } })),
+            40137,
+        ),
+        (
+            "a findBy key that holds no identity",
+            unnamed(json!({ "documentType": "seat", "findBy": { "code": "$actorId" } })),
+            40137,
+        ),
+        (
             "an inList of no list",
             unnamed(json!({
                 "documentType": "roster",
@@ -787,7 +818,7 @@ async fn should_check_a_role_no_type_names_against_the_other_contract() {
         }
     }
     let (state_transition, _) =
-        create_transition_with_nonce(&owner, parsed(&unnamed(profile_by_owner())), 6).await;
+        create_transition_with_nonce(&owner, parsed(&unnamed(profile_by_owner())), 8).await;
     assert_executed(
         &process_create(
             &owner,

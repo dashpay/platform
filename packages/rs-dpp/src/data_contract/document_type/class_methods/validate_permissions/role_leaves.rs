@@ -3,7 +3,7 @@
 //! leaf of the contract itself, and by Drive ABCI's contract reference validation, for a leaf
 //! naming another contract's type.
 
-use super::facts::{changes_hands, system_value_is_frozen};
+use super::facts::{changes_hands, source_is_frozen, system_value_is_frozen};
 use crate::data_contract::document_type::accessors::{
     DocumentTypeV0Getters, DocumentTypeV2Getters,
 };
@@ -11,8 +11,8 @@ use crate::data_contract::document_type::class_methods::try_from_schema::where_c
 use crate::data_contract::document_type::permissions::{RoleLeaf, ACTOR_ID};
 use crate::data_contract::document_type::property::{
     is_referenced_system_agreement_property, is_transient, typed_array_property,
-    DocumentPropertyType, DocumentReferenceKind, WhereCondition, WhereContainsBound,
-    WhereLiteralKind, WhereNotEqualBound,
+    DocumentPropertyType, DocumentReferenceKind, LookupKeySource, WhereCondition,
+    WhereContainsBound, WhereLiteralKind, WhereNotEqualBound,
 };
 use crate::data_contract::document_type::{ContractSchemaDefinitions, DocumentTypeRef};
 use crate::data_contract::errors::DataContractError;
@@ -200,9 +200,10 @@ pub fn where_referenced_side_unread_error(
 /// names, `None` when it can: it reads nothing under a field the source's moderators change;
 /// the source is neither indexOnly nor private, nor a type whose documents leave state only
 /// through a moderator's recorded removal (a leaf names no kind: the source's own decides it); an
-/// `inList`
-/// list qualifies; and the key a `findBy` finds members by is frozen once written. Shared by the
-/// leaves of this contract, judged here, and those of another, judged against that contract's
+/// `inList` list qualifies; and a `findBy` names exactly the properties of a unique index of the
+/// source, each stored, frozen once written, and an identity where the acting one fills it. What
+/// a property of the acted-on document fills is judged with each type naming the role. Shared by
+/// the leaves of this contract, judged here, and those of another, judged against that contract's
 /// stored state at registration.
 pub fn role_source_error(leaf: RoleLeaf, source: DocumentTypeRef) -> Option<String> {
     let source_name = source.name();
@@ -246,7 +247,25 @@ pub fn role_source_error(leaf: RoleLeaf, source: DocumentTypeRef) -> Option<Stri
     let lookup = target
         .as_any_document_reference()
         .and_then(|declaration| declaration.lookup)?;
-    for key in lookup.keys.keys() {
+    // Judged for every declared role, not only with each type naming it: a role is fixed once
+    // declared, so one no type names yet must be one a type could name
+    if let Err(reason) = lookup.resolve_index(source) {
+        return Some(format!("findBy: {reason}"));
+    }
+    for (key, binding) in &lookup.keys {
+        if is_transient(source, key) {
+            return Some(format!(
+                "finds by \"{key}\" of \"{source_name}\", which is transient or inside a \
+                 transient object: its value is never stored, so no member could be found"
+            ));
+        }
+        if *binding == LookupKeySource::ActorId && !holds_an_identity(source, key) {
+            return Some(format!(
+                "finds by \"{key}\" from \"{ACTOR_ID}\", but \"{key}\" is no identifier property \
+                 of \"{source_name}\": only $ownerId, $creatorId or an identifier property can be \
+                 the acting identity"
+            ));
+        }
         let frozen = if key == OWNER_ID {
             !changes_hands(source)
         } else if key.starts_with('$') {
@@ -264,6 +283,16 @@ pub fn role_source_error(leaf: RoleLeaf, source: DocumentTypeRef) -> Option<Stri
     None
 }
 
+/// Whether the value `property` names of a document of `source` can be the acting identity:
+/// `$ownerId`, `$creatorId` or an identifier property.
+fn holds_an_identity(source: DocumentTypeRef, property: &str) -> bool {
+    matches!(property, OWNER_ID | CREATOR_ID)
+        || source
+            .flattened_properties()
+            .get(property)
+            .is_some_and(|property| property.property_type.is_identifier())
+}
+
 /// Why the `where` of `leaf` compares the acting identity, an identifier, with a value of
 /// `source` that is none, `None` when it does not: an equality with `"$actorId"` faces
 /// `$ownerId`, `$creatorId` or an identifier property, a `notEqual` bounded by it an identifier
@@ -272,17 +301,11 @@ pub fn role_source_error(leaf: RoleLeaf, source: DocumentTypeRef) -> Option<Stri
 /// mean nothing.
 fn actor_comparison_error(leaf: RoleLeaf, source: DocumentTypeRef) -> Option<String> {
     let source_name = source.name();
-    let identifier = |property: &str| {
-        source
-            .flattened_properties()
-            .get(property)
-            .is_some_and(|property| property.property_type.is_identifier())
-    };
     if let Some(referenced) = leaf
         .property_agreement()
         .and_then(|pairs| pairs.get(ACTOR_ID))
     {
-        if referenced != OWNER_ID && referenced != CREATOR_ID && !identifier(referenced) {
+        if !holds_an_identity(source, referenced) {
             return Some(format!(
                 "compares where \"{referenced}\" with \"{ACTOR_ID}\", but \"{referenced}\" is no \
                  identifier property of \"{source_name}\": only $ownerId, $creatorId or an \
@@ -292,7 +315,9 @@ fn actor_comparison_error(leaf: RoleLeaf, source: DocumentTypeRef) -> Option<Str
     }
     for (referenced, condition) in leaf.where_conditions().into_iter().flatten() {
         match condition {
-            WhereCondition::NotEqual(WhereNotEqualBound::Actor) if !identifier(referenced) => {
+            WhereCondition::NotEqual(WhereNotEqualBound::Actor)
+                if !holds_an_identity(source, referenced) =>
+            {
                 return Some(format!(
                     "bounds where \"{referenced}\" by \"{ACTOR_ID}\", but \"{referenced}\" is no \
                      identifier property of \"{source_name}\": a notEqual across kinds always \
@@ -319,11 +344,4 @@ fn actor_comparison_error(leaf: RoleLeaf, source: DocumentTypeRef) -> Option<Str
         }
     }
     None
-}
-
-/// [`is_frozen`] of a type of any structure: its documents are never replaced, or `immutable`
-/// lists the top-level property of `path` without a condition.
-fn source_is_frozen(source: DocumentTypeRef, path: &str) -> bool {
-    let top_level = path.split('.').next().unwrap_or(path);
-    !source.documents_mutable() || source.immutable_fields().contains(top_level)
 }

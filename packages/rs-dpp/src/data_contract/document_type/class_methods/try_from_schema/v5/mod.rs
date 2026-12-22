@@ -591,8 +591,10 @@ pub(in crate::data_contract::document_type::class_methods) fn may_be_absent(
     false
 }
 
-/// Whether the top-level property of `path` is frozen once written on `document_type`: the
-/// type's documents are never replaced, or `immutable` lists it without a condition.
+/// Whether the top-level property of `path`, a required one, is frozen once written on
+/// `document_type`: the type's documents are never replaced, or `immutable` lists it without a
+/// condition. An optional `deletableDocument` reference `immutable` lists may still be cleared by
+/// a replace, which the caller rules out by refusing a property that may be absent first.
 pub(in crate::data_contract::document_type::class_methods) fn is_frozen(
     document_type: &DocumentTypeV2,
     path: &str,
