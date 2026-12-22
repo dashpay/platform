@@ -257,6 +257,7 @@ impl Fixture {
                         ..Default::default()
                     }),
                     state_before_block: None,
+                    transaction_receipt: None,
                 })),
             })),
         );

@@ -5032,6 +5032,7 @@ mod tests {
                 result: Some(V0Result::Proof(Proof::default())),
                 metadata: Some(ResponseMetadata::default()),
                 state_before_block: None,
+                transaction_receipt: None,
             })),
         };
         let provider = unreachable_provider();
@@ -7344,6 +7345,7 @@ mod tests {
                 result: Some(V0Result::Proof(Proof::default())),
                 metadata: None, // missing — would trigger EmptyResponseMetadata if reached,
                 state_before_block: None,
+                transaction_receipt: None,
             })),
         };
         let provider = unreachable_provider();
