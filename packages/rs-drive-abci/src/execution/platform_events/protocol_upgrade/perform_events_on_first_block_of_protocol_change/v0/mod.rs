@@ -136,7 +136,13 @@ where
         }
 
         if previous_protocol_version < 16 && platform_version.protocol_version >= 16 {
-            self.transition_to_version_16(block_info, transaction, platform_version)?;
+            // Earlier protocols never enter this branch, so they make no additional Core read.
+            self.transition_to_version_16(
+                block_platform_state,
+                block_info,
+                transaction,
+                platform_version,
+            )?;
         }
 
         Ok(())
@@ -1022,10 +1028,22 @@ where
     /// come with the upgrade to its version.
     fn transition_to_version_16(
         &self,
+        block_platform_state: &PlatformState,
         block_info: &BlockInfo,
         transaction: &Transaction,
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
+        // Reconcile against the chain-locked height of the stored list. The block's own
+        // diff follows under the new rules. Read Core first so an unavailable list stops
+        // the round before the other version 16 changes.
+        self.reconcile_masternode_payout_keys_with_core(
+            block_platform_state,
+            block_platform_state.last_committed_core_height(),
+            block_info,
+            transaction,
+            platform_version,
+        )?;
+
         // DashPay contract v4 (v16 note 22): a profile publishes a post-quantum Platform
         // address, and the private type `privateContactRequestV2` is added. The new property is
         // last in position and every property v3 has keeps its name, its position and its
@@ -3884,7 +3902,12 @@ mod tests {
 
         let transaction = upgraded.drive.grove.start_transaction();
         upgraded
-            .transition_to_version_16(&BlockInfo::default(), &transaction, version)
+            .transition_to_version_16(
+                &upgraded.state.load(),
+                &BlockInfo::default(),
+                &transaction,
+                version,
+            )
             .expect("expected the protocol upgrade to succeed");
         upgraded
             .drive
@@ -3959,7 +3982,12 @@ mod tests {
         };
 
         platform
-            .transition_to_version_16(&block_info, &transaction, platform_version)
+            .transition_to_version_16(
+                &platform.state.load(),
+                &block_info,
+                &transaction,
+                platform_version,
+            )
             .expect("expected the transition to succeed");
 
         let stored = platform
@@ -4029,7 +4057,12 @@ mod tests {
             epoch: Epoch::new(1).expect("expected epoch"),
         };
         upgraded
-            .transition_to_version_16(&block_info, &transaction, platform_version)
+            .transition_to_version_16(
+                &upgraded.state.load(),
+                &block_info,
+                &transaction,
+                platform_version,
+            )
             .expect("expected version 16 transition to succeed");
 
         let element = |platform: &Platform<MockCoreRPCLike>,

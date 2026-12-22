@@ -1093,6 +1093,12 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     Owner updates and `update_operator_identity` 2 use `reconcile_payout_keys`
 ///     0 to match TRANSFER keys by kind and hash. Owner updates no longer call
 ///     `update_owner_withdrawal_address`.
+/// 40. **Reconcile masternode payout keys on activation**. The first block reads
+///     Core's list at the last committed chain-locked height and reconciles owner
+///     and current operator TRANSFER keys before applying the block's own diff.
+///     Operators a masternode returned to keep their withdrawal keys. Missing
+///     identities are skipped by this step only. The version 15 step still needs
+///     every current operator identity when upgrading directly from version 14.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5,
