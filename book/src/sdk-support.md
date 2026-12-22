@@ -11,7 +11,7 @@ developers can build applications on whatever stack they prefer.
 | **JavaScript SDK** | JavaScript / TypeScript | Available now | [`js-evo-sdk`](https://github.com/dashpay/platform/tree/master/packages/js-evo-sdk) | Node.js backends, scripts, CLI tools |
 | **iOS SDK** | Swift | Coming in v3.1 | [`swift-sdk`](https://github.com/dashpay/platform/tree/master/packages/swift-sdk) | iOS and macOS applications |
 | **Android SDK** | Kotlin | Coming in v3.2 | -- | Android applications |
-| **React Native SDK** | TypeScript | In development (`v5.2-dev`) | [`react-native-sdk`](https://github.com/dashpay/platform/tree/v5.2-dev/packages/react-native-sdk) | React Native wallets on iOS and Android: DashPay names, profiles, shielded payments and contacts |
+| **React Native SDK** | TypeScript | In development (`v5.2-dev`) | [`react-native-sdk`](https://github.com/dashpay/platform/tree/v5.2-dev/packages/react-native-sdk) | React Native wallets on iOS and Android: DashPay names, profiles, shielded payments, contacts and event subscriptions |
 
 ### Supporting packages
 

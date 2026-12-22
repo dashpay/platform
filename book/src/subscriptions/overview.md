@@ -5,10 +5,14 @@ instead of asking again and again whether something changed. The client sends a 
 filters ("contact requests to my identity", "anything that spends from these addresses"), and
 a DAPI node streams back, block by block, every committed transition that matches one of them.
 
-Subscriptions arrive with protocol version 16. Nodes serve the `subscribeToEvents` call only
-once the network runs it, and every SDK refuses to subscribe before then with
-`ProtocolVersionNotActive`: it reads the network's version once, with a proof, before it opens
-anything.
+Subscriptions arrive with protocol version 16, and the SDK, not the node, enforces that.
+Before it opens a stream, every SDK checks that the network runs protocol version 16 and
+refuses with `ProtocolVersionNotActive` until it does. When no verified answer has shown the
+network's version yet, it asks with one proved query; an SDK pinned to an older protocol
+version is refused without asking. A node of an older release does not know the
+`subscribeToEvents` method at all. A node of the new release answers it even before protocol
+version 16 activates, so a client that calls the method directly, without an SDK, gets no such
+refusal.
 
 A subscription tells a client *that* something happened. It does not replace proved reads: a
 transition shows what executed, not the state now, so an app that acts on a match reads the
@@ -30,7 +34,7 @@ sequenceDiagram
     participant B as DAPI node B
     participant TD as Tenderdash block store
     App->>SDK: subscribe_to_events(filters, from)
-    SDK->>SDK: check protocol version 16 (proved read)
+    SDK->>SDK: check protocol version 16 (proved read, unless already known)
     par two sources
         SDK->>A: subscribeToEvents(filters, from)
         A->>TD: read blocks from `from`, in order
