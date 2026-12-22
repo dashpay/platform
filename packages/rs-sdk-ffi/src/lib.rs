@@ -7,6 +7,7 @@
 
 mod address;
 mod address_sync;
+mod batch;
 mod contested_resource;
 mod context_callbacks;
 pub mod context_provider;
@@ -28,11 +29,13 @@ mod runtime;
 mod sdk;
 mod signer;
 mod signer_simple;
+mod subscription;
 
 pub use mnemonic_resolver::*;
 pub use mnemonic_resolver_core_signer::*;
 mod system;
 mod token;
+mod transition;
 mod types;
 mod utils;
 mod voting;
@@ -42,6 +45,7 @@ mod test_utils;
 
 pub use address::*;
 pub use address_sync::*;
+pub use batch::*;
 pub use contested_resource::*;
 pub use context_callbacks::*;
 pub use context_provider::*;
@@ -60,8 +64,10 @@ pub use protocol_version::*;
 pub use sdk::*;
 pub use signer::*;
 pub use signer_simple::*;
+pub use subscription::*;
 pub use system::*;
 pub use token::*;
+pub use transition::*;
 pub use types::*;
 pub use utils::*;
 pub use voting::*;

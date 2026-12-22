@@ -4,10 +4,6 @@ use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::DriveVersion;
 use crate::version::fee::FeeVersion;
 #[cfg(feature = "mock-versions")]
-use crate::version::mocks::v10_test::TEST_PLATFORM_V10;
-#[cfg(feature = "mock-versions")]
-use crate::version::mocks::v11_test::TEST_PLATFORM_V11;
-#[cfg(feature = "mock-versions")]
 use crate::version::mocks::v2_test::TEST_PLATFORM_V2;
 #[cfg(feature = "mock-versions")]
 use crate::version::mocks::v3_test::TEST_PLATFORM_V3;
@@ -19,8 +15,6 @@ use crate::version::mocks::v6_test::TEST_PLATFORM_V6;
 use crate::version::mocks::v7_test::TEST_PLATFORM_V7;
 #[cfg(feature = "mock-versions")]
 use crate::version::mocks::v8_test::TEST_PLATFORM_V8;
-#[cfg(feature = "mock-versions")]
-use crate::version::mocks::v9_test::TEST_PLATFORM_V9;
 #[cfg(feature = "mock-versions")]
 use crate::version::mocks::TEST_PROTOCOL_VERSION_SHIFT_BYTES;
 use crate::version::system_data_contract_versions::SystemDataContractVersions;
@@ -92,9 +86,6 @@ const DEFAULT_PLATFORM_TEST_VERSIONS: &[PlatformVersion] = &[
     TEST_PLATFORM_V6,
     TEST_PLATFORM_V7,
     TEST_PLATFORM_V8,
-    TEST_PLATFORM_V9,
-    TEST_PLATFORM_V10,
-    TEST_PLATFORM_V11,
 ];
 
 pub const LATEST_PLATFORM_VERSION: &PlatformVersion = &PLATFORM_V16;
@@ -181,6 +172,27 @@ impl PlatformVersion {
 mod authorization_split_tests {
     use super::*;
 
+    // Split CheckTx calls processor generation 1 directly for its pre-execution checks.
+    #[test]
+    fn should_pair_check_tx_generation_one_with_processor_generation_one() {
+        let versions = PLATFORM_VERSIONS.iter();
+        #[cfg(feature = "mock-versions")]
+        let versions = versions.chain(DEFAULT_PLATFORM_TEST_VERSIONS.iter());
+        for version in versions {
+            if version.drive_abci.methods.engine.check_tx == 1 {
+                assert_eq!(
+                    version
+                        .drive_abci
+                        .validation_and_processing
+                        .process_state_transition,
+                    1,
+                    "protocol version {}",
+                    version.protocol_version
+                );
+            }
+        }
+    }
+
     /// The processor guard below also requires the asset lock transforms and
     /// advanced structure generations that consume split authorization.
     #[test]
@@ -216,7 +228,7 @@ mod authorization_split_tests {
     /// an identity create, an identity top up and an address funding from asset lock, generation
     /// 2 of the address witness check, generation 3 of the advanced structure of an identity
     /// create and 2 of an identity update and an identity create from addresses, generation 3 of
-    /// the shielded proof check, and generation 2 of the transform of a shield from asset lock
+    /// the shielded proof check, and generation 3 of the transform of a shield from asset lock
     /// and 1 of a shield from identity. A version that selected the processing without them would refuse
     /// every such transition, or fail on it, so every version, the test versions included, that
     /// selects the processing selects them too.
@@ -342,7 +354,7 @@ mod authorization_split_tests {
                     state_transitions
                         .shield_from_asset_lock_state_transition
                         .transform_into_action,
-                    2,
+                    3,
                 ),
                 (
                     "shield from identity",

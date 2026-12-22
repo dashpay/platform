@@ -7,11 +7,13 @@ use super::*;
 use crate::{
     test_support::prelude::*, wallet::shielded::store::InMemoryShieldedStore, PaymentDelivery,
 };
+use dash_sdk::query_types::{NoParamQuery, ShieldedAnchors};
 use dash_sdk::{
     platform::{types::epoch::EpochQuery, LimitQuery},
     query_types::ExtendedEpochInfos,
     SdkBuilder,
 };
+use dpp::shielded::OrchardBundleParams;
 use dpp::{
     block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo},
     consensus::{basic::BasicError, ConsensusError},
@@ -304,4 +306,74 @@ async fn should_refuse_duplicate_key_ids_and_mismatched_pairs_before_anything_is
         assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
     }
     assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn should_cancel_identity_creation_at_archive_activation_when_the_anchor_read_moves_the_version(
+) {
+    let mut sdk = SdkBuilder::new_mock()
+        .with_initial_version(PlatformVersion::get(15).unwrap())
+        .build()
+        .unwrap();
+    sdk.mock_verified_protocol_version(15).unwrap();
+    sdk.mock()
+        .set_response_protocol_version(PlatformVersion::latest().protocol_version);
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = fixtures::open_store(dir.path().join("shielded.sqlite"));
+    let owned = super::select_recorded_spends_tests::real_note_worth(0, denomination());
+    store.append_commitment(&owned.cmx, true).unwrap();
+    store.checkpoint_tree(1).unwrap();
+    store.save_note(ID, &owned).unwrap();
+    sdk.mock()
+        .expect_fetch(
+            NoParamQuery {},
+            Some(ShieldedAnchors(vec![store.tree_anchor().unwrap()])),
+        )
+        .await
+        .unwrap();
+    let sdk = Arc::new(sdk);
+    let store = Arc::new(RwLock::new(store));
+    let key = master_key(KeyType::ECDSA_SECP256K1, vec![0x02; 33]);
+    let in_creation = IdentityPublicKeyInCreation::from(&key);
+    let error = identity_create_from_shielded_pool(
+        &sdk,
+        &store,
+        &RecordedAnchorCache::new(),
+        None,
+        WALLET,
+        &fixtures::orchard_keys(&[0x42; 32], 0),
+        0,
+        vec![(key, in_creation)],
+        denomination(),
+        PlatformAddress::P2pkh([3; 20]),
+        &SimpleSigner::default(),
+        &UnreachableProver,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        sdk.protocol_version_number(),
+        PlatformVersion::latest().protocol_version
+    );
+    assert_matches!(error.dispatched_source(), PlatformWalletError::ShieldedBuildError(message) if message.contains("version moved"));
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
+}
+
+#[test]
+fn should_record_the_built_identity_fee_and_net_amount() {
+    let build = IdentityCreateFromShieldedPoolBuildResult {
+        public_keys: vec![],
+        identity_id: Identifier::default(),
+        predicted_fee: 123_456,
+        bundle: OrchardBundleParams {
+            actions: vec![],
+            anchor: [0; 32],
+            proof: vec![],
+            binding_signature: [0; 64],
+        },
+    };
+    let entry = identity_create_activity(&build, 1_000_000, &[]);
+    assert_eq!(entry.fee, Some(build.predicted_fee));
+    assert_eq!(entry.amount, 1_000_000 - build.predicted_fee);
 }

@@ -6,6 +6,7 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.toRoute
+import org.dashfoundation.example.ui.tokens.BatchTransactionsScreen
 import org.dashfoundation.example.ui.contracts.ContractsHomeScreen
 import org.dashfoundation.example.ui.contracts.CountDocumentsScreen
 import org.dashfoundation.example.ui.contracts.CreateDocumentScreen
@@ -36,6 +37,7 @@ import org.dashfoundation.example.ui.diagnostics.RecentAddressBalanceChangesScre
 import org.dashfoundation.example.ui.wallet.PlatformAddressBalanceHistoryScreen
 import org.dashfoundation.example.ui.diagnostics.BannedAddressesScreen
 import org.dashfoundation.example.ui.diagnostics.DiagnosticsScreen
+import org.dashfoundation.example.ui.diagnostics.LiveEventsScreen
 import org.dashfoundation.example.ui.diagnostics.KeystoreExplorerScreen
 import org.dashfoundation.example.ui.diagnostics.WalletMemoryExplorerScreen
 import org.dashfoundation.example.ui.identity.AddIdentityKeyScreen
@@ -451,6 +453,9 @@ fun AppNavHost(
         // ── Tokens graph (hosted under the Contracts tab) ──────────────
 
         composable<TokensHome> { TokensScreen(navController) }
+        composable<BatchTransactions> { entry ->
+            BatchTransactionsScreen(entry.toRoute<BatchTransactions>(), navController)
+        }
 
         composable<TokenSearch> { TokenSearchScreen(navController) }
 
@@ -602,6 +607,8 @@ fun AppNavHost(
         composable<BlockExplorer> { PlatformBlocksScreen(navController) }
 
         composable<TransitionStatusCheck> { TransitionStatusCheckScreen(navController) }
+
+        composable<LiveEvents> { LiveEventsScreen(navController) }
 
         composable<Diagnostics> { DiagnosticsScreen(navController) }
 

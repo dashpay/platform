@@ -331,6 +331,10 @@ enum BudgetMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DecodedValueBudget {
     mode: BudgetMode,
+    /// Whether a stored object none of whose members is present is read as an object
+    /// without members, not as an absent property. Only
+    /// [`Self::keeping_objects_without_members`] sets it.
+    keeps_objects_without_members: bool,
 }
 
 impl DecodedValueBudget {
@@ -338,7 +342,27 @@ impl DecodedValueBudget {
     pub const fn new(limit: usize) -> Self {
         Self {
             mode: BudgetMode::Fixed { remaining: limit },
+            keeps_objects_without_members: false,
         }
+    }
+
+    /// This budget, for a read that keeps an object none of whose members is present as an
+    /// object without members.
+    ///
+    /// A document stores such an object apart from an absent one, and every other read gives
+    /// both back as an absent property, so the value read does not say which of the two was
+    /// stored. A reader that must tell them apart, such as a proof verifier comparing the
+    /// stored document with the one a state transition describes, reads with this. What it
+    /// reads is not the document as a query gives it.
+    pub const fn keeping_objects_without_members(mut self) -> Self {
+        self.keeps_objects_without_members = true;
+        self
+    }
+
+    /// Whether the read keeps an object none of whose members is present
+    /// ([`Self::keeping_objects_without_members`]).
+    pub(crate) const fn keeps_objects_without_members(&self) -> bool {
+        self.keeps_objects_without_members
     }
 
     /// Creates a proportional budget admitting at most `encoded_len` decoded
@@ -353,6 +377,7 @@ impl DecodedValueBudget {
             mode: BudgetMode::Proportional {
                 array_elements_remaining: encoded_len,
             },
+            keeps_objects_without_members: false,
         }
     }
 
@@ -3116,7 +3141,15 @@ impl DocumentPropertyType {
                         }
                     })
                     .collect::<Result<Vec<(Value, Value)>, DataContractError>>()?;
-                if values.is_empty() {
+                // An object none of whose members is present reads as an absent property.
+                // Only a reader that asks for it keeps the object
+                // (`DecodedValueBudget::keeping_objects_without_members`), which a proof
+                // verifier does and block execution never does, so this is the same read at
+                // every protocol version.
+                let keeps_objects_without_members = budget
+                    .as_deref()
+                    .is_some_and(DecodedValueBudget::keeps_objects_without_members);
+                if values.is_empty() && !keeps_objects_without_members {
                     Ok((None, false))
                 } else {
                     Ok((Some(Value::Map(values)), false))
@@ -8706,6 +8739,62 @@ mod tests {
         let value = Value::Map(vec![]);
         let result = prop.encode_value_with_size(value, true);
         assert!(result.is_err());
+    }
+
+    /// An object none of whose members is present is stored apart from an absent one, and
+    /// reads back as an absent property. A read that keeps such objects gives back the
+    /// object that was stored, at every depth, and still gives an absent one as absent.
+    #[test]
+    fn should_keep_an_object_without_members_only_when_the_read_asks_for_it() {
+        let optional = |property_type| DocumentProperty {
+            property_type,
+            required: false,
+            transient: false,
+            required_since: None,
+            distinct_from: None,
+            encrypted_for: None,
+            generated_from: None,
+            revealed_reference: None,
+        };
+        let inner = DocumentPropertyType::Object(IndexMap::from([(
+            "note".to_string(),
+            optional(DocumentPropertyType::U32),
+        )]));
+        let meta = DocumentPropertyType::Object(IndexMap::from([
+            ("tag".to_string(), optional(DocumentPropertyType::U32)),
+            ("inner".to_string(), optional(inner)),
+        ]));
+        let empty = Value::Map(vec![]);
+        let holding_an_empty_object =
+            Value::Map(vec![(Value::Text("inner".to_string()), empty.clone())]);
+
+        let read = |stored: &[u8], budget: DecodedValueBudget| {
+            let mut budget = budget;
+            meta.read_optionally_from_with_budget(
+                &mut BufReader::new(stored),
+                false,
+                Some(&mut budget),
+            )
+            .expect("the stored property reads")
+            .0
+        };
+        let plain = DecodedValueBudget::for_encoded_bytes(64);
+        let keeping = plain.keeping_objects_without_members();
+
+        for object in [empty, holding_an_empty_object] {
+            // Stored as a present optional property: the marker, then the object
+            let mut stored = vec![1];
+            stored.extend(
+                meta.encode_value_ref_with_size(&object, false)
+                    .expect("the object encodes"),
+            );
+            assert_eq!(read(&stored, plain), None, "{object:?}");
+            assert_eq!(read(&stored, keeping), Some(object));
+        }
+
+        // An absent property is absent either way
+        assert_eq!(read(&[0], plain), None);
+        assert_eq!(read(&[0], keeping), None);
     }
 
     #[test]

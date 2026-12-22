@@ -97,6 +97,29 @@ pub fn state_id_hash(header: &Header) -> Result<[u8; 32], BlockProofError> {
         })
 }
 
+/// The hash a precommit vote names a block by (`CanonicalVote.block_id`), which is what a
+/// state proof carries as `Proof.block_id_hash`: the SHA-256 of the block hash with the part
+/// set total and hash, as Tenderdash's length-prefixed `CanonicalBlockID`. The state id is
+/// not part of it: a vote names that next to it.
+///
+/// A block id without a hash, a part set hash and a state id is the one before the first
+/// block, which Tenderdash hashes as nothing.
+pub fn block_id_hash(block_id: &BlockId) -> Result<[u8; 32], BlockProofError> {
+    HashedBlockId {
+        hash: block_id.hash.clone(),
+        part_set_header: Some(PartSetHeader {
+            total: block_id.part_set_total,
+            hash: block_id.part_set_hash.clone(),
+        }),
+        state_id: block_id.state_id.clone(),
+    }
+    // A block id is hashed the same way whatever the chain, height and round
+    .calculate_msg_hash("", 0, 0)
+    .ok()
+    .and_then(|hash| <[u8; 32]>::try_from(hash).ok())
+    .ok_or(BlockProofError::BlockIdNotHashed)
+}
+
 /// Check that `header` is the one behind `block_id`: that it hashes to the block hash and
 /// to the state id, the two values of a block id a quorum's signature covers.
 pub fn check_header(header: &Header, block_id: &BlockId) -> Result<(), BlockProofError> {
@@ -255,6 +278,61 @@ mod tests {
         assert_eq!(
             state_id_hash(&header),
             Err(BlockProofError::TimeOutOfRange { height: 3 })
+        );
+    }
+
+    /// Built here by hand from Tenderdash's definition, so the function is checked against
+    /// that definition and not against the library it calls.
+    #[test]
+    fn should_hash_a_block_id_as_a_vote_names_it() {
+        let block_id = BlockId {
+            hash: vec![0xaa; 32],
+            part_set_total: 2,
+            part_set_hash: vec![0xbb; 32],
+            state_id: vec![0xcc; 32],
+        };
+        // CanonicalBlockID { hash = 1, part_set_header = 2 { total = 1, hash = 2 } }
+        let mut part_set = vec![0x08, 2, 0x12, 32];
+        part_set.extend([0xbb; 32]);
+        let mut canonical = vec![0x0a, 32];
+        canonical.extend([0xaa; 32]);
+        canonical.extend([0x12, part_set.len() as u8]);
+        canonical.extend(part_set);
+        let mut length_prefixed = vec![canonical.len() as u8];
+        length_prefixed.extend(canonical);
+
+        assert_eq!(
+            block_id_hash(&block_id).unwrap().as_slice(),
+            Sha256::digest(&length_prefixed).as_slice()
+        );
+    }
+
+    #[test]
+    fn should_hash_a_block_id_by_its_hash_and_part_set_and_not_by_its_state_id() {
+        let block_id = block_id_of(&tenderdash_header());
+        let hash = block_id_hash(&block_id).unwrap();
+        type Change = (&'static str, fn(&mut BlockId));
+        let changes: [Change; 3] = [
+            ("hash", |block_id| block_id.hash[0] ^= 1),
+            ("part_set_total", |block_id| block_id.part_set_total += 1),
+            ("part_set_hash", |block_id| block_id.part_set_hash[0] ^= 1),
+        ];
+        for (field, change) in changes {
+            let mut other = block_id.clone();
+            change(&mut other);
+            assert_ne!(block_id_hash(&other).unwrap(), hash, "{field}");
+        }
+
+        let mut other = block_id;
+        other.state_id[0] ^= 1;
+        assert_eq!(block_id_hash(&other).unwrap(), hash);
+    }
+
+    #[test]
+    fn should_hash_the_block_id_before_the_first_block_as_nothing() {
+        assert_eq!(
+            block_id_hash(&BlockId::default()).unwrap().as_slice(),
+            Sha256::digest([]).as_slice()
         );
     }
 

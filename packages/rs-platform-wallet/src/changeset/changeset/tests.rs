@@ -271,6 +271,8 @@ fn asset_lock_merge_never_regresses_consumed() {
     let entry_with = |status: AssetLockStatus| AssetLockEntry {
         operation_id: None,
         shielded_recipient: None,
+        identity_recipient: None,
+        minimum_recipient_credits: None,
         out_point: outpoint,
         transaction: fixtures::transaction(3, vec![], vec![]),
         account_index: 0,
@@ -331,12 +333,14 @@ fn asset_lock_merge_never_regresses_consumed() {
 
     let recipient = [0x71u8; SHIELDED_RECIPIENT_SIZE];
     let mut recorded = cs_with(AssetLockStatus::Broadcast);
-    recorded
-        .asset_locks
-        .get_mut(&outpoint)
-        .unwrap()
-        .shielded_recipient = Some(recipient);
+    let lock = recorded.asset_locks.get_mut(&outpoint).unwrap();
+    lock.shielded_recipient = Some(recipient);
+    lock.minimum_recipient_credits = Some(55_972_000);
     recorded.merge(cs_with(AssetLockStatus::RecoveredFromChain));
+    assert_eq!(
+        recorded.asset_locks[&outpoint].minimum_recipient_credits,
+        Some(55_972_000)
+    );
     assert_eq!(
         recorded.asset_locks[&outpoint].shielded_recipient,
         Some(recipient)
@@ -351,6 +355,34 @@ fn asset_lock_merge_never_regresses_consumed() {
         .get_mut(&outpoint)
         .unwrap()
         .shielded_recipient = Some([0x72; SHIELDED_RECIPIENT_SIZE]);
+    let expected = recorded.clone();
+    recorded.merge(redirected);
+    assert_eq!(recorded.asset_locks, expected.asset_locks);
+
+    // The recorded identity recipient of an unbound top-up behaves the
+    // same: kept through a snapshot without one, a conflicting one vetoed.
+    let identity = Identifier::from([0x73u8; 32]);
+    let mut recorded = cs_with(AssetLockStatus::Broadcast);
+    recorded
+        .asset_locks
+        .get_mut(&outpoint)
+        .unwrap()
+        .identity_recipient = Some(identity);
+    recorded.merge(cs_with(AssetLockStatus::RecoveredFromChain));
+    assert_eq!(
+        recorded.asset_locks[&outpoint].identity_recipient,
+        Some(identity)
+    );
+    assert_eq!(
+        recorded.asset_locks[&outpoint].status,
+        AssetLockStatus::RecoveredFromChain
+    );
+    let mut redirected = cs_with(AssetLockStatus::ChainLocked);
+    redirected
+        .asset_locks
+        .get_mut(&outpoint)
+        .unwrap()
+        .identity_recipient = Some(Identifier::from([0x74u8; 32]));
     let expected = recorded.clone();
     recorded.merge(redirected);
     assert_eq!(recorded.asset_locks, expected.asset_locks);
@@ -889,6 +921,8 @@ fn test_take_non_empty_changeset() {
                     AssetLockEntry {
                         operation_id: None,
                         shielded_recipient: None,
+                        identity_recipient: None,
+                        minimum_recipient_credits: None,
                         out_point: OutPoint::default(),
                         transaction: fixtures::transaction(3, vec![], vec![]),
                         account_index: 0,
@@ -1122,4 +1156,33 @@ fn merge_highest_used_is_monotonic_max_per_slot() {
     let merged = cs.account_highest_used[&acct];
     assert_eq!(merged.external, Some(5));
     assert_eq!(merged.internal, Some(1));
+}
+
+#[test]
+fn should_keep_the_later_balance_of_each_account_on_merge() {
+    use key_wallet::WalletCoreBalance;
+
+    let bip44 = bip44_account_0();
+    let contact = contact_account(2);
+    let mut cs = CoreChangeSet {
+        account_balances: BTreeMap::from([
+            (bip44, WalletCoreBalance::new(5, 1, 0, 0)),
+            (contact, WalletCoreBalance::new(7, 0, 0, 0)),
+        ]),
+        ..CoreChangeSet::default()
+    };
+    assert!(!cs.is_empty());
+
+    cs.merge(CoreChangeSet {
+        account_balances: BTreeMap::from([(bip44, WalletCoreBalance::new(3, 0, 0, 2))]),
+        ..CoreChangeSet::default()
+    });
+
+    assert_eq!(
+        cs.account_balances,
+        BTreeMap::from([
+            (bip44, WalletCoreBalance::new(3, 0, 0, 2)),
+            (contact, WalletCoreBalance::new(7, 0, 0, 0)),
+        ])
+    );
 }

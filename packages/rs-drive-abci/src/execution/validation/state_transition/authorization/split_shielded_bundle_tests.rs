@@ -1,5 +1,7 @@
 use super::shielded_bundle::take_out_shielded_bundle_witnesses;
 use super::tests::WitnessOmitted;
+use crate::execution::check_tx::CheckTxLevel::{FirstTimeCheck, Recheck};
+use super::split_authorization_tests::check_tx::{check, unpaid};
 use super::{
     ExecutionInput, ShieldedBundleAuthorization, SplitAuthorizationOutcome,
     SplitShieldedBundleAuthorization, StateTransitionAuthorization, TransitionForm,
@@ -8,9 +10,10 @@ use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::validation::state_transition::processor::v1::{
     execute_state_transition, tests::{platform, state_at},
 };
+use crate::execution::validation::state_transition::shielded_common::SignedBundles;
 use crate::execution::validation::state_transition::shielded_common::ShieldedBundleVerificationFailure::{ProofInvalid, SignatureInvalid};
 use crate::execution::validation::state_transition::test_helpers::{
-    create_output_address_for, get_proving_key, insert_anchor_into_state,
+    create_output_address_for, get_proving_key, insert_anchor_into_state, insert_nullifier_into_state,
     insert_dummy_encrypted_notes, set_pool_total_balance, test_orchard_recipient, TestOrchardProver,
 };
 use crate::execution::validation::state_transition::tests::{setup_identity, setup_add_key_to_identity};
@@ -40,7 +43,7 @@ use dpp::shielded::builder::{
     build_split_token_unshield_with_shielded_fee_transition, build_split_unshield_transition,
     serialize_authorized_bundle, ShieldedFeePayer, SpendableNote, TokenPoolSpender,
 };
-use dpp::shielded::{compute_platform_sighash, identity_create_from_shielded_extra_sighash_data, split_bundle_sighash};
+use dpp::shielded::{compute_minimum_shielded_fee, compute_shielded_verification_fee, compute_platform_sighash, identity_create_from_shielded_extra_sighash_data, split_bundle_sighash};
 use dpp::tokens::calculate_token_id;
 use dpp::state_transition::identity_create_from_shielded_pool_transition::{
     derive_identity_id_from_actions, v0::IdentityCreateFromShieldedPoolTransitionV0,
@@ -51,7 +54,7 @@ use dpp::state_transition::public_key_in_creation::accessors::{
 };
 use dpp::state_transition::shielded_transfer_transition::{v0::ShieldedTransferTransitionV0, ShieldedTransferTransition};
 use dpp::state_transition::split_form::{
-    split_signed_part, DecodedStateTransition, RawStateTransition, SplitStateTransition, SplitStateTransitionV0,
+    slot_message, split_signed_part, DecodedStateTransition, RawStateTransition, SplitStateTransition, SplitStateTransitionV0,
 };
 use dpp::state_transition::token_purchase_from_shielded_pool_transition::TokenPurchaseFromShieldedPoolTransition;
 use dpp::state_transition::token_shielded_transfer_with_shielded_fee_transition::TokenShieldedTransferWithShieldedFeeTransition;
@@ -106,7 +109,7 @@ fn input(split: &SplitStateTransitionV0) -> ExecutionInput {
 }
 
 fn authorize(split: &SplitStateTransitionV0) -> SplitAuthorizationOutcome {
-    SplitShieldedBundleAuthorization(split)
+    SplitShieldedBundleAuthorization::new(split, VERSION)
         .authorize_detailed(input(split).state_transition(), VERSION)
         .unwrap()
 }
@@ -120,7 +123,7 @@ fn assert_pair(raw: &RawStateTransition) {
     let executed = input(&complete);
     assert_eq!(executed.form(), TransitionForm::Split);
     assert_eq!(executed, input(&pruned));
-    let legacy = ExecutionInput::from_legacy_form(&complete.transition, VERSION).unwrap();
+    let legacy = ExecutionInput::from_legacy_form(&complete.transition, 0, VERSION).unwrap();
     assert_eq!(legacy.form(), TransitionForm::Legacy);
     assert_eq!(legacy.state_transition(), executed.state_transition());
     assert_eq!(
@@ -150,7 +153,7 @@ fn assert_pair(raw: &RawStateTransition) {
         stripped.name(),
         structure.errors
     );
-    assert!(SplitShieldedBundleAuthorization(&complete)
+    assert!(SplitShieldedBundleAuthorization::new(&complete, VERSION)
         .authorize_shielded_bundles(executed.state_transition(), VERSION)
         .unwrap()
         .is_valid());
@@ -159,7 +162,7 @@ fn assert_pair(raw: &RawStateTransition) {
         SplitAuthorizationOutcome::InvalidBundle(SignatureInvalid)
     );
     assert_matches!(
-        SplitShieldedBundleAuthorization(&pruned)
+        SplitShieldedBundleAuthorization::new(&pruned, VERSION)
             .authorize_shielded_bundles(executed.state_transition(), VERSION)
             .unwrap()
             .errors
@@ -170,7 +173,9 @@ fn assert_pair(raw: &RawStateTransition) {
     );
 }
 
-static TRANSFER: LazyLock<RawStateTransition> = LazyLock::new(|| {
+static TRANSFER: LazyLock<RawStateTransition> = LazyLock::new(|| transfer(VERSION));
+
+fn transfer(version: &PlatformVersion) -> RawStateTransition {
     let sk = SpendingKey::from_bytes([42; 32]).unwrap();
     let (note, anchor) = spend(VALUE);
     let address = test_orchard_recipient();
@@ -184,11 +189,11 @@ static TRANSFER: LazyLock<RawStateTransition> = LazyLock::new(|| {
         anchor,
         &TestOrchardProver,
         [1; 36],
-        VERSION,
+        version,
     )
     .unwrap()
     .0
-});
+}
 
 #[test]
 fn should_authorize_split_spends_and_reconstruct_the_same_input_after_pruning() {
@@ -511,9 +516,17 @@ static CREATIONS: LazyLock<Creations> = LazyLock::new(|| {
         let signed = sign(split_bundle_sighash(&message, 0));
         create.actions = signed.actions;
         create.binding_signature = signed.binding_signature;
-        create.public_keys[0].set_signature(ml_dsa_65::sign(&message, &seed).unwrap().into());
-        create.public_keys[1]
-            .set_signature(signer::sign(&message, &secret).unwrap().to_vec().into());
+        create.public_keys[0].set_signature(
+            ml_dsa_65::sign(&slot_message(&message, 0).unwrap(), &seed)
+                .unwrap()
+                .into(),
+        );
+        create.public_keys[1].set_signature(
+            signer::sign(&slot_message(&message, 1).unwrap(), &secret)
+                .unwrap()
+                .to_vec()
+                .into(),
+        );
         pair(&IdentityCreateFromShieldedPoolTransition::V0(create.clone()).into())
     });
     Creations { split, legacy }
@@ -615,6 +628,7 @@ struct Applied {
     estimated: Option<FeeResult>,
     charged: FeeResult,
     result: String,
+    credited: u64,
     root: [u8; 32],
 }
 
@@ -622,10 +636,11 @@ fn apply(
     input: &ExecutionInput,
     authorization: &dyn StateTransitionAuthorization,
     duplicate: bool,
+    version: &PlatformVersion,
 ) -> Applied {
     let platform = funded_platform(duplicate);
     let initial = root(&platform);
-    let state = state_at(&platform, VERSION.protocol_version);
+    let state = state_at(&platform, version.protocol_version);
     let platform_ref = PlatformRef {
         drive: &platform.drive,
         state: &state,
@@ -640,7 +655,7 @@ fn apply(
         input,
         authorization,
         Some(&tx),
-        VERSION,
+        version,
     )
     .unwrap();
     let event = validation
@@ -654,9 +669,10 @@ fn apply(
             fees_to_add_to_pool,
             added_to_balance_outputs,
             chargeable_failure,
+            archive_fee,
         } => {
             assert_eq!(*chargeable_failure, duplicate);
-            format!("{operations:?} {fees_to_add_to_pool:?} {added_to_balance_outputs:?} {chargeable_failure:?}")
+            format!("{archive_fee} {operations:?} {fees_to_add_to_pool:?} {added_to_balance_outputs:?} {chargeable_failure:?}")
         }
         ExecutionEvent::PaidFromShieldedPoolToNewIdentity {
             identity,
@@ -664,15 +680,20 @@ fn apply(
             execution_operations,
             denomination,
             additional_fixed_fee_cost,
+            archive_fee,
         } => {
             assert!(!duplicate);
-            format!("{identity:?} {operations:?} {execution_operations:?} {denomination:?} {additional_fixed_fee_cost:?}")
+            assert_eq!(
+                *additional_fixed_fee_cost,
+                Some(compute_shielded_verification_fee(2, version).unwrap())
+            );
+            format!("{archive_fee} {identity:?} {operations:?} {execution_operations:?} {denomination:?} {additional_fixed_fee_cost:?}")
         }
         _ => panic!("unexpected event"),
     };
     let result = platform
         .platform
-        .execute_event(event, validation.errors, &block, &tx, None, &mut 0, VERSION)
+        .execute_event(event, validation.errors, &block, &tx, None, &mut 0, version)
         .unwrap();
     let summary = format!("{result:?}");
     let (estimated, charged) = match result {
@@ -699,7 +720,41 @@ fn apply(
         .unwrap();
     let root = root(&platform);
     assert_ne!(initial, root);
+    let credited = match input.state_transition() {
+        StateTransition::IdentityCreateFromShieldedPool(
+            IdentityCreateFromShieldedPoolTransition::V0(create),
+        ) => {
+            let balance = platform
+                .drive
+                .fetch_identity_balance(create.identity_id.to_buffer(), None, version)
+                .unwrap();
+            if duplicate {
+                assert_eq!(balance, None);
+                platform
+                    .drive
+                    .fetch_balance_and_nonce(
+                        &create.send_to_address_on_creation_failure,
+                        None,
+                        version,
+                    )
+                    .unwrap()
+                    .unwrap_or_default()
+                    .1
+            } else {
+                balance.unwrap()
+            }
+        }
+        StateTransition::ShieldedTransfer(_) => {
+            assert_eq!(
+                charged.processing_fee + charged.storage_fee,
+                compute_minimum_shielded_fee(2, version).unwrap()
+            );
+            0
+        }
+        _ => panic!("unexpected transition"),
+    };
     Applied {
+        credited,
         event: description,
         estimated,
         charged,
@@ -709,9 +764,88 @@ fn apply(
 }
 
 #[test]
+fn should_check_tx_recheck_evicted_pool_spend_without_proof_capacity() {
+    let platform = funded_platform(false);
+    assert_eq!(check(&platform, &TRANSFER, FirstTimeCheck, VERSION).code, 0);
+    let verifier = &platform.check_tx_proof_verifier;
+    verifier.evict_split_admission(TRANSFER.id(), VERSION.protocol_version);
+    let _capacity = verifier.try_acquire(usize::MAX).unwrap();
+    let before = SignedBundles::verification_counts();
+    assert!(before.0 > 0 && before.1 > 0);
+    assert_eq!(check(&platform, &TRANSFER, Recheck, VERSION).code, 0);
+    assert!(verifier
+        .admitted_keys(TRANSFER.id(), VERSION.protocol_version)
+        .is_none());
+    assert_eq!(SignedBundles::verification_counts(), before);
+}
+
+#[test]
+fn should_check_tx_standalone_bundles_once_and_still_refuse_consumed_nullifiers() {
+    let empty = platform();
+    let capacity = empty
+        .check_tx_proof_verifier
+        .try_acquire(usize::MAX)
+        .unwrap();
+    // Missing pool state must refuse the spend before it needs a proof permit.
+    unpaid(check(&empty, &TRANSFER, FirstTimeCheck, VERSION));
+    drop(capacity);
+    for raw in [&*TRANSFER, &CREATIONS.split[0]] {
+        let platform = funded_platform(false);
+        if raw == &CREATIONS.split[0] {
+            let bad_pop = corrupt_creation(raw, change_recovery_header);
+            for level in [FirstTimeCheck, Recheck] {
+                unpaid(check(&platform, &pair(&bad_pop.transition), level, VERSION));
+            }
+            let failed_proof = check(&platform, &CREATIONS.split[1], FirstTimeCheck, VERSION);
+            assert_eq!(failed_proof.code, 40902);
+            unpaid(failed_proof);
+        }
+        let mut changed = raw.clone();
+        let witness = changed.witness.as_mut().unwrap();
+        *witness.last_mut().unwrap() ^= 1;
+        changed.transaction[2..34].copy_from_slice(&hash_single(witness));
+        let refusal = check(&platform, &changed, FirstTimeCheck, VERSION);
+        assert_eq!(refusal.code, 40902);
+        unpaid(refusal);
+        assert_eq!(check(&platform, raw, FirstTimeCheck, VERSION).code, 0);
+        let _capacity = platform
+            .check_tx_proof_verifier
+            .try_acquire(usize::MAX)
+            .unwrap();
+        assert_eq!(check(&platform, raw, Recheck, VERSION).code, 0);
+        let nullifier = match decode(raw).transition {
+            StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(t)) => {
+                t.actions[0].nullifier
+            }
+            StateTransition::IdentityCreateFromShieldedPool(
+                IdentityCreateFromShieldedPoolTransition::V0(t),
+            ) => t.actions[0].nullifier,
+            _ => panic!("expected a credit pool spend"),
+        };
+        insert_nullifier_into_state(&platform, &nullifier);
+        unpaid(check(&platform, raw, Recheck, VERSION));
+    }
+}
+
+#[test]
 fn should_commit_identical_events_fees_and_state_with_or_without_the_witness() {
+    let legacy = &CREATIONS.legacy;
+    let StateTransition::IdentityCreateFromShieldedPool(
+        IdentityCreateFromShieldedPoolTransition::V0(create),
+    ) = legacy
+    else {
+        panic!("expected an identity create")
+    };
+    let denomination = create.denomination;
+    let len = legacy.serialize_to_bytes().unwrap().len() as u64;
+    let legacy_input = ExecutionInput::from_legacy_form(legacy, len, VERSION).unwrap();
+    let version = VERSION;
+    let charged = apply(&legacy_input, legacy, true, version).charged;
+    assert!(charged.total_base_fee() < denomination);
+    let penalty = charged.storage_fee + charged.processing_fee;
+    let spend = &*TRANSFER;
     for (raw, duplicate) in [
-        (&*TRANSFER, false),
+        (spend, false),
         (&CREATIONS.split[0], false),
         (&CREATIONS.split[0], true),
     ] {
@@ -720,19 +854,42 @@ fn should_commit_identical_events_fees_and_state_with_or_without_the_witness() {
             transaction: raw.transaction.clone(),
             witness: None,
         });
+        let full = ExecutionInput::from_split_form(&complete, version).unwrap();
+        let replay = ExecutionInput::from_split_form(&pruned, version).unwrap();
+        assert_eq!(full, replay);
         let applied = apply(
-            &input(&complete),
-            &SplitShieldedBundleAuthorization(&complete),
+            &full,
+            &SplitShieldedBundleAuthorization::new(&complete, version),
             duplicate,
+            version,
         );
-        assert_eq!(applied, apply(&input(&pruned), &WitnessOmitted, duplicate));
-        if matches!(
-            complete.transition,
-            StateTransition::IdentityCreateFromShieldedPool(_)
-        ) {
-            let legacy = &CREATIONS.legacy;
-            let legacy_input = ExecutionInput::from_legacy_form(legacy, VERSION).unwrap();
-            assert_eq!(applied, apply(&legacy_input, legacy, duplicate));
+        assert_eq!(applied, apply(&replay, &WitnessOmitted, duplicate, version));
+        let split_archive =
+            6_750 * raw.transaction.len() as u64 + 844 * raw.witness.as_ref().unwrap().len() as u64;
+        assert_eq!(applied.charged.archive_fee, split_archive);
+        if matches!(complete.transition, StateTransition::ShieldedTransfer(_)) {
+            continue;
+        }
+        let original = apply(&legacy_input, legacy, duplicate, version);
+        let legacy_archive = 6_750 * len;
+        assert_eq!(original.charged.archive_fee, legacy_archive);
+        assert!(legacy_archive > split_archive);
+        for (outcome, archive) in [(&original, legacy_archive), (&applied, split_archive)] {
+            let expected_fee = if duplicate {
+                (penalty + archive).min(denomination)
+            } else {
+                outcome.charged.storage_fee + outcome.charged.processing_fee + archive
+            };
+            assert_eq!(outcome.charged.total_base_fee(), expected_fee);
+            assert_eq!(outcome.credited, denomination - expected_fee);
+        }
+        if !duplicate {
+            let delta = legacy_archive - split_archive;
+            assert_eq!(
+                original.charged.total_base_fee() - applied.charged.total_base_fee(),
+                delta
+            );
+            assert_eq!(applied.credited - original.credited, delta);
         }
     }
 }
@@ -761,7 +918,7 @@ fn should_refuse_invalid_witnesses_unpaid_before_the_duplicate_key_fallback() {
             &platform_ref,
             &BlockInfo::default(),
             &input(&split),
-            &SplitShieldedBundleAuthorization(&split),
+            &SplitShieldedBundleAuthorization::new(&split, VERSION),
             None,
             VERSION,
         )
@@ -826,7 +983,7 @@ fn should_refuse_another_input_or_an_uncommitted_or_misshapen_proof() {
     };
     st.value_balance += 1;
     assert_matches!(
-        SplitShieldedBundleAuthorization(&split)
+        SplitShieldedBundleAuthorization::new(&split, VERSION)
             .authorize_detailed(&other, VERSION)
             .unwrap(),
         SplitAuthorizationOutcome::InvalidBundle(SignatureInvalid)
@@ -881,7 +1038,7 @@ fn should_refuse_a_legacy_signature_under_the_split_sighash() {
         VERSION,
     )
     .unwrap();
-    let execution = ExecutionInput::from_legacy_form(&legacy, VERSION).unwrap();
+    let execution = ExecutionInput::from_legacy_form(&legacy, 0, VERSION).unwrap();
     assert!(legacy
         .authorize_shielded_bundles(execution.state_transition(), VERSION)
         .unwrap()

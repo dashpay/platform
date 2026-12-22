@@ -91,7 +91,10 @@ use dpp::consensus::state::document::private_document_bucket_not_found_error::Pr
 use dpp::consensus::state::document::document_action_not_permitted_error::DocumentActionNotPermittedError;
 use dpp::consensus::state::document::private_document_entry_size_mismatch_error::PrivateDocumentEntrySizeMismatchError;
 use dpp::consensus::basic::document::{
-    DuplicatePrivateDocumentEntryError, InvalidPrivateDocumentEntryCountError,
+    BatchDocumentEraseError, BatchMintMissingRecipientError, MultipleBatchShieldedBundlesError,
+    NonIncreasingBatchNonceError,
+    DuplicatePrivateDocumentEntryError, DuplicatePrivateDocumentTargetError,
+    InvalidPrivateDocumentEntryCountError, InvalidPrivateDocumentTargetCountError,
     InvalidPrivateDocumentEntrySizeError,
 };
 use dpp::consensus::state::document::document_delete_constraint_violated_error::DocumentDeleteConstraintViolatedError;
@@ -153,6 +156,7 @@ use dpp::consensus::basic::identity::{
     IdentityPublicKeyLimitsNotAllowedError,
     IdentityPublicKeyLimitsNotAllowedInShieldedIdentityCreationError,
     IdentityPublicKeyTypeNotAllowedForPurposeError, InvalidIdentityPublicKeyBudgetError,
+    TemporaryIdentityPublicKeyBudgetError,
 };
 use dpp::consensus::signature::{
     BasicECDSAP384Error, BasicMLDSA44Error, BasicMLDSAECDSAP384Error, BasicMLDSAError,
@@ -183,6 +187,7 @@ use dpp::consensus::state::document::referenced_document_property_agreement_inva
 use dpp::consensus::state::document::referenced_document_property_mismatch_error::ReferencedDocumentPropertyMismatchError;
 use dpp::consensus::state::document::document_immutable_property_changed_error::DocumentImmutablePropertyChangedError;
 use dpp::consensus::state::identity::gas_sponsor_insufficient_balance_error::GasSponsorInsufficientBalanceError;
+use dpp::consensus::state::identity::temporary_identity_public_key_limit_exceeded_error::TemporaryIdentityPublicKeyLimitExceededError;
 use dpp::consensus::state::document::document_action_fee_agreement_mismatch_error::DocumentActionFeeAgreementMismatchError;
 use dpp::consensus::state::document::document_action_fee_moderators_share_mismatch_error::DocumentActionFeeModeratorsShareMismatchError;
 use dpp::consensus::state::document::document_expired_error::DocumentExpiredError;
@@ -674,6 +679,9 @@ pub fn from_state_error(state_error: &StateError) -> JsValue {
         }
         StateError::GasSponsorInsufficientBalanceError(e) => {
             generic_consensus_error!(GasSponsorInsufficientBalanceError, e).into()
+        }
+        StateError::TemporaryIdentityPublicKeyLimitExceededError(e) => {
+            generic_consensus_error!(TemporaryIdentityPublicKeyLimitExceededError, e).into()
         }
         StateError::ContractModerationNotEnabledError(e) => {
             generic_consensus_error!(ContractModerationNotEnabledError, e).into()
@@ -1545,6 +1553,27 @@ fn from_basic_error(basic_error: &BasicError) -> JsValue {
         }
         BasicError::ClassicalIdentityPublicKeyNotAllowedError(e) => {
             generic_consensus_error!(ClassicalIdentityPublicKeyNotAllowedError, e).into()
+        }
+        BasicError::TemporaryIdentityPublicKeyBudgetError(e) => {
+            generic_consensus_error!(TemporaryIdentityPublicKeyBudgetError, e).into()
+        }
+        BasicError::InvalidPrivateDocumentTargetCountError(e) => {
+            generic_consensus_error!(InvalidPrivateDocumentTargetCountError, e).into()
+        }
+        BasicError::DuplicatePrivateDocumentTargetError(e) => {
+            generic_consensus_error!(DuplicatePrivateDocumentTargetError, e).into()
+        }
+        BasicError::NonIncreasingBatchNonceError(e) => {
+            generic_consensus_error!(NonIncreasingBatchNonceError, e, item_index -> u16).into()
+        }
+        BasicError::MultipleBatchShieldedBundlesError(e) => {
+            generic_consensus_error!(MultipleBatchShieldedBundlesError, e, item_index -> u16).into()
+        }
+        BasicError::BatchDocumentEraseError(e) => {
+            generic_consensus_error!(BatchDocumentEraseError, e, item_index -> u16).into()
+        }
+        BasicError::BatchMintMissingRecipientError(e) => {
+            generic_consensus_error!(BatchMintMissingRecipientError, e, item_index -> u16).into()
         }
     }
 }

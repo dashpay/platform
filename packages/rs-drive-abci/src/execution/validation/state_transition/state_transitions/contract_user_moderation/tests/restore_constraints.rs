@@ -494,7 +494,9 @@ async fn should_preserve_the_rule_free_restore_fee_and_document() {
     // contracts tree the restore's path crosses. From protocol version 16 the contract is
     // stored as its typed definitions alone (format version 3), with no schema and no compiled
     // document type: far fewer bytes to read.
-    run_rule_free_restore_at(PlatformVersion::latest(), 1_411_120).await;
+    // From protocol version 16 an identity signature also pays for hashing the
+    // transition's signable bytes (+10_100 in fees).
+    run_rule_free_restore_at(PlatformVersion::latest(), 1_421_220).await;
 }
 
 /// PROTOCOL_VERSION_15: the genesis contracts tree without the key exchange contract. Pinned
@@ -525,6 +527,11 @@ async fn run_rule_free_restore_at(platform_version: &PlatformVersion, processing
         fee_result,
         FeeResult {
             storage_fee: 9_612_000,
+            archive_fee: if platform_version.protocol_version >= 16 {
+                1_478_250
+            } else {
+                0
+            },
             processing_fee,
             ..Default::default()
         }

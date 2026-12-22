@@ -223,9 +223,9 @@ pub fn apply_secure_permissions(path: &Path) -> Result<(), WalletStorageError> {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{
-        chmod_dir_no_follow, chmod_no_follow, create_owner_only_dirs, restrict_created_dir,
-    };
+    #[cfg(target_os = "linux")]
+    use super::chmod_dir_no_follow;
+    use super::{chmod_no_follow, create_owner_only_dirs, restrict_created_dir};
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 

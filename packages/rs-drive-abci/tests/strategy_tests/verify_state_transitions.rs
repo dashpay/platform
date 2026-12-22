@@ -11,6 +11,7 @@ use dpp::asset_lock::reduced_asset_lock_value::AssetLockValueGettersV0;
 use dpp::document::property_names::PRICE;
 use dpp::state_transition::proof_result::{StateTransitionProofResult};
 use dpp::state_transition::{StateTransition };
+use dpp::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
 use dpp::state_transition::StateTransitionType;
 use dpp::state_transition::StateTransitionWitnessSigned;
 use dpp::state_transition::address_funding_from_asset_lock_transition::accessors::AddressFundingFromAssetLockTransitionAccessorsV0;
@@ -266,6 +267,10 @@ pub(crate) fn verify_state_transitions_were_or_were_not_executed(
     // carries the owner's balance; its own part is then one subset of it.
     let proof_carries_owner_balance =
         platform_version.drive.methods.prove.prove_state_transition >= 1;
+    // From prover version 2 the proof of a transition that creates or updates an identity
+    // names the keys the transition names, in place of every key the identity holds.
+    let proof_names_identity_keys =
+        platform_version.drive.methods.prove.prove_state_transition >= 2;
     let state = abci_app.platform.state.load();
     let platform = PlatformRef {
         drive: &abci_app.platform.drive,
@@ -279,6 +284,20 @@ pub(crate) fn verify_state_transitions_were_or_were_not_executed(
         .iter()
         .enumerate()
         .map(|(num, (state_transition, result))| {
+            // Rebuilding a shield action against committed state would reject its
+            // own spent nullifiers. Check those writes directly and query the proof below.
+            if let StateTransition::ShieldFromAssetLock(ShieldFromAssetLockTransition::V1(shield)) =
+                state_transition
+            {
+                assert_eq!(result.code, 0);
+                for action in &shield.actions {
+                    assert!(platform
+                        .drive
+                        .has_nullifier(&action.nullifier, None, &mut vec![], platform_version,)
+                        .expect("read shield nullifier"));
+                }
+                return (state_transition.clone(), None, true);
+            }
             // if let StateTransition::DocumentsBatch(batch) = state_transition {
             //     let _first = batch.document_transitions().first().unwrap();
             //
@@ -823,13 +842,41 @@ pub(crate) fn verify_state_transitions_were_or_were_not_executed(
                 }
                 StateTransitionAction::IdentityCreateAction(identity_create_transition) => {
                     // we expect to get an identity that matches the state transition
-                    let (root_hash, identity) = Drive::verify_full_identity_by_identity_id(
-                        &response_proof.grovedb_proof,
-                        false,
-                        identity_create_transition.identity_id().into_buffer(),
-                        platform_version,
-                    )
-                    .expect("expected to verify full identity");
+                    let (root_hash, identity) = if proof_names_identity_keys {
+                        let (root_hash, identity) = Drive::verify_identity_keys_by_identity_id(
+                            &response_proof.grovedb_proof,
+                            IdentityKeysRequest::new_specific_keys_query_without_limit(
+                                &identity_create_transition.identity_id().into_buffer(),
+                                identity_create_transition
+                                    .public_keys()
+                                    .iter()
+                                    .map(|key| key.id())
+                                    .collect(),
+                            ),
+                            true,
+                            true,
+                            false,
+                            platform_version,
+                        )
+                        .expect("expected to verify the identity's named keys");
+                        // an identity that is not there has no balance
+                        (
+                            root_hash,
+                            identity.filter(|identity| identity.balance.is_some()),
+                        )
+                    } else {
+                        let (root_hash, identity) = Drive::verify_full_identity_by_identity_id(
+                            &response_proof.grovedb_proof,
+                            false,
+                            identity_create_transition.identity_id().into_buffer(),
+                            platform_version,
+                        )
+                        .expect("expected to verify full identity");
+                        (
+                            root_hash,
+                            identity.map(|identity| identity.into_partial_identity_info()),
+                        )
+                    };
                     assert_eq!(
                         &root_hash,
                         expected_root_hash,
@@ -839,9 +886,7 @@ pub(crate) fn verify_state_transitions_were_or_were_not_executed(
                     if *was_executed {
                         // other state transitions might have happened in the same block the identity
                         // was created
-                        let proved_identity = identity
-                            .expect("expected an identity")
-                            .into_partial_identity_info_no_balance();
+                        let proved_identity = identity.expect("expected an identity");
                         assert_eq!(proved_identity.id, identity_create_transition.identity_id());
                     } else {
                         //there is the possibility that the state transition was not executed because it already existed,
@@ -907,15 +952,34 @@ pub(crate) fn verify_state_transitions_were_or_were_not_executed(
                 }
                 StateTransitionAction::IdentityUpdateAction(identity_update_transition) => {
                     // we expect to get an identity that matches the state transition
-                    let (root_hash, identity) = Drive::verify_identity_keys_by_identity_id(
-                        &response_proof.grovedb_proof,
+                    let key_request = if proof_names_identity_keys {
+                        // the keys the update adds and the ones it disables
+                        IdentityKeysRequest::new_specific_keys_query_without_limit(
+                            &identity_update_transition.identity_id().into_buffer(),
+                            identity_update_transition
+                                .public_keys_to_add()
+                                .iter()
+                                .map(|key| key.id())
+                                .chain(
+                                    identity_update_transition
+                                        .public_keys_to_disable()
+                                        .iter()
+                                        .copied(),
+                                )
+                                .collect(),
+                        )
+                    } else {
                         IdentityKeysRequest::new_all_keys_query(
                             &identity_update_transition.identity_id().into_buffer(),
                             None,
-                        ),
+                        )
+                    };
+                    let (root_hash, identity) = Drive::verify_identity_keys_by_identity_id(
+                        &response_proof.grovedb_proof,
+                        key_request,
                         false,
                         false,
-                        proof_carries_owner_balance,
+                        proof_carries_owner_balance || proof_names_identity_keys,
                         platform_version,
                     )
                     .expect("expected to verify identity keys");
@@ -931,12 +995,23 @@ pub(crate) fn verify_state_transitions_were_or_were_not_executed(
                         .public_keys_to_add()
                         .iter()
                         .all(|added| identity.loaded_public_keys.contains_key(&added.id()));
-                    let has_no_removed_key = !identity_update_transition
-                        .public_keys_to_disable()
-                        .iter()
-                        .any(|removed| identity.loaded_public_keys.contains_key(removed));
                     assert!(has_all_keys);
-                    assert!(has_no_removed_key);
+                    if proof_names_identity_keys {
+                        // a key the update disables is proved, with the time it was disabled at
+                        for disabled in identity_update_transition.public_keys_to_disable() {
+                            let key = identity
+                                .loaded_public_keys
+                                .get(disabled)
+                                .expect("expected the proof to hold the key the update disables");
+                            assert!(key.disabled_at().is_some());
+                        }
+                    } else {
+                        let has_no_removed_key = !identity_update_transition
+                            .public_keys_to_disable()
+                            .iter()
+                            .any(|removed| identity.loaded_public_keys.contains_key(removed));
+                        assert!(has_no_removed_key);
+                    }
                 }
                 StateTransitionAction::IdentityCreditTransferAction(
                     identity_credit_transfer_action,
@@ -1070,22 +1145,31 @@ pub(crate) fn verify_state_transitions_were_or_were_not_executed(
                                 platform.state.last_committed_block_info()
                             );
 
-                            assert!(
+                            // A proof of every key binds the create's execution; a proof of
+                            // the keys the create names (protocol version 16) shows only the
+                            // state, and those keys rather than the whole identity
+                            assert_eq!(
                                 proof_result.is_execution_proved(),
-                                "expected ExecutionProved, got {:?}",
+                                !proof_names_identity_keys,
+                                "{:?}",
                                 proof_result
                             );
 
-                            let StateTransitionProofResult::VerifiedIdentityFullWithAddressInfos(
-                                proved_identity,
-                                proof_address_infos_map,
-                            ) = proof_result.into_result()
-                            else {
-                                panic!("expected identity/address infos for identity create from addresses proof");
-                            };
+                            let (proved_identity_id, proof_address_infos_map) =
+                                match proof_result.into_result() {
+                                    StateTransitionProofResult::VerifiedIdentityFullWithAddressInfos(
+                                        proved_identity,
+                                        infos,
+                                    ) if !proof_names_identity_keys => (proved_identity.id(), infos),
+                                    StateTransitionProofResult::VerifiedCreatedIdentityWithAddressInfos(
+                                        proved_identity,
+                                        infos,
+                                    ) if proof_names_identity_keys => (proved_identity.id, infos),
+                                    other => panic!("expected identity/address infos for identity create from addresses proof, got {other:?}"),
+                                };
 
                             assert_eq!(
-                                proved_identity.id(),
+                                proved_identity_id,
                                 identity_create_from_addresses_action.identity_id(),
                                 "proof identity should match created identity"
                             );
@@ -1134,15 +1218,46 @@ pub(crate) fn verify_state_transitions_were_or_were_not_executed(
                             );
                         } else {
                             // Verify the identity still does not exist since transition was not executed
-                            let (root_hash, identity) = Drive::verify_full_identity_by_identity_id(
-                                &response_proof.grovedb_proof,
-                                false,
-                                identity_create_from_addresses_action
-                                    .identity_id()
-                                    .into_buffer(),
-                                platform_version,
-                            )
-                            .expect("expected to verify full identity");
+                            let (root_hash, identity) = if proof_names_identity_keys {
+                                let (root_hash, identity) =
+                                    Drive::verify_identity_keys_by_identity_id(
+                                        &response_proof.grovedb_proof,
+                                        IdentityKeysRequest::new_specific_keys_query_without_limit(
+                                            &identity_create_from_addresses_action
+                                                .identity_id()
+                                                .into_buffer(),
+                                            identity_create_from_addresses_action
+                                                .public_keys()
+                                                .iter()
+                                                .map(|key| key.id())
+                                                .collect(),
+                                        ),
+                                        true,
+                                        true,
+                                        true,
+                                        platform_version,
+                                    )
+                                    .expect("expected to verify the identity's named keys");
+                                // an identity that is not there has no balance
+                                (
+                                    root_hash,
+                                    identity
+                                        .filter(|identity| identity.balance.is_some())
+                                        .map(|identity| identity.id),
+                                )
+                            } else {
+                                let (root_hash, identity) =
+                                    Drive::verify_full_identity_by_identity_id(
+                                        &response_proof.grovedb_proof,
+                                        false,
+                                        identity_create_from_addresses_action
+                                            .identity_id()
+                                            .into_buffer(),
+                                        platform_version,
+                                    )
+                                    .expect("expected to verify full identity");
+                                (root_hash, identity.map(|identity| identity.id()))
+                            };
                             assert_eq!(
                                 &root_hash,
                                 expected_root_hash,
@@ -1406,8 +1521,8 @@ pub(crate) fn verify_state_transitions_were_or_were_not_executed(
                 | StateTransitionAction::TokenUnshieldWithShieldedFeeAction(_)
                 | StateTransitionAction::TokenPurchaseFromShieldedPoolAction(_)
                 | StateTransitionAction::PrivateDocumentCreateFromShieldedPoolAction(_) => {
-                    // The strategy harness does not generate shielded transitions (no shielded
-                    // `OperationType`), so their proof-verification roundtrip isn't exercised here.
+                    // Scheduled shielded transitions exercise settlement and sum trees.
+                    // Their proof-verification roundtrip is covered in dedicated tests.
                     // IdentityCreateFromShieldedPool's strict prove/verify is covered by the unit
                     // test in rs-drive's verify module; its credit conservation is pinned by the
                     // converter conservation unit test (no AddToSystemCredits / RHS-internal).

@@ -1,10 +1,15 @@
+use std::fmt::Display;
+
 use dash_sdk::error::ContextProviderError;
 use dash_sdk::platform::dashpay::InvitationError;
 use dash_sdk::platform::private_document_seal::PrivateDocumentSealError;
 use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus;
 use dpp::address_funds::PlatformAddress;
+use dpp::balances::credits::CREDITS_PER_DUFF;
+use dpp::consensus::basic::BasicError;
 use dpp::consensus::state::address_funds::AddressInvalidNonceError;
 use dpp::consensus::state::identity::invalid_identity_revision_error::InvalidIdentityRevisionError;
+use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::fee::Credits;
 use dpp::identifier::Identifier;
@@ -95,7 +100,11 @@ pub enum PlatformWalletError {
     #[error("No primary identity set")]
     NoPrimaryIdentity,
 
-    #[error("Invalid identity data: {0}")]
+    /// A wallet operation failed; the message says which one and why. Despite its name this is
+    /// the general failure of operations on identities, documents, contracts, names, contacts
+    /// and invitations, so it adds no prefix of its own: every message starts with its own
+    /// subject ("Failed to put document to platform: ...", "Invalid documents JSON: ...").
+    #[error("{0}")]
     InvalidIdentityData(String),
 
     /// No key of the identity can sign `transition`: none has one of `purposes`, one of
@@ -149,6 +158,22 @@ pub enum PlatformWalletError {
         rejection: Option<dash_sdk::Error>,
     },
 
+    /// Platform refused the claim because the voucher does not pay for the identity it would
+    /// create: it holds `amount_duffs` and the create needs `required_duffs`, both Platform's
+    /// figures (rounded down and up to whole duffs). Platform charges nothing for this refusal
+    /// and does not consume the voucher. An earlier attempt may already have reduced its
+    /// balance. The invitee needs a larger one. `rejection` is the refusal, kept for its consensus code.
+    #[error(
+        "the invitation holds {amount_duffs} duffs but the identity it would create needs \
+         {required_duffs} duffs"
+    )]
+    InvitationVoucherTooSmall {
+        amount_duffs: u64,
+        required_duffs: u64,
+        #[source]
+        rejection: dash_sdk::Error,
+    },
+
     /// The claim's identity lookups could not be verified yet (the trusted
     /// quorum source is not ready). Nothing was broadcast; retry once synced.
     #[error("cannot verify Platform's answer for the invitation claim yet: {0}")]
@@ -161,6 +186,23 @@ pub enum PlatformWalletError {
     /// mutation has already happened for this session; the error tells the caller (FFI → UI) to
     /// surface the failure and retry rather than reporting a success that didn't reach disk.
     Persistence(String),
+
+    /// An asset lock was built, and its outpoint handed to the caller, but its
+    /// row could not be made durable before the broadcast. The row's removal
+    /// then was, and its inputs were released: nothing was sent, nothing can
+    /// send it, and a new call is safe. Unlike [`Self::Persistence`], which
+    /// leaves the outcome of a write open, this one is settled.
+    ///
+    /// `retryable` is whether the store's failure was transient. A new call
+    /// cannot pay twice either way, but only a transient failure lets the
+    /// same call get past it; a permanent refusal (a key conflict, a backend
+    /// that cannot store the row) meets the same refusal again.
+    #[error("asset lock {out_point} was not sent and its row was removed: {reason}")]
+    AssetLockAbandonedBeforeSend {
+        out_point: dashcore::OutPoint,
+        reason: String,
+        retryable: bool,
+    },
 
     #[error("Contact request not found: {0}")]
     ContactRequestNotFound(Identifier),
@@ -413,6 +455,24 @@ pub enum PlatformWalletError {
     #[error("Asset lock {0} cannot be reused; Platform completion is unconfirmed")]
     AssetLockAlreadyConsumed(dashcore::OutPoint),
 
+    /// An unbound identity top-up lock that records no recipient was assigned
+    /// one without `acknowledge_unknown_consumption`. Every build of an
+    /// unbound lock records its recipient, so one without a recipient was
+    /// rebuilt from the chain (status
+    /// [`RecoveredFromChain`](crate::wallet::asset_lock::tracked::AssetLockStatus::RecoveredFromChain)
+    /// after a restore), recovered from a host's record, or built before
+    /// recipients were recorded: whether Platform already used it is unknown,
+    /// and no query tells the wallet. Assigning is permanent, so the caller
+    /// must acknowledge that the lock may be spent; assigning again with the
+    /// acknowledgement proceeds. Platform uses an outpoint once, so a spent
+    /// lock is refused there and nothing is paid twice. Nothing was assigned.
+    /// The FFI reports it as `ErrorAssetLockConsumptionUnknown` (90).
+    #[error(
+        "Asset lock {0} may already have been consumed on Platform; it records no identity \
+         and is assigned one only with the acknowledgement that it may be spent"
+    )]
+    AssetLockConsumptionUnknown(dashcore::OutPoint),
+
     /// A tracked outpoint belongs to another funding family or identity
     /// index.
     #[error(
@@ -509,6 +569,18 @@ pub enum PlatformWalletError {
     #[error("asset lock fee {fee_duffs} duffs is above the approved {max_fee_duffs} duffs")]
     AssetLockFeeAboveCeiling { fee_duffs: u64, max_fee_duffs: u64 },
 
+    /// A transfer or withdrawal from Platform addresses given a fee limit would keep
+    /// `fee_credits` for its fee, above the `max_fee_credits` the caller agreed to. Nothing was
+    /// signed or sent. A host shows `fee_credits` to the user and sends again with it as the
+    /// limit once they accept it.
+    #[error(
+        "the fee reserve of {fee_credits} credits is above the approved {max_fee_credits} credits"
+    )]
+    AddressFeeAboveLimit {
+        fee_credits: Credits,
+        max_fee_credits: Credits,
+    },
+
     /// Only coins that are not final yet would fund the asset lock: `waiting`
     /// duffs of them are neither confirmed nor InstantSend-locked.
     #[error("asset lock funds awaiting finality: {waiting} duffs of coins not final yet")]
@@ -544,6 +616,44 @@ pub enum PlatformWalletError {
         out_point: dashcore::OutPoint,
         recorded: crate::changeset::ShieldedRecipientRaw,
         requested: crate::changeset::ShieldedRecipientRaw,
+    },
+
+    /// An unbound identity top-up lock is being resumed (or assigned) to a
+    /// different identity than the one its tracked row recorded. The recorded
+    /// identity is the one the user confirmed; nothing was submitted or paid.
+    /// Resume with the recorded identity instead. The FFI reports it with the
+    /// same code as [`Self::AssetLockRecipientMismatch`].
+    #[error(
+        "Asset lock {out_point} was built to top up identity {recorded} and cannot be resumed to {requested}"
+    )]
+    AssetLockIdentityRecipientMismatch {
+        out_point: dashcore::OutPoint,
+        recorded: Identifier,
+        requested: Identifier,
+    },
+
+    /// An unbound identity top-up lock records no recipient (it was rebuilt
+    /// from the chain or recovered from a host's record, and its credit
+    /// output names no identity), so no resume pays it: it may have been
+    /// meant for someone else's identity. Nothing was submitted or paid. The
+    /// funds may be recoverable: assign the lock a recipient the user chooses,
+    /// acknowledging that Platform may already have used it
+    /// ([`Self::AssetLockConsumptionUnknown`] without the acknowledgement),
+    /// then resume it.
+    #[error("Asset lock {0} records no identity to top up; assign a recipient before resuming it")]
+    AssetLockRecipientUnknown(dashcore::OutPoint),
+
+    /// A bound identity top-up lock pays the wallet's identity at its
+    /// registration index, but the wallet holds no identity there yet (for
+    /// example, identities are still being discovered after a restore).
+    /// Nothing was submitted or paid; resume after the identity is loaded.
+    #[error(
+        "Asset lock {out_point} tops up the wallet's identity at index {identity_index}, \
+         which this wallet does not hold yet"
+    )]
+    AssetLockIdentityNotLoaded {
+        out_point: dashcore::OutPoint,
+        identity_index: u32,
     },
 
     /// `source` ended a payment that had already dispatched funds: a Core asset lock it broadcast
@@ -1072,10 +1182,9 @@ pub enum PlatformWalletError {
     /// held, an earlier send of it may still confirm, and the host registers keys it covers, or
     /// leaves it. A lock with its proof is never refused for its amount.
     ///
-    /// A new DashPay invitation voucher below the wallet's estimate of what a new identity's
-    /// keys need at the network's protocol version is refused the same way, before it is funded
-    /// (`IdentityWallet::create_invitation`): a claim pays the registration from the voucher
-    /// alone.
+    /// A new DashPay invitation voucher below `IdentityWallet::invitation_minimum_duffs_now` is
+    /// refused the same way, before it is funded (`IdentityWallet::create_invitation`): a claim
+    /// pays the registration from the voucher alone.
     #[error(
         "An identity registering these keys needs a lock of at least {minimum_duffs} duffs; a \
          lock of {funding_duffs} duffs was refused, and nothing was sent"
@@ -1083,6 +1192,44 @@ pub enum PlatformWalletError {
     IdentityFundingBelowMinimum {
         funding_duffs: u64,
         minimum_duffs: u64,
+    },
+
+    /// An identity registration resumed from the tracked registration lock at `out_point` named
+    /// the identity slot `requested_identity_index`, but the lock was built for the registration
+    /// of slot `recorded_identity_index` (its registration index). A lock pays the registration
+    /// of the slot it was built for, so its identity, keys and local record go with that slot.
+    /// Refused before the lock was relayed or anything was signed, as the role check of an
+    /// existing lock refuses it: nothing was sent by this call and the lock stays tracked. The
+    /// host resumes it with the recorded slot and the keys the wallet derives there. A retry of
+    /// the same slot meets the same refusal.
+    #[error(
+        "Asset lock {out_point} funds the registration of identity slot \
+         {recorded_identity_index}, not {requested_identity_index}: resume it with the slot it \
+         was built for"
+    )]
+    AssetLockRegistrationSlotMismatch {
+        out_point: dashcore::OutPoint,
+        recorded_identity_index: u32,
+        requested_identity_index: u32,
+    },
+
+    /// The keys of an identity registration resumed from the tracked lock at `out_point` are not
+    /// all keys this wallet derives at slot `identity_index`: `key_ids` are those that are not
+    /// (derived at another slot or key id, of a type the wallet does not derive, or not from
+    /// this wallet's seed). Checked against the wallet's seed before the lock was relayed or
+    /// anything was signed, so a funded lock never registers the keys of another slot. The lock
+    /// stays tracked and is named as held while a resume can take it on: the host derives the
+    /// keys at the lock's slot again and resumes with them. A retry of the same keys meets the
+    /// same refusal.
+    #[error(
+        "The keys {key_ids:?} are not the keys this wallet derives at identity slot \
+         {identity_index}, the slot asset lock {out_point} registers; nothing was sent: resume \
+         it with the keys derived at that slot"
+    )]
+    IdentityKeysNotDerivedAtSlot {
+        out_point: dashcore::OutPoint,
+        identity_index: u32,
+        key_ids: Vec<KeyID>,
     },
 
     /// The keys of a new identity were being stored by the host when their wallet was removed,
@@ -1103,6 +1250,51 @@ pub enum PlatformWalletError {
          was derived"
     )]
     P2pqkhAddressStorageUnsupported,
+
+    /// The store of pending operations (operations sent whose outcome is not known yet) failed.
+    /// What depended on it was not done: a wallet whose records could not be removed is not
+    /// removed, and an operation that could not be recorded is not sent.
+    #[error("pending operation store: {0}")]
+    PendingOperationStore(String),
+
+    /// An earlier operation of this wallet was sent and its outcome is not known yet, and this
+    /// request is the same operation or spends from a resource the earlier one holds (a Platform
+    /// address whose nonce it signed). Nothing was signed or sent for this request. The wallet
+    /// looked for the earlier operation's outcome, and sent its bytes again if it may still
+    /// execute, before refusing: the request goes through once the earlier one has settled.
+    #[error(
+        "an earlier operation ({operation}) is still in progress and its outcome is not known \
+         yet; nothing was sent for this request. Try again once it has settled"
+    )]
+    PendingOperationInProgress {
+        /// The id of the earlier operation.
+        operation: String,
+    },
+
+    /// An earlier request for this same operation, whose outcome was not known, was found to
+    /// have executed. Nothing new was signed or sent: the caller asked again without knowing
+    /// the first request went through, and sending again would pay twice. The wallet's state
+    /// now shows the earlier result; the same request made again is a new operation.
+    #[error(
+        "the earlier request ({operation}) for this operation was found to have executed; \
+         nothing new was sent. Check the result before asking again"
+    )]
+    EarlierOperationExecuted {
+        /// The id of the earlier operation.
+        operation: String,
+    },
+
+    /// A pending operation could not be abandoned: the wallet holds no such open operation,
+    /// the operation is not one that can be given up on (it is being signed now, or its
+    /// outcome is already known), or the caller did not acknowledge that the operation may
+    /// have executed or may still execute. Nothing was changed.
+    #[error("pending operation {operation} was not abandoned: {reason}")]
+    PendingOperationNotAbandoned {
+        /// The id of the operation.
+        operation: String,
+        /// Why it was not abandoned.
+        reason: String,
+    },
 
     /// A Platform Payment-account shield cannot be represented from the
     /// wallet's deterministic address-input set at the requested amount.
@@ -1335,6 +1527,21 @@ pub enum PlatformWalletError {
     #[error("Shielded sub-wallet not bound: call bind_shielded first")]
     ShieldedNotBound,
 
+    /// The wallet has no durable store for the batches it signs, so a signed batch would
+    /// leave nothing that outlives the process to hold its attempts and nonces until a proof
+    /// resolves it. Refused before anything is reserved or signed. A wallet bound to a
+    /// shielded store keeps its batches there; any other attaches a durable store first
+    /// (`PlatformWallet::set_pending_batch_store`).
+    #[error(
+        "Signing a batch needs a durable pending-batch store, so the signed batch outlives a \
+         restart: bind the wallet's shielded store or attach one"
+    )]
+    PendingBatchStoreUnavailable,
+
+    /// A failed proof check or settlement leaves the earlier signed batch in doubt.
+    #[error("{0}")]
+    PendingBatchResolution(#[source] Box<PlatformWalletError>),
+
     /// A shielded spend would need more notes than one transition can spend while it still fits the
     /// protocol's size and action limits. Refused before anything was reserved or proved. Covering
     /// the amount takes fewer, larger notes: a shielded transfer to the wallet itself merges them.
@@ -1517,7 +1724,7 @@ pub enum PlatformWalletError {
     },
 
     /// A key exchange was not written: `identity`, the wallet's identity that
-    /// would write it, holds no `ML_DSA_65_ECDSA_P384` key that signs
+    /// would write it, holds no `ECDSA_P384` key that signs
     /// exchanges, as the network proves it (or is proved not to exist).
     /// Raised before anything is sealed or sent. Not retryable as it is: add
     /// the key with an identity update first
@@ -1659,11 +1866,11 @@ pub enum PlatformWalletError {
     )]
     KeyExchangeShieldedBalanceNotKnown { account: u32 },
 
-    /// A key exchange was not written: key `key_id` of `identity`, the key
-    /// the entry was signed with (the writer's) or written to (the
-    /// recipient's), stopped being in force while the entry was signed. It
-    /// expired, at a time its proof already named: an entry with it would be
-    /// refused by its readers. Raised once the entry is sealed and before
+    /// A key exchange was not written: key `key_id` of `identity`, the
+    /// recipient's key the entry was written to, stopped being in force while
+    /// the entry was signed. It expired, at a time its proof already named: an
+    /// entry with it would be refused by its readers. The writer's signing key
+    /// has no expiry, so it is never the key named. Raised once the entry is sealed and before
     /// anything is paid or sent. Retryable: the next send reads the keys
     /// again and uses those in force.
     #[error(
@@ -1671,6 +1878,35 @@ pub enum PlatformWalletError {
          signed; nothing was sent"
     )]
     KeyExchangeKeyNoLongerInForce { identity: Identifier, key_id: KeyID },
+
+    /// A key exchange was not written: the network turned ECDSA P-384 off
+    /// (the `KeyTypeEcdsaP384` emergency switch) in a block of time
+    /// `off_since_ms`, and every reader refuses an exchange appended from
+    /// that time on, so the entry would be paid for and never accepted.
+    /// Raised before anything is sealed or sent. Not retryable: off is
+    /// latched, and exchanges start again only with a later entry format.
+    #[error(
+        "ECDSA P-384 was turned off at {off_since_ms}, and no reader accepts a key exchange \
+         appended after that; nothing was signed or sent"
+    )]
+    KeyExchangeSigningTurnedOff { off_since_ms: u64 },
+
+    /// A key exchange was not written: the `KeyTypeEcdsaP384` emergency
+    /// switch was proved, not off, only at `proved_at_height`, a block before
+    /// `needed_height`, the latest block anything the send read was proved
+    /// at (its identities, and its reading of the key exchange buckets). The
+    /// switch may have gone off in between, and an exchange written then is
+    /// refused by every reader. The switch was read once more first. Raised
+    /// before anything is sealed or sent. Retryable: the node that served the
+    /// switch is behind.
+    #[error(
+        "The ECDSA P-384 switch was proved at height {proved_at_height}, before height \
+         {needed_height} the send's other reads were proved at; nothing was signed or sent"
+    )]
+    KeyExchangeSigningCutOffStale {
+        proved_at_height: u64,
+        needed_height: u64,
+    },
 }
 
 /// Which read of a lost key exchange copy was behind its block: the owner's identity proof, at
@@ -1688,7 +1924,8 @@ fn not_yet_reopened_reason(block_height: u64, proved_at_height: Option<u64>) -> 
 impl From<InvitationError> for PlatformWalletError {
     fn from(error: InvitationError) -> Self {
         match error {
-            InvitationError::Invalid(message) => Self::InvalidIdentityData(message),
+            // Keeps the SDK's "invalid invitation: " subject.
+            invalid @ InvitationError::Invalid(_) => Self::InvalidIdentityData(invalid.to_string()),
             InvitationError::NetworkMismatch { invitation, wallet } => {
                 Self::InvitationNetworkMismatch { invitation, wallet }
             }
@@ -1734,6 +1971,35 @@ impl From<PrivateDocumentSealError> for PlatformWalletError {
 }
 
 impl PlatformWalletError {
+    pub(crate) fn identity_failure<Source: Display>(
+        context: &'static str,
+    ) -> impl Fn(Source) -> Self {
+        move |error| Self::InvalidIdentityData(format!("{context}: {error}"))
+    }
+
+    /// The error a signed write's SDK failure ends with: the SDK error itself when it carries
+    /// Platform's verdict, an unconfirmed submission or a signer's key-unavailable report
+    /// ([`preserve_platform_verdict_or`]), otherwise `context` and the SDK error as text.
+    pub(crate) fn signed_write_failure(context: &'static str) -> impl Fn(dash_sdk::Error) -> Self {
+        move |error| preserve_platform_verdict_or(error, Self::identity_failure(context))
+    }
+
+    pub(crate) fn persistence_failure<Source: Display>(
+        context: &'static str,
+    ) -> impl Fn(Source) -> Self {
+        move |error| Self::Persistence(format!("{context}: {error}"))
+    }
+
+    #[cfg(feature = "shielded")]
+    pub(crate) fn shielded_store(error: impl Display) -> Self {
+        Self::ShieldedStoreError(error.to_string())
+    }
+
+    #[cfg(feature = "shielded")]
+    pub(crate) fn shielded_build(error: impl Display) -> Self {
+        Self::ShieldedBuildError(error.to_string())
+    }
+
     /// A persister `load` failed.
     pub fn from_load_failure(source: crate::changeset::PersistenceError) -> Self {
         Self::PersisterLoad(source)
@@ -1798,6 +2064,7 @@ impl PlatformWalletError {
                 rejection: Some(source),
                 ..
             } => source.consensus_error(),
+            Self::InvitationVoucherTooSmall { rejection, .. } => claim_verdict(rejection),
             _ => None,
         }
     }
@@ -1842,6 +2109,7 @@ impl PlatformWalletError {
         use PaymentDelivery::{LockHeld, MaybeSent, NotSent};
 
         match self {
+            Self::PendingBatchResolution(_) => pending_batch_recovery_failure_payment_class().0,
             Self::DocumentEraseBusy
             | Self::WalletCreation(_)
             | Self::AccountNotFound(_)
@@ -1900,8 +2168,20 @@ impl PlatformWalletError {
             | Self::InputSumOverflow
             | Self::AssetLockNotTracked(_)
             | Self::AssetLockFundingMismatch { .. }
+            | Self::AssetLockRegistrationSlotMismatch { .. }
+            | Self::IdentityKeysNotDerivedAtSlot { .. }
+            // An unbound top-up lock that records no recipient: no resume
+            // pays it until one is assigned, and nothing was submitted.
+            | Self::AssetLockRecipientUnknown(_)
+            // The assignment of a recipient to such a lock, refused without
+            // the caller's acknowledgement: an assignment sends nothing.
+            | Self::AssetLockConsumptionUnknown(_)
+            // A build whose row could not be made durable: removed, inputs
+            // released, never sent.
+            | Self::AssetLockAbandonedBeforeSend { .. }
             | Self::AssetLockInsufficientFunds { .. }
             | Self::AssetLockFeeAboveCeiling { .. }
+            | Self::AddressFeeAboveLimit { .. }
             | Self::AssetLockFundsAwaitingFinality { .. }
             | Self::ShieldedNoUnspentNotes
             | Self::ShieldedInsufficientBalance { .. }
@@ -1915,11 +2195,16 @@ impl PlatformWalletError {
             | Self::IdentityFundingBelowMinimum { .. }
             | Self::WalletRemovedBeforeKeysStored(_)
             | Self::P2pqkhAddressStorageUnsupported
+            | Self::PendingOperationStore(_)
+            | Self::PendingOperationInProgress { .. }
+            | Self::EarlierOperationExecuted { .. }
+            | Self::PendingOperationNotAbandoned { .. }
             | Self::PlatformShieldCapacityExceeded { .. }
             | Self::ShieldedMerkleWitnessUnavailable(_)
             | Self::ShieldedNoRecordedAnchor(_)
             | Self::ShieldedKeyDerivation(_)
             | Self::ShieldedNotBound
+            | Self::PendingBatchStoreUnavailable
             | Self::IdentityUpdateKeysAlreadyHeld { .. } => NotSent,
             Self::ShieldedSyncFailed(_) | Self::ShieldedTreeUpdateFailed(_) => NotSent,
             Self::PrivateContactRequestNeedsPrivateReply(_)
@@ -1939,7 +2224,9 @@ impl PlatformWalletError {
             | Self::KeyExchangeNotSealed(_)
             | Self::KeyExchangeSigningKeyNotHeld { .. }
             | Self::KeyExchangeShieldedBalanceNotKnown { .. }
-            | Self::KeyExchangeKeyNoLongerInForce { .. } => NotSent,
+            | Self::KeyExchangeKeyNoLongerInForce { .. }
+            | Self::KeyExchangeSigningTurnedOff { .. }
+            | Self::KeyExchangeSigningCutOffStale { .. } => NotSent,
             Self::KeyExchangeSecretNotReopened { .. }
             | Self::KeyExchangeSecretNotYetReopened { .. }
             | Self::KeyExchangeNotKept { .. } => NotSent,
@@ -1976,7 +2263,11 @@ impl PlatformWalletError {
             | Self::ShieldedRecoveryKeysRequired { .. } => NotSent,
             Self::FinalityTimeout(out_point)
             | Self::AssetLockInputContested { out_point, .. }
-            | Self::AssetLockRecipientMismatch { out_point, .. } => LockHeld(*out_point),
+            | Self::AssetLockRecipientMismatch { out_point, .. }
+            | Self::AssetLockIdentityRecipientMismatch { out_point, .. }
+            // A bound top-up whose identity the wallet has not loaded yet:
+            // nothing was submitted, and the resume goes on once it is.
+            | Self::AssetLockIdentityNotLoaded { out_point, .. } => LockHeld(*out_point),
             Self::AssetLockTooManyInputs { resumed: false, .. } => NotSent,
             Self::AssetLockProofWait(_)
             | Self::AssetLockAlreadyConsumed(_)
@@ -1994,6 +2285,7 @@ impl PlatformWalletError {
             | Self::DocumentNotForSale { .. }
             | Self::DocumentPriceChanged { .. }
             | Self::InsufficientIdentityCredits { .. }
+            | Self::InvitationVoucherTooSmall { .. }
             | Self::InvitationKeysAlreadyRegistered {
                 rejection: Some(_), ..
             } => MaybeSent,
@@ -2112,6 +2404,9 @@ impl PlatformWalletError {
     /// a request another payment blocks (`NotSent`, but running it again meets the same refusal):
     /// the host waits for the earlier payment to settle.
     pub fn is_retryable(&self) -> bool {
+        if matches!(self, Self::PendingBatchResolution(_)) {
+            return pending_batch_recovery_failure_payment_class().1;
+        }
         match self.payment_delivery() {
             PaymentDelivery::MaybeSent | PaymentDelivery::LockHeld(_) => false,
             PaymentDelivery::NotSent => match self {
@@ -2132,12 +2427,17 @@ impl PlatformWalletError {
                 Self::KeyExchangeProofStale { .. }
                 | Self::KeyExchangeScanBehind { .. }
                 | Self::KeyExchangeShieldedBalanceNotKnown { .. }
-                | Self::KeyExchangeKeyNoLongerInForce { .. } => true,
+                | Self::KeyExchangeKeyNoLongerInForce { .. }
+                | Self::KeyExchangeSigningCutOffStale { .. } => true,
                 Self::KeyExchangeRecipientKeysUnsettled { more_keys, .. } => !more_keys,
                 Self::KeyExchangeSecretNotYetReopened { .. } | Self::KeyExchangeNotKept { .. } => {
                     true
                 }
                 Self::ShieldedSpendNotExecuted { .. } => true,
+                // A lock removed with its inputs released, never sent: a new
+                // call builds another and cannot pay twice, but gets past the
+                // store's refusal only when that was transient.
+                Self::AssetLockAbandonedBeforeSend { retryable, .. } => *retryable,
                 Self::PersisterLoad(source) | Self::PersisterStore(source) => source.is_transient(),
                 Self::PersisterFlush(_) => false,
                 Self::RefusedBeforeDispatch { .. } => false,
@@ -2163,6 +2463,7 @@ impl PlatformWalletError {
                 | Self::NoUsableSigningKey { .. }
                 | Self::InvitationNetworkMismatch { .. }
                 | Self::InvitationKeysAlreadyRegistered { .. }
+                | Self::InvitationVoucherTooSmall { .. }
                 | Self::ContactRequestNotFound(_)
                 | Self::IdentityIndexNotSet(_)
                 | Self::IdentityDiscoveryIncomplete { .. }
@@ -2207,8 +2508,16 @@ impl PlatformWalletError {
                 | Self::InputSumOverflow
                 | Self::AssetLockNotTracked(_)
                 | Self::AssetLockFundingMismatch { .. }
+                // The same slot or keys meet the same refusal.
+                | Self::AssetLockRegistrationSlotMismatch { .. }
+                | Self::IdentityKeysNotDerivedAtSlot { .. }
+                | Self::AssetLockRecipientUnknown(_)
+                // The same assignment meets the same refusal; the one made
+                // with the acknowledgement is another request.
+                | Self::AssetLockConsumptionUnknown(_)
                 | Self::AssetLockInsufficientFunds { .. }
                 | Self::AssetLockFeeAboveCeiling { .. }
+                | Self::AddressFeeAboveLimit { .. }
                 | Self::AssetLockFundsAwaitingFinality { .. }
                 | Self::AssetLockTooManyInputs { .. }
                 | Self::AssetLockInputConflict { .. }
@@ -2225,9 +2534,18 @@ impl PlatformWalletError {
                 | Self::WalletRemovedBeforeKeysStored(_)
                 // A storage backend to change.
                 | Self::P2pqkhAddressStorageUnsupported
+                | Self::PendingOperationStore(_)
+                // Another payment blocks it: running it again now meets the
+                // same refusal, or would pay twice.
+                | Self::PendingOperationInProgress { .. }
+                | Self::EarlierOperationExecuted { .. }
+                // Giving up on an operation is asked for once, by the user.
+                | Self::PendingOperationNotAbandoned { .. }
                 | Self::PlatformShieldCapacityExceeded { .. }
                 | Self::ShieldedKeyDerivation(_)
                 | Self::ShieldedNotBound
+                | Self::PendingBatchStoreUnavailable
+                | Self::PendingBatchResolution(_)
                 // An addition to plan again from the identity as it is now
                 | Self::IdentityUpdateKeysAlreadyHeld { .. }
                 | Self::ShieldedSyncFailed(_)
@@ -2245,6 +2563,7 @@ impl PlatformWalletError {
                 | Self::KeyExchangeAlreadyEstablished { .. }
                 | Self::KeyExchangeNotSealed(_)
                 | Self::KeyExchangeSigningKeyNotHeld { .. }
+                | Self::KeyExchangeSigningTurnedOff { .. }
                 | Self::KeyExchangeSecretNotReopened { .. }
                 | Self::TransactionBroadcast(_)
                 | Self::Sdk(_)
@@ -2259,6 +2578,8 @@ impl PlatformWalletError {
                 | Self::FinalityTimeout(_)
                 | Self::AssetLockInputContested { .. }
                 | Self::AssetLockRecipientMismatch { .. }
+                | Self::AssetLockIdentityRecipientMismatch { .. }
+                | Self::AssetLockIdentityNotLoaded { .. }
                 | Self::AssetLockProofWait(_)
                 | Self::AssetLockAlreadyConsumed(_)
                 | Self::AssetLockExpired(_)
@@ -2324,6 +2645,13 @@ pub fn panicked_payment_class() -> (PaymentDelivery, bool) {
 /// [`PaymentDelivery::MaybeSent`] and never retryable, since a retry would pay twice. A boundary
 /// that fails to hand a payment's result back reports this class; it does not choose its own.
 pub fn handback_failure_payment_class() -> (PaymentDelivery, bool) {
+    (PaymentDelivery::MaybeSent, false)
+}
+
+/// Recovery concerns an already signed batch. Even a boundary failure before the
+/// wallet is called cannot rule out execution. Callers must reconcile the original
+/// submission before signing again.
+pub fn pending_batch_recovery_failure_payment_class() -> (PaymentDelivery, bool) {
     (PaymentDelivery::MaybeSent, false)
 }
 
@@ -2520,6 +2848,51 @@ pub fn promote_identity_insufficient_balance(
     }
 }
 
+/// Platform's verdict on an invitation claim, read also through an unconfirmed wrapper, where
+/// [`dash_sdk::Error::consensus_error`] gives none because an earlier attempt may have landed.
+///
+/// Only for a verdict that the voucher is too small. It holds for the earlier attempt too: that
+/// one spent the same voucher on the same keys, and had it landed, Platform would answer that the
+/// voucher is consumed.
+fn claim_verdict(error: &dash_sdk::Error) -> Option<&ConsensusError> {
+    match error {
+        dash_sdk::Error::StateTransitionResultUnconfirmed(inner)
+        | dash_sdk::Error::NoAvailableAddressesToRetry(inner) => claim_verdict(inner),
+        other => other.consensus_error(),
+    }
+}
+
+/// The wallet error for an invitation claim the SDK could not land: Platform's refusal of a
+/// voucher that does not pay for the new identity as
+/// [`PlatformWalletError::InvitationVoucherTooSmall`], anything else unchanged.
+///
+/// Platform says so in two ways: the voucher is below the flat floor of an identity create
+/// (`IdentityAssetLockTransactionOutPointNotEnoughBalanceError`), or covers that and not the
+/// metered fee (`IdentityInsufficientBalanceError`, whose balance is the voucher's, as the
+/// identity does not exist yet).
+///
+/// The verdict counts also when it arrives as unconfirmed, as a ChainLock fallback's always does
+/// ([`claim_verdict`]).
+pub(crate) fn invitation_claim_sdk_error(error: dash_sdk::Error) -> PlatformWalletError {
+    let credits = match claim_verdict(&error) {
+        Some(ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(e))) => {
+            Some((e.balance(), e.required_balance()))
+        }
+        Some(ConsensusError::BasicError(
+            BasicError::IdentityAssetLockTransactionOutPointNotEnoughBalanceError(e),
+        )) => Some((e.credits_left(), e.credits_required())),
+        _ => None,
+    };
+    match credits {
+        Some((held, required)) => PlatformWalletError::InvitationVoucherTooSmall {
+            amount_duffs: held / CREDITS_PER_DUFF,
+            required_duffs: required.div_ceil(CREDITS_PER_DUFF),
+            rejection: error,
+        },
+        None => PlatformWalletError::Sdk(error),
+    }
+}
+
 /// Map an identity-funded credit transition's SDK error (withdrawal,
 /// transfer to addresses) to a [`PlatformWalletError`]: a balance refusal
 /// first ([`promote_identity_insufficient_balance`]), then the structured
@@ -2545,7 +2918,7 @@ pub fn promote_document_trade_error_or(
     if let Some(promoted) = promote_document_trade_error(&error) {
         return promoted;
     }
-    preserve_signer_key_unavailable_or(error, wrap)
+    preserve_platform_verdict_or(error, wrap)
 }
 
 /// The reserved machine prefix that a typed `SigningKeyUnavailable` signer
@@ -2596,6 +2969,73 @@ pub fn preserve_signer_key_unavailable_or(
     }
 }
 
+/// [`preserve_signer_key_unavailable_or`] that also keeps Platform's verdict: an SDK error
+/// carrying a consensus error stays under [`PlatformWalletError::Sdk`], so the FFI stamps its
+/// consensus code beside the result code instead of losing it in an operation-specific string.
+/// Its payment class is unchanged: both shapes are `MaybeSent`.
+pub(crate) fn preserve_platform_verdict_or(
+    error: dash_sdk::Error,
+    wrap: impl FnOnce(dash_sdk::Error) -> PlatformWalletError,
+) -> PlatformWalletError {
+    if error.consensus_error().is_some() {
+        PlatformWalletError::Sdk(error)
+    } else {
+        preserve_signer_key_unavailable_or(error, wrap)
+    }
+}
+
+#[cfg(test)]
+mod platform_verdict_tests {
+    use super::*;
+    use dash_sdk::error::StateTransitionBroadcastError;
+    use dpp::consensus::codes::ErrorWithCode;
+    use dpp::consensus::state::token::NewTokensDestinationIdentityDoesNotExistError;
+
+    fn missing_destination() -> ConsensusError {
+        ConsensusError::from(NewTokensDestinationIdentityDoesNotExistError::new(
+            Identifier::from([7u8; 32]),
+        ))
+    }
+
+    /// A signed write that Platform refused keeps the SDK error, so its consensus code reaches
+    /// the host beside the result code; the delivery stays `MaybeSent`, as for the text it had.
+    #[test]
+    fn should_keep_platform_s_verdict_of_a_signed_write() {
+        let cause = missing_destination();
+        let refusals = [
+            dash_sdk::Error::StateTransitionBroadcastError(StateTransitionBroadcastError {
+                code: cause.code(),
+                message: cause.to_string(),
+                cause: Some(cause.clone()),
+            }),
+            dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(cause.clone()))),
+        ];
+
+        for refusal in refusals {
+            let error =
+                PlatformWalletError::signed_write_failure("Failed to put document")(refusal);
+
+            std::assert_matches!(&error, PlatformWalletError::Sdk(_));
+            assert_eq!(
+                error.consensus_error().map(ErrorWithCode::code),
+                Some(40706)
+            );
+            assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+        }
+    }
+
+    /// An SDK error that carries no verdict, phase or signer report keeps its context as text.
+    #[test]
+    fn should_keep_the_context_of_a_signed_write_failure_without_a_verdict() {
+        let error = PlatformWalletError::signed_write_failure("Failed to put document")(
+            dash_sdk::Error::Generic("no node answered".to_string()),
+        );
+
+        std::assert_matches!(&error, PlatformWalletError::InvalidIdentityData(message)
+            if message == "Failed to put document: SDK error: no node answered");
+    }
+}
+
 #[cfg(test)]
 mod token_operation_failed_tests {
     use super::*;
@@ -2627,14 +3067,14 @@ mod token_operation_failed_tests {
             broadcast_rejection(already_claimed()),
         );
 
-        let consensus_error = error.consensus_error().expect("consensus error kept");
+        let consensus_error = error.consensus_error().unwrap();
         assert_eq!(consensus_error.code(), 40722);
-        assert!(matches!(
+        std::assert_matches!(
             consensus_error,
             ConsensusError::StateError(
                 StateError::TokenOncePerIdentityDistributionAlreadyClaimedError(_)
             )
-        ));
+        );
     }
 
     #[test]
@@ -2710,7 +3150,7 @@ mod token_operation_failed_tests {
                 "{SIGNER_KEY_UNAVAILABLE_PREFIX}no private key stored for 02abcd"
             ))),
         );
-        assert!(matches!(error, PlatformWalletError::Sdk(_)));
+        std::assert_matches!(error, PlatformWalletError::Sdk(_));
     }
 }
 
@@ -2754,12 +3194,21 @@ mod signer_key_unavailable_tests {
         let error = dash_sdk::Error::Protocol(dpp::ProtocolError::Generic(format!(
             "remote signer reported: {SIGNER_KEY_UNAVAILABLE_PREFIX}oops"
         )));
-        let mapped = preserve_signer_key_unavailable_or(error, |e| {
-            PlatformWalletError::InvalidIdentityData(format!("Failed to replace document: {e}"))
-        });
-        assert!(
-            matches!(mapped, PlatformWalletError::InvalidIdentityData(_)),
-            "a mid-message marker must be wrapped, not preserved"
+        let mapped = preserve_signer_key_unavailable_or(
+            error,
+            PlatformWalletError::identity_failure("Failed to replace document"),
+        );
+        std::assert_matches!(mapped, PlatformWalletError::InvalidIdentityData(_));
+    }
+
+    #[test]
+    fn should_start_an_operation_failure_with_its_operation_not_an_identity_prefix() {
+        let mapped = PlatformWalletError::signed_write_failure(
+            "Failed to put document to platform",
+        )(dash_sdk::Error::Generic("boom".to_string()));
+        assert_eq!(
+            mapped.to_string(),
+            "Failed to put document to platform: SDK error: boom"
         );
     }
 }
@@ -2805,7 +3254,7 @@ mod identity_insufficient_balance_tests {
         let err = dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(
             insufficient_balance(),
         )));
-        assert_promoted(promote_identity_insufficient_balance(&err).expect("must promote"));
+        assert_promoted(promote_identity_insufficient_balance(&err).unwrap());
     }
 
     #[test]
@@ -2825,13 +3274,11 @@ mod identity_insufficient_balance_tests {
     fn leaves_other_errors_to_the_fallback() {
         let err = dash_sdk::Error::Generic("boom".to_string());
         assert!(promote_identity_insufficient_balance(&err).is_none());
-        let wrapped = promote_identity_insufficient_balance_or(err, |e| {
-            PlatformWalletError::InvalidIdentityData(format!("Failed to withdraw credits: {e}"))
-        });
-        assert!(matches!(
-            wrapped,
-            PlatformWalletError::InvalidIdentityData(_)
-        ));
+        let wrapped = promote_identity_insufficient_balance_or(
+            err,
+            PlatformWalletError::identity_failure("Failed to withdraw credits"),
+        );
+        std::assert_matches!(wrapped, PlatformWalletError::InvalidIdentityData(_));
     }
 
     #[test]
@@ -2858,11 +3305,11 @@ mod invitation_error_mapping_tests {
 
     #[test]
     fn should_map_each_invitation_error_to_its_wallet_variant() {
-        assert!(matches!(
+        std::assert_matches!(
             PlatformWalletError::from(InvitationError::Invalid("bad link".to_string())),
-            PlatformWalletError::InvalidIdentityData(message) if message == "bad link"
-        ));
-        assert!(matches!(
+            PlatformWalletError::InvalidIdentityData(message)
+                if message == "invalid invitation: bad link");
+        std::assert_matches!(
             PlatformWalletError::from(InvitationError::NotChainLocked {
                 message: "later".to_string(),
                 after_broadcast: false,
@@ -2870,9 +3317,8 @@ mod invitation_error_mapping_tests {
             PlatformWalletError::AssetLockNotChainLocked {
                 message,
                 after_broadcast: false,
-            } if message == "later"
-        ));
-        assert!(matches!(
+            } if message == "later");
+        std::assert_matches!(
             PlatformWalletError::from(InvitationError::NotChainLocked {
                 message: "refused".to_string(),
                 after_broadcast: true,
@@ -2881,8 +3327,8 @@ mod invitation_error_mapping_tests {
                 after_broadcast: true,
                 ..
             }
-        ));
-        assert!(matches!(
+        );
+        std::assert_matches!(
             PlatformWalletError::from(InvitationError::NetworkMismatch {
                 invitation: Network::Testnet,
                 wallet: Network::Mainnet,
@@ -2891,13 +3337,12 @@ mod invitation_error_mapping_tests {
                 invitation: Network::Testnet,
                 wallet: Network::Mainnet,
             }
-        ));
-        assert!(matches!(
+        );
+        std::assert_matches!(
             PlatformWalletError::from(InvitationError::Sdk(dash_sdk::Error::Generic(
                 "boom".to_string()
             ))),
-            PlatformWalletError::Sdk(dash_sdk::Error::Generic(message)) if message == "boom"
-        ));
+            PlatformWalletError::Sdk(dash_sdk::Error::Generic(message)) if message == "boom");
     }
 
     #[test]
@@ -2918,36 +3363,33 @@ mod invitation_error_mapping_tests {
             identity_id: id,
             after_broadcast: false,
         });
-        assert!(matches!(
+        std::assert_matches!(
             preflight.dispatched_source(),
-            PlatformWalletError::InvitationAlreadyClaimed { identity_id } if *identity_id == id
-        ));
+            PlatformWalletError::InvitationAlreadyClaimed { identity_id } if *identity_id == id);
         assert_eq!(preflight.payment_delivery(), PaymentDelivery::NotSent);
         assert!(!preflight.is_retryable());
         let after = PlatformWalletError::from(InvitationError::AlreadyClaimed {
             identity_id: id,
             after_broadcast: true,
         });
-        assert!(matches!(
+        std::assert_matches!(
             after,
-            PlatformWalletError::InvitationAlreadyClaimed { identity_id } if identity_id == id
-        ));
+            PlatformWalletError::InvitationAlreadyClaimed { identity_id } if identity_id == id);
         assert_eq!(after.payment_delivery(), PaymentDelivery::MaybeSent);
         for owner in [Some(id), None] {
-            assert!(matches!(
+            std::assert_matches!(
                 PlatformWalletError::from(InvitationError::KeysAlreadyRegistered {
                     identity_id: owner,
                     rejection: None,
                 }),
-                PlatformWalletError::InvitationKeysAlreadyRegistered { identity_id, .. } if identity_id == owner
-            ));
+                PlatformWalletError::InvitationKeysAlreadyRegistered { identity_id, .. } if identity_id == owner);
         }
-        assert!(matches!(
+        std::assert_matches!(
             PlatformWalletError::from(InvitationError::NotReady(dash_sdk::Error::Generic(
                 "later".to_string()
             ))),
             PlatformWalletError::InvitationNotReady(_)
-        ));
+        );
     }
 }
 

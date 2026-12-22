@@ -20,13 +20,17 @@ pub mod lock_notify_handler;
 pub mod manager;
 pub mod orchestration;
 pub mod restored_record;
+pub(crate) mod shielded_fee;
 pub(crate) mod sync;
+mod top_up_floor;
 pub mod tracked;
 
-pub use build::AssetLockBuiltObserver;
+pub(crate) use build::HeldLifecycleGate;
+pub use build::{AssetLockBuildAmount, AssetLockBuiltObserver};
 pub use lock_notify_handler::LockNotifyHandler;
 pub use orchestration::AssetLockFunding;
 pub use sync::recovery::AssetLockCatchUpReport;
+pub use top_up_floor::min_top_up_duffs;
 
 #[cfg(feature = "shielded")]
 pub(crate) fn max_asset_lock_inputs(version: &dpp::version::PlatformVersion) -> usize {

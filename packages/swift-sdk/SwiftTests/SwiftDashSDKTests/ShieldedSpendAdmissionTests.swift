@@ -181,6 +181,11 @@ final class ShieldedSpendAdmissionTests: XCTestCase {
                 out?.pointee.kind = kind
                 return result
             },
+            planWithdrawal: { h, w, _, _, _, _, _, out in
+                let result = r.enter("planWithdrawal", handle: h, walletId: w)
+                out?.pointee.kind = ShieldedSpendKind.withdrawal.rawValue
+                return result
+            },
             transfer: { h, w, _, _, _, _, _ in r.enter("transfer", handle: h, walletId: w) },
             transferWithPlan: { h, w, _, _, _, _, _, _ in
                 r.enter("transferWithPlan", handle: h, walletId: w)
@@ -193,6 +198,12 @@ final class ShieldedSpendAdmissionTests: XCTestCase {
             },
             shieldToRecipient: { h, w, _, _, _, _, _, _ in
                 r.enter("shieldToRecipient", handle: h, walletId: w)
+            },
+            shieldWithP2pqkh: { h, w, _, _, _, _, _ in
+                r.enter("shieldWithP2pqkh", handle: h, walletId: w)
+            },
+            shieldToRecipientWithP2pqkh: { h, w, _, _, _, _, _, _, _ in
+                r.enter("shieldToRecipientWithP2pqkh", handle: h, walletId: w)
             },
             unshield: { h, w, _, _, _, _ in r.enter("unshield", handle: h, walletId: w) },
             unshieldWithPlan: { h, w, _, _, _, _, _ in
@@ -265,6 +276,11 @@ final class ShieldedSpendAdmissionTests: XCTestCase {
                     walletId: wid, kind: .transfer, amount: .exact(1))
                 XCTAssertEqual(planned.kind, .transfer, "the plan must be converted from Rust's")
             },
+            Spend(wrapper: "shieldedPlanWithdrawal", native: "planWithdrawal") { m in
+                let planned = try await m.shieldedPlanWithdrawal(
+                    walletId: wid, toCoreAddress: "destination", amount: .sweepAll, coreFeePerByte: 1)
+                XCTAssertEqual(planned.kind, .withdrawal)
+            },
             Spend(wrapper: "shieldedTransfer(plan:)", native: "transferWithPlan") { m in
                 try await m.shieldedTransfer(
                     walletId: wid, resolver: resolver, recipientRaw43: raw43, amount: 1,
@@ -303,6 +319,16 @@ final class ShieldedSpendAdmissionTests: XCTestCase {
             },
             Spend(wrapper: "shieldedShieldToRecipient", native: "shieldToRecipient") { m in
                 try await m.shieldedShieldToRecipient(
+                    walletId: wid, recipientRaw43: raw43, amount: 1, addressSigner: signer)
+            },
+            Spend(wrapper: "shieldedShieldWithP2pqkh", native: "shieldWithP2pqkh") { m in
+                try await m.shieldedShieldWithP2pqkh(walletId: wid, amount: 1, addressSigner: signer)
+            },
+            Spend(
+                wrapper: "shieldedShieldToRecipientWithP2pqkh",
+                native: "shieldToRecipientWithP2pqkh"
+            ) { m in
+                try await m.shieldedShieldToRecipientWithP2pqkh(
                     walletId: wid, recipientRaw43: raw43, amount: 1, addressSigner: signer)
             },
             Spend(wrapper: "shieldedUnshield", native: "unshield") { m in
@@ -549,6 +575,12 @@ final class ShieldedSpendAdmissionTests: XCTestCase {
     func testShouldAdmitTheShieldPreflight() async {
         await assertAdmitted("shieldedShieldPreflight") { manager in
             _ = try await manager.shieldedShieldPreflight(walletId: Self.walletId)
+        }
+    }
+
+    func testShouldAdmitTheShieldPreflightThatCountsP2pqkhAddresses() async {
+        await assertAdmitted("shieldedShieldPreflightWithP2pqkh") { manager in
+            _ = try await manager.shieldedShieldPreflightWithP2pqkh(walletId: Self.walletId)
         }
     }
 

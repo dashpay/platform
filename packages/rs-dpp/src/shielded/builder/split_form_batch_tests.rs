@@ -9,7 +9,6 @@
 use super::split_form_tests::{
     assert_signatures_fail, assert_verifies, checked_positions, decode, keys, platform_version,
     reconstruct, signatures_over, spend, verifying_key, BundleFields, OUTPUTS_ONLY,
-    SPENDS_AND_OUTPUTS,
 };
 use super::test_helpers::{test_orchard_address, DummyIdentitySigner, TestProver};
 use super::*;
@@ -47,16 +46,13 @@ use crate::state_transition::batch_transition::token_burn_from_pool_transition::
 };
 use crate::state_transition::batch_transition::token_claim_to_pool_transition::TokenClaimToPoolTransition;
 use crate::state_transition::batch_transition::token_mint_to_pool_transition::v0::v0_methods::TokenMintToPoolTransitionV0Methods;
-use crate::state_transition::batch_transition::token_direct_purchase_to_pool_transition::TokenDirectPurchaseToPoolTransition;
 use crate::state_transition::batch_transition::token_mint_to_pool_transition::{
     TokenMintToPoolTransition, TokenMintToPoolTransitionV0,
 };
-use crate::state_transition::batch_transition::token_shield_transition::TokenShieldTransition;
-use crate::state_transition::batch_transition::token_shielded_transfer_transition::TokenShieldedTransferTransition;
-use crate::state_transition::batch_transition::token_unshield_transition::TokenUnshieldTransition;
+use crate::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use crate::state_transition::batch_transition::BatchTransition;
 use crate::state_transition::split_form::{
-    split_bundle_sighashes, split_signed_part, RawStateTransition, SlotDeclaration,
+    slot_message, split_batch_bundle, split_bundle_sighashes, split_signed_part, RawStateTransition, SlotDeclaration,
     SplitStateTransitionV0, StateTransitionForm,
 };
 use crate::state_transition::{
@@ -156,129 +152,27 @@ fn identity_signature_verifies(
 ) -> bool {
     let signature = transition.signature().expect("an identity-signed batch");
     dashcore::signer::verify_data_signature(
-        signed_part,
+        &slot_message(signed_part, 0).unwrap(),
         signature.as_slice(),
         key.data().as_slice(),
     )
     .is_ok()
 }
 
-fn fields(
-    actions: &[SerializedAction],
-    flags: u8,
-    value_balance: i64,
-    anchor: &[u8; 32],
-    proof: &[u8],
-    binding_signature: &[u8; 64],
-) -> BundleFields {
+pub(super) fn batch_bundle(transition: &StateTransition) -> BundleFields {
+    let StateTransition::Batch(batch) = transition else {
+        panic!("expected a batch")
+    };
+    let mut members = batch.transitions_iter();
+    let bundle = split_batch_bundle(members.next().unwrap()).unwrap();
+    assert!(members.next().is_none());
     BundleFields {
-        actions: actions.to_vec(),
-        flags,
-        value_balance,
-        anchor: *anchor,
-        proof: proof.to_vec(),
-        binding_signature: *binding_signature,
-    }
-}
-
-/// The bundle of a one-transition batch, with the flags and value balance the verifier derives
-/// from the sub-transition's type.
-fn batch_bundle(transition: &StateTransition) -> BundleFields {
-    let StateTransition::Batch(BatchTransition::V1(batch)) = transition else {
-        panic!("expected a batch of version 1")
-    };
-    let [item] = &batch.transitions[..] else {
-        panic!("expected one sub-transition")
-    };
-    match item {
-        BatchedTransition::Document(doc) => {
-            let DocumentBaseTransition::V1(base) = doc.base() else {
-                panic!("expected a document base of version 1")
-            };
-            let Some(TokenPaymentInfo::V1(info)) = &base.token_payment_info else {
-                panic!("expected a shielded payment")
-            };
-            let p = &info.shielded_payment;
-            fields(
-                &p.actions,
-                SPENDS_AND_OUTPUTS,
-                p.amount as i64,
-                &p.anchor,
-                &p.proof,
-                &p.binding_signature,
-            )
-        }
-        BatchedTransition::Token(token) => match token {
-            TokenTransition::Shield(t) => {
-                let TokenShieldTransition::V0(t) = t;
-                fields(
-                    &t.actions,
-                    OUTPUTS_ONLY,
-                    -(t.amount as i64),
-                    &t.anchor,
-                    &t.proof,
-                    &t.binding_signature,
-                )
-            }
-            TokenTransition::Unshield(t) => {
-                let TokenUnshieldTransition::V0(t) = t;
-                fields(
-                    &t.actions,
-                    SPENDS_AND_OUTPUTS,
-                    t.amount as i64,
-                    &t.anchor,
-                    &t.proof,
-                    &t.binding_signature,
-                )
-            }
-            TokenTransition::ShieldedTransfer(t) => {
-                let TokenShieldedTransferTransition::V0(t) = t;
-                fields(
-                    &t.actions,
-                    SPENDS_AND_OUTPUTS,
-                    0,
-                    &t.anchor,
-                    &t.proof,
-                    &t.binding_signature,
-                )
-            }
-            TokenTransition::DirectPurchaseToPool(t) => {
-                let TokenDirectPurchaseToPoolTransition::V0(t) = t;
-                fields(
-                    &t.actions,
-                    OUTPUTS_ONLY,
-                    -(t.token_count as i64),
-                    &t.anchor,
-                    &t.proof,
-                    &t.binding_signature,
-                )
-            }
-            TokenTransition::ClaimToPool(TokenClaimToPoolTransition::V1(t)) => fields(
-                &t.actions,
-                OUTPUTS_ONLY,
-                -(t.amount as i64),
-                &t.anchor,
-                &t.proof,
-                &t.binding_signature,
-            ),
-            TokenTransition::MintToPool(TokenMintToPoolTransition::V0(t)) => fields(
-                &t.actions,
-                OUTPUTS_ONLY,
-                -(t.amount as i64),
-                &t.anchor,
-                &t.proof,
-                &t.binding_signature,
-            ),
-            TokenTransition::BurnFromPool(TokenBurnFromPoolTransition::V0(t)) => fields(
-                &t.actions,
-                SPENDS_AND_OUTPUTS,
-                t.amount as i64,
-                &t.anchor,
-                &t.proof,
-                &t.binding_signature,
-            ),
-            other => panic!("no bundle in {other:?}"),
-        },
+        actions: bundle.actions.to_vec(),
+        flags: bundle.flags,
+        value_balance: bundle.value_balance,
+        anchor: *bundle.anchor,
+        proof: bundle.proof.to_vec(),
+        binding_signature: *bundle.binding_signature,
     }
 }
 
@@ -660,7 +554,7 @@ fn should_build_every_shielded_batch_in_the_split_form_and_verify_it() {
                 assert!(built.group, "{label}");
                 // The digest computed from the content is the Orchard commitment.
                 assert_eq!(digest, commitment, "{label}");
-                let mut preimage = b"DashPlatformSplitGroupSighash".to_vec();
+                let mut preimage = b"DashPlatformSplitGroupSighashV0".to_vec();
                 preimage.extend_from_slice(&commitment);
                 preimage.extend_from_slice(&action_id);
                 preimage.extend_from_slice(&proof_hash);
@@ -684,7 +578,7 @@ fn should_build_every_shielded_batch_in_the_split_form_and_verify_it() {
             }
             None => {
                 assert!(!built.group, "{label}");
-                let mut preimage = b"DashPlatformSplitSighash".to_vec();
+                let mut preimage = b"DashPlatformSplitSighashV0".to_vec();
                 preimage.push(0);
                 preimage.extend_from_slice(&Sha256::digest(&decoded.signed_part));
                 assert_eq!(
@@ -1740,7 +1634,12 @@ fn should_refuse_a_bundle_with_too_many_actions_before_proving() {
         &one_action,
     )
     .expect_err("a standalone bundle above the action limit");
-    assert!(error.to_string().contains("action count"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("too many actions for a shielded quote"),
+        "{error}"
+    );
 }
 
 #[test]

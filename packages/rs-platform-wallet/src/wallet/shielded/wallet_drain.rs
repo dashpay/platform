@@ -1,5 +1,6 @@
 //! Read-only quote for pooled Core → Shielded drains.
 
+use crate::WalletResult;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -31,8 +32,8 @@ pub enum WalletDrainPreviewStatus {
 
 /// Optimistic preview: the account reservation sets are private to key-wallet, so other operations'
 /// reserved inputs may be counted. It never reserves, signs or consumes a change/funding address. A
-/// caller that passes `estimated_lock_duffs` to the drain as its minimum lock value gets a drain
-/// refused before broadcast rather than one that delivers less.
+/// caller confirms both `estimated_lock_duffs` and `estimated_recipient_credits` as minima.
+/// A smaller lock or a lower payout after repricing is refused before Core broadcast.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WalletDrainPreview {
     pub status: WalletDrainPreviewStatus,
@@ -52,7 +53,8 @@ impl PlatformWallet {
         &self,
         operation: Arc<AssetLockOperationContext>,
     ) -> AssetLockOperationRegistration {
-        self.asset_locks.register_wallet_drain_operation(operation)
+        self.asset_locks()
+            .register_wallet_drain_operation(operation)
     }
 
     /// Durable row, live row and active context only. Never touches the
@@ -60,8 +62,8 @@ impl PlatformWallet {
     pub async fn shielded_wallet_drain_operation_status(
         &self,
         operation_id: [u8; 16],
-    ) -> Result<AssetLockOperationSnapshot, PlatformWalletError> {
-        self.asset_locks
+    ) -> WalletResult<AssetLockOperationSnapshot> {
+        self.asset_locks()
             .wallet_drain_operation_status(operation_id)
             .await
     }
@@ -70,19 +72,16 @@ impl PlatformWallet {
         &self,
         account_index: u32,
         dummy_outputs: usize,
-    ) -> Result<WalletDrainPreview, PlatformWalletError> {
-        let pool_fee_credits = Self::shield_from_asset_lock_pool_fee(
+    ) -> WalletResult<WalletDrainPreview> {
+        let platform_version = self.core().sdk.version();
+        let pool_fee_credits = Self::lock_floor_fee(
             shield_from_asset_lock_num_actions(dummy_outputs),
-            self.sdk.version(),
+            None,
+            platform_version,
         )?;
         let (candidates, height) = {
-            let manager = self.wallet_manager.read().await;
-            let (wallet, info) =
-                manager
-                    .get_wallet_and_info(&self.wallet_id())
-                    .ok_or_else(|| {
-                        PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id()))
-                    })?;
+            let state = self.ledger().read().await?;
+            let (wallet, info) = state.wallet_and_info();
             let height = info.core_wallet.last_processed_height();
             let accounts = &info.core_wallet.accounts;
             let funding = resolved_funding_accounts(
@@ -125,7 +124,7 @@ impl PlatformWallet {
         // asset-lock inputs and Platform consensus holds an instant proof to
         // the same bound — tighter than the builder's standard-transaction
         // limit — so report it before sizing the payload.
-        if candidates.len() > max_asset_lock_inputs(self.sdk.version()) {
+        if candidates.len() > max_asset_lock_inputs(platform_version) {
             preview.status = WalletDrainPreviewStatus::InputLimitMayBeExceeded;
             return Ok(preview);
         }
@@ -148,7 +147,18 @@ impl PlatformWallet {
                 preview.estimated_lock_duffs = lock_duffs;
                 let recipient = lock_duffs
                     .and_then(|duffs| duffs.checked_mul(CREDITS_PER_DUFF))
-                    .and_then(|credits| credits.checked_sub(pool_fee_credits))
+                    .and_then(|credits| {
+                        let quote = Self::solve_lock(
+                            credits,
+                            shield_from_asset_lock_num_actions(dummy_outputs),
+                            &Self::fallback_proof(),
+                            None,
+                            platform_version,
+                        )
+                        .ok()?;
+                        preview.pool_fee_credits = quote.fee;
+                        Some(quote.amount)
+                    })
                     .filter(|credits| *credits > 0);
                 preview.estimated_recipient_credits = recipient;
                 if recipient.is_some() {

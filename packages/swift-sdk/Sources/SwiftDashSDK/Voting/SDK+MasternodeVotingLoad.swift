@@ -36,6 +36,25 @@ public struct MasternodeVotingLoadedIdentity: Sendable {
     /// ``Role/owner`` apply ``MasternodeVotingKeyCheck/outcome(votingAddress:slot:)``
     /// to it as for any checked key.
     public let votingKeyCheck: MasternodeVotingKeyCheck?
+    /// The voting address ``votingKeyCheck`` was made of: the `votingAddress`
+    /// the load was given when it carries a check, `nil` when it carries
+    /// none. ``KeychainManager/storeLoadedIdentity(_:proTxHash:identityType:network:votingPrivateKey:alias:in:)``
+    /// stores a key only under the check made of it.
+    public let checkedVotingAddress: MasternodeVotingKeyAddress?
+
+    init(
+        role: Role,
+        identityId: Data,
+        identityJSON: String,
+        votingKeyCheck: MasternodeVotingKeyCheck?,
+        checkedVotingAddress: MasternodeVotingKeyAddress? = nil
+    ) {
+        self.role = role
+        self.identityId = identityId
+        self.identityJSON = identityJSON
+        self.votingKeyCheck = votingKeyCheck
+        self.checkedVotingAddress = checkedVotingAddress
+    }
 
     /// ``identityJSON`` as the dictionary ``SDK/identityGet(identityId:)``
     /// returns.
@@ -96,7 +115,7 @@ extension SDK {
                 )
             }
             try DecisionProposalFFI.throwIfFailed(result)
-            return try MasternodeVotingLoadFFI.consume(&load)
+            return try MasternodeVotingLoadFFI.consume(&load, votingAddress: votingAddress)
         }
     }
 }
@@ -136,7 +155,13 @@ extension MasternodeVotingKeyCheck {
 /// Marshalling of `DashSDKMasternodeVotingLoad`.
 enum MasternodeVotingLoadFFI {
     /// The decision in `load`, with its two C strings freed on every path.
-    static func consume(_ load: inout DashSDKMasternodeVotingLoad) throws -> MasternodeVotingLoad {
+    /// `votingAddress` is the address the load was asked about, recorded as
+    /// ``MasternodeVotingLoadedIdentity/checkedVotingAddress`` when the load
+    /// carries a check.
+    static func consume(
+        _ load: inout DashSDKMasternodeVotingLoad,
+        votingAddress: MasternodeVotingKeyAddress? = nil
+    ) throws -> MasternodeVotingLoad {
         let identityJSON = take(&load.identity_json)
         let message = take(&load.message)
         let role: MasternodeVotingLoadedIdentity.Role
@@ -180,7 +205,8 @@ enum MasternodeVotingLoadFFI {
             role: role,
             identityId: identityId,
             identityJSON: identityJSON,
-            votingKeyCheck: votingKeyCheck
+            votingKeyCheck: votingKeyCheck,
+            checkedVotingAddress: votingKeyCheck == nil ? nil : votingAddress
         ))
     }
 

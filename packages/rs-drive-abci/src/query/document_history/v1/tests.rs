@@ -1959,6 +1959,7 @@ fn should_surface_oversized_merged_transfer_proof_as_unusable_verified_result_wh
     let metadata = platform.response_metadata_v0(&state, CheckpointUsed::Current);
     let quorum_type = platform.config.validator_set.quorum_type as u32;
     let request = BroadcastStateTransitionRequest {
+        witness: Vec::new(),
         state_transition: state_transition
             .serialize_to_bytes()
             .expect("serialize state transition"),
@@ -1973,6 +1974,7 @@ fn should_surface_oversized_merged_transfer_proof_as_unusable_verified_result_wh
                 ),
                 metadata: Some(metadata.clone()),
                 state_before_block: None,
+                transaction_receipt: None,
             },
         )),
     };
@@ -2004,6 +2006,7 @@ fn should_surface_oversized_merged_transfer_proof_as_unusable_verified_result_wh
                 ),
                 metadata: Some(metadata),
                 state_before_block: None,
+                transaction_receipt: None,
             },
         )),
     };

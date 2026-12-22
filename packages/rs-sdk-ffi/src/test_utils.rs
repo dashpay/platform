@@ -12,6 +12,7 @@ pub mod test_utils {
     use dash_sdk::dpp::platform_value::platform_value;
     use dash_sdk::dpp::platform_value::BinaryData;
     use dash_sdk::dpp::prelude::{DataContract, Identifier};
+    use dash_sdk::dpp::version::PlatformVersion;
     use dash_sdk::platform::transition::put_settings::PutSettings;
     use rs_sdk_trusted_context_provider::LocalContextResolver;
     use std::ffi::CString;
@@ -246,6 +247,7 @@ pub mod test_utils {
             } else {
                 None
             },
+            prove_state_before_block: None,
         }
     }
 
@@ -270,7 +272,7 @@ pub mod test_utils {
 
     // Helper function to create a mock data contract
     pub fn create_mock_data_contract() -> Box<DataContract> {
-        let protocol_version = 1;
+        let protocol_version = PlatformVersion::latest().protocol_version;
 
         let documents = platform_value!({
             "testDoc": {

@@ -127,8 +127,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     ///
     /// Returns a flat list; each element includes the contact's identity ID.
     pub async fn established_contacts(&self) -> Vec<EstablishedContact> {
-        let wm = self.wallet_manager.read().await;
-        let Some(info) = wm.get_wallet_info(&self.wallet_id) else {
+        let Ok(info) = self.core.ledger().read().await else {
             return Vec::new();
         };
         let mut out: Vec<EstablishedContact> = info
@@ -159,27 +158,25 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         account_index: u32,
         account_xpub: key_wallet::bip32::ExtendedPubKey,
     ) -> Result<(), PlatformWalletError> {
-        let account_index = ChildIndex::new(account_index).map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!("Invalid DashPay account index: {e}"))
-        })?;
+        let account_index = ChildIndex::new(account_index).map_err(
+            PlatformWalletError::identity_failure("Invalid DashPay account index"),
+        )?;
         let account_type = AccountType::DashpayReceivingFunds {
             index: account_index,
             user_identity_id: our_identity_id.to_buffer(),
             friend_identity_id: contact_identity_id.to_buffer(),
         };
 
-        // Derive the account xpub and add to both Wallet and ManagedWalletInfo
-        let mut wm = self.wallet_manager.write().await;
+        let mut state = self.core.ledger().write().await?;
 
         {
             use key_wallet::account::account_collection::DashpayAccountKey;
-            let info = self.current_wallet_info_mut(&mut wm)?;
             let key = DashpayAccountKey {
                 index: account_index,
                 user_identity_id: our_identity_id.to_buffer(),
                 friend_identity_id: contact_identity_id.to_buffer(),
             };
-            if info
+            if state
                 .core_wallet
                 .accounts
                 .dashpay_receival_accounts
@@ -189,14 +186,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             }
         }
 
-        let wallet = wm
-            .get_wallet(&self.wallet_id)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+        let wallet = state.wallet();
 
         let account = key_wallet::Account {
             parent_wallet_id: Some(wallet.wallet_id),
             account_type,
-            network: self.sdk.network,
+            network: self.core.sdk.network,
             account_xpub,
             is_watch_only: false,
         };
@@ -213,29 +208,23 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 account_xpub,
                 &managed,
             ))
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to persist contact account registration: {e}"
-                ))
-            })?;
+            .map_err(PlatformWalletError::identity_failure(
+                "Failed to persist contact account registration",
+            ))?;
 
-        let (wallet, info) = self.current_wallet_and_info_mut(&mut wm)?;
+        let (wallet, info) = state.wallet_mut_and_info_mut();
 
         wallet
             .add_account(account_type, Some(account_xpub))
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to add contact account to wallet: {e}"
-                ))
-            })?;
+            .map_err(PlatformWalletError::identity_failure(
+                "Failed to add contact account to wallet",
+            ))?;
         info.core_wallet
             .accounts
             .insert_funds_bearing_account(managed)
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to register contact account: {e}"
-                ))
-            })?;
+            .map_err(PlatformWalletError::identity_failure(
+                "Failed to register contact account",
+            ))?;
         // A filter batch in flight right now was scanned without this
         // account's scripts: bump the account generation so the pipeline does
         // not certify it, and the range is rescanned with the account watched.
@@ -256,9 +245,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         address: &dashcore::Address,
     ) -> Option<DashpayAddressMatch> {
-        let wm = self.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&self.wallet_id)?;
-        Self::match_in_collection(info, address)
+        let info = self.core.ledger().read().await.ok()?;
+        Self::match_in_collection(&info, address)
     }
 
     /// Blocking variant of [`match_incoming_dashpay_address`] for sync callers (SPV
@@ -268,9 +256,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         address: &dashcore::Address,
     ) -> Option<DashpayAddressMatch> {
-        let wm = self.wallet_manager.blocking_read();
-        let info = wm.get_wallet_info(&self.wallet_id)?;
-        Self::match_in_collection(info, address)
+        let info = self.core.ledger().blocking_read().ok()?;
+        Self::match_in_collection(&info, address)
     }
 
     /// Non-blocking variant of [`match_incoming_dashpay_address`]. Returns `Err(())` if the
@@ -282,11 +269,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         address: &dashcore::Address,
     ) -> Result<Option<DashpayAddressMatch>, ()> {
-        let wm = self.wallet_manager.try_read().map_err(|_| ())?;
-        let Some(info) = wm.get_wallet_info(&self.wallet_id) else {
+        let state = self.core.ledger().try_read().ok_or(())?;
+        let Ok(info) = state else {
             return Ok(None);
         };
-        Ok(Self::match_in_collection(info, address))
+        Ok(Self::match_in_collection(&info, address))
     }
 
     pub(super) fn match_in_collection(
@@ -356,8 +343,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let contact_identity_id = contact_identity.id();
 
         {
-            let wm = self.wallet_manager.read().await;
-            let info = self.current_wallet_info(&wm).map_err(Transient)?;
+            let info = self.core.ledger().read().await.map_err(Transient)?;
             use key_wallet::account::account_collection::DashpayAccountKey;
             let key = DashpayAccountKey {
                 index: account_index,
@@ -401,7 +387,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let contact_xpub = match platform_encryption::parse_compact_xpub(&decrypted_xpub_bytes) {
             Ok(compact) => crate::wallet::identity::crypto::dip14::reconstruct_contact_xpub(
                 compact,
-                self.sdk.network,
+                self.core.sdk.network,
             )
             .map_err(Permanent)?,
             Err(_) => {
@@ -424,9 +410,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         };
 
         let account = key_wallet::Account {
-            parent_wallet_id: Some(self.wallet_id),
+            parent_wallet_id: Some(self.core.wallet_id),
             account_type,
-            network: self.sdk.network,
+            network: self.core.sdk.network,
             account_xpub: contact_xpub,
             is_watch_only: true,
         };
@@ -451,10 +437,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         #[cfg(test)]
         registration_rendezvous::wait(&contact_identity_id).await;
         let _payment_guard = self.persister.lock_contact_payments().await;
-        let mut wm = self.wallet_manager.write().await;
-        let (wallet, info) = self
-            .current_wallet_and_info_mut(&mut wm)
-            .map_err(Transient)?;
+        let mut state = self.core.ledger().write().await.map_err(Transient)?;
+        let (wallet, info) = state.wallet_mut_and_info_mut();
 
         let key = key_wallet::account::account_collection::DashpayAccountKey {
             index: account_index,

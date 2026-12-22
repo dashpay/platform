@@ -7,8 +7,8 @@ use crate::{
     wallet::{
         identity::network::{identity_create_size_for_inputs, new_identity_keys},
         platform_addresses::{
-            p2pqkh::signer::P2pqkhSeedSigner, P2pqkhAddressBranch, WithP2pqkhSigner,
-            DEFAULT_P2PQKH_KEY_TYPE,
+            archive_reserve::version_without_archive_fee, p2pqkh::signer::P2pqkhSeedSigner,
+            P2pqkhAddressBranch, WithP2pqkhSigner, DEFAULT_P2PQKH_KEY_TYPE,
         },
     },
 };
@@ -144,10 +144,9 @@ async fn should_work_out_the_size_of_the_identity_registration_its_signers_will_
     );
     // Six keys and their proofs of possession: the composite MASTER key (2,001 + 3,405
     // bytes), the ML-DSA-44 HIGH key (1,312 + 2,420), two ML-DSA-65 keys (1,952 + 3,309
-    // each), the ML-KEM key an exchange is written to (1,233, no proof) and the composite key
-    // that signs exchanges (2,001 + 3,405); three ML-DSA-65 witnesses of some 5,261 bytes
-    // each.
-    let keys_and_proofs = 2 * (2_001 + 3_405) + 1_312 + 2_420 + 2 * (1_952 + 3_309) + 1_233;
+    // each), the ML-KEM key an exchange is written to (1,233, no proof) and the P-384 key
+    // that signs exchanges (49 + 96); three ML-DSA-65 witnesses of some 5,261 bytes each.
+    let keys_and_proofs = 2_001 + 3_405 + 1_312 + 2_420 + 2 * (1_952 + 3_309) + 1_233 + 49 + 96;
     let witnesses = 3 * 5_261;
     assert!(
         signed > keys_and_proofs + witnesses && signed < keys_and_proofs + witnesses + 1_000,
@@ -500,6 +499,7 @@ fn should_leave_out_the_larger_kind_of_input_when_the_other_kind_fits() {
         &outputs,
         amount,
         &fee_strategy,
+        &ArchiveReserve::none(),
         platform_version,
     )
     .unwrap();
@@ -528,7 +528,7 @@ fn should_leave_out_the_larger_kind_of_input_when_the_other_kind_fits() {
 
 #[test]
 fn should_find_a_selection_whose_first_input_can_pay_the_fee() {
-    let platform_version = PlatformVersion::latest();
+    let platform_version = version_without_archive_fee();
     const MILLION: Credits = 1_000_000;
     let post_quantum: Vec<PlatformAddress> = (1..=13).map(p2pqkh).collect();
     let (cannot_pay, pays, small) = (p2pkh(0x01), p2pkh(0x50), p2pkh(0xF0));
@@ -537,11 +537,11 @@ fn should_find_a_selection_whose_first_input_can_pay_the_fee() {
         .map(|address| (*address, DASH))
         .collect();
     candidates.extend([
-        (pays, 90 * MILLION),
-        (cannot_pay, 10 * MILLION),
-        (small, 9 * MILLION),
+        (pays, 900 * MILLION),
+        (cannot_pay, 100 * MILLION),
+        (small, 90 * MILLION),
     ]);
-    let amount = 12 * DASH + 85 * MILLION;
+    let amount = 12 * DASH + 850 * MILLION;
     let outputs: BTreeMap<_, _> = [(p2pqkh(0xEE), amount)].into();
     let fee_strategy = [AddressFundsFeeStrategyStep::DeductFromInput(0)];
     let key_types = ml_dsa_65(&post_quantum);
@@ -552,6 +552,7 @@ fn should_find_a_selection_whose_first_input_can_pay_the_fee() {
         &outputs,
         amount,
         &fee_strategy,
+        &ArchiveReserve::none(),
         platform_version,
     )
     .unwrap();
@@ -924,6 +925,7 @@ fn should_leave_a_selection_that_fits_as_the_selector_made_it() {
             &outputs,
             4 * DASH,
             &fee_strategy,
+            &ArchiveReserve::none(),
             platform_version
         )
         .unwrap()

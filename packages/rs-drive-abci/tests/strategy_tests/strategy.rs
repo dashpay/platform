@@ -346,6 +346,8 @@ pub struct NetworkStrategy {
     pub strategy: Strategy,
     pub total_hpmns: u16,
     pub extra_normal_mns: u16,
+    /// Additional regular masternodes with a deterministic Core history, starting at genesis.
+    pub scheduled_masternodes: Vec<MasternodeListItemWithUpdates>,
     pub validator_quorum_count: u16,
     pub chain_lock_quorum_count: u16,
     pub instant_lock_quorum_count: u16,
@@ -362,6 +364,10 @@ pub struct NetworkStrategy {
     pub independent_process_proposal_verification: bool,
     pub sign_chain_locks: bool,
     pub sign_instant_locks: bool,
+    /// Prebuilt transitions for families without a random operation generator.
+    pub scheduled_transitions: BTreeMap<BlockHeight, Vec<StateTransition>>,
+    /// One vote from the first masternode at the given height.
+    pub scheduled_votes: BTreeMap<BlockHeight, Vote>,
     /// Timestamp of the first block. Defaults to a fixed 2023 instant so runs
     /// are reproducible; tests exercising behaviour that keys on how old a
     /// block is relative to the wall clock (checkpoints) set it near now.
@@ -374,6 +380,7 @@ impl Default for NetworkStrategy {
             strategy: Default::default(),
             total_hpmns: 100,
             extra_normal_mns: 0,
+            scheduled_masternodes: vec![],
             validator_quorum_count: 24,
             chain_lock_quorum_count: 24,
             instant_lock_quorum_count: 24,
@@ -390,6 +397,8 @@ impl Default for NetworkStrategy {
             independent_process_proposal_verification: false,
             sign_chain_locks: false,
             sign_instant_locks: false,
+            scheduled_transitions: BTreeMap::new(),
+            scheduled_votes: BTreeMap::new(),
             start_time_ms: GENESIS_TIME_MS,
         }
     }
@@ -2281,6 +2290,23 @@ impl NetworkStrategy {
             state_transitions.append(&mut contract_update_state_transitions);
         }
 
+        if let Some(vote) = self.scheduled_votes.remove(&block_info.height) {
+            let (hash, masternode) = platform_state.full_masternode_list().iter().next().unwrap();
+            state_transitions.push(
+                signed_masternode_vote(
+                    vote,
+                    hash.to_byte_array(),
+                    masternode.state.voting_address,
+                    signer,
+                    identity_nonce_counter,
+                    platform_version,
+                )
+                .await,
+            );
+        }
+        if let Some(extra) = self.scheduled_transitions.remove(&block_info.height) {
+            state_transitions.extend(extra);
+        }
         (state_transitions, finalize_block_operations)
     }
 
@@ -3295,6 +3321,7 @@ pub struct ValidatorVersionMigration {
 
 #[derive(Debug)]
 pub struct ChainExecutionOutcome<'a> {
+    pub archive_fees: Credits,
     pub init_chain_consensus_params: Option<ConsensusParams>,
     pub consensus_param_updates: BTreeMap<u64, ConsensusParams>,
     pub abci_app: FullAbciApplication<'a, MockCoreRPCLike>,

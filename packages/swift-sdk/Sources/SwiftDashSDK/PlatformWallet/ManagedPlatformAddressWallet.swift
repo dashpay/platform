@@ -6,15 +6,36 @@ import DashSDKFFI
 /// Obtained via `ManagedPlatformWallet.platformAddressWallet()`.
 /// Background BLAST syncing is owned by `PlatformWalletManager`.
 ///
+/// Shutdown: the async calls (the transfers, the withdrawals and their
+/// preflights, the balance history and every P2PQKH call) hold the
+/// native-operation admission of the manager the wallet came from, from
+/// before their native call until their result is converted, as the
+/// manager's own async calls do. That manager's `shutdown()` waits for
+/// them, its synchronous native entry points (`deleteWallet`, ...) refuse
+/// meanwhile, and once its shutdown has begun they throw
+/// `PlatformWalletError.invalidHandle` without reaching native code.
+/// Cancelling the calling task does not end the admission early. The
+/// asset-lock fundings, fresh or resumed, are not admitted (see
+/// `fundFromAssetLock`), nor are the synchronous reads, which read memory
+/// and write nothing. A wallet whose manager was released, or that no
+/// manager made, runs every call unadmitted.
+///
 /// `@unchecked Sendable`: the underlying Rust handle is guarded by
 /// `platform-wallet-ffi`'s internal `HandleStorage` (parking_lot RwLock),
 /// so dispatching method calls across threads is safe. The Swift side
-/// only borrows the opaque pointer.
+/// only borrows the opaque pointer. `manager` is written once at `init`
+/// (weak loads are atomic).
 public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     let handle: Handle
 
-    init(handle: Handle) {
+    /// The manager whose native-operation admission the async calls hold;
+    /// `nil` for a wallet no manager made. Weak, so an address wallet does
+    /// not keep its manager alive.
+    weak var manager: PlatformWalletManager?
+
+    init(handle: Handle, manager: PlatformWalletManager? = nil) {
         self.handle = handle
+        self.manager = manager
     }
 
     deinit {
@@ -33,7 +54,12 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         public let balance: UInt64
     }
 
-    /// Get total platform credits across all addresses.
+    /// Get total platform credits across all addresses, the wallet's own
+    /// P2PQKH ones (`p2pqkhBalance()`) included.
+    ///
+    /// A P2PQKH address no proof has spoken for yet adds nothing: while
+    /// `p2pqkhBalance().unprovenAddresses` is above zero, the total may leave
+    /// credits out.
     public func totalCredits() throws -> UInt64 {
         var credits: UInt64 = 0
         try platform_address_wallet_total_credits(handle, &credits).check()
@@ -75,7 +101,11 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         return amount
     }
 
-    /// Get all platform addresses with their cached balances.
+    /// The wallet's P2PKH platform addresses with their cached balances.
+    ///
+    /// Not the wallet's full balance: its own post-quantum (P2PQKH)
+    /// addresses are left out. `p2pqkhAddresses()` lists those, and
+    /// `totalCredits()` counts both.
     public func addressesWithBalances() throws -> [AddressBalance] {
         var entriesPtr: UnsafeMutablePointer<AddressBalanceEntryFFI>?
         var count: UInt = 0
@@ -152,7 +182,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         public let change: Change
     }
 
-    /// The balance change history of this wallet's platform addresses, from
+    /// The balance change history of this wallet's P2PKH platform addresses, from
     /// one `balanceHistory(includeCompacted:)` call.
     public struct BalanceHistory: Sendable, Equatable {
         /// Changes in Platform's recent (not yet compacted) zone, newest
@@ -175,8 +205,9 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         qos: .userInitiated,
         attributes: .concurrent)
 
-    /// Balance changes of this wallet's platform addresses (every platform
-    /// payment account): the recent zone, and the compacted zone too when
+    /// Balance changes of this wallet's P2PKH platform addresses (every
+    /// platform payment account). Changes of its own post-quantum (P2PQKH)
+    /// addresses are left out. Reads the recent zone, and the compacted zone too when
     /// `includeCompacted` is set.
     ///
     /// `minProvedHeight` is the `provedHeight` of the history already shown
@@ -193,21 +224,24 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// the reconciliation of the two zones (a recent block a compacted range
     /// covers shows once, in `compacted`), the ordering, each range's total
     /// and each address's bech32m form all happen in `platform-wallet`
-    /// (`PlatformAddressWallet::balance_history`). Each page is
+    /// (`PlatformAddressWallet::p2pkh_balance_history`). Each page is
     /// proof-verified, so the call goes through the network.
     public func balanceHistory(includeCompacted: Bool, minProvedHeight: UInt64) async throws -> BalanceHistory {
-        try await withCheckedThrowingContinuation { continuation in
-            Self.historyQueue.async { [self] in
-                do {
-                    // `self` is captured strongly: `deinit` destroys the
-                    // handle, so the wallet must outlive the FFI call.
-                    let history = try withExtendedLifetime(self) {
-                        try Self.readBalanceHistory(
-                            handle: handle, includeCompacted: includeCompacted, minProvedHeight: minProvedHeight)
+        try await withManagerAdmission("platformAddressBalanceHistory") {
+            try await withCheckedThrowingContinuation { continuation in
+                Self.historyQueue.async { [self] in
+                    do {
+                        // `self` is captured strongly: `deinit` destroys the
+                        // handle, so the wallet must outlive the FFI call.
+                        let history = try withExtendedLifetime(self) {
+                            try Self.readBalanceHistory(
+                                handle: handle, includeCompacted: includeCompacted,
+                                minProvedHeight: minProvedHeight)
+                        }
+                        continuation.resume(returning: history)
+                    } catch {
+                        continuation.resume(throwing: error)
                     }
-                    continuation.resume(returning: history)
-                } catch {
-                    continuation.resume(throwing: error)
                 }
             }
         }
@@ -442,7 +476,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         let signerHandle = signer.handle
         let outRows = ffiOutputs
 
-        return try await Task.detached(priority: .userInitiated) { () -> [UpdatedBalance] in
+        return try await runAdmittedDetached("platformAddressTransfer") { () -> [UpdatedBalance] in
             var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
             // `withExtendedLifetime(signer)` pins the resolver-backed signer for
             // the entire FFI call. `KeychainSigner` registers its vtable ctx via
@@ -478,7 +512,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
 
             defer { platform_address_wallet_free_changeset(&changeset) }
             return Self.decodeChangeset(&changeset)
-        }.value
+        }
     }
 
     /// Transfer credits between platform addresses, paying destinations of
@@ -496,6 +530,9 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// malformed or repeated one before anything is selected or signed, and
     /// the wallet and the protocol decide which address types may be
     /// credited. Inputs are chosen and signed as for the fixed-size overload.
+    /// Those are P2PKH addresses only;
+    /// `transferWithP2pqkh(accountIndex:inputs:destinations:signer:storage:)`
+    /// spends from the wallet's P2PQKH ones too.
     @discardableResult
     public func transfer(
         accountIndex: UInt32,
@@ -506,7 +543,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         let signerHandle = signer.handle
         let rows = destinations
 
-        return try await Task.detached(priority: .userInitiated) { () -> [UpdatedBalance] in
+        return try await runAdmittedDetached("platformAddressTransfer") { () -> [UpdatedBalance] in
             var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
             // `withExtendedLifetime((self, signer))` pins the wallet, whose handle the call
             // uses, and the resolver-backed signer for the entire FFI call.
@@ -533,7 +570,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
 
             defer { platform_address_wallet_free_changeset(&changeset) }
             return Self.decodeChangeset(&changeset)
-        }.value
+        }
     }
 
     /// Copy a 20-byte `Data` into the fixed-size tuple shape the FFI expects.
@@ -558,6 +595,43 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// Result of `preflightWithdrawal(accountIndex:coreFeePerByte:)`: whether an
     /// AUTO withdrawal of the account can succeed, and — when it can — the net
     /// credits paid out and the reserved transition fee.
+    /// What `preflightTransferWithP2pqkh` reports: the fee a transfer whose
+    /// inputs Rust chooses would keep, and the most it could send. Every
+    /// figure is Rust's.
+    public struct TransferPreflight: Sendable, Equatable {
+        /// `true` when the account can fund the destinations as given. The
+        /// plan's figures are `0` when `false`.
+        public let canTransfer: Bool
+        /// The most the transfer can be charged, the archive fee included:
+        /// what the row that pays the fee keeps for it. Show it as the fee,
+        /// and pass it as `maxFeeCredits` to the transfer.
+        public let feeReserve: UInt64
+        /// How many addresses the transfer draws from.
+        public let inputCount: UInt32
+        /// How many of them are P2PQKH addresses.
+        public let p2pqkhInputCount: UInt32
+        /// The largest amount the first destination in address order can
+        /// carry with the others as given: with one destination, the most
+        /// that can be sent to it. `nil` when Rust could not work it out
+        /// (the account can fund no transfer to these destinations, or the
+        /// balances could not be read): an unknown limit is not a limit of
+        /// zero.
+        public let maxSendable: UInt64?
+        /// Rust's explanation of why `canTransfer == false`, taken as it is
+        /// from the result message; `nil` when `canTransfer == true`.
+        public let reason: String?
+
+        init(_ row: TransferPreflightFFI, message: String?) {
+            canTransfer = row.can_transfer
+            feeReserve = row.fee_reserve
+            inputCount = row.input_count
+            p2pqkhInputCount = row.p2pqkh_input_count
+            // Rust writes 0 for a figure it could not work out.
+            maxSendable = row.max_sendable > 0 ? row.max_sendable : nil
+            reason = row.can_transfer ? nil : message
+        }
+    }
+
     public struct WithdrawalPreflight: Sendable {
         /// `true` when the account can fund an AUTO withdrawal at the current
         /// platform version; `false` for any "can't fund" case (dust-only,
@@ -600,6 +674,32 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         /// otherwise, and when Rust could not determine it. Never `0`: an
         /// unknown limit is not a limit of zero.
         public let maxWithdrawable: UInt64?
+
+        /// The row of a full-balance preflight, with the message of its
+        /// result, which is the reason when nothing can be withdrawn.
+        init(_ row: WithdrawalPreflightFFI, message: String?) {
+            canWithdraw = row.can_withdraw
+            netWithdrawable = row.net_withdrawable
+            estimatedFee = row.estimated_fee
+            reason = row.can_withdraw ? nil : message
+            inputCount = nil
+            minWithdrawable = nil
+            maxWithdrawable = nil
+        }
+
+        /// The row of an amount preflight, with the message of its result.
+        init(_ row: WithdrawalAmountPreflightFFI, message: String?) {
+            canWithdraw = row.can_withdraw
+            netWithdrawable = row.amount
+            estimatedFee = row.estimated_fee
+            reason = row.can_withdraw ? nil : message
+            inputCount = row.input_count
+            // Rust writes 0 for a bound it could not work out (the balances
+            // could not be read, or the account cannot fund any withdrawal);
+            // that is "unknown", not a limit of zero.
+            minWithdrawable = row.min_withdrawable == 0 ? nil : row.min_withdrawable
+            maxWithdrawable = row.max_withdrawable == 0 ? nil : row.max_withdrawable
+        }
     }
 
     /// Preflight an AUTO withdrawal of a platform-payment account WITHOUT
@@ -653,7 +753,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         // (`Handle` is a raw pointer/int); the caller guarantees this
         // `ManagedPlatformAddressWallet` outlives the awaited call.
         let handle = self.handle
-        return try await Task.detached(priority: .userInitiated) {
+        return try await runAdmittedDetached("platformAddressPreflightWithdrawal") {
             () -> WithdrawalPreflight in
             var out = WithdrawalPreflightFFI(
                 can_withdraw: false,
@@ -677,19 +777,9 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
                 )
             )
             try result.throwIfError()
-            // Read the message while the wrapper is still alive; only attach it as
-            // the reason (a `canWithdraw == true` result has no reason).
-            let reason = out.can_withdraw ? nil : result.message
-            return WithdrawalPreflight(
-                canWithdraw: out.can_withdraw,
-                netWithdrawable: out.net_withdrawable,
-                estimatedFee: out.estimated_fee,
-                reason: reason,
-                inputCount: nil,
-                minWithdrawable: nil,
-                maxWithdrawable: nil
-            )
-        }.value
+            // Read the message while the wrapper is still alive.
+            return WithdrawalPreflight(out, message: result.message)
+        }
     }
 
     /// Preflight a withdrawal of exactly `amountCredits` from a
@@ -719,7 +809,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         coreFeePerByte: UInt32
     ) async throws -> WithdrawalPreflight {
         let handle = self.handle
-        return try await Task.detached(priority: .userInitiated) {
+        return try await runAdmittedDetached("platformAddressPreflightWithdrawal") {
             () -> WithdrawalPreflight in
             var out = WithdrawalAmountPreflightFFI(
                 can_withdraw: false,
@@ -741,19 +831,28 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
                 )
             )
             try result.throwIfError()
-            return WithdrawalPreflight(
-                canWithdraw: out.can_withdraw,
-                netWithdrawable: out.amount,
-                estimatedFee: out.estimated_fee,
-                reason: out.can_withdraw ? nil : result.message,
-                inputCount: out.input_count,
-                // Rust writes 0 for a bound it could not work out (the
-                // balances could not be read, or the account cannot fund any
-                // withdrawal); that is "unknown", not a limit of zero.
-                minWithdrawable: out.min_withdrawable == 0 ? nil : out.min_withdrawable,
-                maxWithdrawable: out.max_withdrawable == 0 ? nil : out.max_withdrawable
+            return WithdrawalPreflight(out, message: result.message)
+        }
+    }
+
+    /// `coreAddress` as the withdrawal exports take it: trimmed, and refused
+    /// when empty or holding a NUL byte.
+    ///
+    /// A Swift String can carry an embedded NUL that survives into the
+    /// `withCString` buffer; Rust's `CStr::from_ptr(...).to_str()` stops at
+    /// the first NUL, so `valid\0suffix` would withdraw to `valid` while the
+    /// Swift value differs.
+    static func coreAddressArgument(_ coreAddress: String) throws -> String {
+        let trimmed = coreAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw PlatformWalletError.invalidParameter("coreAddress is empty")
+        }
+        guard !trimmed.utf8.contains(0) else {
+            throw PlatformWalletError.invalidParameter(
+                "coreAddress contains an embedded NUL byte"
             )
-        }.value
+        }
+        return trimmed
     }
 
     /// Withdraw this platform-payment account's withdrawable credit
@@ -774,6 +873,10 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// full-balance withdraw would leave zero remaining on the fee-source
     /// input and the chain would reject the transition with
     /// `fee_fully_covered = false`.
+    ///
+    /// Only P2PKH addresses are withdrawn from;
+    /// `withdrawWithP2pqkh(accountIndex:coreAddress:coreFeePerByte:signer:storage:)`
+    /// takes from the wallet's P2PQKH ones too.
     ///
     /// `coreAddress` is a base58 Core address (e.g. `yXV…` on testnet,
     /// `X…` on mainnet). It is parsed **and network-checked on the
@@ -805,26 +908,14 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         coreFeePerByte: UInt32,
         signer: KeychainSigner
     ) async throws -> [UpdatedBalance] {
-        let trimmed = coreAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            throw PlatformWalletError.invalidParameter("coreAddress is empty")
-        }
-        // A Swift String can carry an embedded NUL that survives into the
-        // `withCString` buffer; Rust's `CStr::from_ptr(...).to_str()` stops
-        // at the first NUL, so `valid\0suffix` would withdraw to `valid`
-        // while the Swift value differs. Reject it before it can diverge.
-        guard !trimmed.utf8.contains(0) else {
-            throw PlatformWalletError.invalidParameter(
-                "coreAddress contains an embedded NUL byte"
-            )
-        }
+        let trimmed = try Self.coreAddressArgument(coreAddress)
 
         let handle = self.handle
         let signerHandle = signer.handle
         let address = trimmed
         let feePerByte = coreFeePerByte
 
-        return try await Task.detached(priority: .userInitiated) {
+        return try await runAdmittedDetached("platformAddressWithdraw") {
             () -> [UpdatedBalance] in
             // The AUTO path owns its own fee strategy (largest-balance
             // input as the fee source) and ignores the caller's, so we
@@ -859,7 +950,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
 
             defer { platform_address_wallet_free_changeset(&changeset) }
             return Self.decodeChangeset(&changeset)
-        }.value
+        }
     }
 
     /// Withdraw exactly `amountCredits` from this platform-payment account
@@ -884,22 +975,12 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         coreFeePerByte: UInt32,
         signer: KeychainSigner
     ) async throws -> [UpdatedBalance] {
-        let trimmed = coreAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            throw PlatformWalletError.invalidParameter("coreAddress is empty")
-        }
-        // An embedded NUL would cut the address short on the Rust side; see
-        // the full-balance overload.
-        guard !trimmed.utf8.contains(0) else {
-            throw PlatformWalletError.invalidParameter(
-                "coreAddress contains an embedded NUL byte"
-            )
-        }
+        let trimmed = try Self.coreAddressArgument(coreAddress)
 
         let handle = self.handle
         let signerHandle = signer.handle
 
-        return try await Task.detached(priority: .userInitiated) {
+        return try await runAdmittedDetached("platformAddressWithdraw") {
             () -> [UpdatedBalance] in
             var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
             // `withExtendedLifetime` keeps the signer alive across the FFI
@@ -921,7 +1002,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
 
             defer { platform_address_wallet_free_changeset(&changeset) }
             return Self.decodeChangeset(&changeset)
-        }.value
+        }
     }
 
     /// Explicit withdrawal input for the partial-amount `withdraw` overload:
@@ -969,18 +1050,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         coreFeePerByte: UInt32,
         signer: KeychainSigner
     ) async throws -> [UpdatedBalance] {
-        let trimmed = coreAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            throw PlatformWalletError.invalidParameter("coreAddress is empty")
-        }
-        // Same embedded-NUL guard as the AUTO overload: Rust's
-        // `CStr::from_ptr(...).to_str()` stops at the first NUL, so a
-        // `valid\0suffix` value would silently withdraw to `valid`.
-        guard !trimmed.utf8.contains(0) else {
-            throw PlatformWalletError.invalidParameter(
-                "coreAddress contains an embedded NUL byte"
-            )
-        }
+        let trimmed = try Self.coreAddressArgument(coreAddress)
         guard !inputs.isEmpty else {
             throw PlatformWalletError.invalidParameter("inputs is empty")
         }
@@ -1008,7 +1078,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         let feePerByte = coreFeePerByte
         let inputRows = inputs
 
-        return try await Task.detached(priority: .userInitiated) {
+        return try await runAdmittedDetached("platformAddressWithdraw") {
             () -> [UpdatedBalance] in
             let ffiInputs = inputRows.map { input -> ExplicitInputFFI in
                 ExplicitInputFFI(
@@ -1048,7 +1118,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
 
             defer { platform_address_wallet_free_changeset(&changeset) }
             return Self.decodeChangeset(&changeset)
-        }.value
+        }
     }
 
     // MARK: - Fund from Core asset lock
@@ -1132,6 +1202,14 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     ///
     /// Returns the list of `UpdatedBalance`s for each recipient, with
     /// the new proof-attested credit balance.
+    ///
+    /// Deliberately not admitted as a native operation of the manager, like
+    /// `PlatformWalletManager.shieldedFundFromAssetLock`: the new lock can
+    /// wait for a ChainLock with no deadline and `shutdown()` cannot cancel a
+    /// native call, so this keeps shutdown from waiting on the funding
+    /// itself (#6003). A shutdown that starts meanwhile can therefore finish
+    /// before this call does. Its resume, `resumeFundFromAssetLock(...)`, is
+    /// not admitted either.
     @discardableResult
     public func fundFromAssetLock(
         amountDuffs: UInt64,
@@ -1201,6 +1279,13 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// attempt left the lock in storage but the address-funding ST
     /// never landed, and the user picks the lock from a "Resumable
     /// Funding" surface.
+    ///
+    /// Not admitted as a native operation of the manager, like
+    /// [`fundFromAssetLock`]: a lock that still needs its ChainLock waits for
+    /// it with no deadline and `shutdown()` cannot cancel a native call, so
+    /// this keeps shutdown from waiting on the resume itself (#6003). A
+    /// shutdown that starts meanwhile can therefore finish before this call
+    /// does.
     ///
     /// - Parameters:
     ///   - outPointTxid: 32-byte raw txid (little-endian wire order,
@@ -1304,6 +1389,10 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// third party's output is proven and credited on Platform but has
     /// no local row, so it does not appear here; query its balance to
     /// observe it.
+    ///
+    /// Not admitted as a native operation of the manager, for the same
+    /// reason as [`fundFromAssetLock`] (#6003); nor is its resume,
+    /// [`resumeFundFromAssetLockExternal`].
     @discardableResult
     public func fundFromAssetLockExternal(
         amountDuffs: UInt64,
@@ -1375,6 +1464,9 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// `.recipientIsExternal` record. Resuming with a different
     /// recipient set pays the new set; the asset lock is a bearer input,
     /// not a commitment to a destination.
+    ///
+    /// Not admitted as a native operation of the manager, for the same
+    /// reason as [`resumeFundFromAssetLock`] (#6003).
     ///
     /// - Parameters:
     ///   - outPointTxid: 32-byte raw txid (little-endian wire order) —
@@ -1449,12 +1541,13 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// destination and refuses a malformed or repeated one, and
     /// `platform-wallet` applies the recipient rules (exactly one `nil`
     /// remainder, membership of `platformAccountIndex`, the address types it
-    /// and the protocol accept) before any lock is built. Today its address
-    /// funding accepts P2PKH recipients only, which protocol version 16
-    /// refuses: funding a P2PQKH or P2PQSH address waits on the wallet work
-    /// tracked in dashpay/platform#6394.
+    /// and the protocol accept) before any lock is built. It accepts P2PKH
+    /// and P2PQKH recipients and no script address (P2SH, P2PQSH): up to
+    /// protocol version 15 fund a P2PKH address, from 16 a P2PQKH one, such
+    /// as `p2pqkhReceiveAddress(accountIndex:keyType:)` offers.
     ///
-    /// `maxFeeDuffs` is as for the fixed-size overload.
+    /// `maxFeeDuffs` is as for the fixed-size overload. Like it, this is not
+    /// admitted as a native operation of the manager (#6003).
     @discardableResult
     public func fundFromAssetLock(
         amountDuffs: UInt64,
@@ -1509,6 +1602,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// bridges `platform_address_wallet_resume_fund_from_asset_lock_signer_typed`.
     /// Recipients are marshalled as in
     /// `fundFromAssetLock(amountDuffs:fundingAccountIndex:platformAccountIndex:destinations:signer:onAssetLockBuilt:maxFeeDuffs:)`.
+    /// Like the fixed-size overload, this is not admitted as a native
+    /// operation of the manager (#6003).
     ///
     /// - Parameters:
     ///   - outPointTxid: 32-byte raw txid (little-endian wire order).
@@ -1572,7 +1667,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// except that the recipients are marshalled as in
     /// `fundFromAssetLock(amountDuffs:fundingAccountIndex:platformAccountIndex:destinations:signer:onAssetLockBuilt:maxFeeDuffs:)`
     /// with no Swift pre-flight: `platform-wallet` owns the recipient rules.
-    /// `maxFeeDuffs` is as for the fixed-size overload.
+    /// `maxFeeDuffs` is as for the fixed-size overload. Like it, this is not
+    /// admitted as a native operation of the manager (#6003).
     @discardableResult
     public func fundFromAssetLockExternal(
         amountDuffs: UInt64,
@@ -1624,7 +1720,9 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// `resumeFundFromAssetLockExternal(outPointTxid:outPointVout:platformAccountIndex:recipients:signer:)`;
     /// bridges
     /// `platform_address_wallet_resume_fund_from_asset_lock_external_signer_typed`.
-    /// Pass exactly the list persisted before the original call.
+    /// Pass exactly the list persisted before the original call. Like the
+    /// fixed-size overload, this is not admitted as a native operation of the
+    /// manager (#6003).
     ///
     /// - Parameters:
     ///   - outPointTxid: 32-byte raw txid (little-endian wire order).
@@ -1799,7 +1897,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// Convert an FFI changeset into the Swift-facing `[UpdatedBalance]`.
     /// Shared between the wallet-balance and resume entry points so
     /// both produce identically-shaped results.
-    private static func decodeChangeset(
+    static func decodeChangeset(
         _ changeset: inout PlatformAddressChangeSetFFI
     ) -> [UpdatedBalance] {
         guard let updatedPtr = changeset.updated, changeset.updated_count > 0 else {

@@ -395,6 +395,8 @@ import kotlinx.serialization.Serializable
 /** Identity-scoped balances + network token list (← `TokensView.swift`). */
 @Serializable object TokensHome
 
+@Serializable data class BatchTransactions(val identityIdHex: String, val walletIdHex: String, val network: Int)
+
 /** Search + capability filter chips (← `TokenSearchView.swift`). */
 @Serializable object TokenSearch
 
@@ -561,6 +563,13 @@ import kotlinx.serialization.Serializable
  * protocol version 15). Reached from the Platform Queries list.
  */
 @Serializable object TransitionStatusCheck
+
+/**
+ * Subscribe to committed state transitions and watch them arrive, with the resume height saved
+ * per filter (← `LiveEventsView.swift`, protocol version 16). Reached from the Platform Queries
+ * list.
+ */
+@Serializable object LiveEvents
 
 /** Query test-runner + environment snapshot (← `DiagnosticsView.swift`). */
 @Serializable object Diagnostics

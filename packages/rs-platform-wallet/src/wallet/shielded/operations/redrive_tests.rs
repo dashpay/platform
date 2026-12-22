@@ -9,6 +9,17 @@ use crate::{
         },
     },
 };
+use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::wait_for_state_transition_result_response_v1::{
+    Result as WaitResult, TransactionReceipt,
+};
+use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::WaitForStateTransitionResultResponseV1;
+use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dash_sdk::platform::transition::broadcast::default_wait_request;
+use dpp::identity::KeyID;
+use dpp::state_transition::proof_result::StateTransitionProofOutcome;
+use drive_proof_verifier::block_proof::fixtures::{
+    owner_answer, state_proofs_around, TestQuorum, CHAIN_ID,
+};
 use dash_sdk::{
     dapi_client::DapiClientError,
     platform::transition::broadcast_request::BroadcastRequestForStateTransition,
@@ -19,6 +30,7 @@ use dash_sdk::{
     platform::ContextProvider,
     sdk::AddressList,
 };
+use dpp::identity::PartialIdentity;
 use dpp::{
     consensus::{
         state::{
@@ -28,12 +40,13 @@ use dpp::{
         ConsensusError,
     },
     data_contract::{DataContract, TokenConfiguration},
+    data_contracts::SystemDataContract,
     serialization::PlatformSerializable,
     shielded::SerializedAction,
     state_transition::{
         private_document_create_from_shielded_pool_transition::{
             methods::PrivateDocumentCreateFromShieldedPoolTransitionMethodsV0,
-            PrivateDocumentCreateFromShieldedPoolTransition,
+            v1::PrivateDocumentEntriesTarget, PrivateDocumentCreateFromShieldedPoolTransition,
         },
         shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0,
         shield_transition::v0::ShieldTransitionV0,
@@ -706,6 +719,68 @@ async fn identity_redrive_ignores_spend_anchor_and_attempt_limit() {
     assert_eq!(retained[0].attempts, MAX_REDRIVE_ATTEMPTS + 1);
 }
 
+async fn assert_retained_after_fee_change(
+    path: &std::path::Path,
+    id: SubwalletId,
+    st: &StateTransition,
+) {
+    let store = Arc::new(RwLock::new(restarted_store(path, id)));
+    let saved = store.read().await.pending_redrives(id).unwrap();
+    assert_eq!(saved.len(), 1);
+    let context = saved[0].spend_context.unwrap();
+    let changed = if context.operation_version == 16 {
+        15
+    } else {
+        16
+    };
+    let mut sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_version(PlatformVersion::get(changed).unwrap())
+        .build()
+        .unwrap();
+    sdk.mock_verified_protocol_version(changed).unwrap();
+    let handle = Arc::new(sdk.clone());
+    let original = dash_sdk::SdkBuilder::new_mock()
+        .with_version(PlatformVersion::get(context.operation_version).unwrap())
+        .build()
+        .unwrap();
+    assert!(
+        recovery_context_holds(
+            &Arc::new(original),
+            &context,
+            saved[0].nullifiers.len(),
+            saved[0].st_bytes.len()
+        ),
+        "{context:?}"
+    );
+    let recorded = [saved[0].anchor].into_iter().collect();
+    redrive_pending_spends(&handle, &store, id, &recorded, &CancellationToken::new()).await;
+    let request = st.broadcast_request_for_state_transition().unwrap();
+    assert_eq!(sdk.mock().request_count(&request).await, 0);
+    assert_eq!(store.read().await.pending_redrives(id).unwrap(), saved);
+
+    // Only creations require a quote for legacy records. Older transfers
+    // retain their existing recovery behavior.
+    if matches!(context.fee_kind, ShieldedFeeKind::Base) {
+        return;
+    }
+    let legacy = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
+    let unpriced = PendingRedrive {
+        spend_context: None,
+        ..saved[0].clone()
+    };
+    legacy
+        .write()
+        .await
+        .arm_redrive(id, unpriced.clone())
+        .unwrap();
+    redrive_pending_spends(&handle, &legacy, id, &recorded, &CancellationToken::new()).await;
+    assert_eq!(sdk.mock().request_count(&request).await, 0);
+    assert_eq!(
+        legacy.read().await.pending_redrives(id).unwrap(),
+        vec![unpriced]
+    );
+}
+
 #[tokio::test]
 async fn should_save_a_private_payment_durably_before_its_broadcast() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -733,7 +808,7 @@ async fn should_save_a_private_payment_durably_before_its_broadcast() {
         let note = fixtures::note([1; 32], [0x5F; 32], 1_000_000_000_000, vec![]);
         store.write().await.save_note(id, &note).unwrap();
         let (selected, _, _, reservation) =
-            reserve_notes_covering(&sdk, &store, id, 1, 2, ShieldedFeeKind::Base)
+            reserve_notes_covering(&store, id, 1, 2, ShieldedFeeKind::Base, sdk.version())
                 .await
                 .unwrap();
         if save_fails {
@@ -746,7 +821,7 @@ async fn should_save_a_private_payment_durably_before_its_broadcast() {
                 .unwrap();
         }
         let transition = PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
-            identifier(0x44),
+            SystemDataContract::Dashpay.id(),
             "privateContactRequest".to_string(),
             vec![BinaryData::new(vec![9; 589])],
             vec![action.clone(), action.clone()],
@@ -771,7 +846,8 @@ async fn should_save_a_private_payment_durably_before_its_broadcast() {
                 }),
                 selected_notes: &selected,
                 reservation,
-                state_transition: transition,
+                spend_context: test_document_context(&transition),
+                state_transition: transition.clone(),
                 anchor: [7; 32],
                 anchor_height: 0,
                 private_contact: Some(payment),
@@ -819,6 +895,8 @@ async fn should_save_a_private_payment_durably_before_its_broadcast() {
             );
             assert!(broadcast.load(Ordering::SeqCst));
             assert_eq!(unspent, 0);
+            drop(store);
+            assert_retained_after_fee_change(&path, id, &transition).await;
         }
     }
 }
@@ -842,11 +920,11 @@ async fn should_release_the_notes_of_a_payment_dropped_while_its_save_waits() {
     let note = fixtures::note([1; 32], [0x5E; 32], 1_000_000_000_000, vec![]);
     store.write().await.save_note(id, &note).unwrap();
     let (selected, _, _, reservation) =
-        reserve_notes_covering(&sdk, &store, id, 1, 2, ShieldedFeeKind::Base)
+        reserve_notes_covering(&store, id, 1, 2, ShieldedFeeKind::Base, sdk.version())
             .await
             .unwrap();
     let transition = PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
-        identifier(0x44),
+        SystemDataContract::Dashpay.id(),
         "privateContactRequest".to_string(),
         vec![BinaryData::new(vec![9; 589])],
         vec![action.clone(), action],
@@ -873,6 +951,7 @@ async fn should_release_the_notes_of_a_payment_dropped_while_its_save_waits() {
             }),
             selected_notes: &selected,
             reservation,
+            spend_context: test_document_context(&transition),
             state_transition: transition,
             anchor: [7; 32],
             anchor_height: 0,
@@ -930,7 +1009,7 @@ async fn should_not_release_a_newer_attempt_s_notes_from_a_stale_cleanup() {
         ));
         store.write().await.save_note(id, &note).unwrap();
         let (_, _, _, stale) =
-            reserve_notes_covering(&sdk, &store, id, 1, 2, ShieldedFeeKind::Base)
+            reserve_notes_covering(&store, id, 1, 2, ShieldedFeeKind::Base, sdk.version())
                 .await
                 .unwrap();
         let mut held = store.write().await;
@@ -1000,7 +1079,7 @@ async fn should_keep_a_private_payment_s_journal_record_unless_it_never_left() {
     let entry = BinaryData::new(vec![9; 589]);
     let commitment = [9u8; 32];
     let transition = PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
-        identifier(0x44),
+        SystemDataContract::Dashpay.id(),
         "privateContactRequest".to_string(),
         vec![entry],
         vec![action.clone(), action],
@@ -1049,7 +1128,7 @@ async fn should_keep_a_private_payment_s_journal_record_unless_it_never_left() {
         let note = fixtures::note([1; 32], [0x5F; 32], 1_000_000_000_000, vec![]);
         store.write().await.save_note(id, &note).unwrap();
         let (selected, _, _, reservation) =
-            reserve_notes_covering(&sdk, &store, id, 1, 2, ShieldedFeeKind::Base)
+            reserve_notes_covering(&store, id, 1, 2, ShieldedFeeKind::Base, sdk.version())
                 .await
                 .unwrap();
         let started = PaymentStarted::default();
@@ -1253,7 +1332,7 @@ async fn should_release_a_dropped_reservation_once_the_store_frees() {
     let unspent = || async { store.read().await.get_unspent_notes(id).unwrap().len() };
 
     let (_, _, _, reservation) =
-        reserve_notes_covering(&sdk, &store, id, 1, 2, ShieldedFeeKind::Base)
+        reserve_notes_covering(&store, id, 1, 2, ShieldedFeeKind::Base, sdk.version())
             .await
             .unwrap();
     assert_eq!(unspent().await, 0);
@@ -1268,9 +1347,10 @@ async fn should_release_a_dropped_reservation_once_the_store_frees() {
     }
     assert_eq!(unspent().await, 1);
 
-    let (_, _, _, mut kept) = reserve_notes_covering(&sdk, &store, id, 1, 2, ShieldedFeeKind::Base)
-        .await
-        .unwrap();
+    let (_, _, _, mut kept) =
+        reserve_notes_covering(&store, id, 1, 2, ShieldedFeeKind::Base, sdk.version())
+            .await
+            .unwrap();
     kept.hand_over();
     drop(kept);
     assert_eq!(unspent().await, 0);
@@ -1404,6 +1484,82 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_anchor_fetch() {
             .collect::<Vec<_>>(),
         vec![note.nullifier]
     );
+}
+
+/// A private contact request payment may append to other stores too. Its journal records are
+/// kept for the entries DashPay's store gets, and for no other: a record of another entry is
+/// never read back, so it would never be discharged.
+#[test]
+fn should_journal_only_the_entries_a_payment_appends_to_dashpay() {
+    let action = SerializedAction {
+        nullifier: [1; 32],
+        rk: [2; 32],
+        cmx: [3; 32],
+        encrypted_note: vec![4; 216],
+        cv_net: [5; 32],
+        spend_auth_sig: [6; 64],
+    };
+    let target = |data_contract_id, document_type_name: &str, entry| PrivateDocumentEntriesTarget {
+        data_contract_id,
+        document_type_name: document_type_name.to_string(),
+        bucket: 0,
+        entries: vec![entry],
+    };
+    let appending_to = |targets| {
+        PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle_with_targets(
+            targets,
+            vec![action.clone(), action.clone()],
+            0,
+            [7; 32],
+            vec![8; 64],
+            [9; 64],
+            PlatformVersion::latest(),
+        )
+        .unwrap()
+    };
+    let request = BinaryData::new(vec![9; 589]);
+    let others = [
+        target(
+            SystemDataContract::KeyExchange.id(),
+            "keyExchange",
+            BinaryData::new(vec![1; 1_371]),
+        ),
+        target(
+            identifier(0x44),
+            "privateContactRequest",
+            BinaryData::new(vec![2; 589]),
+        ),
+        target(
+            SystemDataContract::Dashpay.id(),
+            "privateNote",
+            BinaryData::new(vec![3; 589]),
+        ),
+    ];
+    let mut mixed = others.to_vec();
+    mixed.insert(
+        1,
+        target(
+            SystemDataContract::Dashpay.id(),
+            "privateContactRequest",
+            request.clone(),
+        ),
+    );
+
+    let payment = appending_to(mixed);
+    assert_eq!(private_document_commitments(&payment), Some(vec![[9; 32]]));
+    let journaled: Vec<([u8; 32], [u8; 32])> = private_document_entries(&payment)
+        .expect("the request's entry reads")
+        .into_iter()
+        .map(|entry| (entry.commitment, entry.entry_hash))
+        .collect();
+    assert_eq!(
+        journaled,
+        vec![([9; 32], Sha256::digest(request.as_slice()).into())]
+    );
+
+    let no_request = appending_to(others.to_vec());
+    assert_eq!(private_document_commitments(&no_request), None);
+    assert!(private_document_entries(&no_request).is_none());
 }
 
 #[tokio::test]
@@ -1765,13 +1921,20 @@ impl SpendPath {
         id: SubwalletId,
     ) -> Result<(), SpendFailure> {
         let transition = self.transition();
-        let fee = ShieldedFeeKind::Base
+        let fee_kind = match self {
+            Self::Shared => ShieldedFeeKind::Base,
+            Self::IdentityCreate => ShieldedFeeKind::IdentityCreate { num_keys: 0 },
+        };
+        let fee = fee_kind
             .compute(spend.notes.len().max(SPEND_MIN_ACTIONS), sdk.version())
             .unwrap();
+        let tx_len = transition.serialize_to_bytes().unwrap().len();
+        let fee = with_archive(fee, tx_len, sdk.version()).unwrap();
         let dispatch_check = DispatchCheck {
+            tx_len,
             sdk,
             platform_version: sdk.version(),
-            fee_kind: ShieldedFeeKind::Base,
+            fee_kind,
             note_count: spend.notes.len(),
             selected_fee: fee,
             built_fee: fee,
@@ -1806,6 +1969,8 @@ impl SpendPath {
                 &transition,
                 Identifier::from(CREATED_IDENTITY),
                 BTreeMap::new(),
+                fee,
+                sdk.version(),
             )
             .await
             .map(|_| ()),
@@ -1889,7 +2054,7 @@ impl ReservedSpend {
         let store = Arc::new(RwLock::new(fixtures::open_store(path)));
         store.write().await.save_note(id, &spend_note()).unwrap();
         let (notes, _, _, reservation) =
-            reserve_notes_covering(&sdk, &store, id, 1, 2, ShieldedFeeKind::Base)
+            reserve_notes_covering(&store, id, 1, 2, ShieldedFeeKind::Base, sdk.version())
                 .await
                 .unwrap();
         let entry = pending_entry(activity_id);
@@ -2162,6 +2327,7 @@ async fn should_keep_a_spend_that_may_have_reached_a_node_until_it_resolves() {
         );
         drop(store);
 
+        assert_retained_after_fee_change(&path, id, &transition).await;
         let restarted = Arc::new(RwLock::new(restarted_store(&path, id)));
         {
             let store = restarted.read().await;
@@ -2173,14 +2339,20 @@ async fn should_keep_a_spend_that_may_have_reached_a_node_until_it_resolves() {
             assert_eq!(saved.len(), 1, "{spend_path:?}");
             assert_eq!(
                 saved[0].spend_context.map(|context| context.planned_fee),
-                match spend_path {
-                    SpendPath::Shared => Some(
-                        ShieldedFeeKind::Base
-                            .compute(SPEND_MIN_ACTIONS, sdk_handle.version())
-                            .unwrap()
-                    ),
-                    SpendPath::IdentityCreate => None,
-                }
+                Some(
+                    with_archive(
+                        match spend_path {
+                            SpendPath::Shared => ShieldedFeeKind::Base,
+                            SpendPath::IdentityCreate =>
+                                ShieldedFeeKind::IdentityCreate { num_keys: 0 },
+                        }
+                        .compute(SPEND_MIN_ACTIONS, sdk_handle.version())
+                        .unwrap(),
+                        saved[0].st_bytes.len(),
+                        sdk_handle.version()
+                    )
+                    .unwrap()
+                )
             );
             assert_eq!(
                 saved[0].st_bytes,
@@ -2627,6 +2799,7 @@ async fn should_report_a_shield_unconfirmed_when_its_node_refuses_the_connection
         &entry,
         &transition,
         |e: &dash_sdk::Error| e.to_string(),
+        PlatformVersion::latest(),
     )
     .await;
     assert_matches!(
@@ -2651,6 +2824,7 @@ async fn should_report_a_shield_unconfirmed_when_its_node_refuses_the_connection
         &entry,
         &transition,
         |e: &dash_sdk::Error| e.to_string(),
+        PlatformVersion::latest(),
     )
     .await;
     assert_matches!(
@@ -2851,9 +3025,8 @@ async fn should_report_inputs_consumed_only_from_reads_at_the_node_holding_the_c
         let reads = sdk.mock().request_count(&outcome_read).await;
         if !known {
             assert_eq!(reads, 0);
-            let result_wait = transition
-                .wait_for_state_transition_result_request()
-                .unwrap();
+            let result_wait =
+                default_wait_request(transition.transaction_id().unwrap(), sdk.version());
             assert_eq!(sdk.mock().request_count(&result_wait).await, 0);
             let identity_read: dash_sdk::platform::types::identity::IdentityRequest =
                 dash_sdk::platform::Query::query(
@@ -2892,8 +3065,9 @@ async fn should_keep_an_identity_create_reported_inputs_consumed_for_the_scan() 
     let path = dir.path().join("tree.sqlite");
     let mut spend = ReservedSpend::at(&path, id, activity_id).await;
     let transition = identity_create_spending(&spend.notes);
+    let sdk = fixtures::mock_sdk();
     broadcast_identity_create_with_redrive(
-        &fixtures::mock_sdk(),
+        &sdk,
         &spend.store,
         id,
         &spend.entry,
@@ -2904,6 +3078,10 @@ async fn should_keep_an_identity_create_reported_inputs_consumed_for_the_scan() 
         &transition,
         Identifier::from(CREATED_IDENTITY),
         BTreeMap::new(),
+        ShieldedFeeKind::IdentityCreate { num_keys: 0 }
+            .compute(SPEND_MIN_ACTIONS, sdk.version())
+            .unwrap(),
+        sdk.version(),
     )
     .await
     .unwrap_err();
@@ -3288,4 +3466,181 @@ async fn should_not_redrive_after_a_restart_a_spend_refused_right_after_its_reco
     assert_eq!(restarted_sdk.mock().request_count(&request).await, 0);
     let left = restarted.read().await.pending_redrives(id).unwrap();
     assert_eq!((left.len(), left[0].attempts), (1, 0));
+}
+
+#[tokio::test]
+async fn should_stop_an_address_shield_pinned_below_the_verified_version() {
+    let wallet_id = [0x79; 32];
+    let id = SubwalletId::new(wallet_id, 0);
+    let activity_id = [0x82; 32];
+    let (store, entry) = recorded_shield(id, activity_id).await;
+    let sdk = Arc::new(
+        dash_sdk::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::get(15).unwrap())
+            .build()
+            .unwrap(),
+    );
+    sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+        .unwrap();
+    let result = broadcast_shield(
+        &sdk,
+        &store,
+        None,
+        wallet_id,
+        id,
+        &entry,
+        &shield_transition(),
+        |e| e.to_string(),
+        sdk.version(),
+    )
+    .await;
+    assert_matches!(result, Err(PlatformWalletError::ShieldedBuildError(_)));
+    assert_eq!(
+        shield_status(&store, id, &activity_id).await,
+        ShieldedActivityStatus::Failed
+    );
+}
+
+/// The keys [`await_identity_create_at_revision`] has the create name.
+fn named_keys() -> BTreeMap<KeyID, IdentityPublicKey> {
+    Identity::random_identity(2, Some(41), PlatformVersion::latest())
+        .unwrap()
+        .public_keys()
+        .clone()
+}
+
+/// Wait for a shielded identity create at protocol version 16 whose proof shows its named keys
+/// at `revision`, with a receipt proving it executed when `receipt` says so, and whose identity a
+/// whole read finds as `read` (absent when `None`).
+async fn await_identity_create_at_revision(
+    revision: u64,
+    receipt: bool,
+    read: Option<Identity>,
+) -> Result<(Identifier, Identity), SpendFailure> {
+    let transition = identity_create_spending(&[spend_note()]);
+    let node: dash_sdk::sdk::Address = ENDPOINT.parse().unwrap();
+    let mut sdk = fixtures::latest_sdk();
+    sdk.set_context_provider(TestQuorum::new()).unwrap();
+    sdk.mock()
+        .expect_fetch(Identifier::from(CREATED_IDENTITY), read)
+        .await
+        .unwrap();
+    let created = PartialIdentity {
+        id: Identifier::from(CREATED_IDENTITY),
+        loaded_public_keys: named_keys(),
+        balance: Some(990_000),
+        revision: Some(revision),
+        not_found_public_keys: Default::default(),
+    };
+    let transaction = transition
+        .broadcast_request_for_state_transition()
+        .unwrap()
+        .state_transition;
+    // The receipt of the create's inclusion with code 0 at height 42. A proof of that height
+    // is signed under the receipt's block id, as a node's is.
+    let receipt = receipt.then(|| {
+        let mut block = owner_answer(42, &[(transaction, 0, vec![], 123)], &[0]);
+        let tx = block.transactions.pop().unwrap();
+        TransactionReceipt {
+            code: 0,
+            result_data: tx.result_data,
+            gas_used: tx.gas_used,
+            block_proof: block.proof,
+            transaction_proof: tx.proof,
+        }
+    });
+    let proof = receipt
+        .as_ref()
+        .and_then(|receipt| receipt.block_proof.as_ref())
+        .map(|block| state_proofs_around(block).1)
+        .unwrap_or_default();
+    let answer = WaitForStateTransitionResultResponseV1 {
+        result: Some(WaitResult::Proof(proof)),
+        metadata: Some(ResponseMetadata {
+            height: 42,
+            chain_id: CHAIN_ID.into(),
+            protocol_version: PlatformVersion::latest().protocol_version,
+            ..Default::default()
+        }),
+        transaction_receipt: receipt,
+        ..Default::default()
+    };
+    sdk.mock()
+        .expect_batch_wait(
+            &transition,
+            answer.into(),
+            Some(StateTransitionProofOutcome::affected_state(
+                StateTransitionProofResult::VerifiedCreatedIdentityWithShieldedNullifiers(
+                    created,
+                    vec![(DUMMY_NULLIFIER.to_vec(), true)],
+                ),
+            )),
+        )
+        .await
+        .unwrap();
+
+    await_identity_create(
+        &Arc::new(sdk.clone()),
+        Some(&node),
+        &transition,
+        Identifier::from(CREATED_IDENTITY),
+        BTreeMap::new(),
+    )
+    .await
+}
+
+/// The failure a create whose identity could not be read whole is reported with: unconfirmed,
+/// from the read, not from a wait that failed.
+fn assert_unread(result: Result<(Identifier, Identity), SpendFailure>) {
+    let Err(failure) = result else {
+        panic!("the identity could not be read whole");
+    };
+    assert_matches!(
+        &failure.error,
+        PlatformWalletError::ShieldedBroadcastUnconfirmed { identity_id, reason }
+            if *identity_id == Identifier::from(CREATED_IDENTITY)
+                && reason.contains("proved created but is proved absent now"),
+        "{:?}",
+        failure.error
+    );
+}
+
+/// From protocol version 16 the proof of a shielded identity create holds the keys it names,
+/// not the identity's whole key set. When the wait's receipt proves this create executed, at
+/// revision 0, where no update has added a key, those keys are all it holds and the identity is
+/// built from them without a read (a read here would answer that it is absent). At a later
+/// revision it is read whole, and a read that fails reports the create unconfirmed.
+#[tokio::test(start_paused = true)]
+async fn should_build_a_created_identity_from_its_keys_only_when_its_create_is_proved_executed() {
+    let Ok((identity_id, identity)) = await_identity_create_at_revision(0, true, None).await else {
+        panic!("the proved keys of a proved create are all it holds at revision 0");
+    };
+    assert_eq!(identity_id, Identifier::from(CREATED_IDENTITY));
+    assert_eq!(identity.public_keys(), &named_keys());
+    assert_eq!(identity.balance(), 990_000);
+    assert_eq!(identity.revision(), 0);
+
+    assert_unread(await_identity_create_at_revision(1, true, None).await);
+}
+
+/// The identity takes its id from the notes the create spends, not from its keys, so another
+/// holder of those notes (another device, a restored wallet) may have created it with more
+/// keys. Without a receipt proving this create executed, the identity is read whole even at
+/// revision 0, keeping the key the other create added, and a read that fails reports the create
+/// unconfirmed rather than saving the shorter key set.
+#[tokio::test(start_paused = true)]
+async fn should_read_a_created_identity_whole_without_proof_that_its_create_executed() {
+    let mut other_device =
+        Identity::random_identity(3, Some(43), PlatformVersion::latest()).unwrap();
+    other_device.set_id(Identifier::from(CREATED_IDENTITY));
+    assert!(other_device.public_keys().len() > named_keys().len());
+
+    let Ok((_, identity)) =
+        await_identity_create_at_revision(0, false, Some(other_device.clone())).await
+    else {
+        panic!("the identity is read whole");
+    };
+    assert_eq!(identity, other_device);
+
+    assert_unread(await_identity_create_at_revision(0, false, None).await);
 }

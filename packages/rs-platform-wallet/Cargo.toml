@@ -47,6 +47,7 @@ dash-async = { path = "../rs-dash-async" }
 tracing = "0.1"
 
 # Encoding
+integer-encoding = "4.0.0"
 hex = "0.4"
 bs58 = "0.5"
 serde = { version = "1", default-features = false, features = ["derive"], optional = true }
@@ -103,6 +104,7 @@ name = "shielded_chunk_timing_bench"
 required-features = ["shielded"]
 
 [dev-dependencies]
+platform-version = { path = "../rs-platform-version", features = ["mock-versions"] }
 # Builds address strings with a legacy Bech32 checksum, which the profile
 # payment address parser must refuse.
 bech32 = "0.11"

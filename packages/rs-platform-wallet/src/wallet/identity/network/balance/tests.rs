@@ -5,6 +5,10 @@ use crate::{
 };
 
 use crate::{test_support::NoopTestEventHandler as NoopEvents, wallet::identity::IdentityManager};
+use dash_sdk::dapi_grpc::platform::v0::{
+    get_identity_balance_request::{GetIdentityBalanceRequestV0, Version as BalanceRequestVersion},
+    GetIdentityBalanceRequest,
+};
 use dpp::{
     document::{Document, DocumentV0},
     platform_value::Value,
@@ -122,14 +126,46 @@ impl PlatformWalletPersistence for BalancePersister {
 }
 
 async fn fixture(balance: Option<u64>) -> (IdentityWallet, Identifier, Arc<BalancePersister>) {
-    let id = Identifier::from([0xAA; 32]);
+    let (_manager, iw, id, backend) = fixture_with_manager(balance).await;
+    (iw, id, backend)
+}
+
+type Manager = PlatformWalletManager<BalancePersister>;
+
+async fn fixture_with_manager(
+    balance: Option<u64>,
+) -> (Manager, IdentityWallet, Identifier, Arc<BalancePersister>) {
     let mut sdk = dash_sdk::Sdk::new_mock();
     sdk.mock()
-        .expect_fetch::<IdentityBalance, Identifier>(id, balance)
+        .expect_fetch::<IdentityBalance, Identifier>(Identifier::from([0xAA; 32]), balance)
         .await
         .unwrap();
+    fixture_on_with_manager(sdk).await
+}
+
+async fn fixture_on(sdk: dash_sdk::Sdk) -> (IdentityWallet, Identifier, Arc<BalancePersister>) {
+    let (_, iw, id, backend) = fixture_on_with_manager(sdk).await;
+    (iw, id, backend)
+}
+
+async fn fixture_on_with_manager(
+    sdk: dash_sdk::Sdk,
+) -> (
+    PlatformWalletManager<BalancePersister>,
+    IdentityWallet,
+    Identifier,
+    Arc<BalancePersister>,
+) {
+    let id = Identifier::from([0xAA; 32]);
     let backend = Arc::new(BalancePersister::default());
     let manager = PlatformWalletManager::new(Arc::new(sdk), backend.clone(), Arc::new(NoopEvents));
+    let iw = register_with_identity(&manager, id).await;
+    backend.queued.lock().unwrap().clear();
+    backend.committed.lock().unwrap().clear();
+    (manager, iw, id, backend)
+}
+
+async fn register_with_identity(manager: &Manager, id: Identifier) -> IdentityWallet {
     let wallet = manager
         .create_wallet_from_seed_bytes(
             Network::Testnet,
@@ -141,8 +177,8 @@ async fn fixture(balance: Option<u64>) -> (IdentityWallet, Identifier, Arc<Balan
         .unwrap();
     let iw = wallet.identity().clone();
     {
-        let mut wm = iw.wallet_manager.write().await;
-        wm.info_mut(&iw.wallet_id)
+        let mut wm = iw.core.wallet_manager.write().await;
+        wm.info_mut(&iw.core.wallet_id)
             .identity_manager
             .add_identity(
                 Identity::V0(IdentityV0 {
@@ -152,26 +188,71 @@ async fn fixture(balance: Option<u64>) -> (IdentityWallet, Identifier, Arc<Balan
                     revision: 7,
                 }),
                 0,
-                iw.wallet_id,
+                iw.core.wallet_id,
                 &iw.persister,
             )
             .unwrap();
     }
-    backend.queued.lock().unwrap().clear();
-    backend.committed.lock().unwrap().clear();
-    (iw, id, backend)
+    iw
 }
 
 async fn local_balance(iw: &IdentityWallet, id: &Identifier) -> u64 {
-    iw.wallet_manager
+    iw.core
+        .wallet_manager
         .read()
         .await
-        .info(&iw.wallet_id)
+        .info(&iw.core.wallet_id)
         .identity_manager
         .identity(id)
         .unwrap()
         .identity
         .balance()
+}
+
+#[tokio::test]
+async fn should_not_store_a_stale_refresh_into_a_replacement_wallet() {
+    let (manager, stale, id, backend) = fixture_on_with_manager(dash_sdk::Sdk::new_mock()).await;
+    let wallet_id = stale.core.wallet_id;
+    manager.remove_wallet(&wallet_id).await.unwrap();
+    let replacement = manager
+        .create_wallet_from_seed_bytes(
+            Network::Testnet,
+            &[42; 64],
+            WalletAccountCreationOptions::None,
+            Some(0),
+        )
+        .await
+        .unwrap();
+    let replacement_iw = replacement.identity().clone();
+    {
+        let mut wm = replacement_iw.core.wallet_manager.write().await;
+        wm.info_mut(&replacement_iw.core.wallet_id)
+            .identity_manager
+            .add_identity(
+                Identity::V0(IdentityV0 {
+                    id,
+                    public_keys: Default::default(),
+                    balance: OLD_BALANCE,
+                    revision: 7,
+                }),
+                0,
+                replacement_iw.core.wallet_id,
+                &replacement_iw.persister,
+            )
+            .unwrap();
+    }
+    backend.queued.lock().unwrap().clear();
+    backend.committed.lock().unwrap().clear();
+
+    assert_matches!(
+        stale
+            .store_fetched_balance(&id, AFTER_DPNS, document_proof_metadata(10))
+            .await,
+        Err(PlatformWalletError::WalletNotFound(_))
+    );
+    assert_eq!(local_balance(&replacement_iw, &id).await, OLD_BALANCE);
+    assert!(backend.queued.lock().unwrap().is_empty());
+    assert!(backend.committed.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -183,8 +264,8 @@ async fn should_fetch_balance_after_dpns_and_flush_a_reloadable_wallet_snapshot(
     let committed = backend.committed.lock().unwrap();
     assert_eq!(committed.len(), 1);
     let (wallet_id, entry) = &committed[0];
-    assert_eq!(*wallet_id, iw.wallet_id);
-    assert_eq!(entry.wallet_id, Some(iw.wallet_id));
+    assert_eq!(*wallet_id, iw.core.wallet_id);
+    assert_eq!(entry.wallet_id, Some(iw.core.wallet_id));
     assert_eq!(entry.revision, 7);
     let mut reloaded = IdentityManager::new();
     reloaded.apply_identity_entry(entry.clone());
@@ -223,8 +304,8 @@ async fn should_reject_identity_outside_this_wallet_without_changing_balance() {
 async fn should_not_overwrite_a_more_recent_balance_response() {
     let (iw, id, backend) = fixture(Some(AFTER_DPNS)).await;
     {
-        let mut wm = iw.wallet_manager.write().await;
-        let managed = wm.info_mut(&iw.wallet_id).managed_mut(&id);
+        let mut wm = iw.core.wallet_manager.write().await;
+        let managed = wm.info_mut(&iw.core.wallet_id).managed_mut(&id);
         managed.last_updated_balance_block_time = Some(BlockTime::new(1, 1, 1));
     }
     assert_eq!(iw.refresh_identity_balance(&id).await.unwrap(), OLD_BALANCE);
@@ -249,11 +330,11 @@ async fn should_keep_confirmed_transaction_balance_when_query_is_older_or_equal(
     for proof_height in [0, 1] {
         let (iw, id, backend) = fixture(Some(OLD_BALANCE)).await;
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let managed = wm
-                .info_mut(&iw.wallet_id)
+                .info_mut(&iw.core.wallet_id)
                 .identity_manager
-                .wallet_identity_mut(&iw.wallet_id, &id)
+                .wallet_identity_mut(&iw.core.wallet_id, &id)
                 .unwrap();
             managed.persist_confirmed_balance(
                 AFTER_DPNS,
@@ -279,10 +360,11 @@ async fn should_not_publish_balance_or_watermark_when_store_fails() {
     );
     assert_eq!(local_balance(&iw, &id).await, OLD_BALANCE);
     assert!(iw
+        .core
         .wallet_manager
         .read()
         .await
-        .info(&iw.wallet_id)
+        .info(&iw.core.wallet_id)
         .identity_manager
         .identity(&id)
         .unwrap()
@@ -306,8 +388,8 @@ async fn should_not_flush_an_inline_commit() {
 async fn should_reject_an_observed_identity_without_fetching_or_persisting() {
     let (iw, id, backend) = fixture(Some(AFTER_DPNS)).await;
     {
-        let mut wm = iw.wallet_manager.write().await;
-        let manager = &mut wm.info_mut(&iw.wallet_id).identity_manager;
+        let mut wm = iw.core.wallet_manager.write().await;
+        let manager = &mut wm.info_mut(&iw.core.wallet_id).identity_manager;
         let identity = manager.remove_identity(&id, &iw.persister).unwrap();
         manager
             .add_out_of_wallet_identity(identity, &iw.persister)
@@ -324,11 +406,11 @@ async fn should_reject_an_observed_identity_without_fetching_or_persisting() {
 #[tokio::test]
 async fn should_retry_the_newer_snapshot_before_accepting_an_older_response() {
     let (iw, id, backend) = fixture(Some(AFTER_DPNS)).await;
-    let mut wm = iw.wallet_manager.write().await;
+    let mut wm = iw.core.wallet_manager.write().await;
     let managed = wm
-        .info_mut(&iw.wallet_id)
+        .info_mut(&iw.core.wallet_id)
         .identity_manager
-        .wallet_identity_mut(&iw.wallet_id, &id)
+        .wallet_identity_mut(&iw.core.wallet_id, &id)
         .unwrap();
     backend.fail_store.store(true, Ordering::SeqCst);
     assert!(iw
@@ -355,11 +437,11 @@ async fn should_retry_the_newer_snapshot_before_accepting_an_older_response() {
 #[tokio::test]
 async fn should_reject_a_query_newer_than_the_last_refresh_but_older_than_a_transaction() {
     let (iw, id, backend) = fixture(Some(AFTER_DPNS)).await;
-    let mut wm = iw.wallet_manager.write().await;
+    let mut wm = iw.core.wallet_manager.write().await;
     let managed = wm
-        .info_mut(&iw.wallet_id)
+        .info_mut(&iw.core.wallet_id)
         .identity_manager
-        .wallet_identity_mut(&iw.wallet_id, &id)
+        .wallet_identity_mut(&iw.core.wallet_id, &id)
         .unwrap();
     iw.persist_refreshed_balance(managed, 300, BlockTime::new(8, 8, 8))
         .unwrap();
@@ -411,11 +493,11 @@ fn reload_balance(backend: &BalancePersister, id: &Identifier) -> (u64, Option<B
 #[tokio::test]
 async fn should_retry_failed_height_ten_flush_before_height_nine_and_reload_ten() {
     let (iw, id, backend) = fixture(Some(AFTER_DPNS)).await;
-    let mut wm = iw.wallet_manager.write().await;
+    let mut wm = iw.core.wallet_manager.write().await;
     let managed = wm
-        .info_mut(&iw.wallet_id)
+        .info_mut(&iw.core.wallet_id)
         .identity_manager
-        .wallet_identity_mut(&iw.wallet_id, &id)
+        .wallet_identity_mut(&iw.core.wallet_id, &id)
         .unwrap();
     let newer = BlockTime::new(10, 42, 1000);
     backend.fail_flush.store(true, Ordering::SeqCst);
@@ -441,11 +523,11 @@ async fn should_retry_failed_height_ten_flush_before_height_nine_and_reload_ten(
 #[tokio::test]
 async fn should_keep_the_pending_balance_when_another_flush_dropped_its_snapshot() {
     let (iw, id, backend) = fixture(Some(AFTER_DPNS)).await;
-    let mut wm = iw.wallet_manager.write().await;
+    let mut wm = iw.core.wallet_manager.write().await;
     let managed = wm
-        .info_mut(&iw.wallet_id)
+        .info_mut(&iw.core.wallet_id)
         .identity_manager
-        .wallet_identity_mut(&iw.wallet_id, &id)
+        .wallet_identity_mut(&iw.core.wallet_id, &id)
         .unwrap();
     let newer = BlockTime::new(10, 42, 1000);
     backend
@@ -472,11 +554,11 @@ async fn should_keep_the_kind_of_a_failed_commit_made_in_one_step() {
     let (iw, id, backend) = fixture(Some(AFTER_DPNS)).await;
     backend.commits_inline.store(true, Ordering::SeqCst);
     backend.commits_in_one_step.store(true, Ordering::SeqCst);
-    let mut wm = iw.wallet_manager.write().await;
+    let mut wm = iw.core.wallet_manager.write().await;
     let managed = wm
-        .info_mut(&iw.wallet_id)
+        .info_mut(&iw.core.wallet_id)
         .identity_manager
-        .wallet_identity_mut(&iw.wallet_id, &id)
+        .wallet_identity_mut(&iw.core.wallet_id, &id)
         .unwrap();
     let newer = BlockTime::new(10, 42, 1000);
     backend.fail_commit.store(true, Ordering::SeqCst);
@@ -496,11 +578,11 @@ async fn should_keep_the_kind_of_a_failed_commit_made_in_one_step() {
 #[tokio::test]
 async fn should_carry_pending_balance_through_an_unrelated_scalar_write() {
     let (iw, id, backend) = fixture(Some(AFTER_DPNS)).await;
-    let mut wm = iw.wallet_manager.write().await;
+    let mut wm = iw.core.wallet_manager.write().await;
     let managed = wm
-        .info_mut(&iw.wallet_id)
+        .info_mut(&iw.core.wallet_id)
         .identity_manager
-        .wallet_identity_mut(&iw.wallet_id, &id)
+        .wallet_identity_mut(&iw.core.wallet_id, &id)
         .unwrap();
     let newer = BlockTime::new(10, 42, 1000);
     backend.fail_flush.store(true, Ordering::SeqCst);
@@ -523,11 +605,11 @@ async fn should_retry_failed_confirmed_balance_store_before_equal_or_older_refre
     for refresh_height in [9, 10] {
         for inline in [false, true] {
             let (iw, id, backend) = fixture(Some(AFTER_DPNS)).await;
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let managed = wm
-                .info_mut(&iw.wallet_id)
+                .info_mut(&iw.core.wallet_id)
                 .identity_manager
-                .wallet_identity_mut(&iw.wallet_id, &id)
+                .wallet_identity_mut(&iw.core.wallet_id, &id)
                 .unwrap();
             let confirmed = BlockTime::new(10, 42, 1000);
             backend.commits_inline.store(inline, Ordering::SeqCst);
@@ -550,11 +632,11 @@ async fn should_retry_failed_confirmed_balance_store_before_equal_or_older_refre
 #[tokio::test]
 async fn should_keep_one_snapshot_per_height_and_return_the_retained_balance() {
     let (iw, id, backend) = fixture(Some(AFTER_DPNS)).await;
-    let mut wm = iw.wallet_manager.write().await;
+    let mut wm = iw.core.wallet_manager.write().await;
     let managed = wm
-        .info_mut(&iw.wallet_id)
+        .info_mut(&iw.core.wallet_id)
         .identity_manager
-        .wallet_identity_mut(&iw.wallet_id, &id)
+        .wallet_identity_mut(&iw.core.wallet_id, &id)
         .unwrap();
     let confirmed = BlockTime::new(10, 42, 1000);
     assert_eq!(
@@ -574,11 +656,11 @@ async fn should_keep_one_snapshot_per_height_and_return_the_retained_balance() {
 #[tokio::test]
 async fn should_compare_query_and_transaction_proofs_on_the_same_chain_height() {
     let (iw, id, backend) = fixture(Some(AFTER_DPNS)).await;
-    let mut wm = iw.wallet_manager.write().await;
+    let mut wm = iw.core.wallet_manager.write().await;
     let managed = wm
-        .info_mut(&iw.wallet_id)
+        .info_mut(&iw.core.wallet_id)
         .identity_manager
-        .wallet_identity_mut(&iw.wallet_id, &id)
+        .wallet_identity_mut(&iw.core.wallet_id, &id)
         .unwrap();
     let query = BlockTime::new(1000, 42, 1000);
     iw.persist_refreshed_balance(managed, 100, query).unwrap();
@@ -593,11 +675,11 @@ async fn should_compare_query_and_transaction_proofs_on_the_same_chain_height() 
 #[tokio::test]
 async fn should_replace_a_failed_query_write_with_a_newer_transaction_snapshot() {
     let (iw, id, backend) = fixture(Some(AFTER_DPNS)).await;
-    let mut wm = iw.wallet_manager.write().await;
+    let mut wm = iw.core.wallet_manager.write().await;
     let managed = wm
-        .info_mut(&iw.wallet_id)
+        .info_mut(&iw.core.wallet_id)
         .identity_manager
-        .wallet_identity_mut(&iw.wallet_id, &id)
+        .wallet_identity_mut(&iw.core.wallet_id, &id)
         .unwrap();
     backend.fail_flush.store(true, Ordering::SeqCst);
     assert!(iw
@@ -618,11 +700,11 @@ async fn should_replace_a_failed_query_write_with_a_newer_transaction_snapshot()
 #[tokio::test]
 async fn should_publish_a_confirmation_matching_a_failed_query_without_losing_retry() {
     let (iw, id, backend) = fixture(Some(AFTER_DPNS)).await;
-    let mut wm = iw.wallet_manager.write().await;
+    let mut wm = iw.core.wallet_manager.write().await;
     let managed = wm
-        .info_mut(&iw.wallet_id)
+        .info_mut(&iw.core.wallet_id)
         .identity_manager
-        .wallet_identity_mut(&iw.wallet_id, &id)
+        .wallet_identity_mut(&iw.core.wallet_id, &id)
         .unwrap();
     let confirmed = BlockTime::new(10, 42, 1000);
     backend.fail_store.store(true, Ordering::SeqCst);
@@ -645,9 +727,11 @@ async fn should_publish_a_confirmation_matching_a_failed_query_without_losing_re
 #[tokio::test]
 async fn should_preserve_balance_watermark_and_pending_write_when_replay_revision_is_rejected() {
     let (iw, id, backend) = fixture(Some(AFTER_DPNS)).await;
-    let mut wm = iw.wallet_manager.write().await;
-    let manager = &mut wm.info_mut(&iw.wallet_id).identity_manager;
-    let managed = manager.wallet_identity_mut(&iw.wallet_id, &id).unwrap();
+    let mut wm = iw.core.wallet_manager.write().await;
+    let manager = &mut wm.info_mut(&iw.core.wallet_id).identity_manager;
+    let managed = manager
+        .wallet_identity_mut(&iw.core.wallet_id, &id)
+        .unwrap();
     let previous = BlockTime::new(9, 41, 900);
     managed.last_updated_balance_block_time = Some(previous);
     let pending = BlockTime::new(10, 42, 1000);
@@ -658,7 +742,9 @@ async fn should_preserve_balance_watermark_and_pending_write_when_replay_revisio
     entry.balance = 200;
     entry.last_updated_balance_block_time = Some(BlockTime::new(20, 50, 2000));
     manager.apply_identity_entry(entry);
-    let managed = manager.wallet_identity_mut(&iw.wallet_id, &id).unwrap();
+    let managed = manager
+        .wallet_identity_mut(&iw.core.wallet_id, &id)
+        .unwrap();
     assert_eq!(managed.identity.balance(), OLD_BALANCE);
     assert_eq!(managed.identity.revision(), 7);
     assert_eq!(managed.last_updated_balance_block_time, Some(previous));
@@ -684,9 +770,11 @@ async fn should_clear_superseded_pending_balance_when_replaying_an_accepted_entr
             Some(BlockTime::new(11, 43, 1100)),
         ] {
             let (iw, id, backend) = fixture(Some(AFTER_DPNS)).await;
-            let mut wm = iw.wallet_manager.write().await;
-            let manager = &mut wm.info_mut(&iw.wallet_id).identity_manager;
-            let managed = manager.wallet_identity_mut(&iw.wallet_id, &id).unwrap();
+            let mut wm = iw.core.wallet_manager.write().await;
+            let manager = &mut wm.info_mut(&iw.core.wallet_id).identity_manager;
+            let managed = manager
+                .wallet_identity_mut(&iw.core.wallet_id, &id)
+                .unwrap();
             backend.fail_store.store(true, Ordering::SeqCst);
             assert!(iw
                 .persist_refreshed_balance(managed, 100, BlockTime::new(10, 42, 1000))
@@ -696,7 +784,9 @@ async fn should_clear_superseded_pending_balance_when_replaying_an_accepted_entr
             entry.balance = 200;
             entry.last_updated_balance_block_time = watermark;
             manager.apply_identity_entry(entry);
-            let managed = manager.wallet_identity_mut(&iw.wallet_id, &id).unwrap();
+            let managed = manager
+                .wallet_identity_mut(&iw.core.wallet_id, &id)
+                .unwrap();
             assert_eq!(managed.identity.balance(), 200);
             assert_eq!(managed.identity.revision(), revision);
             assert_eq!(managed.last_updated_balance_block_time, watermark);
@@ -719,6 +809,67 @@ fn document_proof_metadata(height: u64) -> ResponseMetadata {
         time_ms: 1000,
         ..Default::default()
     }
+}
+
+#[tokio::test]
+async fn should_return_the_retained_credit_balance_without_recreating_missing_identities() {
+    let (wallet, id, backend) = fixture(None).await;
+    let snapshot = wallet.identity_snapshot(&id).await.unwrap();
+    for (height, balance) in [(12, 300), (11, 100), (12, 200)] {
+        let retained = wallet
+            .record_credit_balance(&id, balance, document_proof_metadata(height))
+            .await
+            .unwrap();
+        assert_eq!(retained, 300);
+    }
+    assert_eq!(snapshot.balance(), OLD_BALANCE);
+    assert_eq!(local_balance(&wallet, &id).await, 300);
+    assert_eq!(reload_balance(&backend, &id).0, 300);
+
+    let missing = Identifier::from([0xBB; 32]);
+    let confirmed = wallet
+        .record_credit_balance(&missing, 500, document_proof_metadata(13))
+        .await
+        .unwrap();
+    assert_eq!(confirmed, 500);
+    assert_matches!(wallet.identity_snapshot(&missing).await,
+        Err(PlatformWalletError::IdentityNotFound(found)) if found == missing);
+}
+
+#[tokio::test]
+async fn should_leave_a_replacement_wallets_balance_alone_through_an_old_handle() {
+    let (manager, replaced, id, backend) = fixture_with_manager(Some(AFTER_DPNS)).await;
+    manager
+        .remove_wallet(&replaced.core.wallet_id)
+        .await
+        .unwrap();
+    let replacement = register_with_identity(&manager, id).await;
+    assert_eq!(replacement.core.wallet_id, replaced.core.wallet_id);
+    backend.queued.lock().unwrap().clear();
+    backend.committed.lock().unwrap().clear();
+
+    assert_matches!(
+        replaced.refresh_identity_balance(&id).await,
+        Err(PlatformWalletError::WalletNotFound(_))
+    );
+    assert_matches!(
+        replaced
+            .record_credit_balance(&id, 300, document_proof_metadata(12))
+            .await,
+        Err(PlatformWalletError::WalletNotFound(_))
+    );
+    assert_matches!(
+        replaced.identity_snapshot(&id).await,
+        Err(PlatformWalletError::WalletNotFound(_))
+    );
+    assert_eq!(local_balance(&replacement, &id).await, OLD_BALANCE);
+    assert!(backend.queued.lock().unwrap().is_empty());
+    assert!(backend.committed.lock().unwrap().is_empty());
+
+    assert_eq!(
+        replacement.refresh_identity_balance(&id).await.unwrap(),
+        AFTER_DPNS
+    );
 }
 
 #[tokio::test]
@@ -783,9 +934,9 @@ async fn should_keep_the_proven_owner_balance_of_a_profile_write() {
         reload_balance(&backend, &id),
         (AFTER_DPNS, Some(BlockTime::new(10, 42, 1000)))
     );
-    let wm = iw.wallet_manager.read().await;
+    let wm = iw.core.wallet_manager.read().await;
     let cached = &wm
-        .info(&iw.wallet_id)
+        .info(&iw.core.wallet_id)
         .identity_manager
         .identity(&id)
         .unwrap()
@@ -798,8 +949,8 @@ async fn should_keep_the_proven_owner_balance_of_a_profile_write() {
 async fn should_ignore_a_proven_owner_balance_of_an_observed_identity() {
     let (iw, id, backend) = fixture(None).await;
     {
-        let mut wm = iw.wallet_manager.write().await;
-        let manager = &mut wm.info_mut(&iw.wallet_id).identity_manager;
+        let mut wm = iw.core.wallet_manager.write().await;
+        let manager = &mut wm.info_mut(&iw.core.wallet_id).identity_manager;
         let identity = manager.remove_identity(&id, &iw.persister).unwrap();
         manager
             .add_out_of_wallet_identity(identity, &iw.persister)
@@ -812,4 +963,152 @@ async fn should_ignore_a_proven_owner_balance_of_an_observed_identity() {
     assert_eq!(local_balance(&iw, &id).await, OLD_BALANCE);
     assert!(backend.queued.lock().unwrap().is_empty());
     assert_eq!(backend.flush_count.load(Ordering::SeqCst), flushes);
+}
+
+const OPERATION_HEIGHT: u64 = 100;
+
+/// A wallet whose SDK has just seen the result of an operation in block [`OPERATION_HEIGHT`], with
+/// Platform answering the identity's balance as of `answered_at`, and the SDK to steer it.
+async fn after_operation(
+    answered_at: u64,
+) -> (
+    IdentityWallet,
+    Identifier,
+    Arc<BalancePersister>,
+    dash_sdk::Sdk,
+) {
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    sdk.mock()
+        .set_response_height(answered_at)
+        .expect_fetch::<IdentityBalance, Identifier>(Identifier::from([0xAA; 32]), Some(AFTER_DPNS))
+        .await
+        .unwrap();
+    let (iw, id, backend) = fixture_on(sdk.clone()).await;
+    sdk.verify_response_metadata(
+        "wait_for_state_transition_result",
+        &document_proof_metadata(OPERATION_HEIGHT),
+    )
+    .unwrap();
+    (iw, id, backend, sdk)
+}
+
+async fn balance_reads(sdk: &mut dash_sdk::Sdk, id: &Identifier) -> usize {
+    let request = GetIdentityBalanceRequest {
+        version: Some(BalanceRequestVersion::V0(GetIdentityBalanceRequestV0 {
+            id: id.to_vec(),
+            prove: true,
+        })),
+    };
+    sdk.mock().request_count(&request).await
+}
+
+#[tokio::test]
+async fn should_store_the_balance_after_a_successful_operation() {
+    let (iw, id, backend, mut sdk) = after_operation(OPERATION_HEIGHT).await;
+    iw.refresh_balance_after_operation(&id, true).await;
+    assert_eq!(local_balance(&iw, &id).await, AFTER_DPNS);
+    let (stored, block_time) = reload_balance(&backend, &id);
+    assert_eq!(stored, AFTER_DPNS);
+    assert_eq!(block_time.unwrap().height, OPERATION_HEIGHT);
+    assert_eq!(balance_reads(&mut sdk, &id).await, 1);
+}
+
+#[tokio::test]
+async fn should_not_read_the_balance_after_a_failed_operation() {
+    let (iw, id, backend, mut sdk) = after_operation(OPERATION_HEIGHT).await;
+    iw.refresh_balance_after_operation(&id, false).await;
+    assert_eq!(local_balance(&iw, &id).await, OLD_BALANCE);
+    assert!(backend.committed.lock().unwrap().is_empty());
+    assert_eq!(balance_reads(&mut sdk, &id).await, 0);
+}
+
+#[tokio::test]
+async fn should_not_read_the_balance_of_an_identity_the_wallet_does_not_own() {
+    let (iw, id, backend, mut sdk) = after_operation(OPERATION_HEIGHT).await;
+    let unknown = Identifier::from([0xBB; 32]);
+    iw.refresh_balance_after_operation(&unknown, true).await;
+    {
+        let mut wm = iw.core.wallet_manager.write().await;
+        let manager = &mut wm.info_mut(&iw.core.wallet_id).identity_manager;
+        let identity = manager.remove_identity(&id, &iw.persister).unwrap();
+        manager
+            .add_out_of_wallet_identity(identity, &iw.persister)
+            .unwrap();
+    }
+    backend.queued.lock().unwrap().clear();
+    iw.refresh_balance_after_operation(&id, true).await;
+    assert_eq!(local_balance(&iw, &id).await, OLD_BALANCE);
+    assert!(backend.queued.lock().unwrap().is_empty());
+    assert!(backend.committed.lock().unwrap().is_empty());
+    assert_eq!(balance_reads(&mut sdk, &unknown).await, 0);
+    assert_eq!(balance_reads(&mut sdk, &id).await, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_read_again_when_a_node_answers_from_the_block_before_the_operation() {
+    let (iw, id, backend, mut sdk) = after_operation(OPERATION_HEIGHT - 1).await;
+    let mut steering = sdk.clone();
+    tokio::join!(iw.refresh_balance_after_operation(&id, true), async {
+        sleep(BALANCE_REFRESH_DELAY / 2).await;
+        assert_eq!(local_balance(&iw, &id).await, OLD_BALANCE);
+        steering.mock().set_response_height(OPERATION_HEIGHT);
+    });
+    assert_eq!(local_balance(&iw, &id).await, AFTER_DPNS);
+    assert_eq!(
+        reload_balance(&backend, &id).1.unwrap().height,
+        OPERATION_HEIGHT
+    );
+    assert_eq!(balance_reads(&mut sdk, &id).await, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_read_again_after_a_failure_another_read_can_fix() {
+    let (iw, id, _, mut sdk) = after_operation(OPERATION_HEIGHT - 5).await;
+    assert_matches!(
+        iw.fetch_identity_balance(&id).await,
+        Err(PlatformWalletError::Sdk(error)) if error.can_retry()
+    );
+    tokio::join!(iw.refresh_balance_after_operation(&id, true), async {
+        sleep(BALANCE_REFRESH_DELAY / 2).await;
+        assert_eq!(local_balance(&iw, &id).await, OLD_BALANCE);
+        sdk.mock().set_response_height(OPERATION_HEIGHT);
+    });
+    assert_eq!(local_balance(&iw, &id).await, AFTER_DPNS);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_keep_the_old_balance_when_every_answer_is_from_before_the_operation() {
+    let (iw, id, backend, mut sdk) = after_operation(OPERATION_HEIGHT - 1).await;
+    iw.refresh_balance_after_operation(&id, true).await;
+    assert_eq!(local_balance(&iw, &id).await, OLD_BALANCE);
+    assert!(backend.committed.lock().unwrap().is_empty());
+    assert_eq!(
+        balance_reads(&mut sdk, &id).await,
+        BALANCE_REFRESH_ATTEMPTS as usize
+    );
+}
+
+#[tokio::test]
+async fn should_keep_the_old_balance_when_the_read_or_the_store_fails() {
+    let (iw, id, backend) = fixture_on(dash_sdk::Sdk::new_mock()).await;
+    iw.refresh_balance_after_operation(&id, true).await;
+    assert_eq!(local_balance(&iw, &id).await, OLD_BALANCE);
+    assert!(backend.committed.lock().unwrap().is_empty());
+
+    let (iw, id, backend, _) = after_operation(OPERATION_HEIGHT).await;
+    backend.fail_store.store(true, Ordering::SeqCst);
+    iw.refresh_balance_after_operation(&id, true).await;
+    assert_eq!(local_balance(&iw, &id).await, OLD_BALANCE);
+    assert!(backend.committed.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_stop_waiting_for_a_refresh_that_hangs() {
+    let (iw, id, _, _) = after_operation(OPERATION_HEIGHT).await;
+    let held = iw.core.wallet_manager.write().await;
+    let started = tokio::time::Instant::now();
+    iw.refresh_balance_after_operation(&id, true).await;
+    assert_eq!(started.elapsed(), BALANCE_REFRESH_TIMEOUT);
+    drop(held);
+    assert_eq!(local_balance(&iw, &id).await, OLD_BALANCE);
 }

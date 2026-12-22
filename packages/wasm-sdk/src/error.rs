@@ -1,3 +1,4 @@
+use crate::state_transitions::wait_result::BatchErrorWasm;
 use dash_sdk::dpp::ProtocolError;
 use dash_sdk::error::SDK_AHEAD_OF_NETWORK_ADVICE;
 use dash_sdk::platform::encrypted_for::EncryptedForError;
@@ -80,11 +81,46 @@ pub struct WasmSdkError {
     code: i32,
     /// Indicates if the operation can be retried safely.
     is_retriable: bool,
+    witnesses_forbidden: bool,
+    batch_error: Option<BatchErrorWasm>,
 }
 
 // wasm-bindgen getters defined below in the second impl block
 
 impl WasmSdkError {
+    /// Preserve the typed cause while identifying the phase of a combined call.
+    pub(crate) fn broadcast_and_wait(error: SdkError) -> Self {
+        let witnesses_forbidden = error.is_witnesses_forbidden();
+        let cause = match error {
+            SdkError::StateTransitionResultUnconfirmed(cause) => *cause,
+            error @ SdkError::StateTransitionBroadcastError(_) => error,
+            error => return Self::with_context("Failed to broadcast", error),
+        };
+        let mut error = Self::with_context(
+            "Failed to wait for state transition result: broadcast accepted or possibly delivered",
+            cause,
+        );
+        error.is_retriable = false;
+        error.witnesses_forbidden = witnesses_forbidden;
+        error
+    }
+
+    pub(crate) fn batch(error: BatchErrorWasm) -> Self {
+        let code = error
+            .refusal()
+            .and_then(|r| r.consensus_error())
+            .map(|e| e.code() as i32);
+        Self {
+            batch_error: Some(error.clone()),
+            ..Self::new(
+                WasmSdkErrorKind::StateTransitionBroadcastError,
+                error.message(),
+                code,
+                false,
+            )
+        }
+    }
+
     fn new<M: Into<String>>(
         kind: WasmSdkErrorKind,
         message: M,
@@ -96,6 +132,8 @@ impl WasmSdkError {
             message: message.into(),
             code: code.unwrap_or(-1),
             is_retriable,
+            witnesses_forbidden: false,
+            batch_error: None,
         }
     }
 
@@ -115,6 +153,10 @@ impl WasmSdkError {
 
     pub(crate) fn generic(message: impl Into<String>) -> Self {
         Self::new(WasmSdkErrorKind::Generic, message, None, false)
+    }
+
+    pub(crate) fn fallback_persistence(message: String) -> Self {
+        Self::new(WasmSdkErrorKind::Generic, message, None, true)
     }
 
     pub(crate) fn invalid_argument(message: impl Into<String>) -> Self {
@@ -172,7 +214,8 @@ impl From<SdkError> for WasmSdkError {
         // A trusted source outage is transient for the app, independently
         // of the SDK's node-health retryability, even after retry exhaustion.
         let retriable = err.can_retry() || err.is_quorum_source_unavailable();
-        match err {
+        let witnesses_forbidden = err.is_witnesses_forbidden();
+        let mut error = match err {
             AlreadyExists(msg) => Self::new(WasmSdkErrorKind::AlreadyExists, msg, None, retriable),
             Config(msg) => Self::new(
                 WasmSdkErrorKind::Config,
@@ -198,8 +241,8 @@ impl From<SdkError> for WasmSdkError {
                 retriable,
             ),
             Proof(e) => Self::new(WasmSdkErrorKind::Proof, e.to_string(), None, retriable),
-            // Deterministic for a given transition family: retrying another
-            // node cannot upgrade a snapshot into execution evidence.
+            // The transition may have executed. Never retry a combined
+            // broadcast automatically when the wait lacks evidence.
             ExecutionNotProved(msg) => {
                 Self::new(WasmSdkErrorKind::ExecutionNotProved, msg, None, false)
             }
@@ -326,7 +369,9 @@ impl From<SdkError> for WasmSdkError {
                     retriable,
                 )
             }
-        }
+        };
+        error.witnesses_forbidden = witnesses_forbidden;
+        error
     }
 }
 
@@ -428,12 +473,20 @@ impl From<WasmDppError> for WasmSdkError {
             message: err.to_string(),
             code: err.code(),
             is_retriable: false,
+            witnesses_forbidden: false,
+            batch_error: None,
         }
     }
 }
 
 #[wasm_bindgen]
 impl WasmSdkError {
+    /// Details when a generic affected-state wait returned a batch refusal.
+    #[wasm_bindgen(getter = batchError)]
+    pub fn batch_error(&self) -> Option<BatchErrorWasm> {
+        self.batch_error.clone()
+    }
+
     /// Error kind (enum)
     #[wasm_bindgen(getter)]
     pub fn kind(&self) -> WasmSdkErrorKind {
@@ -501,6 +554,14 @@ impl WasmSdkError {
     pub fn is_retriable(&self) -> bool {
         self.is_retriable
     }
+
+    /// The Rust SDK classified the send as definitely refused because it carried a witness.
+    /// Use an identity intent to let Rust handle a legacy retry. Supply a zero witness
+    /// limit to `signIdentityTransition` only when the network limit was verified as zero.
+    #[wasm_bindgen(getter = isWitnessesForbidden)]
+    pub fn is_witnesses_forbidden(&self) -> bool {
+        self.witnesses_forbidden
+    }
 }
 
 #[cfg(test)]
@@ -520,6 +581,20 @@ mod tests {
     use dash_sdk::platform::ContextProvider;
     use rs_dapi_client::transport::TransportError;
     use rs_dapi_client::DapiClientError;
+
+    #[test]
+    fn should_preserve_only_definite_witness_refusals() {
+        let refusal = || {
+            let mut status = Status::new(Code::FailedPrecondition, "Witnesses forbidden");
+            status
+                .metadata_mut()
+                .insert("code", MetadataValue::from_static("-32008"));
+            SdkError::from(DapiClientError::Transport(TransportError::Grpc(status)))
+        };
+        assert!(WasmSdkError::from(refusal()).is_witnesses_forbidden());
+        let unconfirmed = SdkError::StateTransitionResultUnconfirmed(Box::new(refusal()));
+        assert!(!WasmSdkError::broadcast_and_wait(unconfirmed).is_witnesses_forbidden());
+    }
 
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
     #[cfg_attr(not(target_arch = "wasm32"), test)]

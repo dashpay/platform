@@ -30,6 +30,7 @@ import org.dashfoundation.dashsdk.ffi.NativePersistenceBridge
 import org.dashfoundation.dashsdk.wallet.PlatformWalletPersistenceCapabilities
 import org.dashfoundation.dashsdk.persistence.entities.AssetLockEntity
 import org.dashfoundation.dashsdk.persistence.entities.CoreAddressEntity
+import org.dashfoundation.dashsdk.persistence.entities.DpnsNameEntity
 import org.dashfoundation.dashsdk.persistence.entities.TransactionEntity
 import org.dashfoundation.dashsdk.persistence.entities.TxoEntity
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
@@ -239,13 +240,14 @@ class PlatformWalletPersistenceHandlerTest {
         assertEquals(0L, noOpBridge.persistenceCapabilitiesBits())
 
         assertEquals(1, handler.persistenceCapabilitiesVersion())
-        // The private contact request scan state is bit 15 (0x8000), the
-        // asset-lock shielded recipients bit 14 (0x4000), the asset-lock
-        // operation ids bit 13 (0x2000).
-        assertEquals(0xebbfL, handler.persistenceCapabilitiesBits())
+        // The private contact request scan state is bit 15 (0x8000); the
+        // asset-lock sidecars are bits 13, 14 and 18 (0x2000, 0x4000, 0x40000).
+        assertEquals(0x4ebbfL, handler.persistenceCapabilitiesBits())
         // Android has no pending-contact-crypto callback, so it must not
         // attest that semantic contract.
         assertEquals(0L, handler.persistenceCapabilitiesBits() and 0x40L)
+        // Bit 16 (OUTPOINT_LOCKS) is not declared.
+        assertEquals(0L, handler.persistenceCapabilitiesBits() and 0x10000L)
 
         val diagnostic = PlatformWalletPersistenceCapabilities(
             handler.persistenceCapabilitiesVersion(),
@@ -259,9 +261,9 @@ class PlatformWalletPersistenceHandlerTest {
         assertTrue(
             diagnostic.contains(PlatformWalletPersistenceCapabilities.PRIVATE_CONTACT_REQUEST_SCAN_STATE),
         )
-        assertTrue(
-            diagnostic.contains(PlatformWalletPersistenceCapabilities.ASSET_LOCK_SHIELDED_RECIPIENTS),
-        )
+        assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.ASSET_LOCK_OPERATION_IDS))
+        assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.ASSET_LOCK_SHIELDED_RECIPIENTS))
+        assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.ASSET_LOCK_IDENTITY_RECIPIENTS))
     }
 
     @Test
@@ -1069,7 +1071,7 @@ class PlatformWalletPersistenceHandlerTest {
         assertEquals(2, identity.revision)
         assertTrue(walletId.contentEquals(identity.walletId!!))
 
-        val names = db.dpnsNameDao().observeByIdentity(identityId).first()
+        val names = db.dpnsNameDao().observeByIdentity(identityId, testnet).first()
         assertEquals(1, names.size)
         assertEquals("Alice", names[0].label)
         assertEquals("a11ce", names[0].normalizedLabel) // A→a, l→1, i→1, lowercased
@@ -1199,12 +1201,12 @@ class PlatformWalletPersistenceHandlerTest {
         }
 
         persistSnapshot("Alice", "Bob")
-        assertEquals(2, db.dpnsNameDao().observeByIdentity(identityId).first().size)
+        assertEquals(2, db.dpnsNameDao().observeByIdentity(identityId, testnet).first().size)
 
         persistSnapshot("Alice")
-        val current = db.dpnsNameDao().observeByIdentity(identityId).first()
+        val current = db.dpnsNameDao().observeByIdentity(identityId, testnet).first()
         assertEquals(listOf("Alice"), current.map { it.label })
-        assertEquals(1, db.dpnsNameDao().observeMarketplaceByIdentity(identityId).first().size)
+        assertEquals(1, db.dpnsNameDao().observeMarketplaceByIdentity(identityId, testnet).first().size)
     }
 
     @Test
@@ -1239,8 +1241,8 @@ class PlatformWalletPersistenceHandlerTest {
         )
         handler.onChangesetEnd(walletId, success = true)
 
-        assertTrue(db.dpnsNameDao().observeByIdentity(identityId).first().isEmpty())
-        val retained = db.dpnsNameDao().observeMarketplaceByIdentity(identityId).first().single()
+        assertTrue(db.dpnsNameDao().observeByIdentity(identityId, testnet).first().isEmpty())
+        val retained = db.dpnsNameDao().observeMarketplaceByIdentity(identityId, testnet).first().single()
         assertTrue(documentId.contentEquals(retained.documentId!!))
         assertFalse(retained.isOwned)
         assertEquals(1, retained.saleStatusRaw)
@@ -1254,7 +1256,7 @@ class PlatformWalletPersistenceHandlerTest {
         handler.onRemoveDpnsNameState(walletId, documentId)
         handler.onChangesetEnd(walletId, success = true)
         assertNull(db.dpnsNameDao().getByDocumentId(documentId))
-        val labelCache = db.dpnsNameDao().observeMarketplaceByIdentity(identityId).first().single()
+        val labelCache = db.dpnsNameDao().observeMarketplaceByIdentity(identityId, testnet).first().single()
         assertEquals("Alice", labelCache.label)
         assertFalse(labelCache.isOwned)
         assertNull(labelCache.documentId)
@@ -1316,6 +1318,39 @@ class PlatformWalletPersistenceHandlerTest {
         handler.onPersistIdentityRemoval(walletId, identityId)
         handler.onChangesetEnd(walletId, success = true)
         assertNull(db.identityDao().getByIdentityId(identityId))
+    }
+
+    @Test
+    fun shouldDeleteNoOtherNetworksBalancesOnAPersistedRemovalWithoutAWalletRow() = runTest {
+        val scoped = PlatformWalletPersistenceHandler(
+            db, Dispatchers.Unconfined, network = org.dashfoundation.dashsdk.Network.TESTNET,
+        )
+        val unscoped = PlatformWalletPersistenceHandler(db, Dispatchers.Unconfined)
+        val identityId = ByteArray(32) { 27 }
+        val noWallet = ByteArray(32) { 28 }
+        for (networkRaw in listOf(0, testnet)) {
+            db.tokenDao().insertBalance(
+                TokenBalanceEntity(
+                    tokenId = "token",
+                    identityId = identityId,
+                    balance = UInt64Value(3u),
+                    networkRaw = networkRaw,
+                ),
+            )
+        }
+
+        // No wallet row: the manager's network scopes the delete.
+        scoped.onChangesetBegin(noWallet)
+        scoped.onPersistIdentityRemoval(noWallet, identityId)
+        scoped.onChangesetEnd(noWallet, success = true)
+        assertNull(db.tokenDao().getBalanceOnNetwork("token", identityId, testnet))
+        assertNotNull(db.tokenDao().getBalanceOnNetwork("token", identityId, 0))
+
+        // No network known at all: no balance is deleted.
+        unscoped.onChangesetBegin(noWallet)
+        unscoped.onPersistIdentityRemoval(noWallet, identityId)
+        unscoped.onChangesetEnd(noWallet, success = true)
+        assertNotNull(db.tokenDao().getBalanceOnNetwork("token", identityId, 0))
     }
 
     // ── Identity-key private-key derivation (item 1) ──────────────────
@@ -8867,7 +8902,7 @@ class PlatformWalletPersistenceHandlerTest {
         assertEquals(5_000L, retained.priceCredits)
         assertEquals(400L, retained.marketplaceUpdatedAt)
         // ...but owned-name queries and UI selection must not surface it.
-        assertTrue(db.dpnsNameDao().observeByIdentity(identityId).first().isEmpty())
+        assertTrue(db.dpnsNameDao().observeByIdentity(identityId, testnet).first().isEmpty())
     }
 
     @Test
@@ -8908,6 +8943,31 @@ class PlatformWalletPersistenceHandlerTest {
             listOf("Alice"),
             db.dpnsNameDao().getAllByIdentity(identityId).map { it.label },
         )
+    }
+
+    @Test
+    fun shouldLeaveAnotherNetworksNamesOfTheIdentityAloneOnTheIdentitySweep() = runTest {
+        handler.onPersistWalletMetadata(walletId, testnet, groupId, 0)
+        val identityId = ByteArray(32) { 26 }
+        val mainnet = 0
+        persistIdentitySnapshot(identityId, "Alice")
+        // The same identity row also holds a name another network's manager stored.
+        db.dpnsNameDao().upsert(
+            DpnsNameEntity(
+                networkRaw = mainnet,
+                label = "Carol",
+                normalizedLabel = "car01",
+                identityId = identityId,
+            ),
+        )
+
+        persistIdentitySnapshot(identityId)
+
+        // The testnet snapshot swept only its own network's label.
+        val left = db.dpnsNameDao().getAllByIdentity(identityId)
+        assertEquals(listOf("Carol"), left.map { it.label })
+        assertEquals(mainnet, left.single().networkRaw)
+        assertTrue(left.single().isOwned)
     }
 
     // ── Bounded tombstone lifetime ────────────────────────────────────

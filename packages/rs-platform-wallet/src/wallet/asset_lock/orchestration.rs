@@ -2,22 +2,24 @@
 //! flows (identity registration, identity top-up, platform-address
 //! funding, and shielded funding).
 
+use crate::WalletResult;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::changeset::ShieldedRecipientRaw;
+use crate::changeset::AssetLockRecipient;
 use dashcore::OutPoint;
 use dpp::address_funds::{validate_credited_address_types, PlatformAddress};
 use dpp::consensus::basic::state_transition::StateTransitionNotActiveError;
-use dpp::prelude::AssetLockProof;
+use dpp::prelude::{AssetLockProof, Identifier};
 use dpp::state_transition::StateTransitionType;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::{PlatformVersion, PLATFORM_VERSIONS};
 use key_wallet::bip32::DerivationPath;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
+use dash_sdk::platform::transition::asset_lock_submission::chain_lock_proof_covers_archive_shortfall;
 pub(crate) use dash_sdk::platform::transition::asset_lock_submission::{
     needs_chain_lock_proof, submit_with_cl_height_retry,
 };
@@ -26,6 +28,7 @@ use dash_sdk::platform::transition::put_settings::PutSettings;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::{is_asset_lock_already_consumed, sdk_payment_delivery, PlatformWalletError};
 use crate::wallet::asset_lock::manager::AssetLockManager;
+use crate::wallet::asset_lock::sync::tracking::TrackedResumeMetadata;
 use crate::wallet::asset_lock::AssetLockOperationContext;
 use crate::PaymentDelivery;
 
@@ -81,6 +84,8 @@ pub enum AssetLockFunding {
     DrainWalletBalance {
         account_index: u32,
         minimum_lock_duffs: Option<u64>,
+        /// Minimum net payout confirmed by the caller, in credits after all shield fees.
+        minimum_recipient_credits: Option<u64>,
         operation: Arc<AssetLockOperationContext>,
     },
 
@@ -194,15 +199,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding: &AssetLockFunding,
         transition_type: StateTransitionType,
         credited_addresses: impl IntoIterator<Item = &'a PlatformAddress>,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let credited: Vec<&PlatformAddress> = credited_addresses.into_iter().collect();
         let sends_core_lock = self.may_send_core_lock(funding).await;
         refuse_uncreditable_addresses(
             &credited,
             transition_type,
-            self.sdk.version(),
+            self.core.sdk.version(),
             sends_core_lock,
-            || self.sdk.network_protocol_version_now(),
+            || self.core.sdk.network_protocol_version_now(),
         )
         .await
         .map_err(|error| funding.refused_before_funding(error))
@@ -234,9 +239,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ) -> Option<u64> {
         self.status_needing_a_send(out_point).await?;
         let amount = {
-            let wm = self.wallet_manager.read().await;
-            wm.get_wallet_info(&self.wallet_id)
-                .and_then(|info| info.tracked_asset_locks.get(out_point))
+            let info = self.core.read_info().await.ok()?;
+            info.tracked_asset_locks
+                .get(out_point)
                 .map(|lock| lock.amount)
         }?;
         if self
@@ -252,8 +257,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     pub(crate) async fn refuse_uncreditable_catch_up_send(
         &self,
         out_point: &OutPoint,
-    ) -> Result<(), PlatformWalletError> {
-        let Some((funding_type, ..)) = self.tracked_resume_metadata(out_point).await else {
+    ) -> WalletResult<()> {
+        let Some(TrackedResumeMetadata { funding_type, .. }) =
+            self.tracked_resume_metadata(out_point).await
+        else {
             return Ok(());
         };
         let credits = TrackedLockCredits::of(funding_type);
@@ -275,7 +282,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             return Ok(());
         }
         let network_version =
-            verified_network_version(|| self.sdk.network_protocol_version_now()).await?;
+            verified_network_version(|| self.core.sdk.network_protocol_version_now()).await?;
         refuse_unless_valid(credits.at(network_version))
     }
 }
@@ -341,9 +348,9 @@ impl TrackedLockCredits {
     }
 }
 
-async fn verified_network_version<Fut>(
+pub(crate) async fn verified_network_version<Fut>(
     network_version_now: impl FnOnce() -> Fut,
-) -> Result<&'static PlatformVersion, PlatformWalletError>
+) -> WalletResult<&'static PlatformVersion>
 where
     Fut: Future<Output = Result<u32, dash_sdk::Error>>,
 {
@@ -364,7 +371,7 @@ pub(crate) async fn refuse_uncreditable_addresses<Fut>(
     sdk_version: &PlatformVersion,
     sends_core_lock: bool,
     network_version_now: impl FnOnce() -> Fut,
-) -> Result<(), PlatformWalletError>
+) -> WalletResult<()>
 where
     Fut: Future<Output = Result<u32, dash_sdk::Error>>,
 {
@@ -417,8 +424,7 @@ fn credited_addresses_at(
     }
 }
 
-/// `result` as a refusal: its consensus error, as the SDK's structure check reports one.
-fn refuse_unless_valid(result: SimpleConsensusValidationResult) -> Result<(), PlatformWalletError> {
+fn refuse_unless_valid(result: SimpleConsensusValidationResult) -> WalletResult<()> {
     if result.is_valid() {
         Ok(())
     } else {
@@ -461,8 +467,17 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         E::AssetLockNotTracked(..)
         | E::AssetLockAlreadyConsumed(..)
         | E::AssetLockFundingMismatch { .. }
+        // A registration lock resumed for another slot: the role check's
+        // refusal, as for another funding family.
+        | E::AssetLockRegistrationSlotMismatch { .. }
         | E::AssetLockInputConflict { .. }
-        | E::AssetLockTooManyInputs { .. } => true,
+        | E::AssetLockTooManyInputs { .. }
+        // No resume pays a lock that records no recipient until one is
+        // assigned, nor one Platform may already have used, nor a row the
+        // build removed before sending.
+        | E::AssetLockRecipientUnknown(..)
+        | E::AssetLockConsumptionUnknown(..)
+        | E::AssetLockAbandonedBeforeSend { .. } => true,
         E::DocumentEraseBusy
         | E::WalletCreation(..)
         | E::PersisterLoad(..)
@@ -474,9 +489,14 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::WalletRemovedBeforeSend(..)
         | E::WalletRemovedBeforeKeysStored(..)
         | E::P2pqkhAddressStorageUnsupported
+        | E::PendingOperationStore(..)
+        | E::PendingOperationInProgress { .. }
+        | E::EarlierOperationExecuted { .. }
+        | E::PendingOperationNotAbandoned { .. }
         | E::IdentityKeysNeedNewerSdkVersion { .. }
         | E::NewIdentityClassicalDashPayKeys { .. }
         | E::IdentityFundingBelowMinimum { .. }
+        | E::IdentityKeysNotDerivedAtSlot { .. }
         | E::PreparedPaymentAddressTaken(..)
         | E::WalletAlreadyExists(..)
         | E::IdentityAlreadyExists(..)
@@ -489,6 +509,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::InvitationClaimedByThisWallet { .. }
         | E::InvitationAlreadyClaimed { .. }
         | E::InvitationKeysAlreadyRegistered { .. }
+        | E::InvitationVoucherTooSmall { .. }
         | E::InvitationNotReady(..)
         | E::Persistence(..)
         | E::ContactRequestNotFound(..)
@@ -517,6 +538,8 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::AssetLockFeeAboveCeiling { .. }
         | E::AssetLockFundsAwaitingFinality { .. }
         | E::AssetLockRecipientMismatch { .. }
+        | E::AssetLockIdentityRecipientMismatch { .. }
+        | E::AssetLockIdentityNotLoaded { .. }
         | E::PaymentAlreadyDispatched { .. }
         | E::RefusedBeforeDispatch { .. }
         | E::Sdk(..)
@@ -568,6 +591,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::ShieldedSpendTooManyNotes { .. }
         | E::ShieldedWithdrawalAmountOutOfRange { .. }
         | E::WithdrawalAmountOutOfRange { .. }
+        | E::AddressFeeAboveLimit { .. }
         | E::NetworkProtocolVersionUnsupported { .. }
         | E::PlatformShieldCapacityExceeded { .. }
         | E::ShieldedBuildError(..)
@@ -593,6 +617,8 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::ShieldedNoRecordedAnchor(..)
         | E::ShieldedKeyDerivation(..)
         | E::ShieldedNotBound
+        | E::PendingBatchStoreUnavailable
+        | E::PendingBatchResolution(_)
         | E::ShieldedTooManyNotes { .. }
         | E::ShieldedProtocolVersionMismatch { .. }
         | E::TokenShieldedPoolDisabled { .. }
@@ -616,6 +642,8 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::KeyExchangeSigningKeyNotHeld { .. }
         | E::KeyExchangeShieldedBalanceNotKnown { .. }
         | E::KeyExchangeKeyNoLongerInForce { .. }
+        | E::KeyExchangeSigningTurnedOff { .. }
+        | E::KeyExchangeSigningCutOffStale { .. }
         | E::KeyExchangeNotSealed(..)
         | E::KeyExchangeSecretNotReopened { .. }
         | E::KeyExchangeSecretNotYetReopened { .. }
@@ -628,9 +656,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: Option<OutPoint>,
         phase: Fut,
-    ) -> Result<T, PlatformWalletError>
+    ) -> WalletResult<T>
     where
-        Fut: Future<Output = Result<T, PlatformWalletError>>,
+        Fut: Future<Output = WalletResult<T>>,
     {
         match phase.await {
             Ok(value) => Ok(value),
@@ -679,9 +707,56 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
     async fn resumable_lock(&self, out_point: &OutPoint) -> Option<OutPoint> {
         match self.tracked_resume_metadata(out_point).await {
-            Some((_, _, status, _)) if status.is_resumable() => Some(*out_point),
+            Some(row) if row.status.is_resumable() => Some(*out_point),
             _ => None,
         }
+    }
+
+    /// The checks [`Self::resolve_funding_with_authority`] makes first on the tracked lock at
+    /// `out_point` before it resumes it for the registration of identity slot `identity_index`,
+    /// made ahead of the registration's other checks, with the same errors: a lock the wallet
+    /// does not track, a consumed one, and one tracked for another operation or for the
+    /// registration of another slot
+    /// ([`PlatformWalletError::AssetLockRegistrationSlotMismatch`]) are refused before the
+    /// registration reads the wallet's seed or asks the network anything. An invitation lock
+    /// reclaimed with `consume_invitation_voucher` registers at any slot. The resolver checks the
+    /// row it claims again.
+    pub(crate) async fn refuse_a_lock_another_registration_holds(
+        &self,
+        out_point: &OutPoint,
+        identity_index: u32,
+        consume_invitation_voucher: bool,
+    ) -> WalletResult<()> {
+        let lock = self
+            .tracked_resume_metadata(out_point)
+            .await
+            .ok_or(PlatformWalletError::AssetLockNotTracked(*out_point))?;
+        if lock.status.is_consumed() {
+            return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
+        }
+        if authorized_invitation_reclaim(
+            lock.funding_type,
+            AssetLockFundingType::IdentityRegistration,
+            consume_invitation_voucher,
+        ) {
+            return Ok(());
+        }
+        validate_existing_asset_lock_role(
+            *out_point,
+            AssetLockFundingType::IdentityRegistration,
+            identity_index,
+            None,
+            lock.funding_type,
+            lock.identity_index,
+            lock.identity_recipient,
+        )
+        .map_err(|error| {
+            if lock.status.is_resumable() {
+                error
+            } else {
+                error.without_held_lock()
+            }
+        })
     }
 }
 
@@ -692,7 +767,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
         effective_proof: &AssetLockProof,
         chain_lock_timeout: Option<Duration>,
-    ) -> Result<T, PlatformWalletError> {
+    ) -> WalletResult<T> {
         let error = match result {
             Ok(value) => return Ok(value),
             Err(error) => error,
@@ -742,7 +817,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         cl_wait: Option<Duration>,
         flow: &str,
         submit: F,
-    ) -> Result<(Result<R, dash_sdk::Error>, AssetLockProof), PlatformWalletError>
+    ) -> WalletResult<(Result<R, dash_sdk::Error>, AssetLockProof)>
     where
         F: Fn(AssetLockProof, Option<PutSettings>) -> Fut,
         Fut: Future<Output = Result<R, dash_sdk::Error>>,
@@ -765,7 +840,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let (result, effective_proof) =
             match submit_with_cl_height_retry(settings, |s| attempt(proof.clone(), s)).await {
                 Ok(submitted) => (Ok(submitted), proof),
-                Err(e) if needs_chain_lock_proof(&e, &proof) => {
+                Err(e)
+                    if needs_chain_lock_proof(&e, &proof)
+                        || chain_lock_proof_covers_archive_shortfall(
+                            &e,
+                            &proof,
+                            self.core.sdk.version(),
+                        ) =>
+                {
                     tracing::warn!(
                         "IS-lock proof unusable for {} (tx {}): {}; retrying with ChainLock proof",
                         flow,
@@ -806,7 +888,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
         cl_wait: Option<Duration>,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath)> {
         self.with_funded_lock(Some(*out_point), async {
             let chain_proof = self
                 .upgrade_to_persisted_chain_lock_proof(out_point, cl_wait)
@@ -818,15 +900,81 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         .await
     }
 
+    /// [`Self::resolve_chain_proof_after_is_timeout`] for an identity top-up
+    /// paying `identity`. The resume that hands back the credit-output path
+    /// re-checks the row under its claim, as the first resume did before the
+    /// InstantSend wait timed out: the unbounded ChainLock wait in between
+    /// is long, and an unbound lock must still record `identity` (and not be
+    /// consumed) when its proof is returned for submission. See
+    /// [`authorize_top_up_resume`].
+    pub(crate) async fn resolve_top_up_chain_proof_after_is_timeout(
+        &self,
+        out_point: &OutPoint,
+        cl_wait: Option<Duration>,
+        identity: Identifier,
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath)> {
+        // As in the sibling: the lock was broadcast before the InstantSend
+        // wait timed out, so no failure from here on is `NotSent`, not even
+        // a refusal (the row gone, its recipient unknown) during the long
+        // ChainLock wait.
+        self.with_funded_lock(Some(*out_point), async {
+            let chain_proof = self
+                .upgrade_to_persisted_chain_lock_proof(out_point, cl_wait)
+                .await?;
+            let authorize = |current: &TrackedResumeMetadata| {
+                authorize_top_up_resume(*out_point, identity, current)
+            };
+            let (_, path) = self
+                .resume_authorized_asset_lock(out_point, cl_wait, &authorize)
+                .await?;
+            Ok((chain_proof, path))
+        })
+        .await
+    }
+
+    /// Resolve an [`AssetLockFunding`] to a concrete proof + path +
+    /// (optional) tracked outpoint, capturing the IS-lock timeout case
+    /// as a structured outcome so the caller can drive a CL retry.
+    ///
+    /// `funding_type` selects the BIP44 account the `FromWalletBalance`
+    /// variant pulls UTXOs from (`IdentityRegistration` for register,
+    /// `IdentityTopUp` for top up, `AssetLockAddressTopUp` for
+    /// platform-address funding). The other variants ignore it — they
+    /// don't build new asset locks.
+    ///
+    /// `destination_index` is the within-family HD index — the
+    /// identity index for identity flows, the address index for
+    /// platform-address funding flows. Routed straight through to
+    /// [`Self::create_funded_asset_lock_proof`].
+    ///
+    /// # IS-lock timeout handling
+    ///
+    /// For the two variants that internally invoke `wait_for_proof`
+    /// (`FromWalletBalance` and `FromExistingAssetLock`), an IS-lock
+    /// that never propagates within the 300s window surfaces as
+    /// `PlatformWalletError::FinalityTimeout(out_point)`. The variant
+    /// carries the *exact* outpoint that timed out (no
+    /// `find_tracked_unproven_lock` BTreeMap walk needed), so the
+    /// `IsTimeout` outcome is built directly from the error payload.
+    ///
+    /// `recipient` is who the operation pays. A newly built lock records it
+    /// when its funding type does (a shielded funding, an unbound identity
+    /// top-up). For an existing unbound top-up lock it must be the identity
+    /// the lock recorded: a different one is refused with
+    /// [`PlatformWalletError::AssetLockIdentityRecipientMismatch`], and a lock
+    /// that records none with [`PlatformWalletError::AssetLockRecipientUnknown`].
+    ///
+    /// `on_built` receives the outpoint of a newly built lock; see
+    /// [`AssetLockBuiltObserver`].
     pub(crate) async fn resolve_funding_with_is_timeout_fallback<AS>(
         &self,
         funding: AssetLockFunding,
         funding_type: AssetLockFundingType,
         destination_index: u32,
-        shielded_recipient: Option<ShieldedRecipientRaw>,
+        recipient: Option<AssetLockRecipient>,
         asset_lock_signer: &AS,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
-    ) -> Result<FundingResolution, PlatformWalletError>
+    ) -> WalletResult<FundingResolution>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
@@ -834,7 +982,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             funding,
             funding_type,
             destination_index,
-            shielded_recipient,
+            recipient,
             asset_lock_signer,
             on_built,
             |_| {},
@@ -848,11 +996,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding: AssetLockFunding,
         funding_type: AssetLockFundingType,
         destination_index: u32,
-        shielded_recipient: Option<ShieldedRecipientRaw>,
+        recipient: Option<AssetLockRecipient>,
         asset_lock_signer: &AS,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_out_point: impl FnOnce(OutPoint) + Send,
-    ) -> Result<FundingResolution, PlatformWalletError>
+    ) -> WalletResult<FundingResolution>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
@@ -860,7 +1008,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             funding,
             funding_type,
             destination_index,
-            shielded_recipient,
+            recipient,
             ExistingLockAuthority::RoleMatch,
             asset_lock_signer,
             on_built,
@@ -875,12 +1023,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding: AssetLockFunding,
         funding_type: AssetLockFundingType,
         destination_index: u32,
-        shielded_recipient: Option<ShieldedRecipientRaw>,
+        recipient: Option<AssetLockRecipient>,
         authority: ExistingLockAuthority,
         asset_lock_signer: &AS,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_out_point: impl FnOnce(OutPoint) + Send,
-    ) -> Result<FundingResolution, PlatformWalletError>
+    ) -> WalletResult<FundingResolution>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
@@ -903,7 +1051,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         account_index,
                         funding_type,
                         destination_index,
-                        shielded_recipient,
+                        recipient,
                         asset_lock_signer,
                         on_built,
                         on_out_point,
@@ -926,6 +1074,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             AssetLockFunding::DrainWalletBalance {
                 account_index,
                 minimum_lock_duffs,
+                minimum_recipient_credits,
                 operation,
             } => {
                 if funding_type != AssetLockFundingType::AssetLockShieldedAddressTopUp {
@@ -937,9 +1086,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     .create_wallet_drain_asset_lock_proof(
                         account_index,
                         minimum_lock_duffs,
+                        minimum_recipient_credits,
                         funding_type,
                         destination_index,
-                        shielded_recipient,
+                        recipient,
                         asset_lock_signer,
                         &operation,
                         on_built,
@@ -970,7 +1120,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         account,
                         funding_type,
                         destination_index,
-                        shielded_recipient,
+                        recipient,
                         asset_lock_signer,
                         on_built,
                         on_out_point,
@@ -994,7 +1144,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 out_point,
                 consume_invitation_voucher,
             } => {
-                let (actual_funding_type, actual_identity_index, status, _) = self
+                let TrackedResumeMetadata {
+                    funding_type: actual_funding_type,
+                    identity_index: actual_identity_index,
+                    status,
+                    identity_recipient: recorded_identity,
+                    built_here_for_no_wallet_drain,
+                    ..
+                } = self
                     .tracked_resume_metadata(&out_point)
                     .await
                     .ok_or(PlatformWalletError::AssetLockNotTracked(out_point))?;
@@ -1006,28 +1163,97 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     funding_type,
                     consume_invitation_voucher,
                 );
-                let shielded_remainder = authorized_shielded_remainder_to_addresses(
+                let requested_identity = match recipient {
+                    Some(AssetLockRecipient::Identity(identity)) => Some(identity),
+                    _ => None,
+                };
+                // A shielded-funding lock passes as an address top-up only
+                // under the shielded-remainder authority, and never while it
+                // may belong to a wallet drain: only the drain's own flow can
+                // settle such a lock, so it falls through to the role check
+                // and is refused as a funding mismatch. A drain's lock carries
+                // an operation id, but only in the wallet that built it: a row
+                // reconstructed from the chain (another wallet of the same
+                // seed) has none. So the lock must also carry the recipient
+                // this wallet recorded when it built it, which a
+                // reconstructed row never has. Both are read with the role,
+                // from one snapshot of the row.
+                let shielded_remainder = admits_shielded_remainder(
                     actual_funding_type,
+                    built_here_for_no_wallet_drain,
                     funding_type,
                     authority,
-                ) && self.built_here_for_no_wallet_drain(&out_point).await;
+                );
                 if !invitation_reclaim && !shielded_remainder {
                     validate_existing_asset_lock_role(
                         out_point,
                         funding_type,
                         destination_index,
+                        requested_identity,
                         actual_funding_type,
                         actual_identity_index,
-                    )?;
+                        recorded_identity,
+                    )
+                    // A row no resume takes on (recovered from the chain,
+                    // Platform may already have used it) is not held for
+                    // this payment: the refusal names no lock to resume.
+                    .map_err(|error| {
+                        if status.is_resumable() {
+                            error
+                        } else {
+                            error.without_held_lock()
+                        }
+                    })?;
                 }
+                // Checked again on the row the resume claims, under the same
+                // guard: the row read above may since have been removed by
+                // rejection cleanup and recreated at this outpoint by a build
+                // for another recipient.
+                let authorize = |current: &TrackedResumeMetadata| {
+                    if current.status.is_consumed() {
+                        return Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point));
+                    }
+                    if authorized_invitation_reclaim(
+                        current.funding_type,
+                        funding_type,
+                        consume_invitation_voucher,
+                    ) {
+                        return Ok(());
+                    }
+                    // A row swept and reconstructed since the check above
+                    // keeps its role but loses the provenance, so both are
+                    // checked again on the row claimed.
+                    if shielded_remainder
+                        && admits_shielded_remainder(
+                            current.funding_type,
+                            current.built_here_for_no_wallet_drain,
+                            funding_type,
+                            authority,
+                        )
+                    {
+                        return Ok(());
+                    }
+                    validate_existing_asset_lock_role(
+                        out_point,
+                        funding_type,
+                        destination_index,
+                        requested_identity,
+                        current.funding_type,
+                        current.identity_index,
+                        current.identity_recipient,
+                    )
+                };
                 on_out_point(out_point);
                 // 300s is a window for the record or a mined-height lookup to
                 // prove the lock, not a finality timeout: on expiry the caller
                 // falls back to an unbounded ChainLock wait, so a resumed
                 // broadcast lock never fails just because IS was slow.
-                match self
-                    .resume_asset_lock(&out_point, Some(Duration::from_secs(300)))
-                    .await
+                match Box::pin(self.resume_authorized_asset_lock(
+                    &out_point,
+                    Some(Duration::from_secs(300)),
+                    &authorize,
+                ))
+                .await
                 {
                     Ok((proof, path)) => Ok(FundingResolution::Resolved(ResolvedFunding {
                         proof,
@@ -1046,6 +1272,33 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     }
 }
 
+/// Whether the tracked row a top-up of `identity` resumes may still pay it: a
+/// consumed lock pays no one, and an unbound lock pays only the identity it
+/// records (none recorded is [`PlatformWalletError::AssetLockRecipientUnknown`],
+/// another is [`PlatformWalletError::AssetLockIdentityRecipientMismatch`]). A
+/// bound or other lock was matched to the operation before its first resume.
+fn authorize_top_up_resume(
+    out_point: OutPoint,
+    identity: Identifier,
+    current: &TrackedResumeMetadata,
+) -> WalletResult<()> {
+    if current.status.is_consumed() {
+        return Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point));
+    }
+    if current.funding_type != AssetLockFundingType::IdentityTopUpNotBound {
+        return Ok(());
+    }
+    match current.identity_recipient {
+        None => Err(PlatformWalletError::AssetLockRecipientUnknown(out_point)),
+        Some(recorded) if recorded == identity => Ok(()),
+        Some(recorded) => Err(PlatformWalletError::AssetLockIdentityRecipientMismatch {
+            out_point,
+            recorded,
+            requested: identity,
+        }),
+    }
+}
+
 fn authorized_shielded_remainder_to_addresses(
     actual_funding_type: AssetLockFundingType,
     expected_funding_type: AssetLockFundingType,
@@ -1054,6 +1307,25 @@ fn authorized_shielded_remainder_to_addresses(
     authority == ExistingLockAuthority::ShieldedRemainderToAddresses
         && actual_funding_type == AssetLockFundingType::AssetLockShieldedAddressTopUp
         && expected_funding_type == AssetLockFundingType::AssetLockAddressTopUp
+}
+
+/// Whether a tracked lock may fund a Platform-address top-up as a shielded
+/// lock's remainder: the pair [`authorized_shielded_remainder_to_addresses`]
+/// unlocks, on a lock this wallet built for no wallet drain
+/// ([`TrackedResumeMetadata::built_here_for_no_wallet_drain`]). The same
+/// predicate decides on the row read first and on the row the resume claims.
+fn admits_shielded_remainder(
+    actual_funding_type: AssetLockFundingType,
+    built_here_for_no_wallet_drain: bool,
+    expected_funding_type: AssetLockFundingType,
+    authority: ExistingLockAuthority,
+) -> bool {
+    built_here_for_no_wallet_drain
+        && authorized_shielded_remainder_to_addresses(
+            actual_funding_type,
+            expected_funding_type,
+            authority,
+        )
 }
 
 fn authorized_invitation_reclaim(
@@ -1069,21 +1341,40 @@ fn authorized_invitation_reclaim(
         )
 }
 
-/// Authorize a tracked one-shot output for the operation that is about to consume it. Identity
-/// registration and bound top-up paths must match their identity index; an unbound top-up is
-/// deliberately eligible for any target. Invitation vouchers never pass this generic validator—the
+/// Authorize a tracked one-shot output for the operation that is about to
+/// consume it. Identity registration and bound top-up paths must match their
+/// identity index: a registration lock resumed for another slot is
+/// [`PlatformWalletError::AssetLockRegistrationSlotMismatch`], any other
+/// mismatch [`PlatformWalletError::AssetLockFundingMismatch`]. An unbound
+/// top-up may serve a top-up, but only of the
+/// identity its row recorded (`recorded_identity`): another identity is
+/// [`PlatformWalletError::AssetLockIdentityRecipientMismatch`], and a lock that
+/// records none (rebuilt from the chain, its credit output naming no identity)
+/// is [`PlatformWalletError::AssetLockRecipientUnknown`] until a recipient is
+/// assigned. Invitation vouchers never pass this generic validator—the
 /// explicit reclaim authorization above is the only bypass.
+#[allow(clippy::too_many_arguments)]
 fn validate_existing_asset_lock_role(
     out_point: OutPoint,
     expected_funding_type: AssetLockFundingType,
     expected_identity_index: u32,
+    requested_identity: Option<Identifier>,
     actual_funding_type: AssetLockFundingType,
     actual_identity_index: u32,
-) -> Result<(), PlatformWalletError> {
+    recorded_identity: Option<Identifier>,
+) -> WalletResult<()> {
     let eligible = match expected_funding_type {
         AssetLockFundingType::IdentityRegistration => {
+            if actual_funding_type == AssetLockFundingType::IdentityRegistration
+                && actual_identity_index != expected_identity_index
+            {
+                return Err(PlatformWalletError::AssetLockRegistrationSlotMismatch {
+                    out_point,
+                    recorded_identity_index: actual_identity_index,
+                    requested_identity_index: expected_identity_index,
+                });
+            }
             actual_funding_type == AssetLockFundingType::IdentityRegistration
-                && actual_identity_index == expected_identity_index
         }
         AssetLockFundingType::IdentityTopUp => {
             (actual_funding_type == AssetLockFundingType::IdentityTopUp
@@ -1092,16 +1383,31 @@ fn validate_existing_asset_lock_role(
         }
         _ => actual_funding_type == expected_funding_type,
     };
-    if eligible {
-        Ok(())
-    } else {
-        Err(PlatformWalletError::AssetLockFundingMismatch {
-            out_point,
-            expected_funding_type,
-            expected_identity_index,
-            actual_funding_type,
-            actual_identity_index,
-        })
+    let mismatch = PlatformWalletError::AssetLockFundingMismatch {
+        out_point,
+        expected_funding_type,
+        expected_identity_index,
+        actual_funding_type,
+        actual_identity_index,
+    };
+    if !eligible {
+        return Err(mismatch);
+    }
+    if actual_funding_type != AssetLockFundingType::IdentityTopUpNotBound {
+        return Ok(());
+    }
+    match (recorded_identity, requested_identity) {
+        (None, _) => Err(PlatformWalletError::AssetLockRecipientUnknown(out_point)),
+        (Some(recorded), Some(requested)) if recorded == requested => Ok(()),
+        (Some(recorded), Some(requested)) => {
+            Err(PlatformWalletError::AssetLockIdentityRecipientMismatch {
+                out_point,
+                recorded,
+                requested,
+            })
+        }
+        // An operation that names no identity cannot pay the one recorded.
+        (Some(_), None) => Err(mismatch),
     }
 }
 

@@ -65,6 +65,7 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V10: DriveAbciMethodVersions = DriveAbciMet
             disable_identity_keys: 0,
             update_masternode_identities: 1, // tolerates absent owner identities and reconciles payout-list TRANSFER authority
             update_operator_identity: 0,
+            reconcile_payout_keys: None,
             update_owner_withdrawal_address: 1,
             update_voter_identity: 0,
         },
@@ -137,6 +138,7 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V10: DriveAbciMethodVersions = DriveAbciMet
         evaluate_emergency_switches: None,
     },
     state_transition_processing: DriveAbciStateTransitionProcessingMethodVersions {
+        process_batch: None,
         execute_event: 1, // changed: deducts what a budgeted signing key spent from its remaining budget, and charges a document batch's gas sponsor instead of its signer
         process_raw_state_transitions: 0,
         // unchanged from V9: v1 since v13 (records the balance effects of paid-INVALID /

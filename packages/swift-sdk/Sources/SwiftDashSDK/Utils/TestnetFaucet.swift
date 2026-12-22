@@ -147,6 +147,26 @@ public struct TestnetFaucet {
     private let host = URL(string: "https://faucet.thepasta.org")!
     private let session: URLSession
 
+    /// The task delegate of every request here: it refuses every HTTP
+    /// redirect, so a redirect ends the request with its 3xx response, a
+    /// failed status, instead of being followed. `URLSession` follows
+    /// redirects by default and keeps a POST body on 307/308, which would
+    /// send the captcha token, the challenge answer and the address to
+    /// whatever host the redirect names.
+    private final class RedirectRefusal: NSObject, URLSessionTaskDelegate, Sendable {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping @Sendable (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
+    }
+
+    private static let redirectRefusal = RedirectRefusal()
+
     public init(session: URLSession = .shared) {
         self.session = session
     }
@@ -214,7 +234,7 @@ public struct TestnetFaucet {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = 30
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request, delegate: Self.redirectRefusal)
         if let http = response as? HTTPURLResponse, http.statusCode != 200 {
             throw FaucetError.message("status \(http.statusCode)")
         }
@@ -340,7 +360,7 @@ public struct TestnetFaucet {
         request.httpBody = payload
 
         do {
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await session.data(for: request, delegate: Self.redirectRefusal)
             guard let http = response as? HTTPURLResponse else {
                 return .failed(reason: "Invalid response")
             }
@@ -404,7 +424,7 @@ public struct TestnetFaucet {
         request.timeoutInterval = 30
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(body)
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request, delegate: Self.redirectRefusal)
         if let http = response as? HTTPURLResponse, http.statusCode != 200 {
             throw FaucetError.message("HTTP \(http.statusCode)")
         }

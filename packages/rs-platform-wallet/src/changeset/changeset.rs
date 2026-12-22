@@ -13,11 +13,11 @@ use key_wallet::account::AccountType;
 use key_wallet::bip32::ExtendedPubKey;
 use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType};
 use key_wallet::managed_account::transaction_record::TransactionRecord;
-use key_wallet::{AddressInfo, Network, PlatformP2PKHAddress, Utxo};
+use key_wallet::{AddressInfo, Network, PlatformP2PKHAddress, Utxo, WalletCoreBalance};
 
 use crate::changeset::dashpay_backfill::DashPayBackfillRecord;
 use crate::changeset::identity_scan_state::IdentityScanStateEntry;
-use crate::changeset::wallet_accounting::apply_wallet_accounting;
+use crate::changeset::wallet_accounting::{apply_wallet_accounting, has_missing_accounting_inputs};
 use crate::wallet::platform_addresses::P2pqkhAddressEntry;
 use crate::wallet::platform_wallet::WalletId;
 
@@ -48,7 +48,8 @@ use crate::wallet::identity::{
 /// account)` for `account_records` — see [`fold_same_txid_records`]), uses monotonic-max for the
 /// height watermarks, `extend` for the utxo vecs and for `sweeps` (in emission order — see the
 /// field), and last-write-wins for the IS-lock map. [`Self::outpoint_locks`] carries unlocks as
-/// well as locks, and merges last-write-wins per outpoint.
+/// well as locks, and merges last-write-wins per outpoint. [`Self::account_balances`] carries
+/// whole balances and merges last-write-wins per account.
 ///
 /// # Why a projection instead of the upstream type
 ///
@@ -158,6 +159,23 @@ pub struct CoreChangeSet {
     /// `true` locks the outpoint, `false` unlocks it.
     #[cfg_attr(feature = "serde", serde(default))]
     pub outpoint_locks: BTreeMap<OutPoint, bool>,
+
+    /// This wallet's balance in each account that holds its own coins, for the store's account
+    /// rows. Computed by the rule the live per-account read uses ([`own_account_balances`]), so a
+    /// stored row matches what that read reports.
+    ///
+    /// Carried by a round that holds an event upstream sends with a balance (a transaction
+    /// detected, InstantSend-locked or swept, a block processed, a chain truncated), read once
+    /// after the event adapter drained the round's events, for every such account whether or not
+    /// its balance moved: upstream names only the accounts whose cached balance moved, and the
+    /// cache is also refreshed where no event follows. Each value is the account's whole balance,
+    /// not a delta, and merge keeps the later value per account. An account that holds none of
+    /// the wallet's coins (keys-only, or a contact's account the wallet watches to pay it) is
+    /// never carried; its stored balance stays zero.
+    ///
+    /// [`own_account_balances`]: crate::wallet::core::account_balance::own_account_balances
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub account_balances: BTreeMap<AccountType, WalletCoreBalance>,
 }
 
 /// Why the engine did not credit a `Received` / `Change` output of a
@@ -278,6 +296,12 @@ fn fold_groups(records: &mut Vec<TransactionRecord>) {
             .iter()
             .copied()
             .find(|&i| !records[i].input_details.is_empty())
+            .or_else(|| {
+                group
+                    .iter()
+                    .copied()
+                    .find(|&i| has_missing_accounting_inputs(&records[i]))
+            })
             .unwrap_or(group[0]);
         let mut merged = records[base_pos].clone();
         let mut net: i64 = 0;
@@ -541,6 +565,8 @@ impl Merge for CoreChangeSet {
         self.utxo_credit_verdicts.extend(other.utxo_credit_verdicts);
 
         self.outpoint_locks.extend(other.outpoint_locks);
+
+        self.account_balances.extend(other.account_balances);
     }
 
     fn is_empty(&self) -> bool {
@@ -558,6 +584,7 @@ impl Merge for CoreChangeSet {
             && self.last_applied_chain_lock.is_none()
             && self.utxo_credit_verdicts.is_empty()
             && self.outpoint_locks.is_empty()
+            && self.account_balances.is_empty()
     }
 }
 
@@ -1113,6 +1140,24 @@ pub const SHIELDED_RECIPIENT_SIZE: usize = 43;
 /// gives them and every FFI surface carries them (`recipient_raw_43`).
 pub type ShieldedRecipientRaw = [u8; SHIELDED_RECIPIENT_SIZE];
 
+/// The recipient an asset lock is built to pay, recorded on its tracked row
+/// before the lock is dispatched so a resume pays it rather than whatever the
+/// resuming call names.
+///
+/// Only two funding types record one. A shielded funding (Type 18) records its
+/// Orchard address. An unbound identity top-up (`IdentityTopUpNotBound`)
+/// records its identity: its credit output is the next address of the wallet's
+/// unbound top-up account, so nothing on chain names the identity. A bound
+/// top-up names its identity by the account's registration index and records
+/// nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssetLockRecipient {
+    /// The raw Orchard address a shielded funding pays.
+    Shielded(ShieldedRecipientRaw),
+    /// The identity an identity top-up pays.
+    Identity(Identifier),
+}
+
 /// A single asset lock entry in the changeset.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -1154,18 +1199,30 @@ pub struct AssetLockEntry {
         )
     )]
     pub shielded_recipient: Option<ShieldedRecipientRaw>,
+    /// The identity an unbound identity top-up (`IdentityTopUpNotBound`) was
+    /// built to pay, or was later assigned to pay; `None` for other funding
+    /// types and for an unbound lock nothing records a recipient for (one
+    /// rebuilt from the chain). Like `operation_id`, immutable once recorded.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub identity_recipient: Option<Identifier>,
+    /// Minimum payout confirmed when building a wallet drain. Absent for legacy and other locks.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub minimum_recipient_credits: Option<u64>,
 }
 
 impl AssetLockEntry {
-    /// Preserve the immutable operation association and shielded recipient when folding or
-    /// replaying a possibly stale snapshot. Returns false for a conflicting UUID or recipient: the
-    /// caller must discard the whole snapshot so its lifecycle cannot be attached to a different
-    /// operation or redirect a pending shielded funding.
+    /// Preserve the immutable operation association and recorded recipients
+    /// when folding or replaying a possibly stale snapshot. Returns false for
+    /// a conflicting UUID or recipient: the caller must discard the whole
+    /// snapshot so its lifecycle cannot be attached to a different operation
+    /// or redirect a pending funding.
     #[must_use = "a conflicting operation snapshot must not be applied"]
     pub(crate) fn preserve_recovery_metadata(
         &mut self,
         previous_operation_id: Option<[u8; 16]>,
         previous_shielded_recipient: Option<ShieldedRecipientRaw>,
+        previous_identity_recipient: Option<Identifier>,
+        previous_minimum_recipient_credits: Option<u64>,
     ) -> bool {
         if let Some(previous_id) = previous_operation_id {
             if self
@@ -1187,6 +1244,20 @@ impl AssetLockEntry {
             }
             self.shielded_recipient = Some(previous_recipient);
         }
+        if let Some(previous_recipient) = previous_identity_recipient {
+            if self
+                .identity_recipient
+                .is_some_and(|incoming| incoming != previous_recipient)
+            {
+                tracing::warn!(out_point = %self.out_point, "Ignoring asset-lock snapshot with a conflicting identity recipient");
+                return false;
+            }
+            self.identity_recipient = Some(previous_recipient);
+        }
+        // A stale snapshot cannot lower the confirmed payout.
+        self.minimum_recipient_credits = self
+            .minimum_recipient_credits
+            .max(previous_minimum_recipient_credits);
         true
     }
 }
@@ -1195,9 +1266,12 @@ impl Merge for AssetLockChangeSet {
     fn merge(&mut self, other: Self) {
         for (out_point, mut entry) in other.asset_locks {
             if let Some(existing) = self.asset_locks.get_mut(&out_point) {
-                if !entry
-                    .preserve_recovery_metadata(existing.operation_id, existing.shielded_recipient)
-                {
+                if !entry.preserve_recovery_metadata(
+                    existing.operation_id,
+                    existing.shielded_recipient,
+                    existing.identity_recipient,
+                    existing.minimum_recipient_credits,
+                ) {
                     continue;
                 }
                 if existing.status == AssetLockStatus::DrainCompleted
@@ -1205,6 +1279,8 @@ impl Merge for AssetLockChangeSet {
                 {
                     existing.operation_id = entry.operation_id;
                     existing.shielded_recipient = entry.shielded_recipient;
+                    existing.identity_recipient = entry.identity_recipient;
+                    existing.minimum_recipient_credits = entry.minimum_recipient_credits;
                     continue;
                 }
             }
@@ -1708,67 +1784,24 @@ pub struct PlatformWalletChangeSet {
     pub key_exchanges: Option<crate::changeset::key_exchange::KeyExchangeChangeSet>,
 }
 
-impl From<PlatformAddressChangeSet> for PlatformWalletChangeSet {
-    fn from(cs: PlatformAddressChangeSet) -> Self {
-        Self {
-            platform_addresses: Some(cs),
-            ..Default::default()
+macro_rules! wallet_deltas {
+    ($($field:ident: $delta:ty),+ $(,)?) => {$(
+        impl From<$delta> for PlatformWalletChangeSet {
+            fn from(cs: $delta) -> Self {
+                Self { $field: Some(cs), ..Self::default() }
+            }
         }
-    }
+    )+};
 }
 
-impl From<IdentityChangeSet> for PlatformWalletChangeSet {
-    fn from(cs: IdentityChangeSet) -> Self {
-        Self {
-            identities: Some(cs),
-            ..Default::default()
-        }
-    }
-}
-
-impl From<IdentityKeysChangeSet> for PlatformWalletChangeSet {
-    fn from(cs: IdentityKeysChangeSet) -> Self {
-        Self {
-            identity_keys: Some(cs),
-            ..Default::default()
-        }
-    }
-}
-
-impl From<ContactChangeSet> for PlatformWalletChangeSet {
-    fn from(cs: ContactChangeSet) -> Self {
-        Self {
-            contacts: Some(cs),
-            ..Default::default()
-        }
-    }
-}
-
-impl From<AssetLockChangeSet> for PlatformWalletChangeSet {
-    fn from(cs: AssetLockChangeSet) -> Self {
-        Self {
-            asset_locks: Some(cs),
-            ..Default::default()
-        }
-    }
-}
-
-impl From<TokenBalanceChangeSet> for PlatformWalletChangeSet {
-    fn from(cs: TokenBalanceChangeSet) -> Self {
-        Self {
-            token_balances: Some(cs),
-            ..Default::default()
-        }
-    }
-}
-
-impl From<DpnsNameStateChangeSet> for PlatformWalletChangeSet {
-    fn from(cs: DpnsNameStateChangeSet) -> Self {
-        Self {
-            dpns_name_states: Some(cs),
-            ..Default::default()
-        }
-    }
+wallet_deltas! {
+    platform_addresses: PlatformAddressChangeSet,
+    identities: IdentityChangeSet,
+    identity_keys: IdentityKeysChangeSet,
+    contacts: ContactChangeSet,
+    asset_locks: AssetLockChangeSet,
+    token_balances: TokenBalanceChangeSet,
+    dpns_name_states: DpnsNameStateChangeSet,
 }
 
 impl Merge for PlatformWalletChangeSet {
@@ -1906,8 +1939,7 @@ mod serde_compat_tests {
         };
 
         let encoded = serde_json::to_string(&cs).expect("a sweep-carrying changeset serializes");
-        let decoded: CoreChangeSet =
-            serde_json::from_str(&encoded).expect("and reads back identically");
+        let decoded: CoreChangeSet = serde_json::from_str(&encoded).unwrap();
 
         assert_eq!(decoded.sweeps.len(), 1);
         let batch = &decoded.sweeps[0];

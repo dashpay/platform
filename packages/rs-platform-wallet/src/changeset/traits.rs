@@ -5,9 +5,12 @@ use std::error::Error as StdError;
 use crate::changeset::changeset::{DpnsNameStateEntry, PlatformWalletChangeSet};
 use crate::changeset::client_start_state::ClientStartState;
 use crate::changeset::persistence_capabilities::PersistenceCapabilities;
+use crate::changeset::wallet_accounting::{UnaccountedHistory, WalletAccounting};
 use crate::wallet::platform_wallet::WalletId;
-use dashcore::Txid;
+use dashcore::{Address, OutPoint, Transaction, Txid};
 use dpp::prelude::Identifier;
+use key_wallet::account::AccountType;
+use key_wallet::managed_account::address_pool::AddressPoolType;
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 
 /// One row of [`PlatformWalletPersistence::list_wallet_core_txids`]: a persisted Core transaction
@@ -126,6 +129,32 @@ impl PersistenceError {
         }
     }
 
+    /// The same error, marked as raised after the backend committed what it
+    /// had buffered for the wallet, kind and message unchanged.
+    ///
+    /// For an operation that commits the wallet's buffer before a write of
+    /// its own ([`assign_asset_lock_identity_recipient`](PlatformWalletPersistence::assign_asset_lock_identity_recipient),
+    /// [`release_unsent_pool_address`](PlatformWalletPersistence::release_unsent_pool_address)),
+    /// when that commit succeeded and its own write then failed or was
+    /// refused: nothing buffered was dropped, which
+    /// [`Self::left_buffer_committed`] tells the wallet's flush accounting.
+    /// [`Self::LockPoisoned`] is returned unchanged.
+    pub fn after_buffer_committed(self) -> Self {
+        match self {
+            Self::LockPoisoned => Self::LockPoisoned,
+            Self::Backend { kind, source } => Self::Backend {
+                kind,
+                source: Box::new(FailedAfterBufferCommitted { source }),
+            },
+        }
+    }
+
+    /// Whether the error was marked by [`Self::after_buffer_committed`]: the
+    /// wallet's buffer was committed before it, and none of it was dropped.
+    pub fn left_buffer_committed(&self) -> bool {
+        matches!(self, Self::Backend { source, .. } if source.is::<FailedAfterBufferCommitted>())
+    }
+
     /// `true` if the error is a `Backend` whose kind is [`PersistenceErrorKind::Transient`].
     /// `LockPoisoned`, `Fatal`, and `Constraint` all read as non-transient.
     pub fn is_transient(&self) -> bool {
@@ -149,6 +178,15 @@ impl PersistenceError {
             Self::Backend { kind, .. } => Some(*kind),
         }
     }
+}
+
+/// The source of a [`PersistenceError`] marked by
+/// [`PersistenceError::after_buffer_committed`]: the backend's own failure,
+/// shown as it is.
+#[derive(Debug, thiserror::Error)]
+#[error("{source}")]
+pub struct FailedAfterBufferCommitted {
+    source: Box<dyn StdError + Send + Sync>,
 }
 
 /// Why [`PlatformWalletPersistence::store_and_commit`] did not make its
@@ -267,6 +305,69 @@ pub trait PlatformWalletPersistence: Send + Sync {
     /// after a later, post-commit flush-notification failure.
     fn store_commits_inline(&self) -> bool {
         false
+    }
+
+    /// Record `identity` as the recipient of `wallet_id`'s unbound identity
+    /// top-up lock at `out_point`, by itself and at once.
+    ///
+    /// Only the recipient is written, never the row around it: a lock that
+    /// sync advanced (a proof attached, a status moved) or removed (a sweep)
+    /// since the wallet read it keeps what the backend holds. It applies only
+    /// to a stored row that records no recipient, or already records this
+    /// one (`Ok`, nothing changed, on a consumed row too). A missing row, one
+    /// recording another identity, or a consumed one recording none is
+    /// refused with
+    /// [`PersistenceErrorKind::Constraint`].
+    ///
+    /// `Ok` means the recipient is committed. Any `Err` means it was not
+    /// applied and nothing of it is kept to be applied later: no buffer holds
+    /// it, so the caller may assign any identity afterwards. Writes buffered
+    /// before it are committed first, so a removal already stored is not
+    /// overtaken by it.
+    ///
+    /// Required of a backend that attests
+    /// [`PersistenceCapabilities::ASSET_LOCK_IDENTITY_RECIPIENTS`]; the default
+    /// refuses.
+    fn assign_asset_lock_identity_recipient(
+        &self,
+        wallet_id: WalletId,
+        out_point: OutPoint,
+        identity: Identifier,
+    ) -> Result<(), PersistenceError> {
+        let _ = (wallet_id, out_point, identity);
+        Err(PersistenceError::backend(
+            "this backend cannot assign an asset-lock identity recipient",
+        ))
+    }
+
+    /// Clear the used mark of `wallet_id`'s address `address`, at `index` of
+    /// `account_type`'s `pool_type` pool, by itself and at once.
+    ///
+    /// Only for an address that provably never reached the network: the
+    /// funding key of an asset lock that was never sent and whose row is
+    /// durably gone. Kept used, it would push the next lock of that account
+    /// past the addresses a restore from the seed scans, and a lock there
+    /// would not be found again. The wallet hands it back in memory and calls
+    /// this while it still holds the wallet, so nothing marks the address
+    /// used in between.
+    ///
+    /// Writes buffered before it are committed first, so a used mark already
+    /// stored for the address is not written after the release. Nothing of it
+    /// is buffered. No stored row for that address is `Ok`, nothing changed.
+    ///
+    /// The default does nothing, for a backend that keeps no used mark the
+    /// wallet's own state does not overwrite. A backend that only ever raises
+    /// a stored mark implements it.
+    fn release_unsent_pool_address(
+        &self,
+        wallet_id: WalletId,
+        account_type: &AccountType,
+        pool_type: AddressPoolType,
+        index: u32,
+        address: &Address,
+    ) -> Result<(), PersistenceError> {
+        let _ = (wallet_id, account_type, pool_type, index, address);
+        Ok(())
     }
 
     /// Feature-specific contracts this backend can persist and, where the
@@ -638,6 +739,28 @@ pub trait PlatformWalletPersistence: Send + Sync {
         Ok(None)
     }
 
+    /// The body of a stored Core transaction, for the accounting backfill.
+    ///
+    /// Stricter than [`Self::get_core_tx_record`], whose policy suits the
+    /// asset-lock and DashPay callers that retry a miss anyway: here
+    /// `Ok(None)` must mean only "this backend does not store `txid`". A
+    /// stored transaction is returned in any context, InstantSend included,
+    /// and a stored one that cannot be read (a failing backend, an
+    /// undecodable body) is an `Err`. The backfill then fails its round and
+    /// runs again at the next load, rather than reading a wallet-owned input
+    /// as someone else's.
+    ///
+    /// The default delegates to [`Self::get_core_tx_record`].
+    fn get_core_transaction(
+        &self,
+        wallet_id: WalletId,
+        txid: &Txid,
+    ) -> Result<Option<Transaction>, PersistenceError> {
+        Ok(self
+            .get_core_tx_record(wallet_id, txid)?
+            .map(|record| record.transaction))
+    }
+
     /// Enumerate the persisted Core transaction ids that belong to `wallet_id`, each tagged with
     /// whether the transaction spends an input this wallet funded.
     ///
@@ -662,6 +785,53 @@ pub trait PlatformWalletPersistence: Send + Sync {
         _wallet_id: WalletId,
     ) -> Result<Option<Vec<ListedCoreTxid>>, PersistenceError> {
         Ok(None)
+    }
+
+    /// The wallet's stored Core transactions that have no
+    /// [`WalletAccounting`] yet, or `None` once this wallet's history
+    /// backfill has completed (see [`Self::store_history_accounting`]).
+    ///
+    /// Read at every load of the wallet until the backfill completes. The
+    /// manager computes the missing rows with
+    /// [`history_accounting`](crate::changeset::history_accounting),
+    /// fetching the funding transactions it needs through
+    /// [`Self::get_core_transaction`] itself, and hands them back through
+    /// [`Self::store_history_accounting`]. A transaction whose stored body
+    /// does not decode is counted in
+    /// [`UnaccountedHistory::undecodable`] rather than dropped silently: it
+    /// keeps the backfill open, so a stub that receives its body later is
+    /// accounted for at a later load. Any other subset is safe: a
+    /// transaction left out only stays without a row.
+    ///
+    /// A transaction without a row is "not yet accounted", never "accounted
+    /// as nothing": the host displays it without an amount or direction
+    /// until a backfill or a live update writes the row.
+    ///
+    /// The default (`None`) suits backends that never stored rows without
+    /// accounting, such as the SQLite store, whose own migration repairs
+    /// history.
+    fn load_core_history_for_accounting(
+        &self,
+        _wallet_id: WalletId,
+    ) -> Result<Option<UnaccountedHistory>, PersistenceError> {
+        Ok(None)
+    }
+
+    /// Persist the backfilled rows (upsert keyed by `(txid, wallet_id)`)
+    /// and, when `complete`, record that this wallet's history backfill is
+    /// done, as one atomic write; `rows` may be empty. After a complete
+    /// write, [`Self::load_core_history_for_accounting`] returns `None` for
+    /// the wallet. An incomplete one (some transaction could not be
+    /// accounted yet) leaves the backfill open, so the next load reads the
+    /// transactions still without a row and tries again. The default drops
+    /// both.
+    fn store_history_accounting(
+        &self,
+        _wallet_id: WalletId,
+        _rows: &[WalletAccounting],
+        _complete: bool,
+    ) -> Result<(), PersistenceError> {
+        Ok(())
     }
 
     /// Find the current marketplace row for a departing name. A restart can leave the wallet with
@@ -695,6 +865,7 @@ pub trait PlatformWalletPersistence: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::noop_persistence;
 
     #[test]
     fn should_do_nothing_for_a_platform_address_reset_by_default() {
@@ -741,19 +912,7 @@ mod tests {
     fn reissue_attestation_defaults_to_fail_closed() {
         struct BareMinimum;
         impl PlatformWalletPersistence for BareMinimum {
-            fn store(
-                &self,
-                _wallet_id: WalletId,
-                _changeset: PlatformWalletChangeSet,
-            ) -> Result<(), PersistenceError> {
-                Ok(())
-            }
-            fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-                Ok(())
-            }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
-            }
+            noop_persistence!(store, flush, load);
         }
         assert!(!BareMinimum.store_transient_is_reissuable());
     }
@@ -762,26 +921,11 @@ mod tests {
     fn should_not_offer_the_atomic_step_unless_the_backend_attests_it() {
         struct BareMinimum;
         impl PlatformWalletPersistence for BareMinimum {
-            fn store(
-                &self,
-                _wallet_id: WalletId,
-                _changeset: PlatformWalletChangeSet,
-            ) -> Result<(), PersistenceError> {
-                Ok(())
-            }
-            fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-                Ok(())
-            }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
-            }
+            noop_persistence!(store, flush, load);
         }
         assert!(!BareMinimum.offers_store_and_commit());
         let refused = BareMinimum.store_and_commit([0; 32], PlatformWalletChangeSet::default());
-        assert!(
-            matches!(&refused, Err(StoreAndCommitError::NotStaged(error)) if !error.is_transient()),
-            "{refused:?}"
-        );
+        std::assert_matches!(&refused, Err(StoreAndCommitError::NotStaged(error)) if !error.is_transient());
     }
 
     #[test]

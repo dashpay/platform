@@ -395,7 +395,8 @@ final class ErrorHandlingTests: XCTestCase {
         // Swift mapping: one that starts folding into `errorUnknown` fails.
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
-        var known: Set<Int> = [29, 31, 91, 92, 94, 98, 99, 100, 105, 106, 107]
+        var known: Set<Int> = [29, 31, 89, 90, 91, 92, 93, 94, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107]
+        known.formUnion(109...116)
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
@@ -856,6 +857,33 @@ final class ErrorHandlingTests: XCTestCase {
         }
     }
 
+    /// Platform's refusal of a voucher too small for the new identity keeps
+    /// its own code (109), both amounts, Rust's class and the refusal itself.
+    func testShouldReportAnInvitationTooSmallToClaimWithBothAmounts() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_INVITATION_VOUCHER_TOO_SMALL
+        )
+        XCTAssertEqual(code, .errorInvitationVoucherTooSmall)
+        XCTAssertEqual(code.rawValue, 109)
+        let refusal = PlatformConsensusError(code: 40210, kind: .state)
+        let maybeSent = PlatformPaymentClass(delivery: .maybeSent, isRetryable: false)
+        let error = PlatformWalletError(
+            code: code,
+            message: #"{"amountDuffs":300000,"requiredDuffs":465677}"#,
+            consensus: refusal,
+            payment: maybeSent
+        )
+        guard case .invitationVoucherTooSmall(300_000, 465_677, refusal, _) = error else {
+            return XCTFail("lost typed voucher-too-small error, got \(error)")
+        }
+        XCTAssertEqual(error.consensusError, refusal)
+        XCTAssertEqual(error.payment, maybeSent)
+        XCTAssertFalse(error.isRetryable)
+        guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
+            return XCTFail("a malformed detail must degrade to unknown")
+        }
+    }
+
     /// 64 always names its identity; a payload without one degrades to
     /// `.unknown` instead of inventing an id.
     func testShouldDegradeAnUndecodableInvitationDetailToUnknown() {
@@ -1150,6 +1178,37 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertFalse(error.isRetryable)
     }
 
+    /// Codes 110 to 113: the wallet's pending-batch store is missing, holds no
+    /// such batch, could not be read, or the resolution failed. Each reads as
+    /// its own case, with Rust's class and message.
+    func testShouldReportPendingBatchRecoveryFailuresByTheirOwnCases() {
+        let cases: [(PlatformWalletFFIResultCode, PlatformWalletResultCode, Int32)] = [
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_BATCH_STORE_UNAVAILABLE, .errorPendingBatchStoreUnavailable, 110),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_BATCH_NOT_FOUND, .errorPendingBatchNotFound, 111),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_BATCH_LOOKUP, .errorPendingBatchLookup, 112),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_BATCH_RESOLUTION, .errorPendingBatchResolution, 113),
+        ]
+        let maybeSent = PlatformPaymentClass(delivery: .maybeSent, isRetryable: false)
+        for (ffi, expected, raw) in cases {
+            let code = PlatformWalletResultCode(ffi: ffi)
+            XCTAssertEqual(code, expected)
+            XCTAssertEqual(code.rawValue, raw)
+            let error = PlatformWalletError(code: code, message: "detail \(raw)", payment: maybeSent)
+            switch (raw, error) {
+            case (110, .pendingBatchStoreUnavailable(let detail, _)),
+                 (111, .pendingBatchNotFound(let detail, _)),
+                 (112, .pendingBatchLookup(let detail, _)),
+                 (113, .pendingBatchResolution(let detail, _)):
+                XCTAssertEqual(detail, "detail \(raw)")
+            default:
+                XCTFail("code \(raw) lost its typed case, got \(error)")
+            }
+            XCTAssertEqual(error.errorDescription, "detail \(raw)")
+            XCTAssertEqual(error.payment, maybeSent)
+            XCTAssertFalse(error.isRetryable)
+        }
+    }
+
     /// An asset-lock identity registration below its keys' minimum keeps its
     /// own code (100), and the typed case carries the amount asked for and the
     /// minimum from the JSON detail, with Rust's class, and shows the minimum.
@@ -1274,6 +1333,124 @@ final class ErrorHandlingTests: XCTestCase {
             error.errorDescription,
             "The proposed keys 3, 4 conflict with keys identity \(identityId) already holds. "
                 + "Nothing was sent; plan the keys again."
+        )
+        guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
+            return XCTFail("a malformed detail must degrade to unknown")
+        }
+    }
+
+    /// The outpoint string codes 114 and 115 carry: `"<txid>:<vout>"`, the
+    /// txid in display order, as Rust's `OutPoint` writes it.
+    private static let registrationLockOutPoint = String(repeating: "0", count: 62) + "ab:3"
+
+    /// A registration lock resumed for another identity slot than the one it
+    /// was built for keeps its own code (114), and the typed case carries the
+    /// lock's outpoint and both slots from the JSON detail, with Rust's class.
+    func testShouldReportARegistrationLockResumedForAnotherSlotWithBothSlots() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ASSET_LOCK_REGISTRATION_SLOT_MISMATCH
+        )
+        XCTAssertEqual(code, .errorAssetLockRegistrationSlotMismatch)
+        XCTAssertEqual(code.rawValue, 114)
+        let outPoint = Self.registrationLockOutPoint
+        let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: false)
+        let error = PlatformWalletError(
+            code: code,
+            message: #"{"outPoint":"\#(outPoint)","recordedIdentityIndex":2,"requestedIdentityIndex":5}"#,
+            payment: notSent
+        )
+        guard case .assetLockRegistrationSlotMismatch(
+            let carriedOutPoint, let recordedIdentityIndex, let requestedIdentityIndex, _
+        ) = error else {
+            return XCTFail("lost typed asset-lock registration-slot mismatch error, got \(error)")
+        }
+        XCTAssertEqual(carriedOutPoint, outPoint)
+        XCTAssertEqual(recordedIdentityIndex, 2)
+        XCTAssertEqual(requestedIdentityIndex, 5)
+        XCTAssertEqual(error.payment, notSent)
+        XCTAssertFalse(error.isRetryable)
+        XCTAssertEqual(error.resultCode, .errorAssetLockRegistrationSlotMismatch)
+        XCTAssertEqual(
+            error.errorDescription,
+            "Asset lock \(outPoint) funds the registration of identity slot 2, not 5. "
+                + "Nothing was sent; resume it with the slot it was built for."
+        )
+        guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
+            return XCTFail("a malformed detail must degrade to unknown")
+        }
+    }
+
+    /// A fee above the limit of a transfer or withdrawal keeps its own code
+    /// (116), and the typed case carries the fee and the limit from the JSON
+    /// detail, with Rust's class.
+    func testShouldReportAnAddressFeeAboveTheLimitWithBothFees() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ADDRESS_FEE_ABOVE_LIMIT
+        )
+        XCTAssertEqual(code, .errorAddressFeeAboveLimit)
+        XCTAssertEqual(code.rawValue, 116)
+        let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: false)
+        let error = PlatformWalletError(
+            code: code,
+            message: #"{"feeCredits":54180000,"maxFeeCredits":17946000}"#,
+            payment: notSent
+        )
+        guard case .addressFeeAboveLimit(let feeCredits, let maxFeeCredits, _) = error else {
+            return XCTFail("lost typed address fee-above-limit error, got \(error)")
+        }
+        XCTAssertEqual(feeCredits, 54_180_000)
+        XCTAssertEqual(maxFeeCredits, 17_946_000)
+        XCTAssertEqual(error.payment, notSent)
+        XCTAssertFalse(error.isRetryable)
+        XCTAssertEqual(error.resultCode, .errorAddressFeeAboveLimit)
+        XCTAssertEqual(
+            error.errorDescription,
+            "The fee would be up to 54180000 credits, above the approved 17946000 credits."
+        )
+        guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
+            return XCTFail("a malformed detail must degrade to unknown")
+        }
+    }
+
+    /// Keys of a resumed registration that are not the keys the wallet
+    /// derives at the lock's slot keep their own code (115), and the typed
+    /// case carries the lock's outpoint, its slot and the key ids from the
+    /// JSON detail, with the lock Rust names as held.
+    func testShouldReportKeysNotDerivedAtTheLockSlotWithTheLockHeld() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_KEYS_NOT_DERIVED_AT_SLOT
+        )
+        XCTAssertEqual(code, .errorIdentityKeysNotDerivedAtSlot)
+        XCTAssertEqual(code.rawValue, 115)
+        let outPoint = Self.registrationLockOutPoint
+        let held = Self.result(
+            PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_KEYS_NOT_DERIVED_AT_SLOT,
+            PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_LOCK_HELD,
+            held: Self.heldOutPoint
+        )
+        let error = PlatformWalletError(
+            code: code,
+            message: #"{"outPoint":"\#(outPoint)","identityIndex":2,"keyIds":[0,3]}"#,
+            payment: held.paymentClass
+        )
+        guard case .identityKeysNotDerivedAtSlot(
+            let carriedOutPoint, let identityIndex, let keyIds, _
+        ) = error else {
+            return XCTFail("lost typed identity-keys-not-derived-at-slot error, got \(error)")
+        }
+        XCTAssertEqual(carriedOutPoint, outPoint)
+        XCTAssertEqual(identityIndex, 2)
+        XCTAssertEqual(keyIds, [0, 3])
+        XCTAssertEqual(error.delivery, Self.expectedHeldLock)
+        XCTAssertFalse(error.isRetryable)
+        XCTAssertEqual(error.resultCode, .errorIdentityKeysNotDerivedAtSlot)
+        let description = error.errorDescription ?? ""
+        XCTAssertFalse(description.contains("Nothing was sent"), description)
+        XCTAssertEqual(
+            description,
+            "The keys 0, 3 are not the keys this wallet derives at identity slot 2, "
+                + "the slot asset lock \(outPoint) registers. Derive the keys at that slot "
+                + "again and resume the lock with them."
         )
         guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
             return XCTFail("a malformed detail must degrade to unknown")

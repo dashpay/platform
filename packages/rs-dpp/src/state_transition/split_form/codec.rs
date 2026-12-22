@@ -9,10 +9,12 @@ use super::wire::{
     byte, invalid, invalid_write, put_varint, take, varint, write_error, ENVELOPE_LEN,
     ENVELOPE_MARKER, ENVELOPE_VERSION, WITNESS_HASH_LEN,
 };
-use crate::address_funds::PlatformAddress;
+use crate::address_funds::{encoded_length_size, PlatformAddress};
+use crate::consensus::basic::state_transition::StateTransitionMaxSizeExceededError;
 use crate::consensus::ConsensusError;
 use crate::identifier::Identifier;
 use crate::identity::KeyType;
+use crate::serialization::PlatformDeserializableUntrusted;
 use crate::state_transition::identity_create_from_shielded_pool_transition::{
     derive_identity_id_from_actions, IdentityCreateFromShieldedPoolTransition,
 };
@@ -27,6 +29,45 @@ use crate::util::hash::hash_single;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
 use std::collections::BTreeMap;
+
+/// Select the tagged content for admission checks even before split activation.
+/// A truncated envelope cannot qualify for the larger contract limit.
+fn tagged_content(transaction: &[u8]) -> &[u8] {
+    if transaction.first() == Some(&ENVELOPE_MARKER) {
+        transaction.get(ENVELOPE_LEN + 1..).unwrap_or_default()
+    } else {
+        transaction
+    }
+}
+
+/// Check the combined wire budget without validating the pair or its activation.
+/// Tenderdash and Drive own those checks and their distinct refusal codes.
+pub fn validate_broadcast_size(
+    transaction: &[u8],
+    witness: &[u8],
+    platform_version: &PlatformVersion,
+) -> Result<(), StateTransitionMaxSizeExceededError> {
+    check_size(
+        transaction.len().saturating_add(witness.len()) as u64,
+        state_transition_size_limit(tagged_content(transaction), platform_version),
+    )
+}
+
+/// Read action-bearing fields for admission metering only. They all live in
+/// the transaction, so this never needs the proof bytes or activation status.
+/// This does not validate the envelope, declarations, or witness.
+pub fn decode_for_metering(
+    transaction: &[u8],
+    platform_version: &PlatformVersion,
+) -> Result<StateTransition, ProtocolError> {
+    if transaction.first() != Some(&ENVELOPE_MARKER) {
+        return StateTransition::deserialize_from_bytes_untrusted(transaction);
+    }
+    let (content, _) = decode_state_transition_content_prefix_untrusted_in_version::<
+        StateTransitionSplitContent<'static>,
+    >(tagged_content(transaction), platform_version)?;
+    Ok(content.into_unsigned_fields())
+}
 
 fn check_sizes(
     body: &[u8],
@@ -62,7 +103,8 @@ fn derived_identity_id(create: &IdentityCreateTransition) -> Result<Identifier, 
 }
 
 enum EncodeMode<'a> {
-    Signing,
+    Measure,
+    Signing(&'a mut Vec<SlotDeclaration>),
     Bind(&'a [SlotDeclaration]),
     Complete { signing_key_type: Option<KeyType> },
 }
@@ -108,7 +150,7 @@ fn encode_parts(
     } else {
         None
     };
-    for slot in slots.ordinary {
+    for slot in &slots.ordinary {
         slot.encode(&mut body)?;
         if let EncodeMode::Complete { signing_key_type } = mode {
             slot.write_signature(transition, signing_key_type, &mut witness)?;
@@ -154,8 +196,13 @@ fn encode_parts(
         .checked_add(pending_address_bytes)
         .ok_or_else(|| invalid_write("witness size overflow"))?;
     for bundle in &slots.bundles {
+        let len = if matches!(mode, EncodeMode::Measure) {
+            bundle.declared_entry_len()
+        } else {
+            bundle.entry_len()?
+        };
         witness_len = witness_len
-            .checked_add(bundle.entry_len()?)
+            .checked_add(len)
             .ok_or_else(|| invalid_write("witness size overflow"))?;
     }
     let declaration_len = slots
@@ -187,6 +234,9 @@ fn encode_parts(
         }
         declaration.encode(&mut body)?;
     }
+    if let EncodeMode::Signing(ordinary) = mode {
+        *ordinary = slots.ordinary;
+    }
     Ok((body, witness))
 }
 
@@ -205,7 +255,44 @@ pub(crate) fn require_split_form(platform_version: &PlatformVersion) -> Result<(
         .map_err(write_error)
 }
 
-/// Bytes to sign, also available before signatures have been produced. An identity signer
+/// Message for an ordinary signature (kinds 0 through 8). The index counts all
+/// declarations from zero, including those of earlier kinds. Bundles use their own sighash.
+pub fn slot_message(signed_part: &[u8], slot_index: usize) -> Result<Vec<u8>, ProtocolError> {
+    let mut message = Vec::with_capacity(signed_part.len() + encoded_length_size(slot_index));
+    message.extend_from_slice(signed_part);
+    put_varint(&mut message, slot_index as u64)?;
+    Ok(message)
+}
+
+/// Scratch space for verifying multiple slots of one immutable signed part.
+pub struct SlotMessageBuffer {
+    bytes: Vec<u8>,
+    prefix_len: usize,
+}
+
+impl SlotMessageBuffer {
+    /// Copy the signed part once and reserve space for any slot index.
+    pub fn new(signed_part: &[u8]) -> Self {
+        let mut bytes = Vec::with_capacity(
+            signed_part
+                .len()
+                .saturating_add(encoded_length_size(usize::MAX)),
+        );
+        bytes.extend_from_slice(signed_part);
+        Self {
+            bytes,
+            prefix_len: signed_part.len(),
+        }
+    }
+
+    pub(super) fn for_slot(&mut self, index: usize) -> Result<&[u8], ProtocolError> {
+        self.bytes.truncate(self.prefix_len);
+        put_varint(&mut self.bytes, index as u64)?;
+        Ok(&self.bytes)
+    }
+}
+
+/// Shared prefix of each [slot_message], available before signing. An identity signer
 /// must set the signing key ID first. A shielded transition must already carry its
 /// proofs, since their hashes are part of the declarations. Address inputs require
 /// their witness variants, multisig script, public keys to store and P2PQSH signer
@@ -214,25 +301,36 @@ pub fn split_signed_part(
     transition: &StateTransition,
     platform_version: &PlatformVersion,
 ) -> Result<Vec<u8>, ProtocolError> {
-    let (body, _) = encode_parts(transition, EncodeMode::Signing, None, platform_version)?;
-    Ok(signed_part(&body))
+    let (prefix, _) = split_signing_parts(transition, None, platform_version)?;
+    Ok(prefix)
 }
 
-/// [`split_signed_part`] of a transition whose P2SH inputs declare the check bounds of
-/// `p2sh_checks` instead of their scripts' key counts.
-#[cfg(feature = "state-transition-signing")]
-pub(crate) fn split_signed_part_with_p2sh_checks(
+/// Retain the exact declarations preceding the address slots so signing never
+/// has to derive their order a second time.
+pub(super) fn split_signing_parts(
     transition: &StateTransition,
-    p2sh_checks: &BTreeMap<PlatformAddress, u8>,
+    p2sh_checks: Option<&BTreeMap<PlatformAddress, u8>>,
     platform_version: &PlatformVersion,
-) -> Result<Vec<u8>, ProtocolError> {
+) -> Result<(Vec<u8>, Vec<SlotDeclaration>), ProtocolError> {
+    let mut ordinary = Vec::new();
     let (body, _) = encode_parts(
         transition,
-        EncodeMode::Signing,
-        Some(p2sh_checks),
+        EncodeMode::Signing(&mut ordinary),
+        p2sh_checks,
         platform_version,
     )?;
-    Ok(signed_part(&body))
+    Ok((signed_part(&body), ordinary))
+}
+
+/// Wire length including the envelope and witness hash, before signing or
+/// proving. Proof hashes occupy fixed-width slots regardless of their values.
+/// Like [split_signed_part], this uses the full P2SH check bound.
+pub fn split_transaction_len(
+    transition: &StateTransition,
+    platform_version: &PlatformVersion,
+) -> Result<usize, ProtocolError> {
+    let (body, _) = encode_parts(transition, EncodeMode::Measure, None, platform_version)?;
+    Ok(ENVELOPE_LEN + body.len())
 }
 
 impl SplitStateTransitionV0 {

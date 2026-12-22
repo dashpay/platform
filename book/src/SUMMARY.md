@@ -12,6 +12,7 @@
 - [Monorepo Overview](architecture/overview.md)
 - [Component Pipeline](architecture/component-pipeline.md)
 - [Core Fork Activations](architecture/core-fork-activations.md)
+- [Masternode Identities](architecture/masternode-identities.md)
 - [Emergency Switches](architecture/emergency-switches.md)
 
 # Contributing
@@ -31,6 +32,13 @@
 - [Validation Pipeline](state-transitions/validation-pipeline.md)
 - [Transform Into Action](state-transitions/transform-into-action.md)
 - [Drive Operations](state-transitions/drive-operations.md)
+- [Atomic Multi-Item Batches (PV16)](state-transitions/atomic-batches.md)
+
+# Event Subscriptions
+
+- [How Event Subscriptions Work](subscriptions/overview.md)
+- [Subscribing from Each SDK](subscriptions/sdks.md)
+- [The Wallet's Stream Watch](subscriptions/wallet-watch.md)
 
 # Fees
 
@@ -135,6 +143,16 @@
 - [Unit Tests](testing/unit-tests.md)
 - [Strategy Tests](testing/strategy-tests.md)
 - [Test Configuration](testing/test-configuration.md)
+
+# DashPay
+
+- [Integrating DashPay into a Wallet](dashpay/overview.md)
+- [Usernames and Profiles](dashpay/usernames-and-profiles.md)
+- [Public Payments](dashpay/public-payments.md)
+- [Shielded Payments](dashpay/shielded-payments.md)
+- [Contacts](dashpay/contacts.md)
+- [Giving Your Users a Username](dashpay/receiving.md)
+- [React Native](dashpay/react-native.md)
 
 # Evo SDK (JavaScript/TypeScript)
 

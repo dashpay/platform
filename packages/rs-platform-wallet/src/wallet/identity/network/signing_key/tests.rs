@@ -103,8 +103,8 @@ impl Signer<IdentityPublicKey> for DisablesAKeyWhileRefusingKey1 {
             return Ok(BinaryData::new(vec![7; 65]));
         }
         let identity_wallet = self.wallet.identity();
-        let mut wm = identity_wallet.wallet_manager.write().await;
-        wm.info_mut(&identity_wallet.wallet_id)
+        let mut wm = identity_wallet.core.wallet_manager.write().await;
+        wm.info_mut(&identity_wallet.core.wallet_id)
             .identity_manager
             .managed_identity_mut(&Identifier::default())
             .unwrap()
@@ -135,8 +135,8 @@ pub(crate) async fn wallet_and_signer_disabling_key_2(
     let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
     {
         let identity_wallet = wallet.identity();
-        let mut wm = identity_wallet.wallet_manager.write().await;
-        wm.info_mut(&identity_wallet.wallet_id)
+        let mut wm = identity_wallet.core.wallet_manager.write().await;
+        wm.info_mut(&identity_wallet.core.wallet_id)
             .identity_manager
             .managed_identity_mut(&Identifier::default())
             .unwrap()
@@ -181,8 +181,8 @@ impl Signer<IdentityPublicKey> for ReplacesTheWalletWhileRefusingKey1 {
             return Ok(BinaryData::new(vec![7; 65]));
         }
         let identity_wallet = self.wallet.identity();
-        let mut wm = identity_wallet.wallet_manager.write().await;
-        wm.info_mut(&identity_wallet.wallet_id).generation = Arc::new(WalletGeneration::new());
+        let mut wm = identity_wallet.core.wallet_manager.write().await;
+        wm.info_mut(&identity_wallet.core.wallet_id).generation = Arc::new(WalletGeneration::new());
         Err(ProtocolError::Generic(format!(
             "{SIGNER_KEY_UNAVAILABLE_PREFIX}the stored private key is not key 1's"
         )))
@@ -234,7 +234,7 @@ pub(crate) fn lock_checking_signer(
     wallet: &super::super::IdentityWallet,
 ) -> KeyFilter<impl Fn(&IdentityPublicKey) -> bool + Send + Sync + '_> {
     KeyFilter(move |_| {
-        assert!(wallet.wallet_manager.try_write().is_ok());
+        assert!(wallet.core.wallet_manager.try_write().is_ok());
         false
     })
 }
@@ -1035,8 +1035,8 @@ async fn should_refuse_a_credit_payment_with_no_usable_key_as_not_sent() {
             )
             .await
             .unwrap_err(),
-        identity_wallet
-            .withdraw_credits_with_external_signer(
+        wallet
+            .withdraw_identity_credits(
                 &holder_id,
                 1,
                 &DashAddress::dummy(Network::Testnet, 1),
@@ -1186,9 +1186,9 @@ async fn wallet_with_transfer_keys() -> Arc<PlatformWallet> {
     .await;
     {
         let identity_wallet = wallet.identity();
-        let mut wm = identity_wallet.wallet_manager.write().await;
+        let mut wm = identity_wallet.core.wallet_manager.write().await;
         let managed = wm
-            .info_mut(&identity_wallet.wallet_id)
+            .info_mut(&identity_wallet.core.wallet_id)
             .identity_manager
             .managed_identity_mut(&Identifier::default())
             .unwrap();
@@ -1262,11 +1262,13 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
     let wallet = wallet_with_transfer_keys().await;
     let signer = MismatchedStoredKeys::new(&[3]);
     let error = wallet
-        .identity()
-        .withdraw_credits_with_external_signer(&owner, 1_000_000, &core_address(), &signer, None)
+        .withdraw_identity_credits(&owner, 1_000_000, &core_address(), &signer, None)
         .await
         .unwrap_err();
-    assert_sent_once_with_the_next_key(&signer, &[3], 4, &("withdrawal", error));
+    // A withdrawal is a pending operation: the broadcast the mock does not answer may
+    // have been delivered, so it goes on to wait for the result and reports it unconfirmed.
+    assert_eq!(signer.asked(), [3, 4], "{error:?}");
+    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
 
     let identity = identity(
         Purpose::TRANSFER,

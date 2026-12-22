@@ -131,7 +131,7 @@ pub(super) fn temp_dir(tag: &str) -> PathBuf {
     std::env::temp_dir().join(format!("viewing_key_bind_test_{tag}_{nanos}"))
 }
 
-pub(super) fn coordinator_at(dir: &std::path::Path) -> Arc<NetworkShieldedCoordinator> {
+pub(crate) fn coordinator_at(dir: &std::path::Path) -> Arc<NetworkShieldedCoordinator> {
     coordinator_for(dir, Network::Testnet)
 }
 
@@ -241,7 +241,7 @@ mod zero_amount_tests {
                 _ => None,
             };
             let _shield_guard = match held {
-                Held::ShieldGuard => Some(wallet.shield_guard.lock().await),
+                Held::ShieldGuard => Some(wallet.shielded().funding.lock().await),
                 _ => None,
             };
             let result = async {
@@ -1038,7 +1038,7 @@ async fn should_refuse_a_second_coordinator_after_a_bind_dropped_once_it_registe
     let second = coordinator_at(&temp_dir("bind_dropped_second_coordinator"));
     let seed = [0x42u8; 64];
 
-    let reader = wallet.shielded_keys.read().await;
+    let reader = wallet.shielded().keys.read().await;
     let mut bind = Box::pin(wallet.bind_shielded(&seed, &[0], &first));
     assert!(futures::poll!(bind.as_mut()).is_pending());
     drop(bind);
@@ -2165,8 +2165,8 @@ async fn should_refuse_a_clear_while_a_profile_write_publishes_a_prepared_addres
     let written = writing.await.unwrap();
     assert!(
         !matches!(
-            written,
-            Err(crate::PlatformWalletError::InvalidIdentityData(ref message))
+            written.as_ref().map_err(crate::PlatformWalletError::dispatched_source),
+            Err(crate::PlatformWalletError::InvalidIdentityData(message))
                 if message.contains("was not prepared")
         ),
         "the publication check passed with no Clear before it: {written:?}"
@@ -2212,10 +2212,11 @@ async fn should_refuse_a_profile_write_that_raced_the_first_preparation_of_its_a
         address
     );
     resume.send(()).unwrap();
-    let raced = writing.await.unwrap();
+    let raced = writing.await.unwrap().unwrap_err();
+    assert_eq!(raced.payment_delivery(), crate::PaymentDelivery::NotSent);
     assert_matches!(
-            raced,
-            Err(crate::PlatformWalletError::InvalidIdentityData(ref message))
+            raced.dispatched_source(),
+            crate::PlatformWalletError::InvalidIdentityData(message)
                 if message.contains("was prepared while this profile write was starting"));
 
     let (reached, resume) = super::tips::test_hooks::pause_after_publication_check(&wallet);
@@ -2261,9 +2262,10 @@ async fn should_refuse_a_profile_write_that_publishes_an_ordinary_account_addres
             )
             .await
             .unwrap_err();
+        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
         assert_matches!(
-                error,
-                crate::PlatformWalletError::InvalidIdentityData(ref message)
+                error.dispatched_source(),
+                crate::PlatformWalletError::InvalidIdentityData(message)
                     if message.contains("ordinary shielded accounts"));
     }
 }
@@ -2346,8 +2348,6 @@ async fn should_not_report_a_prepared_account_for_an_identity_that_left_its_slot
     assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
 }
 
-/// A removed wallet is no longer registered or persisted, so a handle that
-/// outlives the removal must not report an account as prepared.
 #[tokio::test]
 async fn should_drop_prepared_accounts_when_the_wallet_is_removed() {
     let (wallet, seed, id, coordinator) = tip_race_fixture("tips_wallet_removed").await;
@@ -2360,8 +2360,17 @@ async fn should_drop_prepared_accounts_when_the_wallet_is_removed() {
         .await
         .is_some());
 
-    let teardown = wallet.generation().teardown_guard().await;
+    let funding = wallet.shielded().funding.lock().await;
+    let mut prepare = Box::pin(wallet.prepare_shielded_identity_address(&seed, &id, &coordinator));
+    assert!(futures::poll!(prepare.as_mut()).is_pending());
+    assert!(!coordinator.has_admitted_operation());
+    let teardown =
+        tokio::time::timeout(Duration::from_secs(1), wallet.generation().teardown_guard())
+            .await
+            .expect("queued tip preparation must not delay removal");
     finish_removal(&wallet, &coordinator, teardown).await;
+    drop(funding);
+    assert_matches!(prepare.await, Err(PlatformWalletError::WalletNotFound(_)));
     assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
 }
 

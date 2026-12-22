@@ -17,7 +17,6 @@ use crate::sync::retry;
 use crate::{error::Error, platform::query::Query, Sdk};
 use dapi_grpc::mock::Mockable;
 use dapi_grpc::platform::v0::{self as platform_proto, Proof, ResponseMetadata};
-use dpp::data_contract::associated_token::token_perpetual_distribution::reward_distribution_moment::RewardDistributionMoment;
 use dpp::identity::identities_contract_keys::IdentitiesContractKeys;
 use dpp::version::PlatformVersion;
 use dpp::voting::votes::Vote;
@@ -469,11 +468,6 @@ impl Fetch for drive_proof_verifier::types::PrefundedSpecializedBalance {
 impl Fetch for Vote {
     type Query = platform_proto::GetContestedResourceIdentityVotesRequest;
     type Request = platform_proto::GetContestedResourceIdentityVotesRequest;
-}
-
-impl Fetch for RewardDistributionMoment {
-    type Query = platform_proto::GetTokenPerpetualDistributionLastClaimRequest;
-    type Request = platform_proto::GetTokenPerpetualDistributionLastClaimRequest;
 }
 
 /// Fetch contract-scoped keys for multiple identities.

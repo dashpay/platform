@@ -9,6 +9,38 @@ use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::state_transitions::shielded::identity_create_from_shielded_pool_transition::methods::IdentityCreateFromShieldedPoolTransitionMethodsV0;
 use dpp::state_transition::state_transitions::shielded::identity_create_from_shielded_pool_transition::IdentityCreateFromShieldedPoolTransition;
 use dpp::state_transition::StateTransition;
+use dpp::version::PlatformVersion;
+
+/// Assemble and validate a signed identity creation using the same version
+/// that priced the reserved notes and produced the bundle.
+pub fn identity_create_from_shielded_pool_transition_at(
+    public_keys: Vec<IdentityPublicKeyInCreation>,
+    denomination: u64,
+    send_to_address_on_creation_failure: PlatformAddress,
+    bundle: OrchardBundleParams,
+    platform_version: &PlatformVersion,
+) -> Result<StateTransition, Error> {
+    let OrchardBundleParams {
+        actions,
+        anchor,
+        proof,
+        binding_signature,
+    } = bundle;
+
+    let state_transition = IdentityCreateFromShieldedPoolTransition::try_from_bundle(
+        public_keys,
+        denomination,
+        send_to_address_on_creation_failure,
+        actions,
+        anchor,
+        proof,
+        binding_signature,
+        platform_version,
+    )?;
+    ensure_valid_state_transition_structure(&state_transition, platform_version)?;
+
+    Ok(state_transition)
+}
 
 /// Helper trait to create a brand-new Platform identity funded directly from the shielded pool.
 #[async_trait::async_trait]
@@ -49,7 +81,9 @@ pub trait IdentityCreateFromShieldedPool {
     /// identity is created holding `denomination - total_fee`.
     ///
     /// Like the other shielded spends, this **waits for proven execution** (not just relay-ACK) and
-    /// returns the `StateTransitionProofResult` (a `VerifiedIdentityWithShieldedNullifiers`), so a
+    /// returns the `StateTransitionProofResult` (a `VerifiedIdentityWithShieldedNullifiers`, or from
+    /// protocol version 16 a `VerifiedCreatedIdentityWithShieldedNullifiers`, which holds the keys
+    /// the create names rather than the identity's whole key set), so a
     /// caller's post-broadcast bookkeeping (e.g. the wallet marking notes spent) only runs after the
     /// transition is cryptographically proven included.
     async fn identity_create_from_shielded_pool(
@@ -71,26 +105,13 @@ impl IdentityCreateFromShieldedPool for Sdk {
         send_to_address_on_creation_failure: PlatformAddress,
         bundle: OrchardBundleParams,
     ) -> Result<StateTransition, Error> {
-        let OrchardBundleParams {
-            actions,
-            anchor,
-            proof,
-            binding_signature,
-        } = bundle;
-
-        let state_transition = IdentityCreateFromShieldedPoolTransition::try_from_bundle(
+        identity_create_from_shielded_pool_transition_at(
             public_keys,
             denomination,
             send_to_address_on_creation_failure,
-            actions,
-            anchor,
-            proof,
-            binding_signature,
+            bundle,
             self.version(),
-        )?;
-        ensure_valid_state_transition_structure(&state_transition, self.version())?;
-
-        Ok(state_transition)
+        )
     }
 
     async fn identity_create_from_shielded_pool(

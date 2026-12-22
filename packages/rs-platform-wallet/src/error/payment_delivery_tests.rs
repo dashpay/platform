@@ -1,5 +1,7 @@
 use super::*;
+
 use crate::test_support::prelude::*;
+
 use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationSkipStatus;
 
 fn out_point() -> dashcore::OutPoint {
@@ -18,7 +20,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 162;
+const VARIANT_COUNT: usize = 179;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -185,6 +187,23 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::KeyExchangeSigningKeyNotHeld { .. } => 159,
         E::KeyExchangeShieldedBalanceNotKnown { .. } => 160,
         E::KeyExchangeKeyNoLongerInForce { .. } => 161,
+        E::AssetLockAbandonedBeforeSend { .. } => 162,
+        E::AssetLockIdentityRecipientMismatch { .. } => 163,
+        E::AssetLockRecipientUnknown(_) => 164,
+        E::AssetLockConsumptionUnknown(_) => 165,
+        E::AssetLockIdentityNotLoaded { .. } => 166,
+        E::PendingBatchStoreUnavailable => 167,
+        E::PendingOperationStore(_) => 168,
+        E::PendingBatchResolution(_) => 169,
+        E::PendingOperationInProgress { .. } => 170,
+        E::EarlierOperationExecuted { .. } => 171,
+        E::AssetLockRegistrationSlotMismatch { .. } => 172,
+        E::IdentityKeysNotDerivedAtSlot { .. } => 173,
+        E::PendingOperationNotAbandoned { .. } => 174,
+        E::AddressFeeAboveLimit { .. } => 175,
+        E::KeyExchangeSigningTurnedOff { .. } => 176,
+        E::KeyExchangeSigningCutOffStale { .. } => 177,
+        E::InvitationVoucherTooSmall { .. } => 178,
     }
 }
 
@@ -213,6 +232,16 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::WalletRemovedBeforeSend(s()), NotSent),
         (E::WalletRemovedBeforeKeysStored(s()), NotSent),
         (E::P2pqkhAddressStorageUnsupported, NotSent),
+        (E::PendingOperationStore(s()), NotSent),
+        (E::PendingOperationInProgress { operation: s() }, NotSent),
+        (E::EarlierOperationExecuted { operation: s() }, NotSent),
+        (
+            E::PendingOperationNotAbandoned {
+                operation: s(),
+                reason: s(),
+            },
+            NotSent,
+        ),
         (
             E::IdentityUpdateKeysAlreadyHeld {
                 identity_id: Identifier::default(),
@@ -239,6 +268,22 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             E::IdentityFundingBelowMinimum {
                 funding_duffs: 1,
                 minimum_duffs: 2,
+            },
+            NotSent,
+        ),
+        (
+            E::AssetLockRegistrationSlotMismatch {
+                out_point: out_point(),
+                recorded_identity_index: 0,
+                requested_identity_index: 1,
+            },
+            NotSent,
+        ),
+        (
+            E::IdentityKeysNotDerivedAtSlot {
+                out_point: out_point(),
+                identity_index: 0,
+                key_ids: vec![1],
             },
             NotSent,
         ),
@@ -409,6 +454,13 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             NotSent,
         ),
         (
+            E::AddressFeeAboveLimit {
+                fee_credits: 2,
+                max_fee_credits: 1,
+            },
+            NotSent,
+        ),
+        (
             E::AssetLockTooManyInputs {
                 count: 101,
                 max: 100,
@@ -446,6 +498,31 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
                 out_point: out_point(),
                 recorded: [1; 43],
                 requested: [2; 43],
+            },
+            LockHeld(out_point()),
+        ),
+        (
+            E::AssetLockAbandonedBeforeSend {
+                out_point: out_point(),
+                reason: s(),
+                retryable: false,
+            },
+            NotSent,
+        ),
+        (
+            E::AssetLockIdentityRecipientMismatch {
+                out_point: out_point(),
+                recorded: Identifier::from([1; 32]),
+                requested: Identifier::from([2; 32]),
+            },
+            LockHeld(out_point()),
+        ),
+        (E::AssetLockRecipientUnknown(out_point()), NotSent),
+        (E::AssetLockConsumptionUnknown(out_point()), NotSent),
+        (
+            E::AssetLockIdentityNotLoaded {
+                out_point: out_point(),
+                identity_index: 0,
             },
             LockHeld(out_point()),
         ),
@@ -707,6 +784,11 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::ShieldedNoRecordedAnchor(s()), NotSent),
         (E::ShieldedKeyDerivation(s()), NotSent),
         (E::ShieldedNotBound, NotSent),
+        (E::PendingBatchStoreUnavailable, NotSent),
+        (
+            E::PendingBatchResolution(Box::new(E::PendingBatchStoreUnavailable)),
+            MaybeSent,
+        ),
         (E::DocumentEraseBusy, NotSent),
         (E::ContractNotFound { contract_id: id() }, NotSent),
         (
@@ -809,6 +891,14 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             MaybeSent,
         ),
         (
+            E::InvitationVoucherTooSmall {
+                amount_duffs: 1,
+                required_duffs: 2,
+                rejection: dash_sdk::Error::Generic(s()),
+            },
+            MaybeSent,
+        ),
+        (
             E::InvitationNotReady(dash_sdk::Error::Generic(s())),
             NotSent,
         ),
@@ -858,6 +948,14 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::KeyExchangeScanBehind { entries_left: 1 }, NotSent),
         (E::KeyExchangeNotSealed("no".into()), NotSent),
         (E::KeyExchangeSigningKeyNotHeld { identity: id() }, NotSent),
+        (E::KeyExchangeSigningTurnedOff { off_since_ms: 1 }, NotSent),
+        (
+            E::KeyExchangeSigningCutOffStale {
+                proved_at_height: 1,
+                needed_height: 2,
+            },
+            NotSent,
+        ),
         (
             E::KeyExchangeShieldedBalanceNotKnown { account: 0 },
             NotSent,
@@ -956,12 +1054,18 @@ fn retryable_when_not_sent(error: &PlatformWalletError) -> bool {
             // A paying account no scan of this process has read yet.
             | PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { .. }
             | PlatformWalletError::KeyExchangeKeyNoLongerInForce { .. }
+            // A node behind on the switch: the next send reads it again.
+            | PlatformWalletError::KeyExchangeSigningCutOffStale { .. }
             | PlatformWalletError::KeyExchangeRecipientKeysUnsettled {
                 more_keys: false,
                 ..
             }
             | PlatformWalletError::KeyExchangeSecretNotYetReopened { .. }
             | PlatformWalletError::KeyExchangeNotKept { .. }
+            | PlatformWalletError::AssetLockAbandonedBeforeSend {
+                retryable: true,
+                ..
+            }
     )
 }
 
@@ -976,13 +1080,28 @@ fn should_allow_a_retry_only_where_nothing_left() {
     }
 }
 
+/// A lock abandoned before its send is retryable exactly when the store's
+/// failure was transient: a permanent refusal meets the same refusal.
+#[test]
+fn should_retry_an_abandoned_lock_only_after_a_transient_store_failure() {
+    for retryable in [false, true] {
+        let error = PlatformWalletError::AssetLockAbandonedBeforeSend {
+            out_point: out_point(),
+            reason: "row not durable".into(),
+            retryable,
+        };
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        assert_eq!(error.is_retryable(), retryable);
+    }
+}
+
 #[test]
 fn should_not_allow_a_retry_for_a_held_asset_lock() {
     let held: Vec<_> = table()
         .into_iter()
         .filter(|(_, delivery)| matches!(delivery, PaymentDelivery::LockHeld(_)))
         .collect();
-    assert_eq!(held.len(), 4);
+    assert_eq!(held.len(), 6);
     for (error, _) in held {
         assert!(!error.is_retryable(), "{error:?}");
         assert_eq!(error.held_asset_lock(), Some(out_point()));
@@ -1152,5 +1271,13 @@ fn should_class_a_panicked_payment_as_maybe_sent_and_not_retryable() {
     assert_eq!(
         panicked_payment_class(),
         (unconfirmed.payment_delivery(), unconfirmed.is_retryable())
+    );
+}
+
+#[test]
+fn should_class_every_failed_pending_batch_recovery_as_maybe_sent() {
+    assert_eq!(
+        pending_batch_recovery_failure_payment_class(),
+        (PaymentDelivery::MaybeSent, false)
     );
 }

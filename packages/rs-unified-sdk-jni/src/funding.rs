@@ -48,18 +48,22 @@ use crate::support::{
     guard, paid_byte_array, read_jcstring, take_pwffi_error, throw_sdk_exception, JCStringError,
     JStringError, JVM,
 };
+use crate::wallet_manager::asset_lock_built_trampoline;
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
-use jni::sys::{jboolean, jbyteArray, jint, jlong, jobjectArray, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jbyteArray, jint, jlong, jobjectArray, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::identity_registration_with_signer::IdentityPubkeyFFI;
+use platform_wallet_ffi::platform_wallet_string_free;
+use platform_wallet_ffi::shielded_activity::platform_wallet_shielded_memo_text;
 use platform_wallet_ffi::shielded_tip::{
     platform_wallet_manager_review_shielded_tip, platform_wallet_manager_send_shielded_tip,
     platform_wallet_manager_shielded_identity_balance, platform_wallet_parse_shielded_tip_amount,
     ShieldedIdentityBalanceFFI, ShieldedIdentityBalanceStateFFI, ShieldedTipRecipientChangeFFI,
     ShieldedTipReviewFFI,
 };
-use std::os::raw::c_void;
+use std::ffi::CStr;
+use std::os::raw::{c_char, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 
@@ -334,6 +338,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 /// is the optional remainder platform address as its storage bytes (21 or
 /// 33 bytes; null = none), passed with its length and decoded by the FFI. The
 /// ~30s Halo 2 proof runs inside the call; nothing is returned on success.
+///
+/// `on_asset_lock_built` is a Kotlin `AssetLockBuiltBridge` (or null). Rust
+/// calls its `onAssetLockBuilt(byte[36])` at most once, as soon as the lock
+/// is built, before its row is stored or it is broadcast, on the SDK's
+/// runtime worker thread (the trampoline attaches it as a daemon and clears
+/// any exception). It is held as a `GlobalRef` until the call returns.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedFundFromAssetLock(
@@ -346,6 +356,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
     recipient_raw43: JByteArray,
     surplus_output: JByteArray,
     core_signer_handle: jlong,
+    on_asset_lock_built: JObject,
 ) {
     guard(&mut env, (), |env| {
         // Reject sign errors at the boundary: negatives would otherwise
@@ -372,6 +383,30 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
         let (surplus_ptr, surplus_len) = surplus
             .as_ref()
             .map_or((ptr::null(), 0usize), |v| (v.as_ptr(), v.len()));
+        // Boxed so the trampoline gets a stable `*const GlobalRef`, alive
+        // until the blocking call below has returned.
+        let built_global: Option<Box<GlobalRef>> = if on_asset_lock_built.is_null() {
+            None
+        } else {
+            // `NewGlobalRef` reports a failed allocation as a null reference,
+            // not as an error: refuse it before anything is built.
+            match env.new_global_ref(&on_asset_lock_built) {
+                Ok(global) if !global.as_obj().is_null() => Some(Box::new(global)),
+                _ => {
+                    let _ = env.exception_clear();
+                    throw_sdk_exception(env, 99, "NewGlobalRef(asset-lock-built bridge) failed");
+                    return;
+                }
+            }
+        };
+        let (built_fn, built_ctx): (platform_wallet_ffi::AssetLockBuiltFn, *mut c_void) =
+            match built_global.as_ref() {
+                Some(global) => (
+                    Some(asset_lock_built_trampoline),
+                    global.as_ref() as *const GlobalRef as *mut c_void,
+                ),
+                None => (None, ptr::null_mut()),
+            };
         let result = unsafe {
             platform_wallet_ffi::platform_wallet_manager_shielded_fund_from_asset_lock(
                 manager_handle as Handle,
@@ -384,11 +419,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
                 surplus_ptr,
                 surplus_len,
                 core_signer_handle as *mut MnemonicResolverHandle,
-                // Kotlin hosts do not take the callback.
-                None,
-                std::ptr::null_mut(),
+                built_fn,
+                built_ctx,
             )
         };
+        drop(built_global);
         let _ = take_pwffi_error(env, result);
     })
 }
@@ -2003,6 +2038,55 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_parseSh
             Err(_) => {
                 throw_sdk_exception(env, 1, &format!("{credits} credits do not fit a long"));
                 0
+            }
+        }
+    })
+}
+
+/// The text a shielded note memo carries, for display. Bridges
+/// `platform_wallet_shielded_memo_text`; a pure read with no handle. `memo`
+/// is the memo a shielded activity row stores, passed as stored. Returns JVM
+/// null when Rust finds no text to show in it (no memo, an empty text, a memo
+/// that is not text, bytes that are not one 36-byte memo, or a text with a
+/// NUL character). Throws code 1 for a null or unreadable `memo`, and for a
+/// text the JVM cannot hold; returns null after throwing.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedMemoText(
+    mut env: JNIEnv,
+    _class: JClass,
+    memo: JByteArray,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        if memo.is_null() {
+            throw_sdk_exception(env, 1, "memo byte[] was null");
+            return ptr::null_mut();
+        }
+        let bytes = match env.convert_byte_array(&memo) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                let _ = env.exception_clear();
+                throw_sdk_exception(env, 1, "memo byte[] was invalid");
+                return ptr::null_mut();
+            }
+        };
+        let mut text: *mut c_char = ptr::null_mut();
+        let result =
+            unsafe { platform_wallet_shielded_memo_text(bytes.as_ptr(), bytes.len(), &mut text) };
+        if take_pwffi_error(env, result) || text.is_null() {
+            return ptr::null_mut();
+        }
+        // SAFETY: a non-null `text` is the NUL-terminated string the call
+        // wrote, owned here and freed once, right after it is read.
+        let value = unsafe { CStr::from_ptr(text) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { platform_wallet_string_free(text) };
+        match env.new_string(value) {
+            Ok(string) => string.into_raw(),
+            Err(_) => {
+                let _ = env.exception_clear();
+                throw_sdk_exception(env, 1, "the memo text could not be returned");
+                ptr::null_mut()
             }
         }
     })

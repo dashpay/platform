@@ -1,5 +1,6 @@
 //! Creating an entry of a single-bucket private document type (protocol version 15).
 
+use crate::WalletResult;
 use std::collections::BTreeMap;
 
 use dash_sdk::platform::private_document_seal::{
@@ -19,7 +20,7 @@ use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV
 use dpp::identity::{Identity, KeyID, Purpose};
 use dpp::platform_value::{BinaryData, Value};
 use dpp::prelude::Identifier;
-use dpp::shielded::compute_private_document_create_from_shielded_pool_fee;
+use dpp::shielded::archive_fee;
 use dpp::version::PlatformVersion;
 use key_wallet::bip32::{DerivationPath, KeyDerivationType};
 use secp256k1::PublicKey;
@@ -101,7 +102,7 @@ pub struct PrivateDocumentRecipientKey {
 pub async fn private_document_recipient_key_choices(
     sdk: &Sdk,
     identity_id: Identifier,
-) -> Result<Vec<PrivateDocumentRecipientKey>, PlatformWalletError> {
+) -> WalletResult<Vec<PrivateDocumentRecipientKey>> {
     let identity = Identity::fetch(sdk, identity_id)
         .await?
         .ok_or(PlatformWalletError::IdentityNotFound(identity_id))?;
@@ -127,7 +128,7 @@ pub async fn private_document_create_fee(
     data_contract_id: Identifier,
     document_type_name: &str,
     entry_count: usize,
-) -> Result<Credits, PlatformWalletError> {
+) -> WalletResult<Credits> {
     let contract = sdk
         .fetch_private_document_contract(data_contract_id, document_type_name)
         .await?;
@@ -140,7 +141,7 @@ pub fn private_document_create_fee_for(
     document_type_name: &str,
     entry_count: usize,
     platform_version: &PlatformVersion,
-) -> Result<Credits, PlatformWalletError> {
+) -> WalletResult<Credits> {
     let entry_size = private_entry_size(contract, document_type_name)?;
     let Some(max_entries) = platform_version
         .system_limits
@@ -156,8 +157,9 @@ pub fn private_document_create_fee_for(
             "a private document create appends 1 to {max_entries} entries, not {entry_count}"
         )));
     }
-    Ok(compute_private_document_create_from_shielded_pool_fee(
+    Ok(archive_fee::private_document_create_fee(
         PRIVATE_DOCUMENT_CREATE_FEE_PREVIEW_ACTIONS,
+        document_type_name,
         entry_count,
         entry_size,
         platform_version,
@@ -165,11 +167,7 @@ pub fn private_document_create_fee_for(
     .map_err(dash_sdk::Error::Protocol)?)
 }
 
-/// The entry size of the private type `document_type_name` of `contract`.
-fn private_entry_size(
-    contract: &DataContract,
-    document_type_name: &str,
-) -> Result<u32, PlatformWalletError> {
+fn private_entry_size(contract: &DataContract, document_type_name: &str) -> WalletResult<u32> {
     let document_type = contract
         .document_type_for_name(document_type_name)
         .map_err(|error| {
@@ -201,15 +199,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     async fn private_document_sender_candidates(
         &self,
         sender_identity_id: &Identifier,
-    ) -> Result<SenderCandidates, PlatformWalletError> {
+    ) -> WalletResult<SenderCandidates> {
         let (identity, identity_index) = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm
-                .get_wallet_info(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            let info = self.core.read_info().await?;
             let managed = info
                 .identity_manager
-                .wallet_managed_identities(&self.wallet_id)
+                .wallet_managed_identities(&self.core.wallet_id)
                 .find(|managed| managed.identity.id() == *sender_identity_id)
                 .ok_or(PlatformWalletError::IdentityNotFound(*sender_identity_id))?;
             (managed.identity.clone(), managed.identity_index)
@@ -226,7 +221,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 continue;
             };
             let Ok(path) = identity_auth_derivation_path_for_type(
-                self.sdk.network,
+                self.core.sdk.network,
                 KeyDerivationType::ECDSA,
                 identity_index,
                 *key_id,
@@ -251,7 +246,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         &self,
         crypto: &C,
         new: &NewPrivateDocumentEntry,
-    ) -> Result<SealedPrivateDocumentEntry, PlatformWalletError>
+    ) -> WalletResult<SealedPrivateDocumentEntry>
     where
         C: ContactCryptoProvider + Sync,
     {
@@ -262,6 +257,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .private_document_sender_candidates(&new.sender_identity_id)
             .await?;
         let contract = self
+            .core
             .sdk
             .fetch_private_document_contract(new.data_contract_id, &new.document_type_name)
             .await?;
@@ -282,12 +278,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     error => error,
                 },
             )?;
-        let recipient = Identity::fetch(&self.sdk, new.recipient_identity_id)
+        let recipient = Identity::fetch(&self.core.sdk, new.recipient_identity_id)
             .await?
             .ok_or(PlatformWalletError::IdentityNotFound(
                 new.recipient_identity_id,
             ))?;
-        let platform_version = self.sdk.version();
+        let platform_version = self.core.sdk.version();
         let request = |sender_encryption_key_id| PrivateDocumentEntryRequest {
             contract: &contract,
             document_type_name: &new.document_type_name,
@@ -321,11 +317,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
 
         let mut esk_seed = Zeroizing::new([0u8; 32]);
         StdRng::try_from_os_rng()
-            .map_err(|error| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "the OS RNG failed while sealing a private document entry: {error}"
-                ))
-            })?
+            .map_err(PlatformWalletError::identity_failure(
+                "the OS RNG failed while sealing a private document entry",
+            ))?
             .fill_bytes(&mut *esk_seed);
         let entry = crypto
             .seal_private_document_entry(

@@ -5,10 +5,13 @@ mod shielded;
 #[cfg(feature = "state-transition-signing")]
 mod sign;
 
+use super::bundle::group_bundles;
 use super::*;
 use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
+use crate::identity::state_transition::AssetLockProved;
 use crate::identity::KeyType;
+use crate::prelude::AssetLockProof;
 use crate::serialization::{PlatformSerializable, Signable};
 use crate::state_transition::batch_transition::batched_transition::document_create_transition::{
     json_convertible_tests as create_fixtures, DocumentCreateTransition,
@@ -421,6 +424,11 @@ fn should_apply_the_contract_limit_to_legacy_and_split_transactions() {
             limit
         );
         at_limit.decode(None, &TEST_PLATFORM_V8).unwrap();
+        let witness = at_limit.witness.as_deref().unwrap();
+        validate_broadcast_size(&at_limit.transaction, witness, version).unwrap();
+        let mut oversized = witness.to_vec();
+        oversized.push(0);
+        assert!(validate_broadcast_size(&at_limit.transaction, &oversized, version).is_err());
 
         let too_large = at_size(limit + 1);
         assert_size_error(RawStateTransition::split(
@@ -560,8 +568,27 @@ fn should_commit_the_id_to_every_signature_byte_and_the_signed_part_to_the_key_i
     assert_ne!(split_signed_part(&st, &TEST_PLATFORM_V8).unwrap(), signed);
 }
 
-/// Wire vectors use existing signature-shaped bytes to exercise framing independently
-/// of the signature verifier. The identity create carries the historical chain-lock proof.
+#[test]
+fn should_append_the_canonical_big_endian_slot_index() {
+    let mut messages = codec::SlotMessageBuffer::new(&[0xff, 1]);
+    let base = messages.for_slot(0).unwrap().as_ptr();
+    for (index, suffix) in [
+        (0, "00"),
+        (250, "fa"),
+        (251, "fb00fb"),
+        (65535, "fbffff"),
+        (65536, "fc00010000"),
+        (1, "01"),
+    ] {
+        let message = messages.for_slot(index).unwrap();
+        assert_eq!(message.as_ptr(), base);
+        assert_eq!(message, slot_message(&[0xff, 1], index).unwrap());
+        assert_eq!(hex::encode(message), format!("ff01{suffix}"));
+    }
+}
+
+/// Signed wire vectors pin the framing and all ordinary signatures. The shielded client
+/// also reconstructs the Orchard bundles and verifies their proofs and signatures.
 /// A vector with shielded bundles also pins each declared proof hash and the sighash of each
 /// bundle slot, the digest its bundle signatures sign: the split sighash of the slot, or the
 /// group sighash for the bundle of a group action.
@@ -570,16 +597,21 @@ fn should_reproduce_the_reference_pair_and_signed_bytes_for_each_slot_kind() {
     #[derive(serde::Deserialize)]
     struct Vector {
         name: String,
+        identity_key: Option<String>,
         legacy: String,
         transaction: String,
         witness: String,
         signed_part: String,
+        #[serde(default)]
+        slot_messages: Vec<String>,
         witness_hash: String,
         transition_id: String,
         #[serde(default)]
         proof_hashes: Vec<String>,
         #[serde(default)]
         split_sighashes: Vec<String>,
+        #[serde(default)]
+        group_sighashes: Vec<String>,
     }
     let vectors: Vec<Vector> = serde_json::from_str(include_str!("vectors.json")).unwrap();
     let mut bundle_slots = Vec::new();
@@ -602,6 +634,49 @@ fn should_reproduce_the_reference_pair_and_signed_bytes_for_each_slot_kind() {
         );
         let decoded = decoded(&raw);
         assert_eq!(decoded.transition, st);
+        let messages: Vec<_> = decoded
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| !matches!(slot, SlotDeclaration::ShieldedBundle { .. }))
+            .map(|(index, _)| hex::encode(slot_message(&decoded.signed_part, index).unwrap()))
+            .collect();
+        assert_eq!(messages, v.slot_messages, "{}", v.name);
+        if st.signature_public_key_id().is_some() {
+            verify_identity_key_entry(
+                &decoded.signed_part,
+                KeyType::ECDSA_SECP256K1,
+                &hex::decode(v.identity_key.unwrap()).unwrap(),
+                st.signature().unwrap().as_slice(),
+            )
+            .unwrap();
+        }
+        if let StateTransition::IdentityCreate(create) = &st {
+            let AssetLockProof::Instant(proof) = create.asset_lock_proof() else {
+                panic!("expected an instant asset lock")
+            };
+            let script = &proof.output().unwrap().script_pubkey;
+            verify_asset_lock_key_entry(
+                &decoded.signed_part,
+                script
+                    .p2pkh_public_key_hash_bytes()
+                    .unwrap()
+                    .try_into()
+                    .unwrap(),
+                st.signature().unwrap().as_slice(),
+            )
+            .unwrap();
+            for (index, key) in st.public_keys_in_creation().iter().enumerate() {
+                verify_proof_of_possession_entry(
+                    &decoded.signed_part,
+                    index + 1,
+                    key.key_type(),
+                    key.data().as_slice(),
+                    key.signature().as_slice(),
+                )
+                .unwrap();
+            }
+        }
         let proof_hashes: Vec<String> = decoded
             .slots
             .iter()
@@ -611,22 +686,33 @@ fn should_reproduce_the_reference_pair_and_signed_bytes_for_each_slot_kind() {
             })
             .collect();
         assert_eq!(proof_hashes, v.proof_hashes, "{}", v.name);
-        let split_sighashes: Vec<String> = decoded
+        let sighashes: Vec<String> = decoded
             .bundle_sighashes()
             .unwrap()
             .iter()
             .map(hex::encode)
             .collect();
-        assert_eq!(split_sighashes, v.split_sighashes, "{}", v.name);
+        let mut split = v.split_sighashes.into_iter();
+        let mut group = v.group_sighashes.into_iter();
+        let expected: Vec<_> = group_bundles(&st)
+            .unwrap()
+            .into_iter()
+            .map(|bundle| match bundle {
+                Some(_) => group.next().expect("expected a group sighash"),
+                None => split.next().expect("expected a split sighash"),
+            })
+            .collect();
+        assert!(split.next().is_none() && group.next().is_none());
+        assert_eq!(sighashes, expected, "{}", v.name);
         assert_eq!(
             split_bundle_sighashes(&st, &TEST_PLATFORM_V8)
                 .unwrap()
                 .iter()
                 .map(hex::encode)
                 .collect::<Vec<_>>(),
-            v.split_sighashes
+            expected
         );
-        bundle_slots.push(split_sighashes.len());
+        bundle_slots.push(sighashes.len());
     }
     // Two vectors without a shielded bundle, one with one bundle, one with two, and a batch
     // whose one bundle is a group action's, signed over the group sighash.

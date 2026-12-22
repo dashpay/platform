@@ -83,7 +83,7 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
                 prove_elements: 0,
                 prove_multiple_state_transition_results: 0,
                 prove_state_transition: 0,
-                prove_multi_item_batch_state_transition: None,
+                prove_batch_state_transition: None,
             },
             balances: DriveBalancesMethodVersions {
                 add_to_system_credits: 0,
@@ -139,6 +139,8 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
                 fetch_platform_state_entries_bytes: 0,
                 store_platform_state_entry_bytes: 0,
                 delete_platform_state_entry: 0,
+                store_consensus_params_bytes: 0,
+                fetch_consensus_params_bytes: 0,
             },
             fetch: DriveFetchMethodVersions { fetch_elements: 0 },
             prefunded_specialized_balances: DrivePrefundedSpecializedMethodVersions {
@@ -616,6 +618,7 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V1,
     fee_version: FEE_VERSION1,
     system_limits: SystemLimits {
+        max_transfer_keys_read_for_withdrawal: None,
         max_document_revisions_erased_per_transition: None,
         max_enum_violation_listed_values: None,
         max_enum_violation_listed_bytes: None,
@@ -639,6 +642,7 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         private_document_store_min_chunk_power: None,
         private_document_store_max_chunk_power: None,
         max_private_document_entries_per_transition: None,
+        max_private_document_targets_per_transition: None,
         max_private_document_buckets: None,
         max_private_document_stores_per_contract: None,
         max_references_per_document: 256,
@@ -657,6 +661,7 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         // SystemLimits::max_transitions_in_documents_batch. Raising it here
         // arms the defect inside drive-abci's own protocol-upgrade suite.
         max_transitions_in_documents_batch: 1,
+        max_paid_rewinds_per_block: None,
         max_batch_proof_keys: 0,
         max_batch_proof_bytes: 0,
         withdrawal_transactions_per_block_limit: 4,
@@ -745,9 +750,15 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         max_role_delegation_depth: 4, // read only by validate_permissions 0
         max_role_classification_steps: 2_000_000, // read only by validate_permissions 0
         max_p2pqsh_keys: None, // read only from protocol version 16
+        max_temporary_classical_key_lifetime_ms: None, // read only from protocol version 16
+        max_temporary_classical_key_budget: None, // read only from protocol version 16
     },
     consensus: ConsensusVersions {
+        segregated_witness_active: false,
+        max_witness_bytes: 0,
+        witness_retention: 0,
         tenderdash_consensus_version: 0,
+        block: None,
         evidence: None,
     },
 };

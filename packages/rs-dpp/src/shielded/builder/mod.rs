@@ -32,6 +32,7 @@
 mod document_token_payment;
 mod identity_create_from_shielded_pool;
 mod identity_top_up_from_shielded_pool;
+pub mod pricing;
 mod private_document_create_from_shielded_pool;
 mod shield;
 mod shield_from_asset_lock;
@@ -64,8 +65,10 @@ pub use identity_top_up_from_shielded_pool::{
 };
 pub use private_document_create_from_shielded_pool::{
     build_private_document_create_from_shielded_pool_transition,
+    build_private_document_create_from_shielded_pool_transition_for_targets,
     build_private_document_create_from_shielded_pool_transition_in_bucket,
     build_split_private_document_create_from_shielded_pool_transition,
+    build_split_private_document_create_from_shielded_pool_transition_for_targets,
     build_split_private_document_create_from_shielded_pool_transition_in_bucket,
 };
 #[cfg(feature = "core_key_wallet")]

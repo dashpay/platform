@@ -64,12 +64,12 @@ use crate::changeset::{
 };
 #[cfg(test)]
 use crate::events::PlatformEventManager;
+use crate::outbox::store::{InMemoryOutboxStore, OutboxStore};
 #[cfg(test)]
 use crate::spv::SpvRuntime;
 #[cfg(test)]
 use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::core::WalletGeneration;
-use crate::wallet::identity::IdentityManager;
 #[cfg(test)]
 use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
 #[cfg(test)]
@@ -79,35 +79,6 @@ use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use crate::wallet::PlatformAddressWallet;
 #[cfg(test)]
 use crate::PlatformWalletManager;
-
-/// Constructors the tests are written against; they take the place of the ones the wallet state
-/// does not offer itself.
-pub(crate) trait PlatformWalletInfoFixture: Sized {
-    fn from_core(core_wallet: ManagedWalletInfo, generation: Arc<WalletGeneration>) -> Self;
-
-    #[cfg(test)]
-    fn fixture(core_wallet: ManagedWalletInfo) -> Self {
-        Self::from_core(core_wallet, Arc::new(WalletGeneration::new()))
-    }
-}
-
-impl PlatformWalletInfoFixture for PlatformWalletInfo {
-    fn from_core(core_wallet: ManagedWalletInfo, generation: Arc<WalletGeneration>) -> Self {
-        Self {
-            core_wallet,
-            generation,
-            identity_manager: IdentityManager::new(),
-            tracked_asset_locks: Default::default(),
-            observed_input_conflicts: Default::default(),
-            finalized_spends: Default::default(),
-            dpns_name_states: Default::default(),
-            dashpay_backfill: Default::default(),
-            rewind_barrier: Default::default(),
-            tracked_collaterals: Default::default(),
-            funding_issuance_floors: Default::default(),
-        }
-    }
-}
 
 #[cfg(test)]
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
@@ -146,6 +117,24 @@ pub(crate) fn mock_testnet() -> dash_sdk::Sdk {
         .with_network(Network::Testnet)
         .build()
         .unwrap()
+}
+
+/// The live generation of `wallet_id` in `wallet_manager`, for a test that
+/// builds an `AssetLockManager` over a wallet it registered itself: the
+/// manager refuses to build on any other generation.
+#[cfg(test)]
+pub(crate) fn wallet_generation(
+    wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    wallet_id: &WalletId,
+) -> Arc<WalletGeneration> {
+    let wm = wallet_manager
+        .try_read()
+        .expect("fixture wallet manager is not locked");
+    Arc::clone(
+        &wm.get_wallet_info(wallet_id)
+            .expect("fixture wallet is registered")
+            .generation,
+    )
 }
 
 /// Broadcaster whose first call fails with a definitive pre-send rejection and which succeeds
@@ -936,10 +925,7 @@ where
         .expect("wallet present in manager");
     let target = stamped + crate::wallet::reservations::RESERVATION_MAX_AGE_BLOCKS + 2;
     {
-        let mut wm = core.wallet_manager.write().await;
-        let (_, info) = wm
-            .get_wallet_and_info_mut(&core.wallet_id())
-            .expect("wallet present in manager");
+        let mut info = core.write_info().await.expect("wallet present in manager");
         info.core_wallet.update_last_processed_height(target);
     }
     target
@@ -1282,16 +1268,30 @@ pub async fn test_platform_wallet_manager_on<P>(
 where
     P: crate::changeset::PlatformWalletPersistence + 'static,
 {
+    test_platform_wallet_manager_over(sdk, persister, Arc::new(InMemoryOutboxStore::new())).await
+}
+
+/// [`test_platform_wallet_manager_on`] keeping its pending operations in
+/// `pending_operations`, for tests of what the manager does with that store.
+pub async fn test_platform_wallet_manager_over<P>(
+    sdk: dash_sdk::Sdk,
+    persister: Arc<P>,
+    pending_operations: Arc<dyn OutboxStore>,
+) -> (Arc<crate::PlatformWalletManager<P>>, WalletId)
+where
+    P: crate::changeset::PlatformWalletPersistence + 'static,
+{
     use key_wallet::mnemonic::Mnemonic;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 
     let sdk = Arc::new(sdk);
     let event_handler: Arc<dyn crate::events::PlatformEventHandler> =
         Arc::new(NoopTestEventHandler);
-    let manager = Arc::new(crate::PlatformWalletManager::new(
+    let manager = Arc::new(crate::PlatformWalletManager::with_pending_operation_store(
         sdk,
         persister,
         event_handler,
+        pending_operations,
     ));
 
     let mnemonic =
@@ -1384,17 +1384,51 @@ pub(crate) async fn platform_wallet_in(
     wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: WalletId,
 ) -> PlatformWallet {
-    let (network, generation) = {
+    let network = {
         let manager = wallet_manager.read().await;
-        let (wallet, info) = manager
+        let (wallet, _) = manager
             .get_wallet_and_info(&wallet_id)
             .expect("wallet present");
-        (wallet.network, Arc::clone(&info.generation))
+        wallet.network
     };
     let sdk = SdkBuilder::new_mock()
         .with_network(network)
         .build()
         .expect("mock sdk");
+    platform_wallet_with_sdk(wallet_manager, wallet_id, sdk).await
+}
+
+/// [`platform_wallet_in`] over a caller-built (for example, mock-primed) SDK.
+#[cfg(test)]
+pub(crate) async fn platform_wallet_with_sdk(
+    wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    wallet_id: WalletId,
+    sdk: dash_sdk::Sdk,
+) -> PlatformWallet {
+    platform_wallet_with_sdk_and_persister(
+        wallet_manager,
+        wallet_id,
+        sdk,
+        Arc::new(NoopTestPersister),
+    )
+    .await
+}
+
+/// [`platform_wallet_with_sdk`] over a caller-chosen persister.
+#[cfg(test)]
+pub(crate) async fn platform_wallet_with_sdk_and_persister(
+    wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    wallet_id: WalletId,
+    sdk: dash_sdk::Sdk,
+    persister: Arc<dyn PlatformWalletPersistence>,
+) -> PlatformWallet {
+    let generation = {
+        let manager = wallet_manager.read().await;
+        let (_, info) = manager
+            .get_wallet_and_info(&wallet_id)
+            .expect("wallet present");
+        Arc::clone(&info.generation)
+    };
     let spv = Arc::new(SpvRuntime::new(
         Arc::clone(&wallet_manager),
         Arc::new(PlatformEventManager::new(Vec::new())),
@@ -1405,7 +1439,7 @@ pub(crate) async fn platform_wallet_in(
         wallet_manager,
         generation,
         Arc::new(Notify::new()),
-        Arc::new(NoopTestPersister) as Arc<dyn PlatformWalletPersistence>,
+        persister,
         Arc::new(SpvBroadcaster::new(spv)),
         Arc::new(AtomicBool::new(false)),
         DurableCursors::default(),
@@ -1430,6 +1464,7 @@ pub(crate) fn platform_address_wallet_in(
         Arc::new(Notify::new()),
         Arc::new(SpvBroadcaster::new(spv)),
         persister.clone(),
+        wallet_generation(&wallet_manager, &wallet_id),
     ));
     PlatformAddressWallet::new_unbound(sdk, wallet_manager, wallet_id, asset_locks, persister)
 }
@@ -1604,7 +1639,6 @@ pub(crate) mod block_rescan {
     use tokio::sync::mpsc::UnboundedReceiver;
     use tokio::sync::RwLock;
 
-    use crate::test_support::PlatformWalletInfoFixture;
     use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 
     pub(crate) fn new_wallet() -> Wallet {

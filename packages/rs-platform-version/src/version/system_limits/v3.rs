@@ -7,6 +7,7 @@ use crate::version::system_limits::{EmergencySwitchPauseTier, SystemLimits};
 /// and mirrored by document validation. The rule cannot activate in v12 because v12 is already
 /// live on networks without it.
 pub const SYSTEM_LIMITS_V3: SystemLimits = SystemLimits {
+    max_transfer_keys_read_for_withdrawal: None,
     max_document_revisions_erased_per_transition: None,
     max_enum_violation_listed_values: None,
     max_enum_violation_listed_bytes: None,
@@ -32,6 +33,7 @@ pub const SYSTEM_LIMITS_V3: SystemLimits = SystemLimits {
     private_document_store_min_chunk_power: None,
     private_document_store_max_chunk_power: None,
     max_private_document_entries_per_transition: None,
+    max_private_document_targets_per_transition: None,
     max_private_document_buckets: None,
     max_private_document_stores_per_contract: None,
     max_references_per_document: 256,
@@ -49,6 +51,7 @@ pub const SYSTEM_LIMITS_V3: SystemLimits = SystemLimits {
     // Load-bearing for state correctness, not just for throughput — see
     // SystemLimits::max_transitions_in_documents_batch and SYSTEM_LIMITS_V1.
     max_transitions_in_documents_batch: 1,
+    max_paid_rewinds_per_block: None,
     max_batch_proof_keys: 0,
     max_batch_proof_bytes: 0,
     withdrawal_transactions_per_block_limit: 4,
@@ -144,4 +147,6 @@ pub const SYSTEM_LIMITS_V3: SystemLimits = SystemLimits {
     max_role_delegation_depth: 4,       // read only by validate_permissions 0
     max_role_classification_steps: 2_000_000, // read only by validate_permissions 0
     max_p2pqsh_keys: None,              // read only from protocol version 16
+    max_temporary_classical_key_lifetime_ms: None, // read only from protocol version 16
+    max_temporary_classical_key_budget: None, // read only from protocol version 16
 };

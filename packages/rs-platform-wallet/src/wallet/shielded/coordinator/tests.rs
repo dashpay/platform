@@ -23,15 +23,18 @@ use dpp::{
     platform_value::Identifier,
     serialization::PlatformSerializable,
     shielded::{
+        archive_fee::private_document_create_fee,
+        builder::pricing::PoolSpend,
         builder::{
             build_private_document_create_from_shielded_pool_transition,
             build_token_purchase_from_shielded_pool_transition, ShieldedFeePayer, SpendableNote,
         },
-        compute_private_document_create_from_shielded_pool_fee, SerializedAction,
+        SerializedAction,
     },
     state_transition::{
         shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0,
         shielded_transfer_transition::v0::ShieldedTransferTransitionV0,
+        split_form::StateTransitionForm,
         token_purchase_from_shielded_pool_transition::accessors::TokenPurchaseFromShieldedPoolTransitionAccessorsV0,
         StateTransition,
     },
@@ -287,7 +290,11 @@ async fn should_require_scoped_acknowledgement_and_preserve_unknown_recovery_acr
         }
     }
     restarted
-        .derive_activity_into_changeset(&[(id, keys)], &mut ShieldedChangeSet::default())
+        .derive_activity_into_changeset(
+            &[(id, keys)],
+            &BTreeMap::new(),
+            &mut ShieldedChangeSet::default(),
+        )
         .await
         .unwrap();
     assert!(restarted
@@ -495,7 +502,7 @@ async fn should_reconcile_identity_debit_outputs_without_live_activity_in_merged
     }
     let mut changeset = ShieldedChangeSet::default();
     coordinator
-        .derive_activity_into_changeset(&subwallets, &mut changeset)
+        .derive_activity_into_changeset(&subwallets, &BTreeMap::new(), &mut changeset)
         .await
         .unwrap();
     {
@@ -510,7 +517,7 @@ async fn should_reconcile_identity_debit_outputs_without_live_activity_in_merged
     }
     for _ in 0..2 {
         coordinator
-            .derive_activity_into_changeset(&subwallets, &mut changeset)
+            .derive_activity_into_changeset(&subwallets, &BTreeMap::new(), &mut changeset)
             .await
             .unwrap();
         assert!(coordinator
@@ -595,7 +602,11 @@ async fn should_confirm_a_pending_spend_whose_own_change_the_scan_found() {
         store.save_note(id, &change).unwrap();
     }
     coordinator
-        .derive_activity_into_changeset(&[(id, keys)], &mut ShieldedChangeSet::default())
+        .derive_activity_into_changeset(
+            &[(id, keys)],
+            &BTreeMap::new(),
+            &mut ShieldedChangeSet::default(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -711,7 +722,11 @@ async fn should_keep_a_landed_spend_pending_until_a_later_pass_reads_its_change(
     .await
     .unwrap();
     coordinator
-        .derive_activity_into_changeset(&subwallets, &mut ShieldedChangeSet::default())
+        .derive_activity_into_changeset(
+            &subwallets,
+            &BTreeMap::new(),
+            &mut ShieldedChangeSet::default(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -747,7 +762,11 @@ async fn should_keep_a_landed_spend_pending_until_a_later_pass_reads_its_change(
     .await
     .unwrap();
     coordinator
-        .derive_activity_into_changeset(&subwallets, &mut ShieldedChangeSet::default())
+        .derive_activity_into_changeset(
+            &subwallets,
+            &BTreeMap::new(),
+            &mut ShieldedChangeSet::default(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -768,7 +787,22 @@ async fn should_confirm_a_built_token_purchase_from_its_fee_bundle_change() {
     let own = OrchardAddress::from_raw_bytes(&keys.default_address.to_raw_address_bytes()).unwrap();
     let platform_version = PlatformVersion::latest();
     let price = 1_000_000;
-    let fee = compute_token_purchase_from_pool_fee(2, platform_version).unwrap();
+    let flat = compute_token_purchase_from_pool_fee(2, platform_version).unwrap();
+    let fee = PoolSpend::Purchase {
+        actions: 2,
+        position: 0,
+        count: 10,
+        price,
+    }
+    .quote(
+        2,
+        flat,
+        price.into(),
+        StateTransitionForm::Legacy,
+        platform_version,
+    )
+    .unwrap()
+    .fee;
 
     let mut rng = OsRng;
     let (rho, rseed) = loop {
@@ -907,7 +941,11 @@ async fn should_confirm_a_built_token_purchase_from_its_fee_bundle_change() {
             .any(|note| note.nullifier == input_nf && note.is_spent));
     }
     coordinator
-        .derive_activity_into_changeset(&[(id, views)], &mut ShieldedChangeSet::default())
+        .derive_activity_into_changeset(
+            &[(id, views)],
+            &BTreeMap::new(),
+            &mut ShieldedChangeSet::default(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -928,13 +966,8 @@ async fn should_record_a_private_document_create_under_its_own_kind_with_its_fee
     let own = OrchardAddress::from_raw_bytes(&keys.default_address.to_raw_address_bytes()).unwrap();
     let platform_version = PlatformVersion::latest();
     let entry = BinaryData::new(vec![1; 589]);
-    let fee = compute_private_document_create_from_shielded_pool_fee(
-        2,
-        1,
-        entry.len() as u32,
-        platform_version,
-    )
-    .unwrap();
+    let fee =
+        private_document_create_fee(2, "note", 1, entry.len() as u32, platform_version).unwrap();
     let change = 5_000;
 
     let mut rng = OsRng;
@@ -1085,7 +1118,11 @@ async fn should_record_a_private_document_create_under_its_own_kind_with_its_fee
         store.mark_spent(id, &input_nf).unwrap();
     }
     coordinator
-        .derive_activity_into_changeset(&[(id, views)], &mut ShieldedChangeSet::default())
+        .derive_activity_into_changeset(
+            &[(id, views)],
+            &BTreeMap::new(),
+            &mut ShieldedChangeSet::default(),
+        )
         .await
         .unwrap();
     let rows = coordinator
@@ -3458,6 +3495,7 @@ async fn should_fail_an_expired_spend_s_row_before_a_waiting_result_can_confirm_
         id,
         &entry,
         &notes,
+        None,
         "identity top up from shielded pool",
     ));
     assert!(futures::poll!(&mut settlement).is_pending());
@@ -3966,5 +4004,105 @@ async fn should_invalidate_the_recorded_anchor_cache_on_clear() {
     coordinator.clear().await.unwrap();
 
     assert!(coordinator.anchor_cache().get(0).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn should_give_each_receipt_the_memo_its_sender_wrote() {
+    use crate::wallet::shielded::{shielded_memo_text, tip_payment_tests};
+    use dpp::shielded::ShieldedMemo;
+
+    let dir = temp_dir("receipt_memos");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let id = SubwalletId::new([0x11; 32], 0);
+    let views = coordinator.accounts.read().await[&id].clone();
+    // A second wallet on the same coordinator, as two wallets of one manager are.
+    let other_wallet: WalletId = [0x22; 32];
+    let other_id = SubwalletId::new(other_wallet, 0);
+    let other_views = fixtures::orchard_keys(&[0x99; 64], 0).viewing_keys();
+    coordinator
+        .register_wallet(
+            other_wallet,
+            BTreeMap::from([(0, other_views.clone())]),
+            WalletPersister::new(other_wallet, Arc::new(NoPlatformPersistence)),
+        )
+        .await
+        .unwrap();
+
+    let sender = fixtures::orchard_keys(&[0x33; 64], 0).outgoing_viewing_key;
+    let memo = |text: &str| ShieldedMemo::text(text).unwrap().to_bytes();
+    let output = |recipient, value, text: &str| {
+        let action =
+            tip_payment_tests::output_with_memo(recipient, Some(sender.clone()), value, memo(text));
+        ShieldedEncryptedNote {
+            cmx: action.cmx.to_vec(),
+            nullifier: action.nullifier.to_vec(),
+            cv_net: action.cv_net.to_vec(),
+            encrypted_note: action.encrypted_note,
+        }
+    };
+    let notes = vec![
+        output(views.default_address, 1_000, "to the first wallet"),
+        output(other_views.default_address, 2_000, "to the other wallet"),
+    ];
+    // The stream hands the first subwallet's notes over decrypted, without their memos; the scan
+    // decrypts the others itself.
+    let (note, address) = try_decrypt_note(&views.prepared_ivk, &notes[0]).unwrap();
+    let decrypted = vec![DecryptedNote {
+        position: 0,
+        note,
+        address,
+        nullifier: note.nullifier(&views.full_viewing_key).to_bytes(),
+        cmx: notes[0].cmx.as_slice().try_into().unwrap(),
+    }];
+    let subwallets = [(id, views), (other_id, other_views)];
+    let epoch = StoreEpoch::default();
+    let result = sync_notes_from_stream(
+        coordinator.store(),
+        &epoch.watch(),
+        &subwallets,
+        None,
+        &CancellationToken::new(),
+        move |_, _| {
+            futures::stream::iter([Ok(ShieldedChunkBatch {
+                start_index: 0,
+                notes,
+                decrypted,
+                block_height: 300,
+                is_partial: true,
+                total_count: 2,
+            })])
+        },
+    )
+    .await
+    .unwrap()
+    .finished();
+    coordinator
+        .derive_activity_into_changeset(
+            &subwallets,
+            &result.received_memos,
+            &mut ShieldedChangeSet::default(),
+        )
+        .await
+        .unwrap();
+
+    for (subwallet, text) in [
+        (id, "to the first wallet"),
+        (other_id, "to the other wallet"),
+    ] {
+        let rows = coordinator
+            .store()
+            .read()
+            .await
+            .get_activity(subwallet, 0, usize::MAX)
+            .unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].kind, ShieldedActivityKind::Received);
+        assert_eq!(rows[0].memo.as_deref(), Some(&memo(text)[..]));
+        assert_eq!(
+            shielded_memo_text(rows[0].memo.as_deref().unwrap()).as_deref(),
+            Some(text)
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

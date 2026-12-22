@@ -76,6 +76,7 @@ pub const TEST_PLATFORM_V3: PlatformVersion = PlatformVersion {
                     disable_identity_keys: 0,
                     update_masternode_identities: 0,
                     update_operator_identity: 0,
+                    reconcile_payout_keys: None,
                     update_owner_withdrawal_address: 0,
                     update_voter_identity: 0,
                 },
@@ -148,6 +149,7 @@ pub const TEST_PLATFORM_V3: PlatformVersion = PlatformVersion {
                 evaluate_emergency_switches: None,
             },
             state_transition_processing: DriveAbciStateTransitionProcessingMethodVersions {
+                process_batch: None,
                 execute_event: 0,
                 process_raw_state_transitions: 0,
                 process_validation_result: 0,
@@ -205,7 +207,11 @@ pub const TEST_PLATFORM_V3: PlatformVersion = PlatformVersion {
     fee_version: FEE_VERSION1,
     system_limits: SYSTEM_LIMITS_V1,
     consensus: ConsensusVersions {
+        segregated_witness_active: false,
+        max_witness_bytes: 0,
+        witness_retention: 0,
         tenderdash_consensus_version: 1,
+        block: None,
         evidence: None,
     },
 };

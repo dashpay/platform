@@ -3,8 +3,15 @@ use std::collections::BTreeMap;
 use std::io::BufReader;
 use crate::verify::with_proved_root_on_budget_exceeded;
 use crate::drive::balances::balance_path_vec;
+use crate::verify::state_transition::state_transition_execution_path_queries::state_transition::{
+    created_key_ids, updated_key_ids,
+};
+use crate::drive::identity::{identity_key_tree_path_vec, identity_path_vec, IdentityRootStructure};
+use dpp::identity::Identity;
+use dpp::serialization::PlatformDeserializableUntrusted;
+use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use grovedb::query_result_type::PathKeyOptionalElementTrio;
-use grovedb::PathQuery;
+use grovedb::{GroveDb, PathQuery};
 use dpp::address_funds::PlatformAddress;
 use dpp::balances::credits::TokenAmount;
 use dpp::block::block_info::BlockInfo;
@@ -16,7 +23,9 @@ use dpp::data_contract::associated_token::token_configuration::accessors::v0::To
 use dpp::data_contract::associated_token::token_keeps_history_rules::accessors::v0::TokenKeepsHistoryRulesV0Getters;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
-use dpp::data_contract::document_type::DocumentTypeRef;
+use dpp::data_contract::document_type::{
+    DecodedValueBudget, DocumentPropertyType, DocumentTypeRef,
+};
 use dpp::data_contract::serialized_version::{
     DataContractInSerializationFormat, DataContractMismatch,
 };
@@ -76,7 +85,7 @@ use dpp::state_transition::identity_credit_withdrawal_transition::accessors::Ide
 use dpp::state_transition::identity_topup_transition::accessors::IdentityTopUpTransitionAccessorsV0;
 use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
-use dpp::state_transition::proof_result::StateTransitionProofResult::{VerifiedAddressInfos, VerifiedBalanceTransfer, VerifiedContractDocumentRemoval, VerifiedContractFeeClaim, VerifiedContractModerationListStatuses, VerifiedContractTeamActionSignature, VerifiedDataContract, VerifiedDocuments, VerifiedIdentity, VerifiedIdentityFullWithAddressInfos, VerifiedIdentityWithAddressInfos, VerifiedMasternodeVote, VerifiedPartialIdentity, VerifiedShieldedNullifiers, VerifiedTokenActionWithDocument, VerifiedTokenBalance, VerifiedTokenGroupActionWithDocument, VerifiedTokenGroupActionWithShieldedNullifiers, VerifiedTokenGroupActionWithShieldedPoolBalance, VerifiedTokenGroupActionWithTokenBalance, VerifiedTokenGroupActionWithTokenIdentityInfo, VerifiedTokenGroupActionWithTokenPricingSchedule, VerifiedTokenIdentitiesBalances, VerifiedTokenIdentityInfo, VerifiedTokenPricingSchedule, VerifiedTokenShieldedPoolBalance};
+use dpp::state_transition::proof_result::StateTransitionProofResult::{VerifiedAddressInfos, VerifiedBalanceTransfer, VerifiedContractDocumentRemoval, VerifiedCreatedIdentity, VerifiedCreatedIdentityWithAddressInfos, VerifiedCreatedIdentityWithShieldedNullifiers, VerifiedContractFeeClaim, VerifiedContractModerationListStatuses, VerifiedContractTeamActionSignature, VerifiedDataContract, VerifiedDocuments, VerifiedIdentity, VerifiedIdentityFullWithAddressInfos, VerifiedIdentityWithAddressInfos, VerifiedMasternodeVote, VerifiedPartialIdentity, VerifiedShieldedNullifiers, VerifiedTokenActionWithDocument, VerifiedTokenBalance, VerifiedTokenGroupActionWithDocument, VerifiedTokenGroupActionWithShieldedNullifiers, VerifiedTokenGroupActionWithShieldedPoolBalance, VerifiedTokenGroupActionWithTokenBalance, VerifiedTokenGroupActionWithTokenIdentityInfo, VerifiedTokenGroupActionWithTokenPricingSchedule, VerifiedTokenIdentitiesBalances, VerifiedTokenIdentityInfo, VerifiedTokenPricingSchedule, VerifiedTokenShieldedPoolBalance};
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use dpp::tokens::info::v0::IdentityTokenInfoV0Accessors;
 use dpp::voting::vote_polls::VotePoll;
@@ -215,7 +224,10 @@ impl Drive {
     /// credit balance: a document batch's proof is verified strictly as one merged
     /// query, an identity update's through the identity keys verifier's own
     /// composition, and the others as subsets of the merged proof; the outcome
-    /// carries the balance. `is_the_document_written`, the calling generation's own
+    /// carries the balance. With `names_identity_keys` (a producer at generation 2) the proof
+    /// of a transition that creates, updates or tops up an identity holds the keys the
+    /// transition names, with the identity's balance and revision where it changes them, in
+    /// place of every key the identity holds. `is_the_document_written`, the calling generation's own
     /// function, compares the document a create or a replace describes with the proved
     /// one.
     #[allow(clippy::too_many_arguments)]
@@ -225,6 +237,7 @@ impl Drive {
         proof: &[u8],
         known_contracts_provider_fn: &ContractLookupFn,
         carries_owner_balance: bool,
+        names_identity_keys: bool,
         proof_document_history_layout: u16,
         producer_registers_contracts_from_definitions: bool,
         writes_in_the_owners_name: bool,
@@ -510,6 +523,7 @@ impl Drive {
                                     known_contracts_provider_fn,
                                     producer_registers_contracts_from_definitions,
                                     writes_in_the_owners_name,
+                                    names_identity_keys,
                                 )? {
                                     StateTransitionProofOutcome::execution_proved(result)
                                 } else {
@@ -526,6 +540,11 @@ impl Drive {
                             .methods
                             .document
                             .document_history_storage_layout = proof_document_history_layout;
+                        // The proved document's bytes, where the proof is read as items. Only
+                        // the comparison of generation 2 reads them: those of generations 0 and
+                        // 1 leave them unread, so what protocol versions 1 to 15 verify is
+                        // unchanged.
+                        let mut stored_document: Option<Vec<u8>> = None;
                         let (root_hash, document, owner_balance) = if carries_owner_balance {
                             // One strict verification of the prover's merged query:
                             // the document (present or proven absent) and the
@@ -567,14 +586,16 @@ impl Drive {
                                 .map(|element| element.into_item_bytes().map_err(Error::from))
                                 .transpose()?
                                 .map(|serialized| {
-                                    Document::from_bytes_bounded(
+                                    let document = Document::from_bytes_bounded(
                                         serialized.as_slice(),
                                         document_type,
                                         platform_version,
                                     )
                                     .map_err(|error| {
                                         with_proved_root_on_budget_exceeded(root_hash, error.into())
-                                    })
+                                    });
+                                    stored_document = Some(serialized);
+                                    document
                                 })
                                 .transpose()?;
                             (root_hash, document, Some(owner_balance))
@@ -611,6 +632,7 @@ impl Drive {
 
                                 if !is_the_document_written(
                                     &document,
+                                    stored_document.as_deref(),
                                     &expected_document,
                                     document_type,
                                     platform_version,
@@ -678,6 +700,7 @@ impl Drive {
 
                                 if !is_the_document_written(
                                     &document,
+                                    stored_document.as_deref(),
                                     &expected_document,
                                     document_type,
                                     platform_version,
@@ -1530,14 +1553,37 @@ impl Drive {
                 }
             }
             StateTransition::IdentityCreate(identity_create_transition) => {
-                // we expect to get an identity that matches the state transition
-                let (root_hash, identity) = Drive::verify_full_identity_by_identity_id(
-                    proof,
-                    false,
-                    identity_create_transition.identity_id().into_buffer(),
-                    platform_version,
-                )?;
-                let identity = identity.ok_or(Error::Proof(ProofError::IncorrectProof(format!("proof did not contain identity {} expected to exist because of state transition (create)", identity_create_transition.identity_id()))))?;
+                // The proof is read first, then the keys it holds are compared with the
+                // transition's, in that order whichever producer made it
+                let missing = || {
+                    Error::Proof(ProofError::IncorrectProof(format!("proof did not contain identity {} expected to exist because of state transition (create)", identity_create_transition.identity_id())))
+                };
+                let (root_hash, identity) = if names_identity_keys {
+                    // The keys the create names, which are not the identity's whole key set
+                    let (root_hash, identity) = verify_created_identity_named_keys(
+                        proof,
+                        identity_create_transition.identity_id().into_buffer(),
+                        identity_create_transition.public_keys(),
+                        false,
+                        platform_version,
+                    )?;
+                    (
+                        root_hash,
+                        CreatedIdentity::NamedKeys(identity.ok_or_else(missing)?),
+                    )
+                } else {
+                    // we expect to get an identity that matches the state transition
+                    let (root_hash, identity) = Drive::verify_full_identity_by_identity_id(
+                        proof,
+                        false,
+                        identity_create_transition.identity_id().into_buffer(),
+                        platform_version,
+                    )?;
+                    (
+                        root_hash,
+                        CreatedIdentity::Whole(identity.ok_or_else(missing)?),
+                    )
+                };
                 let expected_keys: BTreeMap<KeyID, IdentityPublicKey> = identity_create_transition
                     .public_keys()
                     .iter()
@@ -1557,7 +1603,13 @@ impl Drive {
                             .to_string(),
                     )));
                 }
-                Ok((root_hash, VerifiedIdentity(identity)))
+                Ok((
+                    root_hash,
+                    match identity {
+                        CreatedIdentity::Whole(identity) => VerifiedIdentity(identity),
+                        CreatedIdentity::NamedKeys(identity) => VerifiedCreatedIdentity(identity),
+                    },
+                ))
             }
             StateTransition::IdentityTopUp(identity_top_up_transition) => {
                 // snapshot of the identity's balance and revision at the proof's block
@@ -1610,17 +1662,31 @@ impl Drive {
             }
             StateTransition::IdentityUpdate(identity_update_transition) => {
                 // we expect to get an identity that matches the state transition
-                let (root_hash, identity) = Drive::verify_identity_keys_by_identity_id(
-                    proof,
-                    IdentityKeysRequest::new_all_keys_query(
-                        &identity_update_transition.identity_id().into_buffer(),
-                        None,
-                    ),
-                    true,
-                    false,
-                    carries_owner_balance,
-                    platform_version,
-                )?;
+                let (root_hash, identity) = if names_identity_keys {
+                    // The keys the update adds and the ones it disables: every one of them
+                    // exists once the update executed
+                    let (root_hash, identity) = verify_identity_named_keys(
+                        proof,
+                        identity_update_transition.identity_id().into_buffer(),
+                        &updated_key_ids(identity_update_transition),
+                        false,
+                        carries_owner_balance,
+                        platform_version,
+                    )?;
+                    (root_hash, Some(identity))
+                } else {
+                    Drive::verify_identity_keys_by_identity_id(
+                        proof,
+                        IdentityKeysRequest::new_all_keys_query(
+                            &identity_update_transition.identity_id().into_buffer(),
+                            None,
+                        ),
+                        true,
+                        false,
+                        carries_owner_balance,
+                        platform_version,
+                    )?
+                };
                 let identity = identity.ok_or(Error::Proof(ProofError::IncorrectProof(format!("proof did not contain update for identity {} expected to exist because of state transition (update)", identity_update_transition.identity_id()))))?;
 
                 if identity.revision != Some(identity_update_transition.revision()) {
@@ -2090,13 +2156,34 @@ impl Drive {
                         e
                     )))
                 })?;
-                let (root_hash_identity, identity) = Drive::verify_full_identity_by_identity_id(
-                    proof,
-                    true,
-                    identity_id.into_buffer(),
-                    platform_version,
-                )?;
-                let identity = identity.ok_or(Error::Proof(ProofError::IncorrectProof(format!("proof did not contain identity {} expected to exist because of state transition (create from addresses)", identity_id))))?;
+                let missing = || {
+                    Error::Proof(ProofError::IncorrectProof(format!("proof did not contain identity {} expected to exist because of state transition (create from addresses)", identity_id)))
+                };
+                let (root_hash_identity, identity) = if names_identity_keys {
+                    // The keys the create names, which are not the identity's whole key set
+                    let (root_hash, identity) = verify_created_identity_named_keys(
+                        proof,
+                        identity_id.into_buffer(),
+                        st.public_keys(),
+                        true,
+                        platform_version,
+                    )?;
+                    (
+                        root_hash,
+                        CreatedIdentity::NamedKeys(identity.ok_or_else(missing)?),
+                    )
+                } else {
+                    let (root_hash, identity) = Drive::verify_full_identity_by_identity_id(
+                        proof,
+                        true,
+                        identity_id.into_buffer(),
+                        platform_version,
+                    )?;
+                    (
+                        root_hash,
+                        CreatedIdentity::Whole(identity.ok_or_else(missing)?),
+                    )
+                };
 
                 let expected_keys: BTreeMap<KeyID, IdentityPublicKey> = st
                     .public_keys()
@@ -2143,7 +2230,14 @@ impl Drive {
 
                 Ok((
                     root_hash_identity,
-                    VerifiedIdentityFullWithAddressInfos(identity, address_balances),
+                    match identity {
+                        CreatedIdentity::Whole(identity) => {
+                            VerifiedIdentityFullWithAddressInfos(identity, address_balances)
+                        }
+                        CreatedIdentity::NamedKeys(identity) => {
+                            VerifiedCreatedIdentityWithAddressInfos(identity, address_balances)
+                        }
+                    },
                 ))
             }
             StateTransition::IdentityTopUpFromAddresses(st) => {
@@ -2777,10 +2871,16 @@ impl Drive {
                     grovedb::SizedQuery::new(nf_query, None, None),
                 );
 
-                let mut identity_pq = Drive::full_identity_query(
-                    &identity_id,
-                    &platform_version.drive.grove_version,
-                )?;
+                let mut identity_pq = if names_identity_keys {
+                    Drive::identity_named_keys_query(
+                        &identity_id,
+                        &created_key_ids(st.public_keys()),
+                        true,
+                        &platform_version.drive.grove_version,
+                    )?
+                } else {
+                    Drive::full_identity_query(&identity_id, &platform_version.drive.grove_version)?
+                };
                 identity_pq.query.limit = None;
 
                 let merged_pq = grovedb::PathQuery::merge(
@@ -2930,18 +3030,30 @@ impl Drive {
                     )));
                 }
 
-                let identity: dpp::prelude::Identity = IdentityV0 {
-                    id: Identifier::from(identity_id),
-                    public_keys: keys,
-                    balance,
-                    revision,
-                }
-                .into();
+                let result = if names_identity_keys {
+                    // The keys the create names, which are not the identity's whole key set
+                    VerifiedCreatedIdentityWithShieldedNullifiers(
+                        PartialIdentity {
+                            id: Identifier::from(identity_id),
+                            loaded_public_keys: keys,
+                            balance: Some(balance),
+                            revision: Some(revision),
+                            not_found_public_keys: Default::default(),
+                        },
+                        statuses,
+                    )
+                } else {
+                    let identity: dpp::prelude::Identity = IdentityV0 {
+                        id: Identifier::from(identity_id),
+                        public_keys: keys,
+                        balance,
+                        revision,
+                    }
+                    .into();
+                    VerifiedIdentityWithShieldedNullifiers(identity, statuses)
+                };
 
-                Ok((
-                    root_hash,
-                    VerifiedIdentityWithShieldedNullifiers(identity, statuses),
-                ))
+                Ok((root_hash, result))
             }
             StateTransition::TokenShieldedTransferWithShieldedFee(st) => {
                 use dpp::state_transition::proof_result::StateTransitionProofResult::VerifiedShieldedNullifiers;
@@ -3032,10 +3144,18 @@ impl Drive {
                     grovedb::SizedQuery::new(nf_query, None, None),
                 );
 
-                let mut identity_pq = Drive::full_identity_query(
-                    &identity_id,
-                    &platform_version.drive.grove_version,
-                )?;
+                // A producer that names what it proves proves the balance and the revision,
+                // which a top-up changes, and no key
+                let mut identity_pq = if names_identity_keys {
+                    Drive::identity_named_keys_query(
+                        &identity_id,
+                        &[],
+                        true,
+                        &platform_version.drive.grove_version,
+                    )?
+                } else {
+                    Drive::full_identity_query(&identity_id, &platform_version.drive.grove_version)?
+                };
                 identity_pq.query.limit = None;
 
                 let merged_pq = grovedb::PathQuery::merge(
@@ -3152,31 +3272,50 @@ impl Drive {
                 }
 
                 // The credited identity MUST be fully present (it existed before the top-up).
-                let (balance, revision) = match (balance, revision, keys.is_empty()) {
-                    (Some(balance), Some(revision), false) => (balance, revision),
-                    _ => {
+                if names_identity_keys {
+                    let (Some(balance), Some(revision), true) =
+                        (balance, revision, keys.is_empty())
+                    else {
                         return Err(Error::Proof(ProofError::IncompleteProof(
-                            "identity top up from shielded pool was executed but the topped-up identity is absent or incomplete in the proof",
-                        )))
+                            "identity top up from shielded pool was executed but the balance or the revision of the topped-up identity is absent from the proof",
+                        )));
+                    };
+                    Ok((
+                        root_hash,
+                        StateTransitionProofResult::VerifiedPartialIdentityWithShieldedNullifiers(
+                            PartialIdentity {
+                                id: Identifier::from(identity_id),
+                                loaded_public_keys: Default::default(),
+                                balance: Some(balance),
+                                revision: Some(revision),
+                                not_found_public_keys: Default::default(),
+                            },
+                            statuses,
+                        ),
+                    ))
+                } else {
+                    let (balance, revision) = match (balance, revision, keys.is_empty()) {
+                        (Some(balance), Some(revision), false) => (balance, revision),
+                        _ => {
+                            return Err(Error::Proof(ProofError::IncompleteProof(
+                                "identity top up from shielded pool was executed but the topped-up identity is absent or incomplete in the proof",
+                            )))
+                        }
+                    };
+
+                    let identity: dpp::prelude::Identity = IdentityV0 {
+                        id: Identifier::from(identity_id),
+                        public_keys: keys,
+                        balance,
+                        revision,
                     }
-                };
+                    .into();
 
-                // The balance is deliberately NOT checked against `top_up_amount`: the proof is a
-                // post-execution snapshot of an identity that already held credits, so the
-                // pre-top-up balance and the flat fee are not recoverable here. (`top_up_amount`
-                // is bound into the Orchard `extra_sighash_data` at consensus.)
-                let identity: dpp::prelude::Identity = IdentityV0 {
-                    id: Identifier::from(identity_id),
-                    public_keys: keys,
-                    balance,
-                    revision,
+                    Ok((
+                        root_hash,
+                        VerifiedIdentityWithShieldedNullifiers(identity, statuses),
+                    ))
                 }
-                .into();
-
-                Ok((
-                    root_hash,
-                    VerifiedIdentityWithShieldedNullifiers(identity, statuses),
-                ))
             }
             StateTransition::ShieldFromIdentity(st) => {
                 use dpp::state_transition::shield_from_identity_transition::accessors::ShieldFromIdentityTransitionAccessorsV0;
@@ -3222,6 +3361,7 @@ impl Drive {
             known_contracts_provider_fn,
             producer_registers_contracts_from_definitions,
             writes_in_the_owners_name,
+            names_identity_keys,
         )? {
             StateTransitionProofOutcome::execution_proved(result)
         } else {
@@ -3331,12 +3471,15 @@ impl Drive {
     /// (its owner, revision and `$editorId`), or its absence, does not identify the
     /// write that left it. An owner's transfer to an identity leaves what that
     /// identity's replace or purchase would, and a moderator's change keeps the
-    /// editor of the write before it.
+    /// editor of the write before it. With `names_identity_keys` (a producer at generation 2
+    /// of `prove_state_transition`), neither does an identity create's: its proof holds the keys
+    /// it names, not the identity's whole key set.
     fn state_transition_proof_binds_execution(
         state_transition: &StateTransition,
         known_contracts_provider_fn: &ContractLookupFn,
         producer_registers_contracts_from_definitions: bool,
         writes_in_the_owners_name: bool,
+        names_identity_keys: bool,
     ) -> Result<bool, Error> {
         let binds = match state_transition {
             // A create carrying typed definitions (contract format version 3,
@@ -3487,9 +3630,13 @@ impl Drive {
                     }
                 }
             },
-            // The proven identity holds exactly the transition's declared
-            // key set, which cannot exist without this create executing.
-            StateTransition::IdentityCreate(_) => true,
+            // A producer that proves every key the identity holds shows it holding exactly
+            // the transition's declared key set, which cannot exist without this create
+            // executing. One that proves the keys the create names shows those keys, which
+            // another create of the same identity naming more keys also leaves, and says
+            // nothing of the others: only the state is proven, and the receipt of the
+            // transaction's inclusion proves the execution.
+            StateTransition::IdentityCreate(_) => !names_identity_keys,
             // Balance/revision snapshots: values as of the proof's block,
             // not bindable to one specific top-up/withdrawal/transfer.
             StateTransition::IdentityTopUp(_) => false,
@@ -3517,8 +3664,10 @@ impl Drive {
             // amounts, nonces, or the submitted request itself.
             StateTransition::IdentityCreditTransferToAddresses(_) => false,
             StateTransition::IdentityTopUpFromAddresses(_) => false,
-            // Binds the created identity's declared public keys.
-            StateTransition::IdentityCreateFromAddresses(_) => true,
+            // Binds the created identity's declared public keys when the producer proves every
+            // key it holds, and not when it proves the keys the create names, as for an
+            // identity create.
+            StateTransition::IdentityCreateFromAddresses(_) => !names_identity_keys,
             // Address funds families: post-state address balances only.
             StateTransition::AddressFundsTransfer(_) => false,
             StateTransition::AddressFundingFromAssetLock(_) => false,
@@ -3945,11 +4094,14 @@ fn verify_contract_document_change_execution(
 }
 
 /// Whether `proved` is the document `expected`, rebuilt from a create or a replace of a
-/// document of `document_type`, describes, its time-based fields left out. Each verifier
+/// document of `document_type`, describes, its time-based fields left out. `stored` are the
+/// bytes `proved` was read from, when the proof was read as items: a proof that carries the
+/// owner's balance, which a producer makes from protocol version 14. Each verifier
 /// generation's dispatcher arm passes its own: [`written_document_by_value`] or
 /// [`written_document_as_stored`].
 pub(super) type WrittenDocumentComparison = fn(
     proved: &Document,
+    stored: Option<&[u8]>,
     expected: &Document,
     document_type: DocumentTypeRef,
     platform_version: &PlatformVersion,
@@ -3959,24 +4111,47 @@ pub(super) type WrittenDocumentComparison = fn(
 /// and the same properties as `document_type` stores each one
 /// ([`DocumentTypeBasicMethods::stores_the_same_properties`]): an integer a `number` property
 /// stores as the same float is the value written, and a negative zero is not zero.
+///
+/// A document stores an object none of whose members is present apart from an absent one, and
+/// `proved`, read as any document is, holds neither. So the properties compared are those of
+/// `stored`, read again with such objects kept: a create or a replace carrying `{}` is the
+/// write of a document that stores `{}`, and of no other. Without `stored`, or for a type that
+/// declares no object property, `proved` is compared as it was read.
 pub(super) fn written_document_as_stored(
     proved: &Document,
+    stored: Option<&[u8]>,
     expected: &Document,
     document_type: DocumentTypeRef,
-    _platform_version: &PlatformVersion,
+    platform_version: &PlatformVersion,
 ) -> Result<bool, Error> {
+    // Only an object can be stored without members, and only an object holds another, so a
+    // type that declares none stores every document as it reads, and `proved` is compared
+    let stores_an_object = document_type
+        .properties()
+        .values()
+        .any(|property| matches!(property.property_type, DocumentPropertyType::Object(_)));
+    let as_stored = stored
+        .filter(|_| stores_an_object)
+        .map(|stored| {
+            let mut budget = DecodedValueBudget::for_encoded_payload(stored.len(), document_type)
+                .keeping_objects_without_members();
+            Document::from_bytes_with_budget(stored, document_type, &mut budget, platform_version)
+        })
+        .transpose()?;
+    let proved_properties = as_stored.as_ref().unwrap_or(proved).properties();
     Ok(proved.id() == expected.id()
         && proved.owner_id() == expected.owner_id()
         && proved.revision() == expected.revision()
-        && document_type.stores_the_same_properties(proved.properties(), expected.properties()))
+        && document_type.stores_the_same_properties(proved_properties, expected.properties()))
 }
 
 /// The [`WrittenDocumentComparison`] of verifier generations 0 and 1: by value, the type's
 /// transient properties left out (`is_equal_ignoring_time_based_fields`), as they shipped. The
 /// create and replace arms made this call inline before; moving it here leaves their outcome
-/// unchanged.
+/// unchanged. The stored bytes are not read.
 pub(super) fn written_document_by_value(
     proved: &Document,
+    _stored: Option<&[u8]>,
     expected: &Document,
     document_type: DocumentTypeRef,
     platform_version: &PlatformVersion,
@@ -4024,10 +4199,133 @@ mod group_burn_tests;
 mod carried_contract_format_tests;
 
 #[cfg(test)]
+mod identity_named_keys_tests;
+
+#[cfg(test)]
 mod permission_tests;
 
 #[cfg(test)]
 mod stored_encoding_tests;
+
+/// The identity a proof of its named keys holds: the keys `key_ids` name that it has, its
+/// revision, and its balance when `with_balance`. The query is the one
+/// `Drive::identity_named_keys_query` builds, which the prover proves from generation 2 of
+/// `prove_state_transition`, so the proof holds no other key. A named key the identity does
+/// not have is left out, for the caller to refuse.
+fn verify_identity_named_keys(
+    proof: &[u8],
+    identity_id: [u8; 32],
+    key_ids: &[KeyID],
+    with_balance: bool,
+    is_proof_subset: bool,
+    platform_version: &PlatformVersion,
+) -> Result<(RootHash, PartialIdentity), Error> {
+    let grove_version = &platform_version.drive.grove_version;
+    let path_query =
+        Drive::identity_named_keys_query(&identity_id, key_ids, with_balance, grove_version)?;
+    let (root_hash, proved_values) = if is_proof_subset {
+        GroveDb::verify_subset_query(proof, &path_query, grove_version)?
+    } else {
+        GroveDb::verify_query(proof, &path_query, grove_version)?
+    };
+
+    let keys_path = identity_key_tree_path_vec(identity_id.as_slice());
+    let revision_path = identity_path_vec(identity_id.as_slice());
+    let mut loaded_public_keys = BTreeMap::<KeyID, IdentityPublicKey>::new();
+    let mut balance = None;
+    let mut revision = None;
+    for (path, key, maybe_element) in proved_values {
+        let Some(element) = maybe_element else {
+            return Err(Error::Proof(ProofError::CorruptedProof(
+                "received an absence proof for a key of an identity but did not request one"
+                    .to_string(),
+            )));
+        };
+        if path == keys_path {
+            let public_key = IdentityPublicKey::deserialize_from_bytes_untrusted(
+                &element.into_item_bytes().map_err(Error::from)?,
+            )?;
+            loaded_public_keys.insert(public_key.id(), public_key);
+        } else if path == balance_path_vec() && key == identity_id {
+            let signed_balance = element.as_sum_item_value().map_err(Error::from)?;
+            balance =
+                Some(u64::try_from(signed_balance).map_err(|_| {
+                    Error::Proof(ProofError::Overflow("balance can't be negative"))
+                })?);
+        } else if path == revision_path
+            && key == [IdentityRootStructure::IdentityTreeRevision as u8]
+        {
+            revision = Some(Revision::from_be_bytes(
+                element
+                    .into_item_bytes()
+                    .map_err(Error::from)?
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| {
+                        Error::Proof(ProofError::IncorrectValueSize(
+                            "expecting 8 bytes of data for revision",
+                        ))
+                    })?,
+            ));
+        } else {
+            return Err(Error::Proof(ProofError::TooManyElements(
+                "the proof of an identity's named keys holds an element that was not requested",
+            )));
+        }
+    }
+
+    Ok((
+        root_hash,
+        PartialIdentity {
+            id: Identifier::from(identity_id),
+            loaded_public_keys,
+            balance,
+            revision,
+            not_found_public_keys: Default::default(),
+        },
+    ))
+}
+
+/// The identity a proof of the keys it was created with holds: its balance, its revision and
+/// the keys the create names, or `None` when the proof holds no balance or no revision for it,
+/// as the identity is not there. Those keys are what the create left, not the identity's
+/// whole key set at the proof's block: an update may have added keys since, which the proof
+/// says nothing of.
+fn verify_created_identity_named_keys(
+    proof: &[u8],
+    identity_id: [u8; 32],
+    public_keys: &[IdentityPublicKeyInCreation],
+    is_proof_subset: bool,
+    platform_version: &PlatformVersion,
+) -> Result<(RootHash, Option<PartialIdentity>), Error> {
+    let (root_hash, partial) = verify_identity_named_keys(
+        proof,
+        identity_id,
+        &created_key_ids(public_keys),
+        true,
+        is_proof_subset,
+        platform_version,
+    )?;
+    let present = partial.balance.is_some() && partial.revision.is_some();
+    Ok((root_hash, present.then_some(partial)))
+}
+
+/// The identity a create's proof holds: the whole identity from a producer that proves every
+/// key it holds, or the keys the create names from one that proves those alone.
+enum CreatedIdentity {
+    Whole(Identity),
+    NamedKeys(PartialIdentity),
+}
+
+impl CreatedIdentity {
+    /// The keys the proof holds.
+    fn public_keys(&self) -> &BTreeMap<KeyID, IdentityPublicKey> {
+        match self {
+            Self::Whole(identity) => identity.public_keys(),
+            Self::NamedKeys(identity) => &identity.loaded_public_keys,
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -4442,12 +4740,7 @@ mod tests {
     #[test]
     fn verify_identity_create_happy_path() {
         let (drive, identity) = setup_drive_and_identity();
-        let platform_version = PlatformVersion::latest();
         let identity_id = identity.id().to_buffer();
-
-        let proof = drive
-            .prove_full_identity(identity_id, None, &platform_version.drive)
-            .expect("expected to prove full identity");
 
         use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
         use dpp::state_transition::state_transitions::identity::identity_create_transition::v0::IdentityCreateTransitionV0;
@@ -4461,30 +4754,55 @@ mod tests {
 
         let known_contracts_provider_fn: &ContractLookupFn = &|_id| Ok(None);
 
-        let result = Drive::verify_state_transition_was_executed_with_proof(
-            &st,
-            &BlockInfo::default(),
-            &proof,
-            known_contracts_provider_fn,
-            platform_version,
-        );
+        // A producer before protocol version 16 proves every key the identity holds, which
+        // binds the create's execution. One from 16 proves the keys the create names, which
+        // a create of the same identity naming more keys also leaves, so only the state is
+        // proven, and the identity is returned as those keys alone.
+        for (producer, binds_execution) in [
+            (PlatformVersion::get(15).expect("protocol version 15"), true),
+            (PlatformVersion::latest(), false),
+        ] {
+            let proof = drive
+                .prove_full_identity(identity_id, None, &producer.drive)
+                .expect("expected to prove full identity");
 
-        assert!(
-            result.is_ok(),
-            "expected verification to succeed, got: {:?}",
-            result.err()
-        );
-        let (_root_hash, proof_result) = result.unwrap();
-        assert!(
-            proof_result.is_execution_proved(),
-            "expected ExecutionProved, got {:?}",
-            proof_result
-        );
-        match proof_result.into_result() {
-            StateTransitionProofResult::VerifiedIdentity(verified_identity) => {
-                assert_eq!(verified_identity.id(), identity.id());
+            let result = Drive::verify_state_transition_was_executed_with_proof_for_query_version(
+                &st,
+                &BlockInfo::default(),
+                &proof,
+                known_contracts_provider_fn,
+                producer,
+                PlatformVersion::latest(),
+            );
+
+            assert!(
+                result.is_ok(),
+                "expected verification to succeed, got: {:?}",
+                result.err()
+            );
+            let (_root_hash, proof_result) = result.unwrap();
+            assert_eq!(
+                proof_result.is_execution_proved(),
+                binds_execution,
+                "producer {}: {:?}",
+                producer.protocol_version,
+                proof_result
+            );
+            match (proof_result.into_result(), binds_execution) {
+                (StateTransitionProofResult::VerifiedIdentity(verified_identity), true) => {
+                    assert_eq!(verified_identity, identity);
+                }
+                (StateTransitionProofResult::VerifiedCreatedIdentity(created), false) => {
+                    assert_eq!(created.id, identity.id());
+                    assert_eq!(&created.loaded_public_keys, identity.public_keys());
+                    assert_eq!(created.balance, Some(identity.balance()));
+                    assert_eq!(created.revision, Some(identity.revision()));
+                }
+                (other, _) => panic!(
+                    "producer {}: unexpected result {:?}",
+                    producer.protocol_version, other
+                ),
             }
-            other => panic!("expected VerifiedIdentity, got {:?}", other),
         }
     }
 
@@ -4506,11 +4824,14 @@ mod tests {
             },
         ));
 
-        let result = Drive::verify_state_transition_was_executed_with_proof(
+        // The proof holds every key of the identity, as a producer before protocol version 16
+        // makes it: it is compared with the keys the transition names
+        let result = Drive::verify_state_transition_was_executed_with_proof_for_query_version(
             &st,
             &BlockInfo::default(),
             &proof,
             &|_id| Ok(None),
+            PlatformVersion::get(15).expect("expected protocol version 15"),
             platform_version,
         );
 
@@ -4669,11 +4990,14 @@ mod tests {
 
         let known_contracts_provider_fn: &ContractLookupFn = &|_id| Ok(None);
 
-        let result = Drive::verify_state_transition_was_executed_with_proof(
+        // The proof holds every key of the identity, as a producer before protocol version 16
+        // makes it
+        let result = Drive::verify_state_transition_was_executed_with_proof_for_query_version(
             &st,
             &BlockInfo::default(),
             &proof,
             known_contracts_provider_fn,
+            PlatformVersion::get(15).expect("expected protocol version 15"),
             platform_version,
         );
 
@@ -6817,8 +7141,10 @@ mod tests {
     #[test]
     fn verify_identity_create_from_addresses_binds_public_keys() {
         use dpp::address_funds::PlatformAddress;
+        use dpp::platform_value::BinaryData;
         use dpp::state_transition::identity_create_from_addresses_transition::v0::IdentityCreateFromAddressesTransitionV0;
         use dpp::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
+        use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Setters;
         use dpp::state_transition::StateTransitionIdentityIdFromInputs;
         use std::collections::BTreeMap;
 
@@ -6878,9 +7204,13 @@ mod tests {
         );
         assert!(matching_result.is_ok());
 
+        // The same key ids, one of them with other data than the identity holds
+        let mut other_keys: Vec<IdentityPublicKeyInCreation> =
+            identity.public_keys().values().map(Into::into).collect();
+        other_keys[0].set_data(BinaryData::new(vec![7; 33]));
         let mismatched = StateTransition::IdentityCreateFromAddresses(
             IdentityCreateFromAddressesTransition::V0(IdentityCreateFromAddressesTransitionV0 {
-                public_keys: vec![],
+                public_keys: other_keys,
                 inputs,
                 output: None,
                 fee_strategy: vec![],
@@ -7263,9 +7593,14 @@ mod tests {
         ];
 
         for (name, st) in snapshot_only {
-            let binds =
-                Drive::state_transition_proof_binds_execution(&st, no_contracts, false, false)
-                    .expect("classifier should not error for contract-independent families");
+            let binds = Drive::state_transition_proof_binds_execution(
+                &st,
+                no_contracts,
+                false,
+                false,
+                false,
+            )
+            .expect("classifier should not error for contract-independent families");
             assert!(
                 !binds,
                 "{name}: proof must be classified as an affected-state snapshot"
@@ -7399,8 +7734,14 @@ mod tests {
                 transitions: vec![transition],
                 ..Default::default()
             }));
-            Drive::state_transition_proof_binds_execution(&batch, known_contracts, false, true)
-                .expect("the note type is known")
+            Drive::state_transition_proof_binds_execution(
+                &batch,
+                known_contracts,
+                false,
+                true,
+                false,
+            )
+            .expect("the note type is known")
         };
 
         for (write, transition) in writes(Some(paid_from_a_shielded_pool)) {

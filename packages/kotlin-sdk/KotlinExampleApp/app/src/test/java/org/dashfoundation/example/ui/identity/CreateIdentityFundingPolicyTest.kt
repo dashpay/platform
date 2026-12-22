@@ -12,14 +12,14 @@ class CreateIdentityFundingPolicyTest {
 
     /**
      * Rust's minimum is in credits; a lock holds whole duffs, so it rounds up.
-     * 514,610,140 is Rust's pinned version 16 figure and 228,000,000 version
+     * 601,350,070 is Rust's pinned version 16 figure and 228,000,000 version
      * 15's classical four keys; the others are rounding examples.
      */
     @Test
     fun `should round Rust's credits up to whole duffs`() {
         // Version 16's six keys, pinned in Rust by platform-wallet's
         // should_pin_the_funding_minimum_of_the_six_keys_at_the_latest_protocol_version.
-        assertEquals(514_611L, creditsToDuffsRoundingUp(514_610_140L))
+        assertEquals(601_351L, creditsToDuffsRoundingUp(601_350_070L))
         assertEquals(434_954L, creditsToDuffsRoundingUp(434_954_000L)) // a whole number of duffs
         assertEquals(228_000L, creditsToDuffsRoundingUp(228_000_000L))
         assertEquals(0L, creditsToDuffsRoundingUp(0L))
@@ -39,7 +39,7 @@ class CreateIdentityFundingPolicyTest {
         // Version 16, Rust's six keys and no DashPay pair (the same figure with the pair asked for).
         assertEquals(
             50_000_000L,
-            coreFundingPrefillDuffs(CoreFundingMinimum.Known(duffs = 514_611L, credits = 514_610_140L)),
+            coreFundingPrefillDuffs(CoreFundingMinimum.Known(duffs = 601_351L, credits = 601_350_070L)),
         )
         // Version 15, the classical four and the pair.
         assertEquals(50_000_000L, coreFundingPrefillDuffs(CoreFundingMinimum.Known(duffs = 241_000L, credits = 241_000_000L)))
@@ -53,8 +53,8 @@ class CreateIdentityFundingPolicyTest {
     @Test
     fun `the minimum note gives Rust's single figure`() {
         // Version 16: Rust's six keys, no DashPay pair.
-        val note = coreFundingMinimumNote(minimumDuffs = 514_611L, includesDashPayKeys = false)
-        assertTrue(note, note.startsWith("Minimum: 0.00514611 DASH (514611 duffs)"))
+        val note = coreFundingMinimumNote(minimumDuffs = 601_351L, includesDashPayKeys = false)
+        assertTrue(note, note.startsWith("Minimum: 0.00601351 DASH (601351 duffs)"))
         assertFalse(note, note.contains("DashPay"))
         assertTrue(note, note.contains("refused before any funds move"))
         assertFalse(note, note.contains("for each"))
@@ -98,11 +98,11 @@ class CreateIdentityFundingPolicyTest {
     @Test
     fun `should refuse a Core amount below Rust's minimum in credits and only then`() {
         val core = CreateIdentityFundingSource.CoreBalance
-        // Version 16's pinned minimum, not a whole number of duffs: 514,611
+        // Version 16's pinned minimum, not a whole number of duffs: 601,351
         // duffs is the first to cover it.
-        val minimum = CoreFundingMinimum.Known(duffs = 514_611L, credits = 514_610_140L)
-        assertFalse(isCreateIdentityFundingAmountValid(core, 514_610L, minimum))
-        assertTrue(isCreateIdentityFundingAmountValid(core, 514_611L, minimum))
+        val minimum = CoreFundingMinimum.Known(duffs = 601_351L, credits = 601_350_070L)
+        assertFalse(isCreateIdentityFundingAmountValid(core, 601_350L, minimum))
+        assertTrue(isCreateIdentityFundingAmountValid(core, 601_351L, minimum))
 
         // A minimum that is a whole number of duffs (an example figure).
         val whole = CoreFundingMinimum.Known(duffs = 434_954L, credits = 434_954_000L)

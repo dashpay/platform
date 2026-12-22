@@ -186,6 +186,13 @@ struct SwiftExampleAppApp: App {
                 .onChange(of: platformState.walletScopedServicesRebindTick) { _, _ in
                     rebindWalletScopedServices()
                 }
+                // A rebuild whose replacement failed to configure, after
+                // which the store put a manager back on the kept SDK: the
+                // rebuild reported a failure and bumped no tick, the wallet
+                // IDs are the same, and the active manager is a new object.
+                .onChange(of: walletManagerStore.restoredManagerTick) { _, _ in
+                    rebindWalletScopedServices()
+                }
                 // Refresh the active-source indicator as SPV readiness
                 // changes.
                 .background {

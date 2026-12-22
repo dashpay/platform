@@ -324,6 +324,10 @@ fn should_keep_a_spends_protocol_context_across_a_reopen() {
         ShieldedFeeKind::Withdrawal,
         ShieldedFeeKind::IdentityTopUp,
         ShieldedFeeKind::IdentityCreate { num_keys: 3 },
+        ShieldedFeeKind::PrivateDocumentCreate {
+            entry_count: 2,
+            entry_size: 589,
+        },
     ];
     let saved: Vec<PendingRedrive> = kinds
         .into_iter()

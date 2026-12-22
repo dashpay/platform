@@ -13,6 +13,7 @@ use dash_sdk::{
     query_types::{AddressInfo, AddressInfos},
 };
 use dpp::address_funds::{AddressFundsFeeStrategyStep, AddressWitness};
+use dpp::identity::core_script::CoreScript;
 use dpp::identity::signer::Signer;
 use dpp::identity::KeyType;
 use zeroize::Zeroizing;
@@ -596,10 +597,20 @@ impl Signer<PlatformAddress> for RemovingSigner {
 }
 
 /// A removal goes through while the host signs, also when it signed for another input already,
-/// and the transfer it was signing is not sent.
+/// and the transfer or withdrawal it was signing is not sent.
 #[tokio::test]
-async fn should_not_send_a_transfer_of_a_wallet_removed_while_the_host_signs() {
-    for (removes_at, with_seed) in [(1, true), (2, true), (1, false), (2, false), (0, true)] {
+async fn should_not_send_a_spend_of_a_wallet_removed_while_the_host_signs() {
+    for (removes_at, with_seed, to_core) in [
+        (1, true, false),
+        (2, true, false),
+        (1, false, false),
+        (2, false, false),
+        (0, true, false),
+        (1, true, true),
+        (2, true, true),
+        (1, false, true),
+        (0, true, true),
+    ] {
         let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
         let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
         let manager = Arc::new(PlatformWalletManager::new(
@@ -616,8 +627,12 @@ async fn should_not_send_a_transfer_of_a_wallet_removed_while_the_host_signs() {
         if with_seed {
             inputs.push(platform.p2pqkh_addresses()[0].address());
         }
-        let credits = 1_000_000;
+        let credits = 1_000_000_000;
         let paid = credits * inputs.len() as u64;
+        let inputs =
+            InputSelection::ExplicitWithNonces(inputs.iter().map(|a| (*a, (1, credits))).collect());
+        let fee_strategy = vec![AddressFundsFeeStrategyStep::DeductFromInput(0)];
+        let seed = with_seed.then(|| Zeroizing::new(*seed()));
         let host = RemovingSigner {
             manager: Arc::clone(&manager),
             wallet_id: wallet.wallet_id(),
@@ -625,28 +640,28 @@ async fn should_not_send_a_transfer_of_a_wallet_removed_while_the_host_signs() {
             signed: AtomicUsize::new(0),
         };
 
-        let error = tokio::time::timeout(
-            Duration::from_secs(60),
-            platform.transfer_with_p2pqkh_seed(
-                0,
-                InputSelection::ExplicitWithNonces(
-                    inputs.iter().map(|a| (*a, (1, credits))).collect(),
-                ),
-                [(PlatformAddress::P2pqkh([0x33; 32]), paid)].into(),
-                vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
-                with_seed.then(|| Zeroizing::new(*seed())),
-                &host,
-            ),
-        )
+        let error = tokio::time::timeout(Duration::from_secs(60), async {
+            if to_core {
+                let to = CoreScript::new_p2pkh([0x33; 20]);
+                platform
+                    .withdraw_with_p2pqkh_seed(0, inputs, to, 1, fee_strategy, seed, &host)
+                    .await
+            } else {
+                let to = [(PlatformAddress::P2pqkh([0x33; 32]), paid)].into();
+                platform
+                    .transfer_with_p2pqkh_seed(0, inputs, to, fee_strategy, seed, &host)
+                    .await
+            }
+        })
         .await
-        .expect("the removal does not wait for the transfer that waits for it")
+        .expect("the removal does not wait for the spend that waits for it")
         .expect_err("the mock SDK sends nothing");
 
         let removed = matches!(error, PlatformWalletError::WalletRemovedBeforeSend(_));
         assert_eq!(
             removed,
             removes_at != 0,
-            "{removes_at} {with_seed}: {error:?}"
+            "{removes_at} {with_seed} {to_core}: {error:?}"
         );
     }
 }
@@ -732,6 +747,17 @@ async fn should_say_which_transfers_need_the_seed() {
         .unwrap_err();
     assert_eq!(withdrawal_only.payment_delivery(), PaymentDelivery::NotSent);
     assert_matches!(withdrawal_only, PlatformWalletError::InvalidParameter(_));
+    for (account_index, needed) in [(0, true), (1, false)] {
+        for selection in [InputSelection::Auto, InputSelection::AutoForAmount(1)] {
+            assert_eq!(
+                platform
+                    .withdrawal_needs_p2pqkh_seed(account_index, &selection)
+                    .await
+                    .unwrap(),
+                needed
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -747,7 +773,35 @@ async fn should_not_need_the_seed_on_a_network_below_the_address_type() {
     ] {
         let needed = platform.transfer_needs_p2pqkh_seed(0, &selection).await;
         assert!(!matches!(needed, Ok(true)), "{needed:?}");
+        let needed = platform.withdrawal_needs_p2pqkh_seed(0, &selection).await;
+        assert!(!matches!(needed, Ok(true)), "{needed:?}");
     }
+}
+
+/// Funding an identity with the wallet choosing the inputs needs the seed when the account
+/// holds a `P2pqkh` address and the network has the address type, and not below it.
+#[tokio::test]
+async fn should_say_whether_funding_an_identity_needs_the_seed() {
+    let (wallet, _persister) = registered_wallet().await;
+    for (account_index, needed) in [(0, true), (1, false)] {
+        assert_eq!(
+            wallet
+                .platform()
+                .identity_funding_needs_p2pqkh_seed(account_index)
+                .await
+                .unwrap(),
+            needed
+        );
+    }
+
+    let since = PlatformAddress::P2pqkh([0; 32]).initial_protocol_version();
+    let sdk = pinned_mock_sdk_on_network_at(since - 1);
+    let (wallet, _persister) = registered_wallet_with(sdk, RecordingPersister::default()).await;
+    let needed = wallet
+        .platform()
+        .identity_funding_needs_p2pqkh_seed(0)
+        .await;
+    assert!(matches!(needed, Ok(false)), "{needed:?}");
 }
 
 #[tokio::test]

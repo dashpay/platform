@@ -1,8 +1,10 @@
 use super::v11::DRIVE_ABCI_METHOD_VERSIONS_V11;
 use super::{
-    DriveAbciBlockFeeProcessingMethodVersions, DriveAbciFeePoolInwardsDistributionMethodVersions,
+    DriveAbciBlockFeeProcessingMethodVersions, DriveAbciCoreBasedUpdatesMethodVersions,
+    DriveAbciFeePoolInwardsDistributionMethodVersions,
     DriveAbciFeePoolOutwardsDistributionMethodVersions,
-    DriveAbciIdentityCreditWithdrawalMethodVersions, DriveAbciMethodVersions,
+    DriveAbciIdentityCreditWithdrawalMethodVersions,
+    DriveAbciMasternodeIdentitiesUpdatesMethodVersions, DriveAbciMethodVersions,
     DriveAbciStateTransitionProcessingMethodVersions, DriveAbciVotingMethodVersions,
 };
 
@@ -11,6 +13,8 @@ use super::{
 ///
 /// - Block fees include the archive pool. Epoch changes check the horizon before spreading
 ///   either pool, recycle skipped archive shares and pay proposers with wide products.
+/// - `state_transition_processing.validate_fees_of_event` (2) and `execute_event` (3)
+///   check and collect the archive fee from the gas payer.
 /// - `state_transition_processing.decode_raw_state_transitions` 2 checks contract creates and
 ///   updates against their own wire limit before decoding.
 /// - `voting.evaluate_emergency_switches`, `Some(0)` rather than `None`: once per block, before
@@ -28,7 +32,31 @@ use super::{
 ///   behind it, among the first `withdrawal_pooling_candidates_per_block_limit` it reads,
 ///   where version 2 stops at the first that does not fit: protocol version 16 lets a
 ///   withdrawal be larger than the Core-anchored limit of a small credit pool ever gets.
+/// - `update_masternode_list` 3 keeps the kind of each payout in the identity diff.
+/// - `create_owner_identity` 3 accepts a single script payout, including a sole list entry.
+/// - `create_operator_identity` 1 keeps the kind of the operator payout.
+/// - `get_owner_identity_withdrawal_key` 1 builds a TRANSFER key of the payout's kind.
+/// - `get_operator_identity_keys` 1 does the same for an operator.
+/// - `update_masternode_identities` 2 reconciles scalar and list payouts alike.
+/// - `update_operator_identity` 2 distinguishes same-hash payouts of different kinds.
+/// - `reconcile_payout_keys` Some(0) matches TRANSFER keys by type and data.
 pub const DRIVE_ABCI_METHOD_VERSIONS_V12: DriveAbciMethodVersions = DriveAbciMethodVersions {
+    core_based_updates: DriveAbciCoreBasedUpdatesMethodVersions {
+        update_masternode_list: 3,
+        masternode_updates: DriveAbciMasternodeIdentitiesUpdatesMethodVersions {
+            get_operator_identity_keys: 1,
+            get_owner_identity_withdrawal_key: 1,
+            create_operator_identity: 1,
+            create_owner_identity: 3,
+            update_masternode_identities: 2,
+            update_operator_identity: 2,
+            reconcile_payout_keys: Some(0),
+            ..DRIVE_ABCI_METHOD_VERSIONS_V11
+                .core_based_updates
+                .masternode_updates
+        },
+        ..DRIVE_ABCI_METHOD_VERSIONS_V11.core_based_updates
+    },
     block_fee_processing: DriveAbciBlockFeeProcessingMethodVersions {
         add_process_epoch_change_operations: 1,
         ..DRIVE_ABCI_METHOD_VERSIONS_V11.block_fee_processing
@@ -45,6 +73,8 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V12: DriveAbciMethodVersions = DriveAbciMet
     },
     state_transition_processing: DriveAbciStateTransitionProcessingMethodVersions {
         decode_raw_state_transitions: 2,
+        validate_fees_of_event: 2,
+        execute_event: 3,
         ..DRIVE_ABCI_METHOD_VERSIONS_V11.state_transition_processing
     },
     voting: DriveAbciVotingMethodVersions {

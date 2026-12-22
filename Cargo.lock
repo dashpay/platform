@@ -3303,7 +3303,7 @@ dependencies = [
 [[package]]
 name = "grovedb"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?tag=v7.0.0#5a39eaafe677632273aaac930cfab1712758dd3f"
+source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
 dependencies = [
  "axum",
  "blake3",
@@ -3362,7 +3362,7 @@ dependencies = [
 [[package]]
 name = "grovedb-bulk-append-tree"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?tag=v7.0.0#5a39eaafe677632273aaac930cfab1712758dd3f"
+source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
 dependencies = [
  "blake3",
  "grovedb-bincode",
@@ -3380,7 +3380,7 @@ dependencies = [
 [[package]]
 name = "grovedb-commitment-tree"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?tag=v7.0.0#5a39eaafe677632273aaac930cfab1712758dd3f"
+source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
 dependencies = [
  "blake3",
  "grovedb-bulk-append-tree",
@@ -3397,7 +3397,7 @@ dependencies = [
 [[package]]
 name = "grovedb-costs"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?tag=v7.0.0#5a39eaafe677632273aaac930cfab1712758dd3f"
+source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
 dependencies = [
  "integer-encoding",
  "intmap",
@@ -3407,7 +3407,7 @@ dependencies = [
 [[package]]
 name = "grovedb-dense-fixed-sized-merkle-tree"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?tag=v7.0.0#5a39eaafe677632273aaac930cfab1712758dd3f"
+source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
 dependencies = [
  "blake3",
  "grovedb-bincode",
@@ -3421,7 +3421,7 @@ dependencies = [
 [[package]]
 name = "grovedb-element"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?tag=v7.0.0#5a39eaafe677632273aaac930cfab1712758dd3f"
+source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
 dependencies = [
  "grovedb-bincode",
  "grovedb-bincode-derive",
@@ -3437,7 +3437,7 @@ dependencies = [
 [[package]]
 name = "grovedb-epoch-based-storage-flags"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?tag=v7.0.0#5a39eaafe677632273aaac930cfab1712758dd3f"
+source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
 dependencies = [
  "grovedb-costs",
  "hex",
@@ -3449,7 +3449,7 @@ dependencies = [
 [[package]]
 name = "grovedb-merk"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?tag=v7.0.0#5a39eaafe677632273aaac930cfab1712758dd3f"
+source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
 dependencies = [
  "blake3",
  "byteorder",
@@ -3475,7 +3475,7 @@ dependencies = [
 [[package]]
 name = "grovedb-merkle-mountain-range"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?tag=v7.0.0#5a39eaafe677632273aaac930cfab1712758dd3f"
+source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
 dependencies = [
  "blake3",
  "grovedb-bincode",
@@ -3488,7 +3488,7 @@ dependencies = [
 [[package]]
 name = "grovedb-path"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?tag=v7.0.0#5a39eaafe677632273aaac930cfab1712758dd3f"
+source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
 dependencies = [
  "hex",
 ]
@@ -3496,7 +3496,7 @@ dependencies = [
 [[package]]
 name = "grovedb-private-document-store"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?tag=v7.0.0#5a39eaafe677632273aaac930cfab1712758dd3f"
+source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
 dependencies = [
  "blake3",
  "grovedb-bulk-append-tree",
@@ -3509,7 +3509,7 @@ dependencies = [
 [[package]]
 name = "grovedb-query"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?tag=v7.0.0#5a39eaafe677632273aaac930cfab1712758dd3f"
+source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
 dependencies = [
  "byteorder",
  "ed",
@@ -3525,13 +3525,14 @@ dependencies = [
 [[package]]
 name = "grovedb-storage"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?tag=v7.0.0#5a39eaafe677632273aaac930cfab1712758dd3f"
+source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
 dependencies = [
  "blake3",
  "grovedb-costs",
  "grovedb-path",
  "grovedb-visualize",
  "hex",
+ "indexmap 2.14.2",
  "integer-encoding",
  "lazy_static",
  "num_cpus",
@@ -3544,7 +3545,7 @@ dependencies = [
 [[package]]
 name = "grovedb-version"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?tag=v7.0.0#5a39eaafe677632273aaac930cfab1712758dd3f"
+source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
 dependencies = [
  "thiserror 2.0.21",
  "versioned-feature-core",
@@ -3553,7 +3554,7 @@ dependencies = [
 [[package]]
 name = "grovedb-visualize"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?tag=v7.0.0#5a39eaafe677632273aaac930cfab1712758dd3f"
+source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
 dependencies = [
  "hex",
  "itertools 0.14.0",
@@ -3562,7 +3563,7 @@ dependencies = [
 [[package]]
 name = "grovedbg-types"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?tag=v7.0.0#5a39eaafe677632273aaac930cfab1712758dd3f"
+source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
 dependencies = [
  "serde",
  "serde_with",
@@ -5709,11 +5710,13 @@ dependencies = [
  "grovedb-commitment-tree",
  "hex",
  "image",
+ "integer-encoding",
  "key-wallet",
  "key-wallet-manager",
  "log",
  "orchard",
  "platform-encryption",
+ "platform-version",
  "rand 0.8.8",
  "rayon",
  "rs-sdk-trusted-context-provider",
@@ -5735,6 +5738,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "platform-wallet-admission-tests"
+version = "5.1.1"
+dependencies = [
+ "dpp",
+ "drive-abci",
+ "platform-wallet",
+ "simple-signer",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "platform-wallet-ffi"
 version = "5.1.1"
 dependencies = [
@@ -5753,6 +5768,7 @@ dependencies = [
  "once_cell",
  "parking_lot 0.13.0",
  "platform-encryption",
+ "platform-version",
  "platform-wallet",
  "rs-sdk-ffi",
  "secp256k1 0.33.1",
@@ -6761,6 +6777,7 @@ dependencies = [
  "hex",
  "hyper-util",
  "once_cell",
+ "platform-version",
  "prometheus",
  "prost-types",
  "quick_cache",
@@ -6881,11 +6898,13 @@ dependencies = [
  "log",
  "once_cell",
  "platform-encryption",
+ "platform-version",
  "rs-sdk-trusted-context-provider",
  "secp256k1 0.33.1",
  "serde",
  "serde_json",
  "simple-signer",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-metrics",
@@ -8015,8 +8034,8 @@ dependencies = [
 
 [[package]]
 name = "tenderdash-abci"
-version = "2.0.0-dev.2"
-source = "git+https://github.com/dashpay/rs-tenderdash-abci?tag=v2.0.0-dev.2#80b946ee9c52913608e0423e9cd885a1b76d25bf"
+version = "2.0.0"
+source = "git+https://github.com/dashpay/rs-tenderdash-abci?rev=45cb8e63512de21649bba219c174416af9be39a4#45cb8e63512de21649bba219c174416af9be39a4"
 dependencies = [
  "bytes",
  "futures",
@@ -8036,8 +8055,8 @@ dependencies = [
 
 [[package]]
 name = "tenderdash-proto"
-version = "2.0.0-dev.2"
-source = "git+https://github.com/dashpay/rs-tenderdash-abci?tag=v2.0.0-dev.2#80b946ee9c52913608e0423e9cd885a1b76d25bf"
+version = "2.0.0"
+source = "git+https://github.com/dashpay/rs-tenderdash-abci?rev=45cb8e63512de21649bba219c174416af9be39a4#45cb8e63512de21649bba219c174416af9be39a4"
 dependencies = [
  "bytes",
  "chrono",
@@ -8056,8 +8075,8 @@ dependencies = [
 
 [[package]]
 name = "tenderdash-proto-compiler"
-version = "2.0.0-dev.2"
-source = "git+https://github.com/dashpay/rs-tenderdash-abci?tag=v2.0.0-dev.2#80b946ee9c52913608e0423e9cd885a1b76d25bf"
+version = "2.0.0"
+source = "git+https://github.com/dashpay/rs-tenderdash-abci?rev=45cb8e63512de21649bba219c174416af9be39a4#45cb8e63512de21649bba219c174416af9be39a4"
 dependencies = [
  "fs_extra",
  "prost-build",
@@ -9262,6 +9281,7 @@ dependencies = [
  "js-sys",
  "once_cell",
  "platform-value",
+ "platform-version",
  "rand 0.8.8",
  "rs-dapi-client",
  "rs-sdk-trusted-context-provider",

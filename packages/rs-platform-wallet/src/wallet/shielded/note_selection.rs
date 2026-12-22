@@ -2,23 +2,32 @@
 
 use super::store::ShieldedNote;
 use crate::error::{PlatformWalletError, ShieldedFreshSelection};
+use crate::WalletResult;
+use dpp::address_funds::PlatformAddress;
 use dpp::balances::credits::TokenAmount;
 use dpp::consensus::basic::state_transition::StateTransitionNotActiveError;
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::ConsensusError;
 use dpp::data_contract::associated_token::token_perpetual_distribution::distribution_function::MAX_DISTRIBUTION_PARAM;
 use dpp::fee::Credits;
+use dpp::identity::core_script::CoreScript;
+use dpp::identity::KeyType;
 use dpp::prelude::Identifier;
 use dpp::serialization::PlatformSerializable;
+use dpp::shielded::archive_fee::private_document_create_fee;
+use dpp::shielded::builder::pricing::{PoolSpend, SpendAmount};
+use dpp::shielded::shielded_transition_archive_fee;
 use dpp::shielded::{
     compute_minimum_shielded_fee, compute_private_document_create_from_shielded_pool_fee,
-    compute_shielded_identity_create_fee, compute_shielded_identity_top_up_fee,
-    compute_shielded_unshield_fee, compute_shielded_withdrawal_fee,
-    compute_token_purchase_from_shielded_pool_fee,
+    compute_shielded_identity_balance_write_fee, compute_shielded_identity_create_fee,
+    compute_shielded_identity_top_up_fee, compute_shielded_unshield_fee,
+    compute_shielded_withdrawal_fee, compute_token_purchase_from_shielded_pool_fee,
     compute_token_shielded_transfer_with_shielded_fee_fee,
     compute_token_unshield_with_shielded_fee_fee, is_allowed_identity_create_denomination,
     max_shielded_actions_per_transition, SerializedAction,
 };
+use dpp::state_transition::shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0;
+use dpp::state_transition::split_form::StateTransitionForm;
 use dpp::state_transition::state_transitions::shielded::common_validation::ENCRYPTED_NOTE_SIZE;
 use dpp::state_transition::token_purchase_from_shielded_pool_transition::v0::TokenPurchaseFromShieldedPoolTransitionV0;
 use dpp::state_transition::token_purchase_from_shielded_pool_transition::TokenPurchaseFromShieldedPoolTransition;
@@ -28,7 +37,9 @@ use dpp::state_transition::token_unshield_with_shielded_fee_transition::methods:
 use dpp::state_transition::token_unshield_with_shielded_fee_transition::v0::TokenUnshieldWithShieldedFeeTransitionV0;
 use dpp::state_transition::token_unshield_with_shielded_fee_transition::TokenUnshieldWithShieldedFeeTransition;
 use dpp::state_transition::{validate_state_transition_size, StateTransition, StateTransitionType};
+use dpp::util::witness_signature::identity_entry_len;
 use dpp::version::PlatformVersion;
+use dpp::withdrawal::Pooling;
 use dpp::withdrawal::{max_withdrawal_amount_with_core_fee, preflight_shielded_withdrawal};
 use dpp::ProtocolError;
 use grovedb_commitment_tree::Proof;
@@ -50,12 +61,7 @@ pub fn compute_token_purchase_from_pool_fee(
     )
 }
 
-/// Refuse a `TokenPurchaseFromShieldedPool` token count its basic structure validation refuses
-/// (DPP's `is_valid_token_count`: zero, or above [`MAX_DISTRIBUTION_PARAM`]). Store- and
-/// network-free, so a purchase is refused with it before anything is reserved or asked.
-pub(crate) fn ensure_token_purchase_count(
-    token_count: TokenAmount,
-) -> Result<(), PlatformWalletError> {
+pub(crate) fn ensure_token_purchase_count(token_count: TokenAmount) -> WalletResult<()> {
     if !TokenPurchaseFromShieldedPoolTransitionV0::is_valid_token_count(token_count) {
         return Err(PlatformWalletError::InvalidParameter(format!(
             "a shielded token purchase buys from 1 to {MAX_DISTRIBUTION_PARAM} tokens, not \
@@ -65,13 +71,7 @@ pub(crate) fn ensure_token_purchase_count(
     Ok(())
 }
 
-/// Refuse a `TokenUnshieldWithShieldedFee` amount its basic structure validation refuses (DPP's
-/// `is_valid_amount`: zero, or above [`MAX_DISTRIBUTION_PARAM`], the most one transition moves
-/// out of a token pool). The unshield an identity pays for (`TokenTransition::Unshield`) is
-/// held to the same bound by its own structure validation and is refused with this too. A
-/// token shielded transfer moves nothing out of the pool and has no such bound. Store- and
-/// network-free, so an unshield is refused with it before anything is reserved or proved.
-pub(crate) fn ensure_token_unshield_amount(amount: TokenAmount) -> Result<(), PlatformWalletError> {
+pub(crate) fn ensure_token_unshield_amount(amount: TokenAmount) -> WalletResult<()> {
     if !TokenUnshieldWithShieldedFeeTransitionV0::is_valid_amount(amount) {
         return Err(PlatformWalletError::InvalidParameter(format!(
             "a token unshield moves from 1 to {MAX_DISTRIBUTION_PARAM} tokens, not {amount}"
@@ -84,9 +84,7 @@ pub(crate) fn ensure_token_unshield_amount(amount: TokenAmount) -> Result<(), Pl
 /// zero, or above [`MAX_DISTRIBUTION_PARAM`], the bound an unshield is held to
 /// ([`ensure_token_unshield_amount`], whose reading of it this takes). Store- and
 /// network-free, so a burn is refused with it before anything is reserved or proved.
-pub(crate) fn ensure_token_burn_from_pool_amount(
-    amount: TokenAmount,
-) -> Result<(), PlatformWalletError> {
+pub(crate) fn ensure_token_burn_from_pool_amount(amount: TokenAmount) -> WalletResult<()> {
     if !TokenUnshieldWithShieldedFeeTransitionV0::is_valid_amount(amount) {
         return Err(PlatformWalletError::InvalidParameter(format!(
             "a token burn from its pool destroys from 1 to {MAX_DISTRIBUTION_PARAM} tokens, not \
@@ -178,7 +176,7 @@ pub enum TokenPoolSpendKind {
 }
 
 impl TokenPoolSpendKind {
-    /// The consensus fee of this kind with `token_actions` and `fee_actions` actions.
+    /// The flat fee before archive storage for these two action counts.
     pub fn fee(
         self,
         token_actions: usize,
@@ -351,7 +349,93 @@ pub enum ShieldedFeeKind {
     },
 }
 
+fn ensure_estimate_fits(needed: usize, max: usize) -> WalletResult<()> {
+    if needed > max {
+        return Err(PlatformWalletError::ShieldedSpendTooManyNotes { needed, max });
+    }
+    Ok(())
+}
+
+/// The identity-funded shield pays its own metered fee outside the pool.
+pub fn estimate_shield_from_identity_fee(n: usize, pv: &PlatformVersion) -> WalletResult<Credits> {
+    ensure_estimate_fits(n, max_notes_per_transition(pv))?;
+    let protocol_error = |error| PlatformWalletError::Sdk(dash_sdk::Error::Protocol(error));
+    let flat = compute_shielded_identity_balance_write_fee(n, pv).map_err(protocol_error)?;
+    if pv.dpp.methods.archive_fee.is_none() {
+        return Ok(flat);
+    }
+    // An action-count estimate has neither the funding key nor the final nonce.
+    let signature_len = KeyType::PRIVATE_KEY_SIGNING_TYPES
+        .into_iter()
+        .filter_map(identity_entry_len)
+        .max()
+        .unwrap_or_default();
+    let template = ShieldFromIdentityTransitionV0 {
+        identity_id: Identifier::default(),
+        amount: i64::MAX as u64,
+        actions: vec![largest_action(); n],
+        anchor: [0; 32],
+        proof: vec![],
+        binding_signature: [0; 64],
+        nonce: u64::MAX,
+        user_fee_increase: 0,
+        signature_public_key_id: u32::MAX,
+        signature: vec![0; signature_len].into(),
+    };
+    let archive =
+        shielded_transition_archive_fee(&template.into(), StateTransitionForm::Legacy, pv)
+            .map_err(protocol_error)?;
+    Ok(flat.saturating_add(archive))
+}
+
 impl ShieldedFeeKind {
+    /// Upper bound for APIs that only know the action count. Assume the largest
+    /// supported public fields. Note reservation uses the actual transition.
+    pub fn estimate(self, n: usize, pv: &PlatformVersion) -> WalletResult<Credits> {
+        let max = match self {
+            Self::TokenPurchase => max_token_purchase_fee_notes(pv)
+                .map_err(|error| PlatformWalletError::Sdk(dash_sdk::Error::Protocol(error)))?,
+            _ => max_notes_per_transition(pv),
+        };
+        ensure_estimate_fits(n, max)?;
+        let script = CoreScript::new_p2pkh([0; 20]);
+        let spend = match self {
+            Self::Withdrawal => Some(PoolSpend::Withdrawal {
+                script: &script,
+                rate: u32::MAX,
+                pooling: Pooling::Never,
+            }),
+            Self::TokenPurchase => Some(PoolSpend::Purchase {
+                actions: TOKEN_PURCHASE_TOKEN_BUNDLE_ACTIONS,
+                position: u16::MAX,
+                count: i64::MAX as u64,
+                price: i64::MAX as u64,
+            }),
+            _ => None,
+        };
+        SelectionFee(self, spend)
+            .fee(n, SpendAmount::Gross(i64::MAX as u64), pv)
+            .map_err(|error| PlatformWalletError::Sdk(dash_sdk::Error::Protocol(error)))
+    }
+
+    fn ensure_action_limit(self, needed: usize, pv: &PlatformVersion) -> WalletResult<()> {
+        let max = if self.capped_per_transition() {
+            max_notes_per_transition(pv)
+        } else {
+            max_bundle_actions(pv)
+        };
+        if needed > max {
+            if !self.capped_per_transition() {
+                return Err(PlatformWalletError::ShieldedTooManyNotes {
+                    required_notes: needed,
+                    max_notes: max,
+                });
+            }
+            return Err(PlatformWalletError::ShieldedSpendTooManyNotes { needed, max });
+        }
+        Ok(())
+    }
+
     fn capped_per_transition(self) -> bool {
         matches!(
             self,
@@ -401,6 +485,84 @@ impl ShieldedFeeKind {
     }
 }
 
+/// The flat formula and, when known, the actual variable-width fields of this payment.
+#[derive(Clone, Copy)]
+pub(super) struct SelectionFee<'a>(pub ShieldedFeeKind, pub Option<PoolSpend<'a>>);
+
+impl From<ShieldedFeeKind> for SelectionFee<'_> {
+    fn from(kind: ShieldedFeeKind) -> Self {
+        Self(kind, None)
+    }
+}
+
+impl SelectionFee<'_> {
+    fn fee(
+        self,
+        n: usize,
+        amount: SpendAmount,
+        pv: &PlatformVersion,
+    ) -> Result<Credits, ProtocolError> {
+        if let Self(
+            ShieldedFeeKind::PrivateDocumentCreate {
+                entry_count,
+                entry_size,
+            },
+            Some(PoolSpend::Document {
+                name, bucket: None, ..
+            }),
+        ) = self
+        {
+            return private_document_create_fee(n, name, entry_count, entry_size, pv);
+        }
+        let flat = self.0.compute(n, pv)?;
+        if pv.dpp.methods.archive_fee.is_none() {
+            return Ok(flat);
+        }
+        let script = CoreScript::new_p2pkh([0; 20]);
+        let spend = match self.1 {
+            Some(actual) => actual,
+            None => match self.0 {
+                ShieldedFeeKind::Base => PoolSpend::Transfer,
+                ShieldedFeeKind::IdentityTopUp => PoolSpend::TopUp,
+                ShieldedFeeKind::Unshield => PoolSpend::Unshield(PlatformAddress::P2pqkh([0; 32])),
+                ShieldedFeeKind::Withdrawal => PoolSpend::Withdrawal {
+                    script: &script,
+                    rate: 1,
+                    pooling: Pooling::Never,
+                },
+                ShieldedFeeKind::TokenPurchase => PoolSpend::Purchase {
+                    actions: TOKEN_PURCHASE_TOKEN_BUNDLE_ACTIONS,
+                    position: u16::MAX,
+                    count: i64::MAX as u64,
+                    price: match amount {
+                        SpendAmount::Net(n) | SpendAmount::Gross(n) => n,
+                    },
+                },
+                _ => {
+                    return Err(ProtocolError::ShieldedBuildError(
+                        "missing public fields for archive pricing".into(),
+                    ))
+                }
+            },
+        };
+        let amount = match spend {
+            PoolSpend::Transfer
+            | PoolSpend::Document { .. }
+            | PoolSpend::DocumentTargets(_)
+            | PoolSpend::TokenTransfer { .. }
+            | PoolSpend::TokenUnshield { .. } => SpendAmount::Net(0),
+            PoolSpend::Unshield(_)
+            | PoolSpend::TopUp
+            | PoolSpend::Withdrawal { .. }
+            | PoolSpend::Create { .. }
+            | PoolSpend::Purchase { .. } => amount,
+        };
+        Ok(spend
+            .quote(n, flat, amount, StateTransitionForm::Legacy, pv)?
+            .fee)
+    }
+}
+
 /// Select unspent notes to cover `amount + fee` using a greedy algorithm.
 ///
 /// Notes are sorted by value descending and accumulated until the target is met.
@@ -415,7 +577,7 @@ pub fn select_notes(
     unspent: &[ShieldedNote],
     amount: u64,
     fee: u64,
-) -> Result<Vec<&ShieldedNote>, PlatformWalletError> {
+) -> WalletResult<Vec<&ShieldedNote>> {
     let unspent_only: Vec<&ShieldedNote> = unspent.iter().filter(|n| !n.is_spent).collect();
 
     if unspent_only.is_empty() {
@@ -468,17 +630,32 @@ pub fn select_notes(
 /// [`ShieldedFeeKind::Withdrawal`] for a ShieldedWithdrawal (so the flat Core
 /// withdrawal-document cost is reserved too), [`ShieldedFeeKind::Unshield`] for an Unshield (so the
 /// flat `AddBalanceToAddress` output-write cost is reserved too), and [`ShieldedFeeKind::Base`] for
-/// ShieldedTransfer. This MUST match the fee the builder/consensus will charge, otherwise the spend
-/// is under-funded.
+/// ShieldedTransfer. The preview assumes a PQ address or a standard P2PKH Core
+/// output. Reservation supplies the actual fields for the final quote.
 pub fn select_notes_with_fee<'a>(
     unspent: &'a [ShieldedNote],
     amount: u64,
     min_actions: usize,
     fee_kind: ShieldedFeeKind,
     platform_version: &PlatformVersion,
-) -> Result<(Vec<&'a ShieldedNote>, u64, u64), PlatformWalletError> {
+) -> WalletResult<(Vec<&'a ShieldedNote>, u64, u64)> {
+    select_priced_notes(
+        unspent,
+        amount,
+        min_actions,
+        fee_kind.into(),
+        platform_version,
+    )
+}
+
+pub(super) fn select_priced_notes<'a>(
+    unspent: &'a [ShieldedNote],
+    amount: Credits,
+    min_actions: usize,
+    fee_kind: SelectionFee<'_>,
+    platform_version: &PlatformVersion,
+) -> WalletResult<(Vec<&'a ShieldedNote>, u64, u64)> {
     let sorted = spendable_largest_first(unspent)?;
-    let max_notes = max_notes_per_transition(platform_version);
     let mut total = 0u64;
     let mut required = amount;
     for (index, note) in sorted.iter().enumerate() {
@@ -489,19 +666,54 @@ pub fn select_notes_with_fee<'a>(
         })?;
         let count = index + 1;
         let actions = count.max(min_actions);
+        // Never construct an oversized template. If even all remaining notes
+        // fall short of the last legal quote, report insufficient funds.
+        if let Err(limit) = fee_kind.0.ensure_action_limit(actions, platform_version) {
+            let available = sorted
+                .iter()
+                .skip(count)
+                .try_fold(total, |sum, n| sum.checked_add(n.value))
+                .ok_or_else(|| {
+                    PlatformWalletError::ShieldedBuildError(
+                        "shielded note values sum overflows u64".into(),
+                    )
+                })?;
+            if available < required {
+                return Err(PlatformWalletError::ShieldedInsufficientBalance {
+                    available,
+                    required,
+                });
+            }
+            return Err(limit);
+        }
         let fee = fee_kind
-            .compute(actions, platform_version)
-            .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+            .fee(actions, SpendAmount::Net(amount), platform_version)
+            .map_err(PlatformWalletError::shielded_build)?;
         required = amount.checked_add(fee).ok_or_else(|| {
             PlatformWalletError::ShieldedBuildError("amount + fee overflows u64".to_string())
         })?;
         if total >= required {
-            if fee_kind.capped_per_transition() && actions > max_notes {
-                return Err(PlatformWalletError::ShieldedSpendTooManyNotes {
-                    needed: actions,
-                    max: max_notes,
-                });
-            }
+            // At a varint boundary a whole-note gross and a slightly smaller gross
+            // with change can deliver the same net. Prefer spending the whole note.
+            let fee = if total > required
+                && platform_version.dpp.methods.archive_fee.is_some()
+                && matches!(
+                    fee_kind.0,
+                    ShieldedFeeKind::Unshield
+                        | ShieldedFeeKind::IdentityTopUp
+                        | ShieldedFeeKind::Withdrawal
+                ) {
+                let whole = fee_kind
+                    .fee(actions, SpendAmount::Gross(total), platform_version)
+                    .map_err(PlatformWalletError::shielded_build)?;
+                if total.checked_sub(whole) == Some(amount) {
+                    whole
+                } else {
+                    fee
+                }
+            } else {
+                fee
+            };
             let mut sorted = sorted;
             sorted.truncate(count);
             return Ok((sorted, total, fee));
@@ -513,11 +725,7 @@ pub fn select_notes_with_fee<'a>(
     })
 }
 
-/// The unspent notes of `unspent`, largest first (equal values by nullifier, ascending); [`PlatformWalletError::ShieldedNoUnspentNotes`]
-/// when there are none.
-fn spendable_largest_first(
-    unspent: &[ShieldedNote],
-) -> Result<Vec<&ShieldedNote>, PlatformWalletError> {
+fn spendable_largest_first(unspent: &[ShieldedNote]) -> WalletResult<Vec<&ShieldedNote>> {
     let mut sorted: Vec<&ShieldedNote> = unspent.iter().filter(|n| !n.is_spent).collect();
     if sorted.is_empty() {
         return Err(PlatformWalletError::ShieldedNoUnspentNotes);
@@ -532,9 +740,9 @@ fn max_notes_per_transition(platform_version: &PlatformVersion) -> usize {
 
 fn sweep_amount(
     unspent: &[ShieldedNote],
-    fee_kind: ShieldedFeeKind,
+    fee_kind: SelectionFee<'_>,
     platform_version: &PlatformVersion,
-) -> Result<Credits, PlatformWalletError> {
+) -> WalletResult<Credits> {
     let sorted = spendable_largest_first(unspent)?;
     let max_notes = max_notes_per_transition(platform_version);
     let mut total = 0u64;
@@ -549,9 +757,11 @@ fn sweep_amount(
         if actions > max_notes {
             break;
         }
-        let fee = fee_kind
-            .compute(actions, platform_version)
-            .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+        let fee = match fee_kind.fee(actions, SpendAmount::Gross(total), platform_version) {
+            Ok(fee) => fee,
+            Err(ProtocolError::ShieldedBuildError(_)) => continue,
+            Err(e) => return Err(PlatformWalletError::ShieldedBuildError(e.to_string())),
+        };
         if let Some(sent) = total.checked_sub(fee).filter(|sent| *sent > 0) {
             if best.is_none_or(|best| sent > best) {
                 best = Some(sent);
@@ -562,8 +772,8 @@ fn sweep_amount(
         Some(amount) => Ok(amount),
         None => {
             let fee = fee_kind
-                .compute(SPEND_MIN_ACTIONS, platform_version)
-                .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+                .fee(SPEND_MIN_ACTIONS, SpendAmount::Net(1), platform_version)
+                .map_err(PlatformWalletError::shielded_build)?;
             Err(PlatformWalletError::ShieldedInsufficientBalance {
                 available: total,
                 required: fee.saturating_add(1),
@@ -682,7 +892,7 @@ pub(crate) fn ensure_withdrawal_amount_in_range(
     amount: Credits,
     core_fee_per_byte: u32,
     platform_version: &PlatformVersion,
-) -> Result<Credits, PlatformWalletError> {
+) -> WalletResult<Credits> {
     match preflight_shielded_withdrawal(amount, core_fee_per_byte, platform_version) {
         Ok(reserve) => Ok(reserve.output_credits()),
         Err(ConsensusError::BasicError(BasicError::WithdrawalBelowMinAmountError(error))) => {
@@ -741,6 +951,11 @@ impl ShieldedSpendPlan {
 ///
 /// The spend's transition must be active at `platform_version` ([`ensure_spend_kind_active`]).
 ///
+/// V0 unshields, identity top-ups and withdrawals authorize the gross debit
+/// (`amount` plus the quoted pool fee). If the fee schedule changes while
+/// queued, the execution block's fee determines the recipient credit or
+/// withdrawal reserve. The plan only checks the quote through dispatch.
+///
 /// A withdrawal must pass DPP's shared preflight ([`ensure_withdrawal_amount_in_range`]): a rate
 /// that cannot execute is refused, and an amount outside the protocol bounds is
 /// [`PlatformWalletError::ShieldedWithdrawalAmountOutOfRange`]. The plan's `amount` stays the
@@ -748,14 +963,66 @@ impl ShieldedSpendPlan {
 /// output DPP pays at `platform_version`, not checked by the spend: protocol versions 12 and 13
 /// truncate the reserve to whole duffs and take no Core fee from it, 14 also takes the Core fee,
 /// and a withdrawal still queued when a later version pools it is paid at that version.
+///
+/// A destination-free withdrawal assumes P2PKH. Use [`plan_withdrawal`] for a
+/// confirmed plan when the destination can have another script length.
 pub fn plan_spend(
     unspent: &[ShieldedNote],
     kind: ShieldedSpendKind,
     amount: ShieldedSpendAmount,
     platform_version: &PlatformVersion,
-) -> Result<ShieldedSpendPlan, PlatformWalletError> {
+) -> WalletResult<ShieldedSpendPlan> {
+    plan_with_script(
+        unspent,
+        kind,
+        amount,
+        &CoreScript::new_p2pkh([0; 20]),
+        platform_version,
+    )
+}
+
+/// Plan an executable withdrawal with the exact script used for submission.
+pub fn plan_withdrawal(
+    unspent: &[ShieldedNote],
+    script: &CoreScript,
+    amount: ShieldedSpendAmount,
+    core_fee_per_byte: u32,
+    platform_version: &PlatformVersion,
+) -> WalletResult<ShieldedSpendPlan> {
+    plan_with_script(
+        unspent,
+        ShieldedSpendKind::Withdrawal { core_fee_per_byte },
+        amount,
+        script,
+        platform_version,
+    )
+}
+
+pub(super) fn withdrawal_shape(script: &CoreScript, rate: u32) -> PoolSpend<'_> {
+    PoolSpend::Withdrawal {
+        script,
+        rate,
+        pooling: Pooling::Never,
+    }
+}
+
+fn plan_with_script(
+    unspent: &[ShieldedNote],
+    kind: ShieldedSpendKind,
+    amount: ShieldedSpendAmount,
+    script: &CoreScript,
+    platform_version: &PlatformVersion,
+) -> WalletResult<ShieldedSpendPlan> {
     ensure_spend_kind_active(kind, platform_version)?;
-    let fee_kind = kind.fee_kind();
+    let fee_kind = SelectionFee(
+        kind.fee_kind(),
+        match kind {
+            ShieldedSpendKind::Withdrawal { core_fee_per_byte } => {
+                Some(withdrawal_shape(script, core_fee_per_byte))
+            }
+            _ => None,
+        },
+    );
     let amount = match amount {
         ShieldedSpendAmount::Exact(amount) => amount,
         ShieldedSpendAmount::Sweep => {
@@ -763,7 +1030,7 @@ pub fn plan_spend(
             match kind {
                 ShieldedSpendKind::Withdrawal { core_fee_per_byte } => sweep.min(
                     max_withdrawal_amount_with_core_fee(core_fee_per_byte, platform_version)
-                        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?,
+                        .map_err(PlatformWalletError::shielded_build)?,
                 ),
                 ShieldedSpendKind::Transfer
                 | ShieldedSpendKind::Unshield
@@ -780,7 +1047,7 @@ pub fn plan_spend(
         | ShieldedSpendKind::Unshield
         | ShieldedSpendKind::IdentityTopUp => amount,
     };
-    let (selected, total_input, fee) = select_notes_with_fee(
+    let (selected, total_input, fee) = select_priced_notes(
         unspent,
         amount,
         SPEND_MIN_ACTIONS,
@@ -805,7 +1072,7 @@ pub(crate) fn ensure_plan_holds(
     fee: Credits,
     selected: &[&ShieldedNote],
     platform_version: &PlatformVersion,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let mut nullifiers: Vec<[u8; 32]> = selected.iter().map(|n| n.nullifier).collect();
     nullifiers.sort_unstable();
     if spend_digest(kind, amount, fee, &nullifiers, platform_version) != *expected {
@@ -822,7 +1089,7 @@ pub(crate) fn ensure_plan_holds(
 pub(crate) fn ensure_spend_kind_active(
     kind: ShieldedSpendKind,
     platform_version: &PlatformVersion,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let transition = kind.transition_type();
     let version = platform_version.protocol_version;
     let range = transition.fixed_active_version_range().ok_or_else(|| {
@@ -844,9 +1111,7 @@ pub(crate) fn ensure_spend_kind_active(
     Ok(())
 }
 
-/// Reject a zero spend `amount`. Lock-free, so callers can run it before taking the store lock
-/// or `shield_guard`.
-pub(crate) fn ensure_positive_amount(amount: u64) -> Result<(), PlatformWalletError> {
+pub(crate) fn ensure_positive_amount(amount: u64) -> WalletResult<()> {
     if amount == 0 {
         return Err(PlatformWalletError::ShieldedBuildError(
             "amount must be > 0".to_string(),
@@ -858,7 +1123,7 @@ pub(crate) fn ensure_positive_amount(amount: u64) -> Result<(), PlatformWalletEr
 pub(crate) fn ensure_allowed_denomination(
     denomination: u64,
     platform_version: &PlatformVersion,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     if !is_allowed_identity_create_denomination(denomination, platform_version) {
         return Err(PlatformWalletError::ShieldedBuildError(format!(
             "denomination {denomination} is not a member of the allowed exit-denomination set \
@@ -876,7 +1141,7 @@ pub fn select_notes_for_denomination<'a>(
     min_actions: usize,
     num_keys: usize,
     platform_version: &PlatformVersion,
-) -> Result<(Vec<&'a ShieldedNote>, u64, u64), PlatformWalletError> {
+) -> WalletResult<(Vec<&'a ShieldedNote>, u64, u64)> {
     ensure_allowed_denomination(denomination, platform_version)?;
 
     let selected = select_notes(unspent, denomination, 0)?;
@@ -884,7 +1149,7 @@ pub fn select_notes_for_denomination<'a>(
     let num_actions = selected.len().max(min_actions);
     let predicted_fee = ShieldedFeeKind::IdentityCreate { num_keys }
         .compute(num_actions, platform_version)
-        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_build)?;
 
     if denomination <= predicted_fee {
         return Err(PlatformWalletError::ShieldedBuildError(format!(

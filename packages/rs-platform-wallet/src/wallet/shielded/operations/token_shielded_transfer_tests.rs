@@ -473,14 +473,22 @@ async fn should_preview_the_refusals_a_token_pool_spend_meets_on_its_notes() {
     let platform_version = PlatformVersion::latest();
     let kind = TokenPoolSpendKind::Unshield;
     let preview = |store| async move {
-        token_pool_spend_preview(store, subwallet(), token_id(), kind, 5, platform_version).await
+        token_pool_spend_preview(store, subwallet(), token_id(), 0, kind, 5, platform_version).await
     };
 
     let dir = tempfile::tempdir().unwrap();
     let store = store_with(&dir, &[credit_note(1, 0)], &[token_note(10, 0)]).await;
-    let err = token_pool_spend_preview(&store, subwallet(), token_id(), kind, 0, platform_version)
-        .await
-        .unwrap_err();
+    let err = token_pool_spend_preview(
+        &store,
+        subwallet(),
+        token_id(),
+        0,
+        kind,
+        0,
+        platform_version,
+    )
+    .await
+    .unwrap_err();
     assert_matches!(err, PlatformWalletError::ShieldedBuildError(_));
     let err = preview(&store).await.unwrap_err();
     assert_matches!(err, PlatformWalletError::ShieldedInsufficientBalance { .. });
@@ -524,7 +532,7 @@ async fn should_refuse_a_token_spend_preview_when_the_sdk_is_not_at_the_network_
     let kind = TokenPoolSpendKind::Unshield;
 
     let skewed = sdk_at(latest.protocol_version - 1);
-    let err = token_pool_spend_preview_for(&skewed, &store, subwallet(), token_id(), kind, 5)
+    let err = token_pool_spend_preview_for(&skewed, &store, subwallet(), token_id(), 0, kind, 5)
         .await
         .unwrap_err();
     assert_matches!(
@@ -534,10 +542,11 @@ async fn should_refuse_a_token_spend_preview_when_the_sdk_is_not_at_the_network_
                     && network_version == latest.protocol_version - 1);
 
     let agreeing = sdk_at(latest.protocol_version);
-    let preview = token_pool_spend_preview_for(&agreeing, &store, subwallet(), token_id(), kind, 5)
-        .await
-        .unwrap();
-    assert_eq!(preview.fee, kind.fee(2, 2, latest).unwrap());
+    let preview =
+        token_pool_spend_preview_for(&agreeing, &store, subwallet(), token_id(), 0, kind, 5)
+            .await
+            .unwrap();
+    assert_eq!(preview.fee, quoted_token_fee(kind, 5, latest));
     assert_nothing_held(&store, 1).await;
 }
 
@@ -555,7 +564,7 @@ async fn should_class_every_token_spend_preview_refusal_as_never_sent() {
         .unwrap();
     let kind = TokenPoolSpendKind::Unshield;
 
-    let zero = token_pool_spend_preview_for(&sdk, &store, subwallet(), token_id(), kind, 0)
+    let zero = token_pool_spend_preview_for(&sdk, &store, subwallet(), token_id(), 0, kind, 0)
         .await
         .unwrap_err();
     assert_matches!(
@@ -567,7 +576,7 @@ async fn should_class_every_token_spend_preview_refusal_as_never_sent() {
         crate::error::PaymentDelivery::NotSent
     );
 
-    let short = token_pool_spend_preview_for(&sdk, &store, subwallet(), token_id(), kind, 5)
+    let short = token_pool_spend_preview_for(&sdk, &store, subwallet(), token_id(), 0, kind, 5)
         .await
         .unwrap_err();
     assert_matches!(
@@ -600,6 +609,7 @@ async fn should_bound_a_token_unshield_amount_and_not_a_transfer() {
                 store,
                 subwallet(),
                 token_id(),
+                0,
                 kind,
                 amount,
                 platform_version,
@@ -648,10 +658,17 @@ async fn should_preview_the_fee_and_notes_the_spend_reserves() {
         TokenPoolSpendKind::ShieldedTransfer,
         TokenPoolSpendKind::Unshield,
     ] {
-        let preview =
-            token_pool_spend_preview(&store, subwallet(), token_id(), kind, 12, platform_version)
-                .await
-                .unwrap();
+        let preview = token_pool_spend_preview(
+            &store,
+            subwallet(),
+            token_id(),
+            0,
+            kind,
+            12,
+            platform_version,
+        )
+        .await
+        .unwrap();
         let (token_notes, token_reservation) = reserve_token_notes(
             &*store.read().await,
             subwallet(),
@@ -666,10 +683,7 @@ async fn should_preview_the_fee_and_notes_the_spend_reserves() {
             subwallet(),
             0,
             2,
-            ShieldedFeeKind::TokenPoolSpend {
-                kind,
-                token_actions,
-            },
+            token_spend_fee(kind, token_actions, 0, 12),
             kind.max_fee_notes(token_actions, platform_version).unwrap(),
             platform_version,
         )
@@ -700,17 +714,25 @@ async fn should_preview_a_token_pool_spend_without_reserving() {
         TokenPoolSpendKind::ShieldedTransfer,
         TokenPoolSpendKind::Unshield,
     ] {
-        let preview =
-            token_pool_spend_preview(&store, subwallet(), token_id(), kind, 12, platform_version)
-                .await
-                .unwrap();
+        let preview = token_pool_spend_preview(
+            &store,
+            subwallet(),
+            token_id(),
+            0,
+            kind,
+            12,
+            platform_version,
+        )
+        .await
+        .unwrap();
         assert_eq!((preview.token_notes, preview.fee_notes), (2, 1));
-        assert_eq!(preview.fee, kind.fee(2, 2, platform_version).unwrap());
+        assert_eq!(preview.fee, quoted_token_fee(kind, 12, platform_version));
     }
     let err = token_pool_spend_preview(
         &store,
         subwallet(),
         token_id(),
+        0,
         TokenPoolSpendKind::Unshield,
         14,
         platform_version,
@@ -722,4 +744,56 @@ async fn should_preview_a_token_pool_spend_without_reserving() {
         PlatformWalletError::TokenShieldedInsufficientBalance { .. }
     );
     assert_nothing_held(&store, 1).await;
+}
+
+fn quoted_token_fee(kind: TokenPoolSpendKind, amount: u64, pv: &PlatformVersion) -> u64 {
+    let spend = token_spend_fee(kind, 2, 0, amount).1.unwrap();
+    spend
+        .quote(
+            2,
+            kind.fee(2, 2, pv).unwrap(),
+            0.into(),
+            StateTransitionForm::Legacy,
+            pv,
+        )
+        .unwrap()
+        .fee
+}
+
+#[tokio::test]
+async fn should_preview_archive_spends_at_position_zero_with_exact_fee_notes() {
+    let pv = PlatformVersion::latest();
+    for kind in [
+        TokenPoolSpendKind::ShieldedTransfer,
+        TokenPoolSpendKind::Unshield,
+    ] {
+        let spend = match kind {
+            TokenPoolSpendKind::ShieldedTransfer => PoolSpend::TokenTransfer {
+                actions: 2,
+                position: 0,
+            },
+            TokenPoolSpendKind::Unshield => PoolSpend::TokenUnshield {
+                actions: 2,
+                position: 0,
+                amount: 5,
+            },
+        };
+        let fee = spend
+            .quote(
+                2,
+                kind.fee(2, 2, pv).unwrap(),
+                0.into(),
+                StateTransitionForm::Legacy,
+                pv,
+            )
+            .unwrap()
+            .fee;
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_with(&dir, &[credit_note(fee, 0)], &[token_note(10, 0)]).await;
+        let preview = token_pool_spend_preview(&store, subwallet(), token_id(), 0, kind, 5, pv)
+            .await
+            .unwrap();
+        assert_eq!((preview.fee, preview.fee_notes), (fee, 1));
+        assert_nothing_held(&store, 1).await;
+    }
 }

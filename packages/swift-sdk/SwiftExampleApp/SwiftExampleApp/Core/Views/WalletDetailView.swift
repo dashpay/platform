@@ -32,6 +32,8 @@ struct WalletDetailView: View {
     @State private var showWithdrawPlatformAddress = false
     /// Platform address balance change history (ADDR-10).
     @State private var showPlatformBalanceHistory = false
+    /// The wallet's own post-quantum Platform addresses (ADDR-13).
+    @State private var showPostQuantumAddresses = false
     @State private var showShieldFromAssetLock = false
     /// Devnet/testnet-only shielded pool seeding sheet (Seed Pool Notes).
     @State private var showSeedShieldedPool = false
@@ -98,6 +100,15 @@ struct WalletDetailView: View {
         return seen.count
     }
 
+    /// How many of the wallet's pending operations Rust lists as open;
+    /// `nil` when they could not be listed, which is not the same as none.
+    @State private var openPendingOperations: Int? = 0
+
+    private func readOpenPendingOperations() {
+        openPendingOperations = (try? walletManager.pendingOperations(walletId: wallet.walletId))?
+            .filter(\.isOpen).count
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             // Network indicator
@@ -122,6 +133,7 @@ struct WalletDetailView: View {
                 onTransferPlatform: { showTransferPlatformAddress = true },
                 onWithdrawPlatform: { showWithdrawPlatformAddress = true },
                 onPlatformBalanceHistory: { showPlatformBalanceHistory = true },
+                onPostQuantumAddresses: { showPostQuantumAddresses = true },
                 onFundShielded: { showShieldFromAssetLock = true }
             )
                 .padding()
@@ -263,6 +275,42 @@ struct WalletDetailView: View {
                 .padding(.horizontal)
                 .padding(.top, 8)
                 .accessibilityIdentifier("walletDetail.shieldedTokensLink")
+
+                // Pending Operations row: the operations Rust sent with an
+                // outcome it did not see, read from Rust (not SwiftData).
+                // The count is of the open ones.
+                NavigationLink(value: PendingOperationsRoute(walletId: wallet.walletId)) {
+                    HStack {
+                        Label("Pending Operations", systemImage: "clock.arrow.circlepath")
+                            .font(.subheadline)
+                        Spacer()
+                        if openPendingOperations != 0 {
+                            Text(openPendingOperations.map(String.init) ?? "?")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color(UIColor.secondarySystemBackground))
+                                .cornerRadius(8)
+                                .accessibilityIdentifier("walletDetail.pendingOperations.count")
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(.horizontal)
+                    .padding(.vertical, 12)
+                    .background(Color(UIColor.secondarySystemBackground))
+                    .cornerRadius(10)
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal)
+                .padding(.top, 8)
+                .accessibilityIdentifier("walletDetail.pendingOperations.link")
+                .onAppear { readOpenPendingOperations() }
+                .onChange(of: walletManager.lastResolvedPendingOperation) { _, _ in
+                    readOpenPendingOperations()
+                }
             }
 
             Divider()
@@ -314,6 +362,9 @@ struct WalletDetailView: View {
         }
         .sheet(isPresented: $showPlatformBalanceHistory) {
             PlatformAddressBalanceHistoryView(wallet: wallet)
+        }
+        .sheet(isPresented: $showPostQuantumAddresses) {
+            PostQuantumAddressesView(wallet: wallet)
         }
         .sheet(item: $resumingAssetLock) { lock in
             // Route by funding type. Both top-up types reach this sheet from
@@ -385,6 +436,30 @@ struct WalletInfoView: View {
     @State private var errorMessage: String?
     @State private var showError = false
     @State private var showDeleteConfirmation = false
+    /// How many of the wallet's pending operations Rust listed as open when
+    /// the user asked to delete it; the confirmation says what deleting
+    /// means for them. `nil` when they could not be listed.
+    @State private var openPendingOperationsAtDelete: Int? = 0
+
+    /// The Delete Wallet confirmation. With open pending operations it also
+    /// says that deleting only removes their records.
+    static func deleteWalletMessage(openPendingOperations: Int?) -> String {
+        let base = "Are you sure you want to delete this wallet? This action cannot be undone and you will lose access to all funds unless you have backed up your recovery phrase."
+        if openPendingOperations == 0 { return base }
+        let subject: String
+        switch openPendingOperations {
+        case nil:
+            // Not listed is not none: the warning stays.
+            subject = "This wallet's pending operations could not be read. Any whose outcome is not known"
+        case 1:
+            subject = "This wallet has 1 pending operation whose outcome is not known. It"
+        case let count?:
+            subject = "This wallet has \(count) pending operations whose outcome is not known. They"
+        }
+        return base + "\n\n" + subject + " may already have executed or may still execute. "
+            + "Deleting the wallet does not cancel anything: it only removes the records, and the "
+            + "wallet stops looking for the outcome."
+    }
     @State private var isDeleting = false
     @State private var mainnetAccountCount: Int? = nil
     @State private var testnetAccountCount: Int? = nil
@@ -636,6 +711,9 @@ struct WalletInfoView: View {
                 // Delete Wallet Section
                 Section {
                     Button(action: {
+                        openPendingOperationsAtDelete =
+                            (try? walletManager.pendingOperations(walletId: wallet.walletId))?
+                            .filter(\.isOpen).count
                         showDeleteConfirmation = true
                     }) {
                         HStack {
@@ -685,7 +763,7 @@ struct WalletInfoView: View {
                     }
                 }
             } message: {
-                Text("Are you sure you want to delete this wallet? This action cannot be undone and you will lose access to all funds unless you have backed up your recovery phrase.")
+                Text(Self.deleteWalletMessage(openPendingOperations: openPendingOperationsAtDelete))
             }
             .sheet(
                 isPresented: Binding(
@@ -1061,6 +1139,9 @@ struct BalanceCardView: View {
     /// Opens the Platform address balance change history sheet
     /// (`PlatformAddressBalanceHistoryView`, ADDR-10).
     var onPlatformBalanceHistory: (() -> Void)?
+    /// Opens the sheet of the wallet's own post-quantum Platform addresses
+    /// (`PostQuantumAddressesView`, ADDR-13).
+    var onPostQuantumAddresses: (() -> Void)?
     /// Same shape as `onFundPlatform`, for the Shielded Balance row.
     /// Opens the Core L1 → shielded-pool funding sheet
     /// (`ShieldedFundFromAssetLockView`, Type 18).
@@ -1081,6 +1162,7 @@ struct BalanceCardView: View {
         onTransferPlatform: (() -> Void)? = nil,
         onWithdrawPlatform: (() -> Void)? = nil,
         onPlatformBalanceHistory: (() -> Void)? = nil,
+        onPostQuantumAddresses: (() -> Void)? = nil,
         onFundShielded: (() -> Void)? = nil
     ) {
         self.wallet = wallet
@@ -1088,6 +1170,7 @@ struct BalanceCardView: View {
         self.onTransferPlatform = onTransferPlatform
         self.onWithdrawPlatform = onWithdrawPlatform
         self.onPlatformBalanceHistory = onPlatformBalanceHistory
+        self.onPostQuantumAddresses = onPostQuantumAddresses
         self.onFundShielded = onFundShielded
         let walletId = wallet.walletId
         let walletNetworkRaw = network.rawValue
@@ -1197,6 +1280,16 @@ struct BalanceCardView: View {
                 )
             )
         }
+        if let postQuantum = onPostQuantumAddresses {
+            items.append(
+                WalletBalanceRow.TrailingMenuItem(
+                    title: "Post-Quantum Addresses",
+                    systemImage: "lock.shield",
+                    accessibilityIdentifier: "balanceCard.platform.postQuantum",
+                    action: postQuantum
+                )
+            )
+        }
         return items
     }
 
@@ -1230,6 +1323,19 @@ struct BalanceCardView: View {
                     }
                     .accessibilityIdentifier("balanceCard.platform.history")
                 }
+                // A new wallet receives its first credits at one of these
+                // (ADDR-13). The card's balances leave them out, so it stays
+                // here with credits only at such an address, and says so.
+                if let postQuantum = onPostQuantumAddresses {
+                    Button(action: postQuantum) {
+                        Label("Post-Quantum Addresses", systemImage: "lock.shield")
+                            .font(.subheadline)
+                    }
+                    .accessibilityIdentifier("balanceCard.platform.postQuantum")
+                    Text("Credits at post-quantum addresses are not counted here.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
             } else {
                 // Core Balance row
                 WalletBalanceRow(
@@ -1244,8 +1350,9 @@ struct BalanceCardView: View {
                 // Platform Balance row — on the editable Wallet Detail
                 // surface this exposes a trailing menu with Top Up
                 // (Core→Platform), Transfer (Platform→Platform,
-                // ADDR-02), Withdraw (Platform→Core L1, ADDR-04) and
-                // Balance History (ADDR-10).
+                // ADDR-02), Withdraw (Platform→Core L1, ADDR-04),
+                // Balance History (ADDR-10) and Post-Quantum Addresses
+                // (ADDR-13).
                 // Read-only call sites pass `nil` for all three and the
                 // affordance disappears. A single Top Up closure with no
                 // transfer/withdraw still renders the legacy `+` button.

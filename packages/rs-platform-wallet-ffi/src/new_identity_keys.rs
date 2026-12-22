@@ -87,7 +87,8 @@ pub struct NewIdentityKeyFFI {
     pub key_id: u32,
     /// DPP `KeyType` discriminant: `0` for `ECDSA_SECP256K1` (the classical set), and for the
     /// post-quantum set `11` (`ML_DSA_65_ECDSA_P384`), `12` (`ML_DSA_44`) and `5`
-    /// (`ML_DSA_65`).
+    /// (`ML_DSA_65`), then `13` (`ML_KEM_768_ECDH_P384`) and `10` (`ECDSA_P384`) for the two
+    /// key exchange keys.
     pub key_type: u8,
     /// DPP `Purpose` discriminant.
     pub purpose: u8,
@@ -95,7 +96,8 @@ pub struct NewIdentityKeyFFI {
     pub security_level: u8,
     /// The key's data as the identity registers it, `public_key_len` bytes: a 33 byte compressed
     /// secp256k1 key, a 2,001 byte `ML_DSA_65_ECDSA_P384` key, a 1,312 byte `ML_DSA_44` key, a
-    /// 1,952 byte `ML_DSA_65` key.
+    /// 1,952 byte `ML_DSA_65` key, a 1,233 byte `ML_KEM_768_ECDH_P384` key, a 49 byte
+    /// `ECDSA_P384` key.
     pub public_key: *mut u8,
     /// Length of `public_key`.
     pub public_key_len: usize,
@@ -111,7 +113,7 @@ pub struct NewIdentityKeyFFI {
     /// (`KeyType::private_key_size`): a 32 byte secp256k1 scalar, the 32 byte seed of an
     /// `ML_DSA_65` or `ML_DSA_44` key pair, the 80 byte seed and scalar of an
     /// `ML_DSA_65_ECDSA_P384` key, the 112 byte ML-KEM seed and P-384 scalar of an
-    /// `ML_KEM_768_ECDH_P384` key. Null on the rows of
+    /// `ML_KEM_768_ECDH_P384` key, the 48 byte scalar of an `ECDSA_P384` key. Null on the rows of
     /// [`platform_wallet_derive_and_persist_new_identity_keys`], which gives each private key to
     /// the persister instead. Wiped by [`platform_wallet_new_identity_keys_free`].
     pub private_key: *mut u8,
@@ -324,7 +326,7 @@ fn catch_key_query_panic(
 
 /// The identity wallet behind `wallet_handle` and the wallet's id, refused as `NotFound` for an
 /// unknown handle.
-fn identity_wallet_of(
+pub(crate) fn identity_wallet_of(
     wallet_handle: Handle,
 ) -> Result<([u8; 32], IdentityWallet), PlatformWalletFFIResult> {
     PLATFORM_WALLET_STORAGE
@@ -725,8 +727,8 @@ unsafe fn platform_wallet_new_identity_takes_classical_dashpay_keys_unguarded(
 /// The keys the identity `identity_id` (32 bytes) of the wallet behind `wallet_handle` lacks
 /// for key exchanges (protocol version 16), for the host to add with one identity update: the
 /// key an exchange is written to (an `ML_KEM_768_ECDH_P384` DECRYPTION key of MEDIUM level) and
-/// the key that signs the exchanges it writes (an `ML_DSA_65_ECDSA_P384` AUTHENTICATION key of
-/// HIGH level), each bound to the key exchange contract's `keyExchange` type, whichever it
+/// the key that signs the exchanges it writes (an `ECDSA_P384` AUTHENTICATION key of
+/// MEDIUM level), each bound to the key exchange contract's `keyExchange` type, whichever it
 /// lacks. A new identity registers both at creation
 /// ([`platform_wallet_derive_and_persist_new_identity_keys`]); this is for an identity created
 /// before.
@@ -870,7 +872,7 @@ unsafe fn key_exchange_keys_of_wallet(
 /// [`platform_wallet_new_identity_keys`] is for a new identity's keys (the Android host): the
 /// keys the identity `identity_id` (32 bytes) lacks for key exchanges, decided and derived by
 /// the wallet the same way, each row carrying its private key (`private_key_len` bytes: 112 for
-/// the `ML_KEM_768_ECDH_P384` key, 80 for the `ML_DSA_65_ECDSA_P384` key), copied out of the
+/// the `ML_KEM_768_ECDH_P384` key, 48 for the `ECDSA_P384` key), copied out of the
 /// wallet's key, which is wiped once its row is built. No persister is called. The wallet is
 /// checked once more before the rows are handed over: a wallet removed or re-created meanwhile
 /// gets no rows (`NotFound`). Where no key is needed `out_keys` is left empty and the resolver
@@ -1352,8 +1354,8 @@ mod tests {
         ));
         sdk_roles.push((
             Purpose::AUTHENTICATION as u8,
-            SecurityLevel::HIGH as u8,
-            KeyType::ML_DSA_65_ECDSA_P384 as u8,
+            SecurityLevel::MEDIUM as u8,
+            KeyType::ECDSA_P384 as u8,
         ));
         assert_eq!(roles, sdk_roles);
 
@@ -1940,7 +1942,7 @@ mod tests {
                 }
                 assert_eq!(returned[0].0.key_id, KEYS, "the key id after the highest");
                 assert_eq!(returned[0].0.key_type, KeyType::ML_KEM_768_ECDH_P384 as u8);
-                assert_eq!(returned[1].0.key_type, KeyType::ML_DSA_65_ECDSA_P384 as u8);
+                assert_eq!(returned[1].0.key_type, KeyType::ECDSA_P384 as u8);
             } else {
                 assert!(out.items.is_null());
                 assert_eq!(out.count, 0);
@@ -2017,7 +2019,7 @@ mod tests {
                         .iter()
                         .map(|(_, _, _, private_key)| private_key.len())
                         .collect::<Vec<_>>(),
-                    vec![112, 80]
+                    vec![112, 48]
                 );
             } else {
                 assert!(out.items.is_null());

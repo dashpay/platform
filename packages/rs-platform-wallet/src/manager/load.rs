@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::changeset::{
-    AccountAddressPoolEntry, ClientStartState, ClientWalletStartState, PersistenceCapabilities,
-    PlatformWalletPersistence,
+    funding_txids, history_accounting, AccountAddressPoolEntry, ClientStartState,
+    ClientWalletStartState, PersistenceCapabilities, PlatformWalletPersistence, UnaccountedHistory,
 };
 use crate::error::PlatformWalletError;
 use crate::wallet::address_pool_restore::{restore_address_rows, GapRows};
@@ -97,8 +97,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 
         self.load_tracked_masternodes_from_persistence();
 
-        let persister_dyn: Arc<dyn PlatformWalletPersistence> = Arc::clone(&self.persister) as _;
-
         // Track every wallet successfully inserted into
         // `wallet_manager` and `self.wallets` during this call so the
         // batch is transactional: if any later iteration fails (id
@@ -122,6 +120,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             Vec::new();
         let mut load_error: Option<PlatformWalletError> = None;
         let mut load_locks_by_wallet: BTreeMap<WalletId, Vec<OutPoint>> = BTreeMap::new();
+        // Wallets this load found already registered and skipped. Their
+        // accounting backfill still runs below: one that did not complete at
+        // an earlier load is retried by this one.
+        let mut already_registered: Vec<WalletId> = Vec::new();
 
         let mut pending: std::collections::VecDeque<(WalletId, ClientWalletStartState, bool)> =
             wallets
@@ -194,10 +196,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 core_balance.locked(),
             );
             let mut platform_info = PlatformWalletInfo {
-                observed_input_conflicts: Default::default(),
-                finalized_spends: Default::default(),
-                core_wallet: wallet_info,
-                generation: Arc::clone(&generation),
                 identity_manager: {
                     if !self
                         .persister
@@ -218,11 +216,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     identity_manager
                 },
                 tracked_asset_locks,
-                dpns_name_states: std::collections::BTreeMap::new(),
                 dashpay_backfill,
-                rewind_barrier: Default::default(),
-                tracked_collaterals: Default::default(),
                 funding_issuance_floors,
+                ..PlatformWalletInfo::from_core(wallet_info, Arc::clone(&generation))
             };
             let mut load_locks = replay_locks;
             load_locks.extend(platform_info.lock_known_masternode_collaterals(
@@ -290,6 +286,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     .get_wallet(&wallet_id)
                     .is_some()
                 {
+                    already_registered.push(wallet_id);
                     continue 'load;
                 }
                 if !reread && durable_cursors.contains_key(&wallet_id) {
@@ -363,9 +360,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
             inserted_in_manager.push(wallet_id);
 
-            let broadcaster = Arc::new(crate::broadcaster::SpvBroadcaster::new(Arc::clone(
-                &self.spv_manager,
-            )));
+            let platform_wallet = self.wallet_session(wallet_id, Arc::clone(&generation));
 
             // Replay accounting before returning sends to SPV's rebroadcast timer, or another
             // transaction could spend the same inputs. Registration is idempotent per txid. Do
@@ -373,23 +368,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             if !unconfirmed_outgoing_txs.is_empty() {
                 pending_resends.push((
                     wallet_id,
-                    Arc::clone(&generation),
-                    Arc::clone(&broadcaster),
+                    generation,
+                    Arc::clone(&platform_wallet.core().broadcaster),
                     unconfirmed_outgoing_txs,
                 ));
             }
-
-            let platform_wallet = PlatformWallet::new(
-                Arc::clone(&self.sdk),
-                wallet_id,
-                Arc::clone(&self.wallet_manager),
-                generation,
-                Arc::clone(&self.lock_notify),
-                Arc::clone(&persister_dyn),
-                broadcaster,
-                Arc::clone(&self.sync_fault),
-                Arc::clone(&self.durable_cursors),
-            );
 
             if let Some(persisted) = platform_addresses.remove(&wallet_id) {
                 if let Err(e) = platform_wallet
@@ -494,10 +477,27 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 
         persist_outpoint_locks(&*self.persister, load_locks_by_wallet);
 
+        // The wallets are published: look for the outcome of the operations an earlier process
+        // sent and did not see the result of.
+        self.resume_pending_operations();
+
         #[cfg(feature = "shielded")]
         if let Some(coordinator) = self.shielded_coordinator().await {
             self.restore_private_payments_without_waiting(&coordinator, true)
                 .await;
+        }
+
+        // Past the rollback point. Accounting is display-only, so a failure
+        // here is logged and never fails the load. Every wallet this load saw
+        // is offered the backfill, so an unfinished one is retried at the
+        // next load; a finished one costs the host one marker read.
+        let seen: std::collections::BTreeSet<WalletId> = inserted_in_wallets
+            .iter()
+            .map(|(wallet_id, _)| *wallet_id)
+            .chain(already_registered)
+            .collect();
+        for wallet_id in seen {
+            self.backfill_history_accounting(wallet_id).await;
         }
 
         for (wallet_id, generation, broadcaster, txs) in pending_resends {
@@ -558,6 +558,107 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         }
 
         Ok(())
+    }
+
+    /// Backfill per-wallet accounting for the stored transactions the
+    /// persister holds without one (see
+    /// [`PlatformWalletPersistence::load_core_history_for_accounting`]).
+    /// Nothing is written unless every step succeeds, so a failed backfill
+    /// simply runs again at the next load. A transaction whose wallet-signed
+    /// input cannot be resolved yet, or whose stored body does not decode,
+    /// gets no row and keeps the backfill open (no completion marker), so
+    /// the next load retries it.
+    async fn backfill_history_accounting(&self, wallet_id: WalletId) {
+        let persister = Arc::clone(&self.persister);
+        let (unaccounted, undecodable) =
+            match run_blocking_load(move || persister.load_core_history_for_accounting(wallet_id))
+                .await
+            {
+                Ok(Some(UnaccountedHistory {
+                    transactions,
+                    undecodable,
+                })) => (transactions, undecodable),
+                Ok(None) => return,
+                Err(e) => {
+                    tracing::warn!(
+                        wallet_id = %hex::encode(wallet_id),
+                        error = ?e,
+                        "load: reading stored history for the accounting backfill failed"
+                    );
+                    return;
+                }
+            };
+        let needed = {
+            let wm = self.wallet_manager.read().await;
+            let Some(info) = wm.get_wallet_info(&wallet_id) else {
+                return;
+            };
+            funding_txids(&info.core_wallet, &unaccounted)
+        };
+        // Fetched without the manager lock held: each lookup calls the host.
+        // A stored funding transaction the host cannot hand over fails the
+        // round: read as missing, a wallet input could pass for a foreign one.
+        let persister = Arc::clone(&self.persister);
+        let funding = match run_blocking_load(move || {
+            let mut funding = Vec::new();
+            for txid in &needed {
+                if let Some(transaction) = persister.get_core_transaction(wallet_id, txid)? {
+                    funding.push(transaction);
+                }
+            }
+            Ok(funding)
+        })
+        .await
+        {
+            Ok(funding) => funding,
+            Err(e) => {
+                tracing::warn!(
+                    wallet_id = %hex::encode(wallet_id),
+                    error = ?e,
+                    "load: reading funding transactions for the accounting backfill failed"
+                );
+                return;
+            }
+        };
+        let accounted = {
+            let wm = self.wallet_manager.read().await;
+            let Some(info) = wm.get_wallet_info(&wallet_id) else {
+                return;
+            };
+            history_accounting(&info.core_wallet, &unaccounted, &funding)
+        };
+        if !accounted.is_complete() {
+            tracing::info!(
+                wallet_id = %hex::encode(wallet_id),
+                unresolved = accounted.unresolved.len(),
+                "load: some stored transactions spend wallet coins whose funding \
+                 transaction is unavailable; leaving them unaccounted for the next load"
+            );
+        }
+        if undecodable > 0 {
+            tracing::info!(
+                wallet_id = %hex::encode(wallet_id),
+                undecodable,
+                "load: some stored transactions have no readable body yet; \
+                 leaving them unaccounted for the next load"
+            );
+        }
+        let complete = accounted.is_complete() && undecodable == 0;
+        let rows = accounted.rows;
+        let persister = Arc::clone(&self.persister);
+        let count = rows.len();
+        if let Err(e) = run_blocking_load(move || {
+            persister.store_history_accounting(wallet_id, &rows, complete)
+        })
+        .await
+        {
+            tracing::warn!(
+                wallet_id = %hex::encode(wallet_id),
+                rows = count,
+                error = ?e,
+                "load: persisting backfilled transaction accounting failed"
+            );
+        }
     }
 }
 

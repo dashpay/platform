@@ -21,11 +21,20 @@ use crate::version::system_limits::SystemLimits;
 /// * Post-quantum platform addresses: a `P2pqsh` address is the hash of a set of at most 16
 ///   keys (`max_p2pqsh_keys`, `None` before). A witness that spends from one lists every key
 ///   of its set, and one listing more is refused as a witness that does not verify.
+/// * Temporary classical keys: an ECDSA_SECP256K1 or ECDSA_P384 key that may be added only
+///   because it has an expiry lasts at most 14 days from the block that adds it or moves its
+///   expiry later (`max_temporary_classical_key_lifetime_ms`, `None` before), and carries a
+///   total budget of at most 10 Dash (`max_temporary_classical_key_budget`, `None` before).
+///   Before protocol version 16 any expiry after the block time is accepted and a budget is
+///   optional.
 /// * Withdrawals: one withdrawal pays out at most 4000 Dash (`max_withdrawal_amount`, 500 Dash
 ///   before), on the identity, the address and the shielded path alike. Protocol version 16
 ///   applies the limit after the Core fee (`max_withdrawal_amount_with_core_fee` `Some(0)`),
 ///   so a withdrawal of 4000 Dash plus that fee pays out exactly 4000 Dash, the collateral of
 ///   an evonode; up to protocol version 15 it limits the amount before the fee.
+/// * Withdrawal destination: an identity withdrawing without an output script may hold
+///   up to 256 TRANSFER keys (`max_transfer_keys_read_for_withdrawal`, `None` before).
+///   The lookup reads one extra key to detect and refuse identities above the limit.
 /// * Pooling: the Core-anchored limit admits a withdrawal larger than
 ///   `core_credit_pool_unlock_limit_percent` (15) of Core's credit pool, and than
 ///   `core_credit_pool_unlock_limit_floor` (1500 Dash, which may not rise above Core's 2000),
@@ -54,18 +63,31 @@ use crate::version::system_limits::SystemLimits;
 ///   `None` before), which bounds what admitting a contract builds: about 30 bytes of a
 ///   contract declare a type of 256 buckets, so the size of a contract alone would let one
 ///   carry over 500,000 stores.
+/// * Private document targets: one `PrivateDocumentCreateFromShieldedPool` of version 1 may
+///   append to up to 4 stores (`max_private_document_targets_per_transition`, `None` before),
+///   each a bucket of a private type of a contract, under one bundle. Entries that belong
+///   together, such as a key exchange and the first document keyed by it, then pay for one
+///   proof and one bundle and land in one block. A node reads a contract and a store for each
+///   target before the transition is paid for, which is why the number is small, and the
+///   entries of all targets together stay within
+///   `max_private_document_entries_per_transition` (16).
 /// * Merged batch proof keys (`max_batch_proof_keys`, zero before): 46 covers 16 nullifiers,
 ///   two signer branches for that bundle, nine more grouped items of three keys each and
 ///   the batch signer's balance. The item cap remains one.
 /// * Merged batch proof bytes (`max_batch_proof_bytes`, zero before): 16 MiB leaves space
 ///   for the wait response envelope within DAPI's 32 MiB message limit.
+/// * Paid batch rewinds (`max_paid_rewinds_per_block`, `None` before) are limited to four
+///   per block. The limit stays unused while multi-item execution is disabled.
 pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
+    max_transfer_keys_read_for_withdrawal: Some(256), // changed: bound the TRANSFER keys considered for a withdrawal without an output script
     max_state_transition_size: 65_535, // changed: the largest length a 16-bit number holds, where every earlier version takes 20,480
     max_witness_size: None,
     max_contract_state_transition_size: 112_000,
     max_expanded_definitions_size: Some(262_144), // changed: a contract's document types expand to at most 256 KiB, every reference to a definition written out
     max_elected_moderated_field_value_size: Some(64_000), // changed: a value of a document an elected team may delete takes up to 64,000 bytes
     max_p2pqsh_keys: Some(16), // changed: a P2pqsh address is the hash of at most 16 keys
+    max_temporary_classical_key_lifetime_ms: Some(14 * 24 * 60 * 60 * 1000), // changed: a temporary classical key lasts at most 14 days from the block that sets its expiry
+    max_temporary_classical_key_budget: Some(1_000_000_000_000), // changed: a temporary classical key carries a total budget of at most 10 Dash
     max_batch_proof_keys: 46,
     max_batch_proof_bytes: 16 * 1024 * 1024,
     max_withdrawal_amount: 400_000_000_000_000, // changed: 4000 Dash (500 Dash before)
@@ -74,5 +96,8 @@ pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
     max_private_document_entry_size: Some(16_384), // changed: a private document type's entries take at most 16,384 bytes, four times protocol version 15's 4096
     max_private_document_buckets: Some(256), // changed: a private document type holds its entries in up to 256 buckets
     max_private_document_stores_per_contract: Some(1024), // changed: the private types of one contract hold at most 1024 stores together
+    max_private_document_targets_per_transition: Some(4), // changed: one private document create appends to up to 4 stores, of one contract or of several
+    max_transitions_in_documents_batch: 1,
+    max_paid_rewinds_per_block: Some(4),
     ..SYSTEM_LIMITS_V5
 };

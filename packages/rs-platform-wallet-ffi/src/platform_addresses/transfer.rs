@@ -69,6 +69,7 @@ pub unsafe extern "C" fn platform_address_wallet_transfer(
         fee_strategy_count,
         signer_address_handle,
         None,
+        None,
         out_changeset,
     )
 }
@@ -131,6 +132,7 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed(
         fee_strategy,
         fee_strategy_count,
         signer_address_handle,
+        None,
         None,
         out_changeset,
     )
@@ -254,6 +256,7 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed_with_mnemonic_re
                 fee_strategy_count,
                 signer_address_handle,
                 Some(mnemonic_resolver_handle),
+                None,
                 out_changeset,
             )
         },
@@ -262,19 +265,21 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed_with_mnemonic_re
 
 /// What a host does after a transfer panicked: the panic may have come after
 /// the broadcast.
-const TRANSFER_PANIC_GUIDANCE: &str = "The transfer may have been sent. Do not retry it: sync \
+pub(super) const TRANSFER_PANIC_GUIDANCE: &str =
+    "The transfer may have been sent. Do not retry it: sync \
      the platform addresses and check their balances first.";
 
 /// Body of the transfer exports; `decode_inputs` and `decode_outputs` marshal
 /// the export's inputs and outputs into what the wallet takes. With a
 /// `mnemonic_resolver_handle` the transfer also signs for the `P2pqkh`
-/// addresses the wallet holds.
+/// addresses the wallet holds, and with `max_fee_credits` it is refused
+/// before anything is signed when it would keep more than that for its fee.
 ///
 /// # Safety
 /// As [`platform_address_wallet_transfer`], and a `mnemonic_resolver_handle`
 /// as on [`platform_address_wallet_transfer_typed_with_mnemonic_resolver`].
 #[allow(clippy::too_many_arguments)]
-unsafe fn transfer(
+pub(super) unsafe fn transfer(
     handle: Handle,
     account_index: u32,
     decode_inputs: impl FnOnce() -> Result<InputSelection, PlatformWalletFFIResult>,
@@ -283,6 +288,7 @@ unsafe fn transfer(
     fee_strategy_count: usize,
     signer_address_handle: *mut SignerHandle,
     mnemonic_resolver_handle: Option<*mut MnemonicResolverHandle>,
+    max_fee_credits: Option<Credits>,
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_changeset);
@@ -346,22 +352,24 @@ unsafe fn transfer(
         let address_signer: &VTableSigner = unsafe { &*(signer_addr as *const VTableSigner) };
         if signs_for_p2pqkh {
             return wallet
-                .transfer_with_p2pqkh_seed(
+                .transfer_with_p2pqkh_seed_within_fee_limit(
                     account_index,
                     input_selection,
                     output_map,
                     fee,
+                    max_fee_credits,
                     seed,
                     address_signer,
                 )
                 .await;
         }
         wallet
-            .transfer(
+            .transfer_within_fee_limit(
                 account_index,
                 input_selection,
                 output_map,
                 fee,
+                max_fee_credits,
                 None, // platform_version -> wallet SDK version
                 address_signer,
             )
@@ -375,25 +383,14 @@ unsafe fn transfer(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::persistence::FFIPersister;
     use crate::runtime::runtime;
-    use crate::test_fixtures::{mock_manager_over, noop_persister, p2pqkh_storing_persister};
-    use dash_sdk::query_types::{AddressInfo, AddressInfos};
+    use crate::test_fixtures::{
+        expect_balances, message, mock_sdk, noop_persister, p2pqkh_storing_persister, wallet_over,
+        CountingResolver, HostSigner,
+    };
     use dpp::version::PlatformVersion;
-    use platform_wallet::seed_for_mnemonic;
     use platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC;
     use platform_wallet::wallet::platform_addresses::PlatformAddressWallet;
-    use std::collections::BTreeSet;
-    use std::ffi::{c_char, c_void, CStr};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Mutex;
-
-    fn message(result: &PlatformWalletFFIResult) -> String {
-        assert!(!result.message.is_null(), "a failure carries a message");
-        unsafe { CStr::from_ptr(result.message) }
-            .to_string_lossy()
-            .into_owned()
-    }
 
     /// A platform-address wallet handle over a mock SDK whose account holds
     /// no credits, and the call `transfer_typed` makes with `outputs`.
@@ -547,171 +544,7 @@ mod tests {
         }
     }
 
-    /// A wallet of the test mnemonic over `sdk`, on a host that stores its
-    /// `P2pqkh` addresses or on one that does not.
-    fn wallet_over(sdk: dash_sdk::Sdk, persister: FFIPersister) -> PlatformAddressWallet {
-        let manager = mock_manager_over(sdk, persister);
-        let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").expect("the seed");
-        runtime()
-            .block_on(manager.create_wallet_from_seed_bytes(
-                dashcore::Network::Testnet,
-                &seed,
-                key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
-                Some(0),
-            ))
-            .expect("create wallet")
-            .platform()
-            .clone()
-    }
-
-    fn mock_sdk() -> dash_sdk::Sdk {
-        dash_sdk::SdkBuilder::new_mock()
-            .with_network(dashcore::Network::Testnet)
-            .build()
-            .expect("mock sdk")
-    }
-
     const FUNDED: Credits = 50_000_000_000;
-
-    /// `sdk` answers a request for exactly the addresses in `balances` with
-    /// the balance of each.
-    fn expect_balances(sdk: &dash_sdk::Sdk, balances: &[(PlatformAddress, Credits)]) {
-        let answer: AddressInfos = balances
-            .iter()
-            .map(|(address, balance)| {
-                let info = AddressInfo {
-                    address: *address,
-                    nonce: 4,
-                    balance: *balance,
-                };
-                (*address, Some(info))
-            })
-            .collect();
-        let mut sdk = sdk.clone();
-        runtime().block_on(async {
-            sdk.mock()
-                .expect_fetch_many::<PlatformAddress, AddressInfo, _, AddressInfos>(
-                    balances
-                        .iter()
-                        .map(|(address, _)| *address)
-                        .collect::<BTreeSet<_>>(),
-                    Some(answer),
-                )
-                .await
-                .expect("the expectation is taken");
-        });
-    }
-
-    /// A host signer that records what it is asked to sign for, answers every
-    /// request with 65 bytes, and says it holds no key: a transfer whose
-    /// inputs the wallet chooses then leaves the `P2pkh` addresses out.
-    #[derive(Default)]
-    struct HostSigner {
-        asked: Mutex<Vec<Vec<u8>>>,
-    }
-
-    impl HostSigner {
-        fn handle(&self) -> *mut SignerHandle {
-            unsafe extern "C" fn sign(
-                signer: *const c_void,
-                pubkey: *const u8,
-                pubkey_len: usize,
-                _key_type: u8,
-                _data: *const u8,
-                _data_len: usize,
-                completion_ctx: *mut c_void,
-                completion: rs_sdk_ffi::SignCompletionCallback,
-            ) {
-                let asked = std::slice::from_raw_parts(pubkey, pubkey_len).to_vec();
-                (*(signer as *const HostSigner))
-                    .asked
-                    .lock()
-                    .expect("not poisoned")
-                    .push(asked);
-                let signature = [7u8; 65];
-                completion(
-                    completion_ctx,
-                    signature.as_ptr(),
-                    signature.len(),
-                    0,
-                    std::ptr::null(),
-                );
-            }
-            unsafe extern "C" fn can_sign(
-                _signer: *const c_void,
-                _pubkey: *const u8,
-                _pubkey_len: usize,
-                _key_type: u8,
-            ) -> bool {
-                false
-            }
-            unsafe {
-                rs_sdk_ffi::dash_sdk_signer_create_with_ctx(
-                    self as *const Self as *mut c_void,
-                    sign,
-                    can_sign,
-                    None,
-                )
-            }
-        }
-
-        fn asked(&self) -> Vec<Vec<u8>> {
-            self.asked.lock().expect("not poisoned").clone()
-        }
-    }
-
-    /// A resolver that counts its calls and answers with `phrase`, or with
-    /// `NOT_FOUND` when there is none.
-    struct CountingResolver {
-        asked: AtomicUsize,
-        phrase: Option<&'static str>,
-    }
-
-    impl CountingResolver {
-        fn new(phrase: Option<&'static str>) -> Self {
-            Self {
-                asked: AtomicUsize::new(0),
-                phrase,
-            }
-        }
-
-        fn handle(&self) -> *mut MnemonicResolverHandle {
-            unsafe extern "C" fn resolve(
-                ctx: *const c_void,
-                _wallet_id_bytes: *const u8,
-                out_buf: *mut c_char,
-                out_capacity: usize,
-                out_len: *mut usize,
-            ) -> i32 {
-                let resolver = &*(ctx as *const CountingResolver);
-                resolver.asked.fetch_add(1, Ordering::SeqCst);
-                let Some(phrase) = resolver.phrase else {
-                    return rs_sdk_ffi::mnemonic_resolver_result::NOT_FOUND;
-                };
-                assert!(phrase.len() < out_capacity);
-                std::ptr::copy_nonoverlapping(
-                    phrase.as_ptr() as *const c_char,
-                    out_buf,
-                    phrase.len(),
-                );
-                *out_buf.add(phrase.len()) = 0;
-                *out_len = phrase.len();
-                rs_sdk_ffi::mnemonic_resolver_result::SUCCESS
-            }
-            unsafe extern "C" fn destroy(_ctx: *mut c_void) {}
-            unsafe {
-                rs_sdk_ffi::dash_sdk_mnemonic_resolver_create(
-                    self as *const Self as *mut c_void,
-                    resolve,
-                    destroy,
-                )
-            }
-        }
-
-        fn asked(&self) -> usize {
-            self.asked.load(Ordering::SeqCst)
-        }
-    }
 
     /// The call with the mnemonic resolver: `inputs` each give the credits of
     /// one output, or the wallet chooses them when `inputs` is `None`.

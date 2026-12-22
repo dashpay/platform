@@ -4,6 +4,7 @@
 //! **platform-node** keys ([`AccountType::ProviderPlatformKeys`], FFI
 //! tag 11).
 
+use crate::WalletResult;
 use dashcore::bls_sig_utils::BlsScheme;
 use dashcore::eddsa::{EddsaPkBytes, EddsaPkHash, EddsaSecretKey};
 use key_wallet::account::derivation::AccountDerivation;
@@ -53,7 +54,7 @@ pub fn derive_platform_node_public_keys(
     wallet: &key_wallet::wallet::Wallet,
     network: key_wallet::Network,
     count: u32,
-) -> Result<Vec<ProviderPlatformNodePubKey>, PlatformWalletError> {
+) -> WalletResult<Vec<ProviderPlatformNodePubKey>> {
     let account_type = AccountType::ProviderPlatformKeys;
 
     if wallet
@@ -267,7 +268,7 @@ fn checked_operator_private_bytes_at(
     network: key_wallet::Network,
     index: u32,
     include_private: bool,
-) -> Result<Option<Zeroizing<Vec<u8>>>, PlatformWalletError> {
+) -> WalletResult<Option<Zeroizing<Vec<u8>>>> {
     let secret = ChildIndex::new(index)
         .map_err(key_wallet::Error::Bip32)
         .and_then(|child| BLSAccount::operator_private_key_at(seed, network, child))
@@ -293,24 +294,18 @@ fn checked_operator_private_bytes_at(
 }
 
 impl PlatformWallet {
-    /// One past the highest operator-key index the wallet's managed
-    /// provider pool tracks: its `highest_generated` watermark plus one,
-    /// floored at [`PROVIDER_KEY_WINDOW`] — the exact window the
-    /// derive-and-compare ownership scan
-    /// (`provider_masternode_txs_blocking`) covers. A rotation must select
-    /// inside it: a beyond-window index derives a perfectly valid key that
-    /// the wallet's ownership lookup could never attribute back to this
-    /// wallet afterwards.
+    /// One past the highest operator-key index the wallet's managed provider pool tracks: its
+    /// `highest_generated` watermark plus one, floored at [`PROVIDER_KEY_WINDOW`] — the exact
+    /// window the derive-and-compare ownership scan (`provider_masternode_txs_blocking`) covers. A
+    /// rotation must select inside it: a beyond-window index derives a perfectly valid key that the
+    /// wallet's ownership lookup could never attribute back to this wallet afterwards.
     ///
     /// Blocking (wallet-manager `blocking_read` — never call from an async
     /// runtime worker); errors when the wallet was concurrently removed.
-    pub fn provider_operator_tracked_window(&self) -> Result<u32, PlatformWalletError> {
+    pub fn provider_operator_tracked_window(&self) -> WalletResult<u32> {
         use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 
-        let wm = self.wallet_manager().blocking_read();
-        let info = wm
-            .get_wallet_info(&self.wallet_id())
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id())))?;
+        let info = self.ledger().blocking_read()?;
         Ok(info
             .core_wallet
             .accounts
@@ -328,24 +323,19 @@ impl PlatformWallet {
             .max(PROVIDER_KEY_WINDOW))
     }
 
-    /// One past the highest voting-key index the wallet's managed
-    /// provider-voting address pool holds an entry for. Unlike operator
-    /// keys — whose ownership is resolved by a derive-and-compare scan
-    /// over a floored window — voting ownership joins against the pool's
-    /// ACTUAL persisted entries (key-wallet's
-    /// `check_provider_voting_key_in_transaction_for_match` walks the
-    /// pool's address index, and hosts join their persisted address
-    /// rows), so a rotation must select an index the pool registered.
+    /// One past the highest voting-key index the wallet's managed provider-voting address pool
+    /// holds an entry for. Unlike operator keys — whose ownership is resolved by a
+    /// derive-and-compare scan over a floored window — voting ownership joins against the pool's
+    /// ACTUAL persisted entries (key-wallet's `check_provider_voting_key_in_transaction_for_match`
+    /// walks the pool's address index, and hosts join their persisted address rows), so a rotation
+    /// must select an index the pool registered.
     ///
     /// Blocking (wallet-manager `blocking_read` — never call from an async
     /// runtime worker); errors when the wallet was concurrently removed.
-    pub fn provider_voting_tracked_window(&self) -> Result<u32, PlatformWalletError> {
+    pub fn provider_voting_tracked_window(&self) -> WalletResult<u32> {
         use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 
-        let wm = self.wallet_manager().blocking_read();
-        let info = wm
-            .get_wallet_info(&self.wallet_id())
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id())))?;
+        let info = self.ledger().blocking_read()?;
         Ok(info
             .core_wallet
             .accounts
@@ -399,7 +389,7 @@ impl PlatformWallet {
         index: u32,
         resolved_seed: Option<&[u8]>,
         include_private: bool,
-    ) -> Result<ProviderDerivedKey, PlatformWalletError> {
+    ) -> WalletResult<ProviderDerivedKey> {
         let network = self.network();
         let account_type = kind.account_type();
 

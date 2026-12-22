@@ -23,6 +23,8 @@ use dpp::bincode::error::DecodeError;
 use dpp::dashcore::Network;
 use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 use dpp::prelude::IdentityNonce;
+#[cfg(feature = "mocks")]
+use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use drive::grovedb::operations::proof::GroveDBProof;
@@ -208,6 +210,7 @@ const DEFAULT_REQUEST_SETTINGS: RequestSettings = RequestSettings {
     ban_busy_address: None,
     connect_timeout: None,
     max_decoding_message_size: None,
+    outside_active_set: None,
 };
 
 /// Build the default DAPI bootstrap address list for `network` from
@@ -340,7 +343,7 @@ pub struct Sdk {
     proofs: bool,
 
     /// Nonce cache managed exclusively by the SDK.
-    nonce_cache: Arc<NonceCache>,
+    pub(crate) nonce_cache: Arc<NonceCache>,
 
     /// Where the emergency switches stood when this SDK last read them, which it does itself
     /// when a node refuses a state transition by the switch of a key type. Shared between
@@ -808,8 +811,19 @@ impl Sdk {
         Ok(())
     }
 
+    /// The height of the latest block among the responses this SDK, or a clone of it, has
+    /// accepted as fresh: the mark a later response is held to, within the height tolerance.
+    /// 0 before the first response, or the trusted initial height the SDK was built with. An
+    /// SDK built without a height tolerance holds responses to no mark and does not move it.
+    ///
+    /// For a caller that must act on evidence no older than anything it has read: a read
+    /// proved at a block below this one is older than another answer this SDK already took.
+    pub fn last_seen_height(&self) -> u64 {
+        self.metadata_last_seen_height.load(Ordering::Acquire)
+    }
+
     /// The SDK's height and clock anchors now, for a response that has just arrived.
-    fn metadata_arrival(&self) -> MetadataArrival {
+    pub(crate) fn metadata_arrival(&self) -> MetadataArrival {
         MetadataArrival {
             height: self.metadata_last_seen_height.load(Ordering::Acquire),
             time_ms: chrono::Utc::now().timestamp_millis() as u64,
@@ -1040,6 +1054,17 @@ impl Sdk {
         }
     }
 
+    #[cfg(feature = "mocks")]
+    pub(crate) async fn take_mock_batch_snapshot(
+        &self,
+        id: &[u8; 32],
+    ) -> Option<(StateTransitionProofOutcome, ResponseMetadata)> {
+        match &self.inner {
+            SdkInstance::Mock { mock, .. } => lock_mock(mock).await.batch_snapshots.remove(id),
+            SdkInstance::Dapi { .. } => None,
+        }
+    }
+
     /// The mock DAPI client, for tests that answer a request with an error, which
     /// [`MockDashPlatformSdk`] expectations cannot express.
     #[cfg(all(test, feature = "mocks"))]
@@ -1128,15 +1153,15 @@ impl Sdk {
     ///
     /// The whole operation is boxed: it holds `sign`, which owns what the builder signs, beside
     /// the nonce read, and every write of the SDK awaits it.
-    pub(crate) fn sign_with_identity_nonce<'a, F, Fut>(
+    pub(crate) fn sign_with_identity_nonce<'a, F, Fut, T: 'a>(
         &'a self,
         identity_id: Identifier,
         settings: Option<PutSettings>,
         sign: F,
-    ) -> Pin<Box<impl Future<Output = Result<StateTransition, Error>> + 'a>>
+    ) -> Pin<Box<impl Future<Output = Result<T, Error>> + 'a>>
     where
         F: FnOnce(IdentityNonce) -> Fut + 'a,
-        Fut: Future<Output = Result<StateTransition, Error>> + 'a,
+        Fut: Future<Output = Result<T, Error>> + 'a,
     {
         Box::pin(async move {
             let reservation = self

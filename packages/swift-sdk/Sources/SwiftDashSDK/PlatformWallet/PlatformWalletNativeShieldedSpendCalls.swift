@@ -28,6 +28,11 @@ struct PlatformWalletNativeShieldedSpendCalls: @unchecked Sendable {
         Handle, WalletId, UInt32, UInt8, UInt64, Bool, UInt32,
         UnsafeMutablePointer<ShieldedSpendPlanFFI>?
     ) -> PlatformWalletFFIResult
+    /// `platform_wallet_manager_shielded_plan_withdrawal`.
+    typealias PlanWithdrawal = @Sendable (
+        Handle, WalletId, UInt32, UnsafePointer<CChar>?, UInt64, Bool, UInt32,
+        UnsafeMutablePointer<ShieldedSpendPlanFFI>?
+    ) -> PlatformWalletFFIResult
     /// `platform_wallet_manager_shielded_transfer_with_plan`.
     typealias TransferWithPlan = @Sendable (
         Handle, WalletId, Resolver, UInt32, UnsafePointer<UInt8>?, UInt64,
@@ -65,6 +70,15 @@ struct PlatformWalletNativeShieldedSpendCalls: @unchecked Sendable {
         Handle, WalletId, UInt32, UInt32, UnsafePointer<UInt8>?, UInt64,
         UnsafePointer<CChar>?, OpaquePointer?
     ) -> PlatformWalletFFIResult
+    /// `platform_wallet_manager_shielded_shield_with_mnemonic_resolver`.
+    typealias ShieldWithP2pqkh = @Sendable (
+        Handle, WalletId, UInt32, UInt32, UInt64, OpaquePointer?, Resolver
+    ) -> PlatformWalletFFIResult
+    /// `platform_wallet_manager_shielded_shield_to_recipient_with_mnemonic_resolver`.
+    typealias ShieldToRecipientWithP2pqkh = @Sendable (
+        Handle, WalletId, UInt32, UInt32, UnsafePointer<UInt8>?, UInt64,
+        UnsafePointer<CChar>?, OpaquePointer?, Resolver
+    ) -> PlatformWalletFFIResult
     /// `platform_wallet_manager_shielded_unshield`.
     typealias Unshield = @Sendable (
         Handle, WalletId, Resolver, UInt32, UnsafePointer<CChar>?, UInt64
@@ -95,11 +109,14 @@ struct PlatformWalletNativeShieldedSpendCalls: @unchecked Sendable {
     ) -> PlatformWalletFFIResult
 
     let planSpend: PlanSpend
+    let planWithdrawal: PlanWithdrawal
     let transfer: Transfer
     let transferWithPlan: TransferWithPlan
     let shield: Shield
     let shieldFromIdentity: ShieldFromIdentity
     let shieldToRecipient: ShieldToRecipient
+    let shieldWithP2pqkh: ShieldWithP2pqkh
+    let shieldToRecipientWithP2pqkh: ShieldToRecipientWithP2pqkh
     let unshield: Unshield
     let unshieldWithPlan: UnshieldWithPlan
     let identityTopUpFromPool: IdentityTopUpFromPool
@@ -112,11 +129,15 @@ struct PlatformWalletNativeShieldedSpendCalls: @unchecked Sendable {
 
     static let live = PlatformWalletNativeShieldedSpendCalls(
         planSpend: platform_wallet_manager_shielded_plan_spend,
+        planWithdrawal: platform_wallet_manager_shielded_plan_withdrawal,
         transfer: platform_wallet_manager_shielded_transfer,
         transferWithPlan: platform_wallet_manager_shielded_transfer_with_plan,
         shield: platform_wallet_manager_shielded_shield,
         shieldFromIdentity: platform_wallet_manager_shielded_shield_from_identity,
         shieldToRecipient: platform_wallet_manager_shielded_shield_to_recipient,
+        shieldWithP2pqkh: platform_wallet_manager_shielded_shield_with_mnemonic_resolver,
+        shieldToRecipientWithP2pqkh:
+            platform_wallet_manager_shielded_shield_to_recipient_with_mnemonic_resolver,
         unshield: platform_wallet_manager_shielded_unshield,
         unshieldWithPlan: platform_wallet_manager_shielded_unshield_with_plan,
         identityTopUpFromPool: platform_wallet_manager_shielded_identity_top_up_from_pool,

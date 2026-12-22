@@ -1,5 +1,6 @@
 //! File-backed `ShieldedStore` impl.
 
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error as StdError;
 use std::fmt;
@@ -8,7 +9,7 @@ use std::ops::{Deref, DerefMut};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use dpp::serialization::{PlatformDeserializableTrusted, PlatformSerializable};
 use dpp::state_transition::StateTransition;
@@ -24,7 +25,9 @@ use super::store::{
 };
 use super::tip_recipients::{self, ConfirmedTipRecipient};
 use crate::error::PlatformWalletError;
+use crate::wallet::identity::network::{PendingBatch, PendingBatchStore};
 use crate::wallet::platform_wallet::WalletId;
+use dpp::prelude::Identifier;
 
 const PRIVATE_DOCUMENT_CREATE_KIND: &str = "private document create from shielded pool";
 
@@ -177,7 +180,7 @@ impl super::token_pool::TokenPoolConnection for FileBackedShieldedStore {
     fn with_token_pool_conn<T>(
         &self,
         f: impl FnOnce(&mut rusqlite::Connection) -> Result<T, PlatformWalletError>,
-    ) -> Result<T, PlatformWalletError> {
+    ) -> WalletResult<T> {
         let mut conn = self.pending_conn.lock().map_err(|e| {
             PlatformWalletError::ShieldedStoreError(format!("pending_conn mutex: {e}"))
         })?;
@@ -186,6 +189,22 @@ impl super::token_pool::TokenPoolConnection for FileBackedShieldedStore {
 }
 
 impl FileBackedShieldedStore {
+    fn lock_recovery(
+        connection: &Mutex<rusqlite::Connection>,
+    ) -> Result<MutexGuard<'_, rusqlite::Connection>, FileShieldedStoreError> {
+        connection.lock().map_err(|error| {
+            FileShieldedStoreError::Storage(format!("pending_conn mutex: {error}"))
+        })
+    }
+
+    fn lock_tree(
+        &self,
+    ) -> Result<MutexGuard<'_, ClientPersistentCommitmentTree>, FileShieldedStoreError> {
+        self.tree.lock().map_err(|error| {
+            FileShieldedStoreError::Storage(format!("tree mutex poisoned: {error}"))
+        })
+    }
+
     fn evict_private_contact_payments(&mut self, id: SubwalletId) {
         let live = self.subwallets.get(&id);
         self.private_contact_payments
@@ -203,25 +222,17 @@ impl FileBackedShieldedStore {
     ) -> Result<(), FileShieldedStoreError> {
         let journal_rows = Self::journal_rows(records)?;
         {
-            let mut conn = self
-                .pending_conn
-                .lock()
-                .map_err(|e| FileShieldedStoreError::Storage(format!("pending_conn mutex: {e}")))?;
+            let mut conn = Self::lock_recovery(&self.pending_conn)?;
             let tx = conn
                 .transaction()
                 .map_err(|e| FileShieldedStoreError::Storage(format!("begin redrive: {e}")))?;
             let nullifier_blob: Vec<u8> = redrive.nullifiers.iter().flatten().copied().collect();
             let spend_context = match redrive.spend_context {
-                Some(context) => Some(
-                    context
-                        .to_bytes()
-                        .ok_or_else(|| {
-                            FileShieldedStoreError::Storage(
-                                "the spend's protocol context has no stored form".to_string(),
-                            )
-                        })?
-                        .to_vec(),
-                ),
+                Some(context) => Some(context.to_bytes().ok_or_else(|| {
+                    FileShieldedStoreError::Storage(
+                        "the spend's protocol context has no stored form".to_string(),
+                    )
+                })?),
                 None => None,
             };
             tx.execute(
@@ -328,10 +339,7 @@ impl FileBackedShieldedStore {
     }
 
     fn load_private_payment_journal(&mut self) -> Result<(), FileShieldedStoreError> {
-        let conn = self
-            .pending_conn
-            .lock()
-            .map_err(|e| FileShieldedStoreError::Storage(format!("pending_conn mutex: {e}")))?;
+        let conn = Self::lock_recovery(&self.pending_conn)?;
         let mut journals = conn
             .prepare("SELECT wallet_id FROM shielded_private_payment_journal_wallets")
             .map_err(|e| FileShieldedStoreError::Storage(format!("prepare journals: {e}")))?;
@@ -390,10 +398,7 @@ impl FileBackedShieldedStore {
         wallet_id: WalletId,
         label: &str,
     ) -> Result<Option<ConfirmedTipRecipient>, FileShieldedStoreError> {
-        let conn = self
-            .pending_conn
-            .lock()
-            .map_err(|e| FileShieldedStoreError::Storage(format!("pending_conn mutex: {e}")))?;
+        let conn = Self::lock_recovery(&self.pending_conn)?;
         let Some((identity_id, address)) = tip_recipients::confirmed(&conn, wallet_id, label)
             .map_err(|e| FileShieldedStoreError::Storage(format!("read tip recipient: {e}")))?
         else {
@@ -417,10 +422,7 @@ impl FileBackedShieldedStore {
         label: &str,
         recipient: &ConfirmedTipRecipient,
     ) -> Result<(), FileShieldedStoreError> {
-        let conn = self
-            .pending_conn
-            .lock()
-            .map_err(|e| FileShieldedStoreError::Storage(format!("pending_conn mutex: {e}")))?;
+        let conn = Self::lock_recovery(&self.pending_conn)?;
         tip_recipients::confirm(&conn, wallet_id, label, recipient)
             .map_err(|e| FileShieldedStoreError::Storage(format!("save tip recipient: {e}")))
     }
@@ -709,10 +711,7 @@ impl FileBackedShieldedStore {
         let size = i64::try_from(size).map_err(|_| {
             FileShieldedStoreError::Storage(format!("tree size {size} past SQLite's integers"))
         })?;
-        let conn = self
-            .pending_conn
-            .lock()
-            .map_err(|e| FileShieldedStoreError::Storage(format!("pending_conn mutex: {e}")))?;
+        let conn = Self::lock_recovery(&self.pending_conn)?;
         conn.execute(
             "INSERT INTO shielded_store_meta (key, value) VALUES ('largest_tree_size', ?1) \
              ON CONFLICT(key) DO UPDATE SET value = MAX(value, excluded.value)",
@@ -1113,10 +1112,7 @@ impl ShieldedStore for FileBackedShieldedStore {
     }
 
     fn note_spend_scan_height(&mut self, height: u64) -> Result<(), Self::Error> {
-        let conn = self
-            .pending_conn
-            .lock()
-            .map_err(|e| FileShieldedStoreError::Storage(format!("pending_conn mutex: {e}")))?;
+        let conn = Self::lock_recovery(&self.pending_conn)?;
         super::token_pool::raise_sweep_height(&conn, height)
             .map(|_| ())
             .map_err(|e| FileShieldedStoreError::Storage(e.to_string()))
@@ -1262,10 +1258,7 @@ impl ShieldedStore for FileBackedShieldedStore {
         };
         let records = sw.redrives_without_anchor_height(anchor);
         if !records.is_empty() {
-            let mut conn = self
-                .pending_conn
-                .lock()
-                .map_err(|e| FileShieldedStoreError::Storage(format!("pending_conn mutex: {e}")))?;
+            let mut conn = Self::lock_recovery(&self.pending_conn)?;
             let tx = conn.transaction().map_err(|e| {
                 FileShieldedStoreError::Storage(format!("begin anchor height: {e}"))
             })?;
@@ -1338,10 +1331,7 @@ impl ShieldedStore for FileBackedShieldedStore {
             return Ok(());
         }
         {
-            let conn = self
-                .pending_conn
-                .lock()
-                .map_err(|e| FileShieldedStoreError::Storage(format!("pending_conn mutex: {e}")))?;
+            let conn = Self::lock_recovery(&self.pending_conn)?;
             conn.execute(
                 "INSERT OR IGNORE INTO shielded_private_payment_journal_wallets (wallet_id) \
                  VALUES (?1)",
@@ -1385,10 +1375,7 @@ impl ShieldedStore for FileBackedShieldedStore {
     ) -> Result<(), Self::Error> {
         let rows = Self::journal_rows(records)?;
         {
-            let mut conn = self
-                .pending_conn
-                .lock()
-                .map_err(|e| FileShieldedStoreError::Storage(format!("pending_conn mutex: {e}")))?;
+            let mut conn = Self::lock_recovery(&self.pending_conn)?;
             let tx = conn
                 .transaction()
                 .map_err(|e| FileShieldedStoreError::Storage(format!("begin journal: {e}")))?;
@@ -1421,10 +1408,7 @@ impl ShieldedStore for FileBackedShieldedStore {
             return Ok(false);
         }
         {
-            let mut conn = self
-                .pending_conn
-                .lock()
-                .map_err(|e| FileShieldedStoreError::Storage(format!("pending_conn mutex: {e}")))?;
+            let mut conn = Self::lock_recovery(&self.pending_conn)?;
             let tx = conn
                 .transaction()
                 .map_err(|e| FileShieldedStoreError::Storage(format!("begin retirement: {e}")))?;
@@ -1473,10 +1457,7 @@ impl ShieldedStore for FileBackedShieldedStore {
         commitment: &[u8; 32],
     ) -> Result<bool, Self::Error> {
         {
-            let conn = self
-                .pending_conn
-                .lock()
-                .map_err(|e| FileShieldedStoreError::Storage(format!("pending_conn mutex: {e}")))?;
+            let conn = Self::lock_recovery(&self.pending_conn)?;
             conn.execute(
                 "DELETE FROM shielded_private_payment_journal \
                  WHERE wallet_id = ?1 AND commitment = ?2",
@@ -1680,29 +1661,20 @@ impl ShieldedStore for FileBackedShieldedStore {
         } else {
             Retention::Ephemeral
         };
-        let mut tree = self
-            .tree
-            .lock()
-            .map_err(|e| FileShieldedStoreError::Storage(format!("tree mutex poisoned: {e}")))?;
+        let mut tree = self.lock_tree()?;
         tree.append(*cmx, retention)
             .map_err(|e| FileShieldedStoreError::Storage(format!("append commitment: {e}")))
     }
 
     fn checkpoint_tree(&mut self, checkpoint_id: u32) -> Result<(), Self::Error> {
-        let mut tree = self
-            .tree
-            .lock()
-            .map_err(|e| FileShieldedStoreError::Storage(format!("tree mutex poisoned: {e}")))?;
+        let mut tree = self.lock_tree()?;
         tree.checkpoint(checkpoint_id)
             .map(|_| ())
             .map_err(|e| FileShieldedStoreError::Storage(format!("checkpoint tree: {e}")))
     }
 
     fn tree_anchor(&self) -> Result<[u8; 32], Self::Error> {
-        let tree = self
-            .tree
-            .lock()
-            .map_err(|e| FileShieldedStoreError::Storage(format!("tree mutex poisoned: {e}")))?;
+        let tree = self.lock_tree()?;
         tree.anchor()
             .map(|a| a.to_bytes())
             .map_err(|e| FileShieldedStoreError::Storage(format!("read tree anchor: {e}")))
@@ -1743,20 +1715,14 @@ impl ShieldedStore for FileBackedShieldedStore {
             return Ok(None);
         }
 
-        let tree = self
-            .tree
-            .lock()
-            .map_err(|e| FileShieldedStoreError::Storage(format!("tree mutex poisoned: {e}")))?;
+        let tree = self.lock_tree()?;
         tree.witness(Position::from(position), depth).map_err(|e| {
             FileShieldedStoreError::Storage(format!("witness({position}, depth {depth}): {e}"))
         })
     }
 
     fn tree_size(&self) -> Result<u64, Self::Error> {
-        let tree = self
-            .tree
-            .lock()
-            .map_err(|e| FileShieldedStoreError::Storage(format!("tree mutex poisoned: {e}")))?;
+        let tree = self.lock_tree()?;
         let size = tree
             .max_leaf_position()
             .map_err(|e| FileShieldedStoreError::Storage(format!("read tree size: {e}")))?
@@ -1800,6 +1766,9 @@ impl ShieldedStore for FileBackedShieldedStore {
             })?;
             tip_recipients::purge_wallet(&tx, wallet_id).map_err(|e| {
                 FileShieldedStoreError::Storage(format!("purge tip recipients for wallet: {e}"))
+            })?;
+            super::pending_batches::purge_wallet(&tx, wallet_id).map_err(|e| {
+                FileShieldedStoreError::Storage(format!("purge pending batches for wallet: {e}"))
             })?;
             tx.commit().map_err(|e| {
                 FileShieldedStoreError::Storage(format!("commit wallet purge: {e}"))
@@ -1883,19 +1852,7 @@ impl ShieldedStore for FileBackedShieldedStore {
     fn reset_commitment_tree(&mut self) -> Result<(), Self::Error> {
         let size = self.tree_size()?;
         self.raise_largest_tree_size(size)?;
-        // The `ClientPersistentCommitmentTree` wrapper owns its
-        // `Connection` and exposes no public truncate (only the inner
-        // `SqliteShardStore` has `truncate_shards`). A full reset
-        // therefore (1) wipes the four `commitment_tree_*` tables on a
-        // fresh connection, then (2) rebuilds the wrapper over the now
-        // empty DB so the in-memory shardtree frontier/cap reflect the
-        // empty state. Reopening — rather than mutating the live tree —
-        // is what guarantees `tree_size()` reads back 0: the wrapper
-        // caches frontier nodes that a bare `DELETE` wouldn't clear.
-        let mut tree = self
-            .tree
-            .lock()
-            .map_err(|e| FileShieldedStoreError::Storage(format!("tree mutex poisoned: {e}")))?;
+        let mut tree = self.lock_tree()?;
 
         {
             let conn = Self::open_tuned_connection(&self.path)?;
@@ -1922,6 +1879,60 @@ impl ShieldedStore for FileBackedShieldedStore {
         *tree = ClientPersistentCommitmentTree::open(conn, self.max_checkpoints)
             .map_err(|e| FileShieldedStoreError::Storage(format!("reopen commitment tree: {e}")))?;
         Ok(())
+    }
+}
+
+/// The batches a wallet signed are kept in the shielded store's database, next to the token
+/// pool deposits a batch item records, in one transaction with them. Every call holds the
+/// store's read lock only while it touches the database.
+#[async_trait::async_trait]
+impl PendingBatchStore for tokio::sync::RwLock<FileBackedShieldedStore> {
+    fn is_durable(&self) -> bool {
+        true
+    }
+
+    fn supports_pool_deposits(&self) -> bool {
+        true
+    }
+
+    async fn unresolved_batches(&self) -> Result<Vec<PendingBatch>, PlatformWalletError> {
+        let store = self.read().await;
+        let conn = store.pending_conn.lock().map_err(|e| {
+            PlatformWalletError::ShieldedStoreError(format!("pending_conn mutex: {e}"))
+        })?;
+        super::pending_batches::load_all(&conn)
+    }
+
+    async fn store_pending_batch(&self, batch: &PendingBatch) -> Result<(), PlatformWalletError> {
+        let store = self.read().await;
+        let mut conn = store.pending_conn.lock().map_err(|e| {
+            PlatformWalletError::ShieldedStoreError(format!("pending_conn mutex: {e}"))
+        })?;
+        super::pending_batches::store(&mut conn, batch)
+    }
+
+    async fn pending_batches(
+        &self,
+        wallet_id: WalletId,
+        identity_id: Identifier,
+    ) -> Result<Vec<PendingBatch>, PlatformWalletError> {
+        let store = self.read().await;
+        let conn = store.pending_conn.lock().map_err(|e| {
+            PlatformWalletError::ShieldedStoreError(format!("pending_conn mutex: {e}"))
+        })?;
+        super::pending_batches::load(&conn, wallet_id, identity_id)
+    }
+
+    async fn store_signed_batch(
+        &self,
+        batch: &PendingBatch,
+        transitions: &[&StateTransition],
+    ) -> Result<(), PlatformWalletError> {
+        let store = self.read().await;
+        let mut conn = store.pending_conn.lock().map_err(|e| {
+            PlatformWalletError::ShieldedStoreError(format!("pending_conn mutex: {e}"))
+        })?;
+        super::pending_batches::store_signed(&mut conn, batch, transitions)
     }
 }
 

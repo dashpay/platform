@@ -191,7 +191,7 @@ method according to the guarantee the application needs:
 | Method | Behavior |
 |---|---|
 | `broadcast` | Returns `Ok(())` when the node accepts the submission; this does not prove execution. |
-| `wait_for_response` | Verifies a result for an already submitted transition and requires `ExecutionProved`. |
+| `wait_for_response` | Requires execution evidence from the state proof or a verified success receipt for an already submitted transition. |
 | `wait_for_affected_state` | Verifies a result for an already submitted transition, accepting `AffectedState` or `ExecutionProved`. |
 | `broadcast_and_wait` | Broadcasts, then performs the strict execution wait. |
 | `broadcast_and_wait_for_affected_state` | Broadcasts, then performs the affected-state wait. |
@@ -207,30 +207,69 @@ contract updates, creates and deletes of indexOnly documents, and other
 snapshot-only families documented by the trait. Typed moderation, fee-claim and
 indexOnly document helpers already choose the affected-state wait.
 
-Strict waits deliberately return `Error::ExecutionNotProved` for a valid
-affected-state proof. After a combined call reaches that error, the broadcast
-has been accepted; the error establishes neither execution nor failure of the
-transition. If the application can use a snapshot, call `wait_for_affected_state`
-on the same submitted transition without broadcasting it again. A snapshot is
-not an execution receipt or an exactly-once guarantee.
+A strict wait returns `Error::ExecutionNotProved` when a valid affected-state
+proof lacks execution evidence. After an accepted or possibly delivered
+broadcast, `broadcast_and_wait` wraps that error in
+`Error::StateTransitionResultUnconfirmed`. The transition may have executed.
+If the application can use a snapshot, call `wait_for_affected_state` on the
+same submitted transition without broadcasting it again.
 
 ### The Wait Mechanism
 
 Both wait policies use the `WaitForStateTransitionResult` gRPC endpoint with the
-transition's hash and request a proof. The shared
-`WaitForOutcome::wait_for_outcome_with_metadata` path verifies the GroveDB proof
-and trusted quorum signature before returning a `StateTransitionProofOutcome`
-and response metadata. The outcome's `guarantee()` is either `ExecutionProved`
-or `AffectedState`; the public strict wait applies its guarantee check after
-the transport retry loop. Accepting a snapshot does not disable proof verification.
+transition's hash and request a proof.
+`BroadcastStateTransition::wait_for_outcome` verifies the GroveDB proof and
+trusted quorum signature and returns a `StateTransitionWaitResult`. Its
+`outcome` holds the verified result, the state proof's guarantee and the
+optional owner balance. Its `metadata` identifies the state proof's block.
+The optional `receipt` proves inclusion and the execution code at its own
+block, which can be earlier. A verified receipt with code zero satisfies a
+strict wait even when `outcome.guarantee()` is `AffectedState`.
+
+The wait request can also ask the node for the state of the same keys at the
+block before the one that executed the transition (`prove_state_before_block`).
+The two state proofs then show what that block changed. Neither of them shows
+that the transition is in that block. The receipt does: the block's header and
+block id, signed by the quorum, and the Merkle paths of the transaction to the
+header's `data_hash` and of its execution result to `results_hash`. The result
+path matters as much as the transaction path: being in a block does not mean a
+transition executed, and the path proves the code. A node sends the state
+before the block only beside the receipt.
+
+From protocol version 16 every SDK wait is a version 1 wait that asks for the
+state before the block, unless `PutSettings::prove_state_before_block` is
+`Some(false)`, and returns it as `StateTransitionWaitResult::state_before_block`.
+Below protocol version 16 the SDK waits with version 0 and does not ask. An
+answer without the state before the block is an ordinary one
+(`StateBeforeBlockVerification::NotInResponse`): the wait reached the node after
+the transition's block was finalized, or the node could not build the receipt.
+
+The answer is read with
+`drive_proof_verifier::verify_state_transition_result_around_block`, which
+verifies the signature of each state proof and the receipt, and requires:
+
+- the receipt's block id to be the one the answer's proof is signed under;
+- the block id the receipt's header follows to be the one the proof of the
+  state before is signed under;
+- a receipt whenever the answer carries the state before the block.
+
+An SDK wait first checks the receipt against the exact bytes it submitted, that
+a state proof of the receipt's own height is signed under the receipt's block
+id, and that an answer carrying the state before the block carries a receipt of
+the block between the two proofs (`verify_wait_inclusion`). It refuses the
+answer otherwise. For a split-form transition those bytes are not the legacy
+form the state proofs are read with, so the SDK then reads the state proofs with
+`verify_state_transition_result_around_verified_inclusion`, which takes the
+receipt it verified instead of verifying it again and keeps the other rules.
 
 The signature authenticates the state root, protocol version, height, time and
 core-chain-locked height through the state ID, and the vote's chain ID, height,
 round and block ID. The trusted quorum is selected by its type, hash and
 core-chain-locked height. The response's epoch is not signed and is not used to
-construct the proof-verification block information. A Rust metadata-returning
-wait exposes the signed height alongside that unsigned epoch; the generic
-JavaScript waits return the converted result without metadata or a height field.
+construct the proof-verification block information. Rust metadata-returning
+waits expose the signed height alongside that unsigned epoch. JavaScript
+full-transition waits expose the same fields through
+`StateTransitionWaitResult.metadata`, including `metadata.height`.
 
 From protocol version 14 the proof of an owned, fee-paying transition (document
 and token batches, contract creates and updates, identity updates and key limit

@@ -11,10 +11,7 @@ pub use state_transition_types::*;
 use bincode::{Decode, DecodeUntrusted, Encode};
 #[cfg(all(feature = "state-transition-signing", feature = "core_key_wallet"))]
 use dashcore::crypto::ecdsa::{EcdsaPublicKey, EcdsaRecSignature};
-#[cfg(any(
-    feature = "state-transition-signing",
-    feature = "state-transition-validation"
-))]
+#[cfg(feature = "state-transition-signing")]
 use dashcore::signer;
 #[cfg(feature = "state-transition-validation")]
 use dashcore::signer::double_sha;
@@ -1458,7 +1455,7 @@ impl StateTransition {
             let names_a_later_address_type = state_transition
                 .later_address_type_initial_protocol_version()
                 .is_some();
-            // And a private document create of version 1, which names a bucket (from 16), in
+            // And a private document create of version 1, which names its targets (from 16), in
             // the same way: before that version existed it did not decode in any build; it now
             // refuses it below 16, as a network does, and decodes it from 16. Version 0
             // decodes as it did.
@@ -1481,7 +1478,7 @@ impl StateTransition {
         }
     }
 
-    fn check_active_version(
+    pub(crate) fn check_active_version(
         &self,
         platform_version: &PlatformVersion,
     ) -> Result<(), ProtocolError> {

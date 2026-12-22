@@ -5,7 +5,7 @@
 //! balances and a contested name masternodes are voting on.
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use crate::addresses_with_balance::AddressesWithBalance;
     use crate::dpns_ops::dpns_preorder_and_domain_ops;
     use crate::execution::{continue_chain_for_strategy, run_chain_for_strategy};
@@ -14,6 +14,9 @@ mod tests {
         StrategyRandomness, UpgradingInfo,
     };
     use dash_platform_macros::stack_size;
+    use dpp::block::finalized_epoch_info::v0::getters::FinalizedEpochInfoGettersV0;
+    use dpp::block::finalized_epoch_info::v1::getters::FinalizedEpochInfoGettersV1;
+    use dpp::block::finalized_epoch_info::FinalizedEpochInfo;
     use dpp::dash_to_credits;
     use dpp::dash_to_duffs;
     use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
@@ -70,7 +73,7 @@ mod tests {
     use strategy_tests::transitions::create_state_transitions_for_identities;
     use strategy_tests::{IdentityInsertInfo, StartAddresses, StartIdentities, Strategy};
 
-    const BLOCKS_PER_EPOCH: u64 = 60;
+    pub(in crate::test_cases) const BLOCKS_PER_EPOCH: u64 = 60;
     const CONTESTED_LABEL: &str = "quantum";
 
     /// What a node has committed about the upgrade.
@@ -231,7 +234,7 @@ mod tests {
 
     /// The parameters that continue the chain of `outcome` for `block_count` blocks, and the
     /// strategy it ended with, signing with the keys it ended with and running `operations`.
-    fn continuation(
+    pub(in crate::test_cases) fn continuation(
         outcome: &ChainExecutionOutcome,
         block_count: u64,
         operations: Vec<Operation>,
@@ -277,6 +280,9 @@ mod tests {
         outcome: &ChainExecutionOutcome,
         stage: &str,
     ) -> BTreeMap<u8, usize> {
+        if committed(outcome.abci_app.platform).current_protocol_version == 15 {
+            assert_eq!(outcome.archive_fees, 0, "{stage}");
+        }
         let mut count = BTreeMap::new();
         for (height, results) in &outcome.state_transition_results_per_block {
             for (transition, result) in results {
@@ -318,7 +324,7 @@ mod tests {
             .count()
     }
 
-    fn config() -> PlatformConfig {
+    pub(in crate::test_cases) fn config() -> PlatformConfig {
         PlatformConfig {
             validator_set: ValidatorSetConfig {
                 quorum_size: 30,
@@ -1122,6 +1128,14 @@ mod tests {
                 assert_eq!(&identity, identity_before);
             }
 
+            // A missing pool is an error even before any transition pays into it.
+            assert_eq!(
+                drive
+                    .get_archive_fees_from_distribution_pool(None, version_16)
+                    .unwrap(),
+                0
+            );
+
             // Protocol version 16 on the state of 15: the note operations are built from the
             // contract as state holds it now
             let mut operations = operations;
@@ -1221,6 +1235,42 @@ mod tests {
                     .values()
                     .any(|key| key.key_type() == KeyType::ML_DSA_65_HASH256));
             }
+
+            assert!(outcome.archive_fees > 0);
+            assert_eq!(
+                outcome
+                    .abci_app
+                    .platform
+                    .drive
+                    .get_archive_fees_from_distribution_pool(None, version_16)
+                    .unwrap(),
+                outcome.archive_fees
+            );
+            // The first epoch's collections start paying proposers in the next epoch.
+            let (parameters, strategy) = continuation(&outcome, 3 * BLOCKS_PER_EPOCH, vec![]);
+            let outcome = continue_chain_for_strategy(
+                outcome.abci_app,
+                parameters,
+                strategy,
+                config.clone(),
+                StrategyRandomness::SeedEntropy(9),
+            )
+            .await;
+            let at = committed(outcome.abci_app.platform);
+            assert_eq!(at.epoch_index, 5);
+            let epochs: BTreeMap<u16, FinalizedEpochInfo> = outcome
+                .abci_app
+                .platform
+                .drive
+                .get_finalized_epoch_infos(2, true, 3, true, 2, None, version_16)
+                .unwrap();
+            assert_eq!(epochs[&2].total_distributed_archive_fees(), 0);
+            let second = &epochs[&3];
+            assert!(second.total_distributed_archive_fees() > 0);
+            assert!(second.block_proposers().keys().any(|id| outcome
+                .masternode_identity_balances
+                .get(&id.to_buffer())
+                .is_some_and(|balance| *balance > 0)));
 
             // A node restarted after the activation holds the same state
             let root = root_hash(&outcome.abci_app.platform.drive);

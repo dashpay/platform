@@ -6,6 +6,7 @@ pub mod asset_lock_submission;
 /// downstream crates (e.g. platform-wallet's shield path) reuse it
 /// instead of re-implementing the fetch-and-validate dance.
 pub use address_inputs::fetch_inputs_with_nonce;
+pub mod batch;
 pub mod broadcast;
 pub(crate) mod broadcast_identity;
 pub mod broadcast_request;
@@ -15,6 +16,7 @@ pub mod contract_fee_claim;
 pub mod contract_user_moderation;
 #[cfg(feature = "shielded")]
 pub mod identity_create_from_shielded_pool;
+pub mod identity_intent;
 /// Shielded pool to an existing identity's balance.
 pub mod identity_top_up_from_shielded_pool;
 pub mod masternode_vote_keys;

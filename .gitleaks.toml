@@ -123,6 +123,16 @@ regexes = [
 
 # Exact matches for deterministic signing vectors and wallet fixtures.
 [[rules.allowlists]]
+description = "Compressed public identity keys for split transaction signature verification"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^packages/rs-dpp/src/state_transition/split_form/vectors\.json$''']
+regexes = [
+  '''^identity_key": "02989c0b76cb563971fdc9bef31ec06c3560f3249d6ee9e5d83c57625596e05f6f"$''',
+  '''^identity_key": "02552c630b64b54bf50210c9e253d38bd4949c72e22873500f6285c2bede312a84"$''',
+]
+
+[[rules.allowlists]]
 condition = "AND"
 regexTarget = "match"
 paths = ['''^packages/js-dash-sdk/src/SDK/Client/Client\.spec\.ts$''']

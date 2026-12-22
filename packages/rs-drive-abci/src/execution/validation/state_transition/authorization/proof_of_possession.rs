@@ -9,19 +9,20 @@ use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::StateTransition;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
+use std::borrow::Cow;
 
 /// The proof message and its form travel together because only the split
 /// form requires proof verification before a paid refusal.
-pub struct ProofOfPossessionMessage {
+pub struct ProofOfPossessionMessage<'a> {
     pub(crate) form: TransitionForm,
-    pub(crate) bytes: Vec<u8>,
+    pub(crate) bytes: Cow<'a, [u8]>,
 }
 
-impl From<Vec<u8>> for ProofOfPossessionMessage {
+impl From<Vec<u8>> for ProofOfPossessionMessage<'_> {
     fn from(bytes: Vec<u8>) -> Self {
         Self {
             form: TransitionForm::Legacy,
-            bytes,
+            bytes: Cow::Owned(bytes),
         }
     }
 }

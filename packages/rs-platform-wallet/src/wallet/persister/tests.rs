@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     changeset::{ContactChangeSet, SentContactRequestKey},
-    test_support::prelude::*,
+    test_support::{prelude::*, RecordingPersister},
     wallet::identity::types::dashpay::{ContactRequest, EstablishedContact},
 };
 use std::sync::{mpsc, OnceLock};
@@ -14,6 +14,103 @@ fn durability_attestation_defaults_to_fail_closed() {
     }
     assert!(!BareMinimum.persists_durably());
     assert!(!NoPlatformPersistence.persists_durably());
+}
+
+/// A recipient assignment writes what the backend buffered before it, so
+/// one that fails for good is counted as a lost flush: a caller waiting on
+/// the ledger for records it buffered earlier learns they went with it,
+/// instead of trusting a later flush over an emptied buffer.
+#[test]
+fn should_count_an_assignment_that_failed_for_good_as_a_lost_flush() {
+    struct DropsOnAssign;
+    impl PlatformWalletPersistence for DropsOnAssign {
+        fn assign_asset_lock_identity_recipient(
+            &self,
+            _wallet_id: WalletId,
+            _out_point: OutPoint,
+            _identity: Identifier,
+        ) -> Result<(), PersistenceError> {
+            Err(PersistenceError::backend("the database is corrupt"))
+        }
+        fn store(
+            &self,
+            _wallet_id: WalletId,
+            _changeset: PlatformWalletChangeSet,
+        ) -> Result<(), PersistenceError> {
+            Ok(())
+        }
+        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
+            Ok(())
+        }
+        fn load(&self) -> Result<ClientStartState, PersistenceError> {
+            Ok(ClientStartState::default())
+        }
+    }
+
+    let persister = WalletPersister::new([0; 32], Arc::new(DropsOnAssign) as _);
+    let lost_before = persister.flush_ledger.lost();
+
+    assert!(persister
+        .assign_asset_lock_identity_recipient(OutPoint::null(), Identifier::from([1; 32]))
+        .is_err());
+
+    assert_eq!(persister.flush_ledger.lost(), lost_before + 1);
+    assert_eq!(persister.flush_ledger.in_flight(), 0);
+}
+
+/// An assignment the backend refused after committing what it had
+/// buffered (the lock was swept first, say) dropped nothing: it is not
+/// counted as a failed or lost flush, so the handle's later durable
+/// flushes are not refused as having lost writes. The caller gets the
+/// refusal as the backend gave it.
+#[test]
+fn should_not_count_an_assignment_refused_after_the_buffer_committed_as_lost() {
+    struct RefusesAfterCommit;
+    impl PlatformWalletPersistence for RefusesAfterCommit {
+        fn assign_asset_lock_identity_recipient(
+            &self,
+            _wallet_id: WalletId,
+            _out_point: OutPoint,
+            _identity: Identifier,
+        ) -> Result<(), PersistenceError> {
+            Err(PersistenceError::backend_with_kind(
+                PersistenceErrorKind::Constraint,
+                "the wallet stores no asset lock at it",
+            )
+            .after_buffer_committed())
+        }
+        fn store(
+            &self,
+            _wallet_id: WalletId,
+            _changeset: PlatformWalletChangeSet,
+        ) -> Result<(), PersistenceError> {
+            Ok(())
+        }
+        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
+            Ok(())
+        }
+        fn load(&self) -> Result<ClientStartState, PersistenceError> {
+            Ok(ClientStartState::default())
+        }
+    }
+
+    let persister = WalletPersister::new([0; 32], Arc::new(RefusesAfterCommit) as _);
+    let (lost_before, failed_before) = (
+        persister.flush_ledger.lost(),
+        persister.flush_ledger.failed(),
+    );
+
+    let refused = persister
+        .assign_asset_lock_identity_recipient(OutPoint::null(), Identifier::from([1; 32]))
+        .expect_err("refused");
+
+    assert_eq!(refused.kind(), Some(PersistenceErrorKind::Constraint));
+    assert!(refused
+        .to_string()
+        .contains("the wallet stores no asset lock at it"));
+    assert_eq!(persister.flush_ledger.lost(), lost_before);
+    assert_eq!(persister.flush_ledger.failed(), failed_before);
+    assert_eq!(persister.flush_ledger.in_flight(), 0);
 }
 
 #[test]
@@ -1557,4 +1654,59 @@ fn should_note_no_read_back_while_another_flush_has_not_returned() {
     assert!(persister.buffered_writes_lost());
     assert!(!persister.has_read_back_private_entries());
     assert!(!persister.read_back_awaiting_flush(&[1; 32]));
+}
+
+#[test]
+fn should_store_nothing_once_its_registration_is_retired() {
+    for backend in [
+        RecordingPersister::new(),
+        RecordingPersister::new().committing_inline(),
+        RecordingPersister::new().offering_store_and_commit(),
+    ] {
+        let backend = Arc::new(backend);
+        let registration = Arc::new(WalletGeneration::new());
+        let persister = WalletPersister::for_registration(
+            [7; 32],
+            Arc::clone(&backend) as Arc<dyn PlatformWalletPersistence>,
+            Arc::clone(&registration),
+        );
+        persister
+            .store(PlatformWalletChangeSet::default())
+            .expect("a live registration stores");
+        persister
+            .store_durably(PlatformWalletChangeSet::default())
+            .expect("a live registration stores durably");
+        let stored_while_registered = backend.stored().len();
+        assert_ne!(stored_while_registered, 0);
+
+        registration.retire();
+
+        assert!(persister
+            .store(PlatformWalletChangeSet::default())
+            .is_err_and(|error| !error.is_transient()));
+        std::assert_matches!(
+            persister.store_durably(PlatformWalletChangeSet::default()),
+            Err(NotDurable::Store(error)) if !error.is_transient()
+        );
+        std::assert_matches!(
+            persister.withdraw_durably(PlatformWalletChangeSet::default()),
+            Err(NotDurable::Store(error)) if !error.is_transient()
+        );
+        assert_eq!(backend.stored().len(), stored_while_registered);
+    }
+}
+
+#[test]
+fn should_never_refuse_a_handle_made_without_a_registration() {
+    let backend = Arc::new(RecordingPersister::new());
+    let persister = WalletPersister::new(
+        [7; 32],
+        Arc::clone(&backend) as Arc<dyn PlatformWalletPersistence>,
+    );
+
+    persister
+        .store(PlatformWalletChangeSet::default())
+        .expect("a handle a host makes stores");
+
+    assert_eq!(backend.stored().len(), 1);
 }

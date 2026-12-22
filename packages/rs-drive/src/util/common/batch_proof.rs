@@ -19,11 +19,9 @@ use dpp::state_transition::batch_transition::batched_transition::{
     BatchedTransition, BatchedTransitionRef, DocumentTransition, TokenTransition,
 };
 use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
-use dpp::state_transition::batch_transition::document_base_transition::v1::v1_methods::DocumentBaseTransitionV1Methods;
 use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
 use dpp::state_transition::batch_transition::token_mint_transition::v0::v0_methods::TokenMintTransitionV0Methods;
 use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
-use dpp::tokens::token_payment_info::v1::v1_accessors::TokenPaymentInfoAccessorsV1;
 use dpp::version::PlatformVersion;
 use grovedb::PathQuery;
 use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
@@ -69,12 +67,12 @@ pub(crate) fn merged_batch<'a>(
         .drive
         .methods
         .prove
-        .prove_multi_item_batch_state_transition
+        .prove_batch_state_transition
     {
         None => Ok(None),
         Some(0) => Ok(Some(batch)),
         Some(received) => Err(Error::Drive(DriveError::UnknownVersionMismatch {
-            method: "prove_multi_item_batch_state_transition".into(),
+            method: "prove_batch_state_transition".into(),
             known_versions: vec![0],
             received,
         })),
@@ -101,16 +99,11 @@ pub(crate) fn check_wire_bounds(
     let mut expansion = 1 + batch.transitions.len();
     let mut has_bundle = false;
     for item in &batch.transitions {
-        let actions = match item {
+        match item {
             BatchedTransition::Document(DocumentTransition::Erase(_)) => {
                 return Err(invalid("history erase requires a single-item batch"))
             }
-            BatchedTransition::Document(doc) => doc
-                .base()
-                .token_payment_info_ref()
-                .as_ref()
-                .and_then(|info| info.shielded_payment())
-                .map(|payment| payment.actions.as_slice()),
+            BatchedTransition::Document(_) => {}
             BatchedTransition::Token(token) => {
                 if token.base().using_group_info().is_some() {
                     expansion += 2;
@@ -122,10 +115,9 @@ pub(crate) fn check_wire_bounds(
                 {
                     return Err(invalid("a multi-item mint must name its recipient"));
                 }
-                token.shielded_pool_actions()
             }
-        };
-        if let Some(actions) = actions {
+        }
+        if let Some(actions) = item.shielded_actions() {
             if has_bundle
                 || actions.is_empty()
                 || actions.len() > usize::from(limits.max_shielded_transition_actions)
@@ -217,14 +209,31 @@ pub(crate) fn merged_query(
     lookup: &ContractLookupFn,
     platform_version: &PlatformVersion,
 ) -> Result<BatchQuery, Error> {
+    let items: Vec<_> = batch
+        .transitions
+        .iter()
+        .map(BatchedTransition::borrow_as_ref)
+        .collect();
+    items_query(batch.owner_id, &items, lookup, platform_version)
+}
+
+/// The query of the keys `items` name and of their owner's credit balance, with each item's
+/// own terminals. A batch of one item is proved by this query too, from the generation of
+/// `prove_state_transition` on that proves an owner's balance beside a batch: its one item's
+/// query merged with the balance.
+pub(crate) fn items_query(
+    owner_id: Identifier,
+    batch_items: &[BatchedTransitionRef],
+    lookup: &ContractLookupFn,
+    platform_version: &PlatformVersion,
+) -> Result<BatchQuery, Error> {
     let grove = &platform_version.drive.grove_version;
     let bound = usize::from(platform_version.system_limits.max_batch_proof_keys);
-    let mut queries = Vec::with_capacity(batch.transitions.len() + 1);
-    let mut items = Vec::with_capacity(batch.transitions.len());
+    let mut queries = Vec::with_capacity(batch_items.len() + 1);
+    let mut items = Vec::with_capacity(batch_items.len());
     let mut keys = BTreeSet::new();
     let mut contracts = BTreeMap::<Identifier, Arc<DataContract>>::new();
-    for item in &batch.transitions {
-        let item = item.borrow_as_ref();
+    for &item in batch_items {
         let id = item.data_contract_id();
         let contract = match contracts.entry(id) {
             Entry::Occupied(entry) => entry.get().clone(),
@@ -236,7 +245,7 @@ pub(crate) fn merged_query(
                 )
                 .clone(),
         };
-        let mut query = batch_item_query(item, &contract, batch.owner_id, platform_version)?;
+        let mut query = batch_item_query(item, &contract, owner_id, platform_version)?;
         query.query.limit = None;
         let terminals = query.terminal_keys(bound + 1, grove)?;
         keys.extend(terminals.iter().cloned());
@@ -246,7 +255,7 @@ pub(crate) fn merged_query(
         items.push((contract, terminals));
         queries.push(query);
     }
-    let mut balance = Drive::identity_balance_query(&batch.owner_id.to_buffer());
+    let mut balance = Drive::identity_balance_query(&owner_id.to_buffer());
     balance.query.limit = None;
     keys.extend(balance.terminal_keys(bound + 1, grove)?);
     queries.push(balance);
