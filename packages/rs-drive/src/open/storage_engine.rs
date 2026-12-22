@@ -9,8 +9,8 @@
 //!
 //! A database is opened here only where its directory holds a database of the engine the
 //! configuration names, or, for the database of the node, where there is no directory or
-//! an empty one. What the entries of a directory say it holds is told as GroveDB tells it
-//! (`EitherEngine::found_at`).
+//! an empty one, an empty `lost+found` aside. What the entries of a directory say it holds
+//! is told as GroveDB tells it (`EitherEngine::found_at`).
 
 use crate::config::{DriveConfig, LigninDbSync, StorageEngine};
 use crate::drive::Drive;
@@ -172,13 +172,26 @@ impl ChosenAtTheOpen for EitherEngine {
 /// How many entries of a refused directory its refusal names.
 const ENTRIES_NAMED: usize = 5;
 
+/// The directory a new file system has at its root. A data directory at such a root has it
+/// from the start.
+const LOST_AND_FOUND: &str = "lost+found";
+
+/// Whether `path` is a directory named `lost+found` that holds nothing. A symbolic link of
+/// that name is not, nor is a directory that cannot be listed.
+fn is_an_empty_lost_and_found(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == LOST_AND_FOUND)
+        && std::fs::symlink_metadata(path).is_ok_and(|entry| entry.is_dir())
+        && std::fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none())
+}
+
 /// Refuses the directory at `path` as the database of the node where it has entries and
 /// none of them says a database of either engine: a store that has lost the entries that
 /// say it, or a directory of something else, is not made a new database beside what it
 /// holds. A directory that is not there or is empty is let through, and so is one whose
-/// entries say an engine, or that GroveDB cannot list, for the open of the engine to
-/// answer as it did before. Nothing is opened or changed. The refusal names the path and
-/// some of the entries it lists.
+/// only entry is an empty `lost+found`. One whose entries say an engine, or that GroveDB
+/// cannot list, is let through for the open of the engine to answer as it did before.
+/// Nothing is opened or changed. The refusal names the path and some of the entries it
+/// lists.
 fn refuse_entries_that_say_no_database(path: &Path) -> Result<(), grovedb::Error> {
     if !no_entry_says_a_database(path) {
         return Ok(());
@@ -195,10 +208,13 @@ fn refuse_entries_that_say_no_database(path: &Path) -> Result<(), grovedb::Error
         Err(error) if not_found(&error) => return Ok(()),
         Err(error) => return Err(unlisted(error)),
     };
-    let mut names = entries
-        .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
-        .collect::<std::io::Result<Vec<_>>>()
-        .map_err(unlisted)?;
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(unlisted)?;
+        if !is_an_empty_lost_and_found(&entry.path()) {
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
     if names.is_empty() {
         return Ok(());
     }
@@ -213,10 +229,14 @@ fn refuse_entries_that_say_no_database(path: &Path) -> Result<(), grovedb::Error
         0 => String::new(),
         more => format!(" and {more} more"),
     };
+    let lost_and_found = match names.iter().any(|name| name == LOST_AND_FOUND) {
+        true => format!(" (`{LOST_AND_FOUND}` counts unless it is an empty directory)"),
+        false => String::new(),
+    };
     Err(grovedb::Error::NotSupported(format!(
         "the directory {} is not empty and no entry of it says a database of RocksDB or \
-         LigninDB: it holds {named}{more}. It is not opened as the database of the node, and \
-         no database is made in it",
+         LigninDB: it holds {named}{more}{lost_and_found}. It is not opened as the database \
+         of the node, and no database is made in it",
         path.display()
     )))
 }
@@ -1073,6 +1093,51 @@ mod tests {
             assert!(
                 contents(&path) == before,
                 "the refused open changed what the store left on {engine}"
+            );
+        }
+    }
+
+    /// A directory whose only entry is an empty `lost+found`, as at the root of a new file
+    /// system, is made the database of the node, and the `lost+found` is left there.
+    #[test]
+    fn an_empty_lost_and_found_is_no_entry() {
+        for engine in engines() {
+            let directory = tempfile::tempdir().expect("a directory");
+            let path = directory.path().join("db");
+            std::fs::create_dir_all(path.join(LOST_AND_FOUND)).expect("an empty lost+found");
+
+            let (drive, _) = Drive::open(&path, Some(on(engine))).expect("a new database");
+            assert_eq!(drive.storage_engine(), engine);
+            assert!(
+                contents(&path.join(LOST_AND_FOUND)).is_empty(),
+                "the lost+found changed on {engine}"
+            );
+        }
+    }
+
+    /// A `lost+found` that holds anything is an entry: a directory with it and no entry
+    /// that says a database is refused, the refusal says why it counts, and nothing below
+    /// the directory is changed.
+    #[test]
+    fn a_lost_and_found_that_holds_files_is_an_entry() {
+        for engine in engines() {
+            let directory = tempfile::tempdir().expect("a directory");
+            let path = directory.path().join("db");
+            std::fs::create_dir_all(path.join(LOST_AND_FOUND)).expect("a lost+found");
+            std::fs::write(path.join(LOST_AND_FOUND).join("#1234"), b"a part").expect("a file");
+            let before = contents(&path);
+
+            let Err(refused) = Drive::open(&path, Some(on(engine))) else {
+                panic!("a directory with a lost+found that holds a file was opened on {engine}");
+            };
+            let told = refused.to_string();
+            assert!(
+                told.contains(&format!("`{LOST_AND_FOUND}` counts")),
+                "the refusal does not say why `{LOST_AND_FOUND}` counts: {told}"
+            );
+            assert!(
+                contents(&path) == before,
+                "the refused open changed the directory on {engine}"
             );
         }
     }
