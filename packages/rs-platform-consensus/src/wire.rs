@@ -3,7 +3,7 @@
 //! The two decoders agree on every message an honest node sends. They differ on odd encodings
 //! that nobody has a reason to send: `prost` refuses a varint with bits beyond the 64th, or a
 //! field number beyond the 32nd, where Go drops the bits; and it merges a repeated time or a
-//! repeated member of a `oneof`, where Go takes the last one. One such field in a block would be
+//! repeated member of a `oneof`, where Go takes the last one; and it wants text to be UTF-8. One such field in a block would be
 //! enough to part this engine from the network, so bytes are first rewritten to what Go reads.
 
 use std::collections::BTreeMap;
@@ -35,8 +35,11 @@ enum Kind {
     Varint { bits: u32, signed: bool },
     /// Eight or four bytes.
     Fixed(usize),
-    /// Bytes or a string.
+    /// Bytes.
     Bytes,
+    /// Text, which Go takes even when it is not UTF-8. Such text is wrong wherever it matters, so
+    /// it may as well be another wrong text.
+    Text,
     /// A message, by its full name.
     Message(String),
 }
@@ -78,7 +81,8 @@ fn add_schema(schemas: &mut BTreeMap<String, Schema>, scope: &str, message: &Des
                 Type::Message | Type::Group => {
                     Kind::Message(field.type_name().trim_start_matches('.').to_string())
                 }
-                Type::String | Type::Bytes => Kind::Bytes,
+                Type::Bytes => Kind::Bytes,
+                Type::String => Kind::Text,
                 Type::Fixed64 | Type::Sfixed64 | Type::Double => Kind::Fixed(8),
                 Type::Fixed32 | Type::Sfixed32 | Type::Float => Kind::Fixed(4),
                 Type::Int32 | Type::Enum => varint(32, true),
@@ -244,7 +248,7 @@ fn rewrite_field(
             encode_varint(tag(fixed), &mut written);
             written.extend(reader.take(*size)?);
         }
-        Kind::Bytes | Kind::Message(_) => {
+        Kind::Bytes | Kind::Text | Kind::Message(_) => {
             if wire_type != 2 {
                 return Err(WRONG_TYPE);
             }
@@ -263,6 +267,11 @@ fn rewrite_field(
                     }
                     encode_varint(content.len() as u64, &mut written);
                     written.extend(content);
+                }
+                Kind::Text => {
+                    let text = String::from_utf8_lossy(content);
+                    encode_varint(text.len() as u64, &mut written);
+                    written.extend(text.as_bytes());
                 }
                 _ => {
                     encode_varint(content.len() as u64, &mut written);

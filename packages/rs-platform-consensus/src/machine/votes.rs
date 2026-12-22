@@ -198,8 +198,10 @@ impl Machine {
             return settle(self.enter_precommit_wait(height, round));
         }
         settle(self.enter_commit(env, height, round))?;
-        // The next height starts at once, if this one is over.
-        settle(self.enter_new_round(env, self.state.height, 0))
+        if self.state.step == Step::NewHeight {
+            self.begin_first_round(env)?;
+        }
+        Ok(())
     }
 }
 

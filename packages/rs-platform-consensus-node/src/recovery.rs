@@ -1,0 +1,263 @@
+//! Brings the application, the blocks and the state to the same height before a node starts.
+//!
+//! A decision is stored in this order: the block, the application's answer to it, the
+//! application's own commit, and this node's state. A crash in between leaves them one height
+//! apart, and an application that lost data can be further behind.
+
+use std::sync::Arc;
+
+use platform_consensus::machine::Halt;
+use platform_consensus::proto::abci::response_process_proposal::ProposalStatus;
+use platform_consensus::proto::abci::response_verify_vote_extension::VerifyStatus;
+use platform_consensus::proto::abci::{
+    CommitInfo, ExtendVoteExtension, RequestFinalizeBlock, RequestInitChain,
+    RequestProcessProposal, RequestVerifyVoteExtension, ResponseProcessProposal,
+};
+use platform_consensus::proto::types as pb;
+use platform_consensus::{
+    abci_misbehavior, Block, BlockId, ChainState, Changes, Commit, SignatureScheme, ValidatorSet,
+};
+
+use crate::app::{AppInfo, Application, Genesis};
+use crate::store::Store;
+
+fn halt(reason: impl ToString) -> Halt {
+    Halt(reason.to_string())
+}
+
+fn app_failed(error: String) -> Halt {
+    Halt(format!("the application: {error}"))
+}
+
+/// Brings everything to the height of the last stored block, and gives the state after it.
+pub(crate) fn synchronize(
+    app: &mut dyn Application,
+    store: &Store,
+    bls: &dyn SignatureScheme,
+    genesis: &Genesis,
+) -> Result<Arc<ChainState>, Halt> {
+    let mut info = app.info().map_err(app_failed)?;
+    let mut state = store.state(bls).map_err(halt)?;
+    if info.height == 0 {
+        let first = start_chain(app, bls, genesis, &mut info)?;
+        if state.is_none() {
+            store.save_state(&first).map_err(halt)?;
+            state = Some(first);
+        }
+    }
+    let mut state = state.ok_or_else(|| {
+        halt("the application has a chain, and this node lost the state that belongs to it")
+    })?;
+
+    let (first_block, last_block) = store.range().map_err(halt)?.unwrap_or((0, 0));
+    // A node that took over a snapshot has a state and no blocks.
+    let last_block = last_block.max(state.last_height);
+    if last_block > state.last_height + 1 {
+        return Err(halt("there are blocks beyond the state"));
+    }
+    if info.height > last_block {
+        return Err(halt("the application is ahead of the blocks"));
+    }
+    if info.height < state.last_height
+        && (first_block == 0 || info.height + 1 < first_block.max(genesis.chain.initial_height))
+    {
+        return Err(halt("the application is behind the first stored block"));
+    }
+
+    let mut app_height = info.height;
+    while app_height < state.last_height {
+        let height = (app_height + 1).max(genesis.chain.initial_height);
+        info.app_hash = run_again(app, store, bls, genesis, height)?;
+        app_height = height;
+    }
+    if last_block == state.last_height + 1 {
+        let committed = (app_height == last_block).then_some(info.app_hash.as_slice());
+        state = finish(app, store, bls, &state, committed)?;
+    } else if info.app_hash != state.last_app_hash {
+        return Err(halt(
+            "the application's state is not the one the last block led to",
+        ));
+    }
+    Ok(Arc::new(state))
+}
+
+/// Starts the chain in the application, and gives the state before the first block.
+fn start_chain(
+    app: &mut dyn Application,
+    bls: &dyn SignatureScheme,
+    genesis: &Genesis,
+    info: &mut AppInfo,
+) -> Result<ChainState, Halt> {
+    let params = genesis.params.to_proto();
+    let response = app
+        .init_chain(RequestInitChain {
+            time: Some(genesis.time.into()),
+            chain_id: genesis.chain.chain_id.clone(),
+            consensus_params: Some(params),
+            app_state_bytes: genesis.app_state.clone(),
+            initial_height: genesis.chain.initial_height,
+            validator_set: genesis.validators.as_ref().map(ValidatorSet::to_update),
+            initial_core_height: genesis.core_height,
+        })
+        .map_err(app_failed)?;
+    info.app_hash.clone_from(&response.app_hash);
+
+    let params = match &response.consensus_params {
+        Some(update) => genesis.params.update(update).map_err(halt)?,
+        None => genesis.params.clone(),
+    };
+    let update = response
+        .validator_set_update
+        .as_ref()
+        .filter(|update| !update.validator_updates.is_empty());
+    let validators = match (update, &genesis.validators) {
+        (Some(update), _) => {
+            ValidatorSet::from_update(bls, update, genesis.quorum_type, &params).map_err(halt)?
+        }
+        (None, Some(validators)) => validators.clone(),
+        (None, None) => return Err(halt("the chain has no validators")),
+    };
+    Ok(ChainState {
+        chain_id: genesis.chain.chain_id.clone(),
+        initial_height: genesis.chain.initial_height,
+        last_height: 0,
+        last_block_id: BlockId::default(),
+        last_block_time: response.genesis_time.unwrap_or(genesis.time.into()),
+        last_core_chain_locked_height: response.initial_core_height,
+        last_validators: validators.clone(),
+        validators,
+        params,
+        last_app_hash: response.app_hash,
+        last_results_hash: platform_consensus::digest::results_hash(&[]).to_vec(),
+        previous: None,
+    })
+}
+
+struct Stored {
+    block: Arc<Block>,
+    commit: Commit,
+}
+
+fn load(store: &Store, height: i64) -> Result<Stored, Halt> {
+    let missing = || Halt(format!("the block at height {height} is not here"));
+    let (block, _) = store.block(height).map_err(halt)?.ok_or_else(missing)?;
+    let commit = store
+        .seen_commit(height)
+        .map_err(halt)?
+        .ok_or_else(missing)?;
+    Ok(Stored { block, commit })
+}
+
+/// Has the application run and commit a block that is behind this node's state.
+fn run_again(
+    app: &mut dyn Application,
+    store: &Store,
+    bls: &dyn SignatureScheme,
+    genesis: &Genesis,
+    height: i64,
+) -> Result<Vec<u8>, Halt> {
+    let stored = load(store, height)?;
+    let validators = store
+        .validators(bls, height)
+        .map_err(halt)?
+        .ok_or_else(|| Halt(format!("the validators of height {height} are not here")))?;
+    let initial_height = genesis.chain.initial_height;
+    let response = process(app, &stored, initial_height, &validators)?;
+    if response.app_hash != stored.block.header.app_hash {
+        return Err(halt(
+            "the application reaches another state than the chain did",
+        ));
+    }
+    commit(app, &stored)?;
+    Ok(response.app_hash)
+}
+
+/// Finishes the decision of the last block. `committed` is the application's state hash when it
+/// committed the block already.
+fn finish(
+    app: &mut dyn Application,
+    store: &Store,
+    bls: &dyn SignatureScheme,
+    state: &ChainState,
+    committed: Option<&[u8]>,
+) -> Result<ChainState, Halt> {
+    let height = state.next_height();
+    let stored = load(store, height)?;
+    let response = match committed {
+        Some(app_hash) => {
+            let response = store.response(height).map_err(halt)?;
+            response
+                .filter(|response| response.app_hash == app_hash)
+                .ok_or_else(|| halt("the application committed something else"))?
+        }
+        None => process(app, &stored, state.initial_height, &state.validators)?,
+    };
+    let outcome = state.outcome(bls, Changes::from(&response)).map_err(halt)?;
+    state
+        .validate_outcome(&stored.block, &outcome)
+        .map_err(halt)?;
+    if committed.is_none() {
+        store.save_response(height, &response).map_err(halt)?;
+        commit(app, &stored)?;
+    }
+    let next = state
+        .next(&stored.block, stored.commit.round, outcome)
+        .map_err(halt)?;
+    store.save_state(&next).map_err(halt)?;
+    Ok(next)
+}
+
+fn process(
+    app: &mut dyn Application,
+    stored: &Stored,
+    initial_height: i64,
+    validators: &ValidatorSet,
+) -> Result<ResponseProcessProposal, Halt> {
+    let Stored { block, commit } = stored;
+    let request =
+        RequestProcessProposal::from_block(block, commit.round, initial_height, validators);
+    let response = app.process_proposal(request).map_err(app_failed)?;
+    if response.status != i32::from(ProposalStatus::Accept) {
+        return Err(halt("the application refuses a decided block"));
+    }
+    let extensions = commit
+        .threshold_vote_extensions
+        .iter()
+        .map(|extension: &pb::VoteExtension| ExtendVoteExtension {
+            r#type: extension.r#type,
+            extension: extension.extension.clone(),
+            sign_request_id: extension
+                .sign_request_id
+                .clone()
+                .filter(|id| !id.is_empty()),
+        })
+        .collect();
+    let verdict = app
+        .verify_vote_extension(RequestVerifyVoteExtension {
+            hash: block.id.hash.clone(),
+            validator_pro_tx_hash: Vec::new(),
+            height: commit.height,
+            round: commit.round,
+            vote_extensions: extensions,
+        })
+        .map_err(app_failed)?;
+    if verdict.status != i32::from(VerifyStatus::Accept) {
+        return Err(halt("the application rejects the extensions of a commit"));
+    }
+    Ok(response)
+}
+
+fn commit(app: &mut dyn Application, stored: &Stored) -> Result<(), Halt> {
+    let Stored { block, commit } = stored;
+    app.finalize_block(RequestFinalizeBlock {
+        commit: Some(CommitInfo::from(commit)),
+        misbehavior: abci_misbehavior(&block.evidence),
+        hash: block.id.hash.clone(),
+        height: block.height(),
+        round: commit.round,
+        block: Some(block.to_proto()),
+        block_id: Some(commit.block_id.to_proto()),
+    })
+    .map(|_| ())
+    .map_err(app_failed)
+}

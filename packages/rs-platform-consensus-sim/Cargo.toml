@@ -10,6 +10,8 @@ publish = false
 [dependencies]
 clap = { version = "4.4.10", features = ["derive"] }
 platform-consensus = { path = "../rs-platform-consensus" }
+platform-consensus-node = { path = "../rs-platform-consensus-node" }
+platform-consensus-safety = { path = "../rs-platform-consensus-safety" }
 hex = "0.4"
 prost = { version = "0.14", default-features = false, features = ["std"] }
 prost-types = { version = "0.14", default-features = false, features = ["std"] }

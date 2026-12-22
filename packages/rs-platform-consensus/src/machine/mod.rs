@@ -18,8 +18,9 @@ use std::sync::Arc;
 
 pub use crate::chain::Outcome;
 pub use env::{Decided, Env, Halt, SignRequest, Signatures, Uncommitted};
+pub use execution::abci_misbehavior;
 pub use liveness::{Announcement, Silence};
-pub use state::{BlockAndParts, RoundState, Step};
+pub use state::{BlockAndParts, Locked, RoundState, Step};
 
 use crate::crypto::SignatureScheme;
 use crate::{
@@ -87,8 +88,10 @@ pub enum SkipSignature {
 /// Something that happened outside the machine.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Input {
-    /// The machine starts, or takes over after the node synced blocks.
+    /// A height starts, or the machine takes over in it.
     Start,
+    /// The first round of a height starts without waiting, as the last one was just decided.
+    FirstRound,
     /// A message, from a peer or from this validator itself.
     Message {
         /// The message.
@@ -135,6 +138,13 @@ pub enum Input {
     PeerConnected(String),
     /// A peer is gone.
     PeerDisconnected(String),
+    /// The log that led to this state is incomplete: this validator signed in `round` already.
+    Signed {
+        /// The last round it signed in.
+        round: i32,
+        /// The round and block of its last precommit at this height.
+        lock: Option<(i32, BlockId)>,
+    },
     /// The node synced blocks and others may be ahead: it proposes nothing up to this height.
     CatchUp {
         /// The last height that is known to be decided.
@@ -281,6 +291,35 @@ fn halt(reason: &str) -> Halt {
     Halt(reason.to_string())
 }
 
+/// What a height starts with besides the chain. Together with everything the environment was asked
+/// and told since, it leads to the machine's state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Beginning {
+    /// When the height starts.
+    pub start_time: Time,
+    /// When the last block was decided, if this machine was there.
+    pub commit_time: Option<Time>,
+    /// Whether the application wants this height's block without waiting for transactions.
+    pub propose_immediately: bool,
+    /// The peers that are connected.
+    pub peers: BTreeSet<String>,
+    /// The height up to which this node proposes nothing, and when that ends anyway.
+    pub catch_up: Option<(i64, Time)>,
+}
+
+impl Beginning {
+    /// A start without a history, at `now`.
+    pub fn fresh(now: Time) -> Self {
+        Self {
+            start_time: now,
+            commit_time: None,
+            propose_immediately: false,
+            peers: BTreeSet::new(),
+            catch_up: None,
+        }
+    }
+}
+
 /// The state machine of one node.
 pub struct Machine {
     config: Config,
@@ -300,6 +339,8 @@ pub struct Machine {
     peers: BTreeSet<String>,
     /// The height up to which this node proposes nothing, and when that ends anyway.
     catch_up: Option<(i64, Time)>,
+    /// Whether a decision in this step started the height, whose first round follows at once.
+    first_round: bool,
     outputs: Vec<Output>,
 }
 
@@ -311,17 +352,20 @@ impl Machine {
         bls: Arc<dyn SignatureScheme>,
         chain: Arc<ChainState>,
         last_commit: Option<Arc<Commit>>,
-        now: Time,
+        beginning: Beginning,
     ) -> Result<Self, Halt> {
         if chain.last_height > 0 && last_commit.is_none() {
             return Err(halt("the last block has no commit"));
         }
         let height = chain.next_height();
+        let mut state = RoundState::new(height, beginning.start_time, last_commit);
+        state.commit_time = beginning.commit_time;
+        state.propose_immediately = beginning.propose_immediately;
         let mut machine = Self {
             config,
             validator,
             bls,
-            state: RoundState::new(height, now, last_commit),
+            state,
             votes: HeightVoteSet::new(height, &chain.validators),
             chain,
             execution: Execution::default(),
@@ -330,8 +374,9 @@ impl Machine {
             liveness: Liveness::default(),
             skips: RoundSkips::default(),
             timeout: None,
-            peers: BTreeSet::new(),
-            catch_up: None,
+            peers: beginning.peers,
+            catch_up: beginning.catch_up,
+            first_round: false,
             outputs: Vec::new(),
         };
         machine.check_proposer()?;
@@ -378,6 +423,7 @@ impl Machine {
                 self.publish_step();
                 self.schedule_start(env)?;
             }
+            Input::FirstRound => self.first_round = true,
             Input::Message {
                 message,
                 from,
@@ -405,6 +451,7 @@ impl Machine {
                     let _ = self.votes.claim(&peer, round, vote_type, &block_id);
                 }
             }
+            Input::Signed { round, lock } => self.restore(env, round, lock)?,
             Input::PeerConnected(peer) => {
                 self.peers.insert(peer);
             }
@@ -415,8 +462,48 @@ impl Machine {
                 self.catch_up = Some((height, env.now()?.plus(MAX_CATCH_UP)));
             }
         }
+        if std::mem::take(&mut self.first_round) {
+            settle(self.enter_new_round(env, self.state.height, 0))?;
+        }
         self.follow_liveness()?;
         Ok(std::mem::take(&mut self.outputs))
+    }
+
+    /// Starts the timers over, for a machine that was brought to its state by replaying a log.
+    pub fn restart_timers(&mut self) -> Vec<Output> {
+        self.outputs.extend(self.timeout.map(Output::Schedule));
+        self.restart_liveness();
+        std::mem::take(&mut self.outputs)
+    }
+
+    /// Lets the first round of a height follow its decision in the same step.
+    fn begin_first_round(&mut self, env: &mut dyn Env) -> Result<(), Halt> {
+        env.log(&Input::FirstRound)?;
+        self.first_round = true;
+        Ok(())
+    }
+
+    /// Takes over what this validator is known to have signed. No vote of the rounds up to
+    /// `round` can come from it any more, so it moves on: a third of the validators that lost
+    /// their logs at once would otherwise keep the rest waiting for them.
+    fn restore(
+        &mut self,
+        env: &mut dyn Env,
+        round: i32,
+        lock: Option<(i32, BlockId)>,
+    ) -> Result<(), Halt> {
+        if let Some((locked_round, id)) = lock {
+            let known = self.state.locked.as_ref();
+            let is_same = known.is_some_and(|locked| locked.id == id);
+            if locked_round >= self.state.locked_round && !is_same {
+                self.state.locked = Some(Locked { id, block: None });
+            }
+            self.state.locked_round = self.state.locked_round.max(locked_round);
+        }
+        let Some(next) = round.checked_add(1) else {
+            return Err(halt("there is no round after the last one"));
+        };
+        settle(self.enter_new_round(env, self.state.height, next))
     }
 
     fn handle_message(

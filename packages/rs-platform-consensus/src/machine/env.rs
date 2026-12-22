@@ -5,7 +5,7 @@ use crate::proto::abci::{
 };
 use crate::proto::types::DuplicateVoteEvidence;
 
-use super::{Input, Outcome};
+use super::{Beginning, Input, Outcome};
 use crate::{Block, BlockId, ChainState, Commit, PartSet, Proposal, Time, Vote};
 
 /// The machine cannot go on: a disk, the application or an invariant failed. The process must
@@ -50,6 +50,8 @@ pub struct Decided<'a> {
     pub response: &'a ResponseProcessProposal,
     /// The height below which the application needs no blocks, or 0.
     pub retain_height: i64,
+    /// What the next height starts with.
+    pub beginning: Beginning,
 }
 
 /// Everything the machine needs from outside. The calls block, as the calls of Tenderdash's
@@ -59,7 +61,8 @@ pub trait Env {
     fn now(&mut self) -> Result<Time, Halt>;
 
     /// Records an input before it is handled. A message of the validator's own must be on disk
-    /// when this returns.
+    /// when this returns. A step can record more inputs that it makes up itself: the start of the
+    /// next height, and a round skip certificate made of the votes that arrived.
     fn log(&mut self, input: &Input) -> Result<(), Halt>;
 
     /// Puts everything recorded so far on disk.

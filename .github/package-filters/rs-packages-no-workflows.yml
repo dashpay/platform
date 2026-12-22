@@ -172,9 +172,15 @@ platform-consensus-safety: &platform_consensus_safety
   - packages/rs-platform-consensus-safety/**
   - *platform_consensus
 
+platform-consensus-node: &platform_consensus_node
+  - packages/rs-platform-consensus-node/**
+  - *platform_consensus
+  - *platform_consensus_safety
+
 platform-consensus-sim:
   - packages/rs-platform-consensus-sim/**
   - *platform_consensus
+  - *platform_consensus_node
 
 platform-encryption: &platform_encryption
   - packages/rs-platform-encryption/**

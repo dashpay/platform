@@ -270,10 +270,13 @@ fn sign(commit: &mut pb::Commit, chain_id: &str, quorum_type: u8, key: &QuorumKe
     let Ok(unsigned) = read(&[]) else {
         return;
     };
-    let sign = |item: SignItem| {
-        key.sign(&item.hash(quorum_type, &unsigned.quorum_hash))
-            .to_vec()
-    };
+    // A hash that is damaged has no sign hash either, and is refused before any signature.
+    let quorum_hash = unsigned
+        .quorum_hash
+        .as_slice()
+        .try_into()
+        .unwrap_or([0; 32]);
+    let sign = |item: SignItem| key.sign(&item.hash(quorum_type, &quorum_hash)).to_vec();
     let mut extensions = commit.threshold_vote_extensions.clone();
     for extension in &mut extensions {
         let items = read(std::slice::from_ref(extension))

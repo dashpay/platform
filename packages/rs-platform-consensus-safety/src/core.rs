@@ -1,5 +1,5 @@
-use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 use base64::prelude::{Engine, BASE64_STANDARD};
@@ -10,10 +10,13 @@ use crate::guard::{QuorumSigner, SignerError, SigningRequest};
 
 /// Far more than an answer takes.
 const MAX_ANSWER: u64 = 1 << 20;
+const LONGEST_WAIT: Duration = Duration::from_secs(600);
 
-/// Asks a Dash Core masternode for signatures with `quorum platformsign`.
+/// Asks a Dash Core masternode for signatures with `quorum platformsign`. The password crosses the
+/// connection as it is, so Dash Core belongs on the same machine or a private network.
 pub struct CoreSigner {
-    address: String,
+    host: String,
+    addresses: Vec<SocketAddr>,
     authorization: String,
 }
 
@@ -28,49 +31,62 @@ struct Signed {
     signature: String,
 }
 
+/// A connection whose every read and write ends at one time.
+struct Timed {
+    stream: TcpStream,
+    deadline: Instant,
+}
+
+fn time_left(deadline: Instant) -> io::Result<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|left| !left.is_zero())
+        .ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut))
+}
+
+impl Read for Timed {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.stream
+            .set_read_timeout(Some(time_left(self.deadline)?))?;
+        self.stream.read(buffer)
+    }
+}
+
 impl CoreSigner {
     /// A signer that calls Dash Core's RPC at `host:port`.
-    pub fn new(address: &str, user: &str, password: &str) -> Self {
-        Self {
-            address: address.to_string(),
+    pub fn new(host: &str, user: &str, password: &str) -> io::Result<Self> {
+        Ok(Self {
+            host: host.to_string(),
+            addresses: host.to_socket_addrs()?.collect(),
             authorization: BASE64_STANDARD.encode(format!("{user}:{password}")),
-        }
+        })
     }
 
     fn call(&self, body: &str, deadline: Instant) -> io::Result<Vec<u8>> {
-        let left = || {
-            deadline
-                .checked_duration_since(Instant::now())
-                .filter(|left| !left.is_zero())
-                .ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut))
-        };
         let address = self
-            .address
-            .to_socket_addrs()?
-            .next()
-            .ok_or_else(|| io::Error::other("the address of Dash Core does not resolve"))?;
-        let mut stream = TcpStream::connect_timeout(&address, left()?)?;
+            .addresses
+            .first()
+            .ok_or_else(|| io::Error::other("Dash Core has no address"))?;
+        let mut stream = TcpStream::connect_timeout(address, time_left(deadline)?)?;
         stream.set_nodelay(true)?;
-        stream.set_write_timeout(Some(left()?))?;
-        write!(
-            stream,
+        stream.set_write_timeout(Some(time_left(deadline)?))?;
+        let request = format!(
             "POST / HTTP/1.1\r\nHost: {}\r\nAuthorization: Basic {}\r\n\
              Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            self.address,
+            self.host,
             self.authorization,
             body.len()
-        )?;
-        // Dash Core sends the answer in one piece once it has it, so one wait covers it.
-        stream.set_read_timeout(Some(left()?))?;
-        let mut reader = BufReader::new(stream.take(MAX_ANSWER));
-        let mut line = String::new();
-        while reader.read_line(&mut line)? > 2 {
-            line.clear();
-        }
-        let mut content = Vec::new();
-        reader.read_to_end(&mut content)?;
-        left()?;
-        Ok(content)
+        );
+        stream.write_all(request.as_bytes())?;
+        let mut answer = Vec::new();
+        Timed { stream, deadline }
+            .take(MAX_ANSWER)
+            .read_to_end(&mut answer)?;
+        let end = answer
+            .windows(4)
+            .position(|bytes| bytes == b"\r\n\r\n")
+            .ok_or_else(|| io::Error::other("Dash Core's answer is cut short"))?;
+        Ok(answer.split_off(end + 4))
     }
 }
 
@@ -91,7 +107,7 @@ impl QuorumSigner for CoreSigner {
                 false,
             ],
         });
-        let timeout = Duration::from_nanos(timeout.max(0) as u64);
+        let timeout = Duration::from_nanos(timeout.max(0) as u64).min(LONGEST_WAIT);
         let content = self
             .call(&body.to_string(), Instant::now() + timeout)
             .map_err(|error| failed(error.to_string()))?;

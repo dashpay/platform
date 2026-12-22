@@ -1,6 +1,6 @@
 use crate::address::is_valid_node_address;
 use crate::merkle;
-use crate::proto::abci::ValidatorSetUpdate;
+use crate::proto::abci::{ValidatorSetUpdate, ValidatorUpdate};
 use crate::proto::crypto::{public_key, PublicKey};
 use crate::proto::types as pb;
 
@@ -118,6 +118,42 @@ impl ValidatorSet {
             quorum_hash: self.quorum_hash.to_vec(),
             has_public_keys: self.has_public_keys,
             voting_power_threshold: self.voting_power_threshold,
+        }
+    }
+
+    /// The first set of a chain, as the application names it.
+    pub fn from_update(
+        bls: &dyn SignatureScheme,
+        update: &ValidatorSetUpdate,
+        quorum_type: u8,
+        params: &ConsensusParams,
+    ) -> Result<Self, ConsensusError> {
+        let nobody = Self {
+            validators: Vec::new(),
+            threshold_public_key: Vec::new(),
+            quorum_hash: [0; 32],
+            quorum_type,
+            voting_power_threshold: 0,
+            has_public_keys: false,
+        };
+        nobody.update(bls, Some(update), params)
+    }
+
+    /// The set as an application names it.
+    pub fn to_update(&self) -> ValidatorSetUpdate {
+        ValidatorSetUpdate {
+            validator_updates: self
+                .validators
+                .iter()
+                .map(|validator| ValidatorUpdate {
+                    pub_key: validator.public_key.as_deref().map(bls_key),
+                    power: validator.voting_power,
+                    pro_tx_hash: validator.pro_tx_hash.to_vec(),
+                    node_address: validator.node_address.clone(),
+                })
+                .collect(),
+            threshold_public_key: Some(bls_key(&self.threshold_public_key)),
+            quorum_hash: self.quorum_hash.to_vec(),
         }
     }
 

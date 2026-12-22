@@ -59,6 +59,15 @@ impl BlockAndParts {
     }
 }
 
+/// The block this validator precommitted last.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Locked {
+    /// The block's ID.
+    pub id: BlockId,
+    /// The block, which a validator that lost its log does not have.
+    pub block: Option<BlockAndParts>,
+}
+
 /// What the machine knows about the height it works on, except for the votes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoundState {
@@ -83,7 +92,7 @@ pub struct RoundState {
     /// The last round this validator precommitted a block in, or -1.
     pub locked_round: i32,
     /// The block this validator is locked on.
-    pub locked: Option<BlockAndParts>,
+    pub locked: Option<Locked>,
     /// The last round whose prevotes agreed on a block this node has, or -1.
     pub valid_round: i32,
     /// The block of that round.
@@ -192,11 +201,11 @@ impl RoundState {
 
     /// Takes the block from the lock, when the lock is on it.
     pub(super) fn use_locked_block(&mut self, block_id: &BlockId) {
-        let Some(locked) = self
+        let locked = self
             .locked
-            .clone()
-            .filter(|locked| locked.id().hash == block_id.hash)
-        else {
+            .as_ref()
+            .filter(|locked| locked.id.hash == block_id.hash);
+        let Some(locked) = locked.and_then(|locked| locked.block.clone()) else {
             return;
         };
         self.drop_stale_proposal(block_id);

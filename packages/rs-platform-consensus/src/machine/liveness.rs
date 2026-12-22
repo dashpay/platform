@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{settle, Act, Env, Halt, Machine, Output, Peer, SkipSignature, Step};
+use super::{settle, Act, Env, Halt, Input, Machine, Output, Peer, SkipSignature, Step};
 use crate::{
     ConsensusError, Message, ProposerHeartbeat, RoundSkipCertificate, RoundSkipVote, Time,
     Validator, ValidatorSet,
@@ -247,6 +247,24 @@ impl Machine {
         Ok(())
     }
 
+    /// Watches the proposer, or announces this node as one, from now on.
+    pub(super) fn restart_liveness(&mut self) {
+        if !self.liveness.announcing {
+            self.arm();
+            return;
+        }
+        self.liveness.generation += 1;
+        if let Some(target) = &self.liveness.target {
+            let (interval, _) = self.chain.params.proposer_liveness_timeouts();
+            self.outputs.push(Output::Announce(Announcement {
+                generation: self.liveness.generation,
+                height: target.height,
+                round: target.round,
+                interval,
+            }));
+        }
+    }
+
     fn stop_liveness(&mut self) {
         if self.liveness.target.is_some() {
             self.liveness.reset(None);
@@ -476,7 +494,7 @@ impl Machine {
             .push(Output::Broadcast(Message::RoundSkipVote(vote)));
         self.rearm(silence);
         match certificate {
-            Some(certificate) => settle(self.add_round_skip(env, certificate, true)),
+            Some(certificate) => self.apply_recovered(env, certificate),
             None => Ok(()),
         }
     }
@@ -494,9 +512,22 @@ impl Machine {
                 .push(Output::Relay(Message::RoundSkipVote(vote), from.cloned()));
         }
         if let Some(certificate) = certificate {
-            settle(self.add_round_skip(env, certificate, true))?;
+            self.apply_recovered(env, certificate)?;
         }
         Ok(())
+    }
+
+    fn apply_recovered(
+        &mut self,
+        env: &mut dyn Env,
+        certificate: RoundSkipCertificate,
+    ) -> Result<(), Halt> {
+        env.log(&Input::Message {
+            message: Message::RoundSkipCertificate(certificate.clone()),
+            from: None,
+            received: Time::default(),
+        })?;
+        settle(self.add_round_skip(env, certificate, true))
     }
 
     fn count_skip_vote(

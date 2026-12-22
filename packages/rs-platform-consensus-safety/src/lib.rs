@@ -7,6 +7,10 @@
 //! against that record without trusting the state machine that asks.
 //!
 //! Nothing else can construct a [`SigningRequest`], so nothing else can ask a [`QuorumSigner`].
+//!
+//! What it cannot see: whether the prevotes that justify a new lock are real, which it takes the
+//! state machine's word for; and that its record was replaced by an older copy. Never restore the
+//! record from a backup.
 
 mod core;
 mod guard;

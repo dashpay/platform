@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::{halt, settle, Act, Env, Event, Machine, Output, SignRequest, Step, Stop};
+use super::{halt, settle, Act, Env, Event, Locked, Machine, Output, SignRequest, Step, Stop};
 use crate::proto::types::VoteExtension;
 use crate::{BlockId, ConsensusError, Message, Time, Vote, VoteType, SECOND};
 
@@ -188,7 +188,7 @@ impl Machine {
         let is_locked = state
             .locked
             .as_ref()
-            .is_some_and(|locked| locked.id() == block_id);
+            .is_some_and(|locked| locked.id == *block_id);
         if proposal.pol_round == -1 {
             return state.locked_round == -1 || is_locked;
         }
@@ -250,7 +250,7 @@ impl Machine {
             .state
             .locked
             .as_ref()
-            .is_some_and(|locked| *locked.id() == block_id);
+            .is_some_and(|locked| locked.id == block_id);
         if *proposed.id() != block_id {
             if !is_locked {
                 self.state.retarget(&block_id);
@@ -260,13 +260,16 @@ impl Machine {
 
         self.ensure_processed(env, round).map_err(Stop::fatal)?;
         self.validate_processed(env).map_err(Stop::fatal)?;
+        self.state.locked = held.map(|held| Locked {
+            id: block_id.clone(),
+            block: Some(held),
+        });
         if is_locked {
             self.state.locked_round = round;
             self.event(Event::Relock(height, self.state.round));
             return self.sign_vote(env, VoteType::Precommit, block_id);
         }
         self.state.locked_round = self.state.round;
-        self.state.locked = held;
         self.event(Event::Lock(height, self.state.round));
         self.sign_vote(env, VoteType::Precommit, block_id)?;
         if self.update_valid_block(env)? {
@@ -362,7 +365,7 @@ impl Machine {
                 .state
                 .locked
                 .as_ref()
-                .map(|locked| (self.state.locked_round, locked.id())),
+                .map(|locked| (self.state.locked_round, &locked.id)),
             pol_round: self
                 .state
                 .proposal

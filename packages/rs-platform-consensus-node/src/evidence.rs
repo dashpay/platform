@@ -1,0 +1,227 @@
+use std::io;
+use std::sync::Arc;
+
+use platform_consensus::proto::types::evidence::Sum;
+use platform_consensus::proto::types::{DuplicateVoteEvidence, Evidence, EvidenceList};
+use platform_consensus::{
+    duplicate_vote_evidence, verify_duplicate_vote, ChainState, SignatureScheme, Time, Vote,
+};
+use prost::Message;
+use prost_types::Timestamp;
+use sha2::{Digest, Sha256};
+
+use crate::database::{Batch, Write};
+use crate::store::Store;
+
+const PENDING: &[u8] = b"ep";
+const COMMITTED: &[u8] = b"ec";
+
+/// The proofs that validators voted twice: those that wait for a block, and those in one.
+pub struct EvidencePool {
+    store: Store,
+    bls: Arc<dyn SignatureScheme>,
+    chain: Arc<ChainState>,
+    /// Conflicting votes from this node's own vote sets, whose block time is not known yet.
+    conflicting: Vec<(Arc<Vote>, Arc<Vote>)>,
+}
+
+/// Whether a piece of evidence is good.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// It is good, and was not known.
+    New,
+    /// It waits for a block already.
+    Pending,
+    /// It is in a block already.
+    Committed,
+    /// It proves nothing, is too old, or cannot be checked.
+    Bad,
+}
+
+fn height_of(evidence: &DuplicateVoteEvidence) -> i64 {
+    evidence.vote_a.as_ref().map_or(0, |vote| vote.height)
+}
+
+fn key(prefix: &[u8], evidence: &DuplicateVoteEvidence) -> Vec<u8> {
+    let mut key = prefix.to_vec();
+    key.extend((height_of(evidence) as u64).to_be_bytes());
+    key.extend(Sha256::digest(evidence.encode_to_vec()));
+    key
+}
+
+/// The end of the keys with a prefix.
+fn end(prefix: &[u8]) -> Vec<u8> {
+    let mut end = prefix.to_vec();
+    if let Some(last) = end.last_mut() {
+        *last += 1;
+    }
+    end
+}
+
+impl EvidencePool {
+    /// The pool of a node whose chain is in this state.
+    pub fn new(store: Store, bls: Arc<dyn SignatureScheme>, chain: Arc<ChainState>) -> Self {
+        Self {
+            store,
+            bls,
+            chain,
+            conflicting: Vec::new(),
+        }
+    }
+
+    fn is_enabled(&self) -> bool {
+        self.chain.params.evidence_max_bytes > 0
+    }
+
+    /// Evidence for a block, no more than `max_bytes` of it, with its size.
+    pub fn pending(&self, max_bytes: i64) -> io::Result<(Vec<DuplicateVoteEvidence>, i64)> {
+        let mut list = EvidenceList::default();
+        let mut taken = (Vec::new(), 0);
+        if !self.is_enabled() {
+            return Ok(taken);
+        }
+        // Each piece takes more than a hundred bytes.
+        let limit = (max_bytes / 100).max(1) as usize;
+        for evidence in self.list(limit)? {
+            list.evidence.push(Evidence {
+                sum: Some(Sum::DuplicateVoteEvidence(evidence.clone())),
+            });
+            let size = list.encoded_len() as i64;
+            if size > max_bytes {
+                break;
+            }
+            taken.0.push(evidence);
+            taken.1 = size;
+        }
+        Ok(taken)
+    }
+
+    /// Up to `limit` pieces of evidence that wait for a block.
+    pub fn list(&self, limit: usize) -> io::Result<Vec<DuplicateVoteEvidence>> {
+        self.store
+            .database()
+            .scan(PENDING, &end(PENDING), limit)?
+            .into_iter()
+            .map(|(_, evidence)| {
+                DuplicateVoteEvidence::decode(evidence.as_slice()).map_err(io::Error::other)
+            })
+            .collect()
+    }
+
+    /// Whether the evidence of a proposed block is good. What is good and new waits here too, in
+    /// case the block is not decided.
+    pub fn check(&mut self, evidence: &[DuplicateVoteEvidence]) -> io::Result<bool> {
+        for (index, piece) in evidence.iter().enumerate() {
+            let is_known = matches!(self.judge(piece)?, Verdict::New | Verdict::Pending);
+            if !is_known || evidence[..index].contains(piece) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Takes in evidence from a peer or a proposed block.
+    pub fn judge(&mut self, evidence: &DuplicateVoteEvidence) -> io::Result<Verdict> {
+        let database = self.store.database();
+        if database.get(&key(PENDING, evidence))?.is_some() {
+            return Ok(Verdict::Pending);
+        }
+        if database.get(&key(COMMITTED, evidence))?.is_some() {
+            return Ok(Verdict::Committed);
+        }
+        let height = height_of(evidence);
+        let Some(time) = self.block_time(height)? else {
+            return Ok(Verdict::Bad);
+        };
+        if self.is_expired(height, time) {
+            return Ok(Verdict::Bad);
+        }
+        let Some(validators) = self.store.validators(self.bls.as_ref(), height)? else {
+            return Ok(Verdict::Bad);
+        };
+        let corrected = verify_duplicate_vote(
+            self.bls.as_ref(),
+            &self.chain.chain_id,
+            evidence,
+            time,
+            &validators,
+        );
+        let Ok(corrected) = corrected else {
+            return Ok(Verdict::Bad);
+        };
+        self.add(&corrected)?;
+        Ok(if corrected == *evidence {
+            Verdict::New
+        } else {
+            Verdict::Bad
+        })
+    }
+
+    fn block_time(&self, height: i64) -> io::Result<Option<Timestamp>> {
+        let header = self.store.meta(height)?.and_then(|meta| meta.header);
+        Ok(header.and_then(|header| header.time))
+    }
+
+    fn add(&self, evidence: &DuplicateVoteEvidence) -> io::Result<()> {
+        if !self.is_enabled() {
+            return Ok(());
+        }
+        let entry = Write::Put(key(PENDING, evidence), evidence.encode_to_vec());
+        self.store.database().write(vec![entry], false)
+    }
+
+    /// Whether evidence is too old in both blocks and time.
+    fn is_expired(&self, height: i64, time: Timestamp) -> bool {
+        let age = Time::from(self.chain.last_block_time).since(time.into());
+        self.chain.last_height - height > self.chain.params.evidence_max_age_blocks
+            && age > self.chain.params.evidence_max_age
+    }
+
+    /// Takes two votes that this node's vote sets found to conflict. They become evidence with
+    /// the next decision, when the time of their block is known.
+    pub fn report(&mut self, first: Arc<Vote>, second: Arc<Vote>) {
+        if self.is_enabled() {
+            self.conflicting.push((first, second));
+        }
+    }
+
+    /// Follows a decision: the evidence in the block is used up, and old evidence expires.
+    pub fn follow(
+        &mut self,
+        chain: Arc<ChainState>,
+        evidence: &[DuplicateVoteEvidence],
+    ) -> io::Result<()> {
+        self.chain = chain;
+        let mut batch: Batch = Vec::new();
+        for piece in evidence {
+            batch.push(Write::Delete(key(PENDING, piece)));
+            batch.push(Write::Put(key(COMMITTED, piece), Vec::new()));
+        }
+        for piece in self.list(usize::MAX)? {
+            let time = piece.timestamp.unwrap_or_default();
+            if self.is_expired(height_of(&piece), time) {
+                batch.push(Write::Delete(key(PENDING, &piece)));
+            }
+        }
+        if !batch.is_empty() {
+            self.store.database().write(batch, false)?;
+        }
+        for (first, second) in std::mem::take(&mut self.conflicting) {
+            let height = first.height;
+            let (Some(time), Some(validators)) = (
+                self.block_time(height)?,
+                self.store.validators(self.bls.as_ref(), height)?,
+            ) else {
+                continue;
+            };
+            let Some(piece) = duplicate_vote_evidence(&first, &second, time, &validators) else {
+                continue;
+            };
+            let committed = self.store.database().get(&key(COMMITTED, &piece))?;
+            if committed.is_none() {
+                self.add(&piece)?;
+            }
+        }
+        Ok(())
+    }
+}

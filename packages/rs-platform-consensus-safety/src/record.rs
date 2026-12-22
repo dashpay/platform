@@ -109,20 +109,35 @@ pub trait RecordStore {
     fn save(&mut self, record: &Record) -> io::Result<()>;
 }
 
+impl<T: RecordStore + ?Sized> RecordStore for Box<T> {
+    fn load(&mut self) -> io::Result<Option<Record>> {
+        (**self).load()
+    }
+
+    fn save(&mut self, record: &Record) -> io::Result<()> {
+        (**self).save(record)
+    }
+}
+
 /// A record in a file, which this process locks for as long as the value lives.
 pub struct FileRecord {
     path: PathBuf,
     _lock: File,
 }
 
+/// Opens files that only this user can read.
+fn private() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+}
+
 impl FileRecord {
     /// Takes the file for this process, or fails when another one has it.
     pub fn open(path: &Path) -> io::Result<Self> {
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(path.with_extension("lock"))?;
+        let lock = private().open(path.with_extension("lock"))?;
         lock.try_lock()?;
         Ok(Self {
             path: path.to_path_buf(),
@@ -162,7 +177,7 @@ impl RecordStore for FileRecord {
         };
         // The old record stays whole until the new one is on disk.
         let next = self.path.with_extension("next");
-        let mut file = File::create(&next)?;
+        let mut file = private().truncate(true).open(&next)?;
         file.write_all(&serde_json::to_vec_pretty(&stored)?)?;
         file.sync_all()?;
         fs::rename(&next, &self.path)?;

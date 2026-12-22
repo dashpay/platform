@@ -100,6 +100,10 @@ impl StepInput {
                 kind: "start",
                 ..step
             },
+            Input::FirstRound => Self {
+                kind: "first_round",
+                ..step
+            },
             Input::Message {
                 message,
                 from,
@@ -182,6 +186,11 @@ impl StepInput {
             Input::PeerDisconnected(peer) => Self {
                 kind: "disconnected",
                 peer: peer.clone(),
+                ..step
+            },
+            Input::Signed { round, .. } => Self {
+                kind: "signed",
+                round: *round,
                 ..step
             },
             Input::CatchUp { height } => Self {

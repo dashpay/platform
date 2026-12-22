@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::{halt, settle, Act, Env, Halt, Machine, Output, Peer, RoundState, Step, Stop};
+use super::{halt, settle, Act, Env, Halt, Input, Machine, Output, Peer, RoundState, Step, Stop};
 use crate::{BlockId, Commit, ConsensusError, HeightVoteSet};
 
 /// Commits for the height that arrived while another one waited for its block, one a peer.
@@ -248,7 +248,7 @@ impl Machine {
         self.decide(env, commit.round)?;
         self.apply_commit(env, commit)?;
         self.outputs.push(Output::HasCommit(commit.clone()));
-        settle(self.enter_new_round(env, self.state.height, 0))?;
+        self.begin_first_round(env)?;
         self.mark_useful(from);
         Ok(())
     }
@@ -331,15 +331,12 @@ impl Machine {
         let Some(held) = self.state.held() else {
             return Err(refused("its block is not here").into());
         };
+        let commit_time = self.state.commit_time;
+        let start_time = commit_time.ok_or_else(|| halt("a decision without a time"))?;
         env.save_block(&held.block, &held.parts, commit)?;
-        let (chain, immediately) = self.finalize(env, &held.block, commit)?;
+        let (chain, immediately) = self.finalize(env, &held.block, commit, start_time)?;
 
         let height = chain.next_height();
-        let commit_time = self.state.commit_time;
-        let start_time = match commit_time {
-            Some(time) => time,
-            None => env.now()?,
-        };
         self.votes = HeightVoteSet::new(height, &chain.validators);
         self.chain = chain;
         let state = RoundState::new(height, start_time, Some(commit.clone()));
@@ -350,6 +347,7 @@ impl Machine {
         self.state.valid_receive_time = previous.valid_receive_time;
         self.state.propose_immediately = immediately;
         self.check_proposer()?;
+        env.log(&Input::Start)?;
         self.publish_step();
         self.schedule_start(env)?;
         Ok(())

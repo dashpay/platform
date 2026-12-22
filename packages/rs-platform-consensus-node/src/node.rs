@@ -1,0 +1,285 @@
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use platform_consensus::machine::{Beginning, Config, Halt, Input, Machine, Output, Step};
+use platform_consensus::{Commit, Message, Proposal, SignatureScheme, Time};
+use platform_consensus_safety::{Quorum, RecordStep};
+
+use crate::app::{Application, Genesis};
+use crate::database::Database;
+use crate::evidence::EvidencePool;
+use crate::host::{Host, Validator};
+use crate::log::LogStore;
+use crate::pool::Transactions;
+use crate::recovery::synchronize;
+use crate::store::Store;
+
+/// Why a node stopped. It must not go on: start it over instead.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(transparent)]
+pub struct NodeError(#[from] pub Halt);
+
+/// What a node is made of.
+pub struct Parts {
+    /// The settings of the state machine.
+    pub config: Config,
+    /// How the chain starts.
+    pub genesis: Genesis,
+    /// The application.
+    pub app: Box<dyn Application>,
+    /// The database of the blocks and the state.
+    pub database: Arc<dyn Database>,
+    /// The log.
+    pub logs: Box<dyn LogStore>,
+    /// The validator, for a node that is one.
+    pub validator: Option<Validator>,
+    /// The transactions that wait for a block.
+    pub transactions: Box<dyn Transactions>,
+    /// The signature scheme.
+    pub bls: Arc<dyn SignatureScheme>,
+    /// The time.
+    pub clock: Box<dyn FnMut() -> Time + Send>,
+}
+
+/// The state machine with everything it needs. It runs on one thread, and handles one input at a
+/// time.
+pub struct Node {
+    machine: Machine,
+    host: Host,
+    /// This validator's own messages, which the state machine has not handled yet.
+    own: VecDeque<Message>,
+}
+
+/// Whether a message is the one in the log, which leaves out the core chain lock of a proposal.
+fn is_same(own: &Message, logged: &Message) -> bool {
+    match own {
+        Message::Proposal(proposal) => {
+            *logged
+                == Message::Proposal(Proposal {
+                    core_chain_lock_update: None,
+                    ..proposal.clone()
+                })
+        }
+        _ => own == logged,
+    }
+}
+
+impl Node {
+    /// Starts a node where it stopped. The outputs are the first ones to follow.
+    pub fn open(mut parts: Parts) -> Result<(Self, Vec<Output>), NodeError> {
+        let store = Store::new(parts.database);
+        let chain = synchronize(
+            parts.app.as_mut(),
+            &store,
+            parts.bls.as_ref(),
+            &parts.genesis,
+        )?;
+        let last_commit = store
+            .seen_commit(chain.last_height)
+            .map_err(|error| Halt(error.to_string()))?
+            .map(Arc::new);
+        let mut host = Host::new(
+            parts.app,
+            store,
+            parts.logs,
+            parts.validator,
+            parts.transactions,
+            parts.bls.clone(),
+            parts.clock,
+            chain.clone(),
+        );
+        // A crash after the last decision can have lost what became of its evidence.
+        let last_block = host
+            .store
+            .block(chain.last_height)
+            .map_err(|error| Halt(error.to_string()))?;
+        if let Some((block, _)) = last_block {
+            host.evidence
+                .follow(chain.clone(), &block.evidence)
+                .map_err(|error| Halt(error.to_string()))?;
+        }
+        let recorded = host.open_log()?;
+        let is_new = recorded.is_none();
+        let beginning = match recorded {
+            Some(beginning) => beginning,
+            None => {
+                let beginning = Beginning::fresh((host.clock)().canonical());
+                host.start_log(&beginning)?;
+                beginning
+            }
+        };
+        let machine = Machine::new(
+            parts.config,
+            host.validator
+                .as_ref()
+                .map(|validator| validator.pro_tx_hash),
+            parts.bls,
+            chain,
+            last_commit,
+            beginning,
+        )?;
+        let mut node = Self {
+            machine,
+            host,
+            own: VecDeque::new(),
+        };
+        let outputs = node.resume(is_new)?;
+        Ok((node, outputs))
+    }
+
+    /// Replays the log, and starts the current height when there is none.
+    fn resume(&mut self, is_new: bool) -> Result<Vec<Output>, Halt> {
+        while let Some(input) = self.host.next_input() {
+            if let Input::Message {
+                message,
+                from: None,
+                ..
+            } = &input
+            {
+                let is_next = self.own.front().is_some_and(|own| is_same(own, message));
+                if is_next {
+                    self.own.pop_front();
+                }
+            }
+            self.step(input)?;
+        }
+        self.host.go_live()?;
+        let mut outputs = if is_new {
+            self.step(Input::Start)?
+        } else {
+            self.machine.restart_timers()
+        };
+        if let Some(input) = self.missing_signatures() {
+            outputs.extend(self.step(input)?);
+        }
+        outputs.extend(self.handle_own()?);
+        Ok(outputs)
+    }
+
+    /// What the signing record knows and the state machine does not, after the log was lost.
+    fn missing_signatures(&self) -> Option<Input> {
+        let record = self.host.validator.as_ref()?.guard.record()?;
+        let state = self.machine.state();
+        let position = record.position;
+        if position.height != state.height || position.step == RecordStep::Start {
+            return None;
+        }
+        let lock = record
+            .lock
+            .as_ref()
+            .map(|lock| (lock.round, lock.block_id()));
+        let knows_lock = match (&lock, &state.locked) {
+            (None, _) => true,
+            // The state machine locks before the guard hears of it.
+            (Some((round, _)), _) if state.locked_round > *round => true,
+            (Some((round, id)), Some(locked)) => state.locked_round == *round && locked.id == *id,
+            (Some(_), None) => false,
+        };
+        let step = match position.step {
+            RecordStep::Start => Step::NewHeight,
+            RecordStep::Proposal => Step::Propose,
+            RecordStep::Prevote => Step::Prevote,
+            RecordStep::Precommit => Step::Precommit,
+        };
+        let is_behind = (state.round, state.step) < (position.round, step);
+        (is_behind || !knows_lock).then_some(Input::Signed {
+            round: position.round,
+            lock,
+        })
+    }
+
+    /// Handles an input and the messages of this validator's own that follow from it. Gives what
+    /// is to be done, in order.
+    pub fn handle(&mut self, input: Input) -> Result<Vec<Output>, NodeError> {
+        let mut outputs = self.step(input)?;
+        outputs.extend(self.handle_own()?);
+        Ok(outputs)
+    }
+
+    fn handle_own(&mut self) -> Result<Vec<Output>, Halt> {
+        let mut outputs = Vec::new();
+        while let Some(message) = self.own.pop_front() {
+            let received = (self.host.clock)().canonical();
+            outputs.extend(self.step(Input::Message {
+                message,
+                from: None,
+                received,
+            })?);
+        }
+        Ok(outputs)
+    }
+
+    fn step(&mut self, input: Input) -> Result<Vec<Output>, Halt> {
+        self.follow_own_votes(&input)?;
+        let mut outputs = self.machine.step(input, &mut self.host)?;
+        outputs.retain(|output| match output {
+            Output::Enqueue(message) => {
+                self.own.push_back(message.clone());
+                false
+            }
+            Output::ConflictingVotes(first, second) => {
+                self.host.evidence.report(first.clone(), second.clone());
+                false
+            }
+            _ => true,
+        });
+        Ok(outputs)
+    }
+
+    /// Shows the guard this validator's votes that come from peers: one it does not know was
+    /// signed by another process.
+    fn follow_own_votes(&mut self, input: &Input) -> Result<(), Halt> {
+        let Input::Message {
+            message: Message::Vote(vote),
+            from: Some(_),
+            ..
+        } = input
+        else {
+            return Ok(());
+        };
+        let chain = &self.host.chain;
+        let Some(validator) = &mut self.host.validator else {
+            return Ok(());
+        };
+        if vote.pro_tx_hash != validator.pro_tx_hash || vote.height != chain.next_height() {
+            return Ok(());
+        }
+        let validators = &chain.validators;
+        let public_key = validators
+            .index_of(&vote.pro_tx_hash)
+            .and_then(|index| validators.validators[index].public_key.clone());
+        let Some(public_key) = public_key else {
+            return Ok(());
+        };
+        let quorum = Quorum {
+            chain_id: chain.chain_id.clone(),
+            quorum_type: validators.quorum_type,
+            quorum_hash: validators.quorum_hash,
+            public_key,
+        };
+        validator
+            .guard
+            .follow_own_vote(self.host.bls.as_ref(), &quorum, vote)
+            .map_err(|error| Halt(error.to_string()))
+    }
+
+    /// The state machine.
+    pub fn machine(&self) -> &Machine {
+        &self.machine
+    }
+
+    /// The blocks and the state.
+    pub fn store(&self) -> &Store {
+        &self.host.store
+    }
+
+    /// The evidence.
+    pub fn evidence(&mut self) -> &mut EvidencePool {
+        &mut self.host.evidence
+    }
+
+    /// The commit of the last block.
+    pub fn last_commit(&self) -> Option<&Arc<Commit>> {
+        self.machine.state().last_commit.as_ref()
+    }
+}

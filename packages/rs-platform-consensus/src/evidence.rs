@@ -7,7 +7,7 @@ use prost_types::Timestamp;
 
 use crate::block::{check_timestamp, BlockId};
 use crate::sign::vote_extension_type;
-use crate::ConsensusError;
+use crate::{ConsensusError, SignatureScheme, ValidatorSet, Vote as ConsensusVote};
 
 fn malformed(reason: &str) -> ConsensusError {
     ConsensusError::malformed("evidence", reason)
@@ -139,4 +139,71 @@ fn vote(vote: &Vote) -> Result<(Vote, Vec<u8>), ConsensusError> {
         },
         key,
     ))
+}
+
+/// Turns two votes of one validator into evidence, with the time of the block at their height and
+/// the validators that decided it. Gives nothing when the voter is not one of them.
+pub fn duplicate_vote_evidence(
+    first: &ConsensusVote,
+    second: &ConsensusVote,
+    time: Timestamp,
+    validators: &ValidatorSet,
+) -> Option<DuplicateVoteEvidence> {
+    let validator = &validators.validators[validators.index_of(&first.pro_tx_hash)?];
+    let (vote_a, vote_b) = if first.block_id.key() < second.block_id.key() {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    Some(DuplicateVoteEvidence {
+        vote_a: Some(vote_a.to_proto()),
+        vote_b: Some(vote_b.to_proto()),
+        total_voting_power: validators.total_power(),
+        validator_power: validator.voting_power,
+        timestamp: Some(time),
+    })
+}
+
+/// Checks that evidence shows a validator voting twice. Gives the evidence as it should be: the
+/// powers and the time in it can be wrong while the votes are right.
+pub fn verify_duplicate_vote(
+    bls: &dyn SignatureScheme,
+    chain_id: &str,
+    evidence: &DuplicateVoteEvidence,
+    time: Timestamp,
+    validators: &ValidatorSet,
+) -> Result<DuplicateVoteEvidence, ConsensusError> {
+    let (Some(vote_a), Some(vote_b)) = (&evidence.vote_a, &evidence.vote_b) else {
+        return Err(malformed("a vote is missing"));
+    };
+    let (vote_a, vote_b) = (
+        ConsensusVote::from_proto(vote_a)?,
+        ConsensusVote::from_proto(vote_b)?,
+    );
+    let of = |vote: &ConsensusVote| (vote.height, vote.round, vote.vote_type, vote.pro_tx_hash);
+    if of(&vote_a) != of(&vote_b) || vote_a.block_id == vote_b.block_id {
+        return Err(malformed("the votes do not conflict"));
+    }
+    let index = validators
+        .index_of(&vote_a.pro_tx_hash)
+        .ok_or(malformed("the voter was no validator"))?;
+    match &validators.validators[index].public_key {
+        Some(key) => {
+            for vote in [&vote_a, &vote_b] {
+                let sign_hash = validators.sign_hash(&vote.sign_item(chain_id));
+                if !bls.verify(key, &sign_hash, &vote.signature) {
+                    return Err(ConsensusError::Signature("evidence"));
+                }
+            }
+        }
+        None if validators.has_public_keys => return Err(malformed("the voter's key is unknown")),
+        // A node outside the quorum does not know its members' keys and has to believe this.
+        None => {}
+    }
+    Ok(DuplicateVoteEvidence {
+        total_voting_power: validators.total_power(),
+        validator_power: validators.validators[index].voting_power,
+        timestamp: Some(time),
+        ..evidence.clone()
+    })
 }

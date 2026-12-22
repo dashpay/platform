@@ -72,6 +72,12 @@ pub trait QuorumSigner {
     fn sign(&mut self, request: &SigningRequest, timeout: i64) -> Result<Vec<u8>, SignerError>;
 }
 
+impl<T: QuorumSigner + ?Sized> QuorumSigner for Box<T> {
+    fn sign(&mut self, request: &SigningRequest, timeout: i64) -> Result<Vec<u8>, SignerError> {
+        (**self).sign(request, timeout)
+    }
+}
+
 /// Why the guard asks for no signature. The round goes on without one.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Refusal {
@@ -235,21 +241,26 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
         let margin = precision;
         let is_later = time > since.plus(precision).plus(margin);
         let in_row = match *seen {
-            Some((last, count)) if last + 1 == height => count,
+            Some((last, count)) if last.checked_add(1) == Some(height) => count,
             _ => 0,
         };
         let count = if is_later { in_row + 1 } else { 0 };
         *seen = Some((height, count));
         if count >= LATER_BLOCKS {
-            *from = Some(height + 1);
+            *from = height.checked_add(1);
         }
     }
 
-    /// Tells the guard of a valid vote of this validator that came from the network. One the
+    /// Tells the guard of a vote of this validator that came from the network. One the
     /// guard did not ask for shows that another process signs for the validator, and the guard
     /// signs nothing after that.
-    pub fn follow_own_vote(&mut self, quorum: &Quorum, vote: &Vote) -> Result<(), GuardError> {
-        if vote.pro_tx_hash != self.pro_tx_hash {
+    pub fn follow_own_vote(
+        &mut self,
+        bls: &dyn SignatureScheme,
+        quorum: &Quorum,
+        vote: &Vote,
+    ) -> Result<(), GuardError> {
+        if vote.pro_tx_hash != self.pro_tx_hash || quorum.chain_id != self.chain_id {
             return Ok(());
         }
         let position = position_of(vote);
@@ -261,7 +272,9 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
             }
             Permission::Waiting { from, .. } => from.is_some_and(|from| vote.height >= from),
         };
-        if !foreign {
+        let sign_hash = quorum.request(vote.sign_item(&quorum.chain_id)).sign_hash();
+        // Anybody can make up a vote, but not its signature.
+        if !foreign || !bls.verify(&quorum.public_key, &sign_hash, &vote.signature) {
             return Ok(());
         }
         let reason = format!("a vote at {position:?} is not from here");
@@ -358,6 +371,12 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
         if !vote.block_id.is_nil() && !vote.block_id.is_complete() {
             return Err(Refusal::Invalid("half a block ID".to_string()));
         }
+        let may_extend = vote.vote_type == VoteType::Precommit && !vote.block_id.is_nil();
+        if !may_extend && !vote.extensions.is_empty() {
+            return Err(Refusal::Invalid(
+                "extensions on a vote for nothing".to_string(),
+            ));
+        }
         let requests = vote_requests(quorum, vote)?;
         let (mut record, requests) =
             self.check(quorum, position_of(vote), digest(&requests), requests)?;
@@ -396,6 +415,9 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
             return Err(Refusal::Invalid("another chain".to_string()));
         }
         let height = position.height;
+        if height <= 0 || position.round < 0 {
+            return Err(Refusal::Invalid("no such height or round".to_string()));
+        }
         let lock = match &self.permission {
             Permission::Waiting { from, .. } => {
                 if from.is_none_or(|from| height < from) {

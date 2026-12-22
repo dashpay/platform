@@ -1,0 +1,19 @@
+[package]
+name = "platform-consensus-node"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+license = "MIT"
+description = "Runs an exploratory consensus engine as a node: storage, recovery and networking"
+publish = false
+
+[dependencies]
+platform-consensus = { path = "../rs-platform-consensus" }
+platform-consensus-safety = { path = "../rs-platform-consensus-safety" }
+prost = { version = "0.14", default-features = false, features = ["derive", "std"] }
+prost-types = { version = "0.14", default-features = false, features = ["std"] }
+sha2 = "0.10"
+thiserror = "2.0"
+
+[dev-dependencies]
+tempfile = "3"

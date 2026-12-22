@@ -211,7 +211,7 @@ pub fn render_state(machine: &Machine) -> Vec<String> {
         format!(
             "locked {} {}",
             state.locked_round,
-            block(state.locked.as_ref().map(|locked| locked.id()))
+            block(state.locked.as_ref().map(|locked| &locked.id))
         ),
         format!(
             "valid {} {}",

@@ -1,0 +1,302 @@
+//! The parts of a simulated node: each can die at any call, and forgets what was not on disk.
+
+use std::io;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use platform_consensus::proto::abci::response_process_proposal::ProposalStatus;
+use platform_consensus::proto::abci::response_verify_vote_extension::VerifyStatus;
+use platform_consensus::proto::abci::{
+    ExecTxResult, RequestExtendVote, RequestFinalizeBlock, RequestInitChain,
+    RequestPrepareProposal, RequestProcessProposal, RequestVerifyVoteExtension, ResponseExtendVote,
+    ResponseFinalizeBlock, ResponseInitChain, ResponsePrepareProposal, ResponseProcessProposal,
+    ResponseVerifyVoteExtension,
+};
+use platform_consensus_node::{
+    AppInfo, Application, Batch, Database, LogStore, MemoryDatabase, MemoryLogs, MemoryPool,
+    Transactions,
+};
+use platform_consensus_safety::{QuorumSigner, Record, RecordStore, SignerError, SigningRequest};
+
+use crate::mutate::Random;
+use crate::world::{App, World};
+
+/// What a node says when it dies of the simulation rather than of a fault.
+pub const CRASH: &str = "simulated crash";
+
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Decides at which call a node dies.
+#[derive(Clone, Default)]
+pub struct Fate(Arc<Mutex<Option<Death>>>);
+
+/// When a node dies.
+#[derive(Debug, Clone, Copy)]
+pub struct Death {
+    /// The calls until then.
+    pub calls: u64,
+    /// Whether the last call still does its work.
+    pub is_late: bool,
+}
+
+impl Fate {
+    /// Lets the node die, or live on.
+    pub fn set(&self, death: Option<Death>) {
+        *lock(&self.0) = death;
+    }
+
+    /// Runs a call, unless the node dies before or right after it.
+    fn run<T>(&self, call: impl FnOnce() -> T) -> Result<T, String> {
+        let mut death = lock(&self.0);
+        let Some(death) = death.as_mut() else {
+            return Ok(call());
+        };
+        let is_dead = death.calls == 0;
+        death.calls = death.calls.saturating_sub(1);
+        if !is_dead {
+            return Ok(call());
+        }
+        if std::mem::take(&mut death.is_late) {
+            call();
+        }
+        Err(CRASH.to_string())
+    }
+
+    fn run_io<T>(&self, call: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        self.run(call).map_err(io::Error::other)?
+    }
+}
+
+/// What survives a crash of a node.
+#[derive(Clone, Default)]
+pub struct Disk {
+    pub database: Arc<MemoryDatabase>,
+    pub logs: MemoryLogs,
+    pub record: Arc<Mutex<Option<Record>>>,
+    pub app: Arc<Mutex<AppDisk>>,
+}
+
+/// What the application committed.
+#[derive(Debug, Clone, Default)]
+pub struct AppDisk {
+    pub height: i64,
+    pub app_hash: Vec<u8>,
+}
+
+impl Disk {
+    /// Forgets some of what was not synced.
+    pub fn crash(&self, random: &mut Random) {
+        self.database
+            .crash(random.below(self.database.unsynced() + 1));
+        self.logs.crash(random.below(self.logs.unsynced() + 1));
+    }
+}
+
+pub(super) struct Disks {
+    pub(super) disk: Disk,
+    pub(super) fate: Fate,
+}
+
+impl Database for Disks {
+    fn get(&self, key: &[u8]) -> io::Result<Option<Vec<u8>>> {
+        self.disk.database.get(key)
+    }
+
+    fn write(&self, batch: Batch, sync: bool) -> io::Result<()> {
+        self.fate.run_io(|| self.disk.database.write(batch, sync))
+    }
+
+    fn scan(&self, from: &[u8], to: &[u8], limit: usize) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        self.disk.database.scan(from, to, limit)
+    }
+}
+
+impl LogStore for Disks {
+    fn read(&mut self, height: i64) -> io::Result<Option<Vec<u8>>> {
+        self.disk.logs.read(height)
+    }
+
+    fn create(&mut self, height: i64) -> io::Result<()> {
+        self.fate.run_io(|| self.disk.logs.create(height))
+    }
+
+    fn resume(&mut self, height: i64, length: usize) -> io::Result<()> {
+        self.fate.run_io(|| self.disk.logs.resume(height, length))
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.fate.run_io(|| self.disk.logs.append(bytes))
+    }
+
+    fn sync(&mut self) -> io::Result<()> {
+        self.fate.run_io(|| self.disk.logs.sync())
+    }
+
+    fn remove_below(&mut self, height: i64) -> io::Result<()> {
+        self.fate.run_io(|| self.disk.logs.remove_below(height))
+    }
+}
+
+impl RecordStore for Disks {
+    fn load(&mut self) -> io::Result<Option<Record>> {
+        Ok(lock(&self.disk.record).clone())
+    }
+
+    fn save(&mut self, record: &Record) -> io::Result<()> {
+        self.fate.run_io(|| {
+            *lock(&self.disk.record) = Some(record.clone());
+            Ok(())
+        })
+    }
+}
+
+/// Transactions that the network adds to from outside.
+#[derive(Clone, Default)]
+pub struct SharedPool(pub Arc<Mutex<MemoryPool>>);
+
+impl Transactions for SharedPool {
+    fn take(&mut self, max_bytes: i64, max_gas: i64) -> Vec<Vec<u8>> {
+        lock(&self.0).take(max_bytes, max_gas)
+    }
+
+    fn remove(&mut self, transaction: &[u8]) {
+        lock(&self.0).remove(transaction);
+    }
+
+    fn decided(&mut self, height: i64, transactions: &[Vec<u8>], results: &[ExecTxResult]) {
+        lock(&self.0).decided(height, transactions, results);
+    }
+}
+
+/// Every signature the validators gave: who, for which request, over which message.
+pub type Signed = Arc<Mutex<Vec<([u8; 32], [u8; 32], [u8; 32])>>>;
+
+/// Signs whatever it is asked to, as Dash Core does.
+pub(super) struct Signer {
+    pub(super) world: Arc<Mutex<World>>,
+    pub(super) member: [u8; 32],
+    pub(super) signed: Signed,
+    pub(super) fate: Fate,
+}
+
+impl QuorumSigner for Signer {
+    fn sign(&mut self, request: &SigningRequest, _: i64) -> Result<Vec<u8>, SignerError> {
+        let failed = |reason: &str| SignerError::Failed(reason.to_string());
+        let signature = self.fate.run(|| {
+            let item = request.item();
+            lock(&self.signed).push((self.member, item.request_id, item.message_hash));
+            let world = lock(&self.world);
+            let quorum = world.quorum_with(request.quorum_hash())?;
+            quorum.sign(&self.member, item)
+        });
+        // A signer that dies takes nothing with it: the node only gets no signature.
+        signature
+            .map_err(|reason| failed(&reason))?
+            .ok_or_else(|| failed("not a member"))
+    }
+}
+
+/// The application of a node. Like Drive, it knows a proposal only while it runs, and needs that
+/// to extend, verify and commit.
+pub(super) struct SimulatedApp {
+    pub(super) app: App,
+    pub(super) world: Arc<Mutex<World>>,
+    pub(super) disk: Arc<Mutex<AppDisk>>,
+    pub(super) fate: Fate,
+    pub(super) ran: Option<(i64, i32, Vec<u8>, Vec<u8>)>,
+}
+
+impl SimulatedApp {
+    fn knows(&self, height: i64, round: i32, hash: &[u8]) -> bool {
+        self.ran
+            .as_ref()
+            .is_some_and(|(h, r, block, _)| (*h, *r, block.as_slice()) == (height, round, hash))
+    }
+}
+
+impl Application for SimulatedApp {
+    fn info(&mut self) -> Result<AppInfo, String> {
+        let disk = lock(&self.disk);
+        Ok(AppInfo {
+            height: disk.height,
+            app_hash: disk.app_hash.clone(),
+            app_version: 7,
+        })
+    }
+
+    fn init_chain(&mut self, request: RequestInitChain) -> Result<ResponseInitChain, String> {
+        self.fate.run(|| ResponseInitChain {
+            app_hash: vec![5; 32],
+            initial_core_height: request.initial_core_height,
+            ..Default::default()
+        })
+    }
+
+    fn prepare_proposal(
+        &mut self,
+        request: RequestPrepareProposal,
+    ) -> Result<ResponsePrepareProposal, String> {
+        self.fate
+            .run(|| self.app.prepare(&mut lock(&self.world), &request))?
+            .map_err(|error| error.to_string())
+    }
+
+    fn process_proposal(
+        &mut self,
+        request: RequestProcessProposal,
+    ) -> Result<ResponseProcessProposal, String> {
+        let committed = lock(&self.disk).height;
+        if committed > 0 && request.height != committed + 1 {
+            return Err(format!("asked for {} after {committed}", request.height));
+        }
+        let response = self
+            .fate
+            .run(|| self.app.process(&mut lock(&self.world), &request))?
+            .map_err(|error| error.to_string())?;
+        self.ran = (response.status() == ProposalStatus::Accept).then(|| {
+            (
+                request.height,
+                request.round,
+                request.hash.clone(),
+                response.app_hash.clone(),
+            )
+        });
+        Ok(response)
+    }
+
+    fn extend_vote(&mut self, request: RequestExtendVote) -> Result<ResponseExtendVote, String> {
+        if !self.knows(request.height, request.round, &request.hash) {
+            return Err("asked to extend a vote for a proposal it does not know".to_string());
+        }
+        self.fate.run(|| self.app.extend(&request))
+    }
+
+    fn verify_vote_extension(
+        &mut self,
+        request: RequestVerifyVoteExtension,
+    ) -> Result<ResponseVerifyVoteExtension, String> {
+        if !self.knows(request.height, request.round, &request.hash) {
+            return Ok(ResponseVerifyVoteExtension {
+                status: VerifyStatus::Reject.into(),
+            });
+        }
+        self.fate.run(|| self.app.verify(&request))
+    }
+
+    fn finalize_block(
+        &mut self,
+        request: RequestFinalizeBlock,
+    ) -> Result<ResponseFinalizeBlock, String> {
+        let Some((height, round, hash, app_hash)) = self.ran.clone() else {
+            return Err("asked to commit a proposal it does not know".to_string());
+        };
+        if (height, round, &hash) != (request.height, request.round, &request.hash) {
+            return Err("asked to commit another proposal than it ran".to_string());
+        }
+        self.fate.run(|| {
+            *lock(&self.disk) = AppDisk { height, app_hash };
+            self.app.finalize(&request)
+        })
+    }
+}

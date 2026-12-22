@@ -1,7 +1,7 @@
 # Scoring the consensus engine
 
 `platform-consensus` implements Tenderdash's consensus protocol in Rust. It is exploratory: no node uses it. This crate
-measures how closely it matches Tenderdash v2.0.0. Three scores matter, and none may drop without a reason.
+measures how closely it matches Tenderdash v2.0.0. Four scores matter, and none may drop without a reason.
 
 **History:** the fraction of a network's heights where the engine reaches Tenderdash's verdict and the same digests: the
 header, part set and state ID, the data, evidence, results and last commit hashes, the current and next validator set
@@ -14,6 +14,11 @@ refuses, with no false rejections.
 input: the requests to the application, the signer and the stores, the messages and timeouts, and the state with all its
 votes. The runs mix what an honest network sends with forged and damaged messages, votes for several blocks, refused
 proposals, new validators and parameters, and silent proposers.
+
+**Networks:** the fraction of simulated networks that keep their promises: no two nodes decide different blocks, no
+honest validator signs two things at one position, a node that comes back from a crash is where its log leads, and the
+network goes on once the faults end. A run crashes nodes at any call or write, forgets what they had not synced, loses
+their logs, splits the network, silences proposers and has validators vote twice. This needs no Tenderdash.
 
 ## Running it
 
@@ -37,10 +42,12 @@ Then score:
 cargo run --release -p platform-consensus-sim --bin score -- /tmp/corpus/testnet --tip "$TIP_HEIGHT"
 cargo run --release -p platform-consensus-sim --bin reject -- /tmp/corpus/testnet --oracle /tmp/rce-oracle
 cargo run --release -p platform-consensus-sim --bin steps -- --oracle /tmp/rce-oracle --runs 1000
+cargo run --release -p platform-consensus-sim --bin simulate -- --runs 1000
 ```
 
 `oracle/build.sh` patches the checkout for `steps`: the clock, the timers and three goroutines of the consensus package
-give way to the driver in `oracle/consensus`. A run is named by its seed, so a difference can be looked at again.
+give way to the driver in `oracle/consensus`. A run is named by its seed, so a difference can be looked at again. The
+runs of `simulate` are too.
 
 `reject` signs its cases with keys of its own, so that a damaged field reaches the check meant for it instead of failing
 at the quorum's signature. `--verbose` prints both implementations' reasons side by side.

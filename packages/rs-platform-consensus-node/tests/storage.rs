@@ -1,0 +1,85 @@
+//! The log in files, the database in memory and the waiting transactions.
+
+use std::fs;
+
+use platform_consensus_node::Transactions;
+use platform_consensus_node::{Database, FileLogs, LogStore, MemoryDatabase, MemoryPool, Write};
+
+#[test]
+fn should_keep_the_log_of_a_height_in_a_file() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join("logs");
+    let mut logs = FileLogs::open(&path).expect("the log opens");
+    assert_eq!(logs.read(7).expect("it reads"), None);
+    assert!(logs.append(b"too early").is_err());
+
+    logs.create(7).expect("a file is made");
+    logs.append(b"one").expect("it writes");
+    logs.append(b"two").expect("it writes");
+    logs.sync().expect("it syncs");
+    drop(logs);
+
+    let mut logs = FileLogs::open(&path).expect("the log opens again");
+    assert_eq!(logs.read(7).expect("it reads"), Some(b"onetwo".to_vec()));
+    // The second entry does not count, so what comes next takes its place.
+    logs.resume(7, 3).expect("it goes on");
+    logs.append(b"three").expect("it writes");
+    assert_eq!(logs.read(7).expect("it reads"), Some(b"onethree".to_vec()));
+
+    logs.create(8).expect("a file is made");
+    logs.remove_below(8).expect("old files go");
+    assert_eq!(logs.read(7).expect("it reads"), None);
+    assert_eq!(logs.read(8).expect("it reads"), Some(Vec::new()));
+}
+
+#[test]
+fn should_leave_other_files_next_to_the_log_alone() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let other = directory.path().join("notes.txt");
+    fs::write(&other, "mine").expect("it writes");
+    let mut logs = FileLogs::open(directory.path()).expect("the log opens");
+    logs.create(1).expect("a file is made");
+    logs.remove_below(100).expect("old files go");
+    assert!(other.exists());
+    assert_eq!(logs.read(1).expect("it reads"), None);
+}
+
+#[test]
+fn should_lose_only_the_last_batches_in_a_crash() {
+    let database = MemoryDatabase::default();
+    let put = |key: &[u8], value: &[u8]| vec![Write::Put(key.to_vec(), value.to_vec())];
+    database.write(put(b"a", b"1"), false).expect("it writes");
+    database.write(put(b"b", b"2"), true).expect("it writes");
+    database.write(put(b"c", b"3"), false).expect("it writes");
+    database
+        .write(
+            vec![Write::DeleteRange(b"a".to_vec(), b"b".to_vec())],
+            false,
+        )
+        .expect("it writes");
+    assert_eq!(database.get(b"a").expect("it reads"), None);
+    assert_eq!(database.unsynced(), 2);
+
+    database.crash(1);
+    let all = database.scan(b"", b"z", 10).expect("it reads");
+    let keys: Vec<_> = all.iter().map(|(key, _)| key.as_slice()).collect();
+    assert_eq!(keys, [b"a", b"b", b"c"]);
+}
+
+#[test]
+fn should_fill_a_block_with_the_first_transactions_that_fit() {
+    let mut pool = MemoryPool::default();
+    assert!(pool.add(vec![1; 10]));
+    assert!(!pool.add(vec![1; 10]), "it is there already");
+    assert!(pool.add(vec![2; 10]));
+    assert!(pool.add(vec![3; 10]));
+
+    // Each takes a tag, a length and ten bytes.
+    assert_eq!(pool.take(23, -1).len(), 1);
+    assert_eq!(pool.take(24, -1).len(), 2);
+
+    pool.decided(1, &[vec![1; 10], vec![3; 10]], &[]);
+    assert_eq!(pool.take(1000, -1), [vec![2; 10]]);
+    pool.remove(&[2; 10]);
+    assert!(pool.is_empty());
+}

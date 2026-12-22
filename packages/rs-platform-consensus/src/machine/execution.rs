@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use prost::Message as _;
 
-use super::{halt, Act, Decided, Env, Halt, Machine, Stop, Uncommitted};
+use super::{halt, Act, Beginning, Decided, Env, Halt, Machine, Stop, Uncommitted};
 use crate::block::{check_core_chain_lock, BLOCK_PROTOCOL};
 use crate::chain::check_response;
 use crate::crypto::sha256;
@@ -22,7 +22,10 @@ use crate::proto::abci::{
 use crate::proto::types as pb;
 use crate::proto::types::VoteExtensionType;
 use crate::proto::version::Consensus;
-use crate::{digest, Block, BlockId, ChainState, Changes, Commit, ConsensusError, PartSet, Time};
+use crate::{
+    digest, Block, BlockId, ChainState, Changes, Commit, ConsensusError, PartSet, Time,
+    ValidatorSet,
+};
 
 const REJECTED: ConsensusError =
     ConsensusError::Refused("vote extensions", "the application rejects them");
@@ -126,23 +129,12 @@ impl Machine {
 
     fn process(&mut self, env: &mut dyn Env, block: &Block, round: i32) -> Act<Uncommitted> {
         self.validate_block(env, block)?;
-        let header = &block.header;
-        let response = env.process_proposal(RequestProcessProposal {
-            txs: block.transactions.clone(),
-            proposed_last_commit: Some(self.last_commit_info(block.height(), &block.last_commit)),
-            misbehavior: misbehavior(&block.evidence),
-            hash: block.id.hash.clone(),
-            height: header.height,
+        let response = env.process_proposal(RequestProcessProposal::from_block(
+            block,
             round,
-            time: header.time,
-            next_validators_hash: header.next_validators_hash.clone(),
-            core_chain_locked_height: header.core_chain_locked_height,
-            core_chain_lock_update: block.core_chain_lock.clone(),
-            proposer_pro_tx_hash: header.proposer_pro_tx_hash.clone(),
-            proposed_app_version: header.proposed_app_version,
-            version: header.version,
-            quorum_hash: self.chain.validators.quorum_hash.to_vec(),
-        })?;
+            self.chain.initial_height,
+            &self.chain.validators,
+        ))?;
         if response.status == i32::from(ProposalStatus::Unknown) {
             return Err(Stop::Broken(ConsensusError::Application(
                 "no verdict on a proposal".to_string(),
@@ -350,6 +342,8 @@ impl Machine {
         };
         let (evidence, evidence_size) = env.pending_evidence(chain.params.evidence_max_bytes)?;
         let commit_size = last_commit.to_proto().encoded_len() as i64;
+        let local_last_commit = last_commit_info(chain.initial_height, height, &last_commit);
+        let misbehavior = abci_misbehavior(&evidence);
         let max_bytes = chain.params.block_max_bytes - BLOCK_OVERHEAD - commit_size - evidence_size;
         if max_bytes < 0 {
             return Err(halt("the block size leaves no room for transactions"));
@@ -363,15 +357,8 @@ impl Machine {
         let mut response = env.prepare_proposal(RequestPrepareProposal {
             max_tx_bytes: max_bytes,
             txs: offered.clone(),
-            local_last_commit: block
-                .last_commit
-                .as_ref()
-                .map(|commit| commit_info(chain.initial_height, height, commit)),
-            misbehavior: block
-                .evidence
-                .as_ref()
-                .map(|list| misbehavior(&duplicate_votes(list)))
-                .unwrap_or_default(),
+            local_last_commit: Some(local_last_commit),
+            misbehavior,
             height,
             time: header.time,
             next_validators_hash: header.next_validators_hash.clone(),
@@ -481,16 +468,13 @@ impl Machine {
         }
     }
 
-    fn last_commit_info(&self, height: i64, commit: &Commit) -> CommitInfo {
-        commit_info(self.chain.initial_height, height, &commit.to_proto())
-    }
-
     /// Has the application commit the round's block, and gives the state from the next height.
     pub(super) fn finalize(
         &mut self,
         env: &mut dyn Env,
         block: &Block,
         commit: &Commit,
+        decided_at: Time,
     ) -> Result<(Arc<ChainState>, bool), Halt> {
         let uncommitted = self
             .state
@@ -499,13 +483,8 @@ impl Machine {
             .ok_or_else(|| halt("a decided block the application did not run"))?;
         env.end_height(block.height(), &uncommitted.response)?;
         let response = env.finalize_block(RequestFinalizeBlock {
-            commit: Some(CommitInfo {
-                round: commit.round,
-                quorum_hash: commit.quorum_hash.to_vec(),
-                block_signature: commit.threshold_block_signature.clone(),
-                threshold_vote_extensions: commit.threshold_vote_extensions.clone(),
-            }),
-            misbehavior: misbehavior(&block.evidence),
+            commit: Some(CommitInfo::from(commit)),
+            misbehavior: abci_misbehavior(&block.evidence),
             hash: block.id.hash.clone(),
             height: block.height(),
             round: commit.round,
@@ -521,6 +500,13 @@ impl Machine {
             block,
             response: &uncommitted.response,
             retain_height: response.retain_height,
+            beginning: Beginning {
+                start_time: decided_at,
+                commit_time: Some(decided_at),
+                propose_immediately: response.propose_next_block_immediately,
+                peers: self.peers.clone(),
+                catch_up: self.catch_up,
+            },
         })?;
         self.execution.validated.clear();
         Ok((Arc::new(next), response.propose_next_block_immediately))
@@ -538,27 +524,59 @@ fn validation_key(block: &Block) -> [u8; 32] {
     sha256(&block.encode_to_vec())
 }
 
-fn commit_info(initial_height: i64, height: i64, commit: &pb::Commit) -> CommitInfo {
+impl RequestProcessProposal {
+    /// Asks the application to run a block that `validators` decide in `round`.
+    pub fn from_block(
+        block: &Block,
+        round: i32,
+        initial_height: i64,
+        validators: &ValidatorSet,
+    ) -> Self {
+        let header = &block.header;
+        Self {
+            txs: block.transactions.clone(),
+            proposed_last_commit: Some(last_commit_info(
+                initial_height,
+                header.height,
+                &block.last_commit,
+            )),
+            misbehavior: abci_misbehavior(&block.evidence),
+            hash: block.id.hash.clone(),
+            height: header.height,
+            round,
+            time: header.time,
+            next_validators_hash: header.next_validators_hash.clone(),
+            core_chain_locked_height: header.core_chain_locked_height,
+            core_chain_lock_update: block.core_chain_lock.clone(),
+            proposer_pro_tx_hash: header.proposer_pro_tx_hash.clone(),
+            proposed_app_version: header.proposed_app_version,
+            version: header.version,
+            quorum_hash: validators.quorum_hash.to_vec(),
+        }
+    }
+}
+
+impl From<&Commit> for CommitInfo {
+    fn from(commit: &Commit) -> Self {
+        Self {
+            round: commit.round,
+            quorum_hash: commit.quorum_hash.clone(),
+            block_signature: commit.threshold_block_signature.clone(),
+            threshold_vote_extensions: commit.threshold_vote_extensions.clone(),
+        }
+    }
+}
+
+fn last_commit_info(initial_height: i64, height: i64, commit: &Commit) -> CommitInfo {
     if height == initial_height {
-        return CommitInfo::default();
-    }
-    CommitInfo {
-        round: commit.round,
-        quorum_hash: commit.quorum_hash.clone(),
-        block_signature: commit.threshold_block_signature.clone(),
-        threshold_vote_extensions: commit.threshold_vote_extensions.clone(),
+        CommitInfo::default()
+    } else {
+        commit.into()
     }
 }
 
-fn duplicate_votes(list: &pb::EvidenceList) -> Vec<pb::DuplicateVoteEvidence> {
-    list.evidence
-        .iter()
-        .filter_map(|evidence| evidence.sum.clone())
-        .map(|pb::evidence::Sum::DuplicateVoteEvidence(evidence)| evidence)
-        .collect()
-}
-
-fn misbehavior(evidence: &[pb::DuplicateVoteEvidence]) -> Vec<Misbehavior> {
+/// Evidence as the application hears of it.
+pub fn abci_misbehavior(evidence: &[pb::DuplicateVoteEvidence]) -> Vec<Misbehavior> {
     evidence
         .iter()
         .map(|evidence| {

@@ -29,6 +29,12 @@ const QUORUMS: [(u8, usize); 7] = [
     (100, 1),
 ];
 
+/// An application that has extensions where the run's may have none.
+const ALWAYS_EXTENDS: App = App {
+    extends_votes: true,
+    is_picky: false,
+};
+
 /// The chain, the node and the network of a run.
 pub struct Scenario {
     pub(super) random: Random,
@@ -84,6 +90,7 @@ impl Scenario {
         Ok(Self {
             app: App {
                 extends_votes: random.below(3) != 0,
+                is_picky: true,
             },
             config: Config {
                 create_empty_blocks,
@@ -675,14 +682,8 @@ impl Generator {
                     match extensions.first_mut() {
                         Some(extension) => extension.extension[0] ^= 1,
                         None => {
-                            extensions = App {
-                                extends_votes: true,
-                            }
-                            .vote_extensions(
-                                &block_id.hash,
-                                height,
-                                round,
-                            )
+                            extensions =
+                                ALWAYS_EXTENDS.vote_extensions(&block_id.hash, height, round)
                         }
                     }
                 }
@@ -716,14 +717,8 @@ impl Generator {
                     match extensions.first_mut() {
                         Some(extension) => extension.extension[0] ^= 1,
                         None => {
-                            extensions = App {
-                                extends_votes: true,
-                            }
-                            .vote_extensions(
-                                &block_id.hash,
-                                height,
-                                round,
-                            )
+                            extensions =
+                                ALWAYS_EXTENDS.vote_extensions(&block_id.hash, height, round)
                         }
                     }
                 }
@@ -738,7 +733,7 @@ impl Generator {
                     quorum.commit(&chain.chain_id, (height, round), &block_id, extensions)?;
                 match scenario.random.below(50) {
                     0 => commit.threshold_block_signature[90] ^= 1,
-                    1 => commit.quorum_hash = [3; 32],
+                    1 => commit.quorum_hash = vec![3; 32],
                     2 => commit.round += 1,
                     _ => {}
                 }

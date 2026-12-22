@@ -114,8 +114,9 @@ pub struct Commit {
     pub round: i32,
     /// The block.
     pub block_id: BlockId,
-    /// The quorum that signed, as Dash Core prints its hash.
-    pub quorum_hash: [u8; 32],
+    /// The quorum that signed, as Dash Core prints its hash. Only the hash of the validators at
+    /// the commit's height will do, and the commit of a chain's first block has none.
+    pub quorum_hash: Vec<u8>,
     /// The quorum's signature over the block.
     pub threshold_block_signature: Vec<u8>,
     /// The vote extensions the quorum signed.
@@ -135,7 +136,7 @@ impl Commit {
             height: 0,
             round: 0,
             block_id: BlockId::default(),
-            quorum_hash: [0; 32],
+            quorum_hash: Vec::new(),
             threshold_block_signature: Vec::new(),
             threshold_vote_extensions: Vec::new(),
         }
@@ -168,11 +169,7 @@ impl Commit {
             height: self.height,
             round: self.round,
             block_id: Some(self.block_id.to_proto()),
-            quorum_hash: if self.threshold_block_signature.is_empty() {
-                Vec::new()
-            } else {
-                self.quorum_hash.to_vec()
-            },
+            quorum_hash: self.quorum_hash.clone(),
             threshold_block_signature: self.threshold_block_signature.clone(),
             threshold_vote_extensions: self.threshold_vote_extensions.clone(),
         }
@@ -196,18 +193,11 @@ impl Commit {
         for extension in &commit.threshold_vote_extensions {
             vote_extension_type(extension)?;
         }
-        // Only the initial block's empty commit leaves the quorum out, and nothing reads it there.
-        let quorum_hash = match commit.quorum_hash.as_slice() {
-            [] => [0; 32],
-            hash => hash.try_into().map_err(|_| {
-                ConsensusError::malformed("commit", "the quorum hash is not 32 bytes")
-            })?,
-        };
         Ok(Self {
             height: commit.height,
             round: commit.round,
             block_id,
-            quorum_hash,
+            quorum_hash: commit.quorum_hash.clone(),
             threshold_block_signature: commit.threshold_block_signature.clone(),
             threshold_vote_extensions: commit.threshold_vote_extensions.clone(),
         })

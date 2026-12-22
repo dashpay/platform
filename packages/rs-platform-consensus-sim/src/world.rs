@@ -11,9 +11,8 @@ use platform_consensus::proto::abci::{
     ExecTxResult, ExtendVoteExtension, RequestExtendVote, RequestFinalizeBlock,
     RequestPrepareProposal, RequestProcessProposal, RequestVerifyVoteExtension, ResponseExtendVote,
     ResponseFinalizeBlock, ResponsePrepareProposal, ResponseProcessProposal,
-    ResponseVerifyVoteExtension, TxRecord, ValidatorSetUpdate, ValidatorUpdate,
+    ResponseVerifyVoteExtension, TxRecord, ValidatorSetUpdate,
 };
-use platform_consensus::proto::crypto::{public_key, PublicKey};
 use platform_consensus::proto::types as pb;
 use platform_consensus::proto::types::VoteExtensionType;
 use platform_consensus::proto::version::Consensus;
@@ -35,12 +34,86 @@ pub fn hash(parts: &[&[u8]]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
+/// A secret key, or a stand-in for one.
+#[derive(Clone)]
+enum Key {
+    Real(QuorumKey),
+    Pretend([u8; 48]),
+}
+
+impl Key {
+    fn public_key(&self) -> [u8; 48] {
+        match self {
+            Self::Real(key) => key.public_key(),
+            Self::Pretend(key) => *key,
+        }
+    }
+
+    fn sign(&self, sign_hash: &[u8; 32]) -> [u8; 96] {
+        match self {
+            Self::Real(key) => key.sign(sign_hash),
+            Self::Pretend(key) => pretend_signature(key, sign_hash),
+        }
+    }
+}
+
+/// Signatures that anybody can make and that cost next to nothing, for long simulations. A key
+/// starts with its quorum's hash, and the rest of a quorum's own key is zero.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Pretend;
+
+fn pretend_signature(key: &[u8; 48], sign_hash: &[u8; 32]) -> [u8; 96] {
+    let mut signature = [0; 96];
+    signature[..32].copy_from_slice(&hash(&[key, sign_hash]));
+    signature[32..64].copy_from_slice(sign_hash);
+    signature[64..].copy_from_slice(&key[..32]);
+    signature
+}
+
+fn pretend_quorum_key(quorum_hash: &[u8]) -> [u8; 48] {
+    let mut key = [0; 48];
+    key[..32].copy_from_slice(quorum_hash);
+    key
+}
+
+impl SignatureScheme for Pretend {
+    fn verify(&self, public_key: &[u8], sign_hash: &[u8; 32], signature: &[u8]) -> bool {
+        <&[u8; 48]>::try_from(public_key)
+            .is_ok_and(|key| pretend_signature(key, sign_hash) == signature)
+    }
+
+    fn recover_signature(
+        &self,
+        shares: &[([u8; 32], [u8; 96])],
+    ) -> Result<[u8; 96], ConsensusError> {
+        let failed = ConsensusError::Signature("threshold share");
+        let (_, first) = shares.first().ok_or(failed.clone())?;
+        if shares.iter().any(|(_, share)| share[32..] != first[32..]) {
+            return Err(failed);
+        }
+        let mut sign_hash = [0; 32];
+        sign_hash.copy_from_slice(&first[32..64]);
+        Ok(pretend_signature(
+            &pretend_quorum_key(&first[64..]),
+            &sign_hash,
+        ))
+    }
+
+    fn recover_public_key(
+        &self,
+        shares: &[([u8; 32], [u8; 48])],
+    ) -> Result<[u8; 48], ConsensusError> {
+        let (_, first) = shares.first().ok_or(ConsensusError::Signature("key"))?;
+        Ok(pretend_quorum_key(&first[..32]))
+    }
+}
+
 /// A quorum with the keys of all its members.
 pub struct Quorum {
     /// The validator set.
     pub set: ValidatorSet,
-    key: QuorumKey,
-    shares: BTreeMap<[u8; 32], QuorumKey>,
+    key: Key,
+    shares: BTreeMap<[u8; 32], Key>,
 }
 
 /// The networks' validators: masternodes by number, and quorums by number.
@@ -49,6 +122,7 @@ pub struct World {
     /// The quorum type all quorums have.
     pub quorum_type: u8,
     size: usize,
+    pretends: bool,
     quorums: BTreeMap<[u8; 32], Arc<Quorum>>,
 }
 
@@ -59,7 +133,16 @@ impl World {
             seed: hash(&[b"world", &seed.to_le_bytes()]),
             quorum_type,
             size,
+            pretends: false,
             quorums: BTreeMap::new(),
+        }
+    }
+
+    /// The same world with keys for [`Pretend`].
+    pub fn pretending(self) -> Self {
+        Self {
+            pretends: true,
+            ..self
         }
     }
 
@@ -81,7 +164,22 @@ impl World {
         members.sort();
         let threshold = quorum_params(self.quorum_type)
             .map_or(self.size * 2 / 3 + 1, |(_, threshold)| threshold);
-        let (key, shares) = QuorumKey::split(&quorum_hash, threshold, &members)?;
+        let (key, shares) = if self.pretends {
+            let share = |member: &[u8; 32]| {
+                let mut key = pretend_quorum_key(&quorum_hash);
+                // The only member has the quorum's own key.
+                if members.len() > 1 {
+                    key[32..].copy_from_slice(&member[..16]);
+                }
+                Key::Pretend(key)
+            };
+            let key = Key::Pretend(pretend_quorum_key(&quorum_hash));
+            (key, members.iter().map(share).collect())
+        } else {
+            let (key, shares) = QuorumKey::split(&quorum_hash, threshold, &members)?;
+            let shares: Vec<_> = shares.into_iter().map(Key::Real).collect();
+            (Key::Real(key), shares)
+        };
         let set = ValidatorSet {
             validators: members
                 .iter()
@@ -106,6 +204,11 @@ impl World {
         });
         self.quorums.insert(quorum_hash, quorum.clone());
         Ok(quorum)
+    }
+
+    /// The quorum with this hash, if it was made.
+    pub fn quorum_with(&self, quorum_hash: &[u8; 32]) -> Option<&Arc<Quorum>> {
+        self.quorums.get(quorum_hash)
     }
 
     /// The quorum of a validator set.
@@ -173,7 +276,7 @@ impl Quorum {
             height,
             round,
             block_id: block_id.clone(),
-            quorum_hash: self.set.quorum_hash,
+            quorum_hash: self.set.quorum_hash.to_vec(),
             threshold_block_signature: Vec::new(),
             threshold_vote_extensions: extensions,
         };
@@ -197,6 +300,8 @@ impl Quorum {
 pub struct App {
     /// Whether blocks have vote extensions.
     pub extends_votes: bool,
+    /// Whether it refuses some commits although it accepted their votes.
+    pub is_picky: bool,
 }
 
 fn number(transaction: &[u8], prefix: &[u8]) -> Option<u64> {
@@ -395,7 +500,10 @@ impl App {
     pub fn verify(&self, request: &RequestVerifyVoteExtension) -> ResponseVerifyVoteExtension {
         let expected = self.extensions(&request.hash, request.height, request.round);
         let is_commit = request.validator_pro_tx_hash.is_empty();
-        let is_picky = is_commit && request.round % 2 == 0 && request.hash[0].is_multiple_of(16);
+        let is_picky = self.is_picky
+            && is_commit
+            && request.round % 2 == 0
+            && request.hash[0].is_multiple_of(16);
         ResponseVerifyVoteExtension {
             status: if request.vote_extensions == expected && !is_picky {
                 VerifyStatus::Accept
@@ -475,27 +583,13 @@ pub fn core_chain_lock(height: u32) -> pb::CoreChainLock {
 }
 
 fn update(set: &ValidatorSet, with_keys: bool) -> ValidatorSetUpdate {
-    let key = |key: &[u8]| PublicKey {
-        sum: Some(public_key::Sum::Bls12381(key.to_vec())),
-    };
-    ValidatorSetUpdate {
-        validator_updates: set
-            .validators
-            .iter()
-            .map(|validator| ValidatorUpdate {
-                pub_key: validator
-                    .public_key
-                    .as_deref()
-                    .filter(|_| with_keys)
-                    .map(key),
-                power: validator.voting_power,
-                pro_tx_hash: validator.pro_tx_hash.to_vec(),
-                node_address: validator.node_address.clone(),
-            })
-            .collect(),
-        threshold_public_key: Some(key(&set.threshold_public_key)),
-        quorum_hash: set.quorum_hash.to_vec(),
+    let mut update = set.to_update();
+    if !with_keys {
+        for validator in &mut update.validator_updates {
+            validator.pub_key = None;
+        }
     }
+    update
 }
 
 /// The parameters chains start with.

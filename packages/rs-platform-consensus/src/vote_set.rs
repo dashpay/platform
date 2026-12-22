@@ -369,7 +369,7 @@ impl VoteSet {
             height: self.height,
             round: self.round,
             block_id: self.majority.clone()?,
-            quorum_hash: validators.quorum_hash,
+            quorum_hash: validators.quorum_hash.to_vec(),
             threshold_block_signature: self.signature.clone(),
             threshold_vote_extensions: self.extensions.clone(),
         })

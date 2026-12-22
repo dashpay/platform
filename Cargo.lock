@@ -5627,6 +5627,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "platform-consensus-node"
+version = "5.1.1"
+dependencies = [
+ "platform-consensus",
+ "platform-consensus-safety",
+ "prost",
+ "prost-types",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "platform-consensus-safety"
 version = "5.1.1"
 dependencies = [
@@ -5648,6 +5661,8 @@ dependencies = [
  "clap",
  "hex",
  "platform-consensus",
+ "platform-consensus-node",
+ "platform-consensus-safety",
  "prost",
  "prost-types",
  "serde",

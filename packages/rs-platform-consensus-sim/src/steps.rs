@@ -14,7 +14,7 @@ pub use render::{render_outputs, render_state};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use platform_consensus::machine::{Event, Input, Machine, Output};
+use platform_consensus::machine::{Beginning, Event, Input, Machine, Output};
 use platform_consensus::{Bls, Message};
 use prost::Message as _;
 
@@ -61,7 +61,7 @@ pub fn compare(
         Arc::new(Bls),
         scenario.chain.clone(),
         None,
-        scenario.now,
+        Beginning::fresh(scenario.now),
     )?;
     let first_height = machine.state().height;
     let theirs = tenderdash.start(&scenario.start())?;

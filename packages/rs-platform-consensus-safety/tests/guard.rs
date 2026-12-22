@@ -1,16 +1,18 @@
 //! What the guard signs, refuses and remembers.
 
 use std::cell::RefCell;
-use std::io;
+use std::io::{self, Read, Write};
+use std::net::TcpListener;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use platform_consensus::machine::SignRequest;
 use platform_consensus::{
     BlockId, Bls, PartSetHeader, Proposal, QuorumKey, Time, Vote, VoteType, SECOND,
 };
 use platform_consensus_safety::{
-    FileRecord, Guard, GuardError, Quorum, QuorumSigner, Record, RecordStore, Refusal, SignerError,
-    SigningRequest,
+    CoreSigner, FileRecord, Guard, GuardError, Quorum, QuorumSigner, Record, RecordStore, Refusal,
+    SignerError, SigningRequest,
 };
 
 const VALIDATOR: [u8; 32] = [9; 32];
@@ -318,11 +320,23 @@ fn should_stop_for_good_when_another_process_votes() {
     let mut bench = Bench::new();
     bench.prevote((1, 0), block(1)).unwrap();
     let quorum = bench.quorum.clone();
+    let key = bench.signer.key.clone();
+    let hear = |bench: &mut Bench, mut vote: Vote, is_signed: bool| {
+        let item = vote.sign_item("chain");
+        let sign_hash = item.hash(quorum.quorum_type, &quorum.quorum_hash);
+        vote.signature = if is_signed {
+            key.sign(&sign_hash).to_vec()
+        } else {
+            vec![0; 96]
+        };
+        bench.guard.follow_own_vote(&Bls, &quorum, &vote).unwrap();
+    };
     let own = vote(VoteType::Prevote, (1, 0), block(1));
-    bench.guard.follow_own_vote(&quorum, &own).unwrap();
-    bench.precommit((1, 0), block(1)).unwrap();
+    hear(&mut bench, own, true);
     let foreign = vote(VoteType::Prevote, (1, 1), block(1));
-    bench.guard.follow_own_vote(&quorum, &foreign).unwrap();
+    hear(&mut bench, foreign.clone(), false);
+    bench.precommit((1, 0), block(1)).unwrap();
+    hear(&mut bench, foreign, true);
     bench.restart();
     assert!(matches!(
         bench.prevote((2, 0), block(1)),
@@ -362,4 +376,59 @@ fn should_keep_its_record_in_a_file_only_one_process_has() {
         .replace("\"height\": 3", "\"height\": 2");
     std::fs::write(&path, damaged).unwrap();
     assert!(FileRecord::open(&path).unwrap().load().is_err());
+}
+
+/// A Dash Core that sends its answer in this many pieces, this many milliseconds apart.
+fn answer_slowly(pieces: usize, pause: u64) -> CoreSigner {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0; 4096];
+        let _ = stream.read(&mut request);
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n\
+             {{\"result\":{{\"signature\":\"{}\"}},\"error\":null}}",
+            "ab".repeat(96)
+        );
+        for piece in answer.as_bytes().chunks(answer.len().div_ceil(pieces)) {
+            if stream.write_all(piece).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(pause));
+        }
+    });
+    CoreSigner::new(&address, "user", "password").unwrap()
+}
+
+/// Makes the guard hand a request to a signer, and gives what came of it.
+fn ask(signer: CoreSigner, timeout: i64) -> (Result<(), Refusal>, Duration) {
+    let bench = Bench::without_record();
+    let mut guard = Guard::open(Memory::default(), signer, "chain", VALIDATOR, Time(0)).unwrap();
+    guard.start_new_chain(1, 0).unwrap();
+    let vote = vote(VoteType::Prevote, (1, 0), block(1));
+    let request = SignRequest::Vote {
+        vote: &vote,
+        lock: None,
+        pol_round: -1,
+    };
+    let start = Instant::now();
+    let answer = guard.sign(&Bls, &bench.quorum, request, timeout).unwrap();
+    (answer.map(|_| ()), start.elapsed())
+}
+
+#[test]
+fn should_read_an_answer_of_dash_core_and_not_trust_its_signature() {
+    let (answer, _) = ask(answer_slowly(3, 1), 5 * SECOND);
+    let Err(Refusal::Signer(SignerError::Failed(reason))) = answer else {
+        panic!("{answer:?}");
+    };
+    assert_eq!(reason, "the signature does not verify");
+}
+
+#[test]
+fn should_not_wait_longer_for_an_answer_that_trickles_in() {
+    let (answer, took) = ask(answer_slowly(200, 50), SECOND / 5);
+    assert!(matches!(answer, Err(Refusal::Signer(_))));
+    assert!(took < Duration::from_secs(2), "{took:?}");
 }

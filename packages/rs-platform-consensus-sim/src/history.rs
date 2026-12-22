@@ -99,7 +99,7 @@ fn compare(
     response: &ResponseProcessProposal,
     record: &Record,
 ) -> Result<(), Difference> {
-    let sign_hash = |item: &SignItem| item.hash(state.validators.quorum_type, &commit.quorum_hash);
+    let sign_hash = |item: &SignItem| state.validators.sign_hash(item);
     let mut part_set_header = block.id.part_set_header.total.to_le_bytes().to_vec();
     part_set_header.extend(&block.id.part_set_header.hash);
     let extension_sign_hashes: Vec<u8> = commit
