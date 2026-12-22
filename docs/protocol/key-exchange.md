@@ -110,7 +110,8 @@ from the shielded pool and signed inside its encrypted bytes, which no node
 reads. A writer that appends one then pays for an entry every reader refuses,
 so a writer reads the switch's status before it signs and writes nothing once
 the switch is off. A status that is not off must be proved at or after the
-latest block the writer proved either identity at. A later format version with a post-quantum signature is
+latest block anything the writer read for the send was proved at: both
+identities and its reading of the buckets. A later format version with a post-quantum signature is
 what lets identities start exchanges again.
 
 ### Writing and checking an entry

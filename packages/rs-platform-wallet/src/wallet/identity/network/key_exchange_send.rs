@@ -265,6 +265,11 @@ pub(crate) trait KeyExchangeWriteSource: Send + Sync {
     /// When a P-384 signature stopped proving who wrote an exchange, as the network proves it
     /// now (`Sdk::fetch_key_exchange_signing_cut_off`).
     async fn signing_cut_off(&self) -> Result<KeyExchangeSigningCutOff, PlatformWalletError>;
+
+    /// The height of the latest block any read through this source was proved at, the ones a
+    /// send's reading of its buckets made included (`Sdk::last_seen_height`). It reads
+    /// nothing.
+    fn latest_proved_height(&self) -> u64;
 }
 
 #[cfg(feature = "shielded")]
@@ -301,6 +306,10 @@ impl KeyExchangeWriteSource for dash_sdk::Sdk {
 
     async fn signing_cut_off(&self) -> Result<KeyExchangeSigningCutOff, PlatformWalletError> {
         Ok(self.fetch_key_exchange_signing_cut_off().await?)
+    }
+
+    fn latest_proved_height(&self) -> u64 {
+        self.last_seen_height()
     }
 }
 
@@ -857,7 +866,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// | [`PlatformWalletError::KeyExchangeSigningKeyNotHeld`] | the writer holds such keys, and the seed derives none of them |
     /// | [`PlatformWalletError::KeyExchangeRecipientKeysUnsettled`] | cannot tell: the keys read prove nothing of the rest |
     /// | [`PlatformWalletError::KeyExchangeProofStale`] | try again: the node is behind |
-    /// | [`PlatformWalletError::KeyExchangeSigningCutOffStale`] | try again: the node that served the ECDSA P-384 switch is behind the identities' proofs |
+    /// | [`PlatformWalletError::KeyExchangeSigningCutOffStale`] | try again: the node that served the ECDSA P-384 switch is behind another read of the send |
     /// | [`PlatformWalletError::KeyExchangeKeyNoLongerInForce`] | try again: the recipient's key expired while the entry was signed, and the next send reads the keys again |
     /// | a failed read (the SDK's error, wrapped as [`PlatformWalletError::RefusedBeforeDispatch`]) | nothing was sent; `is_retryable()` is false for the wrapper whatever failed, so the caller decides whether to call again |
     /// | [`PlatformWalletError::KeyExchangeNotSealed`] | a wallet fault |
@@ -915,13 +924,21 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         };
         // A switch proved not off says nothing of a later block, and a node may serve it
         // from the block before the latest. So it must be proved at or after the latest block
-        // either identity was proved at: read once more when it is behind, then refused, to
-        // try again. A switch that goes off after that block is not seen, so this narrows the
-        // time in which an exchange is paid for and refused by every reader, and cannot close
-        // it.
-        let needed_height = initiator_proved_at.height.max(recipient_proved_at.height);
-        if cut_off.decides_up_to_height() < needed_height {
+        // anything this send has read was proved at: both identities, and every other read
+        // through the source, the bucket counts and pages of the send's own scan among them.
+        // It is read once more when it is behind, then refused, to try again. A switch that
+        // goes off after that block is not seen, so this narrows the time in which an exchange
+        // is paid for and refused by every reader, and cannot close it.
+        let needed_height = |source: &dyn KeyExchangeWriteSource| {
+            initiator_proved_at
+                .height
+                .max(recipient_proved_at.height)
+                .max(source.latest_proved_height())
+        };
+        if cut_off.decides_up_to_height() < needed_height(source) {
             let cut_off = read_signing_cut_off(source).await?;
+            // Taken after the read: a block the second read was the first to show counts too
+            let needed_height = needed_height(source);
             if cut_off.decides_up_to_height() < needed_height {
                 return Err(PlatformWalletError::KeyExchangeSigningCutOffStale {
                     proved_at_height: cut_off.proved_at_height(),

@@ -28,8 +28,9 @@
   The wallet's `sync_key_exchanges` reads the cut-off once per sync, and
   `send_key_exchange` refuses to write once the switch is off, before anything
   is signed or paid (`PlatformWalletError::KeyExchangeSigningTurnedOff`, not
-  retryable), or while the switch is proved only at a block before the
-  identities' proofs (`KeyExchangeSigningCutOffStale`, retryable). A pause of
+  retryable), or while the switch is proved only at a block before another
+  read of the send (`KeyExchangeSigningCutOffStale`, retryable; the SDK's new
+  `Sdk::last_seen_height` gives the latest block it has accepted). A pause of
   the switch refuses nothing.
 - **dpp, platform-wallet:** a private key signs for a standalone `ECDSA_P384`
   identity key. `KeyType::signs_with_private_key` answers true for it,

@@ -3102,6 +3102,7 @@ mod tests {
                 .expect("the switches are read");
             assert_eq!(cut_off.off_since_ms(), off_since_ms);
             assert_eq!(cut_off.proved_at_height(), APPENDED_AT_HEIGHT + 3);
+            assert_eq!(sdk.last_seen_height(), APPENDED_AT_HEIGHT + 3);
         }
 
         // A later read served from an older block, where the switch was not off yet, does not

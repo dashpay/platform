@@ -1862,14 +1862,15 @@ pub enum PlatformWalletError {
 
     /// A key exchange was not written: the `KeyTypeEcdsaP384` emergency
     /// switch was proved, not off, only at `proved_at_height`, a block before
-    /// `needed_height`, the latest block the send's identities were proved
-    /// at. The switch may have gone off in between, and an exchange written
-    /// then is refused by every reader. The switch was read once more first.
-    /// Raised before anything is sealed or sent. Retryable: the node that
-    /// served the switch is behind.
+    /// `needed_height`, the latest block anything the send read was proved
+    /// at (its identities, and its reading of the key exchange buckets). The
+    /// switch may have gone off in between, and an exchange written then is
+    /// refused by every reader. The switch was read once more first. Raised
+    /// before anything is sealed or sent. Retryable: the node that served the
+    /// switch is behind.
     #[error(
         "The ECDSA P-384 switch was proved at height {proved_at_height}, before height \
-         {needed_height} the identities were proved at; nothing was signed or sent"
+         {needed_height} the send's other reads were proved at; nothing was signed or sent"
     )]
     KeyExchangeSigningCutOffStale {
         proved_at_height: u64,

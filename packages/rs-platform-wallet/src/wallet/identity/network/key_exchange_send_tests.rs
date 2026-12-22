@@ -250,6 +250,9 @@ struct WriteSource {
     cut_off_proved_at: Mutex<Vec<u64>>,
     /// How many times the switch was read.
     cut_off_reads: AtomicUsize,
+    /// The latest block any read through the source was proved at, the reads of a scan before
+    /// the send included: no later than the identities' proofs unless a test raises it.
+    latest_proved_height: u64,
 }
 
 impl WriteSource {
@@ -270,6 +273,7 @@ impl WriteSource {
             ecdsa_p384_switch: EmergencySwitchStatus::default(),
             cut_off_proved_at: Mutex::new(vec![1_000_000]),
             cut_off_reads: AtomicUsize::new(0),
+            latest_proved_height: 0,
         }
     }
 
@@ -359,6 +363,10 @@ impl KeyExchangeWriteSource for WriteSource {
             self.ecdsa_p384_switch.clone(),
             proved_at,
         ))
+    }
+
+    fn latest_proved_height(&self) -> u64 {
+        self.latest_proved_height
     }
 }
 
@@ -936,6 +944,33 @@ async fn should_not_send_on_a_switch_proved_before_the_identities() {
     assert!(refusal.is_retryable());
     assert_eq!(stale.cut_off_reads.load(Ordering::SeqCst), 2);
     assert_eq!(crypto.signatures(), signed_before, "nothing was signed");
+
+    // The send's scan read its bucket counts at a later block than both identities and the
+    // switch: the switch, at the identities' block, is behind what the send has seen
+    let scanned_at = PROVED_AT.height + 1;
+    let mut behind_the_scan = WriteSource::new(&alice, &bob, 5);
+    behind_the_scan.latest_proved_height = scanned_at;
+    *behind_the_scan.cut_off_proved_at.lock().unwrap() = vec![PROVED_AT.height];
+    let refusal = refused(&wallet, &behind_the_scan, &crypto, &alice, &bob).await;
+    assert!(
+        matches!(
+            refusal,
+            PlatformWalletError::KeyExchangeSigningCutOffStale {
+                proved_at_height,
+                needed_height,
+            } if proved_at_height == PROVED_AT.height && needed_height == scanned_at
+        ),
+        "{refusal:?}"
+    );
+    assert_eq!(crypto.signatures(), signed_before, "nothing was signed");
+
+    // Proved at the scan's block on the second read, the send goes on
+    let mut level_with_the_scan = WriteSource::new(&alice, &bob, 5);
+    level_with_the_scan.latest_proved_height = scanned_at;
+    *level_with_the_scan.cut_off_proved_at.lock().unwrap() = vec![PROVED_AT.height, scanned_at];
+    seal(&wallet, &level_with_the_scan, &crypto, &alice, &bob)
+        .await
+        .expect("the second read is at the scan's block");
 }
 
 /// What stops a send before anything is paid, each with its class. Only a proof of the
@@ -2143,6 +2178,10 @@ mod whole_send {
 
         async fn signing_cut_off(&self) -> Result<KeyExchangeSigningCutOff, PlatformWalletError> {
             self.reads.signing_cut_off().await
+        }
+
+        fn latest_proved_height(&self) -> u64 {
+            self.reads.latest_proved_height()
         }
     }
 
