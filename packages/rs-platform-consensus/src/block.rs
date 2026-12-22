@@ -1,0 +1,312 @@
+use crate::proto::types as pb;
+use prost::Message;
+use prost_types::Timestamp;
+
+use crate::crypto::sha256;
+use crate::digest;
+use crate::evidence::decode_evidence;
+use crate::sign::vote_extension_type;
+use crate::ConsensusError;
+
+/// The bytes in each part of a block but the last.
+pub const BLOCK_PART_SIZE: usize = 65_536;
+const MAX_BLOCK_PARTS: u32 = 1_601;
+const MAX_CHAIN_ID_LEN: usize = 50;
+/// Tenderdash's `BlockProtocol`, the version of the block's data structures.
+pub(crate) const BLOCK_PROTOCOL: u64 = 14;
+
+/// How a block's bytes were cut into parts, and the Merkle root of the parts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PartSetHeader {
+    /// The number of parts.
+    pub total: u32,
+    /// The Merkle root of the parts, or empty.
+    pub hash: Vec<u8>,
+}
+
+/// What a commit commits to: a block's header, its bytes and the state it leads to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BlockId {
+    /// The header's hash, or empty.
+    pub hash: Vec<u8>,
+    /// The block's parts.
+    pub part_set_header: PartSetHeader,
+    /// The hash of the state ID.
+    pub state_id: Vec<u8>,
+}
+
+impl BlockId {
+    pub(crate) fn from_proto(block_id: Option<&pb::BlockId>) -> Result<Self, ConsensusError> {
+        let block_id = block_id.cloned().unwrap_or_default();
+        let parts = block_id.part_set_header.unwrap_or_default();
+        check_hash("block ID", &block_id.hash)?;
+        check_hash("block ID", &parts.hash)?;
+        if parts.total > MAX_BLOCK_PARTS {
+            return Err(ConsensusError::malformed("block ID", "too many parts"));
+        }
+        if !block_id.hash.is_empty() && block_id.state_id.len() != 32 {
+            return Err(ConsensusError::malformed(
+                "block ID",
+                "the state ID is not 32 bytes",
+            ));
+        }
+        Ok(Self {
+            hash: block_id.hash,
+            part_set_header: PartSetHeader {
+                total: parts.total,
+                hash: parts.hash,
+            },
+            state_id: block_id.state_id,
+        })
+    }
+
+    /// The ID as messages hold it.
+    pub fn to_proto(&self) -> pb::BlockId {
+        pb::BlockId {
+            hash: self.hash.clone(),
+            part_set_header: Some(self.part_set_header.to_proto()),
+            state_id: self.state_id.clone(),
+        }
+    }
+
+    /// Whether this names no block, as in a vote for nil.
+    pub fn is_nil(&self) -> bool {
+        self.hash.is_empty()
+            && self.part_set_header.total == 0
+            && self.part_set_header.hash.is_empty()
+            && self.state_id.is_empty()
+    }
+
+    /// Whether every part of the ID is present.
+    pub fn is_complete(&self) -> bool {
+        self.hash.len() == 32
+            && self.part_set_header.total > 0
+            && self.part_set_header.hash.len() == 32
+            && self.state_id.len() == 32
+    }
+
+    /// The bytes that order the votes of a duplicate vote.
+    pub(crate) fn key(&self) -> Vec<u8> {
+        let mut key = self.hash.clone();
+        key.extend(self.part_set_header.to_proto().encode_to_vec());
+        key.extend(&self.state_id);
+        key
+    }
+}
+
+impl PartSetHeader {
+    fn to_proto(&self) -> pb::PartSetHeader {
+        pb::PartSetHeader {
+            total: self.total,
+            hash: self.hash.clone(),
+        }
+    }
+}
+
+/// A quorum's decision on a block: one threshold signature, and one for each vote extension.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Commit {
+    /// The height of the block.
+    pub height: i64,
+    /// The round the block was decided in.
+    pub round: i32,
+    /// The block.
+    pub block_id: BlockId,
+    /// The quorum that signed, as Dash Core prints its hash.
+    pub quorum_hash: [u8; 32],
+    /// The quorum's signature over the block.
+    pub threshold_block_signature: Vec<u8>,
+    /// The vote extensions the quorum signed.
+    pub threshold_vote_extensions: Vec<pb::VoteExtension>,
+}
+
+impl Commit {
+    /// Decodes a commit and checks what needs no chain state.
+    pub fn decode(bytes: &[u8]) -> Result<Self, ConsensusError> {
+        let commit = pb::Commit::decode(bytes).map_err(|e| ConsensusError::decode("commit", e))?;
+        Self::from_proto(&commit)
+    }
+
+    /// Checks what needs no chain state in a decoded commit.
+    pub fn from_proto(commit: &pb::Commit) -> Result<Self, ConsensusError> {
+        let malformed = |reason: &str| Err(ConsensusError::malformed("commit", reason));
+        let block_id = BlockId::from_proto(commit.block_id.as_ref())?;
+        if commit.height < 0 || commit.round < 0 {
+            return malformed("a negative height or round");
+        }
+        if commit.height >= 1 {
+            if block_id.is_nil() {
+                return malformed("no block is committed");
+            }
+            if commit.threshold_block_signature.len() != 96 {
+                return malformed("the block signature is not 96 bytes");
+            }
+        }
+        for extension in &commit.threshold_vote_extensions {
+            vote_extension_type(extension)?;
+        }
+        // Only the initial block's empty commit leaves the quorum out, and nothing reads it there.
+        let quorum_hash = match commit.quorum_hash.as_slice() {
+            [] => [0; 32],
+            hash => hash.try_into().map_err(|_| {
+                ConsensusError::malformed("commit", "the quorum hash is not 32 bytes")
+            })?,
+        };
+        Ok(Self {
+            height: commit.height,
+            round: commit.round,
+            block_id,
+            quorum_hash,
+            threshold_block_signature: commit.threshold_block_signature.clone(),
+            threshold_vote_extensions: commit.threshold_vote_extensions.clone(),
+        })
+    }
+}
+
+/// A decoded block whose header matches its content, with its ID.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Block {
+    /// The header as it was encoded.
+    pub header: pb::Header,
+    /// The transactions.
+    pub transactions: Vec<Vec<u8>>,
+    /// The new core chain lock, when the block has one.
+    pub core_chain_lock: Option<pb::CoreChainLock>,
+    /// The commit of the previous block.
+    pub last_commit: Commit,
+    /// The encoded size of the evidence, which the consensus parameters limit.
+    pub evidence_size: i64,
+    /// The block's ID, computed from its bytes.
+    pub id: BlockId,
+    pub(crate) last_block_id: BlockId,
+}
+
+impl Block {
+    /// Decodes a block and checks what needs no chain state: the header's form, and that it
+    /// commits to the transactions, the evidence and the previous commit.
+    pub fn decode(bytes: &[u8]) -> Result<Self, ConsensusError> {
+        let block = pb::Block::decode(bytes).map_err(|e| ConsensusError::decode("block", e))?;
+        let header = block
+            .header
+            .ok_or_else(|| ConsensusError::malformed("block", "no header"))?;
+        let last_block_id = check_header(&header)?;
+        if let Some(chain_lock) = &block.core_chain_lock {
+            check_core_chain_lock(chain_lock)?;
+        }
+        let last_commit = Commit::from_proto(
+            block
+                .last_commit
+                .as_ref()
+                .ok_or_else(|| ConsensusError::malformed("block", "no last commit"))?,
+        )?;
+        let transactions = block.data.unwrap_or_default().txs;
+        let (evidence, evidence_size) = decode_evidence(block.evidence.as_ref())?;
+
+        let commitments = [
+            (
+                "last commit hash",
+                sha256(&last_commit.threshold_block_signature),
+                &header.last_commit_hash,
+            ),
+            (
+                "data hash",
+                digest::data_hash(&transactions),
+                &header.data_hash,
+            ),
+            (
+                "evidence hash",
+                digest::evidence_hash(&evidence),
+                &header.evidence_hash,
+            ),
+        ];
+        for (what, expected, got) in commitments {
+            if expected.as_slice() != got.as_slice() {
+                return Err(ConsensusError::Mismatch(what));
+            }
+        }
+
+        let id = BlockId {
+            hash: digest::header_hash(&header)?.to_vec(),
+            part_set_header: digest::block_part_set_header(bytes),
+            state_id: digest::state_id_hash(&header).to_vec(),
+        };
+        Ok(Self {
+            header,
+            transactions,
+            core_chain_lock: block.core_chain_lock,
+            last_commit,
+            evidence_size,
+            id,
+            last_block_id,
+        })
+    }
+
+    /// The block's height.
+    pub fn height(&self) -> i64 {
+        self.header.height
+    }
+}
+
+fn check_header(header: &pb::Header) -> Result<BlockId, ConsensusError> {
+    let malformed = |reason: &str| ConsensusError::malformed("header", reason);
+    if header.version.unwrap_or_default().block != BLOCK_PROTOCOL {
+        return Err(malformed("unsupported block protocol"));
+    }
+    if header.chain_id.len() > MAX_CHAIN_ID_LEN {
+        return Err(malformed("the chain ID is too long"));
+    }
+    if header.height <= 0 {
+        return Err(malformed("the height is not positive"));
+    }
+    if header.proposer_pro_tx_hash.len() != 32 {
+        return Err(malformed("the proposer's proTxHash is not 32 bytes"));
+    }
+    for hash in [
+        &header.last_commit_hash,
+        &header.data_hash,
+        &header.evidence_hash,
+        &header.validators_hash,
+        &header.next_validators_hash,
+        &header.consensus_hash,
+        &header.next_consensus_hash,
+        &header.results_hash,
+    ] {
+        check_hash("header", hash)?;
+    }
+    let time = header.time.ok_or_else(|| malformed("no time"))?;
+    check_timestamp(&time)?;
+    BlockId::from_proto(header.last_block_id.as_ref())
+}
+
+fn check_core_chain_lock(chain_lock: &pb::CoreChainLock) -> Result<(), ConsensusError> {
+    if chain_lock.core_block_height == 0
+        || chain_lock.core_block_hash.len() != 32
+        || chain_lock.signature.len() != 96
+    {
+        return Err(ConsensusError::malformed(
+            "core chain lock",
+            "a field is missing or has the wrong size",
+        ));
+    }
+    Ok(())
+}
+
+/// A hash is 32 bytes, or absent.
+fn check_hash(what: &'static str, hash: &[u8]) -> Result<(), ConsensusError> {
+    if hash.is_empty() || hash.len() == 32 {
+        Ok(())
+    } else {
+        Err(ConsensusError::malformed(what, "a hash is not 32 bytes"))
+    }
+}
+
+/// The range of times Tenderdash decodes: years 1 to 9999.
+pub(crate) fn check_timestamp(time: &Timestamp) -> Result<(), ConsensusError> {
+    const FIRST: i64 = -62_135_596_800;
+    const END: i64 = 253_402_300_800;
+    if (FIRST..END).contains(&time.seconds) && (0..1_000_000_000).contains(&time.nanos) {
+        Ok(())
+    } else {
+        Err(ConsensusError::malformed("time", "out of range"))
+    }
+}

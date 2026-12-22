@@ -1,0 +1,70 @@
+syntax = "proto3";
+package tendermint.types;
+
+
+import "tendermint/types/types.proto";
+import "tendermint/types/dash.proto";
+import "google/protobuf/timestamp.proto";
+
+// CanonicalBlockID is a BlockID in a canonical form, for cryptographic purposes.
+// See BlockID for more specific documentation.
+message CanonicalBlockID {
+  bytes                  hash            = 1;
+  CanonicalPartSetHeader part_set_header = 2;
+}
+
+message CanonicalPartSetHeader {
+  uint32 total = 1;
+  bytes  hash  = 2;
+}
+
+message CanonicalProposal {
+  SignedMsgType             type      = 1;  // type alias for byte
+  sfixed64                  height    = 2;  // canonicalization requires fixed size encoding here
+  sfixed64                  round     = 3;  // canonicalization requires fixed size encoding here
+  int64                     pol_round = 4;
+  CanonicalBlockID          block_id  = 5;
+  google.protobuf.Timestamp timestamp = 6;
+  string                    chain_id  = 7;
+}
+
+message CanonicalVote {
+  SignedMsgType type   = 1;  // type alias for byte
+  sfixed64      height = 2;  // canonicalization requires fixed size encoding here
+  sfixed64      round  = 3;  // canonicalization requires fixed size encoding here
+  // block_id is a checksum (sha256) of CanonicalBlockID for the block being voted on
+  bytes block_id = 4;
+  // state_id is a checksum  (sha256) of StateID message for the block being voted on
+  bytes state_id = 5;
+  // chain_id is last, to allow variable length of string
+  string chain_id = 99;
+}
+
+// CanonicalVoteExtension provides us a way to serialize a vote extension from
+// a particular validator such that we can sign over those serialized bytes.
+message CanonicalVoteExtension {
+  bytes                              extension = 1;
+  sfixed64                           height    = 2;
+  sfixed64                           round     = 3;
+  string                             chain_id  = 4;
+  tendermint.types.VoteExtensionType type      = 5;
+}
+
+// CanonicalProposerHeartbeat is the form of a ProposerHeartbeat that the
+// proposer signs.
+message CanonicalProposerHeartbeat {
+  SignedMsgType             type      = 1;  // type alias for byte
+  sfixed64                  height    = 2;  // canonicalization requires fixed size encoding here
+  sfixed64                  round     = 3;  // canonicalization requires fixed size encoding here
+  fixed64                   sequence  = 4;
+  google.protobuf.Timestamp timestamp = 5;
+  string                    chain_id  = 6;
+}
+
+// CanonicalRoundSkip is what every validator voting to skip a round signs.
+message CanonicalRoundSkip {
+  SignedMsgType type     = 1;  // type alias for byte
+  sfixed64      height   = 2;  // canonicalization requires fixed size encoding here
+  sfixed64      round    = 3;  // canonicalization requires fixed size encoding here
+  string        chain_id = 4;
+}

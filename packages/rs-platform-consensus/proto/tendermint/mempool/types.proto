@@ -1,0 +1,7 @@
+syntax = "proto3";
+package tendermint.mempool;
+
+
+message Txs {
+  repeated bytes txs = 1;
+}

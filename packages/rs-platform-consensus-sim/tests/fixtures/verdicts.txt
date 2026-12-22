@@ -1,0 +1,490 @@
+2	as recorded	accepted
+2	header version block	refused
+2	header version app	accepted
+2	header no version	refused
+2	header chain ID	refused
+2	header height	refused
+2	header core height	refused
+2	header time before the last block	refused
+2	header time after the last block	accepted
+2	header time out of range	accepted
+2	header no time	refused
+2	header no last block ID	refused
+2	header last block hash	refused
+2	header last state ID	refused
+2	header last parts	refused
+2	header last commit hash	refused
+2	header data hash	refused
+2	header validators hash	refused
+2	header next validators hash	refused
+2	header consensus hash	refused
+2	header next consensus hash	refused
+2	header app hash	refused
+2	header results hash	refused
+2	header evidence hash	refused
+2	header proposer bytes	refused
+2	header proposer another member	accepted
+2	header proposed app version	accepted
+2	no header	refused
+2	another transaction	accepted
+2	a transaction without a result	refused
+2	many parts	accepted
+2	no data	accepted
+2	the data changed after the hash	refused
+2	a new chain lock	refused
+2	a chain lock of another height	refused
+2	a malformed chain lock	refused
+2	evidence	accepted
+2	malformed evidence	refused
+2	evidence of a precommit with extensions	accepted
+2	evidence over the limit	refused
+2	evidence of no type	refused
+2	no last commit	refused
+2	last commit height	refused
+2	last commit round	refused
+2	last commit block	refused
+2	last commit state	refused
+2	last commit quorum	refused
+2	last commit signature	refused
+2	last commit extension	accepted
+2	last commit extension unsigned	refused
+2	commit height	refused
+2	commit round	accepted
+2	commit round after signing	refused
+2	commit block hash	refused
+2	commit state ID	refused
+2	commit parts	refused
+2	commit no block ID	refused
+2	commit quorum	refused
+2	commit signature	refused
+2	commit signature of infinity	refused
+2	commit signature of zeros	refused
+2	commit signature of another quorum	refused
+2	commit signature negated	refused
+2	commit extension	accepted
+2	commit extension with an empty request ID	accepted
+2	commit extension with a request ID it cannot have	accepted
+2	commit raw extension of another size	refused
+2	commit empty extension	accepted
+2	commit default extension	refused
+2	commit extension of an unknown type	refused
+2	commit extensions at the limit	accepted
+2	commit extensions over the limit	refused
+2	commit extension signature	refused
+2	commit extensions in another order	accepted
+2	answer app hash	refused
+2	answer app hash of another size	refused
+2	answer status	refused
+2	answer result code	refused
+2	answer result log	accepted
+2	answer extra result	refused
+2	params update	accepted
+2	params update after the hash	refused
+2	params empty update	accepted
+2	params liveness	accepted
+2	params invalid	refused
+2	params threshold	refused
+2	rotation	refused
+2	rotation to a set of another size	accepted
+2	rotation malformed	refused
+2	rotation with a node address	refused
+2	rotation after the hash	refused
+2	members change in the same quorum	refused
+2	block bytes	refused
+2	block header bytes	refused
+2	block with an unknown field	accepted
+2	block with its header twice	accepted
+2	commit bytes	refused
+2	answer bytes	refused
+3	as recorded	accepted
+3	header version block	refused
+3	header version app	accepted
+3	header no version	refused
+3	header chain ID	refused
+3	header height	refused
+3	header core height	refused
+3	header time before the last block	refused
+3	header time after the last block	accepted
+3	header time out of range	refused
+3	header no time	refused
+3	header no last block ID	refused
+3	header last block hash	refused
+3	header last state ID	refused
+3	header last parts	refused
+3	header last commit hash	refused
+3	header data hash	refused
+3	header validators hash	refused
+3	header next validators hash	refused
+3	header consensus hash	refused
+3	header next consensus hash	refused
+3	header app hash	refused
+3	header results hash	refused
+3	header evidence hash	refused
+3	header proposer bytes	refused
+3	header proposer another member	accepted
+3	header proposed app version	accepted
+3	no header	refused
+3	another transaction	accepted
+3	a transaction without a result	refused
+3	many parts	accepted
+3	no data	accepted
+3	the data changed after the hash	refused
+3	a new chain lock	accepted
+3	a chain lock of another height	refused
+3	a malformed chain lock	refused
+3	evidence	accepted
+3	malformed evidence	refused
+3	evidence of a precommit with extensions	refused
+3	evidence over the limit	refused
+3	evidence of no type	refused
+3	no last commit	refused
+3	last commit height	refused
+3	last commit round	accepted
+3	last commit block	refused
+3	last commit state	refused
+3	last commit quorum	refused
+3	last commit signature	refused
+3	last commit extension	accepted
+3	last commit extension unsigned	refused
+3	commit height	refused
+3	commit round	accepted
+3	commit round after signing	refused
+3	commit block hash	refused
+3	commit state ID	refused
+3	commit parts	refused
+3	commit no block ID	refused
+3	commit quorum	refused
+3	commit signature	refused
+3	commit signature of infinity	refused
+3	commit signature of zeros	refused
+3	commit signature of another quorum	refused
+3	commit signature negated	refused
+3	commit extension	accepted
+3	commit extension with an empty request ID	accepted
+3	commit extension with a request ID it cannot have	accepted
+3	commit raw extension of another size	refused
+3	commit empty extension	accepted
+3	commit default extension	refused
+3	commit extension of an unknown type	refused
+3	commit extensions at the limit	accepted
+3	commit extensions over the limit	refused
+3	commit extension signature	refused
+3	commit extensions in another order	accepted
+3	answer app hash	refused
+3	answer app hash of another size	refused
+3	answer status	refused
+3	answer result code	refused
+3	answer result log	accepted
+3	answer extra result	refused
+3	params update	accepted
+3	params update after the hash	refused
+3	params empty update	accepted
+3	params liveness	accepted
+3	params invalid	refused
+3	params threshold	accepted
+3	rotation	refused
+3	rotation to a set of another size	accepted
+3	rotation malformed	refused
+3	rotation with a node address	refused
+3	rotation after the hash	refused
+3	members change in the same quorum	accepted
+3	block bytes	refused
+3	block header bytes	refused
+3	block with an unknown field	accepted
+3	block with its header twice	accepted
+3	commit bytes	refused
+3	answer bytes	refused
+4	as recorded	accepted
+4	header version block	refused
+4	header version app	accepted
+4	header no version	refused
+4	header chain ID	refused
+4	header height	refused
+4	header core height	refused
+4	header time before the last block	refused
+4	header time after the last block	accepted
+4	header time out of range	refused
+4	header no time	refused
+4	header no last block ID	refused
+4	header last block hash	refused
+4	header last state ID	refused
+4	header last parts	refused
+4	header last commit hash	refused
+4	header data hash	refused
+4	header validators hash	refused
+4	header next validators hash	refused
+4	header consensus hash	refused
+4	header next consensus hash	refused
+4	header app hash	refused
+4	header results hash	refused
+4	header evidence hash	refused
+4	header proposer bytes	refused
+4	header proposer another member	accepted
+4	header proposed app version	accepted
+4	no header	refused
+4	another transaction	accepted
+4	a transaction without a result	refused
+4	many parts	accepted
+4	no data	accepted
+4	the data changed after the hash	refused
+4	a new chain lock	accepted
+4	a chain lock of another height	refused
+4	a malformed chain lock	refused
+4	evidence	accepted
+4	malformed evidence	refused
+4	evidence of a precommit with extensions	accepted
+4	evidence over the limit	refused
+4	evidence of no type	refused
+4	no last commit	refused
+4	last commit height	refused
+4	last commit round	accepted
+4	last commit block	refused
+4	last commit state	refused
+4	last commit quorum	refused
+4	last commit signature	refused
+4	last commit extension	accepted
+4	last commit extension unsigned	refused
+4	commit height	refused
+4	commit round	refused
+4	commit round after signing	refused
+4	commit block hash	refused
+4	commit state ID	refused
+4	commit parts	refused
+4	commit no block ID	refused
+4	commit quorum	refused
+4	commit signature	refused
+4	commit signature of infinity	refused
+4	commit signature of zeros	refused
+4	commit signature of another quorum	refused
+4	commit signature negated	refused
+4	commit extension	accepted
+4	commit extension with an empty request ID	accepted
+4	commit extension with a request ID it cannot have	accepted
+4	commit raw extension of another size	refused
+4	commit empty extension	accepted
+4	commit default extension	refused
+4	commit extension of an unknown type	refused
+4	commit extensions at the limit	accepted
+4	commit extensions over the limit	refused
+4	commit extension signature	refused
+4	commit extensions in another order	accepted
+4	answer app hash	refused
+4	answer app hash of another size	refused
+4	answer status	refused
+4	answer result code	refused
+4	answer result log	accepted
+4	answer extra result	refused
+4	params update	accepted
+4	params update after the hash	refused
+4	params empty update	accepted
+4	params liveness	accepted
+4	params invalid	refused
+4	params threshold	accepted
+4	rotation	refused
+4	rotation to a set of another size	refused
+4	rotation malformed	refused
+4	rotation with a node address	refused
+4	rotation after the hash	refused
+4	members change in the same quorum	refused
+4	block bytes	refused
+4	block header bytes	refused
+4	block with an unknown field	accepted
+4	block with its header twice	accepted
+4	commit bytes	refused
+4	answer bytes	refused
+5	as recorded	accepted
+5	header version block	refused
+5	header version app	accepted
+5	header no version	refused
+5	header chain ID	refused
+5	header height	refused
+5	header core height	refused
+5	header time before the last block	refused
+5	header time after the last block	accepted
+5	header time out of range	refused
+5	header no time	refused
+5	header no last block ID	refused
+5	header last block hash	refused
+5	header last state ID	refused
+5	header last parts	refused
+5	header last commit hash	refused
+5	header data hash	refused
+5	header validators hash	refused
+5	header next validators hash	refused
+5	header consensus hash	refused
+5	header next consensus hash	refused
+5	header app hash	refused
+5	header results hash	refused
+5	header evidence hash	refused
+5	header proposer bytes	refused
+5	header proposer another member	accepted
+5	header proposed app version	accepted
+5	no header	refused
+5	another transaction	accepted
+5	a transaction without a result	refused
+5	many parts	accepted
+5	no data	accepted
+5	the data changed after the hash	refused
+5	a new chain lock	accepted
+5	a chain lock of another height	refused
+5	a malformed chain lock	accepted
+5	evidence	accepted
+5	malformed evidence	refused
+5	evidence of a precommit with extensions	refused
+5	evidence over the limit	refused
+5	evidence of no type	refused
+5	no last commit	refused
+5	last commit height	refused
+5	last commit round	accepted
+5	last commit block	refused
+5	last commit state	refused
+5	last commit quorum	refused
+5	last commit signature	refused
+5	last commit extension	accepted
+5	last commit extension unsigned	refused
+5	commit height	refused
+5	commit round	accepted
+5	commit round after signing	refused
+5	commit block hash	refused
+5	commit state ID	refused
+5	commit parts	refused
+5	commit no block ID	refused
+5	commit quorum	refused
+5	commit signature	refused
+5	commit signature of infinity	refused
+5	commit signature of zeros	refused
+5	commit signature of another quorum	refused
+5	commit signature negated	refused
+5	commit extension	accepted
+5	commit extension with an empty request ID	accepted
+5	commit extension with a request ID it cannot have	accepted
+5	commit raw extension of another size	refused
+5	commit empty extension	accepted
+5	commit default extension	refused
+5	commit extension of an unknown type	refused
+5	commit extensions at the limit	accepted
+5	commit extensions over the limit	refused
+5	commit extension signature	refused
+5	commit extensions in another order	accepted
+5	answer app hash	refused
+5	answer app hash of another size	refused
+5	answer status	refused
+5	answer result code	refused
+5	answer result log	accepted
+5	answer extra result	refused
+5	params update	accepted
+5	params update after the hash	refused
+5	params empty update	accepted
+5	params liveness	refused
+5	params invalid	refused
+5	params threshold	accepted
+5	rotation	refused
+5	rotation to a set of another size	refused
+5	rotation malformed	refused
+5	rotation with a node address	refused
+5	rotation after the hash	refused
+5	members change in the same quorum	refused
+5	block bytes	refused
+5	block header bytes	refused
+5	block with an unknown field	accepted
+5	block with its header twice	accepted
+5	commit bytes	refused
+5	answer bytes	refused
+6	as recorded	accepted
+6	header version block	refused
+6	header version app	accepted
+6	header no version	refused
+6	header chain ID	refused
+6	header height	refused
+6	header core height	refused
+6	header time before the last block	refused
+6	header time after the last block	accepted
+6	header time out of range	refused
+6	header no time	refused
+6	header no last block ID	refused
+6	header last block hash	refused
+6	header last state ID	refused
+6	header last parts	refused
+6	header last commit hash	refused
+6	header data hash	refused
+6	header validators hash	refused
+6	header next validators hash	refused
+6	header consensus hash	refused
+6	header next consensus hash	refused
+6	header app hash	refused
+6	header results hash	refused
+6	header evidence hash	refused
+6	header proposer bytes	refused
+6	header proposer another member	accepted
+6	header proposed app version	accepted
+6	no header	refused
+6	another transaction	accepted
+6	a transaction without a result	refused
+6	many parts	accepted
+6	no data	accepted
+6	the data changed after the hash	refused
+6	a new chain lock	accepted
+6	a chain lock of another height	refused
+6	a malformed chain lock	refused
+6	evidence	accepted
+6	malformed evidence	refused
+6	evidence of a precommit with extensions	accepted
+6	evidence over the limit	refused
+6	evidence of no type	refused
+6	no last commit	refused
+6	last commit height	refused
+6	last commit round	accepted
+6	last commit block	refused
+6	last commit state	refused
+6	last commit quorum	refused
+6	last commit signature	refused
+6	last commit extension	accepted
+6	last commit extension unsigned	refused
+6	commit height	refused
+6	commit round	accepted
+6	commit round after signing	refused
+6	commit block hash	refused
+6	commit state ID	refused
+6	commit parts	refused
+6	commit no block ID	refused
+6	commit quorum	refused
+6	commit signature	refused
+6	commit signature of infinity	refused
+6	commit signature of zeros	refused
+6	commit signature of another quorum	refused
+6	commit signature negated	refused
+6	commit extension	accepted
+6	commit extension with an empty request ID	accepted
+6	commit extension with a request ID it cannot have	accepted
+6	commit raw extension of another size	refused
+6	commit empty extension	accepted
+6	commit default extension	refused
+6	commit extension of an unknown type	refused
+6	commit extensions at the limit	accepted
+6	commit extensions over the limit	refused
+6	commit extension signature	refused
+6	commit extensions in another order	accepted
+6	answer app hash	refused
+6	answer app hash of another size	refused
+6	answer status	refused
+6	answer result code	refused
+6	answer result log	accepted
+6	answer extra result	refused
+6	params update	accepted
+6	params update after the hash	refused
+6	params empty update	accepted
+6	params liveness	refused
+6	params invalid	refused
+6	params threshold	refused
+6	rotation	refused
+6	rotation to a set of another size	accepted
+6	rotation malformed	refused
+6	rotation with a node address	refused
+6	rotation after the hash	refused
+6	members change in the same quorum	refused
+6	block bytes	refused
+6	block header bytes	refused
+6	block with an unknown field	accepted
+6	block with its header twice	accepted
+6	commit bytes	refused
+6	answer bytes	refused

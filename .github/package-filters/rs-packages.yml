@@ -194,6 +194,15 @@ rs-dapi:
   - packages/rs-drive-proof-verifier/**
   - *context_provider
 
+platform-consensus: &platform_consensus
+  - .github/workflows/tests*
+  - packages/rs-platform-consensus/**
+
+platform-consensus-sim:
+  - .github/workflows/tests*
+  - packages/rs-platform-consensus-sim/**
+  - *platform_consensus
+
 platform-encryption: &platform_encryption
   - .github/workflows/tests*
   - packages/rs-platform-encryption/**

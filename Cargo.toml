@@ -14,6 +14,8 @@ members = [
     "packages/rs-platform-version",
     "packages/rs-platform-versioning",
     "packages/rs-platform-value-convertible",
+    "packages/rs-platform-consensus",
+    "packages/rs-platform-consensus-sim",
     "packages/rs-dpp-json-convertible-derive",
     "packages/rs-drive-abci",
     "packages/dashpay-contract",

@@ -165,6 +165,13 @@ rs-dapi-client: &dapi_client
   - packages/rs-dapi-client/**
   - *dapi_grpc
 
+platform-consensus: &platform_consensus
+  - packages/rs-platform-consensus/**
+
+platform-consensus-sim:
+  - packages/rs-platform-consensus-sim/**
+  - *platform_consensus
+
 platform-encryption: &platform_encryption
   - packages/rs-platform-encryption/**
 

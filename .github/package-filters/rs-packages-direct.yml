@@ -140,6 +140,12 @@ rs-dapi:
 rs-dapi-client:
   - packages/rs-dapi-client/**
 
+platform-consensus:
+  - packages/rs-platform-consensus/**
+
+platform-consensus-sim:
+  - packages/rs-platform-consensus-sim/**
+
 platform-encryption:
   - packages/rs-platform-encryption/**
 

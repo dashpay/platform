@@ -1,0 +1,40 @@
+# Scoring the consensus engine
+
+`platform-consensus` implements Tenderdash's consensus protocol in Rust. It is exploratory: no node uses it. This crate
+measures how closely it matches Tenderdash v2.0.0. Two scores matter, and neither may drop without a reason.
+
+**History:** the fraction of a network's heights where the engine reaches Tenderdash's verdict and the same digests: the
+header, part set and state ID, the data, evidence, results and last commit hashes, the current and next validator set
+and consensus parameter hashes, the hashes the quorum signed, and the proposer of the round.
+
+**Rejection:** the fraction of damaged blocks, commits and application answers Tenderdash refuses that the engine also
+refuses, with no false rejections.
+
+## Running it
+
+The oracle is a Go program, because it calls Tenderdash's own packages. Build it in a Tenderdash v2.0.0 checkout whose
+BLS library is built (`make build-bls`):
+
+```bash
+packages/rs-platform-consensus-sim/oracle/build.sh ~/tenderdash /tmp/rce-oracle
+```
+
+Dump the history of a full node that synced from genesis with state sync off. Use a copy of its home: LevelDB writes
+when it opens a database.
+
+```bash
+/tmp/rce-oracle -home ~/tenderdash-home-copy -out /tmp/corpus/testnet
+```
+
+Then score:
+
+```bash
+cargo run --release -p platform-consensus-sim --bin score -- /tmp/corpus/testnet --tip "$TIP_HEIGHT"
+cargo run --release -p platform-consensus-sim --bin reject -- /tmp/corpus/testnet --oracle /tmp/rce-oracle
+```
+
+`reject` signs its cases with keys of its own, so that a damaged field reaches the check meant for it instead of failing
+at the quorum's signature. `--verbose` prints both implementations' reasons side by side.
+
+The tests need neither the oracle nor a network: `tests/fixtures` holds testnet's first blocks, the digests Tenderdash
+computed for them, and its verdicts on damaged copies.

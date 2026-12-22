@@ -1,0 +1,42 @@
+syntax = "proto3";
+package tendermint.blocksync;
+
+
+import "tendermint/types/types.proto";
+
+// BlockRequest requests a block for a specific height
+message BlockRequest {
+  int64 height = 1;
+}
+
+// NoBlockResponse informs the node that the peer does not have block at the
+// requested height
+message NoBlockResponse {
+  int64 height = 1;
+}
+
+// BlockResponse returns block to the requested
+message BlockResponse {
+  // block is a serialized tendermint.types.Block: the bytes of the parts it
+  // was committed with, in order. The receiver cuts them into parts of 64kB,
+  // the last one shorter, and checks the part set header it computes against
+  // the commit's. Decoding and re-encoding the block can change its bytes
+  // (unknown fields, non-canonical encoding), so it is served as stored. Only
+  // that standard cut, the one honest proposers use, is rebuilt. Consensus
+  // does not require it yet: it accepts parts of other sizes and proofs of a
+  // tree larger than the header counts, and a block committed that way fails
+  // the commit check whichever peer serves it. On the wire this is the same
+  // as an embedded tendermint.types.Block, the type of this field in older
+  // releases.
+  bytes                   block  = 1;
+  tendermint.types.Commit commit = 2;
+}
+
+// StatusRequest requests the status of a peer.
+message StatusRequest {}
+
+// StatusResponse is a peer response to inform their status.
+message StatusResponse {
+  int64 height = 1;
+  int64 base   = 2;
+}

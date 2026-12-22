@@ -393,6 +393,8 @@ COPY --parents \
     packages/rs-platform-version \
     packages/rs-platform-versioning \
     packages/rs-platform-value-convertible \
+    packages/rs-platform-consensus \
+    packages/rs-platform-consensus-sim \
     packages/rs-platform-wallet-ffi \
     packages/rs-drive-abci \
     packages/rs-dapi \
@@ -530,6 +532,8 @@ COPY --parents \
     packages/rs-platform-version \
     packages/rs-platform-versioning \
     packages/rs-platform-value-convertible \
+    packages/rs-platform-consensus \
+    packages/rs-platform-consensus-sim \
     packages/rs-platform-wallet-ffi \
     packages/rs-drive-abci \
     packages/dashpay-contract \
@@ -705,6 +709,8 @@ COPY --parents \
     packages/rs-platform-version \
     packages/rs-platform-versioning \
     packages/rs-platform-value-convertible \
+    packages/rs-platform-consensus \
+    packages/rs-platform-consensus-sim \
     packages/rs-platform-wallet-ffi \
     packages/rs-unified-sdk-ffi \
     packages/rs-unified-sdk-jni \
@@ -978,6 +984,8 @@ COPY --parents \
     packages/rs-platform-version \
     packages/rs-platform-versioning \
     packages/rs-platform-value-convertible \
+    packages/rs-platform-consensus \
+    packages/rs-platform-consensus-sim \
     packages/rs-platform-wallet-ffi \
     packages/rs-drive-abci \
     packages/rs-dapi \
