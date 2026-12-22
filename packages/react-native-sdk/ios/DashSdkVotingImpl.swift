@@ -654,6 +654,47 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         }
     }
 
+    /// The load and the store SwiftExampleApp's Load Identity makes for a
+    /// masternode's voting key, in one call: the key's voting address (formed
+    /// in Rust), `SDK.loadMasternodeForVoting` with it, then, for a loaded
+    /// identity, `KeychainManager.storeLoadedIdentity` in a context of the
+    /// manager's container. A refused load stores nothing. The key is zeroed
+    /// once the call ends.
+    @objc(loadAndStoreMasternodeIdentity:args:resolve:reject:)
+    public func loadAndStoreMasternodeIdentity(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let given = try DashSdkVotingObject.of(args, "args")
+            return (
+                manager: try DashSdkArguments.string(managerId, "managerId"),
+                proTxHash: try given.bytes("proTxHash", length: DashSdkVotingMarshal.proTxHashLength),
+                identityType: try DashSdkVotingMarshal.masternodeIdentityType(
+                    try given.string("identityType"), "args.identityType"),
+                text: try given.string("votingPrivateKey"),
+                alias: try given.optionalString("alias"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            var key = try KeyValidation.privateKeyBytes(fromText: input.text)
+            defer { key.resetBytes(in: 0..<key.count) }
+            let address = try SDK.masternodeVotingAddress(privateKey: key)
+            let load = try await entry.sdk.loadMasternodeForVoting(proTxHash: input.proTxHash, votingAddress: address)
+            guard case .loaded(let loaded) = load else {
+                return DashSdkVotingMarshal.votingLoad(load)
+            }
+            let store = try KeychainManager.shared.storeLoadedIdentity(
+                loaded,
+                proTxHash: input.proTxHash,
+                identityType: input.identityType,
+                network: entry.network,
+                votingPrivateKey: key,
+                alias: input.alias,
+                in: ModelContext(entry.modelContainer))
+            return DashSdkVotingMarshal.masternodeIdentityStore(store, of: loaded)
+        }
+    }
+
     /// The SwiftData rows the voter pickers of SwiftExampleApp read: the
     /// manager's network, a masternode or evonode identity, a stored voting
     /// key. Read only.

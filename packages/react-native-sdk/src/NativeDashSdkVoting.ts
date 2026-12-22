@@ -250,6 +250,23 @@ export type NativeMasternodeKeyStoreOutcome = {
   storedKeyDigest?: string;
 };
 
+/**
+ * Plain shape of `MasternodeIdentityStore`: `kind` is `saved` (with `role`,
+ * `identityId`, `votingKeyCheck`, `key` and `checkRecorded`), `keyRefused`
+ * (with `role`, `identityId` and `message`) or `refused` (with `message` and
+ * `votingKeyRefusedFor`).
+ */
+export type NativeMasternodeIdentityStore = {
+  kind: string;
+  role?: string;
+  identityId?: string;
+  votingKeyCheck?: NativeMasternodeVotingKeyCheck | null;
+  key?: NativeMasternodeKeyStoreOutcome;
+  checkRecorded?: boolean;
+  message?: string;
+  votingKeyRefusedFor?: string | null;
+};
+
 export interface Spec extends TurboModule {
   // Emergency switches
   fetchEmergencySwitches(managerId: string): Promise<NativeEmergencySwitchSnapshot>;
@@ -372,6 +389,10 @@ export interface Spec extends TurboModule {
     proTxHash: string,
     votingAddress: string,
   ): Promise<NativeMasternodeVotingKeyCheck>;
+  loadAndStoreMasternodeIdentity(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<NativeMasternodeIdentityStore>;
   storedMasternodeVoters(managerId: string): Promise<Array<NativeStoredMasternodeVoter>>;
   storedMasternodeVotingAddress(managerId: string, voter: CodegenTypes.UnsafeObject): Promise<string>;
   storeMasternodeKey(

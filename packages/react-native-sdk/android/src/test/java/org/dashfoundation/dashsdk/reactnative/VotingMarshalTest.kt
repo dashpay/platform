@@ -8,6 +8,8 @@ import org.dashfoundation.dashsdk.security.MasternodeKeyStoreOutcome
 import org.dashfoundation.dashsdk.voting.DecisionProposal
 import org.dashfoundation.dashsdk.voting.EmergencySwitchSnapshot
 import org.dashfoundation.dashsdk.voting.EmergencySwitchStatus
+import org.dashfoundation.dashsdk.voting.MasternodeIdentityType
+import org.dashfoundation.dashsdk.voting.MasternodeLoadedIdentityStore
 import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyCheck
 import org.dashfoundation.dashsdk.voting.MasternodeVotingLoad
 import org.dashfoundation.dashsdk.voting.MasternodeVotingLoadedIdentity
@@ -400,5 +402,47 @@ class VotingMarshalTest {
             VotingMarshal.keyStoreOutcome(MasternodeKeyStoreOutcome.Conflicting(ByteArray(32) { 0xab.toByte() })),
         )
         assertEquals(mapOf("kind" to "failed"), VotingMarshal.keyStoreOutcome(MasternodeKeyStoreOutcome.Failed))
+    }
+
+    @Test
+    fun shouldReportWhatStoringALoadedIdentityDidWithTheLoadedIdentity() {
+        val loaded = MasternodeVotingLoadedIdentity(
+            MasternodeVotingLoadedIdentity.Role.OWNER,
+            ByteArray(32) { 0xbb.toByte() },
+            "{\"id\":\"x\"}",
+            MasternodeVotingKeyCheck.Undetermined("fetch failed"),
+        )
+        assertEquals(
+            mapOf(
+                "kind" to "saved",
+                "role" to "owner",
+                "identityId" to "bb".repeat(32),
+                "votingKeyCheck" to mapOf("kind" to "undetermined", "message" to "fetch failed"),
+                "key" to mapOf("kind" to "stored", "identifier" to "mnvoting.a"),
+                "checkRecorded" to false,
+            ),
+            VotingMarshal.identityStore(
+                loaded,
+                MasternodeLoadedIdentityStore.Saved(MasternodeKeyStoreOutcome.Stored("mnvoting.a"), checkRecorded = false),
+            ),
+        )
+        assertEquals(
+            mapOf("kind" to "keyRefused", "role" to "owner", "identityId" to "bb".repeat(32), "message" to "not its key"),
+            VotingMarshal.identityStore(loaded, MasternodeLoadedIdentityStore.KeyRefused("not its key")),
+        )
+        assertEquals(
+            mapOf("kind" to "refused", "message" to "not a masternode", "votingKeyRefusedFor" to "cc".repeat(32)),
+            VotingMarshal.identityStoreRefused(
+                MasternodeVotingLoad.Refused("not a masternode", ByteArray(32) { 0xcc.toByte() }),
+            ),
+        )
+    }
+
+    @Test
+    fun shouldReadOnlyTheTwoMasternodeIdentityTypes() {
+        assertEquals(MasternodeIdentityType.MASTERNODE, VotingMarshal.identityType("masternode", "args.identityType"))
+        assertEquals(MasternodeIdentityType.EVONODE, VotingMarshal.identityType("evonode", "args.identityType"))
+        val refused = runCatching { VotingMarshal.identityType("Masternode", "args.identityType") }.exceptionOrNull()
+        assertEquals("args.identityType must be \"masternode\" or \"evonode\"", (refused as BridgeException).message)
     }
 }

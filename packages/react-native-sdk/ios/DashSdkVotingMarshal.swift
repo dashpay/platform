@@ -213,6 +213,16 @@ enum DashSdkVotingMarshal {
         return type
     }
 
+    /// The identity type of a stored masternode row: `IdentityType`'s
+    /// masternode or evonode, named in lowercase as the spec writes them.
+    static func masternodeIdentityType(_ text: String, _ name: String) throws -> IdentityType {
+        switch text {
+        case "masternode": return .masternode
+        case "evonode": return .evonode
+        default: throw DashSdkBridgeError("\(name) must be \"masternode\" or \"evonode\"")
+        }
+    }
+
     /// `ContestedResourcePoll`, the vote poll of a contested resource.
     static func poll(_ args: DashSdkVotingObject) throws -> (
         contractId: String, documentType: String, indexName: String, indexValues: [String]
@@ -223,9 +233,8 @@ enum DashSdkVotingMarshal {
          indexValues: try args.strings("indexValues"))
     }
 
-    /// `MasternodeVoter`, as iOS reads it: the identity whose stored voting
-    /// key signs, and the masternode's pro_tx_hash. `votingKeyIdentifier`
-    /// is Android's.
+    /// `MasternodeVoter`: the identity whose stored voting key signs, and the
+    /// masternode's pro_tx_hash.
     static func voter(_ voter: DashSdkVotingObject) throws -> (identityId: Data, proTxHash: Data) {
         (identityId: try voter.bytes("identityId", length: DashSdkArguments.idLength),
          proTxHash: try voter.bytes("proTxHash", length: proTxHashLength))
@@ -477,6 +486,34 @@ enum DashSdkVotingMarshal {
             "votingKeyCheckMessage": orNull(row.votingKeyCheckMessage),
             "votingKeyCheckAddress": orNull(row.votingKeyCheckAddress.map(hex)),
         ]
+    }
+
+    /// `MasternodeIdentityStore` of the identity `loaded` the store was made
+    /// for. `earlierCheckKept` and `storedKeyUnreadable` are the Swift SDK's
+    /// own and not in the spec.
+    static func masternodeIdentityStore(
+        _ store: MasternodeLoadedIdentityStore,
+        of loaded: MasternodeVotingLoadedIdentity
+    ) -> [String: Any] {
+        switch store {
+        case .saved(let key, let checkRecorded, _):
+            return [
+                "kind": "saved",
+                "role": loaded.role.rawValue,
+                "identityId": hex(loaded.identityId),
+                "votingKeyCheck": orNull(loaded.votingKeyCheck.map(votingKeyCheck)),
+                // Always given: the bridge passes a voting key.
+                "key": orNull(key.map(keyStoreOutcome)),
+                "checkRecorded": checkRecorded,
+            ]
+        case .keyRefused(let message, _):
+            return [
+                "kind": "keyRefused",
+                "role": loaded.role.rawValue,
+                "identityId": hex(loaded.identityId),
+                "message": message,
+            ]
+        }
     }
 
     static func keyStoreOutcome(_ outcome: KeychainManager.SpecialKeyStoreOutcome) -> [String: Any] {

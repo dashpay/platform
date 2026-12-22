@@ -4,14 +4,17 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReadableMap
 import kotlinx.coroutines.flow.first
+import org.dashfoundation.dashsdk.security.MasternodeVotingKeyNotStoredException
 import org.dashfoundation.dashsdk.security.MasternodeVotingKeyStore
 import org.dashfoundation.dashsdk.voting.ContestedIndexValue
 import org.dashfoundation.dashsdk.voting.DecisionProposalEdit
 import org.dashfoundation.dashsdk.voting.DecisionProposalParams
 import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyAddress
+import org.dashfoundation.dashsdk.voting.MasternodeVotingLoad
 import org.dashfoundation.dashsdk.voting.MultipleChoiceProposalEdit
 import org.dashfoundation.dashsdk.voting.MultipleChoiceProposalParams
 import org.dashfoundation.dashsdk.voting.ProposalChoiceParams
+import org.dashfoundation.dashsdk.voting.storeLoadedIdentity
 import org.dashfoundation.dashsdk.wallet.castMasternodeContestedResourceVote
 import org.dashfoundation.dashsdk.wallet.fetchContestVoteState
 
@@ -23,10 +26,11 @@ import org.dashfoundation.dashsdk.wallet.fetchContestVoteState
  * Every call reads all its arguments first ([VotingArgs], [VotingMarshal]),
  * then makes its Kotlin SDK call and converts the result. A stored-key vote
  * is the one call the Kotlin SDK documents for it: the vote inside
- * `PlatformWalletManager.withStoredMasternodeVotingKey(identifier)`, which
- * supplies its signer. Where an omitted optional argument meets a Kotlin SDK
- * parameter with a default, the SDK's declared default is passed (`0` for "no
- * bound" or "the SDK's default limit", `null` for the first page).
+ * `PlatformWalletManager.withStoredMasternodeVotingKey(identityId)`, which
+ * supplies its signer for the key the identity's stored row names. Where an
+ * omitted optional argument meets a Kotlin SDK parameter with a default, the
+ * SDK's declared default is passed (`0` for "no bound" or "the SDK's default
+ * limit", `null` for the first page).
  */
 class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdkVotingSpec(reactContext) {
 
@@ -187,7 +191,7 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         )
     }
 
-    /** Inside `withStoredMasternodeVotingKey(identifier)`, `Sdk.decisionProposals.castVote(proposalId, choice, proTxHash, voter)`. */
+    /** Inside `withStoredMasternodeVotingKey(voter.identityId)`, `Sdk.decisionProposals.castVote(proposalId, choice, proTxHash, voter)`. */
     override fun castDecisionProposalVote(
         managerId: String?,
         proposalId: String?,
@@ -198,9 +202,8 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         val id = Marshal.present(proposalId, "proposalId")
         val answer = VotingMarshal.yesNoChoice(Marshal.present(choice, "choice"), "choice")
         val masternode = VotingMarshal.voter(VotingArgs.of(voter, "voter"))
-        val identifier = masternode.requireIdentifier()
         val entry = entry(managerId)
-        entry.manager.withStoredMasternodeVotingKey(identifier) { signer ->
+        entry.manager.withStoredMasternodeVotingKey(masternode.identityId) { signer ->
             entry.sdk.decisionProposals.castVote(id, answer, masternode.proTxHash, signer)
         }
         null
@@ -361,7 +364,7 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         map(VotingMarshal.createdDocument(entered.id, entered.documentJson))
     }
 
-    /** Inside `withStoredMasternodeVotingKey(identifier)`, `Sdk.multipleChoiceProposals.castVote(proposalId, choice, proTxHash, voter)`. */
+    /** Inside `withStoredMasternodeVotingKey(voter.identityId)`, `Sdk.multipleChoiceProposals.castVote(proposalId, choice, proTxHash, voter)`. */
     override fun castMultipleChoiceProposalVote(
         managerId: String?,
         proposalId: String?,
@@ -372,9 +375,8 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         val id = Marshal.present(proposalId, "proposalId")
         val answer = VotingMarshal.multipleChoiceVote(VotingArgs.of(choice, "choice"))
         val masternode = VotingMarshal.voter(VotingArgs.of(voter, "voter"))
-        val identifier = masternode.requireIdentifier()
         val entry = entry(managerId)
-        entry.manager.withStoredMasternodeVotingKey(identifier) { signer ->
+        entry.manager.withStoredMasternodeVotingKey(masternode.identityId) { signer ->
             entry.sdk.multipleChoiceProposals.castVote(id, answer, masternode.proTxHash, signer)
         }
         null
@@ -407,16 +409,15 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         wallet.fetchContestVoteState(identity, text)?.let { map(VotingMarshal.contestVoteState(it)) }
     }
 
-    /** Inside `withStoredMasternodeVotingKey(identifier)`, `PlatformWalletManager.voteCasting.castVote(sdk, ..., voter)`. */
+    /** Inside `withStoredMasternodeVotingKey(voter.identityId)`, `PlatformWalletManager.voteCasting.castVote(sdk, ..., voter)`. */
     override fun castContestedResourceVote(managerId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
             val given = VotingArgs.of(args, "args")
             val poll = VotingMarshal.poll(given)
             val choice = VotingMarshal.contestedChoice(given.obj("choice"))
             val masternode = VotingMarshal.voter(given.obj("voter"))
-            val identifier = masternode.requireIdentifier()
             val entry = entry(managerId)
-            entry.manager.withStoredMasternodeVotingKey(identifier) { signer ->
+            entry.manager.withStoredMasternodeVotingKey(masternode.identityId) { signer ->
                 entry.manager.voteCasting.castVote(
                     entry.sdk,
                     poll.dataContractId,
@@ -510,22 +511,75 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         array(VotingMarshal.storedVoters(entry.database.identityDao().observeByNetwork(entry.network.ffiValue).first()))
     }
 
-    /** `MasternodeVotingKeyStore.votingAddressOfIdentifier(voter.votingKeyIdentifier)`; no key is read. */
+    /**
+     * `MasternodeVotingKeyStore.votingAddressOfIdentifier` of the identifier
+     * `MasternodeVotingKeyStore.storedIdentifierOf(database, voter.identityId, network)`
+     * finds on the voter's row; no key is read. Rejects with
+     * `MasternodeVotingKeyNotStoredException` when the row names none.
+     */
     override fun storedMasternodeVotingAddress(managerId: String?, voter: ReadableMap?, promise: Promise) =
         calls.run(promise) {
             val masternode = VotingMarshal.voter(VotingArgs.of(voter, "voter"))
-            val identifier = masternode.requireIdentifier()
-            entry(managerId)
+            val entry = entry(managerId)
+            val identifier = MasternodeVotingKeyStore.storedIdentifierOf(
+                entry.database,
+                masternode.identityId,
+                entry.network.ffiValue,
+            ) ?: throw MasternodeVotingKeyNotStoredException()
             Marshal.hex(MasternodeVotingKeyStore.votingAddressOfIdentifier(identifier))
+        }
+
+    /**
+     * `MasternodeVotingKeyStore.privateKeyBytesFromText(text)`, then
+     * `votingAddress(privateKey)`, then
+     * `Sdk.voting.loadMasternodeForVoting(wireOrderProTxHash, votingAddress)`,
+     * and for a loaded identity
+     * `storeLoadedIdentity(database, loaded, proTxHash, identityType, network, key, alias)`;
+     * the key is zeroed. A refused load stores nothing.
+     */
+    override fun loadAndStoreMasternodeIdentity(managerId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) {
+            val given = VotingArgs.of(args, "args")
+            val proTx = given.hex("proTxHash", VotingMarshal.PRO_TX_HASH_LENGTH)
+            val identityType = VotingMarshal.identityType(given.string("identityType"), "args.identityType")
+            val text = given.string("votingPrivateKey")
+            val alias = given.optString("alias")
+            val entry = entry(managerId)
+            val store = MasternodeVotingKeyStore(entry.walletStorage)
+            val key = store.privateKeyBytesFromText(text)
+            try {
+                // Rust forms a 20-byte address, which `of` always takes.
+                val address = MasternodeVotingKeyAddress.of(store.votingAddress(key))
+                    ?: throw BridgeException("the voting address must be ${VotingMarshal.VOTING_ADDRESS_LENGTH} bytes")
+                when (val load = entry.sdk.voting.loadMasternodeForVoting(proTx, address)) {
+                    is MasternodeVotingLoad.Refused -> map(VotingMarshal.identityStoreRefused(load))
+                    is MasternodeVotingLoad.Loaded -> map(
+                        VotingMarshal.identityStore(
+                            load.identity,
+                            store.storeLoadedIdentity(
+                                database = entry.database,
+                                loaded = load.identity,
+                                proTxHash = proTx,
+                                identityType = identityType,
+                                networkRaw = entry.network.ffiValue,
+                                votingPrivateKey = key,
+                                alias = alias,
+                            ),
+                        ),
+                    )
+                }
+            } finally {
+                key.fill(0)
+            }
         }
 
     /**
      * A voting key: `MasternodeVotingKeyStore.privateKeyBytesFromText(text)`,
      * then `storeIfAbsent(database, identityId, network, key)` (the port of
      * `KeychainManager.storeSpecialKeyIfAbsent` with `.voting`); the key is
-     * zeroed. The identity's row must be stored on the manager's network:
-     * the Kotlin SDK records a voting key on it, and otherwise rejects
-     * (`MasternodeIdentityNotStoredException`).
+     * zeroed. The identity's row must be stored on the manager's network
+     * (by [loadAndStoreMasternodeIdentity]): the Kotlin SDK records a voting
+     * key on it, and otherwise rejects (`MasternodeIdentityNotStoredException`).
      *
      * Owner and payout keys are not available: the Kotlin SDK has no slot
      * for them. The arguments are still read first, as on iOS.
