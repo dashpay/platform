@@ -751,15 +751,18 @@ impl ConsensusTask {
                 // What this node did goes first: peers should hear of it before it is old.
                 biased;
                 Some(step) = steps.recv() => self.follow(step)?,
-                Some(answer) = asked.recv() => {
-                    // Whoever asked can go meanwhile.
-                    let _ = answer.send(self.report());
-                }
                 event = events.recv() => match event {
                     Some(event) => self.handle(event),
                     None => return Ok(()),
                 },
-                _ = ticks.tick() => self.tick()?,
+                _ = ticks.tick() => {
+                    self.tick()?;
+                    // Clients can wait for a tick. Peers come first.
+                    if let Ok(answer) = asked.try_recv() {
+                        // Whoever asked can go meanwhile.
+                        let _ = answer.send(self.report());
+                    }
+                }
             }
         }
     }

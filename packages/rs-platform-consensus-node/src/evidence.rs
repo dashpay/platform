@@ -2,12 +2,11 @@ use std::collections::BTreeSet;
 use std::io;
 use std::sync::Arc;
 
-use platform_consensus::proto::types as pb;
 use platform_consensus::proto::types::evidence::Sum;
 use platform_consensus::proto::types::{DuplicateVoteEvidence, Evidence, EvidenceList};
 use platform_consensus::{
     duplicate_vote, duplicate_vote_evidence, verify_duplicate_vote, ChainState, SignatureScheme,
-    Time, Vote,
+    Time, ValidatorSet, Vote,
 };
 use prost::Message;
 use prost_types::Timestamp;
@@ -18,7 +17,7 @@ use crate::store::Store;
 
 const PENDING: &[u8] = b"ep";
 const COMMITTED: &[u8] = b"ec";
-/// The most extensions of a vote in evidence that a peer sends.
+/// The most extensions of a vote in evidence that comes from outside.
 const MAX_EXTENSIONS: usize = 32;
 
 /// The accusations that are remembered.
@@ -82,8 +81,25 @@ fn accusation(evidence: &DuplicateVoteEvidence) -> Option<Accusation> {
     Some((vote.height, vote.round, vote.r#type, voter))
 }
 
+fn has_too_many_extensions(evidence: &DuplicateVoteEvidence) -> bool {
+    let votes = [&evidence.vote_a, &evidence.vote_b];
+    votes
+        .into_iter()
+        .flatten()
+        .any(|vote| vote.vote_extensions.len() > MAX_EXTENSIONS)
+}
+
+/// Whether evidence from a peer may be worth a check of its signatures: it is not known, and is
+/// about a block that this node has.
+pub(crate) fn may_be_news(store: &Store, evidence: &DuplicateVoteEvidence) -> io::Result<bool> {
+    let has_block = store
+        .range()?
+        .is_some_and(|(first, last)| (first..=last).contains(&height_of(evidence)));
+    Ok(has_block && !has_too_many_extensions(evidence) && !is_held(store, evidence)?)
+}
+
 /// Whether evidence waits for a block or is in one.
-pub(crate) fn is_held(store: &Store, evidence: &DuplicateVoteEvidence) -> io::Result<bool> {
+fn is_held(store: &Store, evidence: &DuplicateVoteEvidence) -> io::Result<bool> {
     let database = store.database();
     Ok(database.get(&key(PENDING, evidence))?.is_some()
         || database.get(&key(COMMITTED, evidence))?.is_some())
@@ -94,14 +110,14 @@ pub(crate) fn pending_evidence(
     store: &Store,
     limit: usize,
 ) -> io::Result<Vec<DuplicateVoteEvidence>> {
-    store
-        .database()
-        .scan(PENDING, &end(PENDING), limit)?
-        .into_iter()
-        .map(|(_, evidence)| {
-            DuplicateVoteEvidence::decode(evidence.as_slice()).map_err(io::Error::other)
-        })
-        .collect()
+    decode(store.database().scan(PENDING, &end(PENDING), limit)?)
+}
+
+fn decode(found: Vec<(Vec<u8>, Vec<u8>)>) -> io::Result<Vec<DuplicateVoteEvidence>> {
+    let decode = |(_, evidence): (Vec<u8>, Vec<u8>)| {
+        DuplicateVoteEvidence::decode(evidence.as_slice()).map_err(io::Error::other)
+    };
+    found.into_iter().map(decode).collect()
 }
 
 impl EvidencePool {
@@ -174,24 +190,24 @@ impl EvidencePool {
         if let Err(error) = duplicate_vote(evidence) {
             return Ok(Verdict::Bad(error.to_string()));
         }
+        if has_too_many_extensions(evidence) {
+            let reason = "a vote has too many extensions".to_string();
+            return Ok(Verdict::Useless(reason));
+        }
+        if self.is_proven(evidence)? {
+            return Ok(Verdict::Pending);
+        }
         self.judge(evidence)
     }
 
     /// Takes in evidence from a peer. A node that knows no members' keys cannot check it, and
     /// must not pass it on.
     pub fn take_from_peer(&mut self, evidence: &DuplicateVoteEvidence) -> io::Result<Verdict> {
-        if !self.chain.validators.has_public_keys {
+        // The voter's own quorum counts. It can be an earlier one that this node was not in.
+        let voters = self.validators(height_of(evidence))?;
+        if voters.is_some_and(|voters| !voters.has_public_keys) {
             let reason = "this node does not know the validators' keys".to_string();
             return Ok(Verdict::Useless(reason));
-        }
-        let votes = [&evidence.vote_a, &evidence.vote_b];
-        let count = |vote: &pb::Vote| vote.vote_extensions.len();
-        if votes.into_iter().flatten().map(count).max() > Some(MAX_EXTENSIONS) {
-            let reason = "a vote has too many extensions".to_string();
-            return Ok(Verdict::Useless(reason));
-        }
-        if accusation(evidence).is_some_and(|accusation| self.proven.contains(&accusation)) {
-            return Ok(Verdict::Pending);
         }
         self.take(evidence)
     }
@@ -213,7 +229,7 @@ impl EvidencePool {
         if self.is_expired(height, time) {
             return Ok(Verdict::Bad("it is too old".to_string()));
         }
-        let Some(validators) = self.store.validators(self.bls.as_ref(), height)? else {
+        let Some(validators) = self.validators(height)? else {
             let reason = format!("there are no validators for height {height} here");
             return Ok(Verdict::Useless(reason));
         };
@@ -229,10 +245,7 @@ impl EvidencePool {
             Err(error) => return Ok(Verdict::Bad(error.to_string())),
         };
         if validators.has_public_keys {
-            self.proven.extend(accusation(&corrected));
-            while self.proven.len() > MAX_ACCUSATIONS {
-                self.proven.pop_first();
-            }
+            self.remember(&corrected);
         }
         self.add_new(&corrected)?;
         if corrected != *evidence {
@@ -241,6 +254,33 @@ impl EvidencePool {
             return Ok(Verdict::Useless(reason));
         }
         Ok(Verdict::New)
+    }
+
+    fn validators(&self, height: i64) -> io::Result<Option<ValidatorSet>> {
+        self.store.validators(self.bls.as_ref(), height)
+    }
+
+    /// Whether what evidence says is proven already, in these words or in others.
+    fn is_proven(&self, evidence: &DuplicateVoteEvidence) -> io::Result<bool> {
+        let said = accusation(evidence);
+        if said.as_ref().is_some_and(|said| self.proven.contains(said)) {
+            return Ok(true);
+        }
+        // A node that started again has to look at what waits.
+        let height = height_of(evidence) as u64;
+        let start = [PENDING, &height.to_be_bytes()].concat();
+        let end = [PENDING, &height.saturating_add(1).to_be_bytes()].concat();
+        let waiting = decode(self.store.database().scan(&start, &end, MAX_ACCUSATIONS)?)?;
+        Ok(waiting.iter().any(|piece| accusation(piece) == said))
+    }
+
+    fn remember(&mut self, evidence: &DuplicateVoteEvidence) {
+        if self.is_enabled() {
+            self.proven.extend(accusation(evidence));
+        }
+        while self.proven.len() > MAX_ACCUSATIONS {
+            self.proven.pop_first();
+        }
     }
 
     fn block_time(&self, height: i64) -> io::Result<Option<Timestamp>> {
@@ -317,6 +357,7 @@ impl EvidencePool {
             let Some(piece) = duplicate_vote_evidence(&first, &second, time, &validators) else {
                 continue;
             };
+            self.remember(&piece);
             self.add_new(&piece)?;
         }
         Ok(())

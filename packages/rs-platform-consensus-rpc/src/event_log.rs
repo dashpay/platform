@@ -211,7 +211,7 @@ impl EventLog {
         let (_, newest) = state.ends();
         let cursor = Cursor {
             // The clock can go back, the log cannot.
-            time: time.max(newest.time),
+            time: time.max(newest.time.saturating_add(1)),
             number: state.number,
         };
         state.items.push_front(Item {

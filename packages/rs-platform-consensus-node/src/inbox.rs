@@ -33,6 +33,19 @@ struct Queues {
     is_closed: bool,
 }
 
+impl Queues {
+    fn push(&mut self, peer: u64, item: Item, place: Option<Place>) {
+        if self.is_closed {
+            return;
+        }
+        let queue = self.peers.entry(peer).or_default();
+        queue.push_back((item, place));
+        if queue.len() == 1 {
+            self.turns.push_back(peer);
+        }
+    }
+}
+
 /// The numbers of the queues of clients and of the mempool, which no connection has.
 const CLIENTS: u64 = u64::MAX;
 const MEMPOOL: u64 = u64::MAX - 1;
@@ -71,27 +84,17 @@ impl Inbox {
 
     pub(crate) fn push_transactions_available(&self) {
         // This is no news to a state machine that is still to hear it.
-        let is_waiting = |queues: &Queues| {
-            let queue = queues.peers.get(&MEMPOOL);
-            queue.is_some_and(|queue| !queue.is_empty())
-        };
-        if !is_waiting(&self.queues()) {
+        let mut queues = self.queues();
+        let queue = queues.peers.get(&MEMPOOL);
+        if queue.is_none_or(VecDeque::is_empty) {
             let item = Item::Input(Box::new(Input::TransactionsAvailable));
-            self.push(MEMPOOL, item, None);
+            queues.push(MEMPOOL, item, None);
+            self.news.notify_one();
         }
     }
 
     pub(crate) fn push(&self, peer: u64, item: Item, place: Option<Place>) {
-        let mut queues = self.queues();
-        if queues.is_closed {
-            return;
-        }
-        let queue = queues.peers.entry(peer).or_default();
-        queue.push_back((item, place));
-        if queue.len() == 1 {
-            queues.turns.push_back(peer);
-        }
-        drop(queues);
+        self.queues().push(peer, item, place);
         self.news.notify_one();
     }
 

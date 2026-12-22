@@ -214,6 +214,8 @@ impl Peers {
             self.add(address.clone());
             if let Some(known) = self.known.get_mut(&address.id) {
                 known.is_protected = true;
+                known.brief = 0;
+                known.rests_until = 0;
             }
         }
     }
@@ -370,7 +372,7 @@ impl Peers {
         if let Some(known) = self.known.get_mut(&id) {
             let is_brief = known
                 .last_connected
-                .is_some_and(|start| now - start < BRIEF);
+                .is_some_and(|start| (0..BRIEF).contains(&(now - start)));
             known.brief = match is_brief {
                 true => (known.brief + 1).min(MAX_BRIEF),
                 false => 0,

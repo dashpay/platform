@@ -7,6 +7,7 @@ use base64::prelude::{Engine, BASE64_STANDARD};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::json;
+use tracing::warn;
 
 use crate::guard::{QuorumSigner, SignerError, SigningRequest};
 
@@ -141,12 +142,19 @@ impl CoreRpc {
     /// The proTxHash of the masternode that Dash Core runs. Waits for one that is not registered
     /// yet.
     pub fn masternode(&self) -> Result<[u8; 32], String> {
+        let mut is_told = false;
         loop {
             let status: MasternodeStatus =
                 self.call("masternode", &json!(["status"]), LOOK_UP_TIME)?;
             match status.state.as_str() {
-                "WAITING_FOR_PROTX" => sleep(Duration::from_secs(1)),
-                _ if !status.pro_tx_hash.is_empty() => return hash(&status.pro_tx_hash),
+                "READY" => return hash(&status.pro_tx_hash),
+                "WAITING_FOR_PROTX" => {
+                    if !is_told {
+                        warn!("waiting until the masternode is registered");
+                        is_told = true;
+                    }
+                    sleep(Duration::from_secs(1));
+                }
                 state => return Err(format!("the masternode's state is {state}")),
             }
         }

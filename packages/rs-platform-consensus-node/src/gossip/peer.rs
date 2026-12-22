@@ -46,12 +46,17 @@ impl Budget {
         }
     }
 
-    /// Takes tokens, when there are enough.
-    pub(crate) fn spend(&mut self, cost: f64, now: i64) -> bool {
+    /// Whether there are enough tokens.
+    pub(crate) fn has(&mut self, cost: f64, now: i64) -> bool {
         let earned = (now - self.at).max(0) as f64 / 1000.0 * self.per_second;
         self.tokens = (self.tokens + earned).min(self.most);
         self.at = now;
-        let is_enough = self.tokens >= cost;
+        self.tokens >= cost
+    }
+
+    /// Takes tokens, when there are enough.
+    pub(crate) fn spend(&mut self, cost: f64, now: i64) -> bool {
+        let is_enough = self.has(cost, now);
         if is_enough {
             self.tokens -= cost;
         }

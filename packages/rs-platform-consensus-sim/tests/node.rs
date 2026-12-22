@@ -292,7 +292,7 @@ fn should_take_one_proof_of_each_vote_that_was_cast_twice() {
     let good = duplicate_vote_evidence(&first, &second, time, &chain.validators);
     let good = good.expect("the voter is a validator");
 
-    let mut pool = EvidencePool::new(store, Arc::new(Bls), Arc::new(chain.clone()));
+    let mut pool = EvidencePool::new(store.clone(), Arc::new(Bls), Arc::new(chain.clone()));
     let mut turned = good.clone();
     std::mem::swap(&mut turned.vote_a, &mut turned.vote_b);
     let mut forged = good.clone();
@@ -322,9 +322,21 @@ fn should_take_one_proof_of_each_vote_that_was_cast_twice() {
         assert_eq!(verdict, Verdict::Pending);
     }
 
-    // A node outside the quorum cannot check what peers say.
+    // Written in another way, it is still the same, also after a start.
+    let mut other = good.clone();
+    if let Some(vote) = &mut other.vote_a {
+        vote.validator_index = 5;
+    }
+    let mut again = EvidencePool::new(store.clone(), Arc::new(Bls), Arc::new(chain.clone()));
+    for pool in [&mut pool, &mut again] {
+        assert_eq!(pool.take(&other).expect("no damage"), Verdict::Pending);
+        assert_eq!(pool.list(10).expect("a list").len(), 1);
+    }
+
+    // A node outside the voter's quorum cannot check what peers say.
+    chain.validators.validators[0].public_key = None;
     chain.validators.has_public_keys = false;
-    pool.follow(Arc::new(chain), &[]).expect("it follows");
+    store.save_state(&chain).expect("it is stored");
     let verdict = pool.take_from_peer(&good).expect("no damage");
     assert!(matches!(verdict, Verdict::Useless(_)), "{verdict:?}");
 }

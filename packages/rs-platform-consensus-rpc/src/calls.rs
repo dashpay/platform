@@ -233,7 +233,11 @@ impl Calls {
                 None => Err(RpcError::internal("the event log is not enabled")),
             },
             "dump_consensus_state" => {
-                let dumped = timeout(LOOK_UP_TIME, self.dump()).await;
+                let dumped = async {
+                    let _place = self.room.look_ups.acquire().await;
+                    self.dump().await
+                };
+                let dumped = timeout(LOOK_UP_TIME, dumped).await;
                 dumped.map_err(|_| RpcError::internal("context deadline exceeded"))
             }
             FLUSH => {
@@ -793,8 +797,11 @@ impl Calls {
             .ok_or_else(|| RpcError::invalid_params("this is no evidence of two votes"))?;
         let hash = json::hex(&Sha256::digest(evidence.encode_to_vec()));
         // The state machine judges it, which has other things to do.
-        let _place = self.room.evidence.acquire().await;
-        let verdict = timeout(COMMIT_TIME, self.node.submit_evidence(evidence)).await;
+        let submitted = async {
+            let _place = self.room.evidence.acquire().await;
+            self.node.submit_evidence(evidence).await
+        };
+        let verdict = timeout(COMMIT_TIME, submitted).await;
         let verdict = verdict.map_err(|_| RpcError::internal("context deadline exceeded"))?;
         match verdict {
             None => Err(RpcError::internal("this node does not take part yet")),

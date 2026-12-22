@@ -20,7 +20,7 @@ use tokio::task::{spawn_blocking, JoinHandle};
 use tokio::time::{interval, sleep, Instant, MissedTickBehavior};
 use tracing::{debug, warn};
 
-use crate::evidence::{is_held, pending_evidence};
+use crate::evidence::{may_be_news, pending_evidence};
 use crate::gossip::Budget;
 use crate::inbox::{Inbox, Item};
 use crate::mempool::{Admission, Checker, Mempool};
@@ -315,12 +315,8 @@ const ALL_EVIDENCE: (f64, f64) = (80.0, 80.0);
 /// How many seconds later a peer gets the same evidence again. It may not have had the block.
 const EVIDENCE_REST: u32 = 10;
 
-/// A peer, the evidence it has, and how much more it may have checked.
-struct EvidencePeer {
-    peer: Peer,
-    has: BTreeSet<[u8; 32]>,
-    budget: Budget,
-}
+/// A peer and the evidence it has.
+type EvidencePeer = (Peer, BTreeSet<[u8; 32]>);
 
 /// Passes evidence on.
 pub(crate) async fn run_evidence(
@@ -332,6 +328,8 @@ pub(crate) async fn run_evidence(
     let now = || i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX);
     let mut budget = Budget::new(ALL_EVIDENCE.0, ALL_EVIDENCE.1, now());
     let mut peers: BTreeMap<u64, EvidencePeer> = BTreeMap::new();
+    // They outlive the connections, so that calling again does not help.
+    let mut budgets: BTreeMap<NodeId, Budget> = BTreeMap::new();
     let mut ticks = interval(Duration::from_secs(1));
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut rested = 0;
@@ -341,12 +339,13 @@ pub(crate) async fn run_evidence(
                 rested += 1;
                 if rested == EVIDENCE_REST {
                     rested = 0;
-                    peers.values_mut().for_each(|one| one.has.clear());
+                    peers.values_mut().for_each(|(_, has)| has.clear());
+                    budgets.retain(|_, budget| !budget.has(PEER_EVIDENCE.1, now()));
                 }
                 let pending = pending_evidence(&store, MAX_EVIDENCE)?;
                 for piece in &pending {
                     let hash: [u8; 32] = Sha256::digest(piece.encode_to_vec()).into();
-                    for EvidencePeer { peer, has, .. } in peers.values_mut() {
+                    for (peer, has) in peers.values_mut() {
                         if has.contains(&hash) {
                             continue;
                         }
@@ -361,12 +360,7 @@ pub(crate) async fn run_evidence(
             }
             event = events.recv() => match event {
                 Some(Event::Up(peer)) => {
-                    let one = EvidencePeer {
-                        peer: peer.clone(),
-                        has: BTreeSet::new(),
-                        budget: Budget::new(PEER_EVIDENCE.0, PEER_EVIDENCE.1, now()),
-                    };
-                    peers.insert(peer.number(), one);
+                    peers.insert(peer.number(), (peer, BTreeSet::new()));
                 }
                 Some(Event::Down(peer)) => {
                     peers.remove(&peer.number());
@@ -379,17 +373,21 @@ pub(crate) async fn run_evidence(
                         from.condemn(&"a message of another channel");
                         continue;
                     };
-                    let Some(one) = peers.get_mut(&from.number()) else {
+                    let Some((_, has)) = peers.get_mut(&from.number()) else {
                         continue;
                     };
                     let hash: [u8; 32] = Sha256::digest(piece.encode_to_vec()).into();
-                    if is_held(&store, &piece)? {
-                        one.has.insert(hash);
+                    if has.contains(&hash) || !may_be_news(&store, &piece)? {
+                        has.insert(hash);
                         continue;
                     }
-                    let is_new = !one.has.contains(&hash);
-                    if is_new && one.budget.spend(1.0, now()) && budget.spend(1.0, now()) {
-                        one.has.insert(hash);
+                    let own = budgets
+                        .entry(from.id())
+                        .or_insert_with(|| Budget::new(PEER_EVIDENCE.0, PEER_EVIDENCE.1, now()));
+                    // What this node has no time for must not cost the peer.
+                    if budget.has(1.0, now()) && own.spend(1.0, now()) {
+                        budget.spend(1.0, now());
+                        has.insert(hash);
                         let peer = MachinePeer {
                             id: from.id().to_string(),
                             connection: from.number(),
