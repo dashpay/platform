@@ -508,8 +508,9 @@ const CREATED_IDENTITY_REREAD_DELAY: Duration = Duration::from_secs(1);
 /// identity may have named other keys. [`identity_from_created_keys`] turns it into the whole
 /// identity.
 ///
-/// Only [`StateTransitionWaitResult::created_identity_keys`] makes one, so the keys and the
-/// evidence about them come from one wait, and evidence of another wait cannot stand for them.
+/// Only [`StateTransitionWaitResult::created_identity_keys`] and the `created_identity_keys` of
+/// a [`TypedWaitResult`] that holds the proved result make one, both from the result and the
+/// evidence of one wait, so evidence of another wait cannot stand for the keys.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreatedIdentityKeys {
     keys: PartialIdentity,
