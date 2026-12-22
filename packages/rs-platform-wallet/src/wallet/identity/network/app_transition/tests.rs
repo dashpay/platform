@@ -816,6 +816,25 @@ async fn should_read_a_reported_refusal_only_as_the_name_of_a_proved_code() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn should_count_reading_contracts_as_part_of_the_result_wait() {
+    let left_after = |reading: Duration| {
+        within_result_wait(
+            tokio::time::sleep(reading),
+            |time_left| async move { time_left },
+        )
+    };
+    let started = tokio::time::Instant::now();
+
+    assert_eq!(left_after(Duration::ZERO).await, RESULT_WAIT);
+    assert_eq!(
+        left_after(Duration::from_secs(15)).await,
+        RESULT_WAIT - Duration::from_secs(15)
+    );
+    assert_eq!(left_after(Duration::MAX).await, Duration::ZERO);
+    assert_eq!(started.elapsed(), Duration::from_secs(15) + RESULT_WAIT);
+}
+
+#[tokio::test(start_paused = true)]
 async fn should_look_for_the_block_again_until_a_node_has_it() {
     let lookups = Cell::new(0);
     let found_at = async |found: usize| {

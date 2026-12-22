@@ -610,19 +610,33 @@ async fn wait_for_execution(
     sdk: &dash_sdk::Sdk,
     transition: &StateTransition,
 ) -> Result<bool, dash_sdk::Error> {
-    register_proof_contracts(sdk, transition).await;
-    let settings = PutSettings {
-        wait_timeout: Some(RESULT_WAIT),
-        ..Default::default()
-    };
-    transition
-        .wait_for_outcome(
+    within_result_wait(register_proof_contracts(sdk, transition), |time_left| {
+        let settings = PutSettings {
+            wait_timeout: Some(time_left),
+            ..Default::default()
+        };
+        transition.wait_for_outcome(
             sdk,
             StateTransitionProofGuarantee::AffectedState,
             Some(settings),
         )
-        .await
-        .map(|wait| wait.is_execution_proved())
+    })
+    .await
+    .map(|wait| wait.is_execution_proved())
+}
+
+/// Run `prepare`, then `wait` with what is left of [`RESULT_WAIT`]. A `prepare` that takes all
+/// of it is dropped.
+async fn within_result_wait<W, Fut>(prepare: impl Future<Output = ()>, wait: W) -> Fut::Output
+where
+    W: FnOnce(Duration) -> Fut,
+    Fut: Future,
+{
+    let started = tokio::time::Instant::now();
+    if tokio::time::timeout(RESULT_WAIT, prepare).await.is_err() {
+        tracing::warn!("app transition: its contracts were not read in time");
+    }
+    wait(RESULT_WAIT.saturating_sub(started.elapsed())).await
 }
 
 /// The result code of exactly `signed_bytes` in the proved block that holds them, `None` when
