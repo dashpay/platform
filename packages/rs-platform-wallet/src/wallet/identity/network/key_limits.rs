@@ -198,7 +198,7 @@ impl IdentityWallet {
     /// The identity as this handle's wallet generation holds it, with the latest block time
     /// the wallet proved for it (its balance or keys), if any: a wallet removed and imported
     /// again under the same id is another generation and is not read.
-    async fn held_identity(
+    pub(super) async fn held_identity(
         &self,
         identity_id: &Identifier,
     ) -> Result<(Identity, Option<TimestampMillis>), PlatformWalletError> {

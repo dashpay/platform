@@ -32,7 +32,12 @@ pub(crate) const DPNS_USERNAMES_PAGE_LIMIT: u32 = DEFAULT_MAX_QUERY_LIMIT as u32
 pub(crate) const DPNS_USERNAMES_MAX_PAGES: usize = 10;
 
 // Core handle + identity-lifecycle operations.
+mod app_transition;
 mod balance;
+pub use app_transition::{
+    AppTransitionError, AppTransitionOutcome, AppTransitionReview, AppTransitionSigningKey,
+    SignedAppTransition,
+};
 mod contract;
 pub use contract::{ContractSectionChanges, DataContractUpdatePreview};
 mod contract_fee_claim;
