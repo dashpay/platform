@@ -53,7 +53,6 @@ import {
   newestFirst,
   nowUnixSeconds,
   shortId,
-  splitOutPoint,
 } from './dashpayRows';
 import { reclaimMark, trackReclaim, useReclaimMarks } from './reclaims';
 import { Rows } from './Rows';
@@ -166,16 +165,15 @@ export function InvitationsScreen() {
           key: row.outPointHex,
           title: `${row.amountDuffs} duffs, ${invitationStatus(row.status)}${
             row.reclaimInFlight ? ', reclaim in flight' : ''
-          }${appMarkText(reclaimMark(row.rawOutPoint))}`,
+          }${appMarkText(reclaimMark(row.outPointHex))}`,
           detail: `${shortId(row.outPointHex)}\ncreated ${row.createdAtSecs}, funding index ${row.fundingIndex}`,
         }))}
         empty="No invitations created on this device."
         onPress={index => {
           const row = rows[index];
-          const outPoint = splitOutPoint(row.rawOutPoint);
           navigation.push('dashpay-invitation', {
-            outPointTxid: outPoint?.outPointTxid ?? '',
-            outPointVout: outPoint === null ? '' : String(outPoint.outPointVout),
+            outPointTxid: row.outPointTxid,
+            outPointVout: String(row.outPointVout),
             status: invitationStatus(row.status),
           });
         }}
@@ -203,7 +201,7 @@ export function InvitationDetailScreen({ params }: ScreenProps) {
       >
         <TextField
           testID="invitation-outPointTxid-input"
-          label="outPointTxid (wire order)"
+          label="outPointTxid (hex, as explorers show it)"
           value={outPointTxid}
           onChangeText={setOutPointTxid}
         />

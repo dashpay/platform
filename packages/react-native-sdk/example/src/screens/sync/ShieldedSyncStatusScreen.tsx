@@ -109,7 +109,7 @@ export function ShieldedSyncStatusScreen() {
 
       <Action
         call="lastShieldedSyncUnixSeconds"
-        note="Uses managerId. iOS only: Android rejects it; the shieldedSyncCompleted event carries the same time."
+        note="Uses managerId. The shieldedSyncCompleted event carries the same time."
         run={() => lastShieldedSyncUnixSeconds(managerId)}
         onSuccess={setLastSeconds}
       />

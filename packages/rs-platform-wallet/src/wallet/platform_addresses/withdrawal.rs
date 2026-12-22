@@ -23,7 +23,8 @@ use dpp::withdrawal::{
 
 use super::archive_reserve::archive_fee_of_size;
 use super::transfer::{
-    candidates_by_witness_kind, counts_per_kind, names_a_p2pqkh_input, AutoSelectCandidates,
+    candidates_by_witness_kind, counts_per_kind, names_a_p2pqkh_input, refuse_fee_above_limit,
+    AutoSelectCandidates,
 };
 use super::{address_lookup_batches, checked_sum_credits, saturating_sum_credits, InputSelection};
 use crate::error::promote_address_nonce_error_or_sdk;
@@ -108,6 +109,55 @@ impl PlatformAddressWallet {
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
     ) -> WalletResult<PlatformAddressChangeSet> {
+        self.withdraw_within_fee_limit(
+            account_index,
+            input_selection,
+            output_script,
+            core_fee_per_byte,
+            fee_strategy,
+            None,
+            platform_version,
+            address_signer,
+        )
+        .await
+    }
+
+    /// [`Self::withdraw`] with inputs the wallet chooses, refused when its plan would keep more
+    /// for the transition fee than the caller agreed to: `max_fee_credits` is the highest
+    /// [`WithdrawalPlan::estimated_fee`] the withdrawal may have, the figure a preflight showed.
+    /// `None` sets no limit.
+    ///
+    /// The plan is made again from the balances Platform holds when the withdrawal runs, so a
+    /// plan that changed since the fee was shown is refused before anything is signed, with
+    /// [`PlatformWalletError::AddressFeeAboveLimit`], and sends nothing.
+    ///
+    /// # Errors
+    /// Those of [`Self::withdraw`], and [`PlatformWalletError::InvalidParameter`] for a limit
+    /// given with inputs the caller named, whose fee the wallet does not plan.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn withdraw_within_fee_limit<S: Signer<PlatformAddress> + Send + Sync>(
+        &self,
+        account_index: u32,
+        input_selection: InputSelection,
+        output_script: CoreScript,
+        core_fee_per_byte: u32,
+        fee_strategy: AddressFundsFeeStrategy,
+        max_fee_credits: Option<Credits>,
+        platform_version: Option<&PlatformVersion>,
+        address_signer: &S,
+    ) -> WalletResult<PlatformAddressChangeSet> {
+        if max_fee_credits.is_some()
+            && !matches!(
+                input_selection,
+                InputSelection::Auto | InputSelection::AutoForAmount(_)
+            )
+        {
+            return Err(PlatformWalletError::InvalidParameter(
+                "a fee limit is held for a withdrawal whose inputs the wallet chooses: use \
+                 InputSelection::Auto or AutoForAmount, or give no limit"
+                    .to_string(),
+            ));
+        }
         let core_fee_per_byte = core_fee_per_byte_or_default(core_fee_per_byte);
         // Validate that the output script is a supported type (P2PKH or P2SH).
         if !output_script.is_p2pkh() && !output_script.is_p2sh() {
@@ -190,6 +240,7 @@ impl PlatformAddressWallet {
                     .await
                     .map_err(PlatformWalletError::before_dispatch)?;
                 self.ensure_no_pending_spend(plan.inputs.keys())?;
+                refuse_fee_above_limit(plan.estimated_fee, max_fee_credits)?;
                 let inputs = inputs_with_next_nonce(plan.inputs, &nonces)?;
                 self.sdk
                     .withdraw_address_funds_with_nonce(

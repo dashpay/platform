@@ -31,7 +31,7 @@ export function SystemQueriesScreen() {
     <>
       <Action
         call="getStatus"
-        note="The answering node's versions, chain and time. iOS only."
+        note="The newest epoch's protocol version and first block heights, read with proofs."
         run={() => getStatus(managerId)}
       />
       <Action

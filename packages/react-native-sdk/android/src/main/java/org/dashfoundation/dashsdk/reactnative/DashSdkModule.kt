@@ -61,16 +61,17 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
 
     // ── Setup ──────────────────────────────────────────────────────────
 
-    /** `Sdk.create(config[, contextProvider])`, `DashDatabase.create`, the process's `WalletStorage`, `PlatformWalletManager(...)`. */
+    /**
+     * `Sdk.create(config[, contextProvider])`, `DashDatabase.create`, the process's `WalletStorage`,
+     * `PlatformWalletManager(...[, storesP2pqkhAddresses])`.
+     */
     override fun openManager(options: ReadableMap?, promise: Promise) = call(promise) {
         val args = Args.of(options, "options")
-        // iOS only; checked for its type, not used: the Kotlin SDK has no
-        // post-quantum address API.
-        args.optBoolean("iosStoresPostQuantumAddresses")
         val open = OpenOptions.of(
             network = args.string("network"),
             contextProvider = args.optString("contextProvider"),
             androidKeySecurityPolicy = args.optString("androidKeySecurityPolicy"),
+            storesPostQuantumAddresses = args.optBoolean("storesPostQuantumAddresses"),
         )
         registry.open(open, this@DashSdkModule)
     }
@@ -280,10 +281,14 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
         manager(managerId).shieldedBalances.value[key]?.let { map(Results.shieldedBalanceUpdate(it)) }
     }
 
-    /** The wallet's rows of `DashDatabase.shieldedDao().observeActivityByWallet(walletId)`, their current value, in the DAO's order. */
+    /**
+     * The wallet's rows of `DashDatabase.shieldedDao().observeActivityByWallet(walletId)`, their current value, in the
+     * DAO's order, each with its memo's text from `PlatformWalletManager.shieldedMemoText(memo)`.
+     */
     override fun shieldedActivity(managerId: String?, walletId: String?, promise: Promise) = call(promise) {
-        val rows = entry(managerId).database.shieldedDao().observeActivityByWallet(walletIdBytes(walletId)).first()
-        array(rows.map(Results::shieldedActivity))
+        val entry = entry(managerId)
+        val rows = entry.database.shieldedDao().observeActivityByWallet(walletIdBytes(walletId)).first()
+        array(rows.map { row -> Results.shieldedActivity(row, entry.manager.shieldedMemoText(row.memo)) })
     }
 
     /** `PlatformWalletManager.shieldedDefaultAddress(walletId, account)`. */

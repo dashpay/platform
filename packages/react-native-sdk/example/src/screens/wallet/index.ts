@@ -61,7 +61,7 @@ export const screens: readonly ScreenEntry[] = [
     tab: 'wallets',
     section: 'Accounts',
     key: 'walletProviderKeys',
-    title: 'Provider keys (iOS)',
+    title: 'Provider keys',
     Component: ProviderKeysScreen,
   },
   {

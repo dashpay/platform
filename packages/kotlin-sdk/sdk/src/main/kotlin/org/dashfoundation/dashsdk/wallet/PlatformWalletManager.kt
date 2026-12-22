@@ -26,6 +26,7 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.errors.owningPaidHandle
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
+import org.dashfoundation.dashsdk.ffi.AssetLockBuiltBridge
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.DashpayNative
 import org.dashfoundation.dashsdk.ffi.DpnsMarketplaceNative
@@ -251,13 +252,22 @@ internal fun initializePlatformWalletNativeManager(
  * @param database the Room database persistence writes into.
  * @param walletStorage Keystore-wrapped secret store (mnemonics + keys).
  * @param biometricGate optional auth gate for out-of-window key access.
+ * @param storesP2pqkhAddresses whether the manager stores the wallets' own
+ *   post-quantum (P2PQKH) Platform addresses, as Swift's
+ *   `configure(sdk:modelContainer:storesP2pqkhAddresses:)`. Off by default:
+ *   a wallet then holds no such address, the P2PQKH calls of
+ *   [ManagedPlatformWallet] find none, and those that count or derive them
+ *   throw the storage-unsupported error. On, native derives them when a
+ *   wallet is registered, looks for what they hold in every Platform address
+ *   sync and counts it in the wallet's credits.
  */
 class PlatformWalletManager(
     val sdk: Sdk,
     val network: Network,
-    private val database: DashDatabase,
-    private val walletStorage: WalletStorage,
+    internal val database: DashDatabase,
+    internal val walletStorage: WalletStorage,
     private val biometricGate: BiometricGate? = null,
+    private val storesP2pqkhAddresses: Boolean = false,
 ) : AutoCloseable {
 
     init {
@@ -340,6 +350,17 @@ class PlatformWalletManager(
      */
     val syncEvents: SharedFlow<WalletSyncEvent> = _syncEvents.asSharedFlow()
 
+    private val platformAddressSyncPasses = PlatformAddressSyncPassRecorder()
+
+    /**
+     * The last completed Platform address sync pass of this manager (the
+     * loop's or [syncPlatformAddressNow]'s), with each wallet's result; null
+     * before the first, after [resetPlatformAddressSyncState] and once the
+     * manager closes. Port of Swift's `lastPlatformAddressSyncEvent`
+     * (`PlatformWalletManager.swift`). Held in memory only.
+     */
+    val lastPlatformAddressSyncEvent: StateFlow<PlatformAddressSyncPass?> = platformAddressSyncPasses.last
+
     private val _shieldedBalances =
         MutableStateFlow<Map<String, ShieldedBalanceUpdate>>(emptyMap())
 
@@ -403,25 +424,28 @@ class PlatformWalletManager(
             newSyncTimestamp: Long,
             lastKnownRecentBlock: Long,
             errorMessage: String?,
+            passId: Long,
         ) {
-            _syncEvents.tryEmit(
-                WalletSyncEvent.PlatformAddressResult(
-                    walletId = walletId,
-                    success = success,
-                    foundCount = foundCount,
-                    absentCount = absentCount,
-                    checkpointHeight = checkpointHeight,
-                    newSyncHeight = newSyncHeight,
-                    newSyncTimestamp = newSyncTimestamp,
-                    lastKnownRecentBlock = lastKnownRecentBlock,
-                    errorMessage = errorMessage,
-                ),
+            val result = WalletSyncEvent.PlatformAddressResult(
+                walletId = walletId,
+                success = success,
+                foundCount = foundCount,
+                absentCount = absentCount,
+                checkpointHeight = checkpointHeight,
+                newSyncHeight = newSyncHeight,
+                newSyncTimestamp = newSyncTimestamp,
+                lastKnownRecentBlock = lastKnownRecentBlock,
+                errorMessage = errorMessage,
+                passId = passId,
             )
+            platformAddressSyncPasses.walletResult(result)
+            _syncEvents.tryEmit(result)
         }
 
-        override fun onPlatformAddressSyncPassCompleted(syncUnixSeconds: Long, walletCount: Int) {
+        override fun onPlatformAddressSyncPassCompleted(syncUnixSeconds: Long, walletCount: Int, passId: Long) {
+            platformAddressSyncPasses.passCompleted(syncUnixSeconds, passId)
             _syncEvents.tryEmit(
-                WalletSyncEvent.PlatformAddressPassCompleted(syncUnixSeconds, walletCount),
+                WalletSyncEvent.PlatformAddressPassCompleted(syncUnixSeconds, walletCount, passId),
             )
         }
 
@@ -608,6 +632,7 @@ class PlatformWalletManager(
                         settlePendingIdentityKeyDeletes(database, this, inFlight)
                     }
                 },
+                storesP2pqkhAddresses = storesP2pqkhAddresses,
             )
             CoreChildren(resolver, keySigner, deriver, handler)
         } catch (constructionFailure: Throwable) {
@@ -640,7 +665,7 @@ class PlatformWalletManager(
     private val mnemonicResolver get() = coreChildren.mnemonicResolver
     private val signer get() = coreChildren.signer
     private val identityKeyDeriver get() = coreChildren.identityKeyDeriver
-    private val persistenceHandler get() = coreChildren.persistenceHandler
+    internal val persistenceHandler get() = coreChildren.persistenceHandler
 
     /**
      * Identity keys whose private half could not be derived/stored during
@@ -693,7 +718,38 @@ class PlatformWalletManager(
     suspend fun <T> withStoredMasternodeVotingKey(
         identifier: String,
         block: suspend (voter: MasternodeVotingSigner) -> T,
+    ): T = teardownGate.withOp { signWithStoredVotingKey(identifier, block) }
+
+    /**
+     * Runs [block] with a signer that can sign with the masternode voting key stored for the
+     * loaded masternode or evonode identity [identityId] on this manager's network, and with
+     * nothing else: [withStoredMasternodeVotingKey] with the identifier that identity's row
+     * names ([MasternodeVotingKeyStore.storedIdentifierOf]). The Android counterpart of Swift
+     * `KeychainSigner.withStoredMasternodeVotingKey(identityId:isolation:perform:)`, which also
+     * takes the identity id; for a host that keeps no identifier of its own, such as one that
+     * stored the identity with `MasternodeVotingKeyStore.storeLoadedIdentity`.
+     *
+     * @param identityId the loaded identity's 32-byte id, the one its row is stored under.
+     * @throws MasternodeVotingKeyNotStoredException when no row of [identityId] is stored on
+     *   this manager's network, the row names no voting key, or no readable key is stored
+     *   under the one it names.
+     * @throws IllegalArgumentException when [identityId] is not 32 bytes.
+     * @throws IllegalStateException once the manager is closing; and whatever [block] throws.
+     */
+    suspend fun <T> withStoredMasternodeVotingKey(
+        identityId: ByteArray,
+        block: suspend (voter: MasternodeVotingSigner) -> T,
     ): T = teardownGate.withOp {
+        val identifier = MasternodeVotingKeyStore.storedIdentifierOf(database, identityId, network.ffiValue)
+            ?: throw MasternodeVotingKeyNotStoredException()
+        signWithStoredVotingKey(identifier, block)
+    }
+
+    /** The body of both [withStoredMasternodeVotingKey] forms, inside the caller's teardown gate. */
+    private suspend fun <T> signWithStoredVotingKey(
+        identifier: String,
+        block: suspend (voter: MasternodeVotingSigner) -> T,
+    ): T {
         val keys = MasternodeVotingKeyStore(walletStorage)
         val votingAddress = try {
             keys.votingAddressOf(identifier)
@@ -713,7 +769,7 @@ class PlatformWalletManager(
             walletStorage, network, biometricGate, database.platformAddressDao(),
             KeystoreSigner.BoundKey(votingAddress, KeystoreSigner.KEY_TYPE_ECDSA_HASH160, identifier),
         )
-        try {
+        return try {
             val voter = MasternodeVotingSigner.create(votingAddress, dedicated)
             try {
                 block(voter)
@@ -1568,12 +1624,17 @@ class PlatformWalletManager(
      * identity row references, or another wallet's owner index claims, is
      * kept. See [deleteIdentityFromDevice] for the order.
      *
+     * Tied to this manager's [network]: an identity whose stored row is on
+     * another network is refused with [IllegalArgumentException] and nothing
+     * is removed; remove it with that network's manager.
+     *
      * @param identityId the 32-byte identity id.
      */
     suspend fun removeIdentityFromDevice(identityId: ByteArray): IdentityDeviceRemovalResult =
         teardownGate.op {
             deleteIdentityFromDevice(
                 identityId,
+                network,
                 persistenceHandler,
                 database,
                 walletStorage,
@@ -1781,6 +1842,13 @@ class PlatformWalletManager(
      * flight. Per-wallet failures do not throw; they arrive on [syncEvents]
      * like the loop's, and the pass updates [lastPlatformAddressSyncUnixSeconds].
      *
+     * Returns the pass's id, the `passId` its [syncEvents] carry, or 0 when
+     * no pass ran (one was already in flight, or a reset or teardown was
+     * under way). Rust numbers a manager's passes from 1 in the order they
+     * start, the loop's included, and never reuses one, a reset included:
+     * after [resetPlatformAddressSyncState], drop every event whose id is
+     * below the one this returns.
+     *
      * Cancelling the caller does not interrupt a pass already started in
      * native code; it finishes in the background.
      *
@@ -1795,7 +1863,7 @@ class PlatformWalletManager(
      * @throws org.dashfoundation.dashsdk.errors.DashSdkError on a native failure
      *   (for example after [close]).
      */
-    suspend fun syncPlatformAddressNow() = withContext(Dispatchers.IO) {
+    suspend fun syncPlatformAddressNow(): Long = withContext(Dispatchers.IO) {
         mapNativeErrors { WalletManagerNative.platformAddressSyncNow(managerHandle) }
     }
 
@@ -1818,6 +1886,66 @@ class PlatformWalletManager(
      */
     suspend fun lastPlatformAddressSyncUnixSeconds(): Long = withContext(Dispatchers.IO) {
         mapNativeErrors { WalletManagerNative.platformAddressSyncLastSyncUnixSeconds(managerHandle) }
+    }
+
+    // ── State transition watch (`state_transition_watch.rs`) ─────────
+    //
+    // The manager's event subscription that wakes the platform address and
+    // DashPay sync coordinators on a match, so their timers are only a
+    // backstop while it streams. platform-wallet runs it; these read and set
+    // it, one native call each.
+
+    /**
+     * Whether the state transition watch's thread runs
+     * (`platform_wallet_manager_state_transition_watch_is_running`). The
+     * platform address and DashPay sync coordinators start it when their
+     * loops start.
+     */
+    suspend fun isStateTransitionWatchRunning(): Boolean = withContext(Dispatchers.IO) {
+        mapNativeErrors { WalletManagerNative.stateTransitionWatchIsRunning(managerHandle) }
+    }
+
+    /**
+     * Whether a working stream covers at least one running sync coordinator,
+     * whose timer is then only a backstop
+     * (`platform_wallet_manager_state_transition_watch_is_streaming`).
+     */
+    suspend fun isStateTransitionWatchStreaming(): Boolean = withContext(Dispatchers.IO) {
+        mapNativeErrors { WalletManagerNative.stateTransitionWatchIsStreaming(managerHandle) }
+    }
+
+    /**
+     * Stream the wallets' platform addresses too, so platform address sync
+     * runs on a match and polls only as a backstop, or stop
+     * (`platform_wallet_manager_state_transition_watch_set_stream_platform_addresses`).
+     * Off by default on every new manager: an app that keeps this as a
+     * preference applies it each time it builds one.
+     *
+     * **What it reveals:** the subscription names every address a wallet has
+     * derived, used or not, in one request to each node it streams from, for
+     * as long as it runs, so those nodes learn which addresses belong
+     * together. Platform address sync on its own reads balances in chunks of
+     * the address tree that hide each address among others, and names an
+     * address only when it spends from it. Turn this on only where faster
+     * balance updates are worth that.
+     *
+     * A transition that failed is never streamed, though it can still change
+     * an address's balance (a failed spend still pays its fee); the backstop
+     * pass shows it.
+     */
+    suspend fun setStreamPlatformAddresses(enabled: Boolean): Unit = withContext(Dispatchers.IO) {
+        mapNativeErrors {
+            WalletManagerNative.stateTransitionWatchSetStreamPlatformAddresses(managerHandle, enabled)
+        }
+    }
+
+    /**
+     * Whether the wallets' platform addresses are streamed
+     * (`platform_wallet_manager_state_transition_watch_streams_platform_addresses`);
+     * see [setStreamPlatformAddresses].
+     */
+    suspend fun streamsPlatformAddresses(): Boolean = withContext(Dispatchers.IO) {
+        mapNativeErrors { WalletManagerNative.stateTransitionWatchStreamsPlatformAddresses(managerHandle) }
     }
 
     /**
@@ -1850,6 +1978,9 @@ class PlatformWalletManager(
      */
     suspend fun resetPlatformAddressSyncState() = withContext(Dispatchers.IO) {
         mapNativeErrors { WalletManagerNative.platformAddressSyncReset(managerHandle) }
+        // The reset drained the pass in flight, whose events were delivered
+        // before it returned: no pass completes between it and this clear.
+        platformAddressSyncPasses.clear()
     }
 
     /**
@@ -2471,6 +2602,16 @@ class PlatformWalletManager(
      * @param amountDuffs the L1 lock amount in duffs.
      * @param surplusOutput optional remainder platform address as its storage
      *   bytes (21 or 33; see [PlatformAddressDestination]), decoded by Rust.
+     * @param onAssetLockBuilt called at most once with the new lock's
+     *   outpoint, after the lock transaction is signed and before the lock's
+     *   row is persisted or the lock is broadcast; it is not called when the
+     *   build itself fails. The outpoint is what
+     *   [shieldedResumeFundFromAssetLock] takes. It runs on the SDK's runtime
+     *   thread, inside this call: keep it short, record what it needs
+     *   synchronously, and do not call any wallet or SDK function from it. It
+     *   cannot stop the funding: an exception it throws is discarded. As
+     *   Swift's `onAssetLockBuilt` (an `AssetLockBuiltHandler`). Null for
+     *   none.
      */
     suspend fun shieldedFundFromAssetLock(
         walletId: ByteArray,
@@ -2478,10 +2619,14 @@ class PlatformWalletManager(
         amountDuffs: Long,
         fundingAccountIndex: Int = 0,
         surplusOutput: ByteArray? = null,
+        onAssetLockBuilt: ((ManagedPlatformWallet.AssetLockBuiltOutPoint) -> Unit)? = null,
     ): Unit = teardownGate.op {
         require(amountDuffs > 0) { "amountDuffs must be positive, got $amountDuffs" }
         require(fundingAccountIndex >= 0) {
             "fundingAccountIndex must be non-negative, got $fundingAccountIndex"
+        }
+        val bridge = onAssetLockBuilt?.let { report ->
+            AssetLockBuiltBridge { report(ManagedPlatformWallet.AssetLockBuiltOutPoint.fromRawBytes(it)) }
         }
         mapNativeErrors {
             FundingNative.shieldedFundFromAssetLock(
@@ -2492,6 +2637,7 @@ class PlatformWalletManager(
                 recipientRaw43,
                 surplusOutput,
                 mnemonicResolverHandle,
+                bridge,
             )
         }
     }
@@ -3029,6 +3175,29 @@ class PlatformWalletManager(
             )
         }
     }
+
+    // ── Shielded activity ──────────────────────────────────────────────
+
+    /**
+     * The text a shielded note memo carries, for display, or null when it
+     * carries none. Port of Swift's `PlatformWalletManager.shieldedMemoText`
+     * (`PlatformWalletManagerShieldedActivity.swift`). A pure read: no
+     * wallet, no network, and it does not wait.
+     *
+     * Rust owns the rule (`platform-wallet`'s `shielded_memo_text`): a text
+     * memo's text, or a payment reference that is text once its zero padding
+     * is removed. Null for no memo, an empty text, a memo that is not text (a
+     * payment reference that is a hash, or a kind this version does not
+     * read), bytes that are not one 36-byte memo, and a text with a NUL
+     * character in it. Show the memo's bytes in hexadecimal then. Do not
+     * parse the memo on the host.
+     *
+     * @param memo the memo bytes a shielded activity row stores
+     *   ([org.dashfoundation.dashsdk.persistence.entities.ShieldedActivityEntity.memo]),
+     *   passed as stored; empty when the row has none.
+     */
+    fun shieldedMemoText(memo: ByteArray): String? =
+        mapNativeErrors { FundingNative.shieldedMemoText(memo) }
 
     // ── Shielded tips to a DashPay username ────────────────────────────
     //
@@ -4591,6 +4760,7 @@ class PlatformWalletManager(
             shieldedBalancesClosed = true
             _shieldedBalances.value = emptyMap()
         }
+        platformAddressSyncPasses.close()
         // Stop the progress poll loops + event fan-out scope before teardown
         // so no collector touches a destroyed handle.
         progressPollJob?.cancel()

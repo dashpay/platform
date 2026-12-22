@@ -33,6 +33,7 @@ const banInfo = [
 
 const platformEvent = {
   syncUnixSeconds: '1766000000',
+  passId: '12',
   walletResults: [{
     walletId: W,
     success: true,
@@ -110,11 +111,19 @@ export const cases: ForwardCase[] = [
   forward('stopPlatformAddressSync', [M], 'stopPlatformAddressSync', [M], undefined),
   forward('isPlatformAddressSyncRunning', [M], 'isPlatformAddressSyncRunning', [M], false),
   forward('isPlatformAddressSyncing', [M], 'isPlatformAddressSyncing', [M], true),
-  forward('syncPlatformAddressNow', [M], 'syncPlatformAddressNow', [M], undefined),
+  forward('syncPlatformAddressNow', [M], 'syncPlatformAddressNow', [M], '7'),
+  forward('syncPlatformAddressNow', [M], 'syncPlatformAddressNow', [M], '0', 'a pass already in flight'),
   forward('resetPlatformAddressSyncState', [M], 'resetPlatformAddressSyncState', [M], undefined),
   forward('lastPlatformAddressSyncUnixSeconds', [M], 'lastPlatformAddressSyncUnixSeconds', [M], '0'),
   forward('lastPlatformAddressSyncEvent', [M], 'lastPlatformAddressSyncEvent', [M], platformEvent),
   forward('lastPlatformAddressSyncEvent', [M], 'lastPlatformAddressSyncEvent', [M], null, 'before the first pass'),
+
+  // State transition watch
+  forward('isStateTransitionWatchRunning', [M], 'isStateTransitionWatchRunning', [M], true),
+  forward('isStateTransitionWatchStreaming', [M], 'isStateTransitionWatchStreaming', [M], false),
+  forward('setStreamPlatformAddresses', [M, true], 'setStreamPlatformAddresses', [M, true], undefined, 'on'),
+  forward('setStreamPlatformAddresses', [M, false], 'setStreamPlatformAddresses', [M, false], undefined, 'off'),
+  forward('streamsPlatformAddresses', [M], 'streamsPlatformAddresses', [M], false),
 
   // DashPay sync status
   forward('isDashPaySyncRunning', [M], 'isDashPaySyncRunning', [M], true),

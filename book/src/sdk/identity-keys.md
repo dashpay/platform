@@ -291,11 +291,14 @@ a proof of possession with `BasicECDSAP384Error` (20021).
 
 By itself an `ECDSA_P384` key is allowed in two places, both for `AUTHENTICATION`:
 
-- at the `MEDIUM` security level, with or without limits;
+- at the `MEDIUM` security level, with or without limits. The key that signs an identity's
+  [key exchanges](../dashpay/contacts.md) is one, bound to the key exchange contract's
+  `keyExchange` type;
 - as a temporary key above `MEDIUM`: a key with an expiry (`expires_at`), at `HIGH` or
   `CRITICAL`. A `MASTER` key may not have an expiry, so a P-384 master key is never allowed.
   A budget alone does not make a key temporary, as it does not bound how long the key can be
-  attacked.
+  attacked. A temporary key lasts at most 14 days and carries a budget of at most 10 Dash
+  ([Temporary classical keys](../data-model/key-limits.md#temporary-classical-keys)).
 
 A key at `HIGH` or `CRITICAL` without an expiry, or at `MASTER`, is refused with
 `ClassicalIdentityPublicKeyNotAllowedError` (10541); one registered for any purpose but
@@ -385,8 +388,13 @@ every key structure failure there is.
 Three kinds of classical key may still be added:
 
 - a temporary key: an `ECDSA_SECP256K1` or `ECDSA_P384` key with an expiry, which only an
-  `AUTHENTICATION` key below `MASTER` may carry. An identity created from the shielded pool
-  cannot register a key with limits at all, so it cannot register a temporary key either;
+  `AUTHENTICATION` key below `MASTER` may carry. It expires at most 14 days after the block
+  that adds it and carries a total budget of at most 10 Dash
+  ([Temporary classical keys](../data-model/key-limits.md#temporary-classical-keys)): without
+  a budget, or with a larger one, it is refused with `TemporaryIdentityPublicKeyBudgetError`
+  (10542), and with a later expiry with `TemporaryIdentityPublicKeyLimitExceededError` (40223).
+  An identity created from the shielded pool cannot register a key with limits at all, so it
+  cannot register a temporary key either;
 - an `ECDSA_P384` key at the `MEDIUM` security level;
 - an `ECDSA_SECP256K1` key for `ENCRYPTION` or `DECRYPTION`, which DashPay contact requests use
   for their key exchange until a post-quantum one replaces it.

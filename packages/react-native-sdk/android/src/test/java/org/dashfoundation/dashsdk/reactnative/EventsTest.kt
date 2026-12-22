@@ -30,7 +30,7 @@ class EventsTest {
     fun shouldDropSignalsTheContractDoesNotCarry() {
         assertNull(Events.syncEvent(M, WalletSyncEvent.Generic("debug")))
         assertNull(Events.syncEvent(M, WalletSyncEvent.Error("failed")))
-        assertNull(Events.syncEvent(M, WalletSyncEvent.PlatformAddressPassCompleted(1, 1)))
+        assertNull(Events.syncEvent(M, WalletSyncEvent.PlatformAddressPassCompleted(1, 1, 1)))
     }
 
     @Test

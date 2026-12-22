@@ -54,7 +54,7 @@ public final class DashSdkImpl: NSObject, Sendable {
                 provider: try DashSdkMarshal.contextProvider(
                     try given.optionalString("contextProvider"), "options.contextProvider"),
                 storePath: try given.optionalString("iosStorePath"),
-                storesPostQuantumAddresses: try given.optionalBoolean("iosStoresPostQuantumAddresses"))
+                storesPostQuantumAddresses: try given.optionalBoolean("storesPostQuantumAddresses"))
         }) else { return }
         run(resolve, reject) { registry in
             try await registry.open(
@@ -421,7 +421,8 @@ public final class DashSdkImpl: NSObject, Sendable {
 
     /// The wallet's `PersistentShieldedActivity` rows, read from the
     /// manager's SwiftData container through the model's public members, in
-    /// the order the store gives them and unfiltered beyond the wallet.
+    /// the order the store gives them and unfiltered beyond the wallet. Each
+    /// memo's text is the static `PlatformWalletManager.shieldedMemoText(_:)`.
     @objc(shieldedActivity:walletId:resolve:reject:)
     public func shieldedActivity(
         _ managerId: Any?, walletId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject

@@ -87,8 +87,11 @@ pub(crate) fn activation_consensus_params(
         timeout: Some(timeout),
         abci: Some(AbciParams { recheck_tx: true }),
     };
-    validate_activation_params(&params).map_err(|_| {
-        ExecutionError::CorruptedCodeExecution("invalid compiled consensus activation parameters")
-    })?;
+    validate_activation_params(&params, i32::from(consensus.tenderdash_consensus_version))
+        .map_err(|_| {
+            ExecutionError::CorruptedCodeExecution(
+                "invalid compiled consensus activation parameters",
+            )
+        })?;
     Ok(params)
 }

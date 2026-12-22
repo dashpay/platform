@@ -51,6 +51,8 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v1<'a, C: CoreRPC
         let checked = validate_identity_signed_state_transition(
             transition,
             &AdmittedLegacySignature,
+            // Only a transition in the legacy form is rechecked here
+            None,
             platform.drive,
             None,
             &mut context,

@@ -755,8 +755,8 @@ is opened is dropped too: its dispatch was never claimed, so nothing of it
 left the wallet.
 
 `outbox_attempts` holds the signed transitions of an operation, byte for
-byte as they are broadcast (`bytes`), with the hash the network knows them
-by (`st_hash`). They are signed bytes; no key material is stored.
+byte as they are broadcast (`bytes` and optional `witness`). The network ID
+(`st_hash`) is SHA-256 of `bytes` alone. They are signed bytes; no key material is stored.
 
 `outbox_gates` holds the resources an open operation holds (a Platform
 address, say), so that no second spend from one is signed while the first
@@ -1083,3 +1083,4 @@ table-rebuild migration, as V004 does.
 | V027 | `V027__asset_lock_identity_recipient.rs` | Adds the nullable `asset_locks.identity_recipient BLOB` column (CHECK: NULL or exactly 32 bytes, the identity id) recording the identity an unbound identity top-up (`IdentityTopUpNotBound`) was built, or later assigned, to pay, so a resume after restart pays that identity and refuses another; the lifecycle blob is untouched. Adds the `asset_locks_identity_recipient_immutable` BEFORE UPDATE trigger, which aborts any change to a non-NULL `identity_recipient`. Purely additive; existing rows read back NULL, and an unbound top-up row without a recipient is unassigned until one is assigned. |
 | V028 | `V028__asset_lock_minimum_recipient_credits.rs` | Adds the nullable `asset_locks.minimum_recipient_credits INTEGER` column. Existing rows have no known minimum. |
 | V029 | `V029__pending_operations.rs` | Adds the pending operation store: `outbox_operations` (one row per operation a wallet sent, or is about to send, and does not know the outcome of), `outbox_attempts` (its signed transitions, byte for byte) and `outbox_gates` (the resources it holds while open), with a partial unique index that allows one open operation per `(wallet_id, intent_key)` and a trigger that removes a deleted wallet's operations. Attempts and gates are deleted with their operation, by foreign key. No foreign key to `wallets`, because an operation can be recorded before its wallet's row is flushed. Purely additive; an upgraded database starts with no pending operation. |
+| V030 | `V030__outbox_witness.rs` | Adds nullable `outbox_attempts.witness`. Legacy attempts keep NULL. The transition ID still hashes only `bytes`. |

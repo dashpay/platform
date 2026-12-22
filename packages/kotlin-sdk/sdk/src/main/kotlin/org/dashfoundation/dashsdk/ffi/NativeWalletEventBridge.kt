@@ -39,8 +39,8 @@ abstract class NativeWalletEventBridge {
     }
 
     /**
-     * `on_platform_address_sync_completed_fn`, once per wallet result —
-     * descriptor `([BZJJJJJJLjava/lang/String;)V`.
+     * `on_platform_address_sync_pass_completed_fn` (event extension), once
+     * per wallet result: descriptor `([BZJJJJJJLjava/lang/String;J)V`.
      *
      * @param walletId 32-byte wallet id.
      * @param success whether this wallet synced without error.
@@ -51,6 +51,8 @@ abstract class NativeWalletEventBridge {
      * @param newSyncTimestamp unix seconds of [newSyncHeight]'s block.
      * @param lastKnownRecentBlock compaction marker.
      * @param errorMessage failure message, or null on success.
+     * @param passId the id of the pass the result belongs to (see
+     *   [onPlatformAddressSyncPassCompleted]).
      */
     open fun onPlatformAddressSyncCompleted(
         walletId: ByteArray,
@@ -62,18 +64,23 @@ abstract class NativeWalletEventBridge {
         newSyncTimestamp: Long,
         lastKnownRecentBlock: Long,
         errorMessage: String?,
+        passId: Long,
     ) {
     }
 
     /**
-     * `on_platform_address_sync_completed_fn` pass boundary — descriptor
-     * `(JI)V`. Fires once after all per-wallet [onPlatformAddressSyncCompleted]
-     * calls for the pass (including when [walletCount] is 0).
+     * `on_platform_address_sync_pass_completed_fn` pass boundary:
+     * descriptor `(JIJ)V`. Fires once after all per-wallet
+     * [onPlatformAddressSyncCompleted] calls for the pass (including when
+     * [walletCount] is 0).
      *
      * @param syncUnixSeconds unix seconds the pass completed.
      * @param walletCount number of per-wallet results that preceded this.
+     * @param passId the pass's id: Rust numbers a manager's passes from 1 in
+     *   the order they start (the loop's and `syncPlatformAddressNow`'s
+     *   alike) and never reuses one, a reset of the sync state included.
      */
-    open fun onPlatformAddressSyncPassCompleted(syncUnixSeconds: Long, walletCount: Int) {
+    open fun onPlatformAddressSyncPassCompleted(syncUnixSeconds: Long, walletCount: Int, passId: Long) {
     }
 
     /**

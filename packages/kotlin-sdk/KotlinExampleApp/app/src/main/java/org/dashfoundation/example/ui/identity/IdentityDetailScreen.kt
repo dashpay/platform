@@ -106,9 +106,11 @@ fun IdentityDetailScreen(identityIdHex: String, navController: NavHostController
     val identity by remember(idBytes) {
         container.database.identityDao().observeByIdentityId(idBytes)
     }.collectEachAsStateWithLifecycle(initialValue = null)
-    val dpnsNames by container.database.dpnsNameDao()
-        .observeByIdentity(idBytes)
-        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val network by appState.currentNetwork.collectAsStateWithLifecycle()
+    // The names of the selected network only: the database is shared by every network.
+    val dpnsNames by remember(idBytes, network) {
+        container.database.dpnsNameDao().observeByIdentity(idBytes, network.ffiValue)
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val keysBase58 by container.database.publicKeyDao()
         .observeByIdentityId(idBase58)
         .collectAsStateWithLifecycle(initialValue = emptyList())

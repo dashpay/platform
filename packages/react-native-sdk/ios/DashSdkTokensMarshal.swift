@@ -39,10 +39,13 @@ struct DashSdkTokensArgs {
         fields[key]
     }
 
-    /// Whether `key` is in the object at all; `NSNull` counts as present.
-    /// React Native drops a field whose value is `undefined`.
+    /// Whether `key` is in the object at all, `null` included. React Native
+    /// drops a field whose value is `undefined`; on iOS it drops a `null`
+    /// field too unless the host turns on
+    /// `enableModuleArgumentNSNullConversionIOS`, so a `null` field arrives
+    /// as `NSNull` or named in `$nullFields` (see `DashSdkArguments.has`).
     private func has(_ key: String) -> Bool {
-        fields[key] != nil
+        DashSdkArguments.has(fields, key)
     }
 
     // MARK: Strings and numbers
@@ -96,16 +99,6 @@ struct DashSdkTokensArgs {
         return number.boolValue
     }
 
-    /// A start-inclusion flag the Swift SDK call takes and does not pass on
-    /// to Rust, which always includes the start. `true` (what happens) is
-    /// read; `false` is refused as not available on iOS, `sdkGap` saying why,
-    /// so a page is never silently different from the one asked for.
-    func startAlwaysIncluded(_ key: String, call: String, sdkGap: String) throws {
-        guard try bool(key) else {
-            throw DashSdkCalls.unavailableOnIOS("\(call) with \(path(key)) false", sdkGap)
-        }
-    }
-
     /// An unsigned 64-bit integer as a decimal string.
     func uint64(_ key: String) throws -> UInt64 {
         try DashSdkArguments.uint64(try string(key), path(key))
@@ -118,7 +111,11 @@ struct DashSdkTokensArgs {
     /// A field that must be present and may be `null`: an unsigned 64-bit
     /// decimal string, or `nil` for `null`. A missing field is refused
     /// rather than read as `null`, as `null` changes something (it removes
-    /// a cap).
+    /// a cap). A `null` field arrives as `NSNull` or named in `$nullFields`
+    /// (see `has`), and then reads as `nil`. Only an object the call names
+    /// in `src/internal/null-fields.ts` carries that list (`tokenUpdateConfig`'s
+    /// `change`, each `executeBatch` item): a nullable field anywhere else
+    /// needs its call to name its object there too.
     func nullableUInt64(_ key: String) throws -> UInt64? {
         guard has(key) else { throw DashSdkBridgeError("\(path(key)) is required (null to remove)") }
         return try optionalUInt64(key)

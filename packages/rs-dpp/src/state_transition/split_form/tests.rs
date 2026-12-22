@@ -567,6 +567,22 @@ fn should_commit_the_id_to_every_signature_byte_and_the_signed_part_to_the_key_i
     assert_ne!(split_signed_part(&st, &TEST_PLATFORM_V8).unwrap(), signed);
 }
 
+#[test]
+fn should_append_the_canonical_big_endian_slot_index() {
+    for (index, suffix) in [
+        (0, "00"),
+        (250, "fa"),
+        (251, "fb00fb"),
+        (65535, "fbffff"),
+        (65536, "fc00010000"),
+    ] {
+        assert_eq!(
+            hex::encode(slot_message(&[0xff, 1], index).unwrap()),
+            format!("ff01{suffix}")
+        );
+    }
+}
+
 /// Signed wire vectors pin the framing and all ordinary signatures. The shielded client
 /// also reconstructs the Orchard bundles and verifies their proofs and signatures.
 /// A vector with shielded bundles also pins each declared proof hash and the sighash of each
@@ -582,6 +598,8 @@ fn should_reproduce_the_reference_pair_and_signed_bytes_for_each_slot_kind() {
         transaction: String,
         witness: String,
         signed_part: String,
+        #[serde(default)]
+        slot_messages: Vec<String>,
         witness_hash: String,
         transition_id: String,
         #[serde(default)]
@@ -610,6 +628,14 @@ fn should_reproduce_the_reference_pair_and_signed_bytes_for_each_slot_kind() {
         );
         let decoded = decoded(&raw);
         assert_eq!(decoded.transition, st);
+        let messages: Vec<_> = decoded
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| !matches!(slot, SlotDeclaration::ShieldedBundle { .. }))
+            .map(|(index, _)| hex::encode(slot_message(&decoded.signed_part, index).unwrap()))
+            .collect();
+        assert_eq!(messages, v.slot_messages, "{}", v.name);
         if st.signature_public_key_id().is_some() {
             verify_identity_key_entry(
                 &decoded.signed_part,
@@ -634,9 +660,10 @@ fn should_reproduce_the_reference_pair_and_signed_bytes_for_each_slot_kind() {
                 st.signature().unwrap().as_slice(),
             )
             .unwrap();
-            for key in st.public_keys_in_creation() {
+            for (index, key) in st.public_keys_in_creation().iter().enumerate() {
                 verify_proof_of_possession_entry(
                     &decoded.signed_part,
+                    index + 1,
                     key.key_type(),
                     key.data().as_slice(),
                     key.signature().as_slice(),

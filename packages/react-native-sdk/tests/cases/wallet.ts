@@ -62,7 +62,7 @@ export const storedCoreAddress = {
 };
 
 export const storedTxo = {
-  outpoint: `${txid}00000000`,
+  outPointHex: `${txid}:0`,
   txid,
   vout: 0,
   amount: '150000000',
@@ -86,7 +86,7 @@ export const storedTransaction = {
   blockHash: '33'.repeat(32),
   blockTimestamp: 1_766_200_000,
   blockPosition: 2,
-  direction: 0,
+  direction: 1,
   transactionType: 'Standard',
   transactionTypeKind: 0,
   netAmount: '-150000226',
@@ -159,8 +159,16 @@ export const cases: ForwardCase[] = [
   forward('walletAccounts', [M, W], 'walletAccounts', [M, W], [storedAccount]),
   forward('walletCoreAddresses', [M, W], 'walletCoreAddresses', [M, W], [storedCoreAddress]),
   forward('walletTxos', [M, W], 'walletTxos', [M, W], [storedTxo]),
-  forward('storedTransactions', [M, [txid]], 'storedTransactions', [M, [txid]], [storedTransaction]),
-  forward('storedTransactions', [M, []], 'storedTransactions', [M, []], [], 'no txids'),
+  forward('storedTransactions', [M, W, [txid]], 'storedTransactions', [M, W, [txid]], [storedTransaction]),
+  forward(
+    'storedTransactions',
+    [M, W, [txid]],
+    'storedTransactions',
+    [M, W, [txid]],
+    [{ ...storedTransaction, direction: null, netAmount: null, fee: null }],
+    'this wallet not yet accounted',
+  ),
+  forward('storedTransactions', [M, W, []], 'storedTransactions', [M, W, []], [], 'no txids'),
   forward('walletIdentityKeys', [M, W], 'walletIdentityKeys', [M, W], [storedIdentityKey]),
 
   // Balances and unlock

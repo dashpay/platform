@@ -2,7 +2,10 @@ package org.dashfoundation.dashsdk.reactnative
 
 import com.facebook.react.bridge.JavaOnlyArray
 import com.facebook.react.bridge.JavaOnlyMap
+import org.dashfoundation.dashsdk.identity.KeyType
+import org.dashfoundation.dashsdk.security.WalletMetadata
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.dashfoundation.dashsdk.wallet.ProviderKeyKind
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -54,6 +57,12 @@ class WalletArgsTest {
                 JavaOnlyMap.of("recipients", JavaOnlyArray.of(recipient("1")), "accountType", "allSpendable"),
             ).accountType,
         )
+        assertEquals(
+            ManagedPlatformWallet.AccountType.COIN_JOIN,
+            WalletArgs.send(
+                JavaOnlyMap.of("recipients", JavaOnlyArray.of(recipient("1")), "accountType", "coinJoin"),
+            ).accountType,
+        )
     }
 
     @Test
@@ -72,9 +81,6 @@ class WalletArgsTest {
         assertRefused("a negative amount", "args.recipients[0].amount is not an unsigned decimal string") {
             WalletArgs.send(JavaOnlyMap.of("recipients", JavaOnlyArray.of(recipient("-5"))))
         }
-        assertRefused("CoinJoin", "args.accountType 'coinJoin' is not available on Android") {
-            WalletArgs.send(JavaOnlyMap.of("recipients", JavaOnlyArray.of(recipient("1")), "accountType", "coinJoin"))
-        }
         assertRefused("an unknown account type", "args.accountType must be") {
             WalletArgs.send(JavaOnlyMap.of("recipients", JavaOnlyArray.of(recipient("1")), "accountType", "savings"))
         }
@@ -83,20 +89,59 @@ class WalletArgsTest {
         }
     }
 
+    /** Txids are given in display order and looked up in the wire order the rows are keyed by. */
     @Test
-    fun shouldReadAListOfHexAndRefuseAnythingElse() {
-        val list = WalletArgs.hexList(JavaOnlyArray.of("0aff", "BB"), "txids")
-        assertArrayEquals(byteArrayOf(0x0a, 0xff.toByte()), list[0])
-        assertArrayEquals(byteArrayOf(0xbb.toByte()), list[1])
-        assertEquals(0, WalletArgs.hexList(JavaOnlyArray.of(), "txids").size)
-        assertRefused("missing", "txids is missing") { WalletArgs.hexList(null, "txids") }
-        assertRefused("a number", "txids[1] must be a string") { WalletArgs.hexList(JavaOnlyArray.of("00", 1.0), "txids") }
-        assertRefused("not hex", "txids[0] is not hex") { WalletArgs.hexList(JavaOnlyArray.of("zz"), "txids") }
+    fun shouldReadAListOfDisplayOrderTxidsAsWireBytesAndRefuseAnythingElse() {
+        val display = (31 downTo 0).joinToString("") { "%02x".format(it) }
+        val list = WalletArgs.txidList(JavaOnlyArray.of(display, display.uppercase()), "txids")
+        assertArrayEquals(ByteArray(32) { it.toByte() }, list[0])
+        assertArrayEquals(ByteArray(32) { it.toByte() }, list[1])
+        assertEquals(0, WalletArgs.txidList(JavaOnlyArray.of(), "txids").size)
+        assertRefused("missing", "txids is missing") { WalletArgs.txidList(null, "txids") }
+        assertRefused("a number", "txids[1] must be a string") { WalletArgs.txidList(JavaOnlyArray.of(display, 1.0), "txids") }
+        assertRefused("not hex", "txids[0] is not hex") { WalletArgs.txidList(JavaOnlyArray.of("zz".repeat(32)), "txids") }
+        assertRefused("short", "txids[0] must be 32 bytes, got 2") { WalletArgs.txidList(JavaOnlyArray.of("0aff"), "txids") }
     }
 
     @Test
-    fun shouldTypeCheckTheArgumentsOfCallsTheKotlinSdkLacks() {
-        WalletArgs.providerKey(JavaOnlyMap.of("kind", "votingECDSA", "index", 0.0, "includePrivate", false))
+    fun shouldReadTheKeyAndMetadataArguments() {
+        val provider = WalletArgs.providerKey(
+            JavaOnlyMap.of("kind", "platformNodeEdDSA", "index", 3.0, "includePrivate", true),
+        )
+        assertEquals(ProviderKeyKind.PLATFORM_NODE_EDDSA, provider.kind)
+        assertEquals(3, provider.index)
+        assertTrue(provider.includePrivate)
+        assertEquals(
+            listOf(ProviderKeyKind.OPERATOR_BLS, ProviderKeyKind.VOTING_ECDSA, ProviderKeyKind.OWNER_ECDSA),
+            listOf("operatorBLS", "votingECDSA", "ownerECDSA").map {
+                WalletArgs.providerKey(JavaOnlyMap.of("kind", it, "index", 0.0, "includePrivate", false)).kind
+            },
+        )
+
+        val slot = WalletArgs.deriveAtSlot(
+            JavaOnlyMap.of("identityIndex", 2.0, "keyId", 5.0, "keyType", 5.0, "expectedPublicKeyData", "0aff"),
+        )
+        assertEquals(2, slot.identityIndex)
+        assertEquals(5, slot.keyId)
+        assertEquals(KeyType.ML_DSA_65, slot.keyType)
+        assertArrayEquals(byteArrayOf(0x0a, 0xff.toByte()), slot.expectedPublicKeyData)
+        val defaults = WalletArgs.deriveAtSlot(JavaOnlyMap.of("identityIndex", 0.0, "keyId", 1.0))
+        assertNull(defaults.keyType)
+        assertNull(defaults.expectedPublicKeyData)
+
+        assertEquals(
+            WalletMetadata(name = "Main", walletDescription = "daily", networks = listOf("testnet"), birthHeight = 7),
+            WalletArgs.keychainMetadata(
+                JavaOnlyMap.of(
+                    "name", "Main", "description", "daily", "networks", JavaOnlyArray.of("testnet"), "birthHeight", 7.0,
+                ),
+            ),
+        )
+        assertEquals(WalletMetadata(), WalletArgs.keychainMetadata(JavaOnlyMap.of()))
+    }
+
+    @Test
+    fun shouldRefuseBadKeyAndMetadataArgumentsByName() {
         assertRefused("an unknown kind", "args.kind must be") {
             WalletArgs.providerKey(JavaOnlyMap.of("kind", "voting", "index", 0.0, "includePrivate", false))
         }
@@ -107,16 +152,16 @@ class WalletArgsTest {
             WalletArgs.providerKey(JavaOnlyMap.of("kind", "ownerECDSA", "index", 0.0))
         }
 
-        WalletArgs.deriveAtSlot(JavaOnlyMap.of("identityIndex", 0.0, "keyId", 1.0))
         assertRefused("no keyId", "args.keyId is missing") {
             WalletArgs.deriveAtSlot(JavaOnlyMap.of("identityIndex", 0.0))
         }
         assertRefused("expected data not hex", "args.expectedPublicKeyData is not hex") {
             WalletArgs.deriveAtSlot(JavaOnlyMap.of("identityIndex", 0.0, "keyId", 1.0, "expectedPublicKeyData", "xy"))
         }
+        assertRefused("an unknown key type", "args.keyType is not a key type the Kotlin SDK knows") {
+            WalletArgs.deriveAtSlot(JavaOnlyMap.of("identityIndex", 0.0, "keyId", 1.0, "keyType", 200.0))
+        }
 
-        WalletArgs.keychainMetadata(JavaOnlyMap.of("name", "Main", "networks", JavaOnlyArray.of("testnet")))
-        WalletArgs.keychainMetadata(JavaOnlyMap.of())
         assertRefused("networks of numbers", "metadata.networks[0] must be a string") {
             WalletArgs.keychainMetadata(JavaOnlyMap.of("networks", JavaOnlyArray.of(1.0)))
         }

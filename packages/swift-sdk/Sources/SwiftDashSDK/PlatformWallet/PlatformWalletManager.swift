@@ -589,6 +589,13 @@ public class PlatformWalletManager: ObservableObject {
     /// the native manager it released.
     @Published public internal(set) var shieldedBalances: [Data: ShieldedBalanceUpdate] = [:]
 
+    /// The pending operation Rust closed last (`on_pending_operation_resolved_fn`):
+    /// its outcome became known and is in the wallet's state, or the user
+    /// gave up on it. A signal to read `pendingOperations(walletId:)` again,
+    /// not a list: an operation closed while no manager ran is found only by
+    /// listing.
+    @Published public internal(set) var lastResolvedPendingOperation: PendingOperation?
+
     /// Cumulative number of encrypted notes scanned in the **current**
     /// in-flight shielded sync pass, published once per chunk (~every
     /// 2048 notes) via the Rust-side progress callback. Nil between
@@ -781,6 +788,10 @@ public class PlatformWalletManager: ObservableObject {
     /// them), so no lock is needed. A shutdown before configuration remains
     /// an uncached no-op because the manager can still be configured later.
     private var shutdownTask: Task<PlatformWalletShutdownMetrics, Never>?
+    /// The store Rust keeps this manager's pending operations in, when it
+    /// was configured with a model container. Retired once the native
+    /// teardown has ended.
+    private var pendingOperationRowStore: PendingOperationRowStore?
 
     /// Set before shutdown suspends. Together with immediate public handle
     /// revocation, closes admission while already-admitted operations drain.
@@ -793,9 +804,11 @@ public class PlatformWalletManager: ObservableObject {
 
     /// Async native entrypoints (create, load, local balance snapshots,
     /// shielded spends and shields, the resumed pool funding, wallet drains,
-    /// private documents and contact requests) between admission and the end
-    /// of their MainActor epilogue. The fresh asset-lock pool fundings and
-    /// the pool seeding are deliberately not counted (#6003).
+    /// private documents and contact requests, and the async calls of the
+    /// loaded wallets' `ManagedPlatformAddressWallet`s) between admission and
+    /// the end of their MainActor epilogue. The fresh asset-lock fundings
+    /// (pool and platform address) and the pool seeding are deliberately not
+    /// counted (#6003).
     /// [`shutdown()`] waits for this to reach zero before destroying the
     /// captured handle: an admitted op must complete its FULL transaction (FFI +
     /// publish) or fail on its own terms — never be failed retroactively
@@ -1144,8 +1157,10 @@ public class PlatformWalletManager: ObservableObject {
                 severity: .warning,
                 fields: ["fallback_teardown_scheduled": .boolean(true)]
             )
+            let rowStore = pendingOperationRowStore
             Self.destroyQueue.async {
                 _ = Self.performNativeTeardown(h, calls: calls)
+                rowStore?.retire()
             }
         }
     }
@@ -1204,6 +1219,7 @@ public class PlatformWalletManager: ObservableObject {
         // Balance updates are dropped from here on; the held ones describe
         // a native manager that is going away.
         shieldedBalances = [:]
+        lastResolvedPendingOperation = nil
         // Poll/reconcile cancellation is independent of admitted local-read
         // generations. Stop remaining reads and reconcile persistence steps
         // before the blocking shielded stop.
@@ -1222,6 +1238,8 @@ public class PlatformWalletManager: ObservableObject {
         let walletQueue = walletPollQueue
         let reconcileQueue = coreTxoReconcileQueue
         let drainTimeout = pollDrainTimeout
+        let rowStore = pendingOperationRowStore
+        pendingOperationRowStore = nil
         let task = Task {
             let shieldedStop = await withCheckedContinuation { continuation in
                 stopQueue.async {
@@ -1265,8 +1283,13 @@ public class PlatformWalletManager: ObservableObject {
             await Self.drainQueue(reconcileQueue, within: drainTimeout)
             return await withCheckedContinuation { (continuation: CheckedContinuation<PlatformWalletShutdownMetrics, Never>) in
                 Self.destroyQueue.async {
-                    continuation.resume(returning: Self.performNativeTeardown(
-                        h, calls: calls, completedShieldedStop: shieldedStop))
+                    let metrics = Self.performNativeTeardown(
+                        h, calls: calls, completedShieldedStop: shieldedStop)
+                    // A worker that missed its join budget still holds the
+                    // store. From here it is refused, so the manager
+                    // configured next has the rows to itself.
+                    rowStore?.retire()
+                    continuation.resume(returning: metrics)
                 }
             }
         }
@@ -1416,6 +1439,16 @@ public class PlatformWalletManager: ObservableObject {
     ///
     /// Spawns a background task that polls SPV sync progress every
     /// second and publishes it to [`spvProgress`].
+    ///
+    /// With a `modelContainer`, the operations Rust sent with an unknown
+    /// outcome are kept in it (`PersistentPendingOperation`, per network),
+    /// so that a restart still knows them; `PendingOperationRowStore` says
+    /// what a saved row survives. One configured manager per network uses
+    /// them at a time: shut the previous manager down before configuring
+    /// another on the same container and network. Without a container they
+    /// are kept in memory, which a restart forgets.
+    /// `pendingOperationStoreStatus()` reports which. Independent of
+    /// `configureShielded`.
     public func configure(sdk: SDK, modelContainer: ModelContainer? = nil) throws {
         try configure(sdk: sdk, modelContainer: modelContainer, p2pqkhAddressStorage: false)
     }
@@ -1488,6 +1521,11 @@ public class PlatformWalletManager: ObservableObject {
     /// together with `modelContainer`: without it the DashPay drain of a
     /// wallet that is not loaded yet has no identity signer and skips
     /// auto-accept.
+    ///
+    /// A manager configured this way keeps its pending operations in
+    /// memory, whatever container it is given: only `configure(sdk:...)`
+    /// keeps them in the container. `pendingOperationStoreStatus()` reports
+    /// which.
     public func configure(
         sdkPointer: UnsafeRawPointer,
         modelContainer: ModelContainer? = nil,
@@ -1554,15 +1592,35 @@ public class PlatformWalletManager: ObservableObject {
 
         do {
             if let sdkHandle {
-                try platform_wallet_manager_create_with_sdk(
-                    sdkHandle,
-                    &persistence,
-                    &eventHandlerCallbacks,
-                    &declaredCapabilities,
-                    &persistenceExtension,
-                    &eventHandlerExtension,
-                    &handle
-                ).check()
+                var options = PlatformWalletManagerOptionsFFI()
+                options.struct_size = UInt(MemoryLayout<PlatformWalletManagerOptionsFFI>.size)
+                options.version = UInt32(PLATFORM_WALLET_MANAGER_OPTIONS_VERSION)
+                options.reserved = 0
+                let create: (UnsafePointer<PendingOperationStoreCallbacksFFI>?) -> PlatformWalletFFIResult = { store in
+                    options.pending_operation_store = store
+                    return platform_wallet_manager_create_with_sdk_and_options(
+                        sdkHandle,
+                        &persistence,
+                        &eventHandlerCallbacks,
+                        &declaredCapabilities,
+                        &persistenceExtension,
+                        &eventHandlerExtension,
+                        &options,
+                        &handle
+                    )
+                }
+                if let modelContainer, let network {
+                    // Rust copies the table during the call and owns the
+                    // store's reference from then on, whether or not the
+                    // manager is created (`release_fn`).
+                    let rowStore = PendingOperationRowStore(
+                        modelContainer: modelContainer, network: network)
+                    var store = rowStore.makeCallbacks()
+                    try create(&store).check()
+                    pendingOperationRowStore = rowStore
+                } else {
+                    try create(nil).check()
+                }
             } else {
                 try platform_wallet_manager_create_with_extensions(
                     sdkPointer,
@@ -1799,7 +1857,7 @@ public class PlatformWalletManager: ObservableObject {
         if let name = name, !name.isEmpty {
             persistenceHandler?.setWalletName(walletId: idData, name: name)
         }
-        let w = ManagedPlatformWallet(handle: walletHandle, walletId: idData)
+        let w = ManagedPlatformWallet(handle: walletHandle, walletId: idData, manager: self)
         self.wallets[idData] = w
         // Same main-actor turn as the admission check above, and the wallet
         // is loaded: a later shutdown's sweep forgets it.
@@ -1894,7 +1952,8 @@ public class PlatformWalletManager: ObservableObject {
             await withCheckedContinuation { continuation in
                 Self.destroyQueue.async {
                     continuation.resume(
-                        returning: Self.performCreateWallet(h, params: params, calls: calls))
+                        returning: Self.performCreateWallet(
+                            h, params: params, calls: calls, manager: self))
                 }
             }
         let w = try created.get()
@@ -1930,11 +1989,12 @@ public class PlatformWalletManager: ObservableObject {
     /// call, maps the FFI result to Swift types on the queue (the raw
     /// result's Rust-owned message string never crosses the continuation),
     /// and logs duration + which thread it ran on — the whole point is
-    /// `offMain=true`.
+    /// `offMain=true`. `manager` becomes the new wallet's manager.
     nonisolated static func performCreateWallet(
         _ handle: Handle,
         params: PlatformWalletCreateParams,
-        calls: PlatformWalletNativeCreateCalls = .live
+        calls: PlatformWalletNativeCreateCalls = .live,
+        manager: PlatformWalletManager? = nil
     ) -> Result<ManagedPlatformWallet, PlatformWalletError> {
         let offMain = !Thread.isMainThread
         let start = CFAbsoluteTimeGetCurrent()
@@ -1978,7 +2038,8 @@ public class PlatformWalletManager: ObservableObject {
             ]
         )
         return .success(
-            ManagedPlatformWallet(handle: outcome.walletHandle, walletId: outcome.walletId))
+            ManagedPlatformWallet(
+                handle: outcome.walletHandle, walletId: outcome.walletId, manager: manager))
     }
 
     /// Create a wallet from raw 64-byte seed bytes.
@@ -2048,7 +2109,7 @@ public class PlatformWalletManager: ObservableObject {
         if let name = name, !name.isEmpty {
             persistenceHandler?.setWalletName(walletId: idData, name: name)
         }
-        let w = ManagedPlatformWallet(handle: walletHandle, walletId: idData)
+        let w = ManagedPlatformWallet(handle: walletHandle, walletId: idData, manager: self)
         self.wallets[idData] = w
         SDKLogger.event(
             "wallet_create_completed",
@@ -2150,7 +2211,8 @@ public class PlatformWalletManager: ObservableObject {
                         &walletHandle
                     ).check()
                 }
-                let managedWallet = ManagedPlatformWallet(handle: walletHandle, walletId: walletId)
+                let managedWallet = ManagedPlatformWallet(
+                    handle: walletHandle, walletId: walletId, manager: self)
                 restored.append(managedWallet)
                 self.wallets[walletId] = managedWallet
 
@@ -2345,7 +2407,8 @@ public class PlatformWalletManager: ObservableObject {
         let owned: [OwnedLookup] = outcome.lookups.map { entry in
             switch entry {
             case .restored(let walletId, let walletHandle):
-                return .wallet(ManagedPlatformWallet(handle: walletHandle, walletId: walletId))
+                return .wallet(ManagedPlatformWallet(
+                    handle: walletHandle, walletId: walletId, manager: self))
             case .skipped(let error):
                 return .skipped(error)
             }

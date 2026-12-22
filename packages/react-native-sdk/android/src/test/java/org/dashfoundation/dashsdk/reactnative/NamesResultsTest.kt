@@ -1,6 +1,5 @@
 package org.dashfoundation.dashsdk.reactnative
 
-import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.dpns.DpnsManagerSyncSummary
 import org.dashfoundation.dashsdk.dpns.DpnsMarketplaceName
 import org.dashfoundation.dashsdk.dpns.DpnsMarketplaceSyncSummary
@@ -64,23 +63,6 @@ class NamesResultsTest {
         }
         val negative = assertThrows(BridgeException::class.java) { NamesResults.maxContestFund("-1") }
         assertEquals("maxContestFund is not an unsigned decimal string", negative.message)
-    }
-
-    /** The Room database is shared by every network's manager: an identity's rows of another network are left out. */
-    @Test
-    fun shouldKeepOnlyTheStoredNamesOfTheManagersNetwork() {
-        fun row(network: Network, label: String) = DpnsNameEntity(
-            networkRaw = network.ffiValue,
-            label = label,
-            normalizedLabel = label.lowercase(),
-            identityId = owner,
-        )
-        val rows = listOf(row(Network.TESTNET, "Bob"), row(Network.MAINNET, "Carol"), row(Network.TESTNET, "Alice"))
-        assertEquals(
-            listOf("Bob", "Alice"),
-            NamesResults.storedNames(rows, Network.TESTNET).map { it["label"] },
-        )
-        assertEquals(listOf("Carol"), NamesResults.storedNames(rows, Network.MAINNET).map { it["label"] })
     }
 
     @Test
@@ -351,5 +333,66 @@ class NamesResultsTest {
     @Test
     fun shouldTakeTheResolvedIdentityIdAsRustWritesIt() {
         assertEquals("4EfA9Jrvv3", NamesResults.resolvedIdentityId("""{"identityId":"4EfA9Jrvv3"}"""))
+    }
+
+    /** An ended contest, as `dash_sdk_dpns_get_contested_vote_state` writes it: the shape iOS gives. */
+    @Test
+    fun shouldReadAnEndedContestsVoteStateWithItsBlockAsDecimalStrings() {
+        val state = NamesResults.contestedVoteState(
+            """{"winner":"Abc","blockInfo":{"height":18446744073709551615,"coreHeight":4294967295,""" +
+                """"timeMs":1700000000000},"contenders":[{"identifier":"Abc","votes":"Some(3)","voteCount":3},""" +
+                """{"identifier":"Def","votes":"None"}],"abstainVotes":1,"lockVotes":0}""",
+        )
+        assertEquals("Abc", state["winner"])
+        assertEquals(
+            mapOf("height" to "18446744073709551615", "coreHeight" to 4294967295.0, "timeMs" to "1700000000000"),
+            state["blockInfo"],
+        )
+        assertEquals(
+            listOf(
+                mapOf("identifier" to "Abc", "votes" to "Some(3)", "voteCount" to 3.0),
+                mapOf("identifier" to "Def", "votes" to "None", "voteCount" to null),
+            ),
+            state["contenders"],
+        )
+        assertEquals(1.0, state["abstainVotes"])
+        assertEquals(0.0, state["lockVotes"])
+    }
+
+    @Test
+    fun shouldReadAnOpenContestWithoutWinnerBlockOrTallies() {
+        assertEquals(
+            mapOf(
+                "winner" to null,
+                "blockInfo" to null,
+                "contenders" to emptyList<Any>(),
+                "abstainVotes" to null,
+                "lockVotes" to null,
+            ),
+            NamesResults.contestedVoteState("""{"contenders":[]}"""),
+        )
+    }
+
+    @Test
+    fun shouldRefuseAContestFieldOfAnotherType() {
+        assertThrows(BridgeException::class.java) {
+            NamesResults.contestedVoteState("""{"contenders":[{"identifier":3,"votes":"None"}]}""")
+        }
+        assertThrows(BridgeException::class.java) {
+            NamesResults.contestedVoteState("""{"contenders":[],"abstainVotes":-1}""")
+        }
+        assertThrows(BridgeException::class.java) {
+            NamesResults.contestedVoteState(
+                """{"contenders":[],"blockInfo":{"height":"1","coreHeight":1,"timeMs":1}}""",
+            )
+        }
+    }
+
+    @Test
+    fun shouldRenameEachVotersIdInOrder() {
+        assertEquals(
+            listOf(mapOf("voterId" to "Abc"), mapOf("voterId" to "Def")),
+            NamesResults.voters("""[{"voter_id":"Abc"},{"voter_id":"Def"}]"""),
+        )
     }
 }

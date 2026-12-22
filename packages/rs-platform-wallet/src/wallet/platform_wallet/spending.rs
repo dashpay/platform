@@ -372,9 +372,10 @@ impl PlatformWallet {
             .await?;
 
         if let Some(balance) = proven_balance {
-            let mut wm = self.wallet_manager().write().await;
-            let managed = wm
-                .get_wallet_info_mut(&self.wallet_id())
+            let mut state = self.ledger().write().await;
+            let managed = state
+                .as_mut()
+                .ok()
                 .and_then(|info| info.identity_manager.managed_identity_mut(identity_id));
             if let Some(managed) = managed {
                 proven_balance = Some(managed.persist_confirmed_balance(
@@ -1091,9 +1092,8 @@ impl PlatformWallet {
             Err(_) => BTreeSet::new(),
         };
         {
-            let mut wm = self.wallet_manager().write().await;
-            match wm.get_wallet_info_mut(&self.wallet_id()) {
-                Some(info) => info.identity_manager.record_new_identity(
+            match self.ledger().write().await {
+                Ok(mut info) => info.identity_manager.record_new_identity(
                     identity,
                     identity_index,
                     self.wallet_id(),
@@ -1101,7 +1101,7 @@ impl PlatformWallet {
                     "shielded_identity_create_from_pool",
                     self.persister(),
                 ),
-                None => {
+                Err(_) => {
                     tracing::warn!(
                         identity_index,
                         "IdentityCreateFromShieldedPool broadcast succeeded but the wallet info was \

@@ -4,7 +4,7 @@
  * pasted as an address or a `dash:` payment link, which is how the apps'
  * QR scanners read one (no camera here: a camera library would be a new
  * native dependency). The SDK selects the inputs, signs and checks the
- * addresses; `validateCoreAddress` (iOS) checks one beforehand, as
+ * addresses; `validateCoreAddress` checks one beforehand, as
  * SwiftExampleApp does while typing.
  *
  * testIDs: `walletSend-address-<n>-input` and `walletSend-amount-<n>-input`
@@ -129,7 +129,7 @@ export function SendScreen({ params }: ScreenProps) {
 
       <Action
         call="validateCoreAddress"
-        note="iOS: whether an address is valid on a network. Android rejects: the Kotlin SDK checks addresses only when it sends."
+        note="Whether an address is valid on a network."
         run={() =>
           validateCoreAddress(
             checkAddress ?? recipients[0]?.address ?? '',

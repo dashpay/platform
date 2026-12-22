@@ -652,6 +652,8 @@ internal object WalletManagerNative {
     external fun walletFundFromAssetLock(
         walletHandle: Long,
         amountDuffs: Long,
+        hasMaxFeeDuffs: Boolean,
+        maxFeeDuffs: Long,
         accountIndex: Int,
         platformAccountIndex: Int,
         recipientsBlob: ByteArray,
@@ -691,6 +693,8 @@ internal object WalletManagerNative {
     external fun walletFundFromAssetLockExternal(
         walletHandle: Long,
         amountDuffs: Long,
+        hasMaxFeeDuffs: Boolean,
+        maxFeeDuffs: Long,
         accountIndex: Int,
         platformAccountIndex: Int,
         recipientsBlob: ByteArray,
@@ -730,6 +734,8 @@ internal object WalletManagerNative {
     external fun walletFundFromAssetLockTyped(
         walletHandle: Long,
         amountDuffs: Long,
+        hasMaxFeeDuffs: Boolean,
+        maxFeeDuffs: Long,
         accountIndex: Int,
         platformAccountIndex: Int,
         recipientsBlob: ByteArray,
@@ -760,6 +766,8 @@ internal object WalletManagerNative {
     external fun walletFundFromAssetLockExternalTyped(
         walletHandle: Long,
         amountDuffs: Long,
+        hasMaxFeeDuffs: Boolean,
+        maxFeeDuffs: Long,
         accountIndex: Int,
         platformAccountIndex: Int,
         recipientsBlob: ByteArray,
@@ -907,10 +915,11 @@ internal object WalletManagerNative {
     /**
      * Run one platform-address sync pass across all registered wallets now,
      * independent of the background loop (never starts or stops it). Blocks
-     * for the pass; call on `Dispatchers.IO`. A no-op when a pass is already
+     * for the pass; call on `Dispatchers.IO`. Returns the pass's id (the one
+     * its sync events carry), or 0 when no pass ran because one was already
      * in flight. Per-wallet failures arrive as sync events, not exceptions.
      */
-    external fun platformAddressSyncNow(managerHandle: Long)
+    external fun platformAddressSyncNow(managerHandle: Long): Long
 
     /**
      * Whether a platform-address sync **pass is in flight right now** (loop
@@ -922,6 +931,20 @@ internal object WalletManagerNative {
 
     /** Unix seconds of the last completed platform-address sync pass, or 0 if none ran. */
     external fun platformAddressSyncLastSyncUnixSeconds(managerHandle: Long): Long
+
+    // ── State transition watch (`state_transition_watch.rs`) ──────────
+
+    /** Bridges `platform_wallet_manager_state_transition_watch_is_running`. */
+    external fun stateTransitionWatchIsRunning(managerHandle: Long): Boolean
+
+    /** Bridges `platform_wallet_manager_state_transition_watch_is_streaming`. */
+    external fun stateTransitionWatchIsStreaming(managerHandle: Long): Boolean
+
+    /** Bridges `platform_wallet_manager_state_transition_watch_set_stream_platform_addresses`. */
+    external fun stateTransitionWatchSetStreamPlatformAddresses(managerHandle: Long, enabled: Boolean)
+
+    /** Bridges `platform_wallet_manager_state_transition_watch_streams_platform_addresses`. */
+    external fun stateTransitionWatchStreamsPlatformAddresses(managerHandle: Long): Boolean
 
     external fun identitySyncStart(managerHandle: Long)
     external fun identitySyncStop(managerHandle: Long)

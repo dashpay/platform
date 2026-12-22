@@ -6,15 +6,14 @@
  * - an asset lock of a chosen amount, paying the wallet's own shielded
  *   address or anyone's (the iOS app's "send Core funds to a shielded
  *   recipient" is this call with another recipient), with its progress: the
- *   steps the call goes through, and on iOS the lock's outpoint as soon as
- *   it is built (`shieldedAssetLockBuilt`);
+ *   steps the call goes through, and the lock's outpoint as soon as it is
+ *   built (`shieldedAssetLockBuilt`);
  * - "Max", a wallet drain: preview, the drain rules, then the drain under an
  *   operation id held first (see `shieldedLogic.ts`).
  *
  * An unfinished funding or drain is resumed from the Pending fundings screen.
  */
 import React, { useState } from 'react';
-import { Text } from 'react-native';
 import {
   addListener,
   isDashSdkError,
@@ -39,6 +38,7 @@ import { optionalText, requiredNumberArg, withoutOmitted } from '../../inputs';
 import { useSession } from '../../session';
 import { usePalette } from '../../theme';
 import { drainStore, newOperationId } from './shieldedLogic';
+import { IdText } from '../../components/identified';
 
 const PREVIEW_STATUSES: readonly WalletDrainPreviewStatus[] = [
   'ready',
@@ -160,7 +160,7 @@ export function ShieldedFundScreen() {
       />
       <Action
         call="shieldedFundFromAssetLock"
-        note="Uses managerId and walletId. On iOS the lock's outpoint shows below once it is built."
+        note="Uses managerId and walletId. The lock's outpoint shows below once it is built."
         run={fund}
       >
         <TextField
@@ -199,12 +199,12 @@ export function ShieldedFundScreen() {
           value={fundOperationId}
           onChangeText={setFundOperationId}
         />
-        <Text
+        <IdText
           testID="shieldedFundFromAssetLock-progress"
           style={{ color: palette.muted }}
         >
           {`progress: ${fundProgress}`}
-        </Text>
+        </IdText>
       </Action>
 
       <Section

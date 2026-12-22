@@ -10,19 +10,23 @@
 use std::time::Duration;
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
+use dash_sdk::platform::transition::broadcast_request::decode_submission;
 use dash_sdk::platform::transition::outcome::{
     CannotExecuteReason, OutcomeEvidence, TransitionOutcome,
 };
-use dash_sdk::platform::transition::status_by_hash::TransitionStatusByHash;
-use dpp::serialization::PlatformDeserializableTrusted;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::StateTransition;
+use dpp::version::PlatformVersion;
 
+use super::crash_point::Stage;
 use super::kind::{ApplyError, Attribution, Evidence, HandlerContext};
+use super::policy::ResumePolicy;
 use super::record::{CannotLandReason, LandedBy, OperationId, OperationState, PendingOperation};
 use super::store::OutboxStoreError;
 use super::{now, Outbox};
-use crate::broadcast_outcome::{broadcast_tracking_delivery, BroadcastDelivery};
+use crate::broadcast_outcome::{broadcast_stored_checked, BroadcastDelivery};
 use crate::error::PlatformWalletError;
 use crate::wallet::PlatformWallet;
 
@@ -39,11 +43,11 @@ pub(crate) const ATTRIBUTION_WINDOW: Duration = Duration::from_secs(24 * 60 * 60
 /// The proved reads the resolver decides from. The production source is the
 /// SDK; the engine's tests script one.
 pub(crate) trait OutcomeSource {
-    /// What the network shows of the transition with this hash.
-    async fn status_by_hash(
+    /// A proved block result for the exact transaction, even after witness pruning.
+    async fn receipt(
         &self,
-        hash: [u8; 32],
-    ) -> Result<TransitionStatusByHash, dash_sdk::Error>;
+        raw: &RawStateTransition,
+    ) -> Result<Option<VerifiedTransactionReceipt>, dash_sdk::Error>;
 
     /// What the transition's inputs show of it.
     async fn outcome(
@@ -53,11 +57,11 @@ pub(crate) trait OutcomeSource {
 }
 
 impl OutcomeSource for dash_sdk::Sdk {
-    async fn status_by_hash(
+    async fn receipt(
         &self,
-        hash: [u8; 32],
-    ) -> Result<TransitionStatusByHash, dash_sdk::Error> {
-        self.state_transition_status_by_hash(hash, None).await
+        raw: &RawStateTransition,
+    ) -> Result<Option<VerifiedTransactionReceipt>, dash_sdk::Error> {
+        self.verified_transition_receipt(raw, None).await
     }
 
     async fn outcome(
@@ -181,6 +185,7 @@ impl Outbox {
                     self.store()
                         .set_outcome(id, outcome)
                         .map_err(ResolveError::Store)?;
+                    self.reached(Stage::OutcomeKnown);
                     // The handler sees the record as a later resolve reads it.
                     record.state = outcome;
                     outcome
@@ -189,9 +194,11 @@ impl Outbox {
             outcome @ (OperationState::Landed { .. }
             | OperationState::FailedPaid { .. }
             | OperationState::CannotLand { .. }
-            | OperationState::Unattributed { .. }) => outcome,
+            | OperationState::Unattributed { .. }
+            | OperationState::Abandoned) => outcome,
         };
-        if record.applied {
+        // Applied, or given up on: nothing is written for it any more.
+        if record.applied || !record.is_open() {
             return Ok(Resolution::Closed(outcome));
         }
 
@@ -210,49 +217,104 @@ impl Outbox {
             .await
         {
             Ok(_durably_applied) => {
-                self.store()
-                    .mark_applied(id, now())
-                    .map_err(ResolveError::Store)?;
+                self.reached(Stage::Applied);
+                self.close(id).map_err(ResolveError::Store)?;
                 Ok(Resolution::Closed(outcome))
             }
             Err(error) => Ok(Resolution::NotApplied { outcome, error }),
         }
     }
 
-    /// Send the stored bytes of a dispatched operation once more.
+    /// Send the stored bytes of a dispatched operation once more, when
+    /// `policy` says they are due at `now`; `None` when they are not.
     ///
-    /// The network executes the same bytes at most once, so this is always
-    /// safe. Whatever the node answers, the record's state stays as it was:
-    /// only [`Self::resolve`] decides an outcome.
+    /// Whether they are due is read from the record in the same step that
+    /// counts the send, so two callers that both found the operation due
+    /// send its bytes once between them, and the send limit holds.
+    pub(crate) async fn rebroadcast_if_due(
+        &self,
+        sdk: &dash_sdk::Sdk,
+        wallet: &PlatformWallet,
+        id: OperationId,
+        policy: &ResumePolicy,
+        now: u64,
+    ) -> Result<Option<BroadcastDelivery>, ResolveError> {
+        self.rebroadcast(sdk, wallet, id, |record| {
+            policy.rebroadcast_due(record.rebroadcasts, record.last_attempt_at, now)
+        })
+        .await
+    }
+
+    /// Send the stored bytes of a dispatched operation once more, whenever
+    /// they were last sent.
+    #[cfg(test)]
     pub(crate) async fn rebroadcast_once(
         &self,
         sdk: &dash_sdk::Sdk,
         wallet: &PlatformWallet,
         id: OperationId,
     ) -> Result<BroadcastDelivery, ResolveError> {
+        self.rebroadcast(sdk, wallet, id, |_| true)
+            .await?
+            .ok_or(ResolveError::NotDispatched(id))
+    }
+
+    /// Send the stored bytes of a dispatched operation once more, if `due`
+    /// says so of the record as it stands.
+    ///
+    /// The network executes the same bytes at most once, so this is always
+    /// safe. Whatever the node answers, the record's state stays as it was:
+    /// only [`Self::resolve`] decides an outcome.
+    async fn rebroadcast(
+        &self,
+        sdk: &dash_sdk::Sdk,
+        wallet: &PlatformWallet,
+        id: OperationId,
+        due: impl FnOnce(&PendingOperation) -> bool,
+    ) -> Result<Option<BroadcastDelivery>, ResolveError> {
         // Held until the dispatch is over, so the wallet's removal, which
         // purges the record, waits for it. The caller must not hold it.
         let _generation = wallet.core().generation_payment_guard().await;
         if !wallet.core().is_current_generation().await {
             return Err(ResolveError::WalletRemoved(id));
         }
-        let record = self.load(wallet, id)?;
-        if record.state != OperationState::Dispatched {
-            return Err(ResolveError::NotDispatched(id));
-        }
-        let transition = latest_transition(&record)?;
-        // Noted before the dispatch: from here the first send, should it
-        // still be running and end with nothing sent, cannot withdraw the
-        // record. A record withdrawn first is not found, and nothing is sent.
-        self.store()
-            .note_rebroadcast(id, now())
-            .map_err(|error| match error {
-                OutboxStoreError::NotFound(id) => ResolveError::NotFound(id),
-                other @ (OutboxStoreError::NotAllowed { .. }
-                | OutboxStoreError::Unreadable(_)
-                | OutboxStoreError::Storage(_)) => ResolveError::Store(other),
-            })?;
-        Ok(broadcast_tracking_delivery(sdk, &transition, None).await)
+        let (raw, transition, version) = {
+            // Read, judged and counted as one step of this engine.
+            let _changing = self.changing();
+            let record = self.load(wallet, id)?;
+            if record.state != OperationState::Dispatched {
+                return Err(ResolveError::NotDispatched(id));
+            }
+            if !due(&record) {
+                return Ok(None);
+            }
+            let stored = latest_transition(&record)?;
+            // Noted before the dispatch: from here the first send, should it
+            // still be running and end with nothing sent, cannot withdraw the
+            // record. A record withdrawn first is not found, and nothing is
+            // sent.
+            self.store()
+                .note_rebroadcast(id, now())
+                .map_err(|error| match error {
+                    OutboxStoreError::NotFound(id) => ResolveError::NotFound(id),
+                    other @ (OutboxStoreError::NotAllowed { .. }
+                    | OutboxStoreError::Unreadable(_)
+                    | OutboxStoreError::Storage(_)) => ResolveError::Store(other),
+                })?;
+            stored
+        };
+        Ok(Some(
+            broadcast_stored_checked(
+                sdk,
+                &transition,
+                &raw,
+                None,
+                || Ok::<_, std::convert::Infallible>(()),
+                version,
+            )
+            .await
+            .unwrap_or_else(|stop| match stop.error {}),
+        ))
     }
 
     fn load(
@@ -302,29 +364,30 @@ impl Outbox {
         }
 
         for attempt in &record.attempts {
-            match source.status_by_hash(attempt.hash).await {
-                Ok(TransitionStatusByHash::InBlock {
-                    block_height,
-                    transaction,
-                    ..
-                }) => {
-                    return Ok(Finding::Outcome(if transaction.executed() {
-                        OperationState::Landed {
-                            height: block_height,
-                            by: LandedBy::Hash,
+            // A block may contain split transactions, including ones whose
+            // witnesses have been pruned. Match the transaction leaf directly.
+            let raw = RawStateTransition {
+                transaction: attempt.bytes.clone(),
+                witness: None,
+            };
+            if raw.id() != attempt.hash {
+                return Err(ResolveError::NotReplayable(record.id));
+            }
+            match source.receipt(&raw).await {
+                Ok(Some(receipt)) => {
+                    return Ok(Finding::Outcome(if receipt.proved_included_paid() {
+                        OperationState::FailedPaid {
+                            height: receipt.block_height,
+                            code: receipt.code,
                         }
                     } else {
-                        OperationState::FailedPaid {
-                            height: block_height,
-                            code: transaction.code,
+                        OperationState::Landed {
+                            height: receipt.block_height,
+                            by: LandedBy::Hash,
                         }
                     }))
                 }
-                // One node's word, which proves nothing.
-                Ok(TransitionStatusByHash::CommittedNotProved { .. })
-                | Ok(TransitionStatusByHash::CommittedRefuted { .. })
-                | Ok(TransitionStatusByHash::Pending { .. })
-                | Ok(TransitionStatusByHash::Unknown { .. }) => {}
+                Ok(None) => {}
                 // A network that does not serve the lookup yet, or a node
                 // that did not answer: the inputs still decide.
                 Err(error) => tracing::debug!(
@@ -335,7 +398,7 @@ impl Outbox {
             }
         }
 
-        let transition = latest_transition(record)?;
+        let (_, transition, _) = latest_transition(record)?;
         let outcome = match source.outcome(&transition).await {
             Ok(TransitionOutcome::CannotExecute(reason)) => OperationState::CannotLand {
                 reason: match reason {
@@ -382,10 +445,26 @@ impl Outbox {
 }
 
 /// The transition of the operation's latest attempt, from its stored bytes.
-fn latest_transition(record: &PendingOperation) -> Result<StateTransition, ResolveError> {
-    record
-        .attempts
-        .last()
-        .and_then(|attempt| StateTransition::deserialize_from_bytes_trusted(&attempt.bytes).ok())
-        .ok_or(ResolveError::NotReplayable(record.id))
+fn latest_transition(
+    record: &PendingOperation,
+) -> Result<
+    (
+        RawStateTransition,
+        StateTransition,
+        &'static PlatformVersion,
+    ),
+    ResolveError,
+> {
+    let invalid = || ResolveError::NotReplayable(record.id);
+    let attempt = record.attempts.last().ok_or_else(invalid)?;
+    let raw = RawStateTransition {
+        transaction: attempt.bytes.clone(),
+        witness: attempt.witness.clone(),
+    };
+    if raw.id() != attempt.hash {
+        return Err(invalid());
+    }
+    let version = PlatformVersion::get(attempt.protocol_version).map_err(|_| invalid())?;
+    let transition = decode_submission(&raw, version).map_err(|_| invalid())?;
+    Ok((raw, transition, version))
 }

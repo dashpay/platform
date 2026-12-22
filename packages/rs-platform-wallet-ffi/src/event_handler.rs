@@ -1,5 +1,6 @@
 //! FFI callback-based implementation of PlatformEventHandler.
 
+use crate::pending_operations::PendingOperationFFI;
 use crate::platform_address_sync::{
     PlatformAddressSyncMetricsFFI, PlatformAddressSyncWalletResultFFI,
 };
@@ -16,7 +17,7 @@ use platform_wallet::manager::shielded_sync::{ShieldedSyncPassSummary, WalletShi
 use platform_wallet::wallet::shielded::{
     ShieldedBalanceSource, ShieldedBalanceUpdate, ShieldedLocalBalanceState,
 };
-use platform_wallet::{PlatformAddressSyncSummary, WalletSyncOutcome};
+use platform_wallet::{PendingOperationInfo, PlatformAddressSyncSummary, WalletSyncOutcome};
 use std::os::raw::{c_char, c_void};
 
 /// Current layout version of [`EventHandlerCallbacksExtension`].
@@ -59,6 +60,16 @@ pub type DpnsMarketplaceSyncCompletedFn = unsafe extern "C" fn(
 
 pub type ShieldedBalanceChangedFn =
     unsafe extern "C" fn(context: *mut c_void, update: *const ShieldedBalanceUpdateFFI);
+
+pub type PlatformAddressSyncPassCompletedFn = unsafe extern "C" fn(
+    context: *mut c_void,
+    results: *const PlatformAddressSyncWalletResultFFI,
+    count: usize,
+    sync_unix_seconds: u64,
+    pass_id: u64,
+);
+pub type PendingOperationResolvedFn =
+    unsafe extern "C" fn(context: *mut c_void, operation: *const PendingOperationFFI);
 
 /// Size/version-tagged event extension. It shares the legacy event
 /// vtable's context and destructor; only callback pointers are copied.
@@ -103,6 +114,58 @@ pub struct EventHandlerCallbacksExtension {
     /// the slot existed keeps its earlier callbacks.
     pub on_shielded_balance_changed_fn:
         Option<unsafe extern "C" fn(context: *mut c_void, update: *const ShieldedBalanceUpdateFFI)>,
+    /// Called when a platform-address sync pass completes, with the pass's
+    /// id. The rows are those of the legacy
+    /// `EventHandlerCallbacks::on_platform_address_sync_completed_fn`, with
+    /// the same lifetime: `results` and every `error_message` in it are valid
+    /// only for the duration of the call, so copy what you keep. A pass over
+    /// no wallets arrives as a null `results` with `count` 0.
+    ///
+    /// `pass_id` is the pass's id: the manager numbers its passes from 1, in
+    /// the order they are admitted (the background loop's and
+    /// `platform_wallet_manager_platform_address_sync_sync_now`'s alike), and
+    /// never reuses a number, a reset of the sync state included.
+    /// `platform_wallet_manager_platform_address_sync_sync_now_with_pass_id`
+    /// returns the id of the pass it ran, so a host that resets the sync state
+    /// and then runs a pass can drop every event whose `pass_id` is below that
+    /// id: such an event comes from a pass that began before the reset and
+    /// ended after it. `0` never arrives here, because only a pass that ran
+    /// sends an event.
+    ///
+    /// When the host supplies this slot, Rust calls it INSTEAD of the legacy
+    /// `on_platform_address_sync_completed_fn`, so a host never receives a
+    /// pass twice. A host that does not supply it (a null slot, or a
+    /// `struct_size` that stops before it) keeps receiving the legacy slot,
+    /// without an id.
+    ///
+    /// Read only when `struct_size` covers it, so an extension built before
+    /// the slot existed keeps its earlier callbacks.
+    pub on_platform_address_sync_pass_completed_fn: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            results: *const PlatformAddressSyncWalletResultFFI,
+            count: usize,
+            sync_unix_seconds: u64,
+            pass_id: u64,
+        ),
+    >,
+    /// Called once when a pending operation of a wallet is closed: its
+    /// outcome became known and is written to the wallet's state, or the
+    /// user gave up on it. `operation` is the row
+    /// `platform_wallet_manager_pending_operations` now lists for it, valid
+    /// only for the duration of the call; copy what you keep. No replay: an
+    /// operation closed while no manager ran is found by listing.
+    ///
+    /// Runs inside the wallet call or the resume pass that closed the
+    /// operation, which can hold the wallet's lifecycle gate: hand the row
+    /// on and return, and do not call back into this manager from it. The
+    /// host context stays valid until `release_fn` runs, as for
+    /// `on_shielded_balance_changed_fn`.
+    ///
+    /// Read only when `struct_size` covers it, so an extension built before
+    /// the slot existed keeps its earlier callbacks.
+    pub on_pending_operation_resolved_fn:
+        Option<unsafe extern "C" fn(context: *mut c_void, operation: *const PendingOperationFFI)>,
 }
 
 impl Default for EventHandlerCallbacksExtension {
@@ -113,6 +176,8 @@ impl Default for EventHandlerCallbacksExtension {
             reserved: 0,
             on_dpns_marketplace_sync_completed_fn: None,
             on_shielded_balance_changed_fn: None,
+            on_platform_address_sync_pass_completed_fn: None,
+            on_pending_operation_resolved_fn: None,
         }
     }
 }
@@ -127,6 +192,9 @@ pub(crate) struct EventExtensionCallbacks {
     /// features; only a `shielded` build has a balance update to deliver.
     #[cfg_attr(not(feature = "shielded"), allow(dead_code))]
     pub(crate) shielded_balance_changed: Option<ShieldedBalanceChangedFn>,
+    /// Replaces the legacy `on_platform_address_sync_completed_fn` when set.
+    pub(crate) platform_address_sync_pass_completed: Option<PlatformAddressSyncPassCompletedFn>,
+    pub(crate) pending_operation_resolved: Option<PendingOperationResolvedFn>,
 }
 
 /// C callback vtable for event handling.
@@ -159,7 +227,10 @@ pub struct EventHandlerCallbacks {
     >,
     /// Called on fatal errors.
     pub on_error_fn: Option<unsafe extern "C" fn(context: *mut c_void, error_msg: *const c_char)>,
-    /// Called when a platform-address sync pass completes.
+    /// Called when a platform-address sync pass completes. Not called when
+    /// the event extension supplies
+    /// `on_platform_address_sync_pass_completed_fn`, which replaces it and
+    /// also carries the pass's id.
     pub on_platform_address_sync_completed_fn: Option<
         unsafe extern "C" fn(
             context: *mut c_void,
@@ -311,6 +382,16 @@ impl EventHandler for FFIEventHandler {
 }
 
 impl PlatformEventHandler for FFIEventHandler {
+    fn on_pending_operation_resolved(&self, operation: &PendingOperationInfo) {
+        let Some(callback) = self.extension.pending_operation_resolved else {
+            return;
+        };
+        let row = PendingOperationFFI::from(operation);
+        unsafe {
+            callback(self.callbacks.context, &row);
+        }
+    }
+
     fn on_dpns_marketplace_sync_completed(&self, summary: &DpnsSyncPassSummary) {
         let Some(callback) = self.extension.dpns_marketplace_sync_completed else {
             return;
@@ -369,22 +450,15 @@ impl PlatformEventHandler for FFIEventHandler {
     }
 
     fn on_platform_address_sync_completed(&self, summary: &PlatformAddressSyncSummary) {
-        let Some(cb) = self.callbacks.on_platform_address_sync_completed_fn else {
-            return;
-        };
-
-        if summary.wallet_results.is_empty() {
-            unsafe {
-                cb(
-                    self.callbacks.context,
-                    std::ptr::null(),
-                    0,
-                    summary.sync_unix_seconds,
-                );
-            }
+        // The extension slot, which carries the pass id, replaces the legacy
+        // slot when the host supplied it, so a host never gets a pass twice.
+        let pass_completed = self.extension.platform_address_sync_pass_completed;
+        let legacy = self.callbacks.on_platform_address_sync_completed_fn;
+        if pass_completed.is_none() && legacy.is_none() {
             return;
         }
 
+        // Owns the error strings the rows point to, until the call returns.
         let mut owned_errors = Vec::new();
         let mut results = Vec::with_capacity(summary.wallet_results.len());
         for (&wallet_id, outcome) in &summary.wallet_results {
@@ -422,14 +496,33 @@ impl PlatformEventHandler for FFIEventHandler {
                 }
             }
         }
+        // A pass over no wallets goes out as a null pointer with count 0, not
+        // the dangling pointer of an empty `Vec`.
+        let results_ptr = if results.is_empty() {
+            std::ptr::null()
+        } else {
+            results.as_ptr()
+        };
 
+        // SAFETY: the host supplied the slot with `context`; `results` and the
+        // error strings `owned_errors` holds outlive the call.
         unsafe {
-            cb(
-                self.callbacks.context,
-                results.as_ptr(),
-                results.len(),
-                summary.sync_unix_seconds,
-            );
+            if let Some(cb) = pass_completed {
+                cb(
+                    self.callbacks.context,
+                    results_ptr,
+                    results.len(),
+                    summary.sync_unix_seconds,
+                    summary.pass_id,
+                );
+            } else if let Some(cb) = legacy {
+                cb(
+                    self.callbacks.context,
+                    results_ptr,
+                    results.len(),
+                    summary.sync_unix_seconds,
+                );
+            }
         }
     }
 
@@ -663,7 +756,6 @@ mod release_tests {
         );
     }
 
-    #[cfg(feature = "shielded")]
     fn no_legacy_callbacks(context: *mut c_void) -> EventHandlerCallbacks {
         EventHandlerCallbacks {
             context,
@@ -675,6 +767,59 @@ mod release_tests {
             on_shielded_tree_progress_fn: None,
             release_fn: None,
         }
+    }
+
+    unsafe extern "C" fn capture_resolved_operation(
+        context: *mut c_void,
+        operation: *const PendingOperationFFI,
+    ) {
+        let received = &mut *(context as *mut Vec<PendingOperationFFI>);
+        received.push(*operation);
+    }
+
+    /// The resolved operation reaches the extension callback as the row a
+    /// listing would give, and a host that supplied no callback gets nothing.
+    #[test]
+    fn should_deliver_a_resolved_operation_to_the_extension_callback() {
+        use dpp::prelude::Identifier;
+        use platform_wallet::{PendingOperationKind, PendingOperationStatus};
+
+        let operation = PendingOperationInfo {
+            id: [4; 16],
+            wallet_id: [1; 32],
+            kind: PendingOperationKind::IdentityTopUpFromAddresses {
+                identity_id: Identifier::from([6; 32]),
+            },
+            status: PendingOperationStatus::Landed { height: 77 },
+            is_open: false,
+            outcome_applied: true,
+            is_stalled: false,
+            can_abandon: false,
+            created_at: 10,
+            last_attempt_at: Some(11),
+            closed_at: Some(20),
+            rebroadcasts: 0,
+        };
+        let mut received: Vec<PendingOperationFFI> = Vec::new();
+        let handler = FFIEventHandler::new(
+            no_legacy_callbacks(&mut received as *mut Vec<PendingOperationFFI> as *mut c_void),
+            EventExtensionCallbacks {
+                pending_operation_resolved: Some(capture_resolved_operation),
+                ..EventExtensionCallbacks::default()
+            },
+        );
+
+        handler.on_pending_operation_resolved(&operation);
+        drop(handler);
+
+        assert_eq!(received, vec![PendingOperationFFI::from(&operation)]);
+        assert_eq!(received[0].height, 77);
+
+        let silent = FFIEventHandler::new(
+            no_legacy_callbacks(std::ptr::null_mut()),
+            EventExtensionCallbacks::default(),
+        );
+        silent.on_pending_operation_resolved(&operation);
     }
 
     /// What the balance callback saw, copied out during the call.
@@ -894,6 +1039,212 @@ mod release_tests {
             revision: 1,
             state: ShieldedLocalBalanceState::Unbound,
         });
+    }
+
+    /// What a platform-address sync callback saw, copied out during the call.
+    #[derive(Debug, PartialEq)]
+    struct ReceivedAddressSyncPass {
+        rows: Vec<ReceivedAddressSyncRow>,
+        results_null: bool,
+        sync_unix_seconds: u64,
+        /// `None` when the legacy slot, which carries no id, delivered it.
+        pass_id: Option<u64>,
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct ReceivedAddressSyncRow {
+        wallet_id: [u8; 32],
+        success: bool,
+        new_sync_height: u64,
+        error_message: Option<String>,
+    }
+
+    unsafe fn copy_address_sync_pass(
+        context: *mut c_void,
+        results: *const PlatformAddressSyncWalletResultFFI,
+        count: usize,
+        sync_unix_seconds: u64,
+        pass_id: Option<u64>,
+    ) {
+        use std::ffi::CStr;
+
+        let rows: &[PlatformAddressSyncWalletResultFFI] = if results.is_null() {
+            &[]
+        } else {
+            std::slice::from_raw_parts(results, count)
+        };
+        let received = &mut *(context as *mut Vec<ReceivedAddressSyncPass>);
+        received.push(ReceivedAddressSyncPass {
+            rows: rows
+                .iter()
+                .map(|row| ReceivedAddressSyncRow {
+                    wallet_id: row.wallet_id,
+                    success: row.success,
+                    new_sync_height: row.new_sync_height,
+                    error_message: (!row.error_message.is_null()).then(|| {
+                        CStr::from_ptr(row.error_message)
+                            .to_string_lossy()
+                            .into_owned()
+                    }),
+                })
+                .collect(),
+            results_null: results.is_null(),
+            sync_unix_seconds,
+            pass_id,
+        });
+    }
+
+    unsafe extern "C" fn capture_address_sync_pass(
+        context: *mut c_void,
+        results: *const PlatformAddressSyncWalletResultFFI,
+        count: usize,
+        sync_unix_seconds: u64,
+        pass_id: u64,
+    ) {
+        copy_address_sync_pass(context, results, count, sync_unix_seconds, Some(pass_id));
+    }
+
+    unsafe extern "C" fn capture_legacy_address_sync(
+        context: *mut c_void,
+        results: *const PlatformAddressSyncWalletResultFFI,
+        count: usize,
+        sync_unix_seconds: u64,
+    ) {
+        copy_address_sync_pass(context, results, count, sync_unix_seconds, None);
+    }
+
+    /// A handler whose legacy and extension platform-address sync slots
+    /// capture into `received`, each only when asked for.
+    fn address_sync_handler(
+        received: &mut Vec<ReceivedAddressSyncPass>,
+        legacy: bool,
+        pass_slot: bool,
+    ) -> FFIEventHandler {
+        FFIEventHandler::new(
+            EventHandlerCallbacks {
+                context: received as *mut Vec<ReceivedAddressSyncPass> as *mut c_void,
+                on_wallet_event_fn: None,
+                on_error_fn: None,
+                on_platform_address_sync_completed_fn: legacy
+                    .then_some(capture_legacy_address_sync as _),
+                on_shielded_sync_completed_fn: None,
+                on_shielded_sync_progress_fn: None,
+                on_shielded_tree_progress_fn: None,
+                release_fn: None,
+            },
+            EventExtensionCallbacks {
+                platform_address_sync_pass_completed: pass_slot
+                    .then_some(capture_address_sync_pass as _),
+                ..EventExtensionCallbacks::default()
+            },
+        )
+    }
+
+    /// A pass over one wallet that synced and one that failed.
+    fn address_sync_summary(pass_id: u64) -> PlatformAddressSyncSummary {
+        use dash_sdk::platform::address_sync::AddressSyncResult;
+        use std::collections::BTreeMap;
+
+        PlatformAddressSyncSummary {
+            wallet_results: BTreeMap::from([
+                (
+                    [1; 32],
+                    WalletSyncOutcome::Ok(AddressSyncResult {
+                        new_sync_height: 42,
+                        ..AddressSyncResult::default()
+                    }),
+                ),
+                (
+                    [2; 32],
+                    WalletSyncOutcome::Err("wallet two failed".to_string()),
+                ),
+            ]),
+            sync_unix_seconds: 100,
+            pass_id,
+        }
+    }
+
+    fn expected_address_sync_rows() -> Vec<ReceivedAddressSyncRow> {
+        vec![
+            ReceivedAddressSyncRow {
+                wallet_id: [1; 32],
+                success: true,
+                new_sync_height: 42,
+                error_message: None,
+            },
+            ReceivedAddressSyncRow {
+                wallet_id: [2; 32],
+                success: false,
+                new_sync_height: 0,
+                error_message: Some("wallet two failed".to_string()),
+            },
+        ]
+    }
+
+    /// With both slots supplied, each pass reaches the extension slot once,
+    /// with its rows, time and id, and the legacy slot is never called.
+    #[test]
+    fn should_deliver_the_pass_id_to_the_extension_slot_instead_of_the_legacy_slot() {
+        let mut received = Vec::new();
+        let handler = address_sync_handler(&mut received, true, true);
+        handler.on_platform_address_sync_completed(&address_sync_summary(7));
+        handler.on_platform_address_sync_completed(&PlatformAddressSyncSummary {
+            sync_unix_seconds: 200,
+            pass_id: 8,
+            ..PlatformAddressSyncSummary::default()
+        });
+        drop(handler);
+
+        assert_eq!(
+            received,
+            vec![
+                ReceivedAddressSyncPass {
+                    rows: expected_address_sync_rows(),
+                    results_null: false,
+                    sync_unix_seconds: 100,
+                    pass_id: Some(7),
+                },
+                ReceivedAddressSyncPass {
+                    rows: Vec::new(),
+                    results_null: true,
+                    sync_unix_seconds: 200,
+                    pass_id: Some(8),
+                },
+            ]
+        );
+    }
+
+    /// A host without the extension slot keeps receiving each pass through
+    /// the legacy slot, without an id.
+    #[test]
+    fn should_deliver_the_pass_to_the_legacy_slot_without_the_extension_slot() {
+        let mut received = Vec::new();
+        let handler = address_sync_handler(&mut received, true, false);
+        handler.on_platform_address_sync_completed(&address_sync_summary(7));
+        handler.on_platform_address_sync_completed(&PlatformAddressSyncSummary {
+            sync_unix_seconds: 200,
+            pass_id: 8,
+            ..PlatformAddressSyncSummary::default()
+        });
+        drop(handler);
+
+        assert_eq!(
+            received,
+            vec![
+                ReceivedAddressSyncPass {
+                    rows: expected_address_sync_rows(),
+                    results_null: false,
+                    sync_unix_seconds: 100,
+                    pass_id: None,
+                },
+                ReceivedAddressSyncPass {
+                    rows: Vec::new(),
+                    results_null: true,
+                    sync_unix_seconds: 200,
+                    pass_id: None,
+                },
+            ]
+        );
     }
 
     /// Mirror of the persister-level test: the event context is released

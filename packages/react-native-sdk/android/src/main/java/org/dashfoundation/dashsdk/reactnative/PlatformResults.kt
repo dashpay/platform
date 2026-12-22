@@ -7,9 +7,17 @@ import org.dashfoundation.dashsdk.queries.OwnerTransactionsInBlock
 import org.dashfoundation.dashsdk.queries.PlatformBlock
 import org.dashfoundation.dashsdk.queries.PlatformBlockList
 import org.dashfoundation.dashsdk.queries.PlatformBlockTransaction
+import org.dashfoundation.dashsdk.queries.ProtocolVersionInfo
 import org.dashfoundation.dashsdk.queries.TransitionStatusByHash
 import org.dashfoundation.dashsdk.services.DataManager
+import org.dashfoundation.dashsdk.wallet.CoreWalletStateSnapshot
+import org.dashfoundation.dashsdk.wallet.IdentitySyncConfigSnapshot
+import org.dashfoundation.dashsdk.wallet.IdentityWalletStateSnapshot
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.dashfoundation.dashsdk.wallet.PlatformAddressProviderStateSnapshot
+import org.dashfoundation.dashsdk.wallet.PlatformAddressSyncConfigSnapshot
+import org.dashfoundation.dashsdk.wallet.TrackedAssetLockSnapshot
+import org.dashfoundation.dashsdk.wallet.WalletIdentityRow
 import org.json.JSONArray
 
 /**
@@ -102,6 +110,18 @@ internal object PlatformResults {
 
     private fun decimalOrNull(value: Long?): String? = value?.let(Marshal::decimal)
 
+    private val prefundedBalanceJson = Regex("""^\{"balance":(0|[1-9][0-9]{0,19})\}$""")
+
+    /**
+     * The credits of `Sdk.system.prefundedSpecializedBalance`'s
+     * `{"balance":<credits>}` as the decimal string iOS gives, read from the
+     * text so a `u64` above `Long.MAX_VALUE` keeps every digit. Any other
+     * text is a `bridge` error.
+     */
+    fun prefundedBalance(json: String): String =
+        prefundedBalanceJson.matchEntire(json)?.groupValues?.get(1)
+            ?: throw BridgeException("prefundedSpecializedBalance returned unexpected JSON: $json")
+
     fun nodeTransitionStatus(status: NodeTransitionStatus): Map<String, Any?> = mapOf(
         "proved" to status.proved,
         "status" to when (status.status) {
@@ -135,6 +155,75 @@ internal object PlatformResults {
     fun storageCount(model: String, count: Long): Map<String, Any?> = mapOf(
         "model" to model,
         "count" to Marshal.decimal(count),
+    )
+
+    /** `ProtocolVersionInfo`. */
+    fun protocolVersionInfo(info: ProtocolVersionInfo): Map<String, Any?> = mapOf(
+        "verifiedVersion" to info.verifiedVersion?.toDouble(),
+        "effectiveVersion" to info.effectiveVersion.toDouble(),
+        "maximumSupportedVersion" to info.maximumSupportedVersion.toDouble(),
+        "newerProtocolAvailable" to info.newerProtocolAvailable,
+    )
+
+    /** `DataStatistics`: each count a decimal string, as on iOS. */
+    fun dataStatistics(stats: DataManager.DataStatistics): Map<String, Any?> = mapOf(
+        "identities" to Marshal.decimal(stats.identities),
+        "documents" to Marshal.decimal(stats.documents),
+        "contracts" to Marshal.decimal(stats.contracts),
+        "tokenBalances" to Marshal.decimal(stats.tokenBalances),
+    )
+
+    /** `PlatformAddressSyncConfigSnapshot`: the 64-bit values as decimal strings. */
+    fun platformAddressSyncConfig(snapshot: PlatformAddressSyncConfigSnapshot): Map<String, Any?> = mapOf(
+        "intervalSeconds" to snapshot.intervalSeconds.toString(),
+        "watchListSize" to snapshot.watchListSize.toDouble(),
+        "lastEventUnixSeconds" to snapshot.lastEventUnixSeconds.toString(),
+    )
+
+    /** `IdentitySyncConfigSnapshot`. */
+    fun identitySyncConfig(snapshot: IdentitySyncConfigSnapshot): Map<String, Any?> = mapOf(
+        "intervalSeconds" to snapshot.intervalSeconds.toString(),
+        "queueDepth" to snapshot.queueDepth.toDouble(),
+    )
+
+    /** `CoreWalletStateSnapshot`. */
+    fun coreWalletState(snapshot: CoreWalletStateSnapshot): Map<String, Any?> = mapOf(
+        "syncedHeight" to snapshot.syncedHeight.toDouble(),
+        "lastProcessedHeight" to snapshot.lastProcessedHeight.toDouble(),
+    )
+
+    /** `IdentityWalletStateSnapshot`. */
+    fun identityWalletState(snapshot: IdentityWalletStateSnapshot): Map<String, Any?> = mapOf(
+        "lastScannedIndex" to snapshot.lastScannedIndex.toDouble(),
+        "scanPending" to snapshot.scanPending,
+    )
+
+    /** `PlatformAddressProviderStateSnapshot`. */
+    fun platformAddressProviderState(snapshot: PlatformAddressProviderStateSnapshot): Map<String, Any?> = mapOf(
+        "initialized" to snapshot.initialized,
+        "accountsWatched" to snapshot.accountsWatched.toDouble(),
+        "foundCount" to snapshot.foundCount.toDouble(),
+        "knownBalancesCount" to snapshot.knownBalancesCount.toDouble(),
+        "watermarkHeight" to snapshot.watermarkHeight.toDouble(),
+    )
+
+    /** `TrackedAssetLockSnapshot`; the SDK's wire-order txid is written in display order ([Marshal.displayHex]). */
+    fun trackedAssetLock(lock: TrackedAssetLockSnapshot): Map<String, Any?> = mapOf(
+        "outpointTxid" to Marshal.displayHex(lock.outpointTxid),
+        "outpointVout" to lock.outpointVout.toDouble(),
+        "lockType" to lock.lockType.toDouble(),
+        "status" to lock.status.toDouble(),
+        "registrationIndex" to lock.registrationIndex.toDouble(),
+        "instantLockPresent" to lock.instantLockPresent,
+        "chainLockHeight" to lock.chainLockHeight.toDouble(),
+        "identityRecipient" to lock.identityRecipient?.let(Marshal::hex),
+        "identityRecipientUnassigned" to lock.identityRecipientUnassigned,
+    )
+
+    /** `WalletIdentityRow`. */
+    fun walletIdentityRow(row: WalletIdentityRow): Map<String, Any?> = mapOf(
+        "registrationIndex" to row.registrationIndex.toDouble(),
+        "identityId" to Marshal.hex(row.identityId),
     )
 
     fun inMemorySummary(summary: ManagedPlatformWallet.InMemorySummary): Map<String, Any?> = mapOf(

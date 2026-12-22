@@ -7,6 +7,7 @@ pub mod dpns_sync;
 mod identity_removal;
 pub mod identity_sync;
 mod load;
+pub mod pending_operations;
 #[cfg(test)]
 pub(crate) use load::pool_validations_on_this_thread;
 pub use load::{restore_account_address_pools, AddressPoolRestoreStats};
@@ -58,12 +59,14 @@ use crate::events::{PlatformEventHandler, PlatformEventManager};
 use crate::manager::dashpay_sync::DashPaySyncManager;
 use crate::manager::dpns_sync::DpnsSyncManager;
 use crate::manager::identity_sync::IdentitySyncManager;
+use crate::manager::pending_operations::PendingOperationsManager;
 use crate::manager::platform_address_sync::PlatformAddressSyncManager;
 #[cfg(feature = "shielded")]
 use crate::manager::shielded_sync::ShieldedSyncManager;
 use crate::manager::state_transition_watch::StateTransitionWatch;
 use crate::manager::txo_reconcile::TxoReconcileSchedule;
 use crate::outbox::store::{InMemoryOutboxStore, OutboxStore};
+use crate::outbox::view::PendingOperationInfo;
 use crate::outbox::Outbox;
 use crate::spv::SpvRuntime;
 use crate::wallet::asset_lock::LockNotifyHandler;
@@ -96,6 +99,10 @@ pub enum WalletWorker {
     /// The state transition stream that wakes the platform address and
     /// DashPay coordinators, started with the first of them.
     StateTransitionWatch,
+    /// The resume loop, which finds the outcome of operations that were sent
+    /// with an unknown outcome. Started by the manager once it holds a
+    /// wallet.
+    PendingOperations,
     /// SPV runtime — the network event source feeding every persister- visible wallet event. Not a
     /// registry worker: `SpvRuntime::stop` owns its teardown task and bounds only the wait for it,
     /// and [`shutdown`](PlatformWalletManager::shutdown) folds the stop outcome into the report so
@@ -252,6 +259,8 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     pub(super) dashpay_sync_manager: Arc<DashPaySyncManager>,
     pub(super) state_transition_watch: Arc<StateTransitionWatch>,
     pub(super) dpns_sync_manager: Arc<DpnsSyncManager>,
+    /// The resume loop over the pending operations of every wallet.
+    pub(super) pending_operations_manager: Arc<PendingOperationsManager>,
     pub(super) dashpay_payment_handler: Arc<DashPayPaymentHandler>,
     #[cfg(feature = "shielded")]
     pub(super) shielded_sync_manager: Arc<ShieldedSyncManager>,
@@ -444,6 +453,17 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             Arc::clone(&registry),
             Arc::clone(&event_manager),
         ));
+        let pending_operations_manager = Arc::new(PendingOperationsManager::new(
+            Arc::clone(&wallets),
+            Arc::clone(&registry),
+        ));
+        // The engine tells the handlers of each operation it closes.
+        let closed_events = Arc::clone(&event_manager);
+        let outbox = Outbox::new(pending_operations).observed_by(Arc::new(
+            move |operation: &PendingOperationInfo| {
+                closed_events.on_pending_operation_resolved(operation);
+            },
+        ));
         #[cfg(feature = "shielded")]
         let shielded_coordinator: Arc<
             RwLock<Option<Arc<crate::wallet::shielded::NetworkShieldedCoordinator>>>,
@@ -465,6 +485,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             dashpay_sync_manager: dashpay_sync,
             state_transition_watch,
             dpns_sync_manager: dpns_sync,
+            pending_operations_manager,
             dashpay_payment_handler,
             #[cfg(feature = "shielded")]
             shielded_sync_manager: shielded_sync,
@@ -479,7 +500,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             #[cfg(any(test, feature = "shielded"))]
             event_manager,
             persister,
-            outbox: Arc::new(Outbox::new(pending_operations)),
+            outbox: Arc::new(outbox),
             tracked_masternodes: std::sync::Arc::new(Default::default()),
             event_adapter_cancel,
             event_adapter_join: tokio::sync::Mutex::new(Some(event_adapter_join)),
@@ -505,6 +526,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ) -> Result<(), key_wallet_manager::WalletError> {
         use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
         let (_, info) = wm.remove_wallet(wallet_id)?;
+        info.generation.retire();
         self.lock_notify.notify_waiters();
         let retiring = info
             .rewind_barrier
@@ -896,6 +918,16 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     .to_string(),
             ));
         };
+        // A pass of the resume loop writes proved address balances as it
+        // closes a top-up: one in flight would write them back after the
+        // reset.
+        let Some(_resume_quiesced) = self.pending_operations_manager.quiesce_held().await else {
+            return Err(PlatformWalletError::ShutdownIncomplete(
+                "a pass over pending operations did not drain within the quiesce budget; \
+                 reset aborted — retry once it is idle"
+                    .to_string(),
+            ));
+        };
 
         let mut unreachable = Vec::new();
         for wallet in self.wallets.load_full().values() {
@@ -1009,7 +1041,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         // run a full pass — and fire persister / completion callbacks —
         // after `destroy` returned and the host freed those contexts.
         #[cfg(feature = "shielded")]
-        let (pa_drained, id_drained, dp_drained, dpns_drained, sh_drained) = tokio::join!(
+        let (pa_drained, id_drained, dp_drained, dpns_drained, po_drained, sh_drained) = tokio::join!(
             self.platform_address_sync_manager
                 .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET),
             self.identity_sync_manager
@@ -1017,12 +1049,14 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             self.dashpay_sync_manager
                 .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET),
             self.dpns_sync_manager
+                .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET),
+            self.pending_operations_manager
                 .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET),
             self.shielded_sync_manager
                 .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET),
         );
         #[cfg(not(feature = "shielded"))]
-        let (pa_drained, id_drained, dp_drained, dpns_drained) = tokio::join!(
+        let (pa_drained, id_drained, dp_drained, dpns_drained, po_drained) = tokio::join!(
             self.platform_address_sync_manager
                 .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET),
             self.identity_sync_manager
@@ -1030,6 +1064,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             self.dashpay_sync_manager
                 .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET),
             self.dpns_sync_manager
+                .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET),
+            self.pending_operations_manager
                 .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET),
         );
 
@@ -1044,6 +1080,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             (WalletWorker::IdentitySync, id_drained),
             (WalletWorker::DashPaySync, dp_drained),
             (WalletWorker::DpnsSync, dpns_drained),
+            (WalletWorker::PendingOperations, po_drained),
             #[cfg(feature = "shielded")]
             (WalletWorker::ShieldedSync, sh_drained),
         ];
@@ -1138,6 +1175,7 @@ impl<P: PlatformWalletPersistence + 'static> Drop for PlatformWalletManager<P> {
         self.identity_sync_manager.stop();
         self.dashpay_sync_manager.stop();
         self.dpns_sync_manager.stop();
+        self.pending_operations_manager.stop();
         #[cfg(feature = "shielded")]
         self.shielded_sync_manager.stop();
         #[cfg(feature = "spv-context")]

@@ -217,10 +217,10 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
     }
 
     /// `keySet.identityIndex` is the call's one slot, passed as the Swift
-    /// call's `identityIndex` with `keySet.keys`. The Swift SDK does not
-    /// check that the keys were really derived for that slot; that check
-    /// belongs in the wallet (https://github.com/dashpay/platform/issues/7236),
-    /// not in this module.
+    /// call's `identityIndex` with `keySet.keys`. This module checks
+    /// nothing: the wallet refuses a slot that is not the tracked lock's
+    /// (code 114) and keys not derived at it (code 115) before the lock is
+    /// used, for every host.
     @objc(resumeIdentityWithAssetLock:walletId:args:resolve:reject:)
     public func resumeIdentityWithAssetLock(
         _ managerId: Any?, walletId: Any?, args: Any?,
@@ -229,7 +229,7 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         guard let input = DashSdkCalls.read(reject, {
             let given = try Arguments.Object(args, "args")
             let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
-            let txid = try given.read.id("outPointTxid")
+            let txid = try given.read.txid("outPointTxid")
             let vout = try given.read.number("outPointVout")
             let keySet = try Arguments.registrationKeySet(given.fields["keySet"], given.path("keySet"))
             return (ids: ids, txid: txid, vout: vout, keySet: keySet)
@@ -448,7 +448,7 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
             let given = try Arguments.Object(args, "args")
             return (
                 ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
-                txid: try given.read.id("outPointTxid"),
+                txid: try given.read.txid("outPointTxid"),
                 vout: try given.read.number("outPointVout"),
                 identity: try given.read.id("identityId"),
                 acknowledge: try given.bool("acknowledgeUnknownConsumption"))

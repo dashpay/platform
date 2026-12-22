@@ -58,6 +58,7 @@ export type NativePlatformAddressWalletSyncResult = {
 /** Plain shape of `PlatformAddressSyncEvent`. */
 export type NativePlatformAddressSyncEvent = {
   syncUnixSeconds: string;
+  passId: string;
   walletResults: Array<NativePlatformAddressWalletSyncResult>;
 };
 
@@ -132,6 +133,7 @@ export type NativeSyncEvent = {
   errorMessage?: string | null;
   syncUnixSeconds?: string;
   walletCount?: number;
+  passId?: string;
 };
 
 export interface Spec extends TurboModule {
@@ -153,10 +155,18 @@ export interface Spec extends TurboModule {
   stopPlatformAddressSync(managerId: string): Promise<void>;
   isPlatformAddressSyncRunning(managerId: string): Promise<boolean>;
   isPlatformAddressSyncing(managerId: string): Promise<boolean>;
-  syncPlatformAddressNow(managerId: string): Promise<void>;
+  syncPlatformAddressNow(managerId: string): Promise<string>;
   resetPlatformAddressSyncState(managerId: string): Promise<void>;
   lastPlatformAddressSyncUnixSeconds(managerId: string): Promise<string>;
   lastPlatformAddressSyncEvent(managerId: string): Promise<NativePlatformAddressSyncEvent | null>;
+
+  // State transition watch
+  isStateTransitionWatchRunning(managerId: string): Promise<boolean>;
+  isStateTransitionWatchStreaming(managerId: string): Promise<boolean>;
+  // `enabled` is nullable only so native can refuse what is not a boolean,
+  // as it does for required numbers.
+  setStreamPlatformAddresses(managerId: string, enabled: boolean | null): Promise<void>;
+  streamsPlatformAddresses(managerId: string): Promise<boolean>;
 
   // DashPay sync status
   isDashPaySyncRunning(managerId: string): Promise<boolean>;

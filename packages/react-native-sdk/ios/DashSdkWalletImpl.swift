@@ -13,7 +13,9 @@ import SwiftData
 /// The stored-row reads (`storedWallets`, `walletAccounts`, ...) fetch the
 /// SDK's SwiftData models from the manager entry's `modelContainer` in a new
 /// `ModelContext` and copy them out; nothing is ever written to that store.
-/// Results are converted by `DashSdkWalletMarshal`.
+/// Results are converted by `DashSdkWalletMarshal`. The pod compiles the
+/// Swift SDK into this same module, so the SDK's internal members are
+/// visible here; only its public API is read, as a host would.
 @objc(DashSdkWalletImpl)
 public final class DashSdkWalletImpl: NSObject, Sendable {
     @objc public override init() {
@@ -198,24 +200,35 @@ public final class DashSdkWalletImpl: NSObject, Sendable {
             let context = ModelContext(try DashSdkCalls.entry(input.manager).modelContainer)
             let rows = try context.fetch(FetchDescriptor<PersistentTxo>(
                 predicate: #Predicate { $0.walletId == walletBytes }))
-            return rows.map(DashSdkWalletMarshal.storedTxo)
+            return try rows.map(DashSdkWalletMarshal.storedTxo)
         }
     }
 
-    @objc(storedTransactions:txids:resolve:reject:)
+    /// Wallet `walletId`'s view (`WalletTransaction`) of the stored
+    /// transaction of each display-order txid: the `PersistentTransaction`
+    /// row of each txid, reversed to the wire order the rows are keyed by,
+    /// projected by `WalletTransaction.history(for:from:)`. That projection
+    /// leaves out a row the wallet has no part in and gives each txid once,
+    /// in its own order; a txid without a row is left out too.
+    @objc(storedTransactions:walletId:txids:resolve:reject:)
     public func storedTransactions(
-        _ managerId: Any?, txids: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+        _ managerId: Any?, walletId: Any?, txids: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            (manager: try DashSdkArguments.string(managerId, "managerId"),
-             txids: try DashSdkWalletMarshal.hexList(txids, "txids"))
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+            return (
+                manager: ids.manager, wallet: ids.wallet,
+                txids: try DashSdkWalletMarshal.txidList(txids, "txids"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let context = ModelContext(try DashSdkCalls.entry(input.manager).modelContainer)
-            return try input.txids.flatMap { txid -> [[String: Any]] in
+            let rows = try input.txids.flatMap { txid -> [PersistentTransaction] in
                 try context.fetch(FetchDescriptor<PersistentTransaction>(
-                    predicate: #Predicate { $0.txid == txid })).map(DashSdkWalletMarshal.storedTransaction)
+                    predicate: #Predicate { $0.txid == txid }))
             }
+            return WalletTransaction.history(for: input.wallet, from: rows)
+                .map(DashSdkWalletMarshal.storedTransaction)
         }
     }
 
@@ -475,14 +488,18 @@ public final class DashSdkWalletImpl: NSObject, Sendable {
         _ managerId: Any?, publicKeyData: Any?, keyType: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard DashSdkCalls.read(reject, { () throws -> Void in
-            _ = try DashSdkArguments.string(managerId, "managerId")
-            _ = try DashSdkArguments.bytes(try DashSdkArguments.string(publicKeyData, "publicKeyData"), "publicKeyData")
-            _ = try DashSdkArguments.optionalNumber(keyType, "keyType")
-        }) != nil else { return }
+        guard let input = DashSdkCalls.read(reject, {
+            (manager: try DashSdkArguments.string(managerId, "managerId"),
+             publicKeyData: try DashSdkArguments.bytes(
+                try DashSdkArguments.string(publicKeyData, "publicKeyData"), "publicKeyData"),
+             keyType: try DashSdkArguments.optionalNumber(keyType, "keyType").map {
+                try DashSdkWalletMarshal.keyType($0, "keyType")
+             })
+        }) else { return }
         DashSdkCalls.run(resolve, reject) {
-            throw DashSdkCalls.unavailableOnIOS(
-                "probeIdentityKeyRecoverability", "WalletStorage.probeIdentityKeyRecoverability")
+            let entry = try DashSdkCalls.entry(input.manager)
+            return try entry.manager.probeIdentityKeyRecoverability(
+                publicKeyData: input.publicKeyData, keyType: input.keyType)
         }
     }
 
@@ -491,13 +508,17 @@ public final class DashSdkWalletImpl: NSObject, Sendable {
         _ managerId: Any?, walletId: Any?, identityId: Any?, keyId: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard DashSdkCalls.read(reject, { () throws -> Void in
-            _ = try DashSdkCalls.managerAndWallet(managerId, walletId)
-            _ = try DashSdkCalls.id(identityId, "identityId")
-            _ = try DashSdkArguments.number(keyId, "keyId")
-        }) != nil else { return }
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+            return (
+                manager: ids.manager, wallet: ids.wallet,
+                identityId: try DashSdkCalls.id(identityId, "identityId"),
+                keyId: try DashSdkArguments.number(keyId, "keyId"))
+        }) else { return }
         DashSdkCalls.run(resolve, reject) {
-            throw DashSdkCalls.unavailableOnIOS("repairIdentityKey", "PlatformWalletManager.repairIdentityKey")
+            let entry = try DashSdkCalls.entry(input.manager)
+            return try await entry.manager.repairIdentityKey(
+                walletId: input.wallet, identityId: input.identityId, keyId: input.keyId)
         }
     }
 }

@@ -4,7 +4,10 @@ import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.bridge.ReadableType
 import java.nio.ByteBuffer
+import org.dashfoundation.dashsdk.identity.KeyType
+import org.dashfoundation.dashsdk.security.WalletMetadata
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.dashfoundation.dashsdk.wallet.ProviderKeyKind
 
 /**
  * The wallet area's argument readers, beside the shared [Args]: the arrays
@@ -34,15 +37,18 @@ internal object WalletArgs {
         val accountIndex: Int?,
     )
 
-    /** The array argument [name], each element hex of any length. */
-    fun hexList(array: ReadableArray?, name: String): List<ByteArray> {
+    /**
+     * The array argument [name], each element a txid in display order, as
+     * the wire-order bytes the stored rows are keyed by ([Marshal.txid]).
+     */
+    fun txidList(array: ReadableArray?, name: String): List<ByteArray> {
         val elements = Marshal.present(array, name)
         return (0 until elements.size()).map { index ->
             if (elements.getType(index) != ReadableType.String) {
                 throw BridgeException("$name[$index] must be a string")
             }
             val text = elements.getString(index) ?: throw BridgeException("$name[$index] is missing")
-            Marshal.bytes(text, "$name[$index]")
+            Marshal.txid(text, "$name[$index]")
         }
     }
 
@@ -63,10 +69,7 @@ internal object WalletArgs {
                 "bip44" -> ManagedPlatformWallet.AccountType.BIP44
                 "bip32" -> ManagedPlatformWallet.AccountType.BIP32
                 "allSpendable" -> ManagedPlatformWallet.AccountType.ALL_SPENDABLE
-                "coinJoin" -> throw BridgeException(
-                    "args.accountType 'coinJoin' is not available on Android: the Kotlin SDK's " +
-                        "sendToAddresses has no CoinJoin account type",
-                )
+                "coinJoin" -> ManagedPlatformWallet.AccountType.COIN_JOIN
                 else -> throw BridgeException(
                     "args.accountType must be 'bip44', 'bip32', 'coinJoin' or 'allSpendable'",
                 )
@@ -75,43 +78,64 @@ internal object WalletArgs {
         return Send(recipients, accountType, args.optCount("accountIndex"))
     }
 
-    /** `ProviderKeyArgs`, read for its types only: the Kotlin SDK has no provider key call. */
-    fun providerKey(map: ReadableMap?) {
+    /** The arguments of `providerKey`, converted. */
+    class ProviderKey(val kind: ProviderKeyKind, val index: Int, val includePrivate: Boolean)
+
+    /** `ProviderKeyArgs`. */
+    fun providerKey(map: ReadableMap?): ProviderKey {
         val args = Args.of(map, "args")
-        when (args.string("kind")) {
-            "operatorBLS", "platformNodeEdDSA", "votingECDSA", "ownerECDSA" -> Unit
+        val kind = when (args.string("kind")) {
+            "operatorBLS" -> ProviderKeyKind.OPERATOR_BLS
+            "platformNodeEdDSA" -> ProviderKeyKind.PLATFORM_NODE_EDDSA
+            "votingECDSA" -> ProviderKeyKind.VOTING_ECDSA
+            "ownerECDSA" -> ProviderKeyKind.OWNER_ECDSA
             else -> throw BridgeException(
                 "args.kind must be 'operatorBLS', 'platformNodeEdDSA', 'votingECDSA' or 'ownerECDSA'",
             )
         }
-        args.count("index")
-        boolean(Marshal.present(map, "args"), "args", "includePrivate")
+        val index = args.count("index")
+        return ProviderKey(kind, index, boolean(Marshal.present(map, "args"), "args", "includePrivate"))
     }
 
-    /** `DeriveIdentityKeyAtSlotArgs`, read for its types only: the Kotlin SDK has no such derivation. */
-    fun deriveAtSlot(map: ReadableMap?) {
+    /** The arguments of `deriveIdentityKeyAtSlot`, converted. `keyType` `null`: omitted, the SDK's default. */
+    class DeriveAtSlot(
+        val identityIndex: Int,
+        val keyId: Int,
+        val keyType: KeyType?,
+        val expectedPublicKeyData: ByteArray?,
+    )
+
+    /** `DeriveIdentityKeyAtSlotArgs`. */
+    fun deriveAtSlot(map: ReadableMap?): DeriveAtSlot {
         val args = Args.of(map, "args")
-        args.count("identityIndex")
-        args.count("keyId")
-        args.optCount("keyType")
-        args.optBytes("expectedPublicKeyData")
+        val identityIndex = args.count("identityIndex")
+        val keyId = args.count("keyId")
+        val keyType = args.optCount("keyType")?.let { type ->
+            KeyType.entries.firstOrNull { it.ffiValue == type }
+                ?: throw BridgeException("args.keyType is not a key type the Kotlin SDK knows")
+        }
+        return DeriveAtSlot(identityIndex, keyId, keyType, args.optBytes("expectedPublicKeyData"))
     }
 
-    /** `WalletKeychainMetadataInput`, read for its types only: the Kotlin SDK keeps no wallet metadata. */
-    fun keychainMetadata(map: ReadableMap?) {
+    /** `WalletKeychainMetadataInput`, as the Kotlin SDK's [WalletMetadata]. */
+    fun keychainMetadata(map: ReadableMap?): WalletMetadata {
         val args = Args.of(map, "metadata")
         val raw = Marshal.present(map, "metadata")
-        args.optString("name")
-        args.optString("description")
-        args.optNumber("birthHeight")?.let { Marshal.uint(it, "metadata.birthHeight") }
-        if (raw.hasKey("networks") && !raw.isNull("networks")) {
-            val networks = array(raw, "metadata", "networks")
-            for (index in 0 until networks.size()) {
-                if (networks.getType(index) != ReadableType.String) {
+        val name = args.optString("name")
+        val description = args.optString("description")
+        val birthHeight = args.optNumber("birthHeight")?.let { Marshal.uint(it, "metadata.birthHeight").toLong() }
+        val networks = if (raw.hasKey("networks") && !raw.isNull("networks")) {
+            val list = array(raw, "metadata", "networks")
+            List(list.size()) { index ->
+                if (list.getType(index) != ReadableType.String) {
                     throw BridgeException("metadata.networks[$index] must be a string")
                 }
+                list.getString(index) ?: throw BridgeException("metadata.networks[$index] is missing")
             }
+        } else {
+            null
         }
+        return WalletMetadata(name, description, networks, birthHeight)
     }
 
     /** The required boolean field [key] of [map]. */

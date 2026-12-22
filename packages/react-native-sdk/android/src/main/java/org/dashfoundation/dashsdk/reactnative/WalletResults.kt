@@ -1,6 +1,7 @@
 package org.dashfoundation.dashsdk.reactnative
 
 import java.util.Date
+import org.dashfoundation.dashsdk.faucet.TestnetFaucetOutcome
 import org.dashfoundation.dashsdk.persistence.entities.AccountEntity
 import org.dashfoundation.dashsdk.persistence.entities.CoreAddressEntity
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
@@ -8,8 +9,11 @@ import org.dashfoundation.dashsdk.persistence.entities.PublicKeyEntity
 import org.dashfoundation.dashsdk.persistence.entities.TransactionEntity
 import org.dashfoundation.dashsdk.persistence.entities.TxoEntity
 import org.dashfoundation.dashsdk.persistence.entities.WalletEntity
+import org.dashfoundation.dashsdk.security.WalletMetadata
 import org.dashfoundation.dashsdk.wallet.DashPayUnlockStatus
+import org.dashfoundation.dashsdk.wallet.DerivedIdentityKey
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.dashfoundation.dashsdk.wallet.ProviderDerivedKey
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -74,10 +78,14 @@ internal object WalletResults {
         "lastUpdatedMs" to millis(row.lastUpdated),
     )
 
-    /** `StoredTxo` from a `TxoEntity` row. */
+    /**
+     * `StoredTxo` from a `TxoEntity` row. The row stores its txids and its
+     * 36-byte outpoint in wire order; they are written in display order
+     * ([Marshal.displayHex]), as explorers show them.
+     */
     fun storedTxo(row: TxoEntity): Map<String, Any?> = mapOf(
-        "outpoint" to Marshal.hex(row.outpoint),
-        "txid" to row.txid?.let(::hexOrNull),
+        "outPointHex" to Marshal.outPointHex(row.outpoint, "outpoint"),
+        "txid" to Marshal.displayHexOrNull(row.txid),
         "vout" to row.vout,
         "amount" to Marshal.decimal(row.amount),
         "address" to row.address,
@@ -87,18 +95,22 @@ internal object WalletResults {
         "isInstantLocked" to row.isInstantLocked,
         "isLocked" to row.isLocked,
         "isSpent" to row.isSpent,
-        "spendingTxid" to row.spendingTxid?.let(::hexOrNull),
+        "spendingTxid" to Marshal.displayHexOrNull(row.spendingTxid),
         "createdAtMs" to millis(row.createdAt),
         "lastUpdatedMs" to millis(row.lastUpdated),
     )
 
-    /** `StoredTransaction` from a `TransactionEntity` row; `netAmount` is signed. */
+    /**
+     * `StoredTransaction` from a `TransactionEntity` row; `netAmount` is
+     * signed. The txid and block hash are stored in wire order and written
+     * in display order ([Marshal.displayHex]).
+     */
     fun storedTransaction(row: TransactionEntity): Map<String, Any?> = mapOf(
-        "txid" to Marshal.hex(row.txid),
+        "txid" to Marshal.displayHex(row.txid),
         "transactionData" to Marshal.hex(row.transactionData),
         "context" to row.context,
         "blockHeight" to row.blockHeight,
-        "blockHash" to row.blockHash?.let(::hexOrNull),
+        "blockHash" to Marshal.displayHexOrNull(row.blockHash),
         "blockTimestamp" to row.blockTimestamp,
         "blockPosition" to if (row.hasBlockPosition) row.blockPosition else null,
         "direction" to row.direction,
@@ -162,6 +174,42 @@ internal object WalletResults {
     )
 
     /** `WalletUnlockStatus`. */
+    /** `WalletKeychainMetadata` of the Kotlin SDK's [WalletMetadata]. */
+    fun keychainMetadata(metadata: WalletMetadata): Map<String, Any?> = mapOf(
+        "name" to metadata.name,
+        "description" to metadata.walletDescription,
+        "networks" to metadata.networks,
+        "birthHeight" to metadata.birthHeight?.toDouble(),
+    )
+
+    /** `ProviderKey` of a [ProviderDerivedKey]. */
+    fun providerKey(key: ProviderDerivedKey): Map<String, Any?> = mapOf(
+        "index" to key.index.toDouble(),
+        "publicKey" to key.publicKeyHex,
+        "legacyPublicKey" to key.legacyPublicKeyHex,
+        "nodeId" to key.nodeIdHex,
+        "privateKey" to key.privateKeyHex,
+        "address" to key.address,
+        "privateKeyWif" to key.privateKeyWif,
+    )
+
+    /** `TestnetFaucetOutcome`: the fields of its `kind` only, as on iOS. */
+    fun faucetOutcome(outcome: TestnetFaucetOutcome): Map<String, Any?> = when (outcome) {
+        is TestnetFaucetOutcome.Sent -> mapOf("kind" to "sent", "txid" to outcome.txid, "amount" to outcome.amount)
+        is TestnetFaucetOutcome.RateLimited -> mapOf("kind" to "rateLimited", "message" to outcome.message)
+        is TestnetFaucetOutcome.Failed -> mapOf("kind" to "failed", "reason" to outcome.reason)
+    }
+
+    /** `IdentityKeyAtSlot`: the public half of a [DerivedIdentityKey]; its private key is not copied. */
+    fun identityKeyAtSlot(key: DerivedIdentityKey): Map<String, Any?> = mapOf(
+        "keyType" to key.keyType.ffiValue.toDouble(),
+        "identityIndex" to key.identityIndex.toDouble(),
+        "keyIndex" to key.keyIndex.toDouble(),
+        "derivationPath" to key.derivationPath,
+        "publicKeyData" to Marshal.hex(key.publicKeyData),
+        "publicKeyHash" to Marshal.hex(key.publicKeyHash),
+    )
+
     fun unlockStatus(status: DashPayUnlockStatus): Map<String, Any?> = mapOf(
         "pendingAccountBuilds" to status.pendingAccountBuilds,
         "seedMismatch" to status.seedMismatch,

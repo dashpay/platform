@@ -9,7 +9,20 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.persistence.dao.StorageCountsDao
+import org.dashfoundation.dashsdk.queries.finalizedEpochInfos
+import org.dashfoundation.dashsdk.queries.platformStatus
+import org.dashfoundation.dashsdk.queries.protocolVersionInfo
 import org.dashfoundation.dashsdk.services.DataManager
+import org.dashfoundation.dashsdk.wallet.coreWalletState
+import org.dashfoundation.dashsdk.wallet.identityManagerOutOfWalletIds
+import org.dashfoundation.dashsdk.wallet.identityManagerWalletIdentities
+import org.dashfoundation.dashsdk.wallet.identitySyncConfigSnapshot
+import org.dashfoundation.dashsdk.wallet.identityWalletState
+import org.dashfoundation.dashsdk.wallet.instantSendLockTxids
+import org.dashfoundation.dashsdk.wallet.listWalletIdsAtomic
+import org.dashfoundation.dashsdk.wallet.platformAddressProviderState
+import org.dashfoundation.dashsdk.wallet.platformAddressSyncConfigSnapshot
+import org.dashfoundation.dashsdk.wallet.trackedAssetLocksSnapshot
 
 /**
  * The platform area's module, `DashSdkPlatform`: the codegen spec of
@@ -24,13 +37,25 @@ import org.dashfoundation.dashsdk.services.DataManager
  * returns as JSON text resolves as that text, unchanged and unparsed:
  * parsing it into React Native's values would turn 64-bit numbers into
  * doubles.
+ *
+ * Event subscriptions are the module's one state ([PlatformSubscriptions]):
+ * their events go out through the module's own [EventGate].
  */
 class DashSdkPlatformModule(reactContext: ReactApplicationContext) : NativeDashSdkPlatformSpec(reactContext) {
 
     private val calls = ModuleCalls(reactContext)
 
-    /** Cancels the calls in flight, whose promises reject. It starts nothing per manager. */
+    private val events = calls.eventGate { emitOnEvent(it) }
+
+    private val subscriptions = PlatformSubscriptions(events::emit, calls::logFailure)
+
+    /**
+     * Stops events first (see [EventGate]), then cancels every event
+     * subscription, then the calls in flight, whose promises reject.
+     */
     override fun invalidate() {
+        events.close()
+        subscriptions.close()
         calls.close()
         super.invalidate()
     }
@@ -84,10 +109,9 @@ class DashSdkPlatformModule(reactContext: ReactApplicationContext) : NativeDashS
         }
     }
 
-    /** Not available: the Kotlin SDK has no `protocolVersionInfo`. */
+    /** `Sdk.protocolVersionInfo()`. */
     override fun protocolVersionInfo(managerId: String?, promise: Promise) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
-        unavailable("protocolVersionInfo", "protocolVersionInfo")
+        map(PlatformResults.protocolVersionInfo(entry(managerId).sdk.protocolVersionInfo()))
     }
 
     // ── Epochs and blocks ──────────────────────────────────────────────
@@ -112,15 +136,19 @@ class DashSdkPlatformModule(reactContext: ReactApplicationContext) : NativeDashS
         entry(managerId).sdk.system.currentEpoch()
     }
 
-    /** Not available: the Kotlin SDK has no finalized epoch query. The arguments are still read first. */
+    /** `Sdk.finalizedEpochInfos(startEpoch[, count], ascending)`. */
     override fun getFinalizedEpochInfos(managerId: String?, args: ReadableMap?, promise: Promise) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
         val given = Args.of(args, "args")
-        given.optNumber("startEpoch")?.let { Marshal.uint(it, "args.startEpoch") }
-        given.optCount("count")
-        optBoolean(Marshal.present(args, "args"), "ascending", "args")
+        val startEpoch = given.optNumber("startEpoch")?.let { Marshal.uint(it, "args.startEpoch").toLong() }
+        val count = given.optCount("count")
+        val ascending = optBoolean(Marshal.present(args, "args"), "ascending", "args")
             ?: throw BridgeException("args.ascending is missing")
-        unavailable("getFinalizedEpochInfos", "finalized epoch query")
+        val sdk = entry(managerId).sdk
+        if (count == null) {
+            sdk.finalizedEpochInfos(startEpoch = startEpoch, ascending = ascending)
+        } else {
+            sdk.finalizedEpochInfos(startEpoch = startEpoch, count = count, ascending = ascending)
+        }
     }
 
     /** `Sdk.evonodes.proposedEpochBlocksByIds(epoch, idsJson)`, with [ids] written as a JSON array. */
@@ -182,10 +210,9 @@ class DashSdkPlatformModule(reactContext: ReactApplicationContext) : NativeDashS
 
     // ── System ─────────────────────────────────────────────────────────
 
-    /** Not available: the Kotlin SDK has no Platform status query. */
+    /** `Sdk.platformStatus()`, its JSON text. */
     override fun getStatus(managerId: String?, promise: Promise) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
-        unavailable("getStatus", "Platform status query")
+        entry(managerId).sdk.platformStatus()
     }
 
     /** `Sdk.system.totalCreditsInPlatform()`. */
@@ -198,11 +225,11 @@ class DashSdkPlatformModule(reactContext: ReactApplicationContext) : NativeDashS
         entry(managerId).sdk.system.currentQuorumsInfo()
     }
 
-    /** `Sdk.system.prefundedSpecializedBalance(id)`. */
+    /** `Sdk.system.prefundedSpecializedBalance(id)`, its credits as a decimal string. */
     override fun getPrefundedSpecializedBalance(managerId: String?, id: String?, promise: Promise) =
         calls.run(promise) {
             val balanceId = Marshal.present(id, "id")
-            entry(managerId).sdk.system.prefundedSpecializedBalance(balanceId)
+            entry(managerId).sdk.system.prefundedSpecializedBalance(balanceId)?.let(PlatformResults::prefundedBalance)
         }
 
     /** `Sdk.blocks.getRecentStateTransitionStatus(transitionHash)`. */
@@ -269,10 +296,10 @@ class DashSdkPlatformModule(reactContext: ReactApplicationContext) : NativeDashS
 
     // ── Local data ─────────────────────────────────────────────────────
 
-    /** Not available: the Kotlin SDK has no `getDataStatistics`. */
+    /** `DataManager(database, walletStorage).getDataStatistics()`. */
     override fun getDataStatistics(managerId: String?, promise: Promise) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
-        unavailable("getDataStatistics", "getDataStatistics")
+        val entry = entry(managerId)
+        map(PlatformResults.dataStatistics(DataManager(entry.database, entry.walletStorage).getDataStatistics()))
     }
 
     /** `DataManager(database, walletStorage).count(category)`, its current value. */
@@ -361,77 +388,108 @@ class DashSdkPlatformModule(reactContext: ReactApplicationContext) : NativeDashS
             array(wallet(managerId, walletId).inMemoryIdentityStates().map(PlatformResults::identityState))
         }
 
-    /** Not available: the Kotlin SDK has no `listWalletIdsAtomic`. */
+    /** `PlatformWalletManager.listWalletIdsAtomic()`. */
     override fun listWalletIdsAtomic(managerId: String?, promise: Promise) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
-        unavailable("listWalletIdsAtomic", "listWalletIdsAtomic")
+        array(manager(managerId).listWalletIdsAtomic().map(Marshal::hex))
     }
 
-    /** Not available: the Kotlin SDK has no `platformAddressSyncConfigSnapshot`. */
+    /** `PlatformWalletManager.platformAddressSyncConfigSnapshot()`. */
     override fun platformAddressSyncConfigSnapshot(managerId: String?, promise: Promise) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
-        unavailable("platformAddressSyncConfigSnapshot", "platformAddressSyncConfigSnapshot")
+        map(PlatformResults.platformAddressSyncConfig(manager(managerId).platformAddressSyncConfigSnapshot()))
     }
 
-    /** Not available: the Kotlin SDK has no `identitySyncConfigSnapshot`. */
+    /** `PlatformWalletManager.identitySyncConfigSnapshot()`. */
     override fun identitySyncConfigSnapshot(managerId: String?, promise: Promise) = calls.run(promise) {
-        Marshal.present(managerId, "managerId")
-        unavailable("identitySyncConfigSnapshot", "identitySyncConfigSnapshot")
+        map(PlatformResults.identitySyncConfig(manager(managerId).identitySyncConfigSnapshot()))
     }
 
-    /** The arguments of a per-wallet snapshot the Kotlin SDK lacks, read before the refusal. */
-    private fun ModuleCalls.readWalletArguments(managerId: String?, walletId: String?) {
-        Marshal.present(managerId, "managerId")
-        walletIdBytes(walletId)
-    }
-
-    /** Not available: the Kotlin SDK has no `coreWalletState`. */
+    /** `PlatformWalletManager.coreWalletState(walletId)`; `null` when the manager does not hold the wallet. */
     override fun coreWalletState(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
-        readWalletArguments(managerId, walletId)
-        unavailable("coreWalletState", "coreWalletState")
+        val manager = manager(managerId)
+        manager.coreWalletState(walletIdBytes(walletId))?.let { map(PlatformResults.coreWalletState(it)) }
     }
 
-    /** Not available: the Kotlin SDK has no `identityWalletState`. */
+    /** `PlatformWalletManager.identityWalletState(walletId)`; `null` when the manager does not hold the wallet. */
     override fun identityWalletState(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
-        readWalletArguments(managerId, walletId)
-        unavailable("identityWalletState", "identityWalletState")
+        val manager = manager(managerId)
+        manager.identityWalletState(walletIdBytes(walletId))?.let { map(PlatformResults.identityWalletState(it)) }
     }
 
-    /** Not available: the Kotlin SDK has no `platformAddressProviderState`. */
+    /** `PlatformWalletManager.platformAddressProviderState(walletId)`; `null` when the manager does not hold the wallet. */
     override fun platformAddressProviderState(managerId: String?, walletId: String?, promise: Promise) =
         calls.run(promise) {
-            readWalletArguments(managerId, walletId)
-            unavailable("platformAddressProviderState", "platformAddressProviderState")
+            val manager = manager(managerId)
+            manager.platformAddressProviderState(walletIdBytes(walletId))
+                ?.let { map(PlatformResults.platformAddressProviderState(it)) }
         }
 
-    /** Not available: the Kotlin SDK has no in-memory `trackedAssetLocks` snapshot. */
+    /** `PlatformWalletManager.trackedAssetLocksSnapshot(walletId)`: every tracked lock in memory. */
     override fun trackedAssetLocksInMemory(managerId: String?, walletId: String?, promise: Promise) =
         calls.run(promise) {
-            readWalletArguments(managerId, walletId)
-            unavailable("trackedAssetLocksInMemory", "in-memory trackedAssetLocks snapshot")
+            val manager = manager(managerId)
+            array(manager.trackedAssetLocksSnapshot(walletIdBytes(walletId)).map { map(PlatformResults.trackedAssetLock(it)) })
         }
 
-    /** Not available: the Kotlin SDK has no `instantSendLockTxids`. */
+    /** `PlatformWalletManager.instantSendLockTxids(walletId)`, each wire-order txid in display order. */
     override fun instantSendLockTxids(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
-        readWalletArguments(managerId, walletId)
-        unavailable("instantSendLockTxids", "instantSendLockTxids")
+        val manager = manager(managerId)
+        array(manager.instantSendLockTxids(walletIdBytes(walletId)).map(Marshal::displayHex))
     }
 
-    /** Not available: the Kotlin SDK has no `identityManagerOutOfWalletIds`. */
+    /** `PlatformWalletManager.identityManagerOutOfWalletIds(walletId)`. */
     override fun identityManagerOutOfWalletIds(managerId: String?, walletId: String?, promise: Promise) =
         calls.run(promise) {
-            readWalletArguments(managerId, walletId)
-            unavailable("identityManagerOutOfWalletIds", "identityManagerOutOfWalletIds")
+            val manager = manager(managerId)
+            array(manager.identityManagerOutOfWalletIds(walletIdBytes(walletId)).map(Marshal::hex))
         }
 
-    /** Not available: the Kotlin SDK has no `identityManagerWalletIdentities`. */
+    /** `PlatformWalletManager.identityManagerWalletIdentities(walletId)`. */
     override fun identityManagerWalletIdentities(managerId: String?, walletId: String?, promise: Promise) =
         calls.run(promise) {
-            readWalletArguments(managerId, walletId)
-            unavailable("identityManagerWalletIdentities", "identityManagerWalletIdentities")
+            val manager = manager(managerId)
+            array(
+                manager.identityManagerWalletIdentities(walletIdBytes(walletId))
+                    .map { map(PlatformResults.walletIdentityRow(it)) },
+            )
         }
 
     companion object {
         const val NAME = NativeDashSdkPlatformSpec.NAME
+    }
+
+    // ── Event subscriptions ────────────────────────────────────────────
+
+    /**
+     * `Sdk.subscribeToEvents(filters, fromBlockHeight, config)` on the
+     * manager's SDK, collected by [PlatformSubscriptions]: resolves the first
+     * resume height once it is open.
+     */
+    override fun subscribeToEvents(
+        managerId: String?,
+        subscriptionId: String?,
+        filters: ReadableArray?,
+        options: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        Marshal.present(managerId, "managerId")
+        val id = Marshal.present(subscriptionId, "subscriptionId")
+        val request = SubscriptionArgs.request(filters, options)
+        val entry = entry(managerId)
+        subscriptions.open(
+            id = id,
+            managerId = entry.id,
+            onManagerClose = entry::onClose,
+            subscription = entry.sdk.subscribeToEvents(request.filters, request.fromBlockHeight, request.config).asSource(),
+        )
+    }
+
+    /** JavaScript took the subscription's last event. No promise: an id that names none is ignored. */
+    override fun acknowledgeSubscriptionEvent(subscriptionId: String?) {
+        subscriptionId?.let(subscriptions::acknowledge)
+    }
+
+    /** `EventSubscription.cancel()`: `remove()` in JavaScript. Ignored for an id that names none. */
+    override fun cancelSubscription(subscriptionId: String?) {
+        subscriptionId?.let { subscriptions.cancel(it, PlatformSubscriptions.REMOVED) }
     }
 }

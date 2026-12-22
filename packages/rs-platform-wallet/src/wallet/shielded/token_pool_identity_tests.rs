@@ -683,6 +683,7 @@ fn batch_holding(
 ) -> crate::wallet::identity::network::PendingBatch {
     use crate::wallet::identity::network::{PendingBatch, PendingBatchAttempt, ReservedNonces};
     PendingBatch {
+        protocol_version: None,
         intent_id: [0xB7; 32],
         wallet_id: WALLET,
         identity_id: Identifier::from(IDENTITY),

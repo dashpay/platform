@@ -23,6 +23,7 @@ use dpp::dashcore::key::rand::rngs::StdRng;
 use dpp::dashcore::key::rand::{Rng, SeedableRng};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
+use dpp::data_contract::document_type::methods::{DocumentTypeBasicMethods, DocumentTypeV0Methods};
 use dpp::data_contract::document_type::{DocumentType, DocumentTypeRef, LookupHashKey};
 use dpp::document::{DocumentV0, DocumentV0Getters};
 use dpp::fee::Credits;
@@ -255,6 +256,8 @@ struct DpnsRegistrationDocuments {
     normalized_label: String,
     /// The security level the key signing both documents must meet under `dpns_contract`.
     signing_requirement: SecurityLevel,
+    /// Whether the domain falls under a contested index of `dpns_contract`'s `domain`.
+    joins_contest: bool,
 }
 
 /// How many DPNS contract responses a registration reads for one proved at the protocol
@@ -338,6 +341,20 @@ impl DpnsNameRegistration {
     /// contract bounds must cover.
     pub fn dpns_contract_id(&self) -> Identifier {
         self.documents.dpns_contract.id()
+    }
+
+    /// Whether the domain joins a masternode vote contest, judged by the contested index of
+    /// the DPNS contract the documents are built against. A registration that joins one makes
+    /// the identity a contender: nobody owns the name until the contest ends, and then only
+    /// the identity it is awarded to.
+    pub fn joins_contest(&self) -> bool {
+        self.documents.joins_contest
+    }
+
+    /// The homograph-safe label the domain registers, e.g. `b0b` for `Bob`: the label a contest
+    /// of the name is known by.
+    pub fn normalized_label(&self) -> &str {
+        &self.documents.normalized_label
     }
 }
 
@@ -538,6 +555,15 @@ impl Sdk {
         let signing_requirement =
             registration_signing_requirement(preorder_document_type, domain_document_type);
 
+        // Judged on the properties the platform stores, with every `generatedFrom` one
+        // generated from its params, as the create's contest fund is
+        let mut stored_domain_properties = domain_document.properties().clone();
+        domain_document_type
+            .regenerate_generated_properties(&mut stored_domain_properties, self.version())?;
+        let joins_contest = domain_document_type
+            .contested_vote_poll_for_document_properties(&stored_domain_properties, self.version())?
+            .is_some();
+
         Ok(DpnsRegistrationDocuments {
             preorder_document_type: preorder_document_type.to_owned_document_type(),
             dpns_contract: dpns_contract.clone(),
@@ -546,6 +572,7 @@ impl Sdk {
             domain_document,
             normalized_label,
             signing_requirement,
+            joins_contest,
         })
     }
 
@@ -650,6 +677,7 @@ impl Sdk {
                     domain_document,
                     normalized_label,
                     signing_requirement: _,
+                    joins_contest: _,
                 },
         } = registration;
 
@@ -1225,6 +1253,43 @@ mod tests {
             "the key is checked against the contract the documents are built against"
         );
         assert_eq!(registration.dpns_contract_id(), stored.id());
+    }
+
+    /// A name under the DPNS contract's contested index joins a contest, known by its
+    /// normalized label; one outside it does not. The DPNS contract also carries the
+    /// `generatedFrom` of `normalizedLabel`, so the judgement is made on the label the
+    /// platform stores.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_report_whether_a_prepared_registration_joins_a_contest() {
+        let mut sdk = SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .expect("the mock SDK builds");
+        let stored = dpns_v3();
+        sdk.mock()
+            .expect_fetch(stored.id(), Some(stored.clone()))
+            .await
+            .expect("the DPNS fetch is expected");
+        let identity_id = Identifier::new([1u8; 32]);
+
+        for (label, normalized, joins_contest) in [
+            ("Bob", "b0b", true),
+            ("Alice-1", "a11ce-1", true),
+            ("Bob7", "b0b7", false),
+            (
+                "a-very-long-name-of-twenty",
+                "a-very-10ng-name-0f-twenty",
+                false,
+            ),
+        ] {
+            let registration = sdk
+                .prepare_dpns_name_registration(label, identity_id)
+                .await
+                .expect("the registration is prepared");
+            assert_eq!(registration.joins_contest(), joins_contest, "{label}");
+            assert_eq!(registration.normalized_label(), normalized, "{label}");
+        }
     }
 
     #[cfg(feature = "mocks")]

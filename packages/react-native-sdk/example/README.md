@@ -37,9 +37,9 @@ of screens. The screens so far, by tab:
   Top up from Core (`fundPlatformAddressesFromAssetLock`,
   `fundPlatformAddressesFromAssetLockToDestinations`), Asset-lock top-ups
   (`walletAssetLocks`, each resumable lock opening Resume top-up with the two
-  `resumeFundPlatformAddresses…` calls), Post-quantum addresses (iOS only,
-  the seven `postQuantum…` calls; open the manager with
-  `iosStoresPostQuantumAddresses: true`). Run the Sync tab's Platform address
+  `resumeFundPlatformAddresses…` calls), Post-quantum addresses (the
+  seven `postQuantum…` calls; open the manager with
+  `storesPostQuantumAddresses: true`). Run the Sync tab's Platform address
   sync before reading balances, and start SPV before a top-up.
 - **Settings > Platform queries** (`addresses`): Address info
   (`platformAddressStorageBytes`, `getAddressInfo`, `getAddressInfos`,
@@ -138,7 +138,9 @@ as `undefined`. A choice of `omitted` leaves that option out.
 
 A JSON field (`sendShieldedTip`'s `expectedRecipient`) is passed as
 `JSON.parse(text)` when the text parses and as the text itself when it does
-not, so the module's refusal of a wrong value is what shows. A list of numbers
+not, so the module's refusal of a wrong value is what shows. Left empty it is
+left out, and as `expectedRecipient` is required on both platforms, the
+module refuses the call (`args.expectedRecipient is required`). A list of numbers
 (`bindShielded`'s `accounts`) is a JSON field when it starts with `[`, so
 `["a"]` reaches the module, and otherwise numbers separated by commas: `0, 1`
 is `[0, 1]`. `sendShieldedTip`'s `source` is `{ kind: 'account', account }`
@@ -148,10 +150,18 @@ session's `identityId`.
 **Mnemonics.** Use disposable test mnemonics only, never one that holds real
 funds: this is a development app, and the phrase crosses the JavaScript
 bridge as plain text. The `createWallet` and `unlockWalletWithMnemonic` fields
-mask it (single line, `secureTextEntry`, no autofill) and are cleared once the
-call succeeds; a failed call keeps it, to try again. `generateMnemonic` fills
-`createWallet`'s field with the phrase it returns, and masks its own output
-until `reveal` is pressed.
+mask it (single line, no autofill) and are cleared once the call succeeds; a
+failed call keeps it, to try again. `generateMnemonic` fills `createWallet`'s
+field with the phrase it returns, and masks its own output until `reveal` is
+pressed. On Android a masked field is a password field (`secureTextEntry`).
+On iOS the app masks it instead: the native field holds only bullets, whether
+the text was typed or filled in by the app, and its accessibility value is
+those bullets. iOS takes a secure field for a password, opens its strong
+password sheet on focus, and once that sheet is dismissed can show the field's
+text in clear (`src/masking.ts`). Unlike a secure field, an iOS masked field
+does not keep third-party keyboards out: such a keyboard receives what is
+typed. Type secrets with the system keyboard, and use disposable test
+mnemonics and keys only.
 
 `createWallet`'s `mnemonicStorage` choice is left out, `stored` or
 `hostHeld`. A `hostHeld` wallet has no stored mnemonic: after the app is
@@ -166,8 +176,8 @@ manager until it is edited. The rescan buttons of `rescanSpvFilters` fill
 its `fromHeight` with a height counted back from the SPV progress shown, as
 SwiftExampleApp does. The files folder is the iOS Documents
 directory or Android's `Context.getFilesDir()`, passed by the native side at
-launch as the root component's `filesDirectory` prop
-(`ios/DashSdkExample/AppDelegate.swift`, `MainActivity.kt`).
+launch as the root component's `filesDirectory` prop (the `SceneDelegate` in
+`ios/DashSdkExample/AppDelegate.swift`, `MainActivity.kt`).
 
 **Output.** Each call shows the JSON of its last result:
 
@@ -237,6 +247,17 @@ Every element a test drives has a stable `testID`, the same on iOS
 `<call>` is the package's function name, such as `openManager`. Each call on
 a screen is an `Action` (`src/components/Action.tsx`), which gives it these
 testIDs.
+
+On iOS a testID is an accessibility identifier only on an accessibility
+element, and a `Text` is not one: React Native gives the accessibility tree
+its own element for the text, without the identifier. A text a test reads is
+therefore an `IdText` and a list row or other leaf view an `IdView`
+(`src/components/identified.tsx`): on iOS the testID goes on an accessible
+view whose label is the text, on Android nothing changes.
+`__tests__/IdentifiedElements.test.tsx` fails when a screen renders a `Text`
+with a testID. iOS shows no element inside another, so a testID inside a
+button or a list row is part of that row's label there, and a screen, section
+or list is no element of its own: read its rows.
 
 ## Requirements
 
@@ -311,6 +332,16 @@ xcodebuild -workspace DashSdkExample.xcworkspace -scheme DashSdkExample \
   -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' ARCHS=arm64 build
 ```
 
+The app adopts the UIScene lifecycle, without which UIKit stops an app built
+with the iOS 27 SDK or later at launch. `Info.plist` names the
+`SceneDelegate` of `ios/DashSdkExample/AppDelegate.swift`, which makes the
+window from the scene and starts React Native in it, with the
+`filesDirectory` prop and, as launch options, the URL or user activity the
+app was opened with. A host app does the same: see the package's README,
+[iOS: adopt the UIScene lifecycle](../README.md#ios-adopt-the-uiscene-lifecycle).
+`__tests__/iosSceneLifecycle.test.js` checks the manifest and the scene
+delegate without Xcode.
+
 ## Android
 
 The package's Android library depends on `org.dashj:dash-sdk-android`, which
@@ -356,6 +387,15 @@ cd ../react-native-sdk/example/android
 to try the other policy, uninstall the app first. With `authGated`, signing
 needs a device unlock or authentication within the last 30 seconds, and the
 module never shows a prompt.
+
+## QA test plan
+
+[`TEST_PLAN.md`](TEST_PLAN.md) is the app's QA test plan: one row per flow,
+with a status for iOS and one for Android, the screen and buttons to press,
+the fixtures a row needs and what counts as a pass. Its rows follow the
+Kotlin and Swift example apps' plans, so a result here can be set beside the
+native app's result for the same row. When a screen, a call or a platform's
+support changes, change its row in the same pull request.
 
 ## Checks
 

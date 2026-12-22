@@ -12,7 +12,7 @@ use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::prelude::Identifier;
 use dpp::serialization::PlatformDeserializableUntrusted;
-use dpp::state_transition::split_form::{split_signed_part, RawStateTransition};
+use dpp::state_transition::split_form::{slot_message, split_signed_part, RawStateTransition};
 use dpp::state_transition::StateTransition;
 use dpp::version::mocks::v8_test::TEST_PLATFORM_V8;
 use dpp::voting::vote_choices::resource_vote_choice::ResourceVoteChoice;
@@ -65,7 +65,10 @@ async fn should_evict_a_vote_when_the_masternode_list_disables_its_key_without_a
     .unwrap();
     vote.set_signature(
         signer
-            .sign(&key, &split_signed_part(&vote, version).unwrap())
+            .sign(
+                &key,
+                &slot_message(&split_signed_part(&vote, version).unwrap(), 0).unwrap(),
+            )
             .await
             .unwrap(),
     );

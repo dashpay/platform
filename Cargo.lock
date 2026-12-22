@@ -5710,6 +5710,7 @@ dependencies = [
  "grovedb-commitment-tree",
  "hex",
  "image",
+ "integer-encoding",
  "key-wallet",
  "key-wallet-manager",
  "log",
@@ -5734,6 +5735,18 @@ dependencies = [
  "tracing-subscriber",
  "zeroize",
  "zip32",
+]
+
+[[package]]
+name = "platform-wallet-admission-tests"
+version = "5.1.1"
+dependencies = [
+ "dpp",
+ "drive-abci",
+ "platform-wallet",
+ "simple-signer",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -6891,6 +6904,7 @@ dependencies = [
  "serde",
  "serde_json",
  "simple-signer",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-metrics",
@@ -9267,6 +9281,7 @@ dependencies = [
  "js-sys",
  "once_cell",
  "platform-value",
+ "platform-version",
  "rand 0.8.8",
  "rs-dapi-client",
  "rs-sdk-trusted-context-provider",

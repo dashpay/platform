@@ -31,6 +31,7 @@ import type {
   ManagerId,
   Network,
   ShieldedAddress,
+  Txid,
   UInt64String,
   WalletId,
 } from './types';
@@ -187,8 +188,8 @@ export interface ShieldedFundFromAssetLockArgs {
 /** Arguments of {@link shieldedResumeFundFromAssetLock}. */
 export interface ShieldedResumeFundFromAssetLockArgs {
   walletId: WalletId;
-  /** The lock's 32-byte txid in wire (little-endian) order. */
-  txid: Hex;
+  /** The lock's txid in display order (see {@link Txid}): the txid part of its {@link ShieldedAssetLock.outPoint}. */
+  txid: Txid;
   vout: number;
   recipient: ShieldedAddress;
   surplusOutput?: Hex;
@@ -263,8 +264,11 @@ export type WalletDrainState = 'notSent' | 'pending' | 'completed';
 
 /** The asset lock of a wallet drain. */
 export interface WalletDrainOutpoint {
-  /** 32-byte txid in wire order, the order {@link shieldedResumeFundFromAssetLock} takes. */
-  txid: Hex;
+  /**
+   * The lock's txid in display order (see {@link Txid}): the txid part of
+   * its {@link ShieldedAssetLock.outPoint}, as {@link shieldedResumeFundFromAssetLock} takes it.
+   */
+  txid: Txid;
   vout: number;
 }
 
@@ -448,12 +452,12 @@ export interface ShieldedTokenMintToPoolFromIdentityArgs {
  * The events of `DashSdkShielded`, delivered to `addListener` with the other
  * modules' events.
  *
- * - `shieldedAssetLockBuilt` (iOS only): {@link shieldedFundFromAssetLock}
- *   built its asset lock, before the lock was stored or broadcast. `txid` is
- *   in wire order, the order {@link shieldedResumeFundFromAssetLock} takes;
- *   `outPoint` is the stored row's key ({@link ShieldedAssetLock}). Swift
- *   `onAssetLockBuilt`; the Kotlin SDK's call reports no such step, so
- *   Android never sends it.
+ * - `shieldedAssetLockBuilt`: {@link shieldedFundFromAssetLock} built its
+ *   asset lock, before the lock was stored or broadcast. `txid` is in
+ *   display order (see {@link Txid}), the order
+ *   {@link shieldedResumeFundFromAssetLock} takes; `outPoint` is the stored
+ *   row's key ({@link ShieldedAssetLock}), `<txid>:<vout>`. Both SDKs
+ *   report it (Swift and Kotlin `onAssetLockBuilt`).
  * - `shieldedSeedProgress`: {@link seedShieldedPoolNotes} is about to run,
  *   or has run, batch `batchIndex`. Both SDKs report it before and after
  *   each batch (Swift `progress`, Kotlin `onProgress`).
@@ -466,7 +470,7 @@ export type ShieldedEvent =
       managerId: ManagerId;
       walletId: WalletId;
       operationId: string | null;
-      txid: Hex;
+      txid: Txid;
       vout: number;
       outPoint: string;
     }
@@ -639,13 +643,12 @@ export function abandonShieldedIdentityDebit(
  *
  * A failure after the lock was built leaves it stored: list it with
  * {@link shieldedAssetLocks} and finish it with
- * {@link shieldedResumeFundFromAssetLock}. On iOS a `shieldedAssetLockBuilt`
- * event names the lock as soon as it is built.
+ * {@link shieldedResumeFundFromAssetLock}. A `shieldedAssetLockBuilt` event
+ * names the lock as soon as it is built.
  *
  * iOS: `shieldedFundFromAssetLock(walletId:fundingAccountIndex:amountDuffs:recipients:surplusOutput:onAssetLockBuilt:)`,
  * one recipient with no explicit credits.
- * Android: `shieldedFundFromAssetLock(walletId, recipientRaw43, amountDuffs, fundingAccountIndex, surplusOutput)`;
- * it reports no built lock.
+ * Android: `shieldedFundFromAssetLock(walletId, recipientRaw43, amountDuffs, fundingAccountIndex, surplusOutput, onAssetLockBuilt)`.
  */
 export function shieldedFundFromAssetLock(managerId: ManagerId, args: ShieldedFundFromAssetLockArgs): Promise<void> {
   return call(() => NativeDashSdkShielded.shieldedFundFromAssetLock(managerId, args));
@@ -922,11 +925,11 @@ export function shieldedTokenPurchaseFromPool(
 }
 
 /**
- * iOS only: {@link shieldedTokenTransfer} with the fee paid by `identityId`
- * in credits instead of from the credit pool; the identity signs. Reads the
- * stored mnemonic for the note spend.
+ * {@link shieldedTokenTransfer} with the fee paid by `identityId` in credits
+ * instead of from the credit pool; the identity signs. Reads the stored
+ * mnemonic for the note spend.
  * iOS: `shieldedTokenTransferFromIdentity(walletId:resolver:account:identityId:dataContractId:tokenContractPosition:recipientRaw43:amount:identitySigner:)`.
- * Android: not available, the Kotlin SDK has no `shieldedTokenTransferFromIdentity`.
+ * Android: `shieldedTokenTransferFromIdentity(walletId, identityId, contractId, tokenPosition, recipientRaw43, amount, account)`.
  */
 export function shieldedTokenTransferFromIdentity(
   managerId: ManagerId,
@@ -936,10 +939,10 @@ export function shieldedTokenTransferFromIdentity(
 }
 
 /**
- * iOS only: {@link shieldedTokenUnshield} with the fee paid by `identityId`
- * in credits; the identity signs.
+ * {@link shieldedTokenUnshield} with the fee paid by `identityId` in
+ * credits; the identity signs.
  * iOS: `shieldedTokenUnshieldFromIdentity(walletId:resolver:account:identityId:dataContractId:tokenContractPosition:recipientIdentityId:amount:identitySigner:)`.
- * Android: not available, the Kotlin SDK has no `shieldedTokenUnshieldFromIdentity`.
+ * Android: `shieldedTokenUnshieldFromIdentity(walletId, identityId, contractId, tokenPosition, recipientIdentityId, amount, account)`.
  */
 export function shieldedTokenUnshieldFromIdentity(
   managerId: ManagerId,
@@ -949,10 +952,10 @@ export function shieldedTokenUnshieldFromIdentity(
 }
 
 /**
- * iOS only: burns tokens from the wallet's notes in the token's shielded
- * pool; `identityId` signs and pays the fee in credits.
+ * Burns tokens from the wallet's notes in the token's shielded pool;
+ * `identityId` signs and pays the fee in credits.
  * iOS: `shieldedTokenBurnFromPoolFromIdentity(walletId:resolver:account:identityId:dataContractId:tokenContractPosition:amount:identitySigner:)`.
- * Android: not available, the Kotlin SDK has no `shieldedTokenBurnFromPoolFromIdentity`.
+ * Android: `shieldedTokenBurnFromPoolFromIdentity(walletId, identityId, contractId, tokenPosition, amount, account)`.
  */
 export function shieldedTokenBurnFromPoolFromIdentity(
   managerId: ManagerId,
@@ -962,13 +965,13 @@ export function shieldedTokenBurnFromPoolFromIdentity(
 }
 
 /**
- * iOS only: moves `amount` of an identity's token balance into the token's
- * shielded pool, as one note to `shieldedAccount`'s default address, and
+ * Moves `amount` of an identity's token balance into the token's shielded
+ * pool, as one note to `shieldedAccount`'s default address, and
  * returns the identity's token balance the result proof shows. The identity
  * signs and pays the fee. On a `maybeSent` rejection wait for a shielded
  * sync before calling again.
  * iOS: `shieldedTokenShieldFromIdentity(walletId:shieldedAccount:identityId:dataContractId:tokenContractPosition:amount:identitySigner:)`.
- * Android: not available, the Kotlin SDK has no `shieldedTokenShieldFromIdentity`.
+ * Android: `shieldedTokenShieldFromIdentity(walletId, identityId, contractId, tokenPosition, amount, shieldedAccount)`.
  */
 export function shieldedTokenShieldFromIdentity(
   managerId: ManagerId,
@@ -978,11 +981,11 @@ export function shieldedTokenShieldFromIdentity(
 }
 
 /**
- * iOS only: buys tokens with an identity's credits and has them minted into
- * the token's shielded pool as a note to `shieldedAccount`'s default
- * address; the identity signs.
+ * Buys tokens with an identity's credits and has them minted into the
+ * token's shielded pool as a note to `shieldedAccount`'s default address;
+ * the identity signs.
  * iOS: `shieldedTokenPurchaseToPoolFromIdentity(walletId:shieldedAccount:identityId:dataContractId:tokenContractPosition:tokenCount:totalAgreedPrice:identitySigner:)`.
- * Android: not available, the Kotlin SDK has no `shieldedTokenPurchaseToPoolFromIdentity`.
+ * Android: `shieldedTokenPurchaseToPoolFromIdentity(walletId, identityId, contractId, tokenPosition, tokenCount, totalAgreedPrice, shieldedAccount)`.
  */
 export function shieldedTokenPurchaseToPoolFromIdentity(
   managerId: ManagerId,
@@ -992,11 +995,11 @@ export function shieldedTokenPurchaseToPoolFromIdentity(
 }
 
 /**
- * iOS only: mints new tokens straight into the token's shielded pool, as a
- * note to `shieldedAccount`'s default address; `identityId` must be allowed
- * to mint into the pool by itself, signs and pays the fee.
+ * Mints new tokens straight into the token's shielded pool, as a note to
+ * `shieldedAccount`'s default address; `identityId` must be allowed to mint
+ * into the pool by itself, signs and pays the fee.
  * iOS: `shieldedTokenMintToPoolFromIdentity(walletId:shieldedAccount:identityId:dataContractId:tokenContractPosition:amount:publicNote:identitySigner:)`.
- * Android: not available, the Kotlin SDK has no `shieldedTokenMintToPoolFromIdentity`.
+ * Android: `shieldedTokenMintToPoolFromIdentity(walletId, identityId, contractId, tokenPosition, amount, publicNote, shieldedAccount)`.
  */
 export function shieldedTokenMintToPoolFromIdentity(
   managerId: ManagerId,

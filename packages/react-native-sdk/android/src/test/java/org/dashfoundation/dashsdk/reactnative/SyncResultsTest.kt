@@ -2,6 +2,11 @@ package org.dashfoundation.dashsdk.reactnative
 
 import com.facebook.react.bridge.JavaOnlyArray
 import com.facebook.react.bridge.JavaOnlyMap
+import org.dashfoundation.dashsdk.wallet.MasternodeSource
+import org.dashfoundation.dashsdk.wallet.MasternodeWithdrawalKeys
+import org.dashfoundation.dashsdk.wallet.MasternodeWithdrawalSigningKey
+import org.dashfoundation.dashsdk.wallet.PlatformAddressSyncPass
+import org.dashfoundation.dashsdk.wallet.PlatformMasternode
 import org.dashfoundation.dashsdk.wallet.SpvSubProgress
 import org.dashfoundation.dashsdk.wallet.SpvSyncProgressData
 import org.dashfoundation.dashsdk.wallet.SpvSyncState
@@ -132,6 +137,7 @@ class SyncResultsTest {
             newSyncTimestamp = 1_765_999_990,
             lastKnownRecentBlock = 248,
             errorMessage = "timeout",
+            passId = 9,
         )
 
         assertEquals(
@@ -147,6 +153,7 @@ class SyncResultsTest {
                 "newSyncTimestamp" to "1765999990",
                 "lastKnownRecentBlock" to "248",
                 "errorMessage" to "timeout",
+                "passId" to "9",
             ),
             SyncEvents.syncEvent(managerId, result),
         )
@@ -154,11 +161,18 @@ class SyncResultsTest {
             mapOf(
                 "type" to "platformAddressSyncCompleted",
                 "managerId" to managerId,
+                "passId" to "9",
                 "syncUnixSeconds" to "1766000000",
                 "walletCount" to 2.0,
             ),
-            SyncEvents.syncEvent(managerId, WalletSyncEvent.PlatformAddressPassCompleted(1_766_000_000, 2)),
+            SyncEvents.syncEvent(managerId, WalletSyncEvent.PlatformAddressPassCompleted(1_766_000_000, 2, 9)),
         )
+        // The last pass carries the id once, and its wallet results without it.
+        val pass = SyncResults.platformAddressSyncEvent(PlatformAddressSyncPass(1_766_000_000, 9, listOf(result)))
+        assertEquals("9", pass["passId"])
+        assertEquals("1766000000", pass["syncUnixSeconds"])
+        assertEquals(listOf(SyncResults.walletSyncResult(result)), pass["walletResults"])
+        assertTrue("passId" !in SyncResults.walletSyncResult(result))
         // The shielded events go out from `DashSdk`, the rest from nobody.
         assertNull(SyncEvents.syncEvent(managerId, WalletSyncEvent.ShieldedPassCompleted(1, 1)))
         assertNull(SyncEvents.syncEvent(managerId, WalletSyncEvent.Generic("debug")))
@@ -223,16 +237,88 @@ class SyncResultsTest {
 
     @Test
     fun `should accept only the two signing key names`() {
-        assertEquals("owner", SyncArgs.signingKey("owner", "args.signingKey"))
-        assertEquals("transfer", SyncArgs.signingKey("transfer", "args.signingKey"))
+        assertEquals(MasternodeWithdrawalSigningKey.OWNER, SyncArgs.signingKey("owner", "args.signingKey"))
+        assertEquals(MasternodeWithdrawalSigningKey.TRANSFER, SyncArgs.signingKey("transfer", "args.signingKey"))
         assertRefused("args.signingKey must be 'owner' or 'transfer'") { SyncArgs.signingKey("voting", "args.signingKey") }
+        assertEquals("owner", SyncResults.signingKeyName(MasternodeWithdrawalSigningKey.OWNER))
+        assertEquals("transfer", SyncResults.signingKeyName(MasternodeWithdrawalSigningKey.TRANSFER))
     }
 
     @Test
-    fun `should name the missing Kotlin SDK call of each call only iOS has`() {
+    fun `should convert a masternode field for field with the iOS names`() {
+        val node = PlatformMasternode(
+            proTxHash = ByteArray(32) { 0x12 },
+            hasRegistration = true,
+            registrationHeight = 4_294_967_295,
+            orderIndex = 1,
+            typeIndex = 2,
+            isEvonode = true,
+            revoked = false,
+            revocationReason = 0,
+            status = 0,
+            txCount = 3,
+            collateralTxid = ByteArray(32) { it.toByte() },
+            collateralVout = 1,
+            ownerKeyHash = ByteArray(20) { 0x78 },
+            votingKeyHash = null,
+            serviceAddress = "192.0.2.7:19999",
+            platformHttpPort = 1443,
+            ownerAddress = "yOwner",
+            votingAddress = null,
+            operatorPublicKey = null,
+            platformNodeId = ByteArray(20) { 0xbc.toByte() },
+            payoutAddress = null,
+            operatorPseudoAddress = null,
+            platformNodeAddress = "yPlatform",
+            operatorInWallet = true,
+            operatorAccountType = 10,
+            operatorKeyIndex = 0,
+            platformInWallet = false,
+            platformAccountType = 11,
+            platformKeyIndex = 0,
+            platformOwnershipChecked = true,
+            source = MasternodeSource.TRACKED,
+            label = "mine",
+        )
+        val row = SyncResults.masternode(node)
+        assertEquals("12".repeat(32), row["proTxHash"])
+        assertEquals(4_294_967_295.0, row["registrationHeight"])
+        // The collateral txid, stored in wire order, is written in display
+        // order; the proTxHash keeps the wire order the voting calls take.
+        assertEquals((31 downTo 0).joinToString("") { "%02x".format(it) }, row["collateralTxid"])
+        assertEquals(1.0, row["collateralVout"])
+        assertEquals("78".repeat(20), row["ownerKeyHash"])
+        assertEquals(1443.0, row["platformHTTPPort"])
+        assertEquals("bc".repeat(20), row["platformNodeId"])
+        assertEquals("tracked", row["source"])
+        assertEquals("mine", row["label"])
+        // Every field of `NativeMasternode`, none more.
+        assertEquals(32, row.size)
+    }
+
+    @Test
+    fun `should convert the withdrawal keys with the SDK's derived fields`() {
         assertEquals(
-            "masternodes is not available on Android: the Kotlin SDK has no PlatformWalletManager.masternodes",
-            Unavailable.onAndroid("masternodes", "PlatformWalletManager.masternodes"),
+            mapOf(
+                "ownerKeyIndex" to 3.0,
+                "transferKeyInWallet" to true,
+                "payoutAddress" to "yPayout",
+                "canWithdraw" to true,
+                "canChooseDestination" to true,
+                "preferredSigningKey" to "transfer",
+            ),
+            SyncResults.withdrawalKeys(MasternodeWithdrawalKeys(3, true, "yPayout")),
+        )
+        assertEquals(
+            mapOf(
+                "ownerKeyIndex" to null,
+                "transferKeyInWallet" to false,
+                "payoutAddress" to null,
+                "canWithdraw" to false,
+                "canChooseDestination" to false,
+                "preferredSigningKey" to null,
+            ),
+            SyncResults.withdrawalKeys(MasternodeWithdrawalKeys(null, false, null)),
         )
     }
 

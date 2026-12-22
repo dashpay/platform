@@ -4,24 +4,29 @@ use crate::check_ptr;
 use crate::error::*;
 use crate::event_handler::{
     DpnsMarketplaceSyncCompletedFn, EventExtensionCallbacks, EventHandlerCallbacks,
-    EventHandlerCallbacksExtension, FFIEventHandler, ShieldedBalanceChangedFn,
+    EventHandlerCallbacksExtension, FFIEventHandler, PendingOperationResolvedFn,
+    PlatformAddressSyncPassCompletedFn, ShieldedBalanceChangedFn,
     PLATFORM_WALLET_EVENT_CALLBACKS_EXTENSION_VERSION,
 };
 use crate::handle::*;
+use crate::pending_operation_store::{host_rows, PendingOperationStoreCallbacksFFI};
 use crate::persistence::{
-    FFIPersister, FreePrivateContactScanStateFn, FreePrivateContactScanStateWalletsFn,
-    FreeTrackedMasternodesFn, FreeWalletLockedOutpointsFn, FreeWalletP2pqkhAddressesFn,
-    LoadAssetLockIdentityRecipientFn, LoadAssetLockOperationIdFn, LoadAssetLockShieldedRecipientFn,
+    FFIPersister, FreeCoreHistoryForAccountingFn, FreePrivateContactScanStateFn,
+    FreePrivateContactScanStateWalletsFn, FreeTrackedMasternodesFn, FreeWalletLockedOutpointsFn,
+    FreeWalletP2pqkhAddressesFn, LoadAssetLockIdentityRecipientFn, LoadAssetLockOperationIdFn,
+    LoadAssetLockShieldedRecipientFn, LoadCoreHistoryForAccountingFn,
     LoadIdentityBalanceBlockTimeFn, LoadPrivateContactScanStateFn,
     LoadPrivateContactScanStateWalletsFn, LoadTrackedMasternodesFn, LoadWalletLockedOutpointsFn,
     LoadWalletP2pqkhAddressesFn, PersistAssetLockIdentityRecipientFn,
-    PersistAssetLockOperationIdFn, PersistAssetLockShieldedRecipientFn, PersistDpnsNameStatesFn,
-    PersistIdentityBalanceBlockTimeFn, PersistP2pqkhAddressesFn, PersistPrivateContactScanStateFn,
-    PersistTrackedMasternodesFn, PersistWalletChangesetChainLockHeightFn,
-    PersistWalletChangesetOutpointLocksFn, PersistWalletChangesetSweepsFn,
-    PersistWalletChangesetUtxoVerdictsFn, PersistWalletDashPayBackfillFn, PersistenceCallbacks,
-    PersistenceCallbacksExtension, PersistenceCapabilitiesFFI, PersistenceExtensionCallbacks,
-    ResetAccountAddressPoolsFn, PLATFORM_WALLET_PERSISTENCE_CALLBACKS_EXTENSION_VERSION,
+    PersistAssetLockOperationIdFn, PersistAssetLockShieldedRecipientFn,
+    PersistCoreHistoryAccountedFn, PersistDpnsNameStatesFn, PersistIdentityBalanceBlockTimeFn,
+    PersistP2pqkhAddressesFn, PersistPrivateContactScanStateFn, PersistTrackedMasternodesFn,
+    PersistTransactionAccountingFn, PersistWalletChangesetAccountBalancesFn,
+    PersistWalletChangesetChainLockHeightFn, PersistWalletChangesetOutpointLocksFn,
+    PersistWalletChangesetSweepsFn, PersistWalletChangesetUtxoVerdictsFn,
+    PersistWalletDashPayBackfillFn, PersistenceCallbacks, PersistenceCallbacksExtension,
+    PersistenceCapabilitiesFFI, PersistenceExtensionCallbacks, ResetAccountAddressPoolsFn,
+    PLATFORM_WALLET_PERSISTENCE_CALLBACKS_EXTENSION_VERSION,
 };
 use crate::runtime::{big_stack_spawn_failed, run_on_big_stack_thread, runtime};
 use crate::types::{FFINetwork, Network};
@@ -31,7 +36,10 @@ use dash_context_provider::SpvSourceLease;
 use dash_sdk::Sdk;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use platform_wallet::changeset::PlatformWalletPersistence;
-use platform_wallet::{claim_spv_quorum_lease, PlatformWalletManager};
+use platform_wallet::outbox::store::{InMemoryOutboxStore, OutboxStore};
+use platform_wallet::{
+    claim_spv_quorum_lease, host_outbox_store, OperationRowStore, PlatformWalletManager,
+};
 use platform_wallet::{PersistenceCapabilities, PERSISTENCE_CAPABILITIES_VERSION};
 use std::os::raw::c_void;
 use std::sync::Arc;
@@ -91,6 +99,7 @@ pub unsafe extern "C" fn platform_wallet_manager_create(
         PersistenceCapabilities::NONE,
         PersistenceExtensionCallbacks::default(),
         EventExtensionCallbacks::default(),
+        None,
         out_handle,
     )
 }
@@ -118,6 +127,7 @@ pub unsafe extern "C" fn platform_wallet_manager_create_with_persistence_capabil
         declaration,
         PersistenceExtensionCallbacks::default(),
         EventExtensionCallbacks::default(),
+        None,
         out_handle,
     )
 }
@@ -152,6 +162,7 @@ pub unsafe extern "C" fn platform_wallet_manager_create_with_persistence_extensi
         declaration,
         extensions,
         EventExtensionCallbacks::default(),
+        None,
         out_handle,
     )
 }
@@ -184,6 +195,7 @@ pub unsafe extern "C" fn platform_wallet_manager_create_with_extensions(
         declaration,
         persistence_extensions,
         event_extensions,
+        None,
         out_handle,
     )
 }
@@ -208,6 +220,146 @@ pub unsafe extern "C" fn platform_wallet_manager_create_with_sdk(
     persistence_capabilities: *const PersistenceCapabilitiesFFI,
     persistence_extension: *const PersistenceCallbacksExtension,
     event_extension: *const EventHandlerCallbacksExtension,
+    out_handle: *mut Handle,
+) -> PlatformWalletFFIResult {
+    create_with_sdk(
+        sdk_handle,
+        persistence,
+        event_handler,
+        persistence_capabilities,
+        persistence_extension,
+        event_extension,
+        None,
+        out_handle,
+    )
+}
+
+/// The version of [`PlatformWalletManagerOptionsFFI`] this build reads.
+pub const PLATFORM_WALLET_MANAGER_OPTIONS_VERSION: u32 = 1;
+
+/// Size/version-tagged options of a manager, for
+/// [`platform_wallet_manager_create_with_sdk_and_options`]. Later options are
+/// appended at the end and read only when `struct_size` covers them.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PlatformWalletManagerOptionsFFI {
+    pub struct_size: usize,
+    pub version: u32,
+    pub reserved: u32,
+    /// The host's storage of pending operations, so that an operation sent
+    /// with an unknown outcome is still known after a restart. Null keeps
+    /// them in memory, by the host's choice: a restart then forgets them.
+    ///
+    /// Rust copies the table during the call; its `context` must stay valid
+    /// until Rust calls the table's `release_fn`, which can be after the
+    /// manager is destroyed, and one live manager uses a host's
+    /// rows at a time. A callback that fails refuses what needed it with
+    /// `ErrorPendingOperationStore`: a new request is not sent, and for an
+    /// operation sent earlier it decides nothing. The manager never falls
+    /// back to memory.
+    pub pending_operation_store: *const PendingOperationStoreCallbacksFFI,
+}
+
+impl Default for PlatformWalletManagerOptionsFFI {
+    fn default() -> Self {
+        Self {
+            struct_size: std::mem::size_of::<Self>(),
+            version: PLATFORM_WALLET_MANAGER_OPTIONS_VERSION,
+            reserved: 0,
+            pending_operation_store: std::ptr::null(),
+        }
+    }
+}
+
+/// [`platform_wallet_manager_create_with_sdk`], with the options of
+/// [`PlatformWalletManagerOptionsFFI`].
+///
+/// `options` must point to at least its leading `struct_size` field. Unlike
+/// a callback extension, options are never dropped silently: an unknown
+/// `version`, a `struct_size` that does not cover the store, or a store
+/// table this build cannot use in full is refused with
+/// `ErrorInvalidParameter`, because a manager that ignored the host's store
+/// would keep pending operations in memory without the host knowing. On a
+/// non-`Success` return Rust has NOT taken ownership of the persistence or
+/// event callback contexts. The store's context is different: Rust owns it
+/// from the moment it reads a complete store table, and releases it through
+/// `release_fn` exactly once, also when this call then fails, so the host
+/// must not release it again ([`PendingOperationStoreCallbacksFFI`]).
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_create_with_sdk_and_options(
+    sdk_handle: *mut rs_sdk_ffi::SDKHandle,
+    persistence: *const PersistenceCallbacks,
+    event_handler: *const EventHandlerCallbacks,
+    persistence_capabilities: *const PersistenceCapabilitiesFFI,
+    persistence_extension: *const PersistenceCallbacksExtension,
+    event_extension: *const EventHandlerCallbacksExtension,
+    options: *const PlatformWalletManagerOptionsFFI,
+    out_handle: *mut Handle,
+) -> PlatformWalletFFIResult {
+    check_ptr!(options);
+    let pending_operations = unwrap_result_or_return!(pending_operation_rows(options));
+    create_with_sdk(
+        sdk_handle,
+        persistence,
+        event_handler,
+        persistence_capabilities,
+        persistence_extension,
+        event_extension,
+        pending_operations,
+        out_handle,
+    )
+}
+
+/// The host's pending operation rows `options` names, `None` for a null
+/// table.
+///
+/// # Safety
+/// `options` must point to a live struct whose `struct_size` honestly
+/// describes its allocation, and its table, when covered and not null, must
+/// point to a live table whose `struct_size` does the same.
+unsafe fn pending_operation_rows(
+    options: *const PlatformWalletManagerOptionsFFI,
+) -> Result<Option<Arc<dyn OperationRowStore>>, PlatformWalletFFIResult> {
+    let refused = |reason: String| {
+        PlatformWalletFFIResult::err(PlatformWalletFFIResultCode::ErrorInvalidParameter, reason)
+    };
+    let supplied_size = std::ptr::addr_of!((*options).struct_size).read();
+    let version_end =
+        std::mem::offset_of!(PlatformWalletManagerOptionsFFI, version) + std::mem::size_of::<u32>();
+    let store_end = std::mem::offset_of!(PlatformWalletManagerOptionsFFI, pending_operation_store)
+        + std::mem::size_of::<*const PendingOperationStoreCallbacksFFI>();
+    if supplied_size < version_end
+        || std::ptr::addr_of!((*options).version).read() != PLATFORM_WALLET_MANAGER_OPTIONS_VERSION
+    {
+        return Err(refused(format!(
+            "manager options are not version {PLATFORM_WALLET_MANAGER_OPTIONS_VERSION}; no \
+             manager was created"
+        )));
+    }
+    if supplied_size < store_end {
+        return Err(refused(
+            "manager options do not cover pending_operation_store; no manager was created"
+                .to_string(),
+        ));
+    }
+    let store = std::ptr::addr_of!((*options).pending_operation_store).read();
+    if store.is_null() {
+        return Ok(None);
+    }
+    host_rows(store).map(Some)
+}
+
+/// The body of the constructors that take an owning SDK handle.
+#[allow(clippy::too_many_arguments)]
+unsafe fn create_with_sdk(
+    sdk_handle: *mut rs_sdk_ffi::SDKHandle,
+    persistence: *const PersistenceCallbacks,
+    event_handler: *const EventHandlerCallbacks,
+    persistence_capabilities: *const PersistenceCapabilitiesFFI,
+    persistence_extension: *const PersistenceCallbacksExtension,
+    event_extension: *const EventHandlerCallbacksExtension,
+    pending_operations: Option<Arc<dyn OperationRowStore>>,
     out_handle: *mut Handle,
 ) -> PlatformWalletFFIResult {
     check_ptr!(sdk_handle);
@@ -238,6 +390,7 @@ pub unsafe extern "C" fn platform_wallet_manager_create_with_sdk(
         declaration,
         persistence_extensions,
         event_extensions,
+        pending_operations,
         out_handle,
     )
 }
@@ -444,6 +597,26 @@ unsafe fn persistence_extension_callbacks(
             on_load_asset_lock_identity_recipient_fn,
             LoadAssetLockIdentityRecipientFn
         ),
+        wallet_changeset_account_balances: slot!(
+            on_persist_wallet_changeset_account_balances_fn,
+            PersistWalletChangesetAccountBalancesFn
+        ),
+        persist_transaction_accounting: slot!(
+            on_persist_transaction_accounting_fn,
+            PersistTransactionAccountingFn
+        ),
+        load_core_history_for_accounting: slot!(
+            on_load_core_history_for_accounting_fn,
+            LoadCoreHistoryForAccountingFn
+        ),
+        load_core_history_for_accounting_free: slot!(
+            on_load_core_history_for_accounting_free_fn,
+            FreeCoreHistoryForAccountingFn
+        ),
+        persist_core_history_accounted: slot!(
+            on_persist_core_history_accounted_fn,
+            PersistCoreHistoryAccountedFn
+        ),
     }
 }
 
@@ -480,6 +653,14 @@ unsafe fn event_extension_callbacks(
             DpnsMarketplaceSyncCompletedFn
         ),
         shielded_balance_changed: slot!(on_shielded_balance_changed_fn, ShieldedBalanceChangedFn),
+        platform_address_sync_pass_completed: slot!(
+            on_platform_address_sync_pass_completed_fn,
+            PlatformAddressSyncPassCompletedFn
+        ),
+        pending_operation_resolved: slot!(
+            on_pending_operation_resolved_fn,
+            PendingOperationResolvedFn
+        ),
     }
 }
 
@@ -495,6 +676,7 @@ unsafe fn platform_wallet_manager_create_impl(
     declared_capabilities: PersistenceCapabilities,
     persistence_extensions: PersistenceExtensionCallbacks,
     event_extensions: EventExtensionCallbacks,
+    pending_operations: Option<Arc<dyn OperationRowStore>>,
     out_handle: *mut Handle,
 ) -> PlatformWalletFFIResult {
     check_ptr!(sdk_ptr);
@@ -552,7 +734,16 @@ unsafe fn platform_wallet_manager_create_impl(
     // return and leaves the spawned task running on that runtime.
     let _runtime_guard = runtime().enter();
 
-    let manager = PlatformWalletManager::new(sdk, persister, handler);
+    let pending_operations: Arc<dyn OutboxStore> = match pending_operations {
+        Some(rows) => host_outbox_store(rows),
+        None => Arc::new(InMemoryOutboxStore::new()),
+    };
+    let manager = PlatformWalletManager::with_pending_operation_store(
+        sdk,
+        persister,
+        handler,
+        pending_operations,
+    );
     if let Some(lease) = spv_quorum_lease {
         manager.serve_spv_quorums(lease);
     }
@@ -1129,7 +1320,14 @@ mod tests {
     use crate::contact_persistence::{
         ContactRequestRemovalFFI, PrivateContactRequestsPositionFFI, PrivateShieldedAddressFFI,
     };
+    use crate::pending_operation_store::test_host::TestHost;
+    use crate::pending_operations::{
+        platform_wallet_manager_pending_operation_store_status,
+        platform_wallet_manager_pending_operations, platform_wallet_pending_operations_free,
+        PendingOperationStoreStatusFFI,
+    };
     use crate::platform_address_p2pqkh_types::P2pqkhAddressEntryFFI;
+    use crate::platform_address_sync::PlatformAddressSyncWalletResultFFI;
     use dash_context_provider::{
         ContextProvider, ContextProviderError, ContractSource, SpvContextProvider,
     };
@@ -2048,6 +2246,72 @@ mod tests {
         assert!(parsed.load_asset_lock_operation_id.is_none());
     }
 
+    /// Each transaction-accounting slot is read only when the host's
+    /// `struct_size` covers it, so a host built before any of them simply
+    /// never has them read.
+    #[test]
+    fn should_size_gate_transaction_accounting_slots_independently() {
+        use crate::core_wallet_types::{CoreHistoryTransactionFFI, TransactionAccountingFFI};
+        unsafe extern "C" fn persist(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const TransactionAccountingFFI,
+            _: usize,
+        ) -> i32 {
+            0
+        }
+        unsafe extern "C" fn load(
+            _: *mut c_void,
+            _: *const u8,
+            _: *mut bool,
+            _: *mut *const CoreHistoryTransactionFFI,
+            _: *mut usize,
+        ) -> i32 {
+            0
+        }
+        unsafe extern "C" fn free(_: *mut c_void, _: *const CoreHistoryTransactionFFI, _: usize) {}
+        unsafe extern "C" fn accounted(_: *mut c_void, _: *const u8) -> i32 {
+            0
+        }
+        let mut ext = PersistenceCallbacksExtension {
+            on_persist_transaction_accounting_fn: Some(persist),
+            on_load_core_history_for_accounting_fn: Some(load),
+            on_load_core_history_for_accounting_free_fn: Some(free),
+            on_persist_core_history_accounted_fn: Some(accounted),
+            ..Default::default()
+        };
+        let present = |ext: &PersistenceCallbacksExtension| {
+            let parsed = unsafe { persistence_extension_callbacks(ext) };
+            [
+                parsed.persist_transaction_accounting.is_some(),
+                parsed.load_core_history_for_accounting.is_some(),
+                parsed.load_core_history_for_accounting_free.is_some(),
+                parsed.persist_core_history_accounted.is_some(),
+            ]
+        };
+        assert_eq!(present(&ext), [true; 4]);
+        ext.struct_size = std::mem::offset_of!(
+            PersistenceCallbacksExtension,
+            on_persist_core_history_accounted_fn
+        );
+        assert_eq!(present(&ext), [true, true, true, false]);
+        ext.struct_size = std::mem::offset_of!(
+            PersistenceCallbacksExtension,
+            on_load_core_history_for_accounting_free_fn
+        );
+        assert_eq!(present(&ext), [true, true, false, false]);
+        ext.struct_size = std::mem::offset_of!(
+            PersistenceCallbacksExtension,
+            on_load_core_history_for_accounting_fn
+        );
+        assert_eq!(present(&ext), [true, false, false, false]);
+        ext.struct_size = std::mem::offset_of!(
+            PersistenceCallbacksExtension,
+            on_persist_transaction_accounting_fn
+        );
+        assert_eq!(present(&ext), [false; 4]);
+    }
+
     /// A host whose `struct_size` stops right after the chainlock-height
     /// slot (built before the credit-verdict slot existed) keeps every
     /// earlier slot and simply never has the verdict slot read; a host
@@ -2171,6 +2435,49 @@ mod tests {
         assert!(read.load_wallet_p2pqkh_addresses_free.is_some());
     }
 
+    /// A host whose `struct_size` stops right before the account-balance
+    /// slot (built before it existed) keeps every earlier slot and never has
+    /// the balance slot read, so its stored account balances stay as they
+    /// are; a host declaring the full size yields the slot.
+    #[test]
+    fn should_gate_the_account_balance_slot_by_struct_size() {
+        use crate::core_wallet_types::AccountBalanceChangeFFI;
+
+        unsafe extern "C" fn load_recipient(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const u8,
+            _: *mut bool,
+            _: *mut u8,
+        ) -> i32 {
+            0
+        }
+        unsafe extern "C" fn persist_balances(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const AccountBalanceChangeFFI,
+            _: usize,
+        ) -> i32 {
+            0
+        }
+        let mut ext = PersistenceCallbacksExtension {
+            on_load_asset_lock_identity_recipient_fn: Some(load_recipient),
+            on_persist_wallet_changeset_account_balances_fn: Some(persist_balances),
+            ..Default::default()
+        };
+        let read = unsafe { persistence_extension_callbacks(&ext) };
+        assert!(read.load_asset_lock_identity_recipient.is_some());
+        assert!(read.wallet_changeset_account_balances.is_some());
+
+        ext.struct_size = std::mem::offset_of!(
+            PersistenceCallbacksExtension,
+            on_persist_wallet_changeset_account_balances_fn
+        );
+        let read = unsafe { persistence_extension_callbacks(&ext) };
+        assert!(read.load_asset_lock_identity_recipient.is_some());
+        assert!(read.wallet_changeset_account_balances.is_none());
+    }
+
     /// A caller whose `struct_size` covers only the dpns field (an
     /// older host recompiled before the tracked-masternode trio existed)
     /// yields the dpns callback and nothing else — additive size gating.
@@ -2226,6 +2533,221 @@ mod tests {
         on_dpns_marketplace_sync_completed_fn: Option<DpnsMarketplaceSyncCompletedFn>,
     }
 
+    unsafe extern "C" fn pending_operation_resolved(
+        _context: *mut c_void,
+        _operation: *const crate::pending_operations::PendingOperationFFI,
+    ) {
+    }
+
+    /// The event extension as a host compiled before the pending operation
+    /// slot existed lays it out.
+    #[repr(C)]
+    struct BalanceEventCallbacksExtension {
+        struct_size: usize,
+        version: u32,
+        reserved: u32,
+        on_dpns_marketplace_sync_completed_fn: Option<DpnsMarketplaceSyncCompletedFn>,
+        on_shielded_balance_changed_fn: Option<ShieldedBalanceChangedFn>,
+        on_platform_address_sync_pass_completed_fn: Option<PlatformAddressSyncPassCompletedFn>,
+    }
+
+    /// The pending operation slot is read only when the host's `struct_size`
+    /// covers it: an extension sized before the slot keeps its earlier
+    /// callbacks and never has the new slot read.
+    #[test]
+    fn should_read_the_pending_operation_slot_only_when_the_event_extension_covers_it() {
+        let full = EventHandlerCallbacksExtension {
+            on_pending_operation_resolved_fn: Some(pending_operation_resolved),
+            ..EventHandlerCallbacksExtension::default()
+        };
+        let read = unsafe { event_extension_callbacks(&full) };
+        assert!(read.pending_operation_resolved.is_some());
+
+        let older = BalanceEventCallbacksExtension {
+            struct_size: std::mem::size_of::<BalanceEventCallbacksExtension>(),
+            version: PLATFORM_WALLET_EVENT_CALLBACKS_EXTENSION_VERSION,
+            reserved: 0,
+            on_dpns_marketplace_sync_completed_fn: Some(dpns_marketplace_sync_completed),
+            on_shielded_balance_changed_fn: Some(shielded_balance_changed),
+            on_platform_address_sync_pass_completed_fn: Some(platform_address_sync_pass_completed),
+        };
+        assert_eq!(
+            older.struct_size,
+            std::mem::offset_of!(
+                EventHandlerCallbacksExtension,
+                on_pending_operation_resolved_fn
+            )
+        );
+        let read = unsafe {
+            event_extension_callbacks((&older as *const BalanceEventCallbacksExtension).cast())
+        };
+        assert!(read.dpns_marketplace_sync_completed.is_some());
+        assert!(read.shielded_balance_changed.is_some());
+        assert!(read.platform_address_sync_pass_completed.is_some());
+        assert!(read.pending_operation_resolved.is_none());
+    }
+
+    /// The options name the host's store, or with a null table keep pending
+    /// operations in memory by the host's choice. Options this build cannot
+    /// read in full are refused: dropping the store would keep pending
+    /// operations in memory without the host knowing.
+    #[test]
+    fn should_refuse_options_it_cannot_read_instead_of_dropping_the_store() {
+        let read = |options: &PlatformWalletManagerOptionsFFI| {
+            unsafe { pending_operation_rows(options) }
+                .map(|rows| rows.is_some())
+                .map_err(|mut refused| {
+                    let code = refused.code;
+                    unsafe { platform_wallet_ffi_result_free(&mut refused) };
+                    code
+                })
+        };
+        let host = TestHost::default();
+        let table = host.callbacks();
+        let named = PlatformWalletManagerOptionsFFI {
+            pending_operation_store: &table,
+            ..PlatformWalletManagerOptionsFFI::default()
+        };
+
+        assert_eq!(read(&PlatformWalletManagerOptionsFFI::default()), Ok(false));
+        assert_eq!(read(&named), Ok(true));
+        assert_eq!(
+            read(&PlatformWalletManagerOptionsFFI {
+                version: PLATFORM_WALLET_MANAGER_OPTIONS_VERSION + 1,
+                ..named
+            }),
+            Err(PlatformWalletFFIResultCode::ErrorInvalidParameter)
+        );
+        assert_eq!(
+            read(&PlatformWalletManagerOptionsFFI {
+                struct_size: std::mem::offset_of!(
+                    PlatformWalletManagerOptionsFFI,
+                    pending_operation_store
+                ),
+                ..named
+            }),
+            Err(PlatformWalletFFIResultCode::ErrorInvalidParameter)
+        );
+        let short = PendingOperationStoreCallbacksFFI {
+            struct_size: 8,
+            ..table
+        };
+        assert_eq!(
+            read(&PlatformWalletManagerOptionsFFI {
+                pending_operation_store: &short,
+                ..named
+            }),
+            Err(PlatformWalletFFIResultCode::ErrorInvalidParameter)
+        );
+    }
+
+    /// `platform_wallet_manager_create_with_sdk_and_options` over `host`,
+    /// returning the result's code.
+    fn create_with_options(
+        sdk: *mut rs_sdk_ffi::SDKHandle,
+        host: Option<&TestHost>,
+        out_handle: *mut Handle,
+    ) -> PlatformWalletFFIResultCode {
+        let capabilities = PersistenceCapabilitiesFFI {
+            version: PERSISTENCE_CAPABILITIES_VERSION,
+            reserved: 0,
+            bits: 0,
+        };
+        let table = host.map(TestHost::callbacks);
+        let options = PlatformWalletManagerOptionsFFI {
+            pending_operation_store: table
+                .as_ref()
+                .map_or(std::ptr::null(), |table| table as *const _),
+            ..PlatformWalletManagerOptionsFFI::default()
+        };
+        let mut result = unsafe {
+            platform_wallet_manager_create_with_sdk_and_options(
+                sdk,
+                &persistence_callbacks(),
+                &event_callbacks(),
+                &capabilities,
+                &PersistenceCallbacksExtension::default(),
+                &EventHandlerCallbacksExtension::default(),
+                &options,
+                out_handle,
+            )
+        };
+        let code = result.code;
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
+        code
+    }
+
+    /// Where a manager keeps its pending operations.
+    fn store_status(manager: Handle) -> PendingOperationStoreStatusFFI {
+        let mut status = PendingOperationStoreStatusFFI::InMemory;
+        let result =
+            unsafe { platform_wallet_manager_pending_operation_store_status(manager, &mut status) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        status
+    }
+
+    /// The code of listing the pending operations of a wallet.
+    fn list_code(manager: Handle) -> PlatformWalletFFIResultCode {
+        let wallet = [3u8; 32];
+        let mut rows = std::ptr::null_mut();
+        let mut count = 0;
+        let mut result = unsafe {
+            platform_wallet_manager_pending_operations(
+                manager,
+                wallet.as_ptr(),
+                &mut rows,
+                &mut count,
+            )
+        };
+        let code = result.code;
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
+        unsafe { platform_wallet_pending_operations_free(rows, count) };
+        code
+    }
+
+    /// A manager keeps its pending operations in memory when no store was
+    /// given and in the host's rows when one was. A host that fails refuses
+    /// what needed it, and the manager never keeps the operations in memory
+    /// instead; once the host works again, so does the same manager.
+    #[test]
+    fn should_create_a_manager_that_reports_where_its_pending_operations_are() {
+        let sdk = regtest_sdk_handle(rs_sdk_ffi::dash_sdk_create_trusted);
+        let mut in_memory = 0;
+        assert_eq!(
+            create_with_options(sdk, None, &mut in_memory),
+            PlatformWalletFFIResultCode::Success
+        );
+        assert_eq!(
+            store_status(in_memory),
+            PendingOperationStoreStatusFFI::InMemory
+        );
+        assert_eq!(list_code(in_memory), PlatformWalletFFIResultCode::Success);
+        let result = unsafe { platform_wallet_manager_destroy(in_memory) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+
+        let host = TestHost::default();
+        let mut on_host = 0;
+        assert_eq!(
+            create_with_options(sdk, Some(&host), &mut on_host),
+            PlatformWalletFFIResultCode::Success
+        );
+        assert_eq!(store_status(on_host), PendingOperationStoreStatusFFI::Host);
+        assert_eq!(list_code(on_host), PlatformWalletFFIResultCode::Success);
+
+        *host.failing.lock().expect("failing") = Some("the disk is full".to_string());
+        assert_eq!(
+            list_code(on_host),
+            PlatformWalletFFIResultCode::ErrorPendingOperationStore
+        );
+        assert_eq!(store_status(on_host), PendingOperationStoreStatusFFI::Host);
+        *host.failing.lock().expect("failing") = None;
+        assert_eq!(list_code(on_host), PlatformWalletFFIResultCode::Success);
+
+        let result = unsafe { platform_wallet_manager_destroy(on_host) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        unsafe { rs_sdk_ffi::dash_sdk_destroy(sdk) };
+    }
+
     /// The shielded balance slot is read only when the host's `struct_size`
     /// covers it and the version is known: an extension sized before the
     /// slot keeps its DPNS callback and never has the new slot read, and an
@@ -2267,6 +2789,77 @@ mod tests {
         let read = unsafe { event_extension_callbacks(&unknown) };
         assert!(read.dpns_marketplace_sync_completed.is_none());
         assert!(read.shielded_balance_changed.is_none());
+    }
+
+    unsafe extern "C" fn platform_address_sync_pass_completed(
+        _context: *mut c_void,
+        _results: *const PlatformAddressSyncWalletResultFFI,
+        _count: usize,
+        _sync_unix_seconds: u64,
+        _pass_id: u64,
+    ) {
+    }
+
+    /// The event extension as a host compiled before the platform-address
+    /// sync pass slot existed lays it out.
+    #[repr(C)]
+    struct ShieldedBalanceEventCallbacksExtension {
+        struct_size: usize,
+        version: u32,
+        reserved: u32,
+        on_dpns_marketplace_sync_completed_fn: Option<DpnsMarketplaceSyncCompletedFn>,
+        on_shielded_balance_changed_fn: Option<ShieldedBalanceChangedFn>,
+    }
+
+    /// The platform-address sync pass slot is read only when the host's
+    /// `struct_size` covers it: an extension that stops before it, whether
+    /// laid out by an older host or declared short with the slot set, leaves
+    /// it `None` and keeps the earlier slots, so that host keeps the legacy
+    /// callback.
+    #[test]
+    fn should_read_the_platform_address_sync_pass_slot_only_when_the_event_extension_covers_it() {
+        let full = EventHandlerCallbacksExtension {
+            on_dpns_marketplace_sync_completed_fn: Some(dpns_marketplace_sync_completed),
+            on_shielded_balance_changed_fn: Some(shielded_balance_changed),
+            on_platform_address_sync_pass_completed_fn: Some(platform_address_sync_pass_completed),
+            ..EventHandlerCallbacksExtension::default()
+        };
+        let read = unsafe { event_extension_callbacks(&full) };
+        assert!(read.dpns_marketplace_sync_completed.is_some());
+        assert!(read.shielded_balance_changed.is_some());
+        assert!(read.platform_address_sync_pass_completed.is_some());
+
+        let older = ShieldedBalanceEventCallbacksExtension {
+            struct_size: std::mem::size_of::<ShieldedBalanceEventCallbacksExtension>(),
+            version: PLATFORM_WALLET_EVENT_CALLBACKS_EXTENSION_VERSION,
+            reserved: 0,
+            on_dpns_marketplace_sync_completed_fn: Some(dpns_marketplace_sync_completed),
+            on_shielded_balance_changed_fn: Some(shielded_balance_changed),
+        };
+        let slot_offset = std::mem::offset_of!(
+            EventHandlerCallbacksExtension,
+            on_platform_address_sync_pass_completed_fn
+        );
+        assert_eq!(older.struct_size, slot_offset);
+        let read = unsafe {
+            event_extension_callbacks(
+                (&older as *const ShieldedBalanceEventCallbacksExtension).cast(),
+            )
+        };
+        assert!(read.dpns_marketplace_sync_completed.is_some());
+        assert!(read.shielded_balance_changed.is_some());
+        assert!(read.platform_address_sync_pass_completed.is_none());
+
+        // The slot is set but the declared size stops before it: the gate
+        // must refuse it without looking.
+        let short = EventHandlerCallbacksExtension {
+            struct_size: slot_offset,
+            ..full
+        };
+        let read = unsafe { event_extension_callbacks(&short) };
+        assert!(read.dpns_marketplace_sync_completed.is_some());
+        assert!(read.shielded_balance_changed.is_some());
+        assert!(read.platform_address_sync_pass_completed.is_none());
     }
 
     /// The exact cross-version pairing the size-negotiated extension

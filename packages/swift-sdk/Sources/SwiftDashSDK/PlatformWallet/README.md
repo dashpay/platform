@@ -846,6 +846,30 @@ such a derivation fails; an identity private key already stored in the
 Keychain still signs. Which passphrases are accepted (fewer than 1024 UTF-8
 bytes) is checked in Rust.
 
+## State transition watch
+
+The manager runs an event subscription of its own (protocol version 16), the state transition
+watch, that wakes the platform address and DashPay sync coordinators on a match, so their
+timers are only a backstop while it streams. Rust decides what it subscribes to and when it
+runs; the coordinators start it when their loops start.
+
+- `try manager.isStateTransitionWatchRunning()`: whether the watch's thread runs.
+- `try manager.isStateTransitionWatchStreaming()`: whether a working stream covers at least
+  one running coordinator.
+- `try manager.setStreamPlatformAddresses(_:)` and `try manager.streamsPlatformAddresses()`:
+  whether the watch streams the wallets' platform addresses too, so platform address sync runs
+  on a match. Off by default on every new manager: an app that keeps the choice sets it again
+  each time it creates one (SwiftExampleApp does this in `WalletManagerStore.activate`).
+
+Privacy: with platform addresses streamed, the subscription names every address a wallet has
+derived, used or not, in one request to each node it streams from, for as long as it runs, so
+those nodes learn which addresses belong together. Platform address sync on its own reads
+balances in chunks of the address tree that hide each address among others. A transition that
+failed is never streamed, though it can still change a balance; the backstop pass shows it.
+
+For subscriptions of an app's own, see "Event Subscriptions" in the package README
+(`SDK.subscribeToEvents`).
+
 ## See Also
 
 - [SwiftExampleApp Integration](../../../SwiftExampleApp/SwiftExampleApp/Services/DashPayService.swift) - Real-world usage example

@@ -74,7 +74,7 @@ impl TransportClient for MemoryClient {
 struct MemoryBroadcast {
     request: BroadcastStateTransitionRequest,
     attempts: Arc<Mutex<VecDeque<Attempt>>>,
-    sent: Arc<Mutex<Vec<Vec<u8>>>>,
+    sent: Arc<Mutex<Vec<BroadcastStateTransitionRequest>>>,
 }
 
 impl Mockable for MemoryBroadcast {}
@@ -101,10 +101,7 @@ impl TransportRequest for MemoryBroadcast {
         _client: &'c mut Self::Client,
         _settings: &AppliedRequestSettings,
     ) -> BoxFuture<'c, Result<Self::Response, TransportError>> {
-        self.sent
-            .lock()
-            .unwrap()
-            .push(self.request.state_transition);
+        self.sent.lock().unwrap().push(self.request);
         match self.attempts.lock().unwrap().pop_front().expect("attempt") {
             Attempt::Error(status) => Box::pin(async { Err(TransportError::Grpc(status)) }),
             Attempt::Success => Box::pin(async { Ok(BroadcastStateTransitionResponse {}) }),
@@ -168,7 +165,12 @@ async fn retrying_submission(
         attempts.lock().unwrap().is_empty(),
         "all expected sends happened"
     );
-    let sent = sent.lock().unwrap().clone();
+    let sent = sent.lock().unwrap();
+    assert!(sent.iter().all(|request| request == submission.request()));
+    let sent = sent
+        .iter()
+        .map(|request| request.state_transition.clone())
+        .collect();
     (finish_broadcast(outcome), sent, executions)
 }
 
@@ -849,4 +851,69 @@ async fn should_keep_unsigned_wait_errors_unconfirmed_without_double_wrapping() 
         Err(Error::StateTransitionResultUnconfirmed(cause))
             if matches!(*cause, Error::InvalidProvedResponse(_))
     ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_retry_a_cache_hit_with_the_same_witness_and_stop_on_typed_refusals() {
+    let transition = signed_transition();
+    let request = BroadcastStateTransitionRequest {
+        state_transition: vec![ENVELOPE_MARKER, 0, 1],
+        witness: vec![7; 65],
+    };
+    let submission = TransitionSubmission::from_request(&transition, request);
+    let refusal = |code: TenderdashErrorCode| {
+        let mut status = Status::new(code.grpc_code(), "node hint");
+        status
+            .metadata_mut()
+            .insert("code", (code as i32).to_string().parse().unwrap());
+        Attempt::Error(status)
+    };
+    let (outcome, sent, _) = retrying_submission(
+        &submission,
+        vec![
+            refusal(TenderdashErrorCode::TxAlreadyExists),
+            Attempt::Success,
+        ],
+        2,
+    )
+    .await;
+    assert!(outcome.is_ok());
+    assert_eq!(sent.len(), 2);
+    for code in [
+        TenderdashErrorCode::WitnessesForbidden,
+        TenderdashErrorCode::TxMalformed,
+        TenderdashErrorCode::TxAlreadyCommitted,
+    ] {
+        let (outcome, sent, _) = retrying_submission(&submission, vec![refusal(code)], 2).await;
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            check_broadcast_for_wait(outcome).is_ok(),
+            code == TenderdashErrorCode::TxAlreadyCommitted
+        );
+    }
+    let (outcome, _, _) = retrying_submission(
+        &submission,
+        vec![
+            Attempt::Stall,
+            refusal(TenderdashErrorCode::WitnessesForbidden),
+        ],
+        1,
+    )
+    .await;
+    assert!(!outcome.as_ref().unwrap_err().is_witnesses_forbidden());
+    check_broadcast_for_wait(outcome).unwrap();
+}
+
+#[test]
+fn should_preserve_committed_for_a_non_batch_broadcast() {
+    let mut status = Status::already_exists("no proof");
+    status
+        .metadata_mut()
+        .insert("code", "-32006".parse().unwrap());
+    let error = broadcast_error(DapiClientError::Transport(TransportError::Grpc(status)));
+    assert_eq!(
+        error.tenderdash_code(),
+        Some(TenderdashErrorCode::TxAlreadyCommitted)
+    );
+    check_broadcast_for_wait(Err(error)).unwrap();
 }

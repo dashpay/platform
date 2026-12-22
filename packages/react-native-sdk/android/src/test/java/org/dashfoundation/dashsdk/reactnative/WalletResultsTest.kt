@@ -1,6 +1,11 @@
 package org.dashfoundation.dashsdk.reactnative
 
 import java.util.Date
+import org.dashfoundation.dashsdk.faucet.TestnetFaucetOutcome
+import org.dashfoundation.dashsdk.identity.KeyType
+import org.dashfoundation.dashsdk.security.WalletMetadata
+import org.dashfoundation.dashsdk.wallet.DerivedIdentityKey
+import org.dashfoundation.dashsdk.wallet.ProviderDerivedKey
 import org.dashfoundation.dashsdk.persistence.entities.AccountEntity
 import org.dashfoundation.dashsdk.persistence.entities.CoreAddressEntity
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
@@ -117,24 +122,32 @@ class WalletResultsTest {
         assertEquals(13, shaped.size)
     }
 
+    /**
+     * The rows store txids, outpoints and block hashes in wire order; they are
+     * written in display order, as explorers and `sendCoreTransaction` show
+     * them, and the outpoint as `<txid>:<vout>`.
+     */
     @Test
     fun shouldCopyATxoAndATransactionWithASignedNetAmount() {
-        val txid = ByteArray(32) { 0x11 }
+        val txid = ByteArray(32) { it.toByte() }
+        val displayTxid = (31 downTo 0).joinToString("") { "%02x".format(it) }
+        val spending = ByteArray(32) { (0x40 + it).toByte() }
+        val displaySpending = (31 downTo 0).joinToString("") { "%02x".format(0x40 + it) }
         val txo = WalletResults.storedTxo(
             TxoEntity(
-                outpoint = txid + byteArrayOf(0, 0, 0, 0),
-                vout = 0,
+                outpoint = txid + byteArrayOf(2, 1, 0, 0),
+                vout = 258,
                 amount = 150_000_000,
                 address = "yXdUpyNT4QN2ZGHAzK9tGfV8QnGtt2WS9r",
                 txid = txid,
-                spendingTxid = null,
+                spendingTxid = spending,
                 createdAt = created,
                 lastUpdated = updated,
             ),
         )
-        assertEquals("11".repeat(32) + "00000000", txo["outpoint"])
-        assertEquals("11".repeat(32), txo["txid"])
-        assertNull(txo["spendingTxid"])
+        assertEquals("$displayTxid:258", txo["outPointHex"])
+        assertEquals(displayTxid, txo["txid"])
+        assertEquals(displaySpending, txo["spendingTxid"])
         assertEquals("150000000", txo["amount"])
         assertEquals(14, txo.size)
 
@@ -157,8 +170,37 @@ class WalletResultsTest {
         assertEquals("226", transaction["fee"])
         assertNull(transaction["blockPosition"])
         assertNull(transaction["blockHash"])
+        assertEquals(displayTxid, transaction["txid"])
         assertEquals("0300", transaction["transactionData"])
         assertEquals(16, transaction.size)
+
+        val mined = WalletResults.storedTransaction(
+            TransactionEntity(
+                txid = txid,
+                transactionData = byteArrayOf(3, 0),
+                context = 2,
+                blockHash = spending,
+                createdAt = created,
+                lastUpdated = updated,
+            ),
+        )
+        assertEquals(displaySpending, mined["blockHash"])
+
+        val unspent = WalletResults.storedTxo(
+            TxoEntity(
+                outpoint = txid + byteArrayOf(0, 0, 0, 0),
+                vout = 0,
+                amount = 1,
+                address = "yXdUpyNT4QN2ZGHAzK9tGfV8QnGtt2WS9r",
+                txid = null,
+                spendingTxid = null,
+                createdAt = created,
+                lastUpdated = updated,
+            ),
+        )
+        assertEquals("$displayTxid:0", unspent["outPointHex"])
+        assertNull(unspent["txid"])
+        assertNull(unspent["spendingTxid"])
     }
 
     @Test
@@ -221,6 +263,73 @@ class WalletResultsTest {
         assertEquals(
             mapOf("pendingAccountBuilds" to 2, "seedMismatch" to true, "draining" to false),
             WalletResults.unlockStatus(DashPayUnlockStatus(draining = false, seedMismatch = true, pendingAccountBuilds = 2)),
+        )
+    }
+
+    @Test
+    fun shouldCopyTheStoredWalletMetadataWithNullsForWhatIsAbsent() {
+        assertEquals(
+            mapOf("name" to "Main", "description" to null, "networks" to listOf("testnet"), "birthHeight" to 7.0),
+            WalletResults.keychainMetadata(WalletMetadata(name = "Main", networks = listOf("testnet"), birthHeight = 7)),
+        )
+    }
+
+    @Test
+    fun shouldCopyAProviderKeyAsTheIosShape() {
+        assertEquals(
+            mapOf(
+                "index" to 4.0,
+                "publicKey" to "ab",
+                "legacyPublicKey" to null,
+                "nodeId" to "cd",
+                "privateKey" to null,
+                "address" to null,
+                "privateKeyWif" to null,
+            ),
+            WalletResults.providerKey(ProviderDerivedKey(4, "ab", null, "cd", null, null, null)),
+        )
+    }
+
+    @Test
+    fun shouldGiveEachFaucetOutcomeOnlyTheFieldsOfItsKind() {
+        assertEquals(
+            mapOf("kind" to "sent", "txid" to "aa", "amount" to 1.5),
+            WalletResults.faucetOutcome(TestnetFaucetOutcome.Sent("aa", 1.5)),
+        )
+        assertEquals(
+            mapOf("kind" to "rateLimited", "message" to "later"),
+            WalletResults.faucetOutcome(TestnetFaucetOutcome.RateLimited("later")),
+        )
+        assertEquals(
+            mapOf("kind" to "failed", "reason" to "no"),
+            WalletResults.faucetOutcome(TestnetFaucetOutcome.Failed("no")),
+        )
+    }
+
+    @Test
+    fun shouldCopyOnlyThePublicHalfOfAKeyDerivedAtItsSlot() {
+        val key = DerivedIdentityKey(
+            keyType = KeyType.ECDSA_HASH160,
+            identityIndex = 1,
+            keyIndex = 2,
+            derivationPath = "m/9'/1'/5'/0'/0'/1'/2'",
+            publicKeyData = byteArrayOf(0x0a),
+            publicKeyHash = byteArrayOf(0x0b),
+            privateKeyData = byteArrayOf(0x55),
+        )
+
+        val copied = WalletResults.identityKeyAtSlot(key)
+
+        assertEquals(
+            mapOf(
+                "keyType" to 2.0,
+                "identityIndex" to 1.0,
+                "keyIndex" to 2.0,
+                "derivationPath" to "m/9'/1'/5'/0'/0'/1'/2'",
+                "publicKeyData" to "0a",
+                "publicKeyHash" to "0b",
+            ),
+            copied,
         )
     }
 }

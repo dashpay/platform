@@ -13,15 +13,28 @@ import SwiftData
 /// `DashSdkCalls.unavailableOnIOS` once its arguments are read. An answer the
 /// Swift SDK gives as parsed JSON (`[String: Any]`, `[[String: Any]]`)
 /// resolves as JSON text (`DashSdkPlatformMarshal.jsonText`).
+///
+/// Event subscriptions are this module's one state: `DashSdkSubscriptions`
+/// keeps them per instance and sends their events through the module's
+/// emit gate.
 @objc(DashSdkPlatformImpl)
 public final class DashSdkPlatformImpl: NSObject, Sendable {
-    @objc public override init() {
+    private let subscriptions: DashSdkSubscriptions
+
+    /// `emit` delivers one `NativeSubscriptionEvent` to this instance's JavaScript.
+    @objc public init(emit: @escaping @Sendable (NSDictionary) -> Void) {
+        subscriptions = DashSdkSubscriptions(emit: emit)
         super.init()
     }
 
-    /// The module is going away. It starts nothing per manager and holds
-    /// nothing per instance, so there is nothing to release.
-    @objc public func invalidate() {}
+    /// The module is going away: cancel every event subscription it opened.
+    /// Nothing else is held per instance.
+    @objc public func invalidate() {
+        let subscriptions = self.subscriptions
+        Task { @MainActor in
+            subscriptions.invalidate()
+        }
+    }
 
     // MARK: - Shared shapes of a call
 
@@ -293,8 +306,10 @@ public final class DashSdkPlatformImpl: NSObject, Sendable {
             (manager: try DashSdkArguments.string(managerId, "managerId"), id: try DashSdkArguments.string(id, "id"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
-            DashSdkMarshal.decimal(
-                try await DashSdkCalls.entry(input.manager).sdk.getPrefundedSpecializedBalance(id: input.id))
+            // `null` when Platform holds no balance at this id
+            DashSdkMarshal.orNull(
+                try await DashSdkCalls.entry(input.manager).sdk.getPrefundedSpecializedBalance(id: input.id)
+                    .map(DashSdkMarshal.decimal))
         }
     }
 
@@ -558,16 +573,18 @@ public final class DashSdkPlatformImpl: NSObject, Sendable {
         _ managerId: Any?, walletId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         onWalletId(managerId, walletId, resolve, reject) { entry, walletId in
-            entry.manager.trackedAssetLocks(for: walletId).map(DashSdkPlatformMarshal.trackedAssetLock)
+            try entry.manager.trackedAssetLocks(for: walletId).map(DashSdkPlatformMarshal.trackedAssetLock)
         }
     }
 
+    /// `PlatformWalletManager.instantSendLockTxids(for:)`, each wire-order
+    /// txid in display order (`DashSdkMarshal.displayHex`).
     @objc(instantSendLockTxids:walletId:resolve:reject:)
     public func instantSendLockTxids(
         _ managerId: Any?, walletId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         onWalletId(managerId, walletId, resolve, reject) { entry, walletId in
-            DashSdkMarshal.hexList(entry.manager.instantSendLockTxids(for: walletId))
+            entry.manager.instantSendLockTxids(for: walletId).map(DashSdkMarshal.displayHex)
         }
     }
 
@@ -586,6 +603,58 @@ public final class DashSdkPlatformImpl: NSObject, Sendable {
     ) {
         onWalletId(managerId, walletId, resolve, reject) { entry, walletId in
             entry.manager.identityManagerWalletIdentities(for: walletId).map(DashSdkPlatformMarshal.walletIdentityRow)
+        }
+    }
+
+    // MARK: - Event subscriptions
+
+    /// `SDK.subscribeToEvents(filters:fromBlockHeight:config:)`, on the
+    /// manager's SDK. Resolves the first resume height once it is open; its
+    /// events then go out through `onEvent` (`DashSdkSubscriptions`).
+    @objc(subscribeToEvents:subscriptionId:filters:options:resolve:reject:)
+    public func subscribeToEvents(
+        _ managerId: Any?, subscriptionId: Any?, filters: Any?, options: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let manager = try DashSdkArguments.string(managerId, "managerId")
+            let id = try DashSdkArguments.string(subscriptionId, "subscriptionId")
+            let filters = try DashSdkSubscriptionMarshal.filters(filters, "filters")
+            let given = try DashSdkSubscriptionMarshal.options(options, "options")
+            return (manager: manager, id: id, filters: filters, from: given.fromBlockHeight, config: given.config)
+        }) else { return }
+        let subscriptions = self.subscriptions
+        DashSdkCalls.run(resolve, reject) {
+            let height = try await subscriptions.open(
+                input.id,
+                entry: try DashSdkCalls.entry(input.manager),
+                filters: input.filters,
+                fromBlockHeight: input.from,
+                config: input.config)
+            return DashSdkMarshal.decimal(height)
+        }
+    }
+
+    /// JavaScript took the subscription's last event: its reader may read the
+    /// next. A method without a promise, so an id that is not a string, or
+    /// names no open subscription, is ignored.
+    @objc(acknowledgeSubscriptionEvent:)
+    public func acknowledgeSubscriptionEvent(_ subscriptionId: Any?) {
+        guard let id = subscriptionId as? String else { return }
+        let subscriptions = self.subscriptions
+        Task { @MainActor in
+            subscriptions.acknowledge(id)
+        }
+    }
+
+    /// `PlatformEventSubscription.cancel()`: `remove()` in JavaScript. Ignored
+    /// for an id that names no open subscription, as above.
+    @objc(cancelSubscription:)
+    public func cancelSubscription(_ subscriptionId: Any?) {
+        guard let id = subscriptionId as? String else { return }
+        let subscriptions = self.subscriptions
+        Task { @MainActor in
+            subscriptions.cancel(id, .removed)
         }
     }
 }

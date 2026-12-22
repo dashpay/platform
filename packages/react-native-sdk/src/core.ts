@@ -78,9 +78,10 @@ export interface DashSdkSubscription {
  * (`DashModelContainer.create(url:)` or `create()`), then
  * `PlatformWalletManager()` and `configure(sdk:modelContainer:)`, or
  * `configure(sdk:modelContainer:storesP2pqkhAddresses:)` when
- * `iosStoresPostQuantumAddresses` is given.
+ * `storesPostQuantumAddresses` is given.
  * Android: `Sdk.create(config, contextProvider)`, `DashDatabase.create(context)`,
- * `WalletStorage(context, policy)`, then `PlatformWalletManager(...)`.
+ * `WalletStorage(context, policy)`, then `PlatformWalletManager(...)`, with
+ * `storesP2pqkhAddresses` when `storesPostQuantumAddresses` is given.
  */
 export function openManager(options: OpenManagerOptions): Promise<ManagerId> {
   return call(() => NativeDashSdk.openManager(options));
@@ -394,9 +395,13 @@ export function shieldedBalance(managerId: ManagerId, walletId: WalletId): Promi
  * particular order. A payment is stored as pending before it is broadcast and
  * the same entry later becomes confirmed, failed or unknown, so read this
  * after a sync to learn what became of an earlier payment. This reads the
- * SDK's own store and makes no network request.
- * iOS: the `PersistentShieldedActivity` rows of the wallet.
- * Android: `ShieldedDao.observeActivityByWallet(walletId)`, its current value.
+ * SDK's own store and makes no network request. Each entry's `memoText` is
+ * its memo's text as the wallet reads it; show it, and the `memo` bytes only
+ * when it is `null`.
+ * iOS: the `PersistentShieldedActivity` rows of the wallet, with
+ * `PlatformWalletManager.shieldedMemoText(_:)` of each memo.
+ * Android: `ShieldedDao.observeActivityByWallet(walletId)`, its current value,
+ * with `PlatformWalletManager.shieldedMemoText(memo)` of each memo.
  */
 export function shieldedActivity(managerId: ManagerId, walletId: WalletId): Promise<ShieldedActivityEntry[]> {
   return call(() => NativeDashSdk.shieldedActivity(managerId, walletId) as Promise<ShieldedActivityEntry[]>);

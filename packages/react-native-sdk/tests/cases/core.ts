@@ -27,7 +27,7 @@ const openOptions = {
   network: 'testnet' as const,
   contextProvider: 'trusted' as const,
   iosStorePath: '/data/store.sqlite',
-  iosStoresPostQuantumAddresses: true,
+  storesPostQuantumAddresses: true,
   androidKeySecurityPolicy: 'deviceBound' as const,
 };
 const walletOptions = { mnemonic: 'abandon '.repeat(11).concat('about'), name: 'Main', birthHeight: 0 };
@@ -117,6 +117,23 @@ export const cases: ForwardCase[] = [
       identityId: null,
       counterparty: ADDR,
       memo: null,
+      memoText: null,
+    },
+    {
+      account: 0,
+      entryId: 'cd'.repeat(32),
+      kind: 2,
+      direction: 0,
+      status: 1,
+      amount: '1000',
+      fee: null,
+      blockHeight: '777',
+      createdAtMs: '0',
+      identityId: null,
+      counterparty: null,
+      // A text memo "rent": kind 1 (little-endian), then the zero-padded text.
+      memo: `0100000072656e74${'00'.repeat(28)}`,
+      memoText: 'rent',
     },
   ]),
   forward('shieldedDefaultAddress', [M, W, 0], 'shieldedDefaultAddress', [M, W, 0], ADDR),

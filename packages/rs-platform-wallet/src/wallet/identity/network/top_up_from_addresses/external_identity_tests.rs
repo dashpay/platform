@@ -1,8 +1,11 @@
 //! Address top-up of any identity, the wallet's own or someone else's, and
 //! of the deprecated routes running on it, against mock DAPI expectations.
 
+use super::super::{batch::expect_inclusion, test_versions::split_version};
 use crate::test_support::{prelude::*, RecordingPersister};
+use drive_proof_verifier::block_proof::fixtures::TestQuorum;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use dash_sdk::{
     dapi_client::{mock::MockResult, transport::TransportRequest, DumpData, ExecutionResponse},
@@ -16,10 +19,10 @@ use dash_sdk::{
     },
     platform::transition::{
         asset_lock_submission::as_state_transition_max_size_exceeded,
+        batch::VerifiedTransactionReceipt,
         broadcast_request::BroadcastRequestForStateTransition,
         outcome::{CannotExecuteReason, TransitionOutcome},
         put_settings::PutSettings,
-        status_by_hash::TransitionStatusByHash,
     },
     query_types::{AddressInfo, AddressInfos, IdentityBalance},
     RequestSettings, Sdk, SdkBuilder,
@@ -27,18 +30,18 @@ use dash_sdk::{
 use dpp::{
     address_funds::{AddressFundsFeeStrategyStep, AddressWitness},
     consensus::{state::state_error::StateError, ConsensusError},
+    dashcore::signer,
     identity::{signer::Signer, IdentityV0},
-    serialization::PlatformDeserializableTrusted,
     state_transition::{
         identity_topup_from_addresses_transition::{
             methods::IdentityTopUpFromAddressesTransitionMethodsV0,
             IdentityTopUpFromAddressesTransition,
         },
+        split_form::{sign::AddressInput, RawStateTransition},
         StateTransition,
     },
     ProtocolError,
 };
-use drive_proof_verifier::types::blocks::BlockTransaction;
 use key_wallet::account::account_collection::PlatformPaymentAccountKey;
 use tokio::sync::{Notify, Semaphore};
 
@@ -47,14 +50,17 @@ use crate::{
     error::PaymentDelivery,
     events::EventHandler,
     outbox::{
+        crash_point::Stage,
         kind::{AddressTopUp, OperationKind},
         now,
+        policy::{ResumePolicy, ResumeSchedule},
         record::{
             Attempt, CannotLandReason, DispatchState, Gate, LandedBy, NewOperation, OperationId,
             OperationState, PendingOperation,
         },
-        resolve::{OutcomeSource, ATTRIBUTION_WINDOW},
-        store::InsertOutcome,
+        resolve::{OutcomeSource, ResolveError, ATTRIBUTION_WINDOW},
+        row::{HostOutboxStore, MemoryRows, OperationRowStore},
+        store::{InMemoryOutboxStore, InsertOutcome, OutboxStore},
     },
     wallet::{
         identity::network::{top_up_intent_key, ConfirmedTopUp, TopUpScope},
@@ -62,7 +68,12 @@ use crate::{
     },
 };
 
-const ADDRESS: PlatformAddress = PlatformAddress::P2pkh([7; 20]);
+// The hash of the compressed public key for the test signer.
+const SECRET: [u8; 32] = [1; 32];
+const ADDRESS: PlatformAddress = PlatformAddress::P2pkh([
+    0x79, 0xb0, 0x00, 0x88, 0x76, 0x26, 0xb2, 0x94, 0xa9, 0x14, 0x50, 0x1a, 0x4c, 0xd2, 0x26, 0xb5,
+    0x8b, 0x23, 0x59, 0x83,
+]);
 const AMOUNT: u64 = 100_000_000;
 const BALANCE: u64 = 123_000;
 const OWN_IDENTITY: [u8; 32] = [3; 32];
@@ -72,9 +83,9 @@ struct AddressSigner(AtomicUsize);
 
 #[async_trait::async_trait]
 impl Signer<PlatformAddress> for AddressSigner {
-    async fn sign(&self, _: &PlatformAddress, _: &[u8]) -> Result<BinaryData, ProtocolError> {
+    async fn sign(&self, _: &PlatformAddress, data: &[u8]) -> Result<BinaryData, ProtocolError> {
         self.0.fetch_add(1, Ordering::SeqCst);
-        Ok(vec![7; 65].into())
+        Ok(signer::sign(data, &SECRET)?.to_vec().into())
     }
 
     async fn sign_create_witness(
@@ -147,8 +158,47 @@ impl Fixture {
     }
 
     async fn build(on_platform: Option<bool>, address_balance: u64) -> Self {
+        Self::in_version(on_platform, address_balance, PlatformVersion::latest()).await
+    }
+
+    async fn in_version(
+        on_platform: Option<bool>,
+        address_balance: u64,
+        version: &'static PlatformVersion,
+    ) -> Self {
+        Self::build_with(
+            on_platform,
+            address_balance,
+            version,
+            Arc::new(InMemoryOutboxStore::new()),
+        )
+        .await
+    }
+
+    /// [`Self::build`], with the manager keeping its pending operations in
+    /// `pending_operations`.
+    async fn build_over(
+        on_platform: Option<bool>,
+        address_balance: u64,
+        pending_operations: Arc<dyn OutboxStore>,
+    ) -> Self {
+        Self::build_with(
+            on_platform,
+            address_balance,
+            PlatformVersion::latest(),
+            pending_operations,
+        )
+        .await
+    }
+
+    async fn build_with(
+        on_platform: Option<bool>,
+        address_balance: u64,
+        version: &'static PlatformVersion,
+        pending_operations: Arc<dyn OutboxStore>,
+    ) -> Self {
         let mut sdk = SdkBuilder::new_mock()
-            .with_version(PlatformVersion::latest())
+            .with_version(version)
             .with_time_tolerance(None)
             .with_settings(RequestSettings {
                 retries: Some(0),
@@ -156,6 +206,7 @@ impl Fixture {
             })
             .build()
             .unwrap();
+        sdk.set_context_provider(TestQuorum::new()).unwrap();
         let target = identity([9; 32]);
         let transition = IdentityTopUpFromAddressesTransition::try_from_inputs_with_signer(
             &target,
@@ -167,6 +218,24 @@ impl Fixture {
         )
         .await
         .unwrap();
+        let transition = if version.consensus.segregated_witness_active {
+            transition
+                .sign_address_inputs_split(
+                    &BTreeMap::from([(ADDRESS, AddressInput::P2pkh(SECRET.as_slice()))]),
+                    version,
+                )
+                .unwrap()
+                .into_raw(version)
+                .unwrap()
+        } else {
+            RawStateTransition {
+                transaction: transition
+                    .broadcast_request_for_state_transition()
+                    .unwrap()
+                    .state_transition,
+                witness: None,
+            }
+        };
         let broadcast = transition.broadcast_request_for_state_transition().unwrap();
         let wait = transition
             .wait_for_state_transition_result_request()
@@ -184,10 +253,11 @@ impl Fixture {
                 version: Some(WaitVersion::V0(WaitForStateTransitionResultResponseV0 {
                     result: Some(WaitResult::Proof(Proof::default())),
                     metadata: Some(ResponseMetadata {
-                        protocol_version: PlatformVersion::latest().protocol_version,
+                        protocol_version: version.protocol_version,
                         ..Default::default()
                     }),
                     state_before_block: None,
+                    transaction_receipt: None,
                 })),
             })),
         );
@@ -212,10 +282,11 @@ impl Fixture {
             )
             .await
             .unwrap();
-        let manager = Arc::new(PlatformWalletManager::new(
+        let manager = Arc::new(PlatformWalletManager::with_pending_operation_store(
             Arc::new(sdk.clone()),
             Arc::new(NoPlatformPersistence),
             Arc::new(NoopEvents),
+            pending_operations,
         ));
         let wallet = manager
             .create_wallet_from_seed_bytes(
@@ -1104,7 +1175,7 @@ async fn should_refuse_an_oversized_top_up_as_not_sent_on_every_route() {
 /// Proved reads that answer what the test tells them to, for whatever
 /// transition they are asked about.
 struct ScriptedReads {
-    status: Result<TransitionStatusByHash, &'static str>,
+    receipt: Option<([u8; 32], VerifiedTransactionReceipt)>,
     outcome: Result<TransitionOutcome, &'static str>,
 }
 
@@ -1113,8 +1184,16 @@ impl ScriptedReads {
     /// `outcome`.
     fn inputs(outcome: TransitionOutcome) -> Self {
         Self {
-            status: Ok(TransitionStatusByHash::Unknown { node_height: None }),
+            receipt: None,
             outcome: Ok(outcome),
+        }
+    }
+
+    /// No node answers any read.
+    fn unreachable() -> Self {
+        Self {
+            receipt: None,
+            outcome: Err("no available addresses to use"),
         }
     }
 
@@ -1122,31 +1201,28 @@ impl ScriptedReads {
     fn in_block(record: &PendingOperation, code: u32, height: u64) -> Self {
         let attempt = record.attempts.last().expect("an attempt");
         Self {
-            status: Ok(TransitionStatusByHash::InBlock {
-                block_height: height,
-                block_hash: [3; 32],
-                block_time_ms: 0,
-                transaction: Box::new(BlockTransaction {
-                    state_transition: StateTransition::deserialize_from_bytes_trusted(
-                        &attempt.bytes,
-                    )
-                    .expect("the stored bytes decode"),
-                    hash: attempt.hash,
+            receipt: Some((
+                attempt.hash,
+                VerifiedTransactionReceipt {
+                    block_height: height,
                     code,
-                    result_data: Vec::new(),
                     gas_used: 0,
-                }),
-            }),
+                },
+            )),
             outcome: Err("the inputs are not asked once a block decided"),
         }
     }
 }
 
 impl OutcomeSource for ScriptedReads {
-    async fn status_by_hash(&self, _: [u8; 32]) -> Result<TransitionStatusByHash, dash_sdk::Error> {
-        self.status
-            .clone()
-            .map_err(|error| dash_sdk::Error::Generic(error.to_string()))
+    async fn receipt(
+        &self,
+        raw: &RawStateTransition,
+    ) -> Result<Option<VerifiedTransactionReceipt>, dash_sdk::Error> {
+        Ok(self.receipt.map(|(id, receipt)| {
+            assert_eq!(id, raw.id());
+            receipt
+        }))
     }
 
     async fn outcome(&self, _: &StateTransition) -> Result<TransitionOutcome, dash_sdk::Error> {
@@ -1280,8 +1356,81 @@ async fn should_keep_an_unconfirmed_top_up_recorded_with_its_bytes() {
     );
     assert_eq!(record.attempts.len(), 1);
     assert_eq!(record.attempts[0].bytes, fixture.broadcast.state_transition);
+    assert_eq!(record.attempts[0].witness, None);
     assert_eq!(record.gates, vec![Gate::PlatformAddress(ADDRESS)]);
     assert!(fixture.address_is_held());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_wait_for_and_replay_the_exact_split_top_up() {
+    let mut fixture = Fixture::in_version(Some(true), AMOUNT, split_version()).await;
+    let record = fixture.unconfirmed_top_up().await;
+    let attempt = &record.attempts[0];
+    let raw = RawStateTransition {
+        transaction: fixture.broadcast.state_transition.clone(),
+        witness: Some(fixture.broadcast.witness.clone()),
+    };
+    assert!(!fixture.broadcast.witness.is_empty());
+    assert_eq!(attempt.hash, raw.id());
+    assert_eq!(attempt.bytes, raw.transaction);
+    assert_eq!(attempt.witness, raw.witness);
+    assert_eq!(attempt.protocol_version, split_version().protocol_version);
+    assert_eq!(fixture.submissions().await, (1, 1, 1));
+
+    let refused = fixture
+        .settle_before_a_second_top_up(&ScriptedReads::inputs(still_possible()))
+        .await;
+    assert!(matches!(
+        refused,
+        Err(PlatformWalletError::PendingOperationInProgress { .. })
+    ));
+    // The request does not send the bytes again before they are due; the
+    // resume loop does, once they are.
+    assert_eq!(fixture.submissions().await, (1, 1, 1));
+    let due = now() + ResumePolicy::DEFAULT.rebroadcast_base;
+    fixture
+        .wallet
+        .settle_due_operations_from(
+            &ScriptedReads::inputs(still_possible()),
+            &ResumePolicy::DEFAULT,
+            &ResumeSchedule::default(),
+            due,
+        )
+        .await;
+    assert_eq!(fixture.submissions().await, (2, 1, 1));
+
+    expect_inclusion(&fixture.sdk, &raw, PROOF_HEIGHT, 40_000);
+    fixture.wallet.settle_open_operations().await;
+    let settled = fixture.stored(record.id);
+    assert_eq!(
+        settled.state,
+        OperationState::FailedPaid {
+            height: PROOF_HEIGHT,
+            code: 40_000
+        }
+    );
+    assert!(settled.applied);
+    assert!(!fixture.address_is_held());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_never_rebroadcast_a_split_top_up_with_a_missing_or_changed_witness() {
+    let mut fixture = Fixture::in_version(Some(true), AMOUNT, split_version()).await;
+    let mut record = fixture.unconfirmed_top_up().await;
+    record.attempts[0].witness.as_mut().unwrap()[0] ^= 1;
+    for witness in [record.attempts[0].witness.clone(), None] {
+        record.attempts[0].witness = witness;
+        let id = fixture.recorded_ago(record.clone(), 0);
+        let result = fixture
+            .wallet
+            .outbox()
+            .rebroadcast_once(&fixture.sdk, &fixture.wallet, id)
+            .await;
+        assert!(matches!(result, Err(ResolveError::NotReplayable(bad)) if bad == id));
+        assert_eq!(fixture.stored(id).rebroadcasts, 0);
+        assert!(fixture.address_is_held());
+    }
+    assert_eq!(fixture.submissions().await, (1, 1, 1));
 }
 
 /// A top-up that was never sent leaves no record: the address is free and
@@ -1303,8 +1452,9 @@ async fn should_leave_no_record_of_a_top_up_that_was_not_sent() {
 }
 
 /// While the first top-up may still execute, a second one of the same
-/// identity is refused before anything is signed, and the first one's bytes
-/// are sent once more.
+/// identity is refused before anything is signed. The first one's bytes are
+/// sent again only on the pace of the resume policy, so not by a request
+/// that comes right after them.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_refuse_a_second_top_up_while_the_first_may_still_execute() {
     let mut fixture = Fixture::new(true).await;
@@ -1324,10 +1474,38 @@ async fn should_refuse_a_second_top_up_while_the_first_may_still_execute() {
     assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
     let after = fixture.stored(record.id);
     assert_eq!(after.state, OperationState::Dispatched);
-    assert_eq!(after.rebroadcasts, 1);
+    assert_eq!(after.rebroadcasts, 0);
     assert!(fixture.address_is_held());
-    // The same bytes went out again, and nothing new was signed.
-    assert_eq!(fixture.submissions().await, (broadcasts + 1, 1, signatures));
+    // Nothing new was signed, and the first one's bytes are not sent again
+    // before the resume policy says they are due.
+    assert_eq!(fixture.submissions().await, (broadcasts, 1, signatures));
+}
+
+/// With no node reachable, a second top-up is still told that the first is
+/// in progress, with its id: the stored record decides, and the failed read
+/// of its outcome is not what the caller gets.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_refuse_a_second_top_up_as_in_progress_when_no_outcome_can_be_read() {
+    let mut fixture = Fixture::new(true).await;
+    let record = fixture.unconfirmed_top_up().await;
+    let before = fixture.submissions().await;
+
+    let refused = fixture
+        .settle_before_a_second_top_up(&ScriptedReads::unreachable())
+        .await
+        .expect_err("refused");
+
+    assert!(
+        matches!(&refused, PlatformWalletError::PendingOperationInProgress { operation }
+            if *operation == record.id.to_string()),
+        "{refused:?}"
+    );
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    let after = fixture.stored(record.id);
+    assert_eq!(after.state, OperationState::Dispatched);
+    assert_eq!(after.rebroadcasts, 0);
+    assert!(fixture.address_is_held());
+    assert_eq!(fixture.submissions().await, before);
 }
 
 /// A second top-up through the public route, while nothing proves what
@@ -1762,9 +1940,9 @@ async fn should_close_a_record_whose_outcome_another_resolution_recorded_first()
         .expect("the address is free");
 }
 
-/// The wallet looks for a pending top-up's outcome between requests too,
-/// after a pass of its address sync: while it may still execute, its bytes
-/// are sent once more and it stays recorded.
+/// The wallet looks for a pending top-up's outcome between requests too, in
+/// its resume loop: while it may still execute, its bytes are sent once
+/// more, once they are due, and it stays recorded.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_send_a_pending_top_up_again_between_requests() {
     let mut fixture = Fixture::new(true).await;
@@ -1772,8 +1950,13 @@ async fn should_send_a_pending_top_up_again_between_requests() {
     let (broadcasts, waits, signatures) = fixture.submissions().await;
 
     // The mock proves nothing of the top-up either way.
-    fixture.wallet.settle_pending_operations().await;
+    let due = now() + ResumePolicy::DEFAULT.rebroadcast_base;
+    let open = fixture
+        .wallet
+        .settle_due_operations(&ResumePolicy::DEFAULT, &ResumeSchedule::default(), due)
+        .await;
 
+    assert_eq!(open, vec![record.id]);
     let after = fixture.stored(record.id);
     assert_eq!(after.state, OperationState::Dispatched);
     assert_eq!(after.rebroadcasts, 1);
@@ -1781,4 +1964,178 @@ async fn should_send_a_pending_top_up_again_between_requests() {
         fixture.submissions().await,
         (broadcasts + 1, waits, signatures)
     );
+}
+
+/// A manager whose host fails to store a pending operation refuses a top-up
+/// before the host is asked to sign, as not sent, and keeps nothing in
+/// memory in the host's place.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_refuse_a_top_up_before_asking_the_signer_when_the_host_store_fails() {
+    let rows = Arc::new(MemoryRows::default());
+    rows.fail_with(Some("the host could not save"));
+    let mut fixture = Fixture::build_over(
+        Some(true),
+        AMOUNT,
+        Arc::new(HostOutboxStore::new(
+            Arc::clone(&rows) as Arc<dyn OperationRowStore>
+        )),
+    )
+    .await;
+
+    for (route, refused) in fixture.top_up_on_every_route().await {
+        let refused = refused.expect_err(route);
+        assert!(
+            matches!(&refused, PlatformWalletError::PendingOperationStore(reason)
+                if reason.contains("the host could not save")),
+            "{route}: {refused:?}"
+        );
+        assert_eq!(
+            refused.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{route}"
+        );
+        assert!(!refused.is_retryable(), "{route}");
+    }
+    // Nothing was signed, sent or waited for.
+    assert_eq!(fixture.submissions().await, (0, 0, 0));
+    // Nor is any other spend from a Platform address signed.
+    assert!(matches!(
+        fixture
+            .wallet
+            .platform()
+            .ensure_no_pending_spend([&ADDRESS]),
+        Err(PlatformWalletError::PendingOperationStore(_))
+    ));
+}
+
+/// A top-up reaches the stages a development build can be stopped at in
+/// this order: recorded before the signer is asked, its bytes stored and its
+/// dispatch claimed before the first dispatch, then sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_reach_the_stages_of_a_send_in_order() {
+    let fixture = Fixture::new(true).await;
+    let reached: Arc<Mutex<Vec<(Stage, usize)>>> = Arc::default();
+    {
+        let reached = Arc::clone(&reached);
+        let wallet = Arc::clone(&fixture.wallet);
+        fixture.wallet.outbox().on_stage(move |stage| {
+            let open = wallet
+                .outbox()
+                .open_operations(wallet.wallet_id())
+                .expect("listed");
+            reached
+                .lock()
+                .unwrap()
+                .push((stage, open[0].attempts.len()));
+        });
+    }
+
+    fixture.unconfirmed_top_up().await;
+
+    // With the bytes it had stored at each: none while it was being signed.
+    assert_eq!(
+        *reached.lock().unwrap(),
+        [
+            (Stage::Reserved, 0),
+            (Stage::BytesStored, 1),
+            (Stage::DispatchClaimed, 1),
+            (Stage::Dispatched, 1),
+        ]
+    );
+    assert_eq!(fixture.signer.0.load(Ordering::SeqCst), 1);
+}
+
+/// A confirmed top-up reaches the two stages after its send in order: its
+/// outcome known and not yet written, then written and its record open.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_reach_the_stages_of_a_confirmed_result_in_order() {
+    let (_manager, wallet, persister, spent) = confirmed_top_up_wallet(true).await;
+    let own = Identifier::from(OWN_IDENTITY);
+    let operation = dispatched_top_up(&wallet, own, spent);
+    let reached: Arc<Mutex<Vec<(Stage, usize, bool)>>> = Arc::default();
+    {
+        let (reached, persister) = (Arc::clone(&reached), Arc::clone(&persister));
+        let store = Arc::clone(wallet.outbox().store());
+        wallet.outbox().on_stage(move |stage| {
+            let open = store.get(operation).expect("read").expect("kept").is_open();
+            reached
+                .lock()
+                .unwrap()
+                .push((stage, persister.stored().len(), open));
+        });
+    }
+
+    confirm_top_up_of(&wallet, own, spent, operation).await;
+
+    let reached = reached.lock().unwrap().clone();
+    assert_eq!(
+        reached.iter().map(|(stage, ..)| *stage).collect::<Vec<_>>(),
+        [Stage::OutcomeKnown, Stage::Applied]
+    );
+    // Nothing written at the first, the result written at the second, and
+    // the record still open at both.
+    assert_eq!(reached[0].1, 0);
+    assert!(reached[1].1 > 0);
+    assert!(reached[0].2 && reached[1].2);
+}
+
+/// A top-up the user gave up on may execute after all. The wallet's ordinary
+/// address sync then writes what the proof shows of the spent address, as it
+/// does for any spend made elsewhere, and the record stays closed: it is not
+/// looked at, sent again or reopened, and it holds nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_keep_an_abandoned_top_up_closed_when_its_bytes_land_after_all() {
+    let (_manager, wallet, persister, spent) = confirmed_top_up_wallet(true).await;
+    let own = Identifier::from(OWN_IDENTITY);
+    let operation = dispatched_top_up(&wallet, own, spent);
+    wallet
+        .outbox()
+        .abandon(wallet.wallet_id(), operation)
+        .expect("abandoned");
+
+    // The bytes executed: the next address sync reads the address spent.
+    let proved = AddressInfos::from_iter([(
+        spent,
+        Some(AddressInfo {
+            address: spent,
+            nonce: 4,
+            balance: 5,
+        }),
+    )]);
+    assert!(
+        wallet
+            .platform()
+            .reconcile_address_infos_durably(&proved, PROOF_HEIGHT, "address sync")
+            .await
+    );
+    let still_open = wallet
+        .settle_due_operations(
+            &ResumePolicy::DEFAULT,
+            &ResumeSchedule::looking_at_once(),
+            now() + 86_400,
+        )
+        .await;
+
+    assert_spent_address_reconciled(&wallet, &persister, spent).await;
+    assert!(still_open.is_empty());
+    let record = wallet
+        .outbox()
+        .store()
+        .get(operation)
+        .expect("read")
+        .expect("kept");
+    assert!(matches!(record.state, OperationState::Abandoned));
+    assert!(!record.is_open());
+    assert_eq!(record.rebroadcasts, 0);
+    assert!(wallet
+        .outbox()
+        .open_operations(wallet.wallet_id())
+        .expect("listed")
+        .is_empty());
+    wallet
+        .platform()
+        .ensure_no_pending_spend([&spent])
+        .expect("the address is free");
+    // The same request made again is a new operation.
+    dispatched_top_up(&wallet, own, spent);
 }

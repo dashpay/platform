@@ -11,13 +11,14 @@
 //! proof shows at `metadata.height` (`items`, `batch_entries`, `guarantee`, `owner_balance`),
 //! and the execution, proved by `receipt` when the node sent one.
 
+use super::intent_json::{signed_batch_to_json, SignedBatch};
+use crate::document::document_to_json;
 use crate::FFIError;
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::dpp::document::Document;
 use dash_sdk::dpp::group::group_action_status::GroupActionStatus;
 use dash_sdk::dpp::platform_value::string_encoding::Encoding;
 use dash_sdk::dpp::prelude::Identifier;
-use dash_sdk::dpp::serialization::ValueConvertible;
 use dash_sdk::dpp::state_transition::proof_result::StateTransitionProofResult;
 use dash_sdk::dpp::tokens::info::v0::IdentityTokenInfoV0Accessors;
 use dash_sdk::dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
@@ -235,11 +236,12 @@ pub fn state_key_to_json(key: &StateKey) -> Value {
     }
 }
 
-/// A document in the canonical query-side JSON every other document read returns.
+/// A document in the canonical query-side JSON every other document read returns
+/// ([`document_to_json`]: identifiers, properties typed as identifiers included, base58).
 fn document(document: &Document) -> Value {
-    match document.to_object().map(serde_json::to_value) {
-        Ok(Ok(value)) => value,
-        _ => unknown(OTHER_STATE_VALUE_TAG, document),
+    match document_to_json(document) {
+        Ok(value) => value,
+        Err(_) => unknown(OTHER_STATE_VALUE_TAG, document),
     }
 }
 
@@ -393,4 +395,14 @@ pub fn batch_result_to_json(wait: &StateTransitionWaitResult) -> Result<Value, F
         "metadata": metadata_to_json(&wait.metadata),
         "receipt": receipt_to_json(&wait.receipt),
     }))
+}
+
+/// Keep the SDK outcome flat for existing clients, with the signed attempts alongside it.
+pub(super) fn signed_batch_result_to_json(
+    wait: &StateTransitionWaitResult,
+    intent: &SignedBatch,
+) -> Result<Value, FFIError> {
+    let mut result = batch_result_to_json(wait)?;
+    result["intent"] = signed_batch_to_json(intent);
+    Ok(result)
 }

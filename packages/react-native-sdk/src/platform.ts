@@ -15,6 +15,9 @@
  *   rows, the data statistics and, on Android, clearing stored data.
  * - The wallets in memory: what the Rust wallet manager holds now, as the
  *   reference apps' wallet memory explorer shows it.
+ * - Event subscriptions (`subscribeToEvents`, protocol version 16): committed
+ *   state transitions that match a filter, as they happen. Their types
+ *   follow the web SDKs' names, with this package's encodings.
  *
  * Every call here reads, except `setQuorumMode`, `clearDataCategory` and
  * `clearAllData`. None signs or broadcasts.
@@ -28,8 +31,10 @@
  * the JSON holds; it is each SDK's own, so the two can differ.
  */
 import NativePlatform from './NativeDashSdkPlatform';
+import type { DashSdkError } from './errors';
 import { call } from './internal/call';
-import type { Hex, IdentityId, ManagerId, UInt64String, WalletId } from './types';
+import { openEventSubscription } from './internal/event-subscription';
+import type { Hex, IdentityId, ManagerId, Txid, UInt64String, WalletId } from './types';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -58,7 +63,7 @@ export interface EpochsInfoArgs {
    * (not the current epoch: use {@link getCurrentEpoch}).
    */
   startEpoch?: number;
-  /** How many epochs. Omitted: the SDK's default (100 on iOS, the native default on Android). */
+  /** How many epochs. Omitted: the SDK's default page, 100 epochs on both platforms. */
   count?: number;
   /** Oldest first. Required: the Swift SDK takes no default. */
   ascending: boolean;
@@ -357,8 +362,8 @@ export interface PlatformAddressProviderStateSnapshot {
 
 /** An asset lock the wallet tracks (Swift `TrackedAssetLockSnapshot`). The codes are the SDK's. */
 export interface TrackedAssetLockSnapshot {
-  /** The transaction id, 32 bytes as the SDK holds them, hex. */
-  outpointTxid: Hex;
+  /** The lock's txid in display order (see {@link Txid}). */
+  outpointTxid: Txid;
   outpointVout: number;
   lockType: number;
   status: number;
@@ -396,7 +401,8 @@ export function getProtocolVersionUpgradeState(managerId: ManagerId): Promise<st
 /**
  * The protocol version each evonode votes for, a page at a time, as JSON
  * text: an array, one entry per evonode. `startProTxHash` (hex) and `count`
- * may be `null` for the SDK's own start and page size.
+ * may be `null` for the SDK's own start and page size (100 entries on both
+ * platforms).
  *
  * iOS: `SDK.getProtocolVersionUpgradeVoteStatus(startProTxHash:count:)`.
  * Android: `Sdk.system.protocolVersionUpgradeVoteStatus(startProTxHash, count)`,
@@ -414,8 +420,7 @@ export function getProtocolVersionUpgradeVoteStatus(
  * The protocol version the SDK has cached from a proved read. Makes no
  * request.
  *
- * iOS: `SDK.protocolVersionInfo()`. Android: not available, as the Kotlin SDK
- * has no `protocolVersionInfo`: the call rejects with a `bridge` error.
+ * iOS: `SDK.protocolVersionInfo()`. Android: `Sdk.protocolVersionInfo()`.
  */
 export function protocolVersionInfo(managerId: ManagerId): Promise<ProtocolVersionInfo> {
   return call(() => NativePlatform.protocolVersionInfo(managerId) as Promise<ProtocolVersionInfo>);
@@ -450,12 +455,12 @@ export function getCurrentEpoch(managerId: ManagerId): Promise<string | null> {
 }
 
 /**
- * Finalized epochs, as JSON text. The Swift SDK reads them as
+ * Finalized epochs, as JSON text. Both SDKs read them as
  * {@link getEpochsInfo} does, so the text is the same array.
  *
- * iOS: `SDK.getFinalizedEpochInfos(startEpoch:count:ascending:)`. Android: not
- * available, as the Kotlin SDK has no finalized epoch query: once the
- * arguments are read, the call rejects with a `bridge` error.
+ * iOS: `SDK.getFinalizedEpochInfos(startEpoch:count:ascending:)`. Android:
+ * `Sdk.finalizedEpochInfos(startEpoch, count, ascending)`. Both answer `[]`
+ * when there are none.
  */
 export function getFinalizedEpochInfos(managerId: ManagerId, args: EpochsInfoArgs): Promise<string> {
   return call(() => NativePlatform.getFinalizedEpochInfos(managerId, args));
@@ -529,12 +534,14 @@ export function getOwnerTransactionsInBlock(
 // ---------------------------------------------------------------------------
 
 /**
- * The status of the node that answers, as JSON text: an object with its
- * versions, chain, node and time.
+ * The Platform status, read with proofs, as JSON text: an object with
+ * `version` (the newest epoch's protocol version), `network`, `blockHeight`
+ * and `coreHeight` (the heights of that epoch's first block), as Rust's
+ * `dash_sdk_get_platform_status` writes it.
  *
  * iOS: `SDK.getStatus()`, the asynchronous overload returning
- * `[String: Any]`. Android: not available, as the Kotlin SDK has no Platform
- * status query: the call rejects with a `bridge` error.
+ * `[String: Any]`, written back as text. Android: `Sdk.platformStatus()`,
+ * Rust's text unchanged.
  */
 export function getStatus(managerId: ManagerId): Promise<string> {
   return call(() => NativePlatform.getStatus(managerId));
@@ -561,12 +568,12 @@ export function getCurrentQuorumsInfo(managerId: ManagerId): Promise<string | nu
 }
 
 /**
- * The balance of a prefunded specialized account, `id` in base58. The two
- * SDKs give it in different forms.
+ * The balance of a prefunded specialized account, `id` in base58: the
+ * credits as a decimal string, `null` when there is none.
  *
- * iOS: `SDK.getPrefundedSpecializedBalance(id:)`, the credits as a decimal
- * string. Android: `Sdk.system.prefundedSpecializedBalance(id)`, the native
- * JSON text unchanged (`{"balance": <credits>}`), `null` when there is none.
+ * iOS: `SDK.getPrefundedSpecializedBalance(id:)`. Android:
+ * `Sdk.system.prefundedSpecializedBalance(id)`, whose
+ * `{"balance": <credits>}` text the module reads.
  */
 export function getPrefundedSpecializedBalance(managerId: ManagerId, id: string): Promise<string | null> {
   return call(() => NativePlatform.getPrefundedSpecializedBalance(managerId, id));
@@ -718,9 +725,7 @@ export function listWalletStorageEntryNames(managerId: ManagerId): Promise<strin
  * stored, on every network.
  *
  * iOS: `DataManager(modelContext:).getDataStatistics()`, over the manager's
- * store. Android: not available, as the Kotlin SDK has no
- * `getDataStatistics` (see {@link countDataCategory}): the call rejects with
- * a `bridge` error.
+ * store. Android: `DataManager(database, walletStorage).getDataStatistics()`.
  */
 export function getDataStatistics(managerId: ManagerId): Promise<DataStatistics> {
   return call(() => NativePlatform.getDataStatistics(managerId) as Promise<DataStatistics>);
@@ -831,9 +836,8 @@ export function inMemoryIdentityStates(managerId: ManagerId, walletId: WalletId)
 /**
  * Every wallet id registered in the Rust manager now, read in one step.
  *
- * iOS: `PlatformWalletManager.listWalletIdsAtomic()`. Android: not
- * available, as the Kotlin SDK has no `listWalletIdsAtomic`: the call
- * rejects with a `bridge` error.
+ * iOS: `PlatformWalletManager.listWalletIdsAtomic()`. Android:
+ * `PlatformWalletManager.listWalletIdsAtomic()`.
  */
 export function listWalletIdsAtomic(managerId: ManagerId): Promise<WalletId[]> {
   return call(() => NativePlatform.listWalletIdsAtomic(managerId));
@@ -844,8 +848,7 @@ export function listWalletIdsAtomic(managerId: ManagerId): Promise<WalletId[]> {
  * none.
  *
  * iOS: `PlatformWalletManager.platformAddressSyncConfigSnapshot()`. Android:
- * not available, as the Kotlin SDK has no `platformAddressSyncConfigSnapshot`:
- * the call rejects with a `bridge` error.
+ * `PlatformWalletManager.platformAddressSyncConfigSnapshot()`.
  */
 export function platformAddressSyncConfigSnapshot(
   managerId: ManagerId,
@@ -856,9 +859,8 @@ export function platformAddressSyncConfigSnapshot(
 /**
  * The manager's identity sync settings; `null` when the SDK reads none.
  *
- * iOS: `PlatformWalletManager.identitySyncConfigSnapshot()`. Android: not
- * available, as the Kotlin SDK has no `identitySyncConfigSnapshot`: the call
- * rejects with a `bridge` error.
+ * iOS: `PlatformWalletManager.identitySyncConfigSnapshot()`. Android:
+ * `PlatformWalletManager.identitySyncConfigSnapshot()`.
  */
 export function identitySyncConfigSnapshot(managerId: ManagerId): Promise<IdentitySyncConfigSnapshot | null> {
   return call(() => NativePlatform.identitySyncConfigSnapshot(managerId));
@@ -868,9 +870,8 @@ export function identitySyncConfigSnapshot(managerId: ManagerId): Promise<Identi
  * The wallet's Core chain position in memory; `null` when the SDK reads
  * none.
  *
- * iOS: `PlatformWalletManager.coreWalletState(for:)`. Android: not
- * available, as the Kotlin SDK has no `coreWalletState`: once the arguments
- * are read, the call rejects with a `bridge` error.
+ * iOS: `PlatformWalletManager.coreWalletState(for:)`. Android:
+ * `PlatformWalletManager.coreWalletState(walletId)`.
  */
 export function coreWalletState(managerId: ManagerId, walletId: WalletId): Promise<CoreWalletStateSnapshot | null> {
   return call(() => NativePlatform.coreWalletState(managerId, walletId));
@@ -880,9 +881,8 @@ export function coreWalletState(managerId: ManagerId, walletId: WalletId): Promi
  * The wallet's identity scan position in memory; `null` when the SDK reads
  * none.
  *
- * iOS: `PlatformWalletManager.identityWalletState(for:)`. Android: not
- * available, as the Kotlin SDK has no `identityWalletState`: once the
- * arguments are read, the call rejects with a `bridge` error.
+ * iOS: `PlatformWalletManager.identityWalletState(for:)`. Android:
+ * `PlatformWalletManager.identityWalletState(walletId)`.
  */
 export function identityWalletState(
   managerId: ManagerId,
@@ -896,8 +896,7 @@ export function identityWalletState(
  * reads none.
  *
  * iOS: `PlatformWalletManager.platformAddressProviderState(for:)`. Android:
- * not available, as the Kotlin SDK has no `platformAddressProviderState`:
- * once the arguments are read, the call rejects with a `bridge` error.
+ * `PlatformWalletManager.platformAddressProviderState(walletId)`.
  */
 export function platformAddressProviderState(
   managerId: ManagerId,
@@ -911,10 +910,9 @@ export function platformAddressProviderState(
  * explorer. Not the stored, resumable asset locks a host funds an identity
  * from: those are the identities area's `trackedAssetLocks`.
  *
- * iOS: `PlatformWalletManager.trackedAssetLocks(for:)`. Android: not
- * available, as the Kotlin SDK has no in-memory `trackedAssetLocks`
- * snapshot: once the arguments are read, the call rejects with a `bridge`
- * error.
+ * iOS: `PlatformWalletManager.trackedAssetLocks(for:)`. Android:
+ * `PlatformWalletManager.trackedAssetLocksSnapshot(walletId)`. On both, a
+ * read that fails rejects with the SDK's error.
  */
 export function trackedAssetLocksInMemory(
   managerId: ManagerId,
@@ -926,14 +924,13 @@ export function trackedAssetLocksInMemory(
 }
 
 /**
- * The transaction ids the wallet holds an InstantSend lock for, 32 bytes as
- * the SDK holds them, hex.
+ * The transaction ids the wallet holds an InstantSend lock for, in display
+ * order (see {@link Txid}).
  *
- * iOS: `PlatformWalletManager.instantSendLockTxids(for:)`. Android: not
- * available, as the Kotlin SDK has no `instantSendLockTxids`: once the
- * arguments are read, the call rejects with a `bridge` error.
+ * iOS: `PlatformWalletManager.instantSendLockTxids(for:)`. Android:
+ * `PlatformWalletManager.instantSendLockTxids(walletId)`.
  */
-export function instantSendLockTxids(managerId: ManagerId, walletId: WalletId): Promise<Hex[]> {
+export function instantSendLockTxids(managerId: ManagerId, walletId: WalletId): Promise<Txid[]> {
   return call(() => NativePlatform.instantSendLockTxids(managerId, walletId));
 }
 
@@ -942,8 +939,7 @@ export function instantSendLockTxids(managerId: ManagerId, walletId: WalletId): 
  * wallet's own.
  *
  * iOS: `PlatformWalletManager.identityManagerOutOfWalletIds(for:)`. Android:
- * not available, as the Kotlin SDK has no `identityManagerOutOfWalletIds`:
- * once the arguments are read, the call rejects with a `bridge` error.
+ * `PlatformWalletManager.identityManagerOutOfWalletIds(walletId)`.
  */
 export function identityManagerOutOfWalletIds(managerId: ManagerId, walletId: WalletId): Promise<IdentityId[]> {
   return call(() => NativePlatform.identityManagerOutOfWalletIds(managerId, walletId));
@@ -954,13 +950,257 @@ export function identityManagerOutOfWalletIds(managerId: ManagerId, walletId: Wa
  * index.
  *
  * iOS: `PlatformWalletManager.identityManagerWalletIdentities(for:)`.
- * Android: not available, as the Kotlin SDK has no
- * `identityManagerWalletIdentities`: once the arguments are read, the call
- * rejects with a `bridge` error.
+ * Android:
+ * `PlatformWalletManager.identityManagerWalletIdentities(walletId)`.
  */
 export function identityManagerWalletIdentities(
   managerId: ManagerId,
   walletId: WalletId,
 ): Promise<WalletIdentityRow[]> {
   return call(() => NativePlatform.identityManagerWalletIdentities(managerId, walletId));
+}
+
+// ---------------------------------------------------------------------------
+// Event subscriptions
+// ---------------------------------------------------------------------------
+
+/** A document transition's action, as a document filter names it. */
+export type DocumentActionName =
+  | 'create'
+  | 'replace'
+  | 'delete'
+  | 'transfer'
+  | 'updatePrice'
+  | 'purchase';
+
+/**
+ * One action a document filter matches, narrowed by every constraint it
+ * carries (all of them must hold). The names are the web SDKs' own; the
+ * clauses are JSON text, as {@link queryDocuments} takes its `where`, not
+ * the web SDKs' `[field, operator, value]` arrays, so a 64-bit number in a
+ * clause keeps its exact value.
+ */
+export interface DocumentActionMatch {
+  action: DocumentActionName;
+  /**
+   * `create` and `replace`: clauses on the document data the transition
+   * carries, as JSON text: an array of
+   * `{"field": <name>, "operator": <op>, "value": <value>}` objects, the
+   * form of {@link QueryDocumentsArgs.where}.
+   */
+  newDocumentWhere?: string;
+  /** Clauses on the document as it was before the transition, in the same form. */
+  originalDocumentWhere?: string;
+  /** `transfer`: the recipient, `purchase`: the buyer, must be one of these identities (base58). */
+  ownerIds?: string[];
+  /**
+   * `updatePrice`: a clause on the new price, as JSON text: one clause
+   * without its field, `{"operator": "<=", "value": 100000}`.
+   */
+  price?: string;
+}
+
+/** Document transitions, in batch transitions, on one data contract. */
+export interface DocumentEventsFilter {
+  /** The data contract, base58. */
+  dataContractId: string;
+  /** Absent: every document type of the contract. */
+  documentTypeName?: string;
+  /** Only batches owned (signed) by this identity, base58. */
+  batchOwnerId?: string;
+  /**
+   * Absent: every document transition on the contract, an erase included.
+   * A filter that lists actions never delivers an erase.
+   */
+  actions?: DocumentActionMatch[];
+}
+
+/** Which side of a transition a watched address must be on. */
+export type AddressRole = 'any' | 'sender' | 'recipient';
+
+/** Transitions that name one of these Platform addresses on the `role` side. */
+export interface AddressEventsFilter {
+  /** Bech32m Platform addresses (DIP-18): `dash1…`, or `tdash1…` on testnet. */
+  addresses: string[];
+  /** Absent: the SDK's default, any side. */
+  role?: AddressRole;
+}
+
+/**
+ * One filter of a subscription, told apart by `type`, as the web SDKs have
+ * it. A transition is delivered when it matches any filter of the
+ * subscription.
+ */
+export type StateTransitionFilter =
+  | ({ type: 'documents' } & DocumentEventsFilter)
+  | ({ type: 'addresses' } & AddressEventsFilter);
+
+/**
+ * The settings of a subscription. Every field left out keeps the Rust SDK's
+ * default for it; this package has no defaults of its own. The names are the
+ * web SDKs'; 64-bit values are decimal strings here, as everywhere in this
+ * package, where the web SDKs take a `bigint`.
+ */
+export interface SubscribeToEventsOptions {
+  /**
+   * The first block height to scan (inclusive): to continue after a restart,
+   * the {@link EventSubscription.resumeHeight} saved from the last
+   * subscription. Absent: a live start, after the newest block a proved read
+   * of the network shows.
+   */
+  fromBlockHeight?: UInt64String;
+  /** Streams read at once, each from its own node as far as the nodes allow. */
+  sources?: number;
+  /** A stream that sends nothing for this many milliseconds is resumed. */
+  idleTimeoutMs?: UInt64String;
+  /** The longest wait between reconnects, in milliseconds. */
+  maxBackoffMs?: UInt64String;
+  /** Failed attempts in a row, on every source, before an `interrupted` event. */
+  interruptedAfterFailures?: number;
+}
+
+/**
+ * A committed state transition that matched. Only transitions that executed
+ * are delivered: a failed one never is, even one that was charged a fee
+ * (which can still change the balance of an address it names).
+ * `matchedFilters` and `matchedBatchPositions` are the node's word and are
+ * not proved. Delivery is at least once, so key what is done with a
+ * transition by `blockHeight` and `stateTransitionHash`.
+ */
+export interface StateTransitionSubscriptionEvent {
+  type: 'stateTransition';
+  /** Height of the block the transition executed in. */
+  blockHeight: UInt64String;
+  /** The block's time, in milliseconds since the Unix epoch. */
+  blockTimeMs: UInt64String;
+  /** The protocol version the block executed under. */
+  protocolVersion: number;
+  /** SHA-256 of the transition as the block holds it (its Tenderdash hash), 32 bytes, computed by the SDK. */
+  stateTransitionHash: Hex;
+  /**
+   * The transition, serialized again by the SDK after decoding it. These are
+   * not always the bytes the block holds (a block can hold a transition
+   * apart from its signatures), so hashing them need not give
+   * `stateTransitionHash`. The web SDKs' field of this name holds the
+   * block's bytes.
+   */
+  stateTransitionBytes: Hex;
+  /** Indexes, in the subscription's filters, of the filters the node matched. Not proved. */
+  matchedFilters: number[];
+  /** For a batch: positions of the document transitions the node matched. Not proved. */
+  matchedBatchPositions: number[];
+}
+
+/**
+ * Every match through `blockHeight` was delivered. Checkpoints only rise. The
+ * subscription's {@link EventSubscription.resumeHeight} is then
+ * `blockHeight + 1`: save it to continue after a restart.
+ */
+export interface CheckpointSubscriptionEvent {
+  type: 'checkpoint';
+  /** The highest fully scanned height. */
+  blockHeight: UInt64String;
+}
+
+/**
+ * No source can stream. Nothing comes until a `resumed` event: read what the
+ * subscription watches another way meanwhile, for example with proved
+ * queries on a timer. The SDK keeps reconnecting.
+ */
+export interface InterruptedSubscriptionEvent {
+  type: 'interrupted';
+}
+
+/** A source streams again after an `interrupted` event; what was committed in between follows. */
+export interface ResumedSubscriptionEvent {
+  type: 'resumed';
+}
+
+/** One event of a subscription, told apart by `type`, as the web SDKs have it. */
+export type SubscriptionEvent =
+  | StateTransitionSubscriptionEvent
+  | CheckpointSubscriptionEvent
+  | InterruptedSubscriptionEvent
+  | ResumedSubscriptionEvent;
+
+/**
+ * How a subscription ended, with its final resume height: save that height
+ * and pass it as {@link SubscribeToEventsOptions.fromBlockHeight} to go on.
+ *
+ * - `removed`: {@link EventSubscription.remove} ended it.
+ * - `managerClosed`: its manager closed ({@link closeManager}).
+ * - `failed`: an SDK error ended it, `error` as every call of this package
+ *   rejects with. The SDK's errors are terminal: open a new subscription
+ *   from `resumeHeight`.
+ */
+export type EventSubscriptionEnd =
+  | { kind: 'removed'; resumeHeight: UInt64String }
+  | { kind: 'managerClosed'; resumeHeight: UInt64String }
+  | { kind: 'failed'; error: DashSdkError; resumeHeight: UInt64String };
+
+/** An open subscription, from {@link subscribeToEvents}. */
+export interface EventSubscription {
+  /**
+   * The height to open the next subscription from: the highest checkpoint
+   * + 1, at first the height the subscription started at. It never goes
+   * down. While the subscription runs it is the SDK's value as of the last
+   * event the listener received; once {@link EventSubscription.ended} has
+   * resolved, the final one.
+   */
+  readonly resumeHeight: UInt64String;
+  /**
+   * Resolves once the subscription has ended, with how and its final resume
+   * height. It never rejects: an SDK error that ended the subscription is
+   * the `failed` outcome.
+   */
+  readonly ended: Promise<EventSubscriptionEnd>;
+  /**
+   * Cancels the subscription natively and stops delivery at once: the
+   * listener is called no more. {@link EventSubscription.ended} then
+   * resolves `removed`, or with the end that came first. Calling it again,
+   * or after the end, does nothing.
+   */
+  remove(): void;
+}
+
+/**
+ * Subscribes to committed state transitions that match any of `filters`
+ * (protocol version 16), and calls `listener` with each event, in the order
+ * the SDK gives them. Resolves once the subscription is open; rejects, as
+ * every call of this package does, when the SDK refuses it: below protocol
+ * version 16 the Rust SDK refuses it (`ProtocolVersionNotActive`), and it
+ * refuses filters or settings it does not take (how many filters,
+ * addresses, actions or clauses, and which combinations, are the Rust SDK's
+ * to decide; this package checks none of them).
+ *
+ * What the events mean is the Rust SDK's: a `checkpoint` at height h says
+ * every match through h was delivered; delivery is at least once; a failed
+ * transition is never delivered; `interrupted` means no source can stream
+ * until `resumed`.
+ *
+ * Delivery is one event at a time: native reads the next event from the SDK
+ * only after `listener` has returned for the one before, so a slow listener
+ * slows the read, and at most one event waits in between. So
+ * {@link EventSubscription.resumeHeight} never passes an event the listener
+ * did not receive. The listener is never called before this call resolves,
+ * and never after {@link EventSubscription.remove}; a listener that throws
+ * still gets the next event. The end reaches
+ * {@link EventSubscription.ended}, never the listener.
+ *
+ * A subscription ends when it is removed, when its manager closes, on an SDK
+ * error, and when React Native tears the module down (a JavaScript reload),
+ * which cancels it natively with nothing reported.
+ *
+ * iOS: `SDK.subscribeToEvents(filters:fromBlockHeight:config:)`, then the
+ * `PlatformEventSubscription` read with `for try await`.
+ * Android: `Sdk.subscribeToEvents(filters, fromBlockHeight, config)`, then
+ * `EventSubscription.events` collected.
+ */
+export function subscribeToEvents(
+  managerId: ManagerId,
+  filters: StateTransitionFilter[],
+  options: SubscribeToEventsOptions,
+  listener: (event: SubscriptionEvent) => void,
+): Promise<EventSubscription> {
+  return openEventSubscription(managerId, filters, options, listener);
 }

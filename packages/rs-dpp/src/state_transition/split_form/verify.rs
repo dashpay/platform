@@ -1,5 +1,5 @@
 //! Strict verification of the authorization slots of kinds `0` to `8` of a split-form
-//! transaction. Every signature is made over the signed part, and each scheme derives its
+//! transaction. Every signature is made over its slot message, and each scheme derives its
 //! message from those bytes as it derives it from the signable bytes in the legacy form: the
 //! double SHA-256 digest for ECDSA on secp256k1, and the bytes themselves under the legacy
 //! context string for every other scheme.
@@ -10,6 +10,7 @@
 //! as it does in the legacy form. Shielded bundle slots are verified with their bundles.
 
 use super::address::AddressSlot;
+use super::slot_message;
 use crate::address_funds::{
     AddressKeySet, AddressKeySetKey, AddressPublicKey, AddressWitness, P2pqkhWitnessForm,
     P2pqshKeyWitness, PlatformAddress, P2PQSH_HASH_SIZE,
@@ -48,7 +49,7 @@ fn address_refused(message: String) -> ProtocolError {
 }
 
 /// Verifies the entry of an identity key slot (kind `0`): the signature field of the legacy
-/// form, made over `signed_part` with the identity key of `key_type` whose data is `key_data`.
+/// form, made over slot zero with the identity key of `key_type` whose data is `key_data`.
 ///
 /// The entry has the exact length of its key type. An `ECDSA_HASH160` key names a key hash, so
 /// the signature recovers the compressed key of that hash under the header `31 + recid`. An
@@ -57,7 +58,7 @@ fn address_refused(message: String) -> ProtocolError {
 /// other key type signs with its full key, as [`verify_proof_of_possession_entry`] verifies.
 ///
 /// # Parameters
-/// - `signed_part`: the bytes every signature of the transaction covers.
+/// - `signed_part`: the common prefix before the slot index.
 /// - `key_type`, `key_data`: the identity key with the declared id, read from state. Whether it
 ///   is enabled and may sign this transition is for the caller to decide.
 /// - `entry`: the witness entry of the slot, without its length prefix.
@@ -72,6 +73,7 @@ pub fn verify_identity_key_entry(
     key_data: &[u8],
     entry: &[u8],
 ) -> Result<(), ProtocolError> {
+    let message = slot_message(signed_part, 0)?;
     let Some(entry_len) = identity_entry_len(key_type) else {
         return Err(refused(format!("a {key_type} identity key cannot sign")));
     };
@@ -90,13 +92,13 @@ pub fn verify_identity_key_entry(
                 ))
             })?;
             verify_secp256k1(
-                &hash_double(signed_part),
+                &hash_double(&message),
                 entry,
                 Secp256k1Signer::PublicKeyHash(hash),
             )
             .map_err(|e| refused(format!("{key_type} signature does not verify: {e}")))
         }
-        KeyType::ML_DSA_65_HASH256 => verify_ml_dsa_65_hash256(signed_part, entry, key_data)
+        KeyType::ML_DSA_65_HASH256 => verify_ml_dsa_65_hash256(&message, entry, key_data)
             .map_err(|e| refused(format!("{key_type} signature does not verify: {e}"))),
         KeyType::ECDSA_SECP256K1
         | KeyType::BLS12_381
@@ -110,18 +112,19 @@ pub fn verify_identity_key_entry(
         | KeyType::ML_KEM_768
         | KeyType::ML_KEM_1024
         | KeyType::ML_KEM_768_ECDH_P384 => {
-            verify_with_full_key(signed_part, key_type, key_data, entry)
+            verify_with_full_key(&message, key_type, key_data, entry)
         }
     }
 }
 
 /// Verifies the entry of a proof of possession slot (kind `2`): the signature over
-/// `signed_part` made with the key being added, of `key_type` with the full public key
+/// the slot message made with the key being added, of `key_type` with the full public key
 /// `key_data`. Only a key type that is unique to its identity has the slot; a hashed key type
 /// is added without a proof of possession.
 ///
 /// # Parameters
-/// - `signed_part`: the bytes every signature of the transaction covers.
+/// - `signed_part`: the common prefix before the slot index.
+/// - `slot_index`: position in the full declaration sequence, counted from zero.
 /// - `key_type`, `key_data`: the key in creation the slot belongs to, as the content lists it.
 /// - `entry`: the witness entry of the slot, without its length prefix.
 ///
@@ -131,20 +134,22 @@ pub fn verify_identity_key_entry(
 /// for BLS verification.
 pub fn verify_proof_of_possession_entry(
     signed_part: &[u8],
+    slot_index: usize,
     key_type: KeyType,
     key_data: &[u8],
     entry: &[u8],
 ) -> Result<(), ProtocolError> {
+    let message = slot_message(signed_part, slot_index)?;
     if !key_type.is_unique_key_type() {
         return Err(refused(format!(
             "a {key_type} key is added without a proof of possession"
         )));
     }
-    verify_with_full_key(signed_part, key_type, key_data, entry)
+    verify_with_full_key(&message, key_type, key_data, entry)
 }
 
 /// Verifies the entry of an asset lock key slot (kind `1`): a 65-byte compact secp256k1
-/// signature over the double SHA-256 digest of `signed_part`, with `S` in the lower half of the
+/// signature over the double SHA-256 digest of the slot zero message, with `S` in the lower half of the
 /// order, that recovers under the header `31 + recid` the compressed key whose HASH160 is
 /// `public_key_hash`, the key of the asset lock output.
 ///
@@ -156,8 +161,9 @@ pub fn verify_asset_lock_key_entry(
     public_key_hash: &[u8; 20],
     entry: &[u8],
 ) -> Result<(), ProtocolError> {
+    let message = slot_message(signed_part, 0)?;
     verify_secp256k1(
-        &hash_double(signed_part),
+        &hash_double(&message),
         entry,
         Secp256k1Signer::PublicKeyHash(public_key_hash),
     )
@@ -167,14 +173,14 @@ pub fn verify_asset_lock_key_entry(
 /// Verifies the slot of an address input (kinds `3` to `8`): `slot`, its signed declaration,
 /// and `witness`, the address witness the decoder joined from the declaration and the entry,
 /// must agree with each other and with `address`, and every signature must verify strictly
-/// over `signed_part` with the key or script the address commits to.
+/// over the slot message with the key or script the address commits to.
 ///
 /// - `P2pkh` (kind `3`): the signature recovers, under the header `31 + recid`, the compressed
 ///   key whose HASH160 is the address.
 /// - `P2sh` (kind `4`): the redeem script hashes to the address and is an `m`-of-`n` multisig
 ///   script with `checks <= n`; there are exactly `m` signatures, each matched to the first key
 ///   after the previous match, at a position no later than `checks`, under which it verifies;
-///   signatures matched to positions holding the same key are byte-identical.
+///   all public keys in the script must be distinct.
 /// - `P2pqkh` with a carried key (kind `5`) or a key to be stored (kind `7`, the declared key):
 ///   the key has the size of the declared type and hashes to the address, and the signature
 ///   verifies under the context string of the form.
@@ -186,7 +192,8 @@ pub fn verify_asset_lock_key_entry(
 ///   names the set.
 ///
 /// # Parameters
-/// - `signed_part`: the bytes every signature of the transaction covers.
+/// - `signed_part`: the common prefix before the slot index.
+/// - `slot_index`: position in the full declaration sequence, counted from zero.
 /// - `address`: the input the slot belongs to.
 /// - `slot`: the declaration of the slot.
 /// - `witness`: the joined witness of the input; a pruned one does not verify.
@@ -199,16 +206,18 @@ pub fn verify_asset_lock_key_entry(
 /// otherwise.
 pub fn verify_address_entry(
     signed_part: &[u8],
+    slot_index: usize,
     address: &PlatformAddress,
     slot: &AddressSlot,
     witness: &AddressWitness,
     stored_public_key: Option<&AddressPublicKey>,
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
+    let message = slot_message(signed_part, slot_index)?;
     match (slot, address, witness) {
         (AddressSlot::P2pkh, PlatformAddress::P2pkh(hash), AddressWitness::P2pkh { signature }) => {
             verify_secp256k1(
-                &hash_double(signed_part),
+                &hash_double(&message),
                 signature.as_slice(),
                 Secp256k1Signer::PublicKeyHash(hash),
             )
@@ -221,7 +230,7 @@ pub fn verify_address_entry(
                 signatures,
                 redeem_script,
             },
-        ) => verify_p2sh(signed_part, script_hash, *checks, signatures, redeem_script),
+        ) => verify_p2sh(&message, script_hash, *checks, signatures, redeem_script),
         (
             AddressSlot::P2pqkh {
                 key_type,
@@ -235,7 +244,7 @@ pub fn verify_address_entry(
                 store_public_key: false,
             },
         ) if witness_key_type == key_type => verify_p2pqkh_key(
-            signed_part,
+            &message,
             address_hash,
             *key_type,
             public_key,
@@ -255,7 +264,7 @@ pub fn verify_address_entry(
                 store_public_key: true,
             },
         ) if witness_key_type == key_type && public_key == declared_key => verify_p2pqkh_key(
-            signed_part,
+            &message,
             address_hash,
             *key_type,
             declared_key,
@@ -270,7 +279,7 @@ pub fn verify_address_entry(
                 signature,
             },
         ) if witness_key_type == key_type => {
-            verify_p2pqkh_stored_key(signed_part, *key_type, stored_public_key, signature)
+            verify_p2pqkh_stored_key(&message, *key_type, stored_public_key, signature)
         }
         (
             AddressSlot::P2pqsh {
@@ -284,7 +293,7 @@ pub fn verify_address_entry(
                 keys,
             },
         ) if witness_threshold == threshold => verify_p2pqsh(
-            signed_part,
+            &message,
             address_hash,
             *threshold,
             key_types,
@@ -300,12 +309,12 @@ pub fn verify_address_entry(
     }
 }
 
-/// Verifies `signature` over `signed_part` with the full public key `key_data` of `key_type`,
+/// Verifies `signature` over the slot message with the full public key `key_data` of `key_type`,
 /// as an identity key and a key being added sign: ECDSA on secp256k1 over the double SHA-256
 /// digest with the header that names the key, every other scheme over the bytes themselves
 /// under the empty context string.
 fn verify_with_full_key(
-    signed_part: &[u8],
+    message: &[u8],
     key_type: KeyType,
     key_data: &[u8],
     signature: &[u8],
@@ -322,15 +331,13 @@ fn verify_with_full_key(
     }
     let verified = match key_type {
         KeyType::ECDSA_SECP256K1 => verify_secp256k1(
-            &hash_double(signed_part),
+            &hash_double(message),
             signature,
             Secp256k1Signer::PublicKey(key_data),
         )
         .map_err(|e| e.to_string()),
         #[cfg(feature = "bls-signatures")]
-        KeyType::BLS12_381 => {
-            verify_bls(signed_part, signature, key_data).map_err(|e| e.to_string())
-        }
+        KeyType::BLS12_381 => verify_bls(message, signature, key_data).map_err(|e| e.to_string()),
         #[cfg(not(feature = "bls-signatures"))]
         KeyType::BLS12_381 => {
             return Err(ProtocolError::NotSupported(
@@ -338,22 +345,18 @@ fn verify_with_full_key(
             ))
         }
         KeyType::ECDSA_P384 => {
-            verify_ecdsa_p384(signed_part, signature, key_data).map_err(|e| e.to_string())
+            verify_ecdsa_p384(message, signature, key_data).map_err(|e| e.to_string())
         }
-        KeyType::ML_DSA_44 => {
-            verify_ml_dsa_44(signed_part, signature, key_data, IDENTITY_KEY_CONTEXT)
-                .map_err(|e| e.to_string())
-        }
-        KeyType::ML_DSA_65 => {
-            verify_ml_dsa_65(signed_part, signature, key_data, IDENTITY_KEY_CONTEXT)
-                .map_err(|e| e.to_string())
-        }
+        KeyType::ML_DSA_44 => verify_ml_dsa_44(message, signature, key_data, IDENTITY_KEY_CONTEXT)
+            .map_err(|e| e.to_string()),
+        KeyType::ML_DSA_65 => verify_ml_dsa_65(message, signature, key_data, IDENTITY_KEY_CONTEXT)
+            .map_err(|e| e.to_string()),
         KeyType::SLH_DSA_SHA2_128S => {
-            verify_slh_dsa_sha2_128s(signed_part, signature, key_data, IDENTITY_KEY_CONTEXT)
+            verify_slh_dsa_sha2_128s(message, signature, key_data, IDENTITY_KEY_CONTEXT)
                 .map_err(|e| e.to_string())
         }
         KeyType::ML_DSA_65_ECDSA_P384 => {
-            verify_ml_dsa_65_ecdsa_p384(signed_part, signature, key_data, IDENTITY_KEY_CONTEXT)
+            verify_ml_dsa_65_ecdsa_p384(message, signature, key_data, IDENTITY_KEY_CONTEXT)
                 .map_err(|e| e.to_string())
         }
         // A hashed key type names no full key to verify with.
@@ -372,10 +375,24 @@ fn verify_with_full_key(
     verified.map_err(|e| refused(format!("{key_type} signature does not verify: {e}")))
 }
 
+/// Split P2SH scripts require distinct keys, even beyond the declared check bound.
+pub(super) fn require_distinct_script_keys(keys: &[Vec<u8>]) -> Result<(), ProtocolError> {
+    if keys
+        .iter()
+        .enumerate()
+        .any(|(i, key)| keys[..i].contains(key))
+    {
+        return Err(address_refused(
+            "repeated P2SH public key requires legacy form".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// The P2SH walk of a split-form entry. The shape and the script hash are checked before any
 /// signature, and no key past position `checks` is tried.
 fn verify_p2sh(
-    signed_part: &[u8],
+    message: &[u8],
     script_hash: &[u8; 20],
     checks: u8,
     signatures: &[BinaryData],
@@ -395,6 +412,7 @@ fn verify_p2sh(
         ));
     }
     let (threshold, keys) = PlatformAddress::parse_multisig_script(&script)?;
+    require_distinct_script_keys(&keys)?;
     let checks = usize::from(checks);
     if checks > keys.len() {
         return Err(address_refused(format!(
@@ -409,11 +427,10 @@ fn verify_p2sh(
         )));
     }
 
-    let digest = hash_double(signed_part);
+    let digest = hash_double(message);
     let mut candidates = keys.iter().take(checks);
-    let mut matched: Vec<(&[u8], &[u8])> = Vec::with_capacity(threshold);
     for (index, signature) in signatures.iter().enumerate() {
-        let key = loop {
+        loop {
             let Some(key) = candidates.next() else {
                 return Err(address_refused(format!(
                     "P2SH signature {index} matches no key after the previous match \
@@ -431,20 +448,9 @@ fn verify_p2sh(
             )
             .is_ok()
             {
-                break key.as_slice();
+                break;
             }
-        };
-        // A script may give one key several positions. The signatures matched to them must be
-        // the same bytes, so that a witness has no second form with another signature there.
-        if matched
-            .iter()
-            .any(|&(other_key, other)| other_key == key && other != signature.as_slice())
-        {
-            return Err(address_refused(format!(
-                "P2SH signature {index} differs from an earlier signature by the same key"
-            )));
         }
-        matched.push((key, signature.as_slice()));
     }
     Ok(())
 }
@@ -468,7 +474,7 @@ fn check_address_signature_size(key_type: KeyType, signature: &[u8]) -> Result<(
 /// A key that is part of the transaction or its witness: it has the size of its type and
 /// hashes to the address before its signature is verified.
 fn verify_p2pqkh_key(
-    signed_part: &[u8],
+    message: &[u8],
     address_hash: &[u8; 32],
     key_type: KeyType,
     public_key: &BinaryData,
@@ -483,14 +489,14 @@ fn verify_p2pqkh_key(
         ));
     }
     public_key
-        .verify_witness_signature(form, signed_part, signature.as_slice())
+        .verify_witness_signature(form, message, signature.as_slice())
         .map_err(|e| address_refused(format!("P2PQKH signature does not verify: {e}")))
 }
 
 /// The stored key is trusted as the address's own: Drive stores a key only under the address
 /// it hashes to.
 fn verify_p2pqkh_stored_key(
-    signed_part: &[u8],
+    message: &[u8],
     key_type: KeyType,
     stored_public_key: Option<&AddressPublicKey>,
     signature: &BinaryData,
@@ -510,7 +516,7 @@ fn verify_p2pqkh_stored_key(
     stored_public_key
         .verify_witness_signature(
             P2pqkhWitnessForm::UsesStoredPublicKey,
-            signed_part,
+            message,
             signature.as_slice(),
         )
         .map_err(|e| address_refused(format!("P2PQKH signature does not verify: {e}")))
@@ -519,7 +525,7 @@ fn verify_p2pqkh_stored_key(
 /// The key set is checked against the declaration and hashed to the address before any
 /// signature is verified.
 fn verify_p2pqsh(
-    signed_part: &[u8],
+    message: &[u8],
     address_hash: &[u8; P2PQSH_HASH_SIZE],
     threshold: u8,
     key_types: &[KeyType],
@@ -612,7 +618,7 @@ fn verify_p2pqsh(
                 *key_type,
                 public_key.as_slice(),
                 address_hash,
-                signed_part,
+                message,
                 signature.as_slice(),
             )
             .map_err(|e| address_refused(format!("P2PQSH signature does not verify: {e}")))?;

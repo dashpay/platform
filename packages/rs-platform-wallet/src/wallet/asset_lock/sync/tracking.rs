@@ -83,10 +83,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
     ) -> Option<TrackedResumeMetadata> {
-        let wm = self.core.wallet_manager.read().await;
-        self.core
-            .registered_info(&wm)
-            .and_then(|info| info.tracked_asset_locks.get(out_point))
+        let info = self.core.read_info().await.ok()?;
+        info.tracked_asset_locks
+            .get(out_point)
             .map(TrackedResumeMetadata::of)
     }
 
@@ -102,10 +101,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
     #[cfg(feature = "shielded")]
     pub(crate) async fn tracked_operation_id(&self, out_point: &OutPoint) -> Option<[u8; 16]> {
-        let wm = self.core.wallet_manager.read().await;
-        self.core
-            .registered_info(&wm)
-            .and_then(|info| info.tracked_asset_locks.get(out_point))
+        let info = self.core.read_info().await.ok()?;
+        info.tracked_asset_locks
+            .get(out_point)
             .and_then(|lock| lock.operation_id)
     }
 
@@ -168,13 +166,16 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let _lifecycle = generation.payment_guard().await;
         let _serial = self.operations.recipient_assignment_serial.lock().await;
         {
-            let wm = self.core.wallet_manager.read().await;
-            let lock = wm
-                .get_wallet_info(&self.core.wallet_id)
+            let info = self
+                .core
+                .read_info()
+                .await
+                .ok()
                 .filter(|info| Arc::ptr_eq(&info.generation, generation))
                 .ok_or_else(|| {
                     PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.core.wallet_id))
-                })?
+                })?;
+            let lock = info
                 .tracked_asset_locks
                 .get(out_point)
                 .ok_or(PlatformWalletError::AssetLockNotTracked(*out_point))?;
@@ -201,14 +202,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // it with the row. Sync may have moved the lock meanwhile, or the row
         // may have been recreated for another recipient: it is published
         // only where it still applies.
-        let wallet_manager = Arc::clone(&self.core.wallet_manager);
-        let wallet_id = self.core.wallet_id;
+        let ledger = Arc::clone(self.core.ledger());
         let generation = Arc::clone(generation);
         let out_point = *out_point;
         tokio::spawn(async move {
-            let mut wm = wallet_manager.write().await;
-            let lock = wm
-                .get_wallet_info_mut(&wallet_id)
+            let mut state = ledger.write().await;
+            let lock = state
+                .as_mut()
+                .ok()
                 .filter(|info| Arc::ptr_eq(&info.generation, &generation))
                 .and_then(|info| info.tracked_asset_locks.get_mut(&out_point))
                 .ok_or(PlatformWalletError::AssetLockNotTracked(out_point))?;
@@ -238,9 +239,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     }
 
     pub(crate) async fn track_asset_lock(&self, lock: TrackedAssetLock) -> AssetLockChangeSet {
-        let mut wm = self.core.wallet_manager.write().await;
+        let mut state = self.core.write_info().await;
         let mut cs = AssetLockChangeSet::default();
-        if let Some(info) = self.core.registered_info_mut(&mut wm) {
+        if let Ok(info) = state.as_mut() {
             let out_point = lock.out_point;
             cs.asset_locks.insert(out_point, (&lock).into());
             info.tracked_asset_locks.insert(out_point, lock);
@@ -251,10 +252,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// Remove a tracked asset lock whose funding transaction was
     /// definitively rejected at broadcast (never reached the network).
     pub(crate) async fn untrack_asset_lock(&self, out_point: &OutPoint) -> AssetLockChangeSet {
-        let mut wm = self.core.wallet_manager.write().await;
+        let mut state = self.core.write_info().await;
         let cleanup_excluded = self.resume_cleanup_excluded(out_point);
         let mut cs = AssetLockChangeSet::default();
-        if let Some(info) = self.core.registered_info_mut(&mut wm) {
+        if let Ok(info) = state.as_mut() {
             match info.tracked_asset_locks.get(out_point) {
                 Some(_) if cleanup_excluded => tracing::warn!(
                     outpoint = %out_point,
@@ -396,10 +397,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             if !may_rollback {
                 return Err(PlatformWalletError::Persistence(error));
             }
-            let mut wm = self.core.wallet_manager.write().await;
-            if let Some(current) = self
-                .core
-                .registered_info_mut(&mut wm)
+            let mut state = self.core.write_info().await;
+            if let Some(current) = state
+                .as_mut()
+                .ok()
                 .and_then(|info| info.tracked_asset_locks.get_mut(out_point))
             {
                 // Do not overwrite a concurrent lifecycle advance. Roll back
@@ -537,9 +538,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
 
         let current = {
-            let wm = self.core.wallet_manager.read().await;
-            self.core
-                .registered_info(&wm)
+            let info = self.core.read_info().await.ok();
+            info.as_ref()
                 .and_then(|info| info.tracked_asset_locks.get(out_point))
                 .map(|lock| lock.status.clone())
         };

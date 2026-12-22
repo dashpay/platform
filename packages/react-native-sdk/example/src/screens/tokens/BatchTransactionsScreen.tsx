@@ -23,7 +23,7 @@
  * session's.
  */
 import React, { useRef, useState } from 'react';
-import { StyleSheet, Text } from 'react-native';
+import { StyleSheet } from 'react-native';
 import {
   executeBatch,
   listPendingBatches,
@@ -62,6 +62,7 @@ import {
 } from './batchGuard';
 import type { BatchAttempt } from './batchGuard';
 import { Rows } from './shared';
+import { IdText } from '../../components/identified';
 
 /** The item kinds the composer writes, as `BatchItem` names them. */
 export const ITEM_KINDS = [
@@ -319,7 +320,7 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
   return (
     <>
       <Section title="No batch executes today" testID="batch-notice-section">
-        <Text
+        <IdText
           testID="batch-limit-note"
           style={[styles.notice, { color: palette.error }]}
         >
@@ -333,8 +334,8 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
           consensus code 10412 (MaxDocumentsTransitionsExceededError), each with
           batchMayStillExecute false. The button still makes the call;
           executeBatch's output shows the refusal as it came.
-        </Text>
-        <Text
+        </IdText>
+        <IdText
           testID="batch-store-note"
           style={[styles.notice, { color: palette.text }]}
         >
@@ -344,7 +345,7 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
           wallet (Wallets &gt; Shielded pool) first, after every launch. Without
           it each call here rejects with wallet code 110
           (PendingBatchStoreUnavailable; executeBatch on iOS with a null code).
-        </Text>
+        </IdText>
       </Section>
 
       <Section
@@ -352,7 +353,7 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
         note="The SDK's verdict (DashSdkError.batchMayStillExecute, or the result's intent.mayStillExecute). An error that is not a batch error is read as yes."
         testID="batch-verdict-section"
       >
-        <Text
+        <IdText
           testID="batch-mayStillExecute-status"
           style={[
             styles.verdict,
@@ -360,9 +361,9 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
           ]}
         >
           {mayStillExecute}
-        </Text>
+        </IdText>
         {holding ? (
-          <Text
+          <IdText
             testID="batch-doNotResign"
             style={[styles.warning, { color: palette.error }]}
           >
@@ -371,7 +372,7 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
               : `This batch (intent ${shortId(
                   attempt?.intent?.intentId ?? '',
                 )}) was signed and may still execute. Do not sign these items again, together or one by one, until resolvePendingBatch proves what became of it.`}
-          </Text>
+          </IdText>
         ) : null}
         {sent && !holding ? (
           <Button
@@ -452,9 +453,9 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
           onChangeText={setIntentId}
         />
         {resolveNote === '' ? null : (
-          <Text testID="batch-resolve-note" style={{ color: palette.error }}>
+          <IdText testID="batch-resolve-note" style={{ color: palette.error }}>
             {resolveNote}
-          </Text>
+          </IdText>
         )}
       </Action>
       {settled.length === 0 ? null : (
@@ -654,7 +655,7 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
       {result === null ? null : (
         <>
           <Section title="Execution" testID="batch-receipt-section">
-            <Text
+            <IdText
               testID="batch-receipt"
               style={{
                 color: result.receipt === null ? palette.error : palette.text,
@@ -669,7 +670,7 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
                       ? 'the receipt proves the batch executed, every item of it.'
                       : 'the receipt proves a refusal that was included and paid.'
                   }`}
-            </Text>
+            </IdText>
           </Section>
           <Rows
             testID="batch-result-items"

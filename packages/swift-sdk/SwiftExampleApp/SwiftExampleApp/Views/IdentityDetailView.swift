@@ -14,23 +14,26 @@ struct IdentityDetailView: View {
     /// alias edit), SwiftUI re-renders this view automatically.
     @Query private var identities: [PersistentIdentity]
 
-    /// Reactively observe the confirmed DPNS labels owned by this
-    /// identity. Filters by the denormalized `identityId` column on
-    /// `PersistentDPNSName` (not the optional relationship traversal
-    /// `identity?.identityId`, which SwiftData's predicate engine
-    /// chokes on for nullable relationships). Newest acquisition first
-    /// — the `acquiredAt` Unix-millis timestamp is `0` when unknown,
-    /// so legacy / un-timestamped rows naturally sort to the bottom.
+    /// Reactively observe the confirmed DPNS labels this identity owns
+    /// on `network`, selected by the SDK's
+    /// `PersistentDPNSName.predicate(identityId:network:)`. Newest
+    /// acquisition first: the `acquiredAt` Unix-millis timestamp is `0`
+    /// when unknown, so legacy / un-timestamped rows naturally sort to
+    /// the bottom.
     @Query private var dpnsNamesRows: [PersistentDPNSName]
 
-    init(identityId: Data) {
+    /// `network` is the app's selected network (`AppState.currentNetwork`),
+    /// threaded in by the parent because the `@Query` above is built here,
+    /// before environment objects can be read. Same pattern as
+    /// `IdentitiesContentView`.
+    init(identityId: Data, network: Network) {
         self.identityId = identityId
         let target = identityId
         _identities = Query(
             filter: #Predicate<PersistentIdentity> { $0.identityId == target }
         )
         _dpnsNamesRows = Query(
-            filter: PersistentDPNSName.predicate(identityId: target),
+            filter: PersistentDPNSName.predicate(identityId: target, network: network),
             sort: [SortDescriptor(\PersistentDPNSName.acquiredAt, order: .reverse)]
         )
     }

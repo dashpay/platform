@@ -2,19 +2,22 @@
 
 mod manager;
 mod resolve;
+mod resume;
 mod send;
 mod store_contract;
 
 use std::sync::{Arc, Mutex};
 
 use super::record::{
-    Attempt, DispatchState, Gate, NewOperation, OperationId, OperationState, PendingOperation,
+    Attempt, DispatchState, Gate, NewOperation, OperationId, OperationState, OperationSummary,
+    PendingOperation,
 };
 use super::store::{InsertOutcome, OutboxStore, OutboxStoreError};
 use super::store_contract::{
     attempt, dispatched, gate, inserted, operation, probe, stored, storing_probe, transition,
     OTHER_WALLET, WALLET,
 };
+use super::view::PendingOperationStoreStatus;
 use crate::wallet::platform_wallet::WalletId;
 
 /// A store that records which calls it took, and fails the one it is told
@@ -59,6 +62,25 @@ impl ScriptedStore {
 }
 
 impl OutboxStore for ScriptedStore {
+    fn status(&self) -> PendingOperationStoreStatus {
+        self.inner.status()
+    }
+
+    fn abandon(
+        &self,
+        wallet_id: WalletId,
+        id: OperationId,
+        at: u64,
+    ) -> Result<(), OutboxStoreError> {
+        self.call("abandon")?;
+        self.inner.abandon(wallet_id, id, at)
+    }
+
+    fn summaries(&self, wallet_id: WalletId) -> Result<Vec<OperationSummary>, OutboxStoreError> {
+        self.call("summaries")?;
+        self.inner.summaries(wallet_id)
+    }
+
     fn insert(&self, new: NewOperation) -> Result<InsertOutcome, OutboxStoreError> {
         self.call("insert")?;
         self.inner.insert(new)

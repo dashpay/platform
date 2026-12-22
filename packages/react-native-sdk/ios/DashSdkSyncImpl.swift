@@ -199,8 +199,7 @@ public final class DashSdkSyncImpl: NSObject, Sendable {
     ) {
         guard let manager = managerOnly(managerId, reject) else { return }
         DashSdkCalls.run(resolve, reject) {
-            try await self.entry(manager).manager.syncPlatformAddressNow()
-            return nil
+            DashSdkMarshal.decimal(try await self.entry(manager).manager.syncPlatformAddressNow())
         }
     }
 
@@ -233,6 +232,54 @@ public final class DashSdkSyncImpl: NSObject, Sendable {
         DashSdkCalls.run(resolve, reject) {
             let pass = try self.entry(manager).manager.lastPlatformAddressSyncEvent
             return DashSdkMarshal.orNull(pass.map(DashSdkSyncMarshal.platformAddressSyncEvent))
+        }
+    }
+
+    // MARK: - State transition watch
+
+    @objc(isStateTransitionWatchRunning:resolve:reject:)
+    public func isStateTransitionWatchRunning(
+        _ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let manager = managerOnly(managerId, reject) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            try self.entry(manager).manager.isStateTransitionWatchRunning()
+        }
+    }
+
+    @objc(isStateTransitionWatchStreaming:resolve:reject:)
+    public func isStateTransitionWatchStreaming(
+        _ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let manager = managerOnly(managerId, reject) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            try self.entry(manager).manager.isStateTransitionWatchStreaming()
+        }
+    }
+
+    @objc(setStreamPlatformAddresses:enabled:resolve:reject:)
+    public func setStreamPlatformAddresses(
+        _ managerId: Any?, enabled: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            (
+                manager: try DashSdkArguments.string(managerId, "managerId"),
+                enabled: try DashSdkSyncArguments.bool(enabled, "enabled")
+            )
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            try self.entry(input.manager).manager.setStreamPlatformAddresses(input.enabled)
+            return nil
+        }
+    }
+
+    @objc(streamsPlatformAddresses:resolve:reject:)
+    public func streamsPlatformAddresses(
+        _ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let manager = managerOnly(managerId, reject) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            try self.entry(manager).manager.streamsPlatformAddresses()
         }
     }
 
