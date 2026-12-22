@@ -26,6 +26,7 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -57,6 +58,7 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.funding.ShieldedProver
 import org.dashfoundation.dashsdk.persistence.entities.ShieldedActivityEntity
 import org.dashfoundation.example.di.LocalAppContainer
+import org.dashfoundation.example.navigation.PendingOperations
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
@@ -401,15 +403,22 @@ fun TopUpIdentityScreen(identityIdHex: String, navController: NavHostController)
             if (pending) {
                 Text(
                     "Top-up pending: it may still complete. Don't send it again; " +
-                        "a later sync refreshes the balance but can't confirm this top-up.",
+                        "the wallet's Pending Operations show where it stands.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.testTag("topup.pending"),
                 )
+                walletIdKey?.let { walletIdHex ->
+                    TextButton(
+                        onClick = { navController.navigate(PendingOperations(walletIdHex)) },
+                        modifier = Modifier.testTag("topup.pending.operationsLink"),
+                    ) { Text("View Pending Operations") }
+                }
             }
-            // No release here, unlike the Core top-up: a top-up from Platform
-            // addresses leaves no record of the attempt, so no history can
-            // show whether it went through. A failure that may have left the
+            // No release here, unlike the Core top-up: Rust keeps a top-up from
+            // Platform addresses that may have left as a pending operation and
+            // holds its addresses until the outcome is known, so the way on is
+            // that list. A failure that may have left the
             // wallet keeps both sources off until the user leaves the screen.
             // (Swift's TopUpIdentityView offers no release in its pending
             // section, but its held-failure section still does for a failure

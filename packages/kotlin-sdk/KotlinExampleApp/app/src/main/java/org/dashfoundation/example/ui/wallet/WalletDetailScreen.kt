@@ -18,6 +18,7 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -46,18 +47,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavHostController
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.security.BiometricGate
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.dashfoundation.dashsdk.wallet.pendingOperations
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.FundFromAssetLock
+import org.dashfoundation.example.navigation.PendingOperations
 import org.dashfoundation.example.navigation.SeedShieldedPool
 import org.dashfoundation.example.navigation.SendTransaction
 import org.dashfoundation.example.navigation.ShieldedActivity
@@ -113,6 +121,31 @@ fun WalletDetailScreen(
         manager?.wallets ?: MutableStateFlow(emptyMap<String, ManagedPlatformWallet>())
     }.collectAsStateWithLifecycle()
     val managed = walletsMap[walletIdHex]
+
+    // How many of the wallet's pending operations Rust lists as open; null
+    // when they could not be listed, which is not the same as none. Read
+    // again whenever this screen is shown (a give-up on the Pending
+    // Operations screen raises no event) and when Rust reports one closed.
+    var openPendingOperations by remember { mutableStateOf<Int?>(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(manager, walletIdHex) {
+        val current = manager
+        if (current == null) {
+            openPendingOperations = null
+            return@LaunchedEffect
+        }
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            current.lastResolvedPendingOperation.collectLatest {
+                openPendingOperations = try {
+                    current.pendingOperations(walletId).count { it.isOpen }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
+            }
+        }
+    }
 
     var coreBalance by remember { mutableStateOf<ManagedPlatformWallet.Balance?>(null) }
     LaunchedEffect(managed) {
@@ -357,6 +390,29 @@ fun WalletDetailScreen(
                 }
             }
 
+            // Pending Operations (← WalletDetailView's Pending Operations
+            // row): the operations Rust sent with an outcome it did not see.
+            // The count is of the open ones, "?" when they could not be read.
+            FormSection(title = "Pending Operations") {
+                TextButton(
+                    onClick = { navController.navigate(PendingOperations(walletIdHex)) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("walletDetail.pendingOperations.link"),
+                ) {
+                    Icon(Icons.Default.History, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Pending Operations")
+                    if (openPendingOperations != 0) {
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "(${openPendingOperations ?: "?"})",
+                            modifier = Modifier.testTag("walletDetail.pendingOperations.count"),
+                        )
+                    }
+                }
+            }
+
             // Saved Core to shielded Max transfers (← WalletDetailView's
             // `UnfinishedWalletDrainsList`). Renders nothing when this
             // wallet has none. Above the accounts, whose list is long: an
@@ -510,9 +566,8 @@ fun WalletDetailScreen(
             title = { Text("Delete Wallet") },
             text = {
                 Text(
-                    "This permanently removes the wallet, its mnemonic, and all " +
-                        "its identities/addresses from this device. This cannot be " +
-                        "undone unless you have backed up your recovery phrase.",
+                    PendingOperationText.deleteWalletMessage(openPendingOperations),
+                    modifier = Modifier.testTag("walletDetail.deleteWalletMessage"),
                 )
             },
             confirmButton = {

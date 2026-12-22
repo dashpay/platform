@@ -9216,10 +9216,10 @@
           "reason": "PlatformWalletManager.configure(sdk:modelContainer:) hands Rust a SwiftData row store (PendingOperationRowStore over PersistentPendingOperation, per network, through PendingOperationStoreCallbacksFFI); a saved row survives a killed process and an app crash, and is not guaranteed across power loss; pendingOperations(walletId:), pendingOperationStoreStatus(), abandonPendingOperation and lastResolvedPendingOperation bridge the list, the store status, giving up and the resolved event, and codes 101 to 104 are typed in PlatformWalletError. SwiftExampleApp configures with its model container and shows PendingOperationsView from WalletDetailView (TEST_PLAN ID-21 to ID-24). Those rows need a new device run since the records moved to SwiftData; the resume itself is tested in Rust from the rows, and the SwiftData store passes Rust's check of a host store (platform_wallet_pending_operation_store_check)."
         },
         "kotlin": {
-          "sdk": "unsupported",
-          "example_app": "unsupported",
+          "sdk": "partial",
+          "example_app": "partial",
           "restart": "required",
-          "reason": "The JNI bridge creates its manager without a pending operation store, so Rust keeps them in memory and a restart forgets them; there is no list, no resolved event, and codes 101 to 104 reach Kotlin untyped. Port platform_wallet_manager_create_with_sdk_and_options, the list, the store status, abandon, the on_pending_operation_resolved_fn slot and a row store of the host's (platform_wallet::OperationRowStore) through rs-unified-sdk-jni (step 3c of dashpay/platform#6308)."
+          "reason": "PlatformWalletManager.pendingOperations(walletId), pendingOperationStoreStatus(), abandonPendingOperation and lastResolvedPendingOperation bridge the list, the store status, giving up and the resolved event through rs-unified-sdk-jni, and codes 101 to 104 are typed in DashSdkError. KotlinExampleApp shows PendingOperationsScreen from WalletDetailScreen (TEST_PLAN ID-22 to ID-24). The JNI bridge still creates its manager without a pending operation store, so Rust keeps them in memory and a restart forgets them: port platform_wallet_manager_create_with_sdk_and_options and a row store of the host's (platform_wallet::OperationRowStore) over Room (step 3c of dashpay/platform#6308)."
         }
       },
       "verification": [
@@ -9254,6 +9254,14 @@
           "id": "testShouldKeepRowsAcrossAReopenedContainer",
           "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/PendingOperationRowStoreTests",
           "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/PendingOperationDecodingTest.kt",
+          "id": "should list a kind this build has no case for as unknown and keep the other rows",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests 'org.dashfoundation.dashsdk.wallet.PendingOperationDecodingTest'",
+          "covers_restart": false
         }
       ]
     },

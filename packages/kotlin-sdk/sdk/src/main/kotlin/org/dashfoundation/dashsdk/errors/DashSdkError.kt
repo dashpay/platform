@@ -1255,6 +1255,71 @@ sealed class DashSdkError(
         )
 
         /**
+         * `ErrorPendingOperationInProgress` (native code 101). An earlier
+         * operation of the wallet was sent and its outcome is not known yet,
+         * and this request is the same operation or spends from what the
+         * earlier one holds. Nothing was signed or sent for this request;
+         * Rust classes it not sent and not retryable until the earlier one
+         * settles, which a host learns from
+         * `PlatformWalletManager.lastResolvedPendingOperation` or by reading
+         * `PlatformWalletManager.pendingOperations` again.
+         *
+         * [operationId] is the earlier operation's id as 32 lowercase hex
+         * digits, the text `PendingOperation.idHex` gives. It comes from the
+         * native message, the stable JSON `{"operationId":"<hex>"}`; a
+         * message that does not decode maps to [Generic] with code 101.
+         * ← Swift `PlatformWalletError.pendingOperationInProgress`.
+         */
+        class PendingOperationInProgress(
+            val operationId: String,
+            cause: Throwable? = null,
+        ) : PlatformWallet(
+            "An earlier operation ($operationId) is still in progress and its outcome is not " +
+                "known yet. Nothing was sent for this request. Check the earlier operation's " +
+                "outcome before asking again.",
+            cause,
+        )
+
+        /**
+         * `ErrorEarlierOperationExecuted` (native code 102). The wallet found
+         * that an earlier request for this same operation executed, so it
+         * sent nothing new. [operationId] is that earlier operation's id, as
+         * [PendingOperationInProgress.operationId]; a message that does not
+         * decode maps to [Generic] with code 102.
+         * ← Swift `PlatformWalletError.earlierOperationExecuted`.
+         */
+        class EarlierOperationExecuted(
+            val operationId: String,
+            cause: Throwable? = null,
+        ) : PlatformWallet(
+            "An earlier request for this operation ($operationId) was found to have executed. " +
+                "Nothing new was sent; check the result before asking again.",
+            cause,
+        )
+
+        /**
+         * `ErrorPendingOperationStore` (native code 103). The store of
+         * pending operations could not be read or written. A new request
+         * refused with it was not sent, and can be asked again once the store
+         * works. Listing or giving up on an operation sent earlier can fail
+         * with it too: that says nothing of whether the earlier operation
+         * executed.
+         * ← Swift `PlatformWalletError.pendingOperationStore`.
+         */
+        class PendingOperationStore(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorPendingOperationNotAbandoned` (native code 104). A pending
+         * operation was not given up on: the wallet holds no such open
+         * operation, it is not one that can be given up on, or the possible
+         * execution was not acknowledged. Nothing was changed.
+         * ← Swift `PlatformWalletError.pendingOperationNotAbandoned`.
+         */
+        class PendingOperationNotAbandoned(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
          * `ErrorNewIdentityClassicalDashPayKeys` (native code 105). A new
          * identity's registration carried the classical DashPay pair
          * (secp256k1 ENCRYPTION or DECRYPTION keys bound to DashPay's
@@ -1755,8 +1820,27 @@ sealed class DashSdkError(
                     )
                 }.getOrNull()
             } ?: PlatformWallet.Generic(code, message, cause)
-            // ErrorNewIdentityClassicalDashPayKeys: 101 to 104 are held by
-            // open branches (ERROR_CODE_REGISTRY.md).
+            // ErrorPendingOperationInProgress.
+            101 -> parseErrorDetail(message)?.let { detail ->
+                runCatching {
+                    PlatformWallet.PendingOperationInProgress(
+                        operationId = detail.requiredOperationId(),
+                        cause = cause,
+                    )
+                }.getOrNull()
+            } ?: PlatformWallet.Generic(code, message, cause)
+            // ErrorEarlierOperationExecuted.
+            102 -> parseErrorDetail(message)?.let { detail ->
+                runCatching {
+                    PlatformWallet.EarlierOperationExecuted(
+                        operationId = detail.requiredOperationId(),
+                        cause = cause,
+                    )
+                }.getOrNull()
+            } ?: PlatformWallet.Generic(code, message, cause)
+            103 -> PlatformWallet.PendingOperationStore(message, cause) // ErrorPendingOperationStore
+            104 -> PlatformWallet.PendingOperationNotAbandoned(message, cause) // ErrorPendingOperationNotAbandoned
+            // ErrorNewIdentityClassicalDashPayKeys.
             105 -> parseErrorDetail(message)?.let { detail ->
                 runCatching {
                     PlatformWallet.NewIdentityClassicalDashPayKeys(
@@ -1829,6 +1913,15 @@ sealed class DashSdkError(
             val value = getValue(name).jsonPrimitive
             require(value.isString) { "$name is not a string" }
             return value.content
+        }
+
+        /** A pending operation's id: `operationId` as exactly 32 lowercase hex digits. */
+        private fun JsonObject.requiredOperationId(): String {
+            val value = requiredString("operationId")
+            require(value.length == 32 && value.all { it in '0'..'9' || it in 'a'..'f' }) {
+                "operationId is not 32 lowercase hex digits"
+            }
+            return value
         }
 
         private fun JsonObject.requiredULong(name: String): ULong =

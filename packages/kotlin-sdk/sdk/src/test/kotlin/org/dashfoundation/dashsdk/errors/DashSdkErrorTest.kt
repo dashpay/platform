@@ -1224,6 +1224,97 @@ class DashSdkErrorTest {
     }
 
     /**
+     * A request refused because an earlier operation's outcome is not known
+     * (101), and one the wallet found already executed (102), name the
+     * earlier operation by the id the pending operations list shows. The
+     * class and the retry are Rust's. A detail that does not decode keeps the
+     * code in Generic rather than inventing an id.
+     */
+    @Test
+    fun shouldNameTheEarlierOperationOfARefusedOrAlreadyExecutedRequest() {
+        val id = "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+        val inProgress = DashSdkError.fromNative(
+            DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 101,
+                """{"operationId":"$id"}""",
+                0,
+                0,
+                NOT_SENT,
+                false,
+            ),
+        )
+        inProgress as DashSdkError.PlatformWallet.PendingOperationInProgress
+        assertEquals(id, inProgress.operationId)
+        assertTrue(inProgress.userMessage, inProgress.userMessage.contains("($id) is still in progress"))
+        assertTrue(inProgress.userMessage, inProgress.userMessage.contains("Nothing was sent for this request"))
+        assertEquals(PaymentDelivery.NOT_SENT, inProgress.delivery)
+        assertFalse("not until the earlier operation settles", inProgress.isRetryable)
+
+        val executed = DashSdkError.fromNative(
+            DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 102,
+                """{"operationId":"$id"}""",
+                0,
+                0,
+                NOT_SENT,
+                false,
+            ),
+        )
+        executed as DashSdkError.PlatformWallet.EarlierOperationExecuted
+        assertEquals(id, executed.operationId)
+        assertTrue(executed.userMessage, executed.userMessage.contains("($id) was found to have executed"))
+        assertEquals(PaymentDelivery.NOT_SENT, executed.delivery)
+        assertFalse(executed.isRetryable)
+
+        val unreadable = listOf(
+            "not-json",
+            "{}",
+            """{"operationId":7}""",
+            """{"operationId":"0a1b"}""",
+            """{"operationId":"${id.uppercase()}"}""",
+            """{"operationId":"${id.dropLast(1)}g"}""",
+        )
+        for (code in listOf(101, 102)) {
+            for (detail in unreadable) {
+                val unread = DashSdkError.fromNative(
+                    DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + code, detail),
+                )
+                assertTrue("$code $detail", unread is DashSdkError.PlatformWallet.Generic)
+                assertEquals(code, (unread as DashSdkError.PlatformWallet.Generic).nativeCode)
+            }
+        }
+    }
+
+    /**
+     * A failing store of pending operations (103) and a give-up Rust refused
+     * (104) have their own types, with Rust's message, class and retry.
+     */
+    @Test
+    fun shouldTypeAFailingPendingOperationStoreAndARefusedGiveUp() {
+        val store = DashSdkError.fromNative(
+            DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 103,
+                "The pending operation store failed: android.database.sqlite.SQLiteFullException",
+                0,
+                0,
+                NOT_SENT,
+                true,
+            ),
+        )
+        assertTrue(store is DashSdkError.PlatformWallet.PendingOperationStore)
+        assertTrue(store.userMessage, store.userMessage.contains("SQLiteFullException"))
+        assertEquals(PaymentDelivery.NOT_SENT, store.delivery)
+        assertTrue("a new request can be asked again once the store works", store.isRetryable)
+
+        val refused = DashSdkError.fromNative(
+            DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 104, "not open"),
+        )
+        assertTrue(refused is DashSdkError.PlatformWallet.PendingOperationNotAbandoned)
+        assertEquals("not open", refused.userMessage)
+        assertFalse(refused.isRetryable)
+    }
+
+    /**
      * A new identity's registration carrying the classical DashPay pair on a
      * network with key exchanges has its own code (105), with the key ids and
      * the network's version decoded from Rust's JSON detail. Not sent and not

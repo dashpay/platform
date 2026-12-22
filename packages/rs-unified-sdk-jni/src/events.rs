@@ -26,6 +26,7 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+use crate::pending_operations::encode_single_row;
 use crate::support::JVM;
 use jni::objects::{GlobalRef, JByteArray, JObject, JValue};
 use jni::JNIEnv;
@@ -36,6 +37,7 @@ use platform_wallet_ffi::platform_address_sync::PlatformAddressSyncWalletResultF
 use platform_wallet_ffi::shielded_types::{
     ShieldedBalanceAccountFFI, ShieldedBalanceUpdateFFI, ShieldedSyncWalletResultFFI,
 };
+use platform_wallet_ffi::PendingOperationFFI;
 use std::ffi::{c_void, CStr};
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -467,6 +469,36 @@ fn shielded_balance_account_longs(accounts: &[ShieldedBalanceAccountFFI]) -> Vec
     values
 }
 
+// ── on_pending_operation_resolved (versioned extension) ──────────────
+
+/// Descriptor of `NativeWalletEventBridge.onPendingOperationResolved`: the
+/// closed operation as one row of the BLOB `pending_operations.rs` documents.
+const PENDING_OPERATION_RESOLVED_DESCRIPTOR: &str = "([B)V";
+
+/// A pending operation was closed. The row is copied into a `byte[]` and
+/// handed over; Kotlin decodes it and publishes it, and never calls the
+/// manager from the callback (the FFI forbids it: the wallet's lifecycle
+/// gate can be held here).
+unsafe extern "C" fn tramp_pending_operation_resolved(
+    context: *mut c_void,
+    operation: *const PendingOperationFFI,
+) {
+    if operation.is_null() {
+        return;
+    }
+    let row = encode_single_row(&*operation);
+    with_bridge(context, |env, bridge| {
+        let row = env.byte_array_from_slice(&row)?;
+        env.call_method(
+            bridge,
+            "onPendingOperationResolved",
+            PENDING_OPERATION_RESOLVED_DESCRIPTOR,
+            &[(&row).into()],
+        )?;
+        Ok(())
+    });
+}
+
 // ── Vtable ────────────────────────────────────────────────────────────
 
 /// Build the full event vtable pointing at `context` (a boxed
@@ -502,6 +534,7 @@ pub(crate) fn build_event_extension() -> EventHandlerCallbacksExtension {
         on_platform_address_sync_pass_completed_fn: Some(
             tramp_platform_address_sync_pass_completed,
         ),
+        on_pending_operation_resolved_fn: Some(tramp_pending_operation_resolved),
         ..EventHandlerCallbacksExtension::default()
     }
 }
@@ -591,6 +624,15 @@ mod shielded_balance_tests {
         assert!(extension
             .on_platform_address_sync_pass_completed_fn
             .is_some());
+    }
+
+    #[test]
+    fn should_deliver_a_resolved_pending_operation_as_one_byte_array() {
+        assert!(build_event_extension()
+            .on_pending_operation_resolved_fn
+            .is_some());
+        // byte[] row, returning void.
+        assert_eq!(PENDING_OPERATION_RESOLVED_DESCRIPTOR, "([B)V");
     }
 
     #[test]

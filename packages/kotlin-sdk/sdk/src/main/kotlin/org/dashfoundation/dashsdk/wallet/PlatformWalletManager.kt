@@ -361,6 +361,17 @@ class PlatformWalletManager(
      */
     val lastPlatformAddressSyncEvent: StateFlow<PlatformAddressSyncPass?> = platformAddressSyncPasses.last
 
+    private val resolvedPendingOperations = PendingOperationResolvedRecorder()
+
+    /**
+     * The last pending operation Rust reported closed, in any wallet of this
+     * manager; null before one and once the manager closes. Port of Swift's
+     * `lastResolvedPendingOperation`. A signal to read [pendingOperations]
+     * again, not a history: an operation closed while no manager ran, and one
+     * the user gave up on, are found by listing. Held in memory only.
+     */
+    val lastResolvedPendingOperation: StateFlow<PendingOperation?> = resolvedPendingOperations.last
+
     private val _shieldedBalances =
         MutableStateFlow<Map<String, ShieldedBalanceUpdate>>(emptyMap())
 
@@ -518,6 +529,10 @@ class PlatformWalletManager(
 
         override fun onShieldedTreeProgress(leavesCommitted: Long, totalTarget: Long) {
             _syncEvents.tryEmit(WalletSyncEvent.ShieldedTreeProgress(leavesCommitted, totalTarget))
+        }
+
+        override fun onPendingOperationResolved(row: ByteArray) {
+            resolvedPendingOperations.resolved(row)
         }
 
         override fun onShieldedBalanceChanged(
@@ -4761,6 +4776,7 @@ class PlatformWalletManager(
             _shieldedBalances.value = emptyMap()
         }
         platformAddressSyncPasses.close()
+        resolvedPendingOperations.close()
         // Stop the progress poll loops + event fan-out scope before teardown
         // so no collector touches a destroyed handle.
         progressPollJob?.cancel()

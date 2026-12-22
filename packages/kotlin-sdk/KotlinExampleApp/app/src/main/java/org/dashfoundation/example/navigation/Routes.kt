@@ -53,6 +53,12 @@ import kotlinx.serialization.Serializable
 @Serializable data class WalletTransactions(val walletIdHex: String)
 
 /**
+ * A wallet's pending operations: the ones sent with an outcome the wallet did not see, and
+ * the ones it closed lately (← `PendingOperationsView.swift`).
+ */
+@Serializable data class PendingOperations(val walletIdHex: String)
+
+/**
  * One transaction's fields (← `TransactionDetailView.swift`).
  *
  * [assetLockAmountDuffs] carries the linked asset-lock burn amount from the
