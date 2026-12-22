@@ -9,8 +9,8 @@
  * manager is Outgoing here and Incoming there). On Android the direction,
  * amount and fee are those of whichever wallet stored the row last, so the
  * screen says so (https://github.com/dashpay/platform/issues/7352).
- * Changing `walletId` drops the rows and output read for the previous
- * wallet, and a read still running for it is dropped when it ends.
+ * Changing `walletId` drops the txids, rows and output read for the
+ * previous wallet, and a read still running for it is dropped when it ends.
  *
  * testIDs: `walletTransactions-walletId-input`, the flow
  * `walletTransactions-load` (reads the outputs and fills the txids),
@@ -42,13 +42,15 @@ export function TransactionsScreen({ params }: ScreenProps) {
   const [walletId, setWalletId] = useState(params.walletId ?? session.walletId);
   const [txids, setTxids] = useState('');
   const [rows, setRows] = useState<StoredTransaction[]>([]);
-  // Bumped when walletId changes: the rows read for the old wallet are not
-  // this wallet's, and a read still running for it must not refill them.
+  // Bumped when walletId changes: the txids and rows read for the old
+  // wallet are not this wallet's, and a read still running for it must not
+  // refill them.
   const [clears, setClears] = useState(0);
   const clearEpoch = useRef(0);
   const changeWallet = (text: string) => {
     clearEpoch.current += 1;
     setClears(count => count + 1);
+    setTxids('');
     setRows([]);
     setWalletId(text);
   };
@@ -66,7 +68,13 @@ export function TransactionsScreen({ params }: ScreenProps) {
           name="walletTransactions-load"
           title="Find the wallet's txids"
           run={async () => {
+            const epoch = clearEpoch.current;
             const ids = walletTxids(await walletTxos(managerId, walletId));
+            if (clearEpoch.current !== epoch) {
+              throw new Error(
+                'walletId changed while its outputs were read: read again',
+              );
+            }
             setTxids(ids.join(','));
             return ids.length;
           }}

@@ -437,7 +437,7 @@ test("should read the transactions as the screen's wallet sees them, and show an
   expect(text('walletTransactionDetail-fee')).toContain('unknown');
 });
 
-test("should drop the previous wallet's rows and output, and a read still running for it, when the wallet changes", async () => {
+test("should drop the previous wallet's txids, rows and output, and a read still running for it, when the wallet changes", async () => {
   const row = {
     txid: 't1',
     transactionData: '03',
@@ -467,6 +467,7 @@ test("should drop the previous wallet's rows and output, and a read still runnin
   expect(allByTestId('walletTransactions-row-0')).toHaveLength(0);
   expect(text('storedTransactions-output')).toBe('');
   expect(text('storedTransactions-status')).toBe('idle');
+  expect(inputValue('storedTransactions-txids-input')).toBe('');
 
   let settleOld: (rows: unknown[]) => void = () => {};
   nativeModule.storedTransactions.mockReturnValueOnce(
@@ -474,6 +475,7 @@ test("should drop the previous wallet's rows and output, and a read still runnin
       settleOld = resolve;
     }),
   );
+  await type('storedTransactions-txids-input', 't1');
   await press('storedTransactions-button');
   await type('walletTransactions-walletId-input', WALLET);
   await settle(() => settleOld([row]));
@@ -484,6 +486,20 @@ test("should drop the previous wallet's rows and output, and a read still runnin
   ]);
   expect(allByTestId('walletTransactions-row-0')).toHaveLength(0);
   expect(text('storedTransactions-output')).toBe('');
+
+  let settleOutputs: (txos: unknown[]) => void = () => {};
+  nativeModule.walletTxos.mockReturnValueOnce(
+    new Promise(resolve => {
+      settleOutputs = resolve;
+    }),
+  );
+  await press('walletTransactions-load-button');
+  await type('walletTransactions-walletId-input', ORPHAN);
+  await settle(() => settleOutputs([{ txid: 't9', spendingTxid: null }]));
+
+  expect(nativeCalls().walletTxos).toStrictEqual([['m', WALLET]]);
+  expect(inputValue('storedTransactions-txids-input')).toBe('');
+  expect(text('walletTransactions-load-status')).toBe('error');
 });
 
 test("should say on Android that a transaction's direction, amount and fee are the last storing wallet's", async () => {
