@@ -4,6 +4,10 @@ import XCTest
 /// The Delete Wallet confirmation tells the user what deleting means for
 /// operations whose outcome is not known: it removes their records, it does
 /// not cancel them.
+///
+/// On the main actor: the message is a static function of a `View`, and
+/// the iOS 18.5 SDK refuses a call to it from anywhere else.
+@MainActor
 final class DeleteWalletMessageTests: XCTestCase {
 
     func testShouldNotMentionPendingOperationsWhenNoneIsOpen() {

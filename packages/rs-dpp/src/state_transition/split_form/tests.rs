@@ -5,6 +5,7 @@ mod shielded;
 #[cfg(feature = "state-transition-signing")]
 mod sign;
 
+use super::bundle::group_bundles;
 use super::*;
 use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
@@ -569,17 +570,20 @@ fn should_commit_the_id_to_every_signature_byte_and_the_signed_part_to_the_key_i
 
 #[test]
 fn should_append_the_canonical_big_endian_slot_index() {
+    let mut messages = codec::SlotMessageBuffer::new(&[0xff, 1]);
+    let base = messages.for_slot(0).unwrap().as_ptr();
     for (index, suffix) in [
         (0, "00"),
         (250, "fa"),
         (251, "fb00fb"),
         (65535, "fbffff"),
         (65536, "fc00010000"),
+        (1, "01"),
     ] {
-        assert_eq!(
-            hex::encode(slot_message(&[0xff, 1], index).unwrap()),
-            format!("ff01{suffix}")
-        );
+        let message = messages.for_slot(index).unwrap();
+        assert_eq!(message.as_ptr(), base);
+        assert_eq!(message, slot_message(&[0xff, 1], index).unwrap());
+        assert_eq!(hex::encode(message), format!("ff01{suffix}"));
     }
 }
 
@@ -606,6 +610,8 @@ fn should_reproduce_the_reference_pair_and_signed_bytes_for_each_slot_kind() {
         proof_hashes: Vec<String>,
         #[serde(default)]
         split_sighashes: Vec<String>,
+        #[serde(default)]
+        group_sighashes: Vec<String>,
     }
     let vectors: Vec<Vector> = serde_json::from_str(include_str!("vectors.json")).unwrap();
     let mut bundle_slots = Vec::new();
@@ -680,22 +686,33 @@ fn should_reproduce_the_reference_pair_and_signed_bytes_for_each_slot_kind() {
             })
             .collect();
         assert_eq!(proof_hashes, v.proof_hashes, "{}", v.name);
-        let split_sighashes: Vec<String> = decoded
+        let sighashes: Vec<String> = decoded
             .bundle_sighashes()
             .unwrap()
             .iter()
             .map(hex::encode)
             .collect();
-        assert_eq!(split_sighashes, v.split_sighashes, "{}", v.name);
+        let mut split = v.split_sighashes.into_iter();
+        let mut group = v.group_sighashes.into_iter();
+        let expected: Vec<_> = group_bundles(&st)
+            .unwrap()
+            .into_iter()
+            .map(|bundle| match bundle {
+                Some(_) => group.next().expect("expected a group sighash"),
+                None => split.next().expect("expected a split sighash"),
+            })
+            .collect();
+        assert!(split.next().is_none() && group.next().is_none());
+        assert_eq!(sighashes, expected, "{}", v.name);
         assert_eq!(
             split_bundle_sighashes(&st, &TEST_PLATFORM_V8)
                 .unwrap()
                 .iter()
                 .map(hex::encode)
                 .collect::<Vec<_>>(),
-            v.split_sighashes
+            expected
         );
-        bundle_slots.push(split_sighashes.len());
+        bundle_slots.push(sighashes.len());
     }
     // Two vectors without a shielded bundle, one with one bundle, one with two, and a batch
     // whose one bundle is a group action's, signed over the group sighash.

@@ -230,7 +230,8 @@ fn should_refuse_cv4_activation_with_a_legacy_genesis() {
     let request = static_init_chain_request(&platform.config, version.protocol_version);
     assert!(matches!(
         platform.init_chain_v1(request, &tx, &version),
-        Err(Error::Execution(ExecutionError::CorruptedCodeExecution(_)))
+        Err(Error::Execution(ExecutionError::InvalidConsensusActivationParams(reason)))
+            if reason.contains("consensus version 4")
     ));
     assert_eq!(
         platform
@@ -257,4 +258,36 @@ fn should_refuse_a_complete_genesis_below_the_required_consensus_version() {
             .unwrap(),
         None
     );
+}
+
+#[test]
+fn should_require_room_for_the_largest_transition_in_a_full_genesis() {
+    let platform = platform();
+    let version = &TEST_PLATFORM_V8;
+    let tx = platform.drive.grove.start_transaction();
+    for limit in [65_539, 112_003, 112_004] {
+        let mut request = static_init_chain_request(&platform.config, version.protocol_version);
+        request.initial_core_height = 1;
+        let mut params = complete_consensus_params(0);
+        params.block.as_mut().unwrap().max_witness_bytes = limit;
+        request.consensus_params = Some(params.clone());
+        let result = platform.init_chain(request, &tx);
+        if limit < 112_004 {
+            let error = result.unwrap_err().to_string();
+            assert!(
+                error.contains("max_witness_bytes") && error.contains("112004"),
+                "{error}"
+            );
+            assert!(platform
+                .fetch_consensus_params(Some(&tx), version)
+                .unwrap()
+                .is_none());
+        } else {
+            assert!(result.unwrap().consensus_params.is_none());
+            assert_eq!(
+                platform.fetch_consensus_params(Some(&tx), version).unwrap(),
+                Some(params)
+            );
+        }
+    }
 }
