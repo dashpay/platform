@@ -1,5 +1,7 @@
 #[cfg(feature = "server")]
 pub(crate) mod resolve;
+/// Resolved vote in a poll about a contract
+pub mod resolved_contract_vote;
 /// Resolved emergency switch vote module
 pub mod resolved_emergency_switch_vote;
 /// Resolved resource vote module
@@ -8,6 +10,7 @@ pub mod resolved_resource_vote;
 pub mod resolved_yes_no_vote;
 
 use crate::drive::votes::resolved::vote_polls::ResolvedVotePoll;
+use crate::drive::votes::resolved::votes::resolved_contract_vote::ResolvedContractVote;
 use crate::drive::votes::resolved::votes::resolved_emergency_switch_vote::ResolvedEmergencySwitchVote;
 use crate::drive::votes::resolved::votes::resolved_resource_vote::accessors::v0::ResolvedResourceVoteGettersV0;
 use crate::drive::votes::resolved::votes::resolved_resource_vote::ResolvedResourceVote;
@@ -30,12 +33,14 @@ pub enum ResolvedVote {
     YesNoVote(ResolvedYesNoVote),
     /// A vote on an emergency switch.
     EmergencySwitchVote(ResolvedEmergencySwitchVote),
+    /// A vote in a poll about a contract.
+    ContractVote(ResolvedContractVote),
 }
 
 impl ResolvedVote {
     /// Retrieves the specialized balance identifier associated with the resolved vote. A yes/no
     /// vote's poll is funded under the poll's id, which the vote carries. A vote on an
-    /// emergency switch is paid from no fund.
+    /// emergency switch or about a contract is paid from no fund.
     ///
     /// # Returns
     ///
@@ -53,7 +58,7 @@ impl ResolvedVote {
             }
             // A yes/no poll's balance has the poll's id, which the vote carries.
             ResolvedVote::YesNoVote(yes_no_vote) => Ok(Some(yes_no_vote.vote_poll_id)),
-            ResolvedVote::EmergencySwitchVote(_) => Ok(None),
+            ResolvedVote::EmergencySwitchVote(_) | ResolvedVote::ContractVote(_) => Ok(None),
         }
     }
 }
@@ -82,6 +87,7 @@ impl From<ResolvedVote> for Vote {
             ResolvedVote::EmergencySwitchVote(emergency_switch_vote) => {
                 Self::EmergencySwitchVote(emergency_switch_vote.into())
             }
+            ResolvedVote::ContractVote(contract_vote) => Self::ContractVote(contract_vote.into()),
         }
     }
 }

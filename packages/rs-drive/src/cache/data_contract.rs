@@ -1,7 +1,9 @@
 use crate::drive::contract::DataContractFetchInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::fee::Credits;
 use dpp::version::PlatformVersion;
 use moka::ops::compute::Op;
+use moka::policy::EvictionPolicy;
 use moka::sync::Cache;
 use parking_lot::RwLock;
 use std::collections::HashSet;
@@ -73,17 +75,48 @@ pub struct DataContractCache {
     /// This is a record of what the transaction changed, not a cache: [`Self::clear`] leaves
     /// it alone. It is reset with the block cache at block start and drained at promotion.
     block_modified: RwLock<HashSet<[u8; 32]>>,
+    /// How often a block transaction rewrote a contract, for whoever has to know whether
+    /// something did.
+    block_rewrites: AtomicU64,
     /// Bumped once per promotion, that is once per committed block.
     committed_generation: AtomicU64,
 }
 
+/// How many contracts of ordinary size a contract stands for. The largest ones take tens of
+/// megabytes, which follows what building them costs and how many patterns they may come to keep
+/// compiled: a few megabytes for each step at most.
+fn weight(_: &[u8; 32], fetch_info: &Arc<DataContractFetchInfo>) -> u32 {
+    const COST_STEP: Credits = 500_000;
+    const PATTERN_STEP: u64 = 4;
+    let contract = &fetch_info.contract;
+    let cost = contract
+        .cost_to_build(PlatformVersion::latest())
+        .unwrap_or(Credits::MAX);
+    let patterns = contract.count_patterns() as u64;
+    let steps = cost
+        .div_ceil(COST_STEP)
+        .saturating_add(patterns / PATTERN_STEP);
+    u32::try_from(steps).unwrap_or(u32::MAX)
+}
+
 impl DataContractCache {
-    /// Create a new DataContract cache instance
+    /// Create a new DataContract cache instance. Each capacity is a number of contracts of ordinary
+    /// size, see [`weight`]. A full cache drops what was not read for longest: one that went by how
+    /// often something is read would turn a new contract away, however much the block goes on
+    /// reading it.
     pub fn new(global_cache_max_capacity: u64, block_cache_max_capacity: u64) -> Self {
+        let cache = |capacity| {
+            Cache::builder()
+                .max_capacity(capacity)
+                .weigher(weight)
+                .eviction_policy(EvictionPolicy::lru())
+                .build()
+        };
         Self {
-            global_cache: Cache::new(global_cache_max_capacity),
-            block_cache: Cache::new(block_cache_max_capacity),
+            global_cache: cache(global_cache_max_capacity),
+            block_cache: cache(block_cache_max_capacity),
             block_modified: RwLock::new(HashSet::new()),
+            block_rewrites: AtomicU64::new(0),
             committed_generation: AtomicU64::new(0),
         }
     }
@@ -276,7 +309,13 @@ impl DataContractCache {
     /// from the global cache. Callers seed the post-write copy with [`Self::insert_block`]
     /// so that the next read is a hit; the mark is what makes an eviction or a rollback safe.
     pub fn mark_modified_in_block(&self, contract_id: [u8; 32]) {
+        self.block_rewrites.fetch_add(1, Ordering::SeqCst);
         self.block_modified.write().insert(contract_id);
+    }
+
+    /// How often a block transaction rewrote a contract so far. Only a difference means something.
+    pub fn block_rewrites(&self) -> u64 {
+        self.block_rewrites.load(Ordering::SeqCst)
     }
 
     /// Whether the block transaction rewrote `contract_id` since the block cache was cleared.
@@ -366,7 +405,9 @@ impl DataContractCache {
 mod tests {
     use super::*;
     use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
+    use dpp::data_contract::schema::DataContractSchemaMethodsV0;
     use dpp::fee::fee_result::FeeResult;
+    use dpp::platform_value::{platform_value, Value};
     use dpp::version::PlatformVersion;
     use std::sync::Barrier;
     use std::thread;
@@ -386,6 +427,136 @@ mod tests {
         let mut second_info = fetch_info;
         second_info.contract.set_version(second);
         (Arc::new(first_info), Arc::new(second_info))
+    }
+
+    /// A contract with an id of its own, as small as most.
+    fn small(index: u16) -> Arc<DataContractFetchInfo> {
+        let mut fetch_info = DataContractFetchInfo::dpns_contract_fixture(
+            PlatformVersion::latest().protocol_version,
+        );
+        let mut id = [7; 32];
+        id[..2].copy_from_slice(&index.to_be_bytes());
+        fetch_info.contract.set_id(id.into());
+        Arc::new(fetch_info)
+    }
+
+    /// The contract with this many document types of thirty texts more, all under a pattern or none.
+    fn large(
+        index: u16,
+        document_types: usize,
+        pattern: Option<&str>,
+    ) -> Arc<DataContractFetchInfo> {
+        let properties: Vec<_> = (0..30)
+            .map(|position: u64| {
+                let mut property =
+                    platform_value!({ "type": "string", "maxLength": 63, "position": position });
+                if let Some(pattern) = pattern {
+                    property
+                        .set_value("pattern", pattern.into())
+                        .expect("expected a map");
+                }
+                (Value::Text(format!("p{position}")), property)
+            })
+            .collect();
+        let schema = platform_value!({
+            "type": "object",
+            "properties": Value::Map(properties),
+            "additionalProperties": false
+        });
+        let mut fetch_info = Arc::unwrap_or_clone(small(index));
+        for index in 0..document_types {
+            fetch_info
+                .contract
+                .set_document_schema(
+                    &format!("wide{index}"),
+                    schema.clone(),
+                    true,
+                    &mut vec![],
+                    PlatformVersion::latest(),
+                )
+                .expect("expected a document type");
+        }
+        Arc::new(fetch_info)
+    }
+
+    #[test]
+    fn should_count_a_large_contract_as_several() {
+        let weight = |fetch_info| weight(&[0; 32], &fetch_info);
+        assert_eq!(weight(small(0)), 1);
+        assert_eq!(weight(large(0, 1, None)), 1);
+        assert!(weight(large(0, 100, None)) > 3);
+        assert!(weight(large(0, 1, Some("^[a-z]*$"))) > 3);
+    }
+
+    /// Asks for a contract twenty times, and returns how often it had to be built.
+    fn times_built(
+        cache: &DataContractCache,
+        entries: &Cache<[u8; 32], Arc<DataContractFetchInfo>>,
+        wanted: &Arc<DataContractFetchInfo>,
+        insert: impl Fn(Arc<DataContractFetchInfo>),
+        is_transactional: bool,
+    ) -> usize {
+        let id = wanted.contract.id().to_buffer();
+        (0..20)
+            .filter(|_| {
+                let is_missing = cache.get(id, is_transactional).is_none();
+                if is_missing {
+                    insert(Arc::clone(wanted));
+                }
+                entries.run_pending_tasks();
+                is_missing
+            })
+            .count()
+    }
+
+    #[test]
+    fn should_keep_the_contract_a_block_reads_when_the_block_cache_is_full() {
+        const CAPACITY: u16 = 20;
+        let cache = DataContractCache::new(100, u64::from(CAPACITY));
+        for index in 0..CAPACITY {
+            cache.insert_block(small(index));
+        }
+        for _ in 0..3 {
+            for index in 0..CAPACITY {
+                cache.get(small(index).contract.id().to_buffer(), true);
+            }
+            cache.block_cache.run_pending_tasks();
+        }
+        let wanted = large(100, 1, Some("^[a-z]*$"));
+        let built = times_built(
+            &cache,
+            &cache.block_cache,
+            &wanted,
+            |contract| cache.insert_block(contract),
+            true,
+        );
+        assert_eq!(built, 1);
+    }
+
+    #[test]
+    fn should_not_let_a_few_large_contracts_keep_the_global_cache_to_themselves() {
+        let insert = |cache: &DataContractCache, contract| {
+            cache.insert_committed(contract, cache.committed_generation());
+        };
+        let step = u64::from(weight(&[0; 32], &large(0, 1, Some("^[a-z]*$"))));
+        let cache = DataContractCache::new(4 * step, 1);
+        for index in 0..4 {
+            insert(&cache, large(index, 1, Some("^[a-z]*$")));
+        }
+        for _ in 0..20 {
+            for index in 0..4 {
+                cache.get(small(index).contract.id().to_buffer(), false);
+            }
+            cache.global_cache.run_pending_tasks();
+        }
+        let built = times_built(
+            &cache,
+            &cache.global_cache,
+            &small(100),
+            |contract| insert(&cache, contract),
+            false,
+        );
+        assert_eq!(built, 1);
     }
 
     mod get {

@@ -1,5 +1,6 @@
 mod v0;
 mod v1;
+mod v2;
 
 use crate::drive::identity::update::apply_balance_change_outcome::ApplyBalanceChangeOutcome;
 use crate::drive::Drive;
@@ -8,6 +9,7 @@ use crate::error::drive::DriveError;
 use crate::error::Error;
 use crate::fees::op::LowLevelDriveOperation;
 use dpp::block::block_info::BlockInfo;
+use dpp::fee::fee_result::refunds::FeeRefunds;
 use dpp::fee::fee_result::{BalanceChangeForIdentity, FeeResult};
 
 use dpp::version::PlatformVersion;
@@ -59,9 +61,76 @@ impl Drive {
                 transaction,
                 platform_version,
             ),
+            2 => self.apply_balance_change_from_fee_to_identity_v2(
+                balance_change,
+                block_info,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "apply_balance_change_from_fee_to_identity".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
+                received: version,
+            })),
+        }
+    }
+
+    /// Whether a storage refund can be paid to `owner_id`: to a registered identity, and from
+    /// protocol version 17 to a contract with code that was not wiped. What nobody can be paid
+    /// stays in the storage pools, and no fee may name it when it is applied.
+    pub fn can_receive_fee_refund(
+        &self,
+        owner_id: [u8; 32],
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<bool, Error> {
+        if self
+            .fetch_identity_balance(owner_id, transaction, platform_version)?
+            .is_some()
+        {
+            return Ok(true);
+        }
+        match platform_version
+            .drive
+            .methods
+            .identity
+            .update
+            .apply_balance_change_from_fee_to_identity
+        {
+            0 | 1 => Ok(false),
+            2 => self.contract_can_receive_fee_refund_v2(
+                owner_id.into(),
+                transaction,
+                platform_version,
+            ),
+            version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                method: "can_receive_fee_refund".to_string(),
+                known_versions: vec![0, 1, 2],
+                received: version,
+            })),
+        }
+    }
+
+    /// Credits every storage refund of a fee that a contract paid (protocol version 17): to an
+    /// identity's balance, or to the main bucket of a contract with code.
+    pub fn apply_fee_refunds(
+        &self,
+        refunds: &FeeRefunds,
+        block_info: &BlockInfo,
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        match platform_version
+            .drive
+            .methods
+            .identity
+            .update
+            .apply_balance_change_from_fee_to_identity
+        {
+            2 => self.apply_fee_refunds_v2(refunds, block_info, transaction, platform_version),
+            version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                method: "apply_fee_refunds".to_string(),
+                known_versions: vec![2],
                 received: version,
             })),
         }
@@ -109,9 +178,14 @@ impl Drive {
                 transaction,
                 platform_version,
             ),
+            2 => self.apply_balance_change_from_fee_to_identity_operations_v2(
+                balance_change,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "apply_balance_change_from_fee_to_identity_operations".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }

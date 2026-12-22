@@ -221,6 +221,21 @@ pub enum DocumentOperationType<'a> {
         /// The document event
         event: DocumentEvent,
     },
+    /// Adds the same document for an event a contract made (protocol version 17).
+    DocumentHistoryOfContract {
+        /// The data contract of the source document
+        source_data_contract_id: Identifier,
+        /// The document type name of the source document
+        source_document_type_name: String,
+        /// The source document
+        source_document_id: Identifier,
+        /// The contract making the event
+        owner_id: Identifier,
+        /// What the id of the history document is made out of, used for no other event
+        entropy: [u8; 32],
+        /// The document event
+        event: DocumentEvent,
+    },
 }
 
 /// The delete of a document a create consumes, without its type's `canBeDeleted` guard: from
@@ -292,7 +307,8 @@ impl DocumentOperationType<'_> {
     /// Adds this operation's part to the owner handover of the batch it is in (see
     /// `GroveDbOpBatch::owner_handover`): nothing unless it updates a document, and then the
     /// owner of the update's contract when the document type offers gas sponsorship, the
-    /// identity that may hold the storage of a document someone else owns.
+    /// identity that may hold the storage of a document someone else owns. From protocol version
+    /// 17 whoever paid for a document by calling a contract may too.
     ///
     /// An update naming only its contract's id reads the contract here, at no charge: lowering
     /// the operation fetches it again and bills that. A contract that is not stored has no
@@ -306,9 +322,9 @@ impl DocumentOperationType<'_> {
     ) -> Result<(), Error> {
         let storage_sponsor = match self {
             Self::UpdateDocument {
+                owned_document_info,
                 contract_info,
                 document_type_info,
-                ..
             } => {
                 let fetched_contract;
                 let contract = match contract_info {
@@ -332,10 +348,20 @@ impl DocumentOperationType<'_> {
                     }
                 };
                 match contract {
-                    Some(contract) => storage_sponsor_of_document_type(
-                        contract,
-                        document_type_info.clone().resolve(contract)?,
-                    ),
+                    Some(contract) => {
+                        let document_type = document_type_info.clone().resolve(contract)?;
+                        let payer = drive.storage_payer_to_refund(
+                            &owned_document_info.document_info,
+                            contract,
+                            document_type,
+                            transaction,
+                            platform_version,
+                        )?;
+                        owner_handover
+                            .get_or_insert_with(BTreeSet::new)
+                            .extend(payer);
+                        storage_sponsor_of_document_type(contract, document_type)
+                    }
                     None => None,
                 }
             }
@@ -551,7 +577,9 @@ impl DocumentOperationType<'_> {
                 )
             }
             // These write to system contracts.
-            Self::AddWithdrawalDocument { .. } | Self::DocumentHistory { .. } => Ok(()),
+            Self::AddWithdrawalDocument { .. }
+            | Self::DocumentHistory { .. }
+            | Self::DocumentHistoryOfContract { .. } => Ok(()),
             // An erase acts on a document whose delete already removed every
             // index reference, so there is nothing left to drain.
             Self::EraseDocument { .. } => Ok(()),
@@ -722,6 +750,25 @@ impl DocumentOperationType<'_> {
                 )?;
                 Ok(batch_operations)
             }
+            DocumentOperationType::DocumentHistoryOfContract {
+                source_data_contract_id,
+                source_document_type_name,
+                source_document_id,
+                owner_id,
+                entropy,
+                event,
+            } => drive.add_document_history_with_entropy_operations(
+                source_data_contract_id,
+                source_document_type_name.as_str(),
+                source_document_id,
+                owner_id,
+                &entropy,
+                event,
+                block_info,
+                estimated_costs_only_with_layer_info,
+                transaction,
+                platform_version,
+            ),
             DocumentOperationType::AddDocumentAndDeleteConsumed {
                 owned_document_info,
                 contract_info,

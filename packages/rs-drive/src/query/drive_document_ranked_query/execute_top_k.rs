@@ -15,6 +15,7 @@ use super::{present_entries_on_axis, DriveDocumentRankedQuery, RankedPage};
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 use dpp::version::PlatformVersion;
 use grovedb::query_result_type::QueryResultType;
 use grovedb::{PathQuery, PathQueryRun, TransactionArg};
@@ -88,6 +89,22 @@ impl DriveDocumentRankedQuery<'_> {
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<RankedPage, Error> {
+        self.execute_top_k_no_proof_and_add_to_operations(
+            drive,
+            transaction,
+            &mut vec![],
+            platform_version,
+        )
+    }
+
+    /// [`Self::execute_top_k_no_proof`], for a caller that charges for what it reads.
+    pub fn execute_top_k_no_proof_and_add_to_operations(
+        &self,
+        drive: &Drive,
+        transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
+        platform_version: &PlatformVersion,
+    ) -> Result<RankedPage, Error> {
         self.reject_offset_with_branches()?;
         if self.prefix_branches.len() > 1 {
             // ONE grovedb call for the whole union, pinned to one
@@ -114,6 +131,7 @@ impl DriveDocumentRankedQuery<'_> {
                 self.k as usize,
                 self.descending,
                 transaction,
+                drive_operations,
                 &platform_version.drive.grove_version,
             )?;
             return Ok(RankedPage {
@@ -121,7 +139,13 @@ impl DriveDocumentRankedQuery<'_> {
                 entries: present_entries_on_axis(self.axis, entries),
             });
         }
-        self.execute_top_k_no_proof_branch(0, drive, transaction, platform_version)
+        self.execute_top_k_no_proof_branch(
+            0,
+            drive,
+            transaction,
+            drive_operations,
+            platform_version,
+        )
     }
 
     /// One branch's page — the entire pre-`IN` executor, parameterized
@@ -131,17 +155,12 @@ impl DriveDocumentRankedQuery<'_> {
         branch: usize,
         drive: &Drive,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<RankedPage, Error> {
         let grove_version = &platform_version.drive.grove_version;
         let path = self.indexed_property_name_tree_path(branch)?;
 
-        // The cost is dropped rather than `.unwrap()`-ed:
-        // `CostContext::unwrap` is infallible (it drops the cost field)
-        // but reads like a panicking unwrap at the call site. Dropping it
-        // is all there is to do with it — nothing meters a query on this
-        // surface. grovedb computes the `OperationCost` because its API
-        // always does, and it ends here.
         let path_query = PathQuery::new_axis(
             path,
             AxisQuery::top_k(
@@ -152,7 +171,7 @@ impl DriveDocumentRankedQuery<'_> {
             )
             .keys_only(),
         );
-        let CostContext { value, cost: _ } = drive.grove.run_path_query(
+        let CostContext { value, cost } = drive.grove.run_path_query(
             &path_query,
             true,
             true,
@@ -161,6 +180,7 @@ impl DriveDocumentRankedQuery<'_> {
             transaction,
             grove_version,
         );
+        drive_operations.push(LowLevelDriveOperation::CalculatedCostOperation(cost));
         let run = value.map_err(|e| Error::GroveDB(Box::new(e)))?;
         let PathQueryRun::AxisKeys { keys, skipped } = run else {
             return Err(Error::Drive(DriveError::CorruptedDriveState(
@@ -298,7 +318,7 @@ impl DriveDocumentRankedQuery<'_> {
             self.offset as u64,
             self.descending,
         );
-        // Same destructure-don't-unwrap rationale as the no-proof arm.
+        // A proof is not metered, so its cost is dropped.
         let CostContext { value, cost: _ } =
             drive.grove.prove_query(&path_query, None, grove_version);
         value.map_err(|e| Error::GroveDB(Box::new(e)))

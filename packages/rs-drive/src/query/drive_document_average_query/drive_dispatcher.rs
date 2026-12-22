@@ -48,6 +48,7 @@
 
 use crate::drive::Drive;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 use crate::query::drive_document_average_query::{
     AverageMode, DocumentAverageRequest, DocumentAverageResponse,
 };
@@ -73,8 +74,24 @@ impl Drive {
     ///   dispatcher that reads `(count, sum)` together.
     pub fn execute_document_average_request(
         &self,
+        request: DocumentAverageRequest,
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<DocumentAverageResponse, Error> {
+        self.execute_document_average_request_and_add_to_operations(
+            request,
+            transaction,
+            &mut vec![],
+            platform_version,
+        )
+    }
+
+    /// [`Self::execute_document_average_request`], for a caller that charges for what it reads. A proof adds nothing.
+    pub fn execute_document_average_request_and_add_to_operations(
+        &self,
         mut request: DocumentAverageRequest,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<DocumentAverageResponse, Error> {
         // Provenance-vs-shape contract, BEFORE the prove/no-prove split: the
@@ -108,7 +125,12 @@ impl Drive {
                 validate_and_canonicalize_where_clauses(request.where_clauses, platform_version)?;
             return self.execute_document_average_prove(request, transaction, platform_version);
         }
-        self.execute_document_count_and_sum_request(request, transaction, platform_version)
+        self.execute_document_count_and_sum_request(
+            request,
+            transaction,
+            drive_operations,
+            platform_version,
+        )
     }
 
     /// Prove path of [`Self::execute_document_average_request`].
@@ -1671,7 +1693,7 @@ mod tests {
         };
 
         let err = drive
-            .execute_document_count_and_sum_request(request, None, platform_version)
+            .execute_document_count_and_sum_request(request, None, &mut vec![], platform_version)
             .expect_err("prove=true direct call must reject");
         let msg = format!("{err:?}");
         assert!(

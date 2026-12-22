@@ -112,6 +112,7 @@ grovedbg = ["grovedb/grovedbg"]
 # compile it; nothing in the node depends on it.
 structure = ["server"]
 fee-distribution = ["dpp/fee-distribution"]
+serde = ["dep:serde", "dpp/serde-conversion"]
 fixtures-and-mocks = [
   "full",
   "dpp/fixtures-and-mocks",

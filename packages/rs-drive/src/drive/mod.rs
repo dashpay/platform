@@ -83,6 +83,9 @@ pub mod saved_block_transactions;
 /// Shielded pools module
 #[cfg(any(feature = "server", feature = "verify"))]
 pub mod shielded;
+/// Smart contracts module: what is kept about contracts with code
+#[cfg(any(feature = "server", feature = "verify"))]
+pub mod smart_contracts;
 /// Token module
 #[cfg(any(feature = "server", feature = "verify"))]
 pub mod tokens;
@@ -199,8 +202,8 @@ pub struct Drive {
 //       Tokens 16                    Pools 48                                                    WithdrawalTransactions 80                                                Votes  112
 //       /      \                           /                     \                                         /                           \                            /                          \
 //     NUPKH->I 8 UPKH->I 24   PreFundedSpecializedBalances 40  AddressBalances 56              SpentAssetLockTransactions 72    GroupActions 88             Misc 104                        Versions 120
-//                                     /                          /                                                                                                                                         \
-//                           Saved Block Transactions 36       ShieldedBalances 52                                                                                                                     ContractGroups 124
+//                                     /                          /                                                                                                                      /                  \
+//                           Saved Block Transactions 36       ShieldedBalances 52                                                                                           SmartContracts 116          ContractGroups 124
 //
 // This is the shape of a fresh chain. `drive::structure` describes every level below the root as
 // code, and `packages/rs-drive/grovedb-structure.json` records this shape from a real GroveDB
@@ -254,6 +257,10 @@ pub enum RootTree {
     /// tokens, with a backwards index from each member contract to its groups (protocol
     /// version 14).
     ContractGroups = 124,
+    /// Contracts with code (protocol version 17): the credits they hold, the calls they
+    /// scheduled and the polls the evonodes decide about them.
+    /// Its key hangs below `Versions`, so no transition pays for the link to it.
+    SmartContracts = 116,
 }
 
 #[cfg(any(feature = "server", feature = "verify"))]
@@ -281,6 +288,7 @@ impl fmt::Display for RootTree {
             RootTree::Votes => "Votes",
             RootTree::GroupActions => "GroupActions",
             RootTree::ContractGroups => "ContractGroups",
+            RootTree::SmartContracts => "SmartContracts",
         };
         write!(f, "{}", variant_name)
     }
@@ -328,6 +336,7 @@ impl TryFrom<u8> for RootTree {
             112 => Ok(RootTree::Votes),
             88 => Ok(RootTree::GroupActions),
             124 => Ok(RootTree::ContractGroups),
+            116 => Ok(RootTree::SmartContracts),
             _ => Err(Error::Drive(DriveError::NotSupported(
                 "unknown root tree item",
             ))),
@@ -357,6 +366,7 @@ impl From<RootTree> for &'static [u8; 1] {
             RootTree::Votes => &[112],
             RootTree::GroupActions => &[88],
             RootTree::ContractGroups => &[124],
+            RootTree::SmartContracts => &[116],
         }
     }
 }

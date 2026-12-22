@@ -1010,7 +1010,11 @@ impl<'a> WhereClause {
                         "starts with must have at least one character",
                     ))
                 })?;
-                *last_char += 1;
+                *last_char = last_char.checked_add(1).ok_or(Error::Query(
+                    QuerySyntaxError::InvalidStartsWithClause(
+                        "starts with cannot end with the greatest byte",
+                    ),
+                ))?;
                 match starts_at_key_option {
                     None => query.insert_range(left_key..right_key),
                     Some((starts_at_key, included)) => {

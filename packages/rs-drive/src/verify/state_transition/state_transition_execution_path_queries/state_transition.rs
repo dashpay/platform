@@ -18,10 +18,12 @@ use crate::error::drive::DriveError;
 use crate::error::proof::ProofError;
 use crate::error::Error;
 use crate::query::masternode_yes_no_vote_query::MasternodeYesNoVoteDriveQuery;
+use crate::query::smart_contract_query::SmartContractDriveQuery;
 use crate::query::{
     IdentityBasedVoteDriveQuery, SingleDocumentDriveQuery, SingleDocumentDriveQueryContestedStatus,
 };
 use crate::util::common::batch_proof::batch_item_query;
+use crate::verify::smart_contracts::smart_contract_execution_path_query;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::config::moderation::ContractModerationList;
 use dpp::data_contract::config::v0::DataContractConfigGettersV0;
@@ -404,6 +406,10 @@ impl Drive {
                     &platform_version.drive.grove_version,
                 )?
             }
+            // What the action left, by the same query the verifier reads it with.
+            StateTransition::SmartContract(st) => {
+                smart_contract_execution_path_query(st, platform_version)?
+            }
             // Only the rewritten key: the verifier compares that one key.
             StateTransition::IdentityKeyLimitsUpdate(st) => {
                 IdentityKeysRequest::new_specific_key_query_without_limit(
@@ -451,6 +457,13 @@ impl Drive {
                             &pro_tx_hash.to_buffer(),
                         )
                     }
+                    // A vote in a poll about a contract, which decodes only from protocol
+                    // version 17: the evonode's stored vote.
+                    Vote::ContractVote(contract_vote) => SmartContractDriveQuery::PollVote {
+                        poll_id: contract_vote.poll_id(),
+                        pro_tx_hash,
+                    }
+                    .construct_path_query(platform_version)?,
                 };
                 path_query.query.limit = None;
                 path_query

@@ -4073,6 +4073,217 @@
                     ]
                   },
                   {
+                    "id": "contracts.contract.other.execution_state",
+                    "key": {
+                      "type": "fixed",
+                      "hex": "a0",
+                      "label": "ExecutionState",
+                      "constant": "CONTRACT_EXECUTION_STATE_KEY"
+                    },
+                    "kinds": [
+                      "Item"
+                    ],
+                    "value": "serialized ContractExecutionState",
+                    "since": 17,
+                    "presence": "lazy",
+                    "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                    "book": "smart-contracts/storage.md",
+                    "description": "Which version of the contract's code runs, which one waits, and whether the contract is frozen or wiped. A contract without it has no code.",
+                    "children": []
+                  },
+                  {
+                    "id": "contracts.contract.other.executable",
+                    "key": {
+                      "type": "fixed",
+                      "hex": "a8",
+                      "label": "Executable",
+                      "constant": "CONTRACT_EXECUTABLE_KEY"
+                    },
+                    "kinds": [
+                      "Tree"
+                    ],
+                    "since": 17,
+                    "presence": "lazy",
+                    "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                    "book": "smart-contracts/storage.md",
+                    "description": "The code of the contract, its receipts and its scheduled calls.",
+                    "children": [
+                      {
+                        "id": "contracts.contract.other.executable.jobs",
+                        "key": {
+                          "type": "fixed",
+                          "hex": "6a",
+                          "label": "Jobs",
+                          "constant": "CONTRACT_JOBS_KEY",
+                          "ascii": true
+                        },
+                        "kinds": [
+                          "Tree"
+                        ],
+                        "since": 17,
+                        "presence": "always",
+                        "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                        "description": "The calls the contract scheduled.",
+                        "children": [
+                          {
+                            "id": "contracts.contract.other.executable.jobs.job",
+                            "key": {
+                              "type": "dynamic",
+                              "name": "job_id",
+                              "matcher": {
+                                "type": "len",
+                                "len": 32
+                              },
+                              "encoding": "identifier32",
+                              "description": "The job's id"
+                            },
+                            "kinds": [
+                              "Item"
+                            ],
+                            "flags": [
+                              "EpochOwned"
+                            ],
+                            "flags_note": "Whoever paid for the storage: the identity that signed the call, or the contract itself for a scheduled one.",
+                            "value": "serialized ContractJob",
+                            "since": 17,
+                            "presence": "always",
+                            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                            "description": "One scheduled call. Deleted when it has no run left.",
+                            "children": []
+                          }
+                        ]
+                      },
+                      {
+                        "id": "contracts.contract.other.executable.modules",
+                        "key": {
+                          "type": "fixed",
+                          "hex": "6d",
+                          "label": "Modules",
+                          "constant": "CONTRACT_MODULES_KEY",
+                          "ascii": true
+                        },
+                        "kinds": [
+                          "Tree"
+                        ],
+                        "since": 17,
+                        "presence": "always",
+                        "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                        "description": "The WebAssembly modules of every version, each stored once.",
+                        "children": [
+                          {
+                            "id": "contracts.contract.other.executable.modules.module",
+                            "key": {
+                              "type": "dynamic",
+                              "name": "code_hash",
+                              "matcher": {
+                                "type": "len",
+                                "len": 32
+                              },
+                              "encoding": "hash32",
+                              "description": "The SHA-256 of the module"
+                            },
+                            "kinds": [
+                              "Item"
+                            ],
+                            "value": "the module",
+                            "since": 17,
+                            "presence": "always",
+                            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                            "description": "One module. Nothing deletes it, a wipe included.",
+                            "children": []
+                          }
+                        ]
+                      },
+                      {
+                        "id": "contracts.contract.other.executable.receipts",
+                        "key": {
+                          "type": "fixed",
+                          "hex": "72",
+                          "label": "Receipts",
+                          "constant": "CONTRACT_RECEIPTS_KEY",
+                          "ascii": true
+                        },
+                        "kinds": [
+                          "Tree"
+                        ],
+                        "since": 17,
+                        "presence": "always",
+                        "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                        "description": "What the calls of the contract did.",
+                        "children": [
+                          {
+                            "id": "contracts.contract.other.executable.receipts.receipt",
+                            "key": {
+                              "type": "dynamic",
+                              "name": "receipt_id",
+                              "matcher": {
+                                "type": "len",
+                                "len": 32
+                              },
+                              "encoding": "identifier32",
+                              "description": "The receipt's id"
+                            },
+                            "kinds": [
+                              "Item"
+                            ],
+                            "flags": [
+                              "EpochOwned",
+                              "None"
+                            ],
+                            "flags_note": "Whoever paid for the storage: the identity that signed the call, or the contract itself for a scheduled one. A receipt that is only kept for a time has none: it pays for its time, and nothing is refunded.",
+                            "value": "serialized ContractReceipt",
+                            "since": 17,
+                            "presence": "always",
+                            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                            "description": "One receipt. The contract's policy says whether and for how long it is kept.",
+                            "children": []
+                          }
+                        ]
+                      },
+                      {
+                        "id": "contracts.contract.other.executable.versions",
+                        "key": {
+                          "type": "fixed",
+                          "hex": "76",
+                          "label": "Versions",
+                          "constant": "CONTRACT_VERSIONS_KEY",
+                          "ascii": true
+                        },
+                        "kinds": [
+                          "Tree"
+                        ],
+                        "since": 17,
+                        "presence": "always",
+                        "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                        "description": "Every version ever deployed.",
+                        "children": [
+                          {
+                            "id": "contracts.contract.other.executable.versions.version",
+                            "key": {
+                              "type": "dynamic",
+                              "name": "version_number",
+                              "matcher": {
+                                "type": "len",
+                                "len": 4
+                              },
+                              "encoding": "u32_be",
+                              "description": "The version's number, u32 big endian"
+                            },
+                            "kinds": [
+                              "Item"
+                            ],
+                            "value": "serialized ContractVersion",
+                            "since": 17,
+                            "presence": "always",
+                            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                            "description": "The manifest of a version, and since when and until when it runs.",
+                            "children": []
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
                     "id": "contracts.contract.other.suspensions",
                     "key": {
                       "type": "fixed",
@@ -5960,6 +6171,514 @@
         ]
       },
       {
+        "id": "smart_contracts",
+        "key": {
+          "type": "fixed",
+          "hex": "74",
+          "label": "SmartContracts",
+          "constant": "RootTree::SmartContracts"
+        },
+        "kinds": [
+          "SumTree"
+        ],
+        "since": 17,
+        "presence": "always",
+        "source": "packages/rs-drive/src/drive/mod.rs",
+        "book": "smart-contracts/storage.md",
+        "description": "What contracts with code share: the credits they hold, whose total is the sum of this tree, and the queues a block looks at. Key 116 hangs below Versions, which no fee bearing transition writes to.",
+        "children": [
+          {
+            "id": "smart_contracts.due_activations",
+            "key": {
+              "type": "fixed",
+              "hex": "61",
+              "label": "DueActivations",
+              "constant": "DUE_ACTIVATIONS_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "Tree"
+            ],
+            "since": 17,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+            "description": "The versions enough evonodes are ready to run, by the time they activate.",
+            "children": [
+              {
+                "id": "smart_contracts.due_activations.due",
+                "key": {
+                  "type": "dynamic",
+                  "name": "time_and_contract_id",
+                  "matcher": {
+                    "type": "len",
+                    "len": 40
+                  },
+                  "encoding": "composite",
+                  "description": "The block time it activates at, u64 big endian, followed by the contract's id"
+                },
+                "kinds": [
+                  "Item"
+                ],
+                "value": "empty",
+                "since": 17,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                "description": "One version that waits for its time.",
+                "children": []
+              }
+            ]
+          },
+          {
+            "id": "smart_contracts.credits",
+            "key": {
+              "type": "fixed",
+              "hex": "63",
+              "label": "ContractCredits",
+              "constant": "CONTRACT_CREDITS_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "SumTree"
+            ],
+            "since": 17,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+            "description": "The credits of every contract with code.",
+            "children": [
+              {
+                "id": "smart_contracts.credits.contract",
+                "key": {
+                  "type": "dynamic",
+                  "name": "contract_id",
+                  "matcher": {
+                    "type": "len",
+                    "len": 32
+                  },
+                  "encoding": "identifier32",
+                  "description": "The contract's id"
+                },
+                "kinds": [
+                  "SumTree"
+                ],
+                "since": 17,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                "description": "The buckets one contract keeps its credits in.",
+                "children": [
+                  {
+                    "id": "smart_contracts.credits.contract.bucket",
+                    "key": {
+                      "type": "dynamic",
+                      "name": "bucket_name",
+                      "matcher": {
+                        "type": "any"
+                      },
+                      "encoding": "utf8",
+                      "description": "The bucket's name"
+                    },
+                    "kinds": [
+                      "SumItem"
+                    ],
+                    "value": "credits",
+                    "since": 17,
+                    "presence": "always",
+                    "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                    "description": "The credits in one bucket. Those of a wiped contract are shown until they are deleted, though it no longer has them.",
+                    "children": []
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "smart_contracts.poll_deadlines",
+            "key": {
+              "type": "fixed",
+              "hex": "65",
+              "label": "PollDeadlines",
+              "constant": "POLL_DEADLINES_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "Tree"
+            ],
+            "since": 17,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+            "description": "The open polls about actions, by the time they close.",
+            "children": [
+              {
+                "id": "smart_contracts.poll_deadlines.due",
+                "key": {
+                  "type": "dynamic",
+                  "name": "time_and_poll_id",
+                  "matcher": {
+                    "type": "len",
+                    "len": 40
+                  },
+                  "encoding": "composite",
+                  "description": "The block time it closes at, u64 big endian, followed by the poll's id"
+                },
+                "kinds": [
+                  "Item"
+                ],
+                "value": "empty",
+                "since": 17,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                "description": "One open poll.",
+                "children": []
+              }
+            ]
+          },
+          {
+            "id": "smart_contracts.action_polls_by_votes",
+            "key": {
+              "type": "fixed",
+              "hex": "67",
+              "label": "ActionPollsByVotes",
+              "constant": "ACTION_POLLS_BY_VOTES_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "Tree"
+            ],
+            "since": 17,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+            "description": "The open polls about actions against contracts, by their votes in favour.",
+            "children": [
+              {
+                "id": "smart_contracts.action_polls_by_votes.poll",
+                "key": {
+                  "type": "dynamic",
+                  "name": "votes_and_poll_id",
+                  "matcher": {
+                    "type": "len",
+                    "len": 36
+                  },
+                  "encoding": "composite",
+                  "description": "The votes in favour, u32 big endian, followed by the poll's id"
+                },
+                "kinds": [
+                  "Item"
+                ],
+                "value": "empty",
+                "since": 17,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                "description": "One open poll.",
+                "children": []
+              }
+            ]
+          },
+          {
+            "id": "smart_contracts.due_jobs",
+            "key": {
+              "type": "fixed",
+              "hex": "6a",
+              "label": "DueJobs",
+              "constant": "DUE_JOBS_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "Tree"
+            ],
+            "since": 17,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+            "description": "The scheduled calls of every contract, by the time they are due.",
+            "children": [
+              {
+                "id": "smart_contracts.due_jobs.due",
+                "key": {
+                  "type": "dynamic",
+                  "name": "time_and_contract_id_and_job_id",
+                  "matcher": {
+                    "type": "len",
+                    "len": 72
+                  },
+                  "encoding": "composite",
+                  "description": "The block time it is due at, u64 big endian, followed by the contract's and the job's ids"
+                },
+                "kinds": [
+                  "Item"
+                ],
+                "value": "empty",
+                "since": 17,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                "description": "One scheduled call.",
+                "children": []
+              }
+            ]
+          },
+          {
+            "id": "smart_contracts.wiped_credits",
+            "key": {
+              "type": "fixed",
+              "hex": "6f",
+              "label": "WipedCredits",
+              "constant": "WIPED_CREDITS_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "SumTree"
+            ],
+            "since": 17,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+            "description": "What the buckets of wiped contracts still show, as negative credits, so that the sum of the root tree is what contracts really hold.",
+            "children": [
+              {
+                "id": "smart_contracts.wiped_credits.contract",
+                "key": {
+                  "type": "dynamic",
+                  "name": "contract_id",
+                  "matcher": {
+                    "type": "len",
+                    "len": 32
+                  },
+                  "encoding": "identifier32",
+                  "description": "The contract's id"
+                },
+                "kinds": [
+                  "SumItem"
+                ],
+                "value": "minus the credits its buckets still show",
+                "since": 17,
+                "presence": "until_deleted",
+                "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                "description": "One wiped contract.",
+                "children": []
+              }
+            ]
+          },
+          {
+            "id": "smart_contracts.polls",
+            "key": {
+              "type": "fixed",
+              "hex": "70",
+              "label": "ContractPolls",
+              "constant": "POLLS_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "Tree"
+            ],
+            "since": 17,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+            "description": "What the evonodes decide about contracts.",
+            "children": [
+              {
+                "id": "smart_contracts.polls.poll",
+                "key": {
+                  "type": "dynamic",
+                  "name": "poll_id",
+                  "matcher": {
+                    "type": "len",
+                    "len": 32
+                  },
+                  "encoding": "identifier32",
+                  "description": "The poll's id"
+                },
+                "kinds": [
+                  "Tree"
+                ],
+                "since": 17,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                "description": "One poll. A poll about a version is deleted when it is decided; one about an action stays, without its votes.",
+                "children": [
+                  {
+                    "id": "smart_contracts.polls.poll.info",
+                    "key": {
+                      "type": "fixed",
+                      "hex": "00",
+                      "label": "Info",
+                      "constant": "POLL_INFO_KEY"
+                    },
+                    "kinds": [
+                      "Item"
+                    ],
+                    "value": "serialized ContractPoll",
+                    "since": 17,
+                    "presence": "always",
+                    "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                    "description": "What the poll is about, its votes in favour and its outcome.",
+                    "children": []
+                  },
+                  {
+                    "id": "smart_contracts.polls.poll.votes",
+                    "key": {
+                      "type": "fixed",
+                      "hex": "01",
+                      "label": "Votes",
+                      "constant": "POLL_VOTES_KEY"
+                    },
+                    "kinds": [
+                      "Tree"
+                    ],
+                    "since": 17,
+                    "presence": "until_deleted",
+                    "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                    "description": "The votes of an open poll.",
+                    "children": [
+                      {
+                        "id": "smart_contracts.polls.poll.votes.vote",
+                        "key": {
+                          "type": "dynamic",
+                          "name": "pro_tx_hash",
+                          "matcher": {
+                            "type": "len",
+                            "len": 32
+                          },
+                          "encoding": "identifier32",
+                          "description": "The evonode's pro tx hash"
+                        },
+                        "kinds": [
+                          "Item"
+                        ],
+                        "value": "serialized StoredContractVote",
+                        "since": 17,
+                        "presence": "always",
+                        "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                        "description": "One evonode's vote.",
+                        "children": []
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "smart_contracts.readiness_polls_by_votes",
+            "key": {
+              "type": "fixed",
+              "hex": "72",
+              "label": "ReadinessPollsByVotes",
+              "constant": "READINESS_POLLS_BY_VOTES_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "Tree"
+            ],
+            "since": 17,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+            "description": "The open polls about whether a version is ready, by their votes in favour.",
+            "children": [
+              {
+                "id": "smart_contracts.readiness_polls_by_votes.poll",
+                "key": {
+                  "type": "dynamic",
+                  "name": "votes_and_poll_id",
+                  "matcher": {
+                    "type": "len",
+                    "len": 36
+                  },
+                  "encoding": "composite",
+                  "description": "The votes in favour, u32 big endian, followed by the poll's id"
+                },
+                "kinds": [
+                  "Item"
+                ],
+                "value": "empty",
+                "since": 17,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                "description": "One open poll.",
+                "children": []
+              }
+            ]
+          },
+          {
+            "id": "smart_contracts.wipes",
+            "key": {
+              "type": "fixed",
+              "hex": "77",
+              "label": "Wipes",
+              "constant": "WIPES_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "Tree"
+            ],
+            "since": 17,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+            "description": "The wiped contracts that still have something to delete.",
+            "children": [
+              {
+                "id": "smart_contracts.wipes.contract",
+                "key": {
+                  "type": "dynamic",
+                  "name": "contract_id",
+                  "matcher": {
+                    "type": "len",
+                    "len": 32
+                  },
+                  "encoding": "identifier32",
+                  "description": "The contract's id"
+                },
+                "kinds": [
+                  "Item"
+                ],
+                "value": "empty",
+                "since": 17,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                "description": "One wiped contract. What it still stores says what is left to do.",
+                "children": []
+              }
+            ]
+          },
+          {
+            "id": "smart_contracts.receipt_deadlines",
+            "key": {
+              "type": "fixed",
+              "hex": "78",
+              "label": "ReceiptDeadlines",
+              "constant": "RECEIPT_DEADLINES_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "Tree"
+            ],
+            "since": 17,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+            "description": "The receipts that are only kept for a time, by the time they are deleted.",
+            "children": [
+              {
+                "id": "smart_contracts.receipt_deadlines.due",
+                "key": {
+                  "type": "dynamic",
+                  "name": "time_and_contract_id_and_receipt_id",
+                  "matcher": {
+                    "type": "len",
+                    "len": 72
+                  },
+                  "encoding": "composite",
+                  "description": "The block time it is deleted at, u64 big endian, followed by the contract's and the receipt's ids"
+                },
+                "kinds": [
+                  "Item"
+                ],
+                "value": "empty",
+                "since": 17,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
+                "description": "One receipt.",
+                "children": []
+              }
+            ]
+          }
+        ]
+      },
+      {
         "id": "versions",
         "key": {
           "type": "fixed",
@@ -6534,6 +7253,21 @@
         }
       }
     },
+    "contracts.contract.other.executable": {
+      "origin": "fixture smart_contracts@17",
+      "tree": {
+        "hex": "72",
+        "left": {
+          "hex": "6d",
+          "left": {
+            "hex": "6a"
+          }
+        },
+        "right": {
+          "hex": "76"
+        }
+      }
+    },
     "contracts.contract.other.team_actions": {
       "origin": "fixture contract_with_team_actions@17",
       "tree": {
@@ -6884,6 +7618,9 @@
             },
             "right": {
               "hex": "78",
+              "left": {
+                "hex": "74"
+              },
               "right": {
                 "hex": "7c"
               }
@@ -6919,6 +7656,48 @@
         },
         "right": {
           "hex": "c0"
+        }
+      }
+    },
+    "smart_contracts": {
+      "origin": "genesis@17",
+      "tree": {
+        "hex": "6a",
+        "left": {
+          "hex": "63",
+          "left": {
+            "hex": "61"
+          },
+          "right": {
+            "hex": "67",
+            "left": {
+              "hex": "65"
+            }
+          }
+        },
+        "right": {
+          "hex": "72",
+          "left": {
+            "hex": "70",
+            "left": {
+              "hex": "6f"
+            }
+          },
+          "right": {
+            "hex": "77",
+            "right": {
+              "hex": "78"
+            }
+          }
+        }
+      }
+    },
+    "smart_contracts.polls.poll": {
+      "origin": "fixture smart_contracts@17",
+      "tree": {
+        "hex": "01",
+        "left": {
+          "hex": "00"
         }
       }
     },

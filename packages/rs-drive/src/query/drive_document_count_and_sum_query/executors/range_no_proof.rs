@@ -41,6 +41,7 @@ use super::super::super::drive_document_sum_query::DriveDocumentSumQuery;
 use crate::drive::Drive;
 use crate::error::query::QuerySyntaxError;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 use crate::query::sum_width::{element_count_and_sum, sum_in_64_bits};
 use crate::query::{
     aggregate_or_zero_when_absent, index_keeps_empty_groups, is_absent_path, ResolvedTimeRange,
@@ -53,7 +54,6 @@ use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::version::PlatformVersion;
 use grovedb::query_result_type::QueryResultType;
 use grovedb::TransactionArg;
-use grovedb_costs::CostContext;
 
 impl Drive {
     /// Range-aware joint count-and-sum walk against a
@@ -82,6 +82,7 @@ impl Drive {
         left_to_right: bool,
         limit: Option<u16>,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<DocumentAverageResponse, Error> {
         let index = find_range_summable_index_with_counts_for_where_clauses(
@@ -123,6 +124,7 @@ impl Drive {
                 sum_property,
                 has_in_on_prefix,
                 transaction,
+                drive_operations,
                 platform_version,
             );
         }
@@ -141,12 +143,11 @@ impl Drive {
             sum_query.distinct_sum_path_query(limit, left_to_right, platform_version)?;
         let base_path_len = path_query.path.len();
 
-        let mut drive_operations = vec![];
         let result = self.grove_get_raw_path_query(
             &path_query,
             transaction,
             QueryResultType::QueryPathKeyElementTrioResultType,
-            &mut drive_operations,
+            drive_operations,
             drive_version,
         );
         let elements = match result {
@@ -211,6 +212,7 @@ impl Drive {
         sum_property: String,
         has_in_on_prefix: bool,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<DocumentAverageResponse, Error> {
         let drive_version = &platform_version.drive;
@@ -238,6 +240,7 @@ impl Drive {
                 where_clauses,
                 sum_property,
                 effective_transaction,
+                drive_operations,
                 drive_version,
                 platform_version,
             )?;
@@ -297,6 +300,7 @@ impl Drive {
                 clauses_for_value,
                 sum_property.clone(),
                 effective_transaction,
+                drive_operations,
                 drive_version,
                 platform_version,
             )?;
@@ -342,6 +346,7 @@ impl Drive {
         where_clauses: Vec<WhereClause>,
         sum_property: String,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         drive_version: &dpp::version::drive_versions::DriveVersion,
         platform_version: &PlatformVersion,
     ) -> Result<(u64, i64), Error> {
@@ -363,7 +368,7 @@ impl Drive {
         // A type that keeps its sums in 128 bits is read through the entry point that
         // returns one: the 64-bit one refuses its trees.
         if document_type.uses_big_sums() {
-            let CostContext { value, cost: _ } = self.grove.query_aggregate_count_and_big_sum(
+            let value = self.grove.query_aggregate_count_and_big_sum(
                 &path_query,
                 transaction,
                 &drive_version.grove_version,
@@ -374,11 +379,12 @@ impl Drive {
                 value,
                 range_total_verifier,
                 transaction,
+                drive_operations,
                 platform_version,
             )?;
             return Ok((count, sum_in_64_bits(sum)?));
         }
-        let CostContext { value, cost: _ } = self.grove.query_aggregate_count_and_sum(
+        let value = self.grove.query_aggregate_count_and_sum(
             &path_query,
             transaction,
             &drive_version.grove_version,
@@ -390,6 +396,7 @@ impl Drive {
             value,
             range_total_verifier,
             transaction,
+            drive_operations,
             platform_version,
         )
     }

@@ -12,8 +12,8 @@ use grovedb::TransactionArg;
 pub struct RemovedExpiredDocuments {
     /// Expired documents deleted
     pub deleted_documents: u16,
-    /// Entries removed without a document to delete: the document was gone or no longer
-    /// matched its entry. Never expected; each is logged.
+    /// Entries removed without a document to delete: the document belongs to a wiped contract,
+    /// or it was gone or no longer matched its entry, which is never expected and logged.
     pub orphaned_entries: u16,
 }
 

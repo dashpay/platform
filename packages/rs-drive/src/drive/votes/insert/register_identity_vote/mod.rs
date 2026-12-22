@@ -1,6 +1,7 @@
 mod v0;
 mod v1;
 mod v2;
+mod v3;
 
 use crate::drive::Drive;
 
@@ -89,9 +90,18 @@ impl Drive {
                 transaction,
                 platform_version,
             ),
+            3 => self.register_identity_vote_v3(
+                voter_pro_tx_hash,
+                strength,
+                vote,
+                previous_resource_vote_choice_to_remove,
+                block_info,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "register_identity_vote".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             })),
         }
@@ -163,9 +173,17 @@ impl Drive {
                 transaction,
                 platform_version,
             ),
+            3 => self.register_identity_vote_operations_v3(
+                voter_pro_tx_hash,
+                strength,
+                vote,
+                previous_resource_vote_choice_to_remove,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "register_identity_vote_operations".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             })),
         }

@@ -32,6 +32,7 @@ use super::{counter_sum_entry_as_count_entry, DriveDocumentCountQuery, SplitCoun
 use crate::drive::Drive;
 use crate::error::query::QuerySyntaxError;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 use crate::query::{aggregate_or_zero_when_absent, index_keeps_empty_groups, is_absent_path};
 use dpp::data_contract::document_type::methods::DocumentTypeV0Methods;
 use dpp::version::PlatformVersion;
@@ -127,6 +128,7 @@ impl DriveDocumentCountQuery<'_> {
         drive: &Drive,
         options: &RangeCountOptions,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<SplitCountEntry>, Error> {
         // A `summableOffCountIndex` index's documents are its range sums.
@@ -148,6 +150,7 @@ impl DriveDocumentCountQuery<'_> {
                     left_to_right: options.order_by_ascending,
                 },
                 transaction,
+                drive_operations,
                 platform_version,
             )?;
             return Ok(entries
@@ -253,15 +256,7 @@ impl DriveDocumentCountQuery<'_> {
                     };
                     let path_query =
                         per_value_query.aggregate_count_path_query(platform_version)?;
-                    // Destructure the `CostContext` explicitly rather than
-                    // calling `.unwrap()` on it: `CostContext::unwrap` is
-                    // infallible (it just drops the cost field), but the
-                    // visual pattern collides with `Option/Result::unwrap`
-                    // and makes review noisier. Cost is discarded here
-                    // because the per-mode dispatcher in `drive_dispatcher`
-                    // wraps these executors with its own fee accounting —
-                    // see the module-level docstring.
-                    let CostContext { value, cost: _ } = drive.grove.query_aggregate_count(
+                    let value = drive.grove.query_aggregate_count(
                         &path_query,
                         transaction,
                         &drive_version.grove_version,
@@ -272,6 +267,7 @@ impl DriveDocumentCountQuery<'_> {
                         value,
                         range_total_verifier,
                         transaction,
+                        drive_operations,
                         platform_version,
                     )?;
                     total = total.saturating_add(count);
@@ -286,8 +282,7 @@ impl DriveDocumentCountQuery<'_> {
             }
             // Flat summed (no In on prefix): single aggregate read.
             let path_query = self.aggregate_count_path_query(platform_version)?;
-            // See In-fan-out branch above for the destructure rationale.
-            let CostContext { value, cost: _ } = drive.grove.query_aggregate_count(
+            let value = drive.grove.query_aggregate_count(
                 &path_query,
                 transaction,
                 &drive_version.grove_version,
@@ -298,6 +293,7 @@ impl DriveDocumentCountQuery<'_> {
                 value,
                 range_total_verifier,
                 transaction,
+                drive_operations,
                 platform_version,
             )?;
             return Ok(vec![SplitCountEntry {
@@ -334,7 +330,6 @@ impl DriveDocumentCountQuery<'_> {
             self.distinct_count_path_query(path_query_limit, left_to_right, platform_version)?;
         let base_path_len = path_query.path.len();
 
-        let mut drive_operations = vec![];
         let result = drive.grove_get_raw_path_query(
             &path_query,
             transaction,
@@ -343,7 +338,7 @@ impl DriveDocumentCountQuery<'_> {
             // the In value sits at `path[base_path_len]` — the first
             // segment beyond the path query's `path`).
             QueryResultType::QueryPathKeyElementTrioResultType,
-            &mut drive_operations,
+            drive_operations,
             drive_version,
         );
         let elements = match result {
@@ -432,8 +427,8 @@ impl DriveDocumentCountQuery<'_> {
         }
         let drive_version = &platform_version.drive;
         let path_query = self.aggregate_count_path_query(platform_version)?;
-        // Destructure rather than `.unwrap()` — see the In fan-out branch
-        // in `execute_range_count_no_proof` for rationale.
+        // Destructure rather than `.unwrap()`: `CostContext::unwrap` is infallible, but it
+        // reads like `Result::unwrap`.
         let CostContext { value, cost: _ } = drive.grove.get_proved_path_query(
             &path_query,
             None,
@@ -488,8 +483,7 @@ impl DriveDocumentCountQuery<'_> {
         let drive_version = &platform_version.drive;
         let path_query =
             self.distinct_count_path_query(Some(limit), left_to_right, platform_version)?;
-        // Destructure rather than `.unwrap()` — see the In fan-out branch
-        // in `execute_range_count_no_proof` for rationale.
+        // Destructure rather than `.unwrap()`, as in `execute_aggregate_count_with_proof`.
         let CostContext { value, cost: _ } = drive.grove.get_proved_path_query(
             &path_query,
             None,

@@ -381,6 +381,7 @@ mod fixtures {
         add_update_archive_fee_distribution_pool_operation, update_lifetime_storage_fee_pool_operation,
     };
     use crate::drive::document::lifecycle::DocumentLifecycleState;
+    use crate::drive::smart_contracts::tests::drive_with_everything_of_smart_contracts;
     use crate::drive::system::core_fork_activations::CoreFork;
     use crate::drive::votes::resolved::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePollWithContractInfo;
     use crate::drive::votes::resolved::votes::resolved_emergency_switch_vote::ResolvedEmergencySwitchVote;
@@ -1753,6 +1754,11 @@ mod fixtures {
         conformance_of(&drive, "emergency_switches", run);
     }
 
+    fn smart_contracts(run: &mut FixtureRun) {
+        let drive = drive_with_everything_of_smart_contracts();
+        conformance_of(&drive, "smart_contracts", run);
+    }
+
     fn apply_operations(drive: &Drive, operations: Vec<LowLevelDriveOperation>) {
         drive
             .apply_batch_low_level_drive_operations(
@@ -2264,6 +2270,7 @@ mod fixtures {
         contested_documents(&mut run);
         yes_no_vote_polls(&mut run);
         emergency_switches(&mut run);
+        smart_contracts(&mut run);
         token_distributions(&mut run);
         contract_groups_and_bound_keys(&mut run);
         spent_nullifiers(&mut run);

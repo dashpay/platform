@@ -84,6 +84,7 @@ mod tests {
     use dpp::data_contract::schema::DataContractSchemaMethodsV0;
     use dpp::data_contract::DataContract;
     use dpp::document::DocumentV0Getters;
+    use dpp::fee::fee_result::FeeResult;
     use dpp::identity::accessors::IdentityGettersV0;
     use dpp::identity::contract_bounds::ContractBounds;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
@@ -92,6 +93,7 @@ mod tests {
     use dpp::prelude::IdentityPublicKey;
     use dpp::tests::fixtures::{
         get_dashpay_contract_fixture, get_dashpay_contract_with_generalized_encryption_key_fixture,
+        get_data_contract_fixture,
     };
     use dpp::tests::json_document::json_document_to_contract;
 
@@ -1766,30 +1768,26 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_insert_contract_history_same_timestamp_error() {
-        use dpp::tests::fixtures::get_data_contract_fixture;
-
-        let drive = setup_drive_with_initial_state_structure(None);
-        let platform_version = PlatformVersion::latest();
-
+    /// Changes a contract that keeps its history twice at one block time, and returns the contract
+    /// with both changes and what the second update answered.
+    fn change_twice_at_one_time(
+        drive: &Drive,
+        platform_version: &PlatformVersion,
+    ) -> (DataContract, Result<FeeResult, Error>) {
         let mut contract = get_data_contract_fixture(None, 0, platform_version.protocol_version)
             .data_contract_owned();
         contract.config_mut().set_keeps_history(true);
         contract.config_mut().set_readonly(false);
-
-        let block_info = BlockInfo {
-            time_ms: 1000,
+        let at = |time_ms| BlockInfo {
+            time_ms,
             height: 100,
             core_height: 10,
             epoch: Default::default(),
         };
-
-        // Initial insert at time_ms=1000
         drive
             .apply_contract(
                 &contract,
-                block_info,
+                at(1000),
                 true,
                 StorageFlags::optional_default_as_cow(),
                 None,
@@ -1797,31 +1795,40 @@ mod tests {
             )
             .expect("expected to apply contract successfully");
 
-        // Update at the same time_ms=1000 should trigger UpdatingContractWithHistoryError.
-        // We need to actually change the contract so that apply_contract sees a different
-        // serialization and takes the update path (otherwise it skips updating).
-        let new_schema = platform_value!({
-            "type": "object",
-            "properties": {
-                "extra_field": {
-                    "type": "string",
-                    "position": 0
-                }
-            },
-            "additionalProperties": false,
-        });
-        contract
-            .set_document_schema(
-                "extraDocType",
-                new_schema,
-                true,
-                &mut vec![],
-                platform_version,
-            )
-            .expect("should set document schema");
-        contract.increment_version();
+        let mut result = Ok(FeeResult::default());
+        for document_type_name in ["firstExtraType", "secondExtraType"] {
+            result.expect("expected the first update to be written");
+            let new_schema = platform_value!({
+                "type": "object",
+                "properties": {
+                    "extra_field": {
+                        "type": "string",
+                        "position": 0
+                    }
+                },
+                "additionalProperties": false,
+            });
+            contract
+                .set_document_schema(
+                    document_type_name,
+                    new_schema,
+                    true,
+                    &mut vec![],
+                    platform_version,
+                )
+                .expect("should set document schema");
+            contract.increment_version();
+            result = drive.update_contract(&contract, at(2000), true, None, platform_version);
+        }
+        (contract, result)
+    }
 
-        let result = drive.update_contract(&contract, block_info, true, None, platform_version);
+    #[test]
+    fn should_refuse_a_second_revision_of_a_block_time_before_protocol_version_17() {
+        let platform_version = PlatformVersion::get(16).expect("expected protocol version 16");
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+
+        let (_, result) = change_twice_at_one_time(&drive, platform_version);
 
         assert!(
             matches!(
@@ -1833,6 +1840,41 @@ mod tests {
             "Expected UpdatingContractWithHistoryError, got: {:?}",
             result
         );
+    }
+
+    #[test]
+    fn should_keep_the_last_revision_of_a_block_time() {
+        let platform_version = PlatformVersion::latest();
+        let drive = setup_drive_with_initial_state_structure(None);
+
+        let (contract, result) = change_twice_at_one_time(&drive, platform_version);
+
+        result.expect("expected the second update to be written");
+        drive.cache.data_contracts.clear();
+        let stored = drive
+            .fetch_contract(
+                contract.id().to_buffer(),
+                None,
+                None,
+                None,
+                platform_version,
+            )
+            .unwrap()
+            .expect("expected to fetch the contract")
+            .expect("expected the contract");
+        assert_eq!(stored.contract, contract);
+        let history = drive
+            .fetch_contract_with_history(
+                contract.id().to_buffer(),
+                None,
+                0,
+                None,
+                None,
+                platform_version,
+            )
+            .expect("expected the history");
+        assert_eq!(history.keys().copied().collect::<Vec<_>>(), [1000, 2000]);
+        assert_eq!(history[&2000], contract);
     }
 
     #[test]

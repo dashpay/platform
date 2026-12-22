@@ -131,6 +131,10 @@ impl Drive {
     /// than its entry says. None of these can happen (contracts, document types and a type's
     /// time to live are permanent, and every deletion removes the document's entry), so each
     /// is logged and only the entry removed: a deletion that fails would fail the block.
+    ///
+    /// The documents of a wiped contract are the one exception. Blocks delete them a part at a
+    /// time and leave their entries, so a document may already have lost some of what an
+    /// ordinary deletion reads: only its entry is removed here.
     fn expired_document_to_delete(
         &self,
         expired_document: &ExpiredDocument,
@@ -148,6 +152,9 @@ impl Drive {
             );
             Ok(None)
         };
+        if self.is_contract_wiped(expired_document.contract_id, transaction, platform_version)? {
+            return Ok(None);
+        }
         // Unbilled: the cleanup is paid for when each document is created.
         let (_, Some(contract)) = self.get_contract_with_fetch_info_and_fee(
             expired_document.contract_id.to_buffer(),

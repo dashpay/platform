@@ -11,6 +11,7 @@ use super::super::{DriveDocumentSumQuery, RangeSumOptions, SumEntry};
 use crate::drive::Drive;
 use crate::error::query::QuerySyntaxError;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 use crate::query::ResolvedTimeRange;
 use crate::query::{WhereClause, WhereOperator};
 use dpp::data_contract::document_type::DocumentTypeRef;
@@ -34,6 +35,7 @@ impl Drive {
         sum_property: String,
         options: RangeSumOptions,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<SumEntry>, Error> {
         // Enforce exactly one `In` clause. The previous `find` would
@@ -103,7 +105,12 @@ impl Drive {
                 where_clauses: clauses_for_value,
                 sum_property: sum_property.clone(),
             };
-            let results = sum_query.execute_no_proof(self, transaction, platform_version)?;
+            let results = sum_query.execute_no_proof(
+                self,
+                transaction,
+                drive_operations,
+                platform_version,
+            )?;
             let sum = results.first().and_then(|entry| entry.sum).unwrap_or(0);
             merged.insert(key_bytes, sum);
         }

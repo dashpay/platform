@@ -235,7 +235,8 @@ pub fn record_gas_sponsor_as_storage_owner(
             | DocumentOperationType::MultipleDocumentOperationsForSameContractDocumentType {
                 ..
             }
-            | DocumentOperationType::DocumentHistory { .. } => {}
+            | DocumentOperationType::DocumentHistory { .. }
+            | DocumentOperationType::DocumentHistoryOfContract { .. } => {}
         }
     }
 }

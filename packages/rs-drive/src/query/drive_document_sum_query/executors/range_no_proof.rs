@@ -6,6 +6,7 @@ use super::super::{DriveDocumentSumQuery, RangeSumOptions, SumEntry};
 use crate::drive::Drive;
 use crate::error::query::QuerySyntaxError;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 use crate::query::ResolvedTimeRange;
 use crate::query::WhereClause;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
@@ -28,6 +29,7 @@ impl Drive {
         sum_property: String,
         options: RangeSumOptions,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<SumEntry>, Error> {
         let index = find_range_summable_index_for_where_clauses(
@@ -53,6 +55,12 @@ impl Drive {
             where_clauses,
             sum_property,
         };
-        sum_query.execute_range_sum_no_proof(self, &options, transaction, platform_version)
+        sum_query.execute_range_sum_no_proof(
+            self,
+            &options,
+            transaction,
+            drive_operations,
+            platform_version,
+        )
     }
 }

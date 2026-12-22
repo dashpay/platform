@@ -76,6 +76,28 @@ pub enum Error {
     IOErrorWithInfoString(Box<io::Error>, String),
 }
 
+#[cfg(feature = "server")]
+impl Error {
+    /// Whether the storage of this node failed, which says nothing about what other nodes got.
+    ///
+    /// GroveDB reports some failures of the request itself, like a sum that leaves its range, as
+    /// corrupted data, so that error is not among them: a node whose data really is corrupted
+    /// disagrees with the others and stops alone, while a request taken for a failing disk would
+    /// stop every node.
+    pub fn is_storage_failure(&self) -> bool {
+        match self {
+            Error::IOErrorWithInfoString(..) => true,
+            Error::GroveDB(error) => matches!(
+                **error,
+                grovedb::Error::StorageError(_)
+                    | grovedb::Error::CorruptedStorage(_)
+                    | grovedb::Error::MerkError(grovedb_merk::Error::StorageError(_))
+            ),
+            _ => false,
+        }
+    }
+}
+
 impl From<ProtocolDataContractError> for Error {
     fn from(value: ProtocolDataContractError) -> Self {
         Self::Protocol(Box::new(ProtocolError::DataContractError(value)))
@@ -97,5 +119,21 @@ impl From<grovedb::Error> for Error {
 impl From<grovedb::element::error::ElementError> for Error {
     fn from(value: grovedb::element::error::ElementError) -> Self {
         Self::GroveDB(Box::new(grovedb::Error::ElementError(value)))
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_not_take_a_sum_out_of_range_for_a_storage_failure() {
+        let sum = grovedb::Error::CorruptedData("sum is overflowing".to_string());
+        assert!(!Error::from(sum).is_storage_failure());
+
+        let disk = grovedb::Error::StorageError(grovedb_storage::Error::StorageError(
+            "no space left on device".to_string(),
+        ));
+        assert!(Error::from(disk).is_storage_failure());
     }
 }

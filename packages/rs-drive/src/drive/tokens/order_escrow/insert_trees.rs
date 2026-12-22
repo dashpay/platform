@@ -21,7 +21,7 @@ impl Drive {
     ///   specialized balances root is a SumTree, so the credit conservation check counts it
     ///   without a change.
     ///
-    /// CONSENSUS-CRITICAL: the genesis path (`Drive::create_initial_state_structure_v6`) calls
+    /// CONSENSUS-CRITICAL: the genesis path (`Drive::create_initial_state_structure_v7`) calls
     /// this helper last, and the upgrade to protocol version 18 must call it too, in the same
     /// position, so a chain born at that version and a chain upgraded to it build
     /// byte-identical `[Tokens]` and `[PreFundedSpecializedBalances]` subtrees.

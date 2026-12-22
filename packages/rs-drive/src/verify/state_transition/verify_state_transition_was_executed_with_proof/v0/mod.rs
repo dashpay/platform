@@ -85,7 +85,10 @@ use dpp::state_transition::identity_credit_withdrawal_transition::accessors::Ide
 use dpp::state_transition::identity_topup_transition::accessors::IdentityTopUpTransitionAccessorsV0;
 use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
-use dpp::state_transition::proof_result::StateTransitionProofResult::{VerifiedAddressInfos, VerifiedBalanceTransfer, VerifiedContractDocumentRemoval, VerifiedCreatedIdentity, VerifiedCreatedIdentityWithAddressInfos, VerifiedCreatedIdentityWithShieldedNullifiers, VerifiedContractFeeClaim, VerifiedContractModerationListStatuses, VerifiedContractTeamActionSignature, VerifiedDataContract, VerifiedDocuments, VerifiedIdentity, VerifiedIdentityFullWithAddressInfos, VerifiedIdentityWithAddressInfos, VerifiedMasternodeVote, VerifiedPartialIdentity, VerifiedShieldedNullifiers, VerifiedTokenActionWithDocument, VerifiedTokenBalance, VerifiedTokenGroupActionWithDocument, VerifiedTokenGroupActionWithShieldedNullifiers, VerifiedTokenGroupActionWithShieldedPoolBalance, VerifiedTokenGroupActionWithTokenBalance, VerifiedTokenGroupActionWithTokenIdentityInfo, VerifiedTokenGroupActionWithTokenPricingSchedule, VerifiedTokenIdentitiesBalances, VerifiedTokenIdentityInfo, VerifiedTokenPricingSchedule, VerifiedTokenShieldedPoolBalance};
+use crate::verify::smart_contracts::{verify_contract_vote, verify_smart_contract_execution};
+use dpp::state_transition::smart_contract_transition::accessors::SmartContractTransitionAccessorsV0;
+use dpp::state_transition::smart_contract_transition::SmartContractAction;
+use dpp::state_transition::proof_result::StateTransitionProofResult::{VerifiedAddressInfos, VerifiedBalanceTransfer, VerifiedContractDocumentRemoval, VerifiedCreatedIdentity, VerifiedCreatedIdentityWithAddressInfos, VerifiedCreatedIdentityWithShieldedNullifiers, VerifiedContractFeeClaim, VerifiedContractModerationListStatuses, VerifiedContractTeamActionSignature, VerifiedDataContract, VerifiedDocuments, VerifiedIdentity, VerifiedIdentityFullWithAddressInfos, VerifiedIdentityWithAddressInfos, VerifiedMasternodeVote, VerifiedPartialIdentity, VerifiedShieldedNullifiers, VerifiedSmartContractAction, VerifiedTokenActionWithDocument, VerifiedTokenBalance, VerifiedTokenGroupActionWithDocument, VerifiedTokenGroupActionWithShieldedNullifiers, VerifiedTokenGroupActionWithShieldedPoolBalance, VerifiedTokenGroupActionWithTokenBalance, VerifiedTokenGroupActionWithTokenIdentityInfo, VerifiedTokenGroupActionWithTokenPricingSchedule, VerifiedTokenIdentitiesBalances, VerifiedTokenIdentityInfo, VerifiedTokenPricingSchedule, VerifiedTokenShieldedPoolBalance};
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use dpp::tokens::info::v0::IdentityTokenInfoV0Accessors;
 use dpp::voting::vote_polls::VotePoll;
@@ -1881,6 +1884,14 @@ impl Drive {
                     VerifiedContractModerationListStatuses(contract_id, identity_id, statuses),
                 ))
             }
+            StateTransition::SmartContract(transition) => {
+                let (root_hash, outcome) =
+                    verify_smart_contract_execution(proof, transition, platform_version)?;
+                Ok((
+                    root_hash,
+                    VerifiedSmartContractAction(transition.data_contract_id(), outcome),
+                ))
+            }
             StateTransition::ContractFeeClaim(transition) => {
                 let contract_id = transition.data_contract_id();
                 let pot = transition.pot();
@@ -2111,6 +2122,17 @@ impl Drive {
                                 platform_version,
                             )?;
                         (root_hash, proved_vote.map(Vote::EmergencySwitchVote))
+                    }
+                    // A vote in a poll about a contract exists only from protocol version 17.
+                    Vote::ContractVote(contract_vote) => {
+                        let (root_hash, proved_vote) = verify_contract_vote(
+                            proof,
+                            pro_tx_hash,
+                            contract_vote,
+                            false,
+                            platform_version,
+                        )?;
+                        (root_hash, proved_vote.map(Vote::ContractVote))
                     }
                 };
                 let vote = vote.ok_or(Error::Proof(ProofError::IncorrectProof(format!("proof did not contain actual vote for masternode {} expected to exist because of state transition (masternode vote)", masternode_vote.pro_tx_hash()))))?;
@@ -3662,6 +3684,20 @@ impl Drive {
             // of the same pot verifies just the same, so this only authenticates the affected
             // state.
             StateTransition::ContractFeeClaim(_) => false,
+            // A poll about an action has its id from the proposer, the nonce it used and the
+            // action, which are the whole request. The receipt of a call names the first two
+            // and the method, not the arguments: another call with the same nonce leaves one
+            // that fits both. The rest shows only the affected state.
+            StateTransition::SmartContract(transition) => match transition.action() {
+                SmartContractAction::ProposeNetworkAction { .. } => true,
+                SmartContractAction::Call(_)
+                | SmartContractAction::StoreCode(_)
+                | SmartContractAction::Deploy(_)
+                | SmartContractAction::CancelPendingVersion { .. }
+                | SmartContractAction::SetVersionStatus { .. }
+                | SmartContractAction::CancelJob { .. }
+                | SmartContractAction::Deposit(_) => false,
+            },
             // The proven vote is stored under the masternode's identity and
             // must equal the transition's declared vote.
             StateTransition::MasternodeVote(_) => true,
