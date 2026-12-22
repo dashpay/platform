@@ -1,6 +1,8 @@
 use crate::test_support::prelude::*;
 use std::sync::Mutex;
 
+use dash_sdk::dapi_grpc::platform::v0::GetAddressesInfosRequest;
+use dash_sdk::platform::Query;
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
 use dash_sdk::Sdk;
 use dpp::address_funds::AddressWitness;
@@ -437,12 +439,16 @@ async fn should_sign_with_the_planning_read_and_read_nothing_else() {
     ]
     .into_iter()
     .collect();
+    let planning_read: GetAddressesInfosRequest =
+        Query::<GetAddressesInfosRequest>::query(&query, &sdk.query_settings())
+            .expect("planning read request");
     sdk.mock()
         .expect_fetch_many::<PlatformAddress, AddressInfo, _, AddressInfos>(query, Some(response))
         .await
         .expect("set fetch_many expectation");
+    let sdk = Arc::new(sdk);
     let wallet = wallet_with_cached_balances(
-        Arc::new(sdk),
+        Arc::clone(&sdk),
         ACCOUNT,
         &[(funded_byte, funded_balance), (dust_byte, 1)],
     );
@@ -466,6 +472,11 @@ async fn should_sign_with_the_planning_read_and_read_nothing_else() {
     assert!(
         !signer.asked().is_empty(),
         "the withdrawal must reach signing without another read, got {error:?}"
+    );
+    assert_eq!(
+        (*sdk).clone().mock().request_count(&planning_read).await,
+        1,
+        "the planning read runs once and is not repeated before signing"
     );
 
     // What the signer is asked to sign for the planned inputs at `nonce`.
