@@ -10,6 +10,9 @@
 //
 //   --result must be one of: pass | fail | blocked | skipped
 //   --network defaults to $NETWORK (testnet). --blockerReason for blocked/skipped.
+//   --ranOn names the network the test ran on when it is not the one the run is
+//   recorded on: a devnet or local network run is recorded on the testnet QA
+//   contract with `--ranOn devnet` or `--ranOn local`.
 
 import { parseArgs } from 'node:util';
 import { randomBytes } from 'node:crypto';
@@ -29,6 +32,7 @@ async function main() {
       result: { type: 'string' },
       buildRef: { type: 'string' },
       network: { type: 'string' },
+      ranOn: { type: 'string' },
       device: { type: 'string' },
       evidence: { type: 'string' },
       notes: { type: 'string' },
@@ -47,6 +51,11 @@ async function main() {
   }
   if (!RESULTS.includes(result)) {
     throw new Error(`--result must be one of: ${RESULTS.join(', ')} (got '${result}').`);
+  }
+  // A run can never be changed or deleted, so an empty --ranOn is refused
+  // rather than read as "where the run is written".
+  if (values.ranOn !== undefined && !values.ranOn.trim()) {
+    throw new Error('--ranOn needs the network the test ran on (devnet, local or testnet).');
   }
 
   // --network selects the target network (so the connection, the loaded contract
@@ -71,6 +80,19 @@ async function main() {
       + 'If it was listed a moment ago, run this again in a few seconds.');
   }
 
+  // App lookups can never change, so a run filed under a code this contract
+  // stores for another app stays wrong for good: refuse when codes.mjs and the
+  // contract disagree.
+  const appRes = await sdk.documents.query({
+    dataContractId: contractId, documentTypeName: 'app', where: [['code', '==', app]], limit: 1,
+  });
+  let storedAppName;
+  for (const d of appRes.values()) if (d) storedAppName = d.toJSON().name;
+  if (storedAppName !== undefined && storedAppName.toLowerCase() !== appName.toLowerCase()) {
+    throw new Error(`App code ${app} is stored as '${storedAppName}' on ${contractId}, but codes.mjs gives it to '${appName}'. `
+      + 'Fix codes.mjs to match the contract; nothing was recorded.');
+  }
+
   // testRun is immutable + non-deletable, so a typo'd testId would create a
   // permanent orphan. Require the matching (testId, app) testCase to exist first.
   if (!values.force) {
@@ -88,8 +110,11 @@ async function main() {
     }
   }
 
+  // The QA contract lives on testnet, so a test run on a devnet or a local
+  // network is recorded there and says where it ran through --ranOn.
+  const ranOn = values.ranOn?.trim() || network;
   const properties = {
-    testId, app, result, network: networkId(network), buildRef,
+    testId, app, result, network: networkId(ranOn), buildRef,
   };
   if (values.device) properties.device = values.device;
   if (values.evidence) properties.evidence = values.evidence;
@@ -105,7 +130,7 @@ async function main() {
     entropy: Uint8Array.from(randomBytes(32)),
   });
 
-  console.log(`Submitting testRun: ${appName}/${testId} = ${result} (build ${buildRef}) on ${network} ...`);
+  console.log(`Submitting testRun: ${appName}/${testId} = ${result} (build ${buildRef}, ran on ${ranOn}) on ${network} ...`);
   await sdk.documents.create({ document: doc, identityKey, signer });
   console.log(`✅ testRun recorded for ${appName}/${testId} (${result}).`);
 }

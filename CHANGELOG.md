@@ -14,6 +14,24 @@
   that `ECDSA_P384` key (5, a 49 byte public key and a 48 byte private key,
   derived in the Dash P-384 tree). The six keys' funding minimum is
   601,350,070 credits.
+- **sdk, platform-wallet (breaking Rust API, protocol version 16):** a reader
+  refuses a key exchange appended at or after the time the `KeyTypeEcdsaP384`
+  emergency switch went off, and keeps the ones appended before.
+  `UnverifiedKeyExchange::verify` and `verify_fetched` take the cut-off as a
+  new last argument, a `KeyExchangeSigningCutOff`, which
+  `Sdk::fetch_key_exchange_signing_cut_off` reads with a proof and answers from
+  the latest block the SDK has read the switches at, so it never goes back. New:
+  `KeyExchangeError::SignedAfterCutOff` (final),
+  `KeyExchangeCheck::SigningCutOffNotYetProvable` (read the cut-off again) and
+  `UnverifiedKeyExchange::check_signing_cut_off`, what the cut-off alone
+  settles of an entry, before its identities are read.
+  The wallet's `sync_key_exchanges` reads the cut-off once per sync, and
+  `send_key_exchange` refuses to write once the switch is off, before anything
+  is signed or paid (`PlatformWalletError::KeyExchangeSigningTurnedOff`, not
+  retryable), or while the switch is proved only at a block before another
+  read of the send (`KeyExchangeSigningCutOffStale`, retryable; the SDK's new
+  `Sdk::last_seen_height` gives the latest block it has accepted). A pause of
+  the switch refuses nothing.
 - **dpp, platform-wallet:** a private key signs for a standalone `ECDSA_P384`
   identity key. `KeyType::signs_with_private_key` answers true for it,
   `KeyType::sign_with_private_key` signs with its 48 byte scalar, and
