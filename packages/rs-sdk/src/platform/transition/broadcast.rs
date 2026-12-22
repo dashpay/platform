@@ -190,7 +190,7 @@ impl StateTransitionWaitResult {
 
     /// Execution can be established independently of the state proof's guarantee.
     pub fn is_execution_proved(&self) -> bool {
-        self.outcome.is_execution_proved() || self.receipt.is_some_and(|r| r.code == 0)
+        proves_execution(self.outcome.guarantee(), self.receipt)
     }
 
     pub fn require_execution_proved(self) -> Result<Self, Error> {
@@ -258,6 +258,15 @@ impl StateTransitionWaitResult {
     }
 }
 
+/// Whether a wait proved its transition executed: its proof binds the execution, or a verified
+/// receipt shows the transition included with code 0.
+fn proves_execution(
+    guarantee: StateTransitionProofGuarantee,
+    receipt: Option<VerifiedTransactionReceipt>,
+) -> bool {
+    guarantee == ExecutionProved || receipt.is_some_and(|receipt| receipt.code == 0)
+}
+
 /// What a typed write returns when it is asked for its wait's evidence too: the value the
 /// write's plain method returns, beside everything the verified wait established about the
 /// state transition, the state before its block included.
@@ -267,22 +276,35 @@ impl StateTransitionWaitResult {
 /// transition, wait the same way and fail with the same errors. The `_with_metadata` and
 /// `_with_owner_balance` forms of `foo` share its twin, as `metadata` and `owner_balance` are
 /// here; `value` is what the plain form returns without them.
+///
+/// `guarantee`, `owner_balance` and `metadata` describe the wait's own proof, the proof of the
+/// transition this write sent. Most writes make `value` from that proof alone. Some do not, and
+/// their `value` is then not necessarily authenticated at `metadata.height`:
+/// - an identity create whose proved keys are not the whole identity reads the identity whole
+///   after the wait ([`identity_from_created_keys`](super::put_identity::identity_from_created_keys)),
+///   and `value` is that read, of whatever block answered it;
+/// - a value read instead of waited for (a resource vote the broadcast says is already known,
+///   an identity the wait says already exists, an invitation claim that landed earlier)
+///   carries the read's metadata, with no receipt and no state before a block;
+/// - a write made of several transitions, as a DPNS registration (a preorder, then the
+///   domain), carries the evidence of its last one.
 #[derive(Debug, PartialEq)]
 pub struct TypedWaitResult<T> {
     /// What the write's plain method returns.
     pub value: T,
-    /// The guarantee the proof of `value` gives:
+    /// The guarantee the wait's proof gives:
     /// [`ExecutionProved`](StateTransitionProofGuarantee::ExecutionProved) when it binds the
     /// execution of this transition,
     /// [`AffectedState`](StateTransitionProofGuarantee::AffectedState) when it shows only the
     /// state the transition affects at `metadata`'s block. [`Self::is_execution_proved`] also
     /// counts a verified receipt.
     pub guarantee: StateTransitionProofGuarantee,
-    /// The credit balance of the transition's owner at `metadata`'s block, when the proof
-    /// carries it (owned, fee-paying kinds from protocol version 14).
+    /// The credit balance of the transition's owner at `metadata`'s block, when the wait's
+    /// proof carries it (owned, fee-paying kinds from protocol version 14).
     pub owner_balance: Option<Credits>,
-    /// The block whose state the proof of `value` authenticates
-    /// ([`StateTransitionWaitResult::metadata`]).
+    /// The block whose state the wait's proof authenticates
+    /// ([`StateTransitionWaitResult::metadata`]). See the type's documentation for the values
+    /// that are not read from that proof.
     pub metadata: ResponseMetadata,
     /// Verified inclusion and ABCI code at the transaction's own block
     /// ([`StateTransitionWaitResult::receipt`]).
@@ -306,7 +328,21 @@ impl<T> TypedWaitResult<T> {
     /// Whether the proof binds this transition's execution, or a verified receipt shows it
     /// included with code 0 ([`StateTransitionWaitResult::is_execution_proved`]).
     pub fn is_execution_proved(&self) -> bool {
-        self.guarantee == ExecutionProved || self.receipt.is_some_and(|r| r.code == 0)
+        proves_execution(self.guarantee, self.receipt)
+    }
+
+    /// `value`, read instead of waited for, beside the metadata of the read: the proof of a
+    /// read shows the state at its block, a snapshot, and a read has no receipt and no state
+    /// before a block.
+    pub(crate) fn from_read(value: T, metadata: ResponseMetadata) -> Self {
+        TypedWaitResult {
+            value,
+            guarantee: AffectedState,
+            owner_balance: None,
+            metadata,
+            receipt: None,
+            state_before_block: StateBeforeBlockVerification::NotInResponse,
+        }
     }
 
     /// The same evidence beside `f(value)`.
@@ -1396,7 +1432,10 @@ impl MockDashPlatformSdk {
     /// stubbed state proof comes with `state_before_block`, as the proof verifier reads the
     /// state before the transition's block from an answer that carries it. Only the reading of
     /// the two state proofs is stubbed: the receipt the answer carries is still verified
-    /// against the submitted bytes, and a pair that does not bracket its block is refused.
+    /// against the submitted bytes. This does not check the heights of what it is given:
+    /// `snapshot`, `state_before_block` and the answer's metadata are taken as they are, so a
+    /// state before the block of another height than the block before the answer's is not
+    /// refused here, as the proof verifier refuses it.
     pub async fn expect_wait_with_state_before_block(
         &mut self,
         transition: &StateTransition,
@@ -1417,7 +1456,7 @@ impl MockDashPlatformSdk {
         let submission = TransitionSubmission::for_legacy_wait(transition)?;
         let Some(wait_for_state_transition_result_response::Version::V1(wait)) = &response.version
         else {
-            return Err(Error::Config("expected a V1 batch wait response".into()));
+            return Err(Error::Config("expected a V1 wait response".into()));
         };
         let snapshot = match (snapshot, &wait.metadata) {
             (snapshot, Some(metadata)) => snapshot

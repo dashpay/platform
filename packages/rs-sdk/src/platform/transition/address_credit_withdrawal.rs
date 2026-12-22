@@ -107,7 +107,9 @@ impl<S: Signer<PlatformAddress>> WithdrawAddressFunds<S> for Sdk {
 /// The [`WithdrawAddressFunds`] writes that return the proved address infos with what their
 /// wait established. The height the plain forms return is `metadata.height`.
 #[async_trait::async_trait]
-pub trait WithdrawAddressFundsWithWaitResult<S: Signer<PlatformAddress>> {
+pub trait WithdrawAddressFundsWithWaitResult<S: Signer<PlatformAddress>>:
+    WithdrawAddressFunds<S>
+{
     /// [`WithdrawAddressFunds::withdraw_address_funds`] that returns the address infos with the
     /// guarantee, the metadata, the receipt and the state before the transition's block.
     #[allow(clippy::too_many_arguments)]

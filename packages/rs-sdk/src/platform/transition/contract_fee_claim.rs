@@ -171,7 +171,7 @@ impl ClaimContractFeesWithMetadata for Identity {
 /// The [`ClaimContractFees`] write that returns what the claim left with what its wait
 /// established. The `_with_metadata` form shares it.
 #[async_trait::async_trait]
-pub trait ClaimContractFeesWithWaitResult: Waitable {
+pub trait ClaimContractFeesWithWaitResult: ClaimContractFees {
     /// [`ClaimContractFees::claim_contract_fees`] that returns what the claim left with the
     /// guarantee, the metadata, the receipt and the state before the transition's block.
     async fn claim_contract_fees_with_wait_result<S: Signer<IdentityPublicKey> + Send>(

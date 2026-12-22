@@ -62,7 +62,7 @@ impl ShieldFromIdentity for Identity {
 /// The [`ShieldFromIdentity`] write that returns the identity's balance with what its wait
 /// established. The height the plain form returns is `metadata.height`.
 #[async_trait::async_trait]
-pub trait ShieldFromIdentityWithWaitResult: Waitable {
+pub trait ShieldFromIdentityWithWaitResult: ShieldFromIdentity {
     /// [`ShieldFromIdentity::shield_from_identity`] that returns the identity's balance after
     /// the shield with the guarantee, the metadata, the receipt and the state before the
     /// transition's block.

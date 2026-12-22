@@ -144,7 +144,7 @@ impl WithdrawFromIdentityWithMetadata for Identity {
 /// The [`WithdrawFromIdentity`] write that returns the identity's balance with what its wait
 /// established. The `_with_metadata` form shares it.
 #[async_trait::async_trait]
-pub trait WithdrawFromIdentityWithWaitResult {
+pub trait WithdrawFromIdentityWithWaitResult: WithdrawFromIdentity {
     /// [`WithdrawFromIdentity::withdraw`] that returns the identity's balance after the
     /// withdrawal with the guarantee, the metadata, the receipt and the state before the
     /// transition's block.

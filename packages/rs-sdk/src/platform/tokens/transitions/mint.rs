@@ -124,13 +124,18 @@ impl Sdk {
 mod wait_result_tests {
     use super::*;
     use crate::sdk::put_test_support::{
-        assert_answered_wait, expect_executed, verify_receipts_of_test_quorum, CountingSigner,
+        assert_answered_wait, batch_item_before, expect_executed, verify_receipts_of_test_quorum,
+        CountingSigner, StateBefore,
     };
     use crate::SdkBuilder;
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::data_contract::DataContract;
-    use dpp::state_transition::proof_result::StateTransitionProofOutcome;
+    use dpp::state_transition::proof_result::{
+        BatchItemKind, BatchItemResult, EntryState, StateEntry, StateKey,
+        StateTransitionProofOutcome, StateValue, VerifiedBatchFinalState,
+    };
     use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
+    use dpp::tokens::calculate_token_id;
     use dpp::version::PlatformVersion;
     use drive_proof_verifier::types::IdentityContractNonceFetcher;
     use std::sync::Arc;
@@ -184,6 +189,31 @@ mod wait_result_tests {
         StateTransitionProofResult::VerifiedTokenBalance(issuer_id(), amount)
     }
 
+    fn token_id() -> Identifier {
+        Identifier::from(calculate_token_id(&contract().id().to_buffer(), 0))
+    }
+
+    /// What the proof of the state before the mint's block holds, as the reader reads a batch
+    /// of one item: the issuer's token balance before the mint, and the owner's balance.
+    fn balance_before() -> StateBefore {
+        StateBefore::with_owner_balance(StateTransitionProofResult::VerifiedBatchFinalState(
+            VerifiedBatchFinalState {
+                items: vec![BatchItemResult {
+                    item_index: 0,
+                    kind: BatchItemKind::TokenMint,
+                    entries: vec![StateEntry {
+                        key: StateKey::TokenBalance {
+                            token_id: token_id(),
+                            identity_id: issuer_id(),
+                        },
+                        state: EntryState::Value(StateValue::TokenAmount(BALANCE_BEFORE)),
+                    }],
+                }],
+                batch_entries: vec![],
+            },
+        ))
+    }
+
     /// An SDK whose mint is answered as a node that executed it answers, carrying the state
     /// before the block when `with_state_before`.
     async fn answered_mint(with_state_before: bool) -> Sdk {
@@ -201,7 +231,7 @@ mod wait_result_tests {
             &mut sdk,
             &prepared,
             StateTransitionProofOutcome::affected_state(balance(BALANCE_BEFORE + MINTED)),
-            with_state_before.then(|| balance(BALANCE_BEFORE)),
+            with_state_before.then(balance_before),
         )
         .await;
         sdk
@@ -232,7 +262,21 @@ mod wait_result_tests {
             minted_balance(&waited.value),
             Some((issuer_id(), BALANCE_BEFORE + MINTED))
         );
-        assert_answered_wait(&waited, Some(balance(BALANCE_BEFORE)));
+        assert_answered_wait(&waited, Some(balance_before()));
+        // The issuer's balance before the mint's block, read through the typed result
+        let item = batch_item_before(&waited);
+        assert_eq!(item.kind, BatchItemKind::TokenMint);
+        assert!(
+            matches!(
+                item.entries.as_slice(),
+                [StateEntry {
+                    key: StateKey::TokenBalance { identity_id, .. },
+                    state: EntryState::Value(StateValue::TokenAmount(BALANCE_BEFORE)),
+                }] if *identity_id == issuer_id()
+            ),
+            "{:?}",
+            item.entries
+        );
     }
 
     #[tokio::test]

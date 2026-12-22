@@ -130,7 +130,9 @@ impl PrivateDocumentCreateFromShieldedPool for Sdk {
 /// The [`PrivateDocumentCreateFromShieldedPool`] write that returns its verified result with what
 /// its wait established.
 #[async_trait::async_trait]
-pub trait PrivateDocumentCreateFromShieldedPoolWithWaitResult {
+pub trait PrivateDocumentCreateFromShieldedPoolWithWaitResult:
+    PrivateDocumentCreateFromShieldedPool
+{
     /// [`PrivateDocumentCreateFromShieldedPool::private_document_create_from_shielded_pool`] that
     /// returns the verified result with the guarantee, the metadata, the receipt and the state
     /// before the transition's block.

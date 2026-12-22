@@ -244,7 +244,7 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
 /// `owner_balance` the credit balance of the identity that signed the write after it (from
 /// protocol version 14) and `metadata` the block it is a snapshot at.
 #[async_trait::async_trait]
-pub trait PutDocumentWithWaitResult<S: Signer<IdentityPublicKey>>: Waitable {
+pub trait PutDocumentWithWaitResult<S: Signer<IdentityPublicKey>>: PutDocument<S> {
     /// [`PutDocument::put_to_platform_and_wait_for_response`] that returns the document with the
     /// guarantee, the owner's balance, the metadata, the receipt and the state before the
     /// transition's block. The proof is taken with the guarantee it gives this write.
@@ -651,11 +651,14 @@ mod tests {
 mod submission_tests {
     use super::*;
     use crate::sdk::put_test_support::{
-        assert_answered_wait, expect_executed, verify_receipts_of_test_quorum, PutFixture,
+        assert_answered_wait, batch_item_before, expect_executed, verify_receipts_of_test_quorum,
+        PutFixture, StateBefore,
     };
     use dapi_grpc::tonic::Status;
     use dpp::state_transition::proof_result::{
-        StateTransitionProofOutcome, StateTransitionProofResult,
+        BatchItemKind, BatchItemResult, EntryState, StateEntry, StateKey,
+        StateTransitionProofOutcome, StateTransitionProofResult, StateValue,
+        VerifiedBatchFinalState,
     };
     use std::collections::BTreeMap;
 
@@ -759,14 +762,30 @@ mod submission_tests {
         .with_owner_balance(Some(OWNER_BALANCE_AFTER))
     }
 
-    /// The document `document` replaces, at the revision before it.
-    fn replaced(document: &Document) -> StateTransitionProofResult {
+    /// What the proof of the state before the put's block holds, as the reader reads a batch
+    /// of one item: the document `document` replaces, at the revision before it, and the
+    /// owner's balance.
+    fn replaced(document: &Document) -> StateBefore {
         let mut before = document.clone();
         before.set_revision(Some(1));
-        StateTransitionProofResult::VerifiedDocuments(BTreeMap::from([(
-            document.id(),
-            Some(before),
-        )]))
+        StateBefore::with_owner_balance(StateTransitionProofResult::VerifiedBatchFinalState(
+            VerifiedBatchFinalState {
+                items: vec![BatchItemResult {
+                    item_index: 0,
+                    kind: BatchItemKind::DocumentReplace,
+                    entries: vec![StateEntry {
+                        key: StateKey::Document {
+                            contract_id: PutFixture::new_contract_id(),
+                            document_type: "preorder".to_string(),
+                            document_id: document.id(),
+                            contested: false,
+                        },
+                        state: EntryState::Value(StateValue::Document(Box::new(before))),
+                    }],
+                }],
+                batch_entries: vec![],
+            },
+        ))
     }
 
     /// A fixture that puts `document` and whose put is answered as a node that executed it
@@ -840,6 +859,20 @@ mod submission_tests {
         assert_eq!(waited.owner_balance, Some(OWNER_BALANCE_AFTER));
         assert_eq!(waited.metadata, plain.2);
         assert_answered_wait(&waited, Some(replaced(&document)));
+        // The document as it was before the put's block, read through the typed result
+        let item = batch_item_before(&waited);
+        assert_eq!(item.kind, BatchItemKind::DocumentReplace);
+        assert!(
+            matches!(
+                item.entries.as_slice(),
+                [StateEntry {
+                    state: EntryState::Value(StateValue::Document(before)),
+                    ..
+                }] if before.id() == document.id() && before.revision() == Some(1)
+            ),
+            "{:?}",
+            item.entries
+        );
     }
 
     #[tokio::test]

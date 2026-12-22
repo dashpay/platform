@@ -108,7 +108,9 @@ impl<S: Signer<IdentityPublicKey>> TransferDocument<S> for Document {
 /// The [`TransferDocument`] write that returns the transferred document with what its wait
 /// established.
 #[async_trait::async_trait]
-pub trait TransferDocumentWithWaitResult<S: Signer<IdentityPublicKey>>: Waitable {
+pub trait TransferDocumentWithWaitResult<S: Signer<IdentityPublicKey>>:
+    TransferDocument<S>
+{
     /// [`TransferDocument::transfer_document_to_identity_and_wait_for_response`] that returns the
     /// document with the guarantee, the owner's balance, the metadata, the receipt and the state
     /// before the transition's block.

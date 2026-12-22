@@ -233,7 +233,7 @@ impl<S: Signer<PlatformAddress>> TopUpAddress<S> for AddressesWithBalances {
 /// The [`TopUpAddress`] writes that return the proved address infos with what their wait
 /// established. The height the plain forms return is `metadata.height`.
 #[async_trait::async_trait]
-pub trait TopUpAddressWithWaitResult<S: Signer<PlatformAddress>> {
+pub trait TopUpAddressWithWaitResult<S: Signer<PlatformAddress>>: TopUpAddress<S> {
     /// [`TopUpAddress::top_up`] that returns the address infos with the guarantee, the
     /// metadata, the receipt and the state before the transition's block.
     async fn top_up_with_wait_result(

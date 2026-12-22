@@ -109,7 +109,9 @@ impl<S: Signer<IdentityPublicKey>> UpdatePriceOfDocument<S> for Document {
 /// The [`UpdatePriceOfDocument`] write that returns the repriced document with what its wait
 /// established.
 #[async_trait::async_trait]
-pub trait UpdatePriceOfDocumentWithWaitResult<S: Signer<IdentityPublicKey>>: Waitable {
+pub trait UpdatePriceOfDocumentWithWaitResult<S: Signer<IdentityPublicKey>>:
+    UpdatePriceOfDocument<S>
+{
     /// [`UpdatePriceOfDocument::update_price_of_document_and_wait_for_response`] that returns the
     /// document with the guarantee, the owner's balance, the metadata, the receipt and the state
     /// before the transition's block.

@@ -139,7 +139,7 @@ impl TopUpIdentityWithMetadata for Identity {
 /// established. [`TopUpIdentityWithMetadata::top_up_identity_with_signer_with_metadata`]
 /// shares the twin of [`TopUpIdentity::top_up_identity_with_signer`].
 #[async_trait::async_trait]
-pub trait TopUpIdentityWithWaitResult: Waitable {
+pub trait TopUpIdentityWithWaitResult: TopUpIdentity {
     /// [`TopUpIdentity::top_up_identity_with_private_key`] that returns the identity's balance
     /// after the top-up with the guarantee, the metadata, the receipt and the state before the
     /// transition's block.

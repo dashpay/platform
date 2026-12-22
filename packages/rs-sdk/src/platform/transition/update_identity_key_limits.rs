@@ -153,7 +153,7 @@ impl UpdateIdentityKeyLimits for Identity {
 /// The [`UpdateIdentityKeyLimits`] writes that return the rewritten key with what their wait
 /// established.
 #[async_trait::async_trait]
-pub trait UpdateIdentityKeyLimitsWithWaitResult: Waitable {
+pub trait UpdateIdentityKeyLimitsWithWaitResult: UpdateIdentityKeyLimits {
     /// [`UpdateIdentityKeyLimits::update_key_limits`] that returns the rewritten key with the
     /// guarantee, the owner's balance, the metadata, the receipt and the state before the
     /// transition's block.

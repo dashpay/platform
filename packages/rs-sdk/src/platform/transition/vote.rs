@@ -1,6 +1,4 @@
-use super::broadcast::{
-    wait_after_broadcast, BroadcastStateTransition, StateBeforeBlockVerification, TypedWaitResult,
-};
+use super::broadcast::{wait_after_broadcast, BroadcastStateTransition, TypedWaitResult};
 use super::broadcast_request::TransitionSubmission;
 use crate::platform::query::VoteQuery;
 use crate::platform::transition::put_settings::PutSettings;
@@ -14,7 +12,6 @@ use dpp::identity::IdentityPublicKey;
 use dpp::prelude::Identifier;
 use dpp::state_transition::masternode_vote_transition::methods::MasternodeVoteTransitionMethodsV0;
 use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
-use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::voting::votes::resource_vote::accessors::v0::ResourceVoteGettersV0;
 use dpp::voting::votes::yes_no_vote::accessors::v0::YesNoVoteGettersV0;
 use dpp::voting::votes::Vote;
@@ -124,14 +121,17 @@ impl<S: Signer<IdentityPublicKey>> PutVote<S> for Vote {
 
 /// The [`PutVote`] write that returns the recorded vote with what its wait established.
 #[async_trait::async_trait]
-pub trait PutVoteWithWaitResult<S: Signer<IdentityPublicKey>>: Waitable {
+pub trait PutVoteWithWaitResult<S: Signer<IdentityPublicKey>>: PutVote<S> {
     /// [`PutVote::put_to_platform_and_wait_for_response`] that returns the vote with the
     /// guarantee, the metadata, the receipt and the state before the transition's block.
     ///
     /// When the broadcast says a resource vote is already known, the vote is read from its poll
     /// instead of waited for, as the plain method does: the result then carries that read's
-    /// metadata, the [`AffectedState`](StateTransitionProofGuarantee::AffectedState)
-    /// guarantee, no receipt and [`StateBeforeBlockVerification::NotInResponse`].
+    /// metadata, the
+    /// [`AffectedState`](dpp::state_transition::proof_result::StateTransitionProofGuarantee::AffectedState)
+    /// guarantee, no receipt and
+    /// [`NotInResponse`](super::broadcast::StateBeforeBlockVerification::NotInResponse)
+    /// ([`TypedWaitResult`]'s caveats).
     ///
     /// `voter_pro_tx_hash` must be in `ProTxHash` order, see [`PutVote`].
     async fn put_to_platform_and_wait_for_response_with_wait_result(
@@ -210,14 +210,7 @@ impl<S: Signer<IdentityPublicKey>> PutVoteWithWaitResult<S> for Vote {
                         // Read from its poll, not waited for: the read's proof shows the vote
                         // the voter holds at its block, a snapshot, and there is no receipt
                         // or state before a block
-                        return Ok(TypedWaitResult {
-                            value: vote,
-                            guarantee: StateTransitionProofGuarantee::AffectedState,
-                            owner_balance: None,
-                            metadata,
-                            receipt: None,
-                            state_before_block: StateBeforeBlockVerification::NotInResponse,
-                        });
+                        return Ok(TypedWaitResult::from_read(vote, metadata));
                     }
                     let proved_choice = match &vote {
                         Vote::ResourceVote(proved) => proved.resource_vote_choice().to_string(),
@@ -265,14 +258,17 @@ fn get_voting_identity_id(
 #[cfg(all(test, feature = "mocks"))]
 mod submission_tests {
     use super::*;
+    use crate::platform::transition::broadcast::StateBeforeBlockVerification;
     use crate::platform::transition::masternode_vote_keys::voter_identity_voting_key;
     use crate::sdk::put_test_support::{
-        assert_answered_wait, expect_executed, verify_receipts_of_test_quorum, PutFixture,
+        assert_answered_wait, entries_before, expect_executed, verify_receipts_of_test_quorum,
+        PutFixture, StateBefore,
     };
     use dapi_grpc::tonic::Status;
     use dpp::platform_value::Value;
+    use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
     use dpp::state_transition::proof_result::{
-        StateTransitionProofOutcome, StateTransitionProofResult,
+        EntryState, StateEntry, StateKey, StateTransitionProofOutcome, StateTransitionProofResult,
     };
     use dpp::voting::vote_choices::resource_vote_choice::ResourceVoteChoice;
     use dpp::voting::vote_choices::yes_no_abstain_vote_choice::YesNoAbstainVoteChoice;
@@ -282,6 +278,7 @@ mod submission_tests {
     use dpp::voting::votes::resource_vote::ResourceVote;
     use dpp::voting::votes::yes_no_vote::v0::YesNoVoteV0;
     use dpp::voting::votes::yes_no_vote::YesNoVote;
+    use drive::drive::RootTree;
     use drive_proof_verifier::types::IdentityNonceFetcher;
 
     #[tokio::test]
@@ -429,6 +426,21 @@ mod submission_tests {
         }
     }
 
+    /// What the proof of the state before the vote's block holds, as the reader reads a
+    /// vote's keys: the voter's entry under the votes tree, which the reader names `Other`,
+    /// absent, as the voter had not voted on the poll; no owner's balance is read beside it.
+    fn no_vote_before() -> StateBefore {
+        StateBefore::of(StateTransitionProofResult::VerifiedStateEntries(vec![
+            StateEntry {
+                key: StateKey::Other {
+                    path: vec![vec![RootTree::Votes as u8]],
+                    key: Identifier::new([0xc1; 32]).to_vec(),
+                },
+                state: EntryState::Absent,
+            },
+        ]))
+    }
+
     fn yes_vote() -> Vote {
         Vote::YesNoVote(YesNoVote::V0(YesNoVoteV0 {
             vote_poll_id: Identifier::new([0xc1; 32]),
@@ -469,8 +481,7 @@ mod submission_tests {
             StateTransitionProofOutcome::execution_proved(
                 StateTransitionProofResult::VerifiedMasternodeVote(yes_vote()),
             ),
-            // The voter had not voted on the poll before the block
-            with_state_before.then(|| StateTransitionProofResult::VerifiedStateEntries(vec![])),
+            with_state_before.then(no_vote_before),
         )
         .await;
         fixture
@@ -505,9 +516,19 @@ mod submission_tests {
 
         assert_eq!(waited.value, plain);
         assert_eq!(waited.value, yes_vote());
-        assert_answered_wait(
-            &waited,
-            Some(StateTransitionProofResult::VerifiedStateEntries(vec![])),
+        assert_answered_wait(&waited, Some(no_vote_before()));
+        // The voter's entry on the poll, absent before the vote's block, read through the
+        // typed result
+        assert!(
+            matches!(
+                entries_before(&waited),
+                [StateEntry {
+                    state: EntryState::Absent,
+                    ..
+                }]
+            ),
+            "{:?}",
+            entries_before(&waited)
         );
     }
 

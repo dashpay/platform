@@ -28,7 +28,8 @@ use dpp::identity::IdentityPublicKey;
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{DataContract, Identifier};
 use dpp::state_transition::proof_result::{
-    EntryState, StateEntry, StateKey, StateTransitionProofOutcome, StateTransitionProofResult,
+    BatchItemResult, EntryState, StateEntry, StateKey, StateTransitionProofOutcome,
+    StateTransitionProofResult,
 };
 use dpp::state_transition::StateTransition;
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
@@ -111,6 +112,11 @@ impl PutFixture {
             key,
             signer: CountingSigner::default(),
         }
+    }
+
+    /// The id of the contract a new fixture holds.
+    pub fn new_contract_id() -> Identifier {
+        SystemDataContract::DPNS.id()
     }
 
     pub fn settings() -> Option<PutSettings> {
@@ -258,10 +264,11 @@ impl Signer<PlatformAddress> for FixedAddressWitnesses {
     }
 }
 
-/// What the proof of the state before an identity create's block holds: the identity's balance
-/// and revision, absent, as no identity was there yet.
-pub(crate) fn no_identity_before(identity_id: Identifier) -> StateTransitionProofResult {
-    StateTransitionProofResult::VerifiedStateEntries(vec![
+/// What the proof of the state before an identity create's block holds of the identity's
+/// balance and revision, the keys the reader names for them: absent, as no identity was there
+/// yet. No owner's balance is read beside them.
+pub(crate) fn no_identity_before(identity_id: Identifier) -> StateBefore {
+    StateBefore::of(StateTransitionProofResult::VerifiedStateEntries(vec![
         StateEntry {
             key: StateKey::IdentityCreditBalance { identity_id },
             state: EntryState::Absent,
@@ -270,14 +277,101 @@ pub(crate) fn no_identity_before(identity_id: Identifier) -> StateTransitionProo
             key: StateKey::IdentityRevision { identity_id },
             state: EntryState::Absent,
         },
-    ])
+    ]))
+}
+
+/// Checks, through the typed result, that the state before an identity create's block shows the
+/// identity's balance and revision absent, with no owner's balance beside them.
+pub(crate) fn assert_no_identity_before<T>(waited: &TypedWaitResult<T>, identity_id: Identifier) {
+    assert!(
+        matches!(
+            entries_before(waited),
+            [
+                StateEntry {
+                    key: StateKey::IdentityCreditBalance { identity_id: balance_of },
+                    state: EntryState::Absent,
+                },
+                StateEntry {
+                    key: StateKey::IdentityRevision { identity_id: revision_of },
+                    state: EntryState::Absent,
+                },
+            ] if *balance_of == identity_id && *revision_of == identity_id
+        ),
+        "{:?}",
+        entries_before(waited)
+    );
+    assert_eq!(
+        waited
+            .verified_state_before_block()
+            .map(|before| before.owner_balance),
+        Some(None)
+    );
+}
+
+/// The entries of the state before the block `waited` carries, when it is read as entries.
+pub(crate) fn entries_before<T>(waited: &TypedWaitResult<T>) -> &[StateEntry] {
+    match waited
+        .verified_state_before_block()
+        .map(|before| &before.state)
+    {
+        Some(StateTransitionProofResult::VerifiedStateEntries(entries)) => entries,
+        other => panic!("expected the state before the block as entries, got {other:?}"),
+    }
+}
+
+/// The entries of the one item of the batch whose state before the block `waited` carries.
+pub(crate) fn batch_item_before<T>(waited: &TypedWaitResult<T>) -> &BatchItemResult {
+    match waited
+        .verified_state_before_block()
+        .map(|before| &before.state)
+    {
+        Some(StateTransitionProofResult::VerifiedBatchFinalState(batch)) => {
+            match batch.items.as_slice() {
+                [item] => item,
+                items => panic!("expected one batch item, got {}", items.len()),
+            }
+        }
+        other => panic!("expected the state before the block as a batch's, got {other:?}"),
+    }
 }
 
 /// The block a wait [`expect_executed`] answers reports executed its transition.
 pub(crate) const EXECUTED_AT: u64 = 42;
 
-/// The owner's balance the stubbed state before the block of [`expect_executed`] holds.
+/// The owner's balance the stubbed state before the block of [`expect_executed`] holds, for
+/// the kinds whose proof of that state carries one ([`StateBefore::with_owner_balance`]).
 pub(crate) const OWNER_BALANCE_BEFORE: Credits = 5_000_000;
+
+/// What the proof of the state before a transition's block holds, as the proof verifier reads
+/// it (`Drive::verify_state_transition_prior_state_with_proof`): a batch's as
+/// `VerifiedBatchFinalState`, a credit transfer's as `VerifiedBalanceTransfer`, and the kinds
+/// read as entries (contracts, votes, address funds, identity creates) as
+/// `VerifiedStateEntries`.
+pub(crate) struct StateBefore {
+    pub state: StateTransitionProofResult,
+    pub owner_balance: Option<Credits>,
+}
+
+impl StateBefore {
+    /// `state`, for a kind whose proof of the state before its block carries no owner's
+    /// balance beside it: credit moves, address funds, votes and identity creates.
+    pub(crate) fn of(state: StateTransitionProofResult) -> Self {
+        Self {
+            state,
+            owner_balance: None,
+        }
+    }
+
+    /// `state` with the owner's balance [`OWNER_BALANCE_BEFORE`], for a kind whose proof of
+    /// the state before its block carries one: a batch, a contract create or update, an
+    /// identity update, a key limits update and a contract moderation.
+    pub(crate) fn with_owner_balance(state: StateTransitionProofResult) -> Self {
+        Self {
+            state,
+            owner_balance: Some(OWNER_BALANCE_BEFORE),
+        }
+    }
+}
 
 /// The metadata of a response about block `height` of the test chain.
 fn metadata_at(height: u64) -> ResponseMetadata {
@@ -296,12 +390,12 @@ pub(crate) fn verify_receipts_of_test_quorum(sdk: &Sdk) {
         .expect("the test quorum is set as the context provider");
 }
 
-/// The state before the block [`expect_executed`] answers with, when given `state`: as the
+/// The state before the block [`expect_executed`] answers with, when given `before`: as the
 /// proof verifier reads it from block [`EXECUTED_AT`] - 1.
-pub(crate) fn verified_state_before(state: StateTransitionProofResult) -> StateBeforeBlock {
+pub(crate) fn verified_state_before(before: StateBefore) -> StateBeforeBlock {
     StateBeforeBlock {
-        state,
-        owner_balance: Some(OWNER_BALANCE_BEFORE),
+        state: before.state,
+        owner_balance: before.owner_balance,
         metadata: metadata_at(EXECUTED_AT - 1),
         proof: Proof::default(),
     }
@@ -319,7 +413,7 @@ pub(crate) async fn expect_executed(
     sdk: &mut Sdk,
     transition: &StateTransition,
     outcome: StateTransitionProofOutcome,
-    state_before: Option<StateTransitionProofResult>,
+    state_before: Option<StateBefore>,
 ) {
     let transaction = transition
         .broadcast_request_for_state_transition()
@@ -365,7 +459,7 @@ pub(crate) async fn expect_executed(
 /// the state before it read as `state_before`, or `NotInResponse` without one.
 pub(crate) fn assert_answered_wait<T>(
     waited: &TypedWaitResult<T>,
-    state_before: Option<StateTransitionProofResult>,
+    state_before: Option<StateBefore>,
 ) {
     assert_eq!(waited.metadata.height, EXECUTED_AT);
     let receipt = waited.receipt.expect("the answer carried a receipt");
