@@ -1307,9 +1307,15 @@ pub enum PlatformWalletFFIResultCode {
     /// Maps `PlatformWalletError::NewIdentityKeysRefused`: Platform's rules
     /// for the keys of a new identity, at the protocol version the network
     /// runs, refuse the keys given (a key type the network does not admit
-    /// yet, or a key structure its check refuses). Refused before anything
-    /// was funded or sent, so nothing was charged. Not retryable: the same
-    /// keys meet the same refusal, and the host registers another set. The
+    /// yet, or a key structure its check refuses). A fresh create is refused
+    /// before anything was funded or sent: not sent, nothing was charged. A
+    /// create whose asset lock was already funded (a resumed lock, or one
+    /// whose wait for its proof crossed a protocol upgrade) is refused by the
+    /// check made again before submitting, and reports the lock's class
+    /// instead: `LockHeld` with the lock while it can still fund a
+    /// registration. The host reads `payment_delivery` and resumes that lock
+    /// with another set of keys instead of funding a new one. Not retryable:
+    /// the same keys meet the same refusal. The
     /// counterpart of `DashSDKErrorCode::IdentityCreateKeysRefused` (12) in
     /// `rs-sdk-ffi`; it was `ErrorUnknown` (99) before.
     ///

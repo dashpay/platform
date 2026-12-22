@@ -1153,9 +1153,12 @@ pub enum PlatformWalletError {
 
     /// Platform's rules for the keys of a new identity, at the protocol version the network
     /// runs, refuse these keys: a key type the network does not admit yet, or a key structure
-    /// its check refuses. The message names the version and Platform's reason. Refused before
-    /// anything is funded or sent, so nothing was charged. A retry of the same keys meets the
-    /// same refusal: the host registers another set.
+    /// its check refuses. The message names the version and Platform's reason. A fresh create
+    /// is refused before anything is funded or sent, so nothing was charged. A create whose
+    /// asset lock was already funded (a resumed lock, or one whose wait for its proof crossed
+    /// a protocol upgrade) is refused by the check made again before submitting, and is
+    /// reported with that lock's class: the lock stays held for a resume. A retry of the same
+    /// keys meets the same refusal: the host registers another set.
     #[error("{0}")]
     NewIdentityKeysRefused(String),
 

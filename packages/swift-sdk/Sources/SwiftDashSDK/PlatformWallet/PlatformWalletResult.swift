@@ -563,9 +563,10 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// JSON (`feeCredits`, `maxFeeCredits`); the typed case decodes it.
     case errorAddressFeeAboveLimit = 116
     /// Platform's rules for the keys of a new identity, at the protocol
-    /// version the network runs, refuse the keys given. Refused before
-    /// anything was funded or sent. Not retryable with the same keys. The
-    /// message names the version and Platform's reason.
+    /// version the network runs, refuse the keys given. A fresh create is
+    /// refused before anything was funded or sent; an already funded lock is
+    /// reported held. Not retryable with the same keys. The message names
+    /// the version and Platform's reason.
     case errorNewIdentityKeysRefused = 117
 
     init(ffi: PlatformWalletFFIResultCode) {
@@ -1212,8 +1213,12 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// Platform's rules for the keys of a new identity, at the protocol
     /// version the network runs, refuse the keys given (code 117): a key type
     /// the network does not admit yet, or a key structure its check refuses.
-    /// Nothing was funded or sent. The same keys meet the same refusal;
-    /// register another set. The message names the version and the reason.
+    /// On a fresh create it is refused before anything is funded, and Rust
+    /// classes it `.notSent`: register another set of keys. A resumed or
+    /// already funded lock is reported held, with that lock's class in
+    /// `payment` (`.lockHeld`, or `.maybeSent`): never fund a new one. Read
+    /// `payment`, not this case, for what to offer. The same keys meet the
+    /// same refusal. The message names the version and the reason.
     case newIdentityKeysRefused(String, payment: PlatformPaymentClass? = nil)
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than
