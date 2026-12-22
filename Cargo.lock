@@ -5738,6 +5738,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "platform-wallet-admission-tests"
+version = "5.1.1"
+dependencies = [
+ "dpp",
+ "drive-abci",
+ "platform-wallet",
+ "simple-signer",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "platform-wallet-ffi"
 version = "5.1.1"
 dependencies = [

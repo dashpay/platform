@@ -550,6 +550,18 @@ pub enum PlatformWalletError {
     #[error("asset lock fee {fee_duffs} duffs is above the approved {max_fee_duffs} duffs")]
     AssetLockFeeAboveCeiling { fee_duffs: u64, max_fee_duffs: u64 },
 
+    /// A transfer or withdrawal from Platform addresses given a fee limit would keep
+    /// `fee_credits` for its fee, above the `max_fee_credits` the caller agreed to. Nothing was
+    /// signed or sent. A host shows `fee_credits` to the user and sends again with it as the
+    /// limit once they accept it.
+    #[error(
+        "the fee reserve of {fee_credits} credits is above the approved {max_fee_credits} credits"
+    )]
+    AddressFeeAboveLimit {
+        fee_credits: Credits,
+        max_fee_credits: Credits,
+    },
+
     /// Only coins that are not final yet would fund the asset lock: `waiting`
     /// duffs of them are neither confirmed nor InstantSend-locked.
     #[error("asset lock funds awaiting finality: {waiting} duffs of coins not final yet")]
@@ -2149,6 +2161,7 @@ impl PlatformWalletError {
             | Self::AssetLockAbandonedBeforeSend { .. }
             | Self::AssetLockInsufficientFunds { .. }
             | Self::AssetLockFeeAboveCeiling { .. }
+            | Self::AddressFeeAboveLimit { .. }
             | Self::AssetLockFundsAwaitingFinality { .. }
             | Self::ShieldedNoUnspentNotes
             | Self::ShieldedInsufficientBalance { .. }
@@ -2482,6 +2495,7 @@ impl PlatformWalletError {
                 | Self::AssetLockConsumptionUnknown(_)
                 | Self::AssetLockInsufficientFunds { .. }
                 | Self::AssetLockFeeAboveCeiling { .. }
+                | Self::AddressFeeAboveLimit { .. }
                 | Self::AssetLockFundsAwaitingFinality { .. }
                 | Self::AssetLockTooManyInputs { .. }
                 | Self::AssetLockInputConflict { .. }

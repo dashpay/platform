@@ -1679,11 +1679,10 @@ fn inspect_funding_tx(
     invitation: &ParsedInvitation,
 ) -> Result<InvitationFunding, InvitationError> {
     // Fail-fast: the fetched tx must actually be the funding tx (either byte
-    // order). DAPI returns whatever tx matches the id we asked for, so this
-    // guards a backend that answers with an unrelated tx.
+    // order).
     let fetched_txid = transaction.txid().to_string();
     let reversed_txid = reverse_txid_hex(&invitation.funding_txid).ok();
-    if fetched_txid != invitation.funding_txid
+    if !fetched_txid.eq_ignore_ascii_case(&invitation.funding_txid)
         && reversed_txid.as_deref() != Some(fetched_txid.as_str())
     {
         return Err(InvitationError::Invalid(
@@ -2290,6 +2289,22 @@ mod tests {
             reconstructed.chain_fallback.is_none(),
             "an un-chain-locked funding tx cannot produce a ChainLock fallback"
         );
+    }
+
+    /// `funding_txid` is public, so a hand-built invitation can carry it in
+    /// uppercase, in either byte order.
+    #[test]
+    fn should_accept_an_uppercase_funding_txid_in_either_byte_order() {
+        let tx = asset_lock_tx_paying_voucher_at(&voucher(), 0);
+        let txid = tx.txid().to_string();
+        let reversed = reverse_txid_hex(&txid).unwrap();
+        assert_ne!(txid, txid.to_uppercase());
+
+        for spelling in [txid.to_uppercase(), reversed.to_uppercase()] {
+            let invitation = parsed(voucher(), spelling, None);
+            let funding = inspect_funding_tx(&tx, true, &invitation).unwrap();
+            assert_eq!(funding.out_point, OutPoint::new(tx.txid(), 0));
+        }
     }
 
     /// The prospective identity id is derived from the *selected* credit

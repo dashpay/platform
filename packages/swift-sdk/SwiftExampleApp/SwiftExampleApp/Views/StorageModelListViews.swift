@@ -2039,6 +2039,75 @@ struct LockedOutpointStorageListView: View {
     }
 }
 
+// MARK: - PersistentPendingOperation
+
+/// The rows Rust keeps of operations sent with an unknown outcome. Only the
+/// plain columns are shown: the body is Rust's encoding, and what an
+/// operation is and where it stands is on `PendingOperationsView`.
+struct PendingOperationStorageListView: View {
+    let network: Network
+    @Query(sort: [SortDescriptor(\PersistentPendingOperation.createdAt)])
+    private var records: [PersistentPendingOperation]
+
+    var body: some View {
+        let visible = records.filter { $0.networkRaw == network.rawValue }
+        List(visible) { record in
+            NavigationLink(destination: PendingOperationStorageDetailView(record: record)) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(record.operationId.toHexString())
+                        .font(.system(.caption, design: .monospaced))
+                        .lineLimit(1).truncationMode(.middle)
+                    Text("Wallet: \(record.walletId.toHexString())")
+                        .font(.caption).foregroundColor(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                    Text("\(record.isOpen ? "Open" : "Closed") · \(record.gates.count) held · \(record.body.count) B")
+                        .font(.caption2).foregroundColor(.secondary)
+                }
+            }
+            .accessibilityIdentifier("storage.pendingOperation.\(record.operationId.toHexString())")
+        }
+        .navigationTitle("Pending Operations (\(visible.count))")
+        .overlay {
+            if visible.isEmpty {
+                ContentUnavailableView("No Records", systemImage: "clock.arrow.circlepath")
+            }
+        }
+    }
+}
+
+// MARK: - PersistentPendingOperationGate
+
+/// The resources open pending operations hold, one row per held key. The
+/// key is Rust's; the explorer shows it as bytes.
+struct PendingOperationGateStorageListView: View {
+    let network: Network
+    @Query private var records: [PersistentPendingOperationGate]
+
+    var body: some View {
+        let visible = records
+            .filter { $0.operation?.networkRaw == network.rawValue }
+            .sorted { $0.key.toHexString() < $1.key.toHexString() }
+        List(visible) { record in
+            NavigationLink(destination: PendingOperationGateStorageDetailView(record: record)) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(record.key.toHexString())
+                        .font(.system(.caption, design: .monospaced))
+                        .lineLimit(1).truncationMode(.middle)
+                    Text("Held by: \(record.operation?.operationId.toHexString() ?? "no operation")")
+                        .font(.caption).foregroundColor(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+            }
+        }
+        .navigationTitle("Pending Operation Gates (\(visible.count))")
+        .overlay {
+            if visible.isEmpty {
+                ContentUnavailableView("No Records", systemImage: "lock.rectangle")
+            }
+        }
+    }
+}
+
 // MARK: - PersistentAssetLock
 
 /// Storage explorer surface for tracked asset locks. SwiftData-backed
