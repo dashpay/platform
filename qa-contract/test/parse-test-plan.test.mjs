@@ -59,6 +59,19 @@ test('should parse dual-platform iOS/Android tables and strip bold titles', () =
   assert.equal(rows[1].tags, undefined);
 });
 
+test('should read one status column of a dual-platform table when given a platform', () => {
+  const plan = dualPlatformPlanWith(
+    '| ID-01 | **Create identity** | Cross | Essential | ✅ | ✅ | fees | `registerIdentity` |',
+    '| RNID-03 | **Reveal key** | Platform | Uncommon | 🚫 | ✅ |  | `revealKey` |',
+  );
+  const ios = parseTestPlan(plan, undefined, { platform: 'iOS' });
+  const android = parseTestPlan(plan, undefined, { platform: 'Android' });
+  assert.deepEqual(ios.map((r) => r.implStatus), ['✅', '🚫']);
+  assert.deepEqual(android.map((r) => r.implStatus), ['✅', '✅']);
+  assert.equal(ios[1].title, 'Reveal key');
+  assert.throws(() => parseTestPlan(plan, undefined, { platform: 'Web' }), /Unknown platform 'Web'/);
+});
+
 test('should refuse a catalog row whose id it does not recognise', () => {
   const plan = planWith('| dc-12 | Lowercase prefix | Platform | Common | ✅ |  | notes |');
   assert.throws(() => parseTestPlan(plan), /Unrecognised test id 'dc-12'/);
@@ -69,19 +82,28 @@ test('should register a TEST_PLAN.md for every app in codes.mjs', () => {
     APPS.map((a) => a.name).sort(),
     Object.keys(APP_TEST_PLANS).sort(),
   );
-  // Preserve existing append-only app codes 0 and 1.
-  assert.equal(APPS[0].code, 0);
-  assert.equal(APPS[0].name, 'SwiftExampleApp');
-  assert.equal(APPS[1].code, 1);
-  assert.equal(APPS[1].name, 'KotlinExampleApp');
+  // App lookups are immutable on chain: these names are already stored under
+  // these codes on testnet, so they may never move.
+  const stored = {
+    0: 'SwiftExampleApp',
+    1: 'KotlinExampleApp',
+    2: 'ReactNativeExampleApp-iOS',
+    3: 'ReactNativeExampleApp-Android',
+  };
+  for (const [code, name] of Object.entries(stored)) {
+    assert.equal(APPS.find((a) => a.code === Number(code))?.name, name, `app code ${code}`);
+  }
+  assert.equal(new Set(APPS.map((a) => a.code)).size, APPS.length, 'app codes must be unique');
+  assert.equal(APP_TEST_PLANS['ReactNativeExampleApp-iOS'].platform, 'iOS');
+  assert.equal(APP_TEST_PLANS['ReactNativeExampleApp-Android'].platform, 'Android');
 });
 
 test('should parse every registered app plan with zero duplicates, valid codes/tags, and schema-safe bounds', () => {
   const globalKeys = new Set();
 
   for (const app of APPS) {
-    const planPath = testPlanFor(app.name);
-    const rows = parseTestPlan(planPath);
+    const { path: planPath, platform } = testPlanFor(app.name);
+    const rows = parseTestPlan(planPath, undefined, { platform });
     assert.ok(rows.length > 0, `${app.name} must have at least one parsed row`);
 
     for (const row of rows) {
@@ -99,6 +121,9 @@ test('should parse every registered app plan with zero duplicates, valid codes/t
       assert.ok(row.title.length >= 1 && row.title.length <= 255, `${key}: title exceeds 255 chars`);
       assert.ok(row.layer.length >= 1 && row.layer.length <= 16, `${key}: layer '${row.layer}' exceeds 16 chars`);
       assert.ok(row.implStatus.length >= 1 && row.implStatus.length <= 32, `${key}: implStatus exceeds 32 chars`);
+      if (platform) {
+        assert.ok(!row.implStatus.includes(':'), `${key}: implStatus '${row.implStatus}' joins two platforms`);
+      }
       assert.ok((row.description || '').length <= 2048, `${key}: description exceeds 2048 chars`);
       if (row.entryPoint) {
         assert.ok(row.entryPoint.length <= 512, `${key}: entryPoint exceeds 512 chars`);
@@ -111,18 +136,18 @@ test('should parse every registered app plan with zero duplicates, valid codes/t
 });
 
 test('should include Kotlin DOC-20/DOC-21 parity and consolidated v5.2 rows', () => {
-  const kotlinIds = new Set(parseTestPlan(testPlanFor('KotlinExampleApp')).map((r) => r.testId));
+  const kotlinIds = new Set(parseTestPlan(testPlanFor('KotlinExampleApp').path).map((r) => r.testId));
   assert.ok(kotlinIds.has('DOC-20'), 'KotlinExampleApp should include DOC-20');
   assert.ok(kotlinIds.has('DOC-21'), 'KotlinExampleApp should include DOC-21');
   assert.ok(kotlinIds.has('ACL-18'), 'KotlinExampleApp should include ACL-18');
   assert.ok(kotlinIds.has('SW-13'), 'KotlinExampleApp should include SW-13');
 
-  const dashmateIds = new Set(parseTestPlan(testPlanFor('Dashmate')).map((r) => r.testId));
+  const dashmateIds = new Set(parseTestPlan(testPlanFor('Dashmate').path).map((r) => r.testId));
   assert.ok(dashmateIds.has('DM-08'), 'Dashmate should include consolidated DM-08');
   assert.ok(!dashmateIds.has('BATCH-01'), 'BATCH-01 should be consolidated into DM-08');
   assert.ok(!dashmateIds.has('MNP2SH-02'), 'MN-P2SH-02 should be consolidated into DM-08');
 
-  const protocolIds = new Set(parseTestPlan(testPlanFor('PlatformProtocol')).map((r) => r.testId));
+  const protocolIds = new Set(parseTestPlan(testPlanFor('PlatformProtocol').path).map((r) => r.testId));
   assert.ok(protocolIds.has('SW-09'), 'PlatformProtocol should include consolidated SW-09');
   assert.ok(!protocolIds.has('SP-02'), 'SP-02 should be consolidated into SW-09');
   assert.ok(!protocolIds.has('ACL-02'), 'ACL-02 should be consolidated into ACL-01');
@@ -131,7 +156,8 @@ test('should include Kotlin DOC-20/DOC-21 parity and consolidated v5.2 rows', ()
 test('should keep all v5.2 and updated recovery row descriptions below the 2048-char truncation limit', () => {
   const checkedRows = new Set(['DOC-20', 'DOC-21', 'SH-19']);
   for (const app of APPS) {
-    const rows = parseTestPlan(testPlanFor(app.name));
+    const { path, platform } = testPlanFor(app.name);
+    const rows = parseTestPlan(path, undefined, { platform });
     for (const row of rows) {
       const isV52 = /^(ACL|DM|MNP2SH|BATCH|SW|SP)-/.test(row.testId) || checkedRows.has(row.testId);
       if (!isV52) continue;
