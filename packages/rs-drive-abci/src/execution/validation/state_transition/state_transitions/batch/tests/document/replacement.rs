@@ -534,7 +534,9 @@ mod replacement_tests {
             // the 21-byte property it leaves out: 13 bytes more to write (+5_980).
             // DashPay v4's privateContactRequestV2 type, in the contract this path reads,
             // makes its billed reads larger (+2_360).
-            1510060,
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+30_100 in fees).
+            1540160,
         )
         .await;
     }
@@ -1438,9 +1440,11 @@ mod replacement_tests {
     #[tokio::test]
     async fn test_document_replace_on_document_type_that_is_not_mutable() {
         run_document_replace_on_document_type_that_is_not_mutable_at_protocol_version(
-            PlatformVersion::latest().protocol_version,
+            // The last protocol version whose DashPay takes a new `contactRequest`, the
+            // immutable type this test creates one of: DashPay v4 closes it from 16.
+            15,
             462060, // v14: stamped documents (see happy-path baseline note); from v15 a 48-byte label
-                    // and the 64-byte shielded address DashPay v3 adds
+                   // and the 64-byte shielded address DashPay v3 adds
         )
         .await;
     }
@@ -1710,7 +1714,9 @@ mod replacement_tests {
     async fn test_document_replace_on_document_type_that_is_not_mutable_but_is_transferable() {
         run_document_replace_on_document_type_that_is_not_mutable_but_is_transferable_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            457680, // v14: stamped documents (see happy-path baseline note)
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+10_100 in fees).
+            467780, // v14: stamped documents (see happy-path baseline note)
         )
         .await;
     }
@@ -2079,7 +2085,9 @@ mod replacement_tests {
     async fn test_document_replace_that_does_not_yet_exist() {
         run_document_replace_that_does_not_yet_exist_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            520340,
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+30_100 in fees).
+            550440,
         )
         .await;
     }

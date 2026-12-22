@@ -1,6 +1,7 @@
-//! The Platform address a DashPay profile publishes from protocol version 16
-//! (DashPay v4), where no state transition credits a `P2pkh` or a `P2sh` Platform
-//! address any more.
+//! What DashPay v4 changes for documents from protocol version 16: no new
+//! `contactRequest` (the type stays for the requests already sent, closed to new
+//! ones), and the Platform address a profile publishes, where no state transition
+//! credits a `P2pkh` or a `P2sh` Platform address any more.
 //!
 //! - `postQuantumPlatformPaymentAddress` is 33 bytes, a post-quantum address in
 //!   storage form: type byte 0x02 (`P2pqkh`) or 0x03 (`P2pqsh`), then the 32-byte
@@ -47,6 +48,19 @@ mod dashpay_v4_tests {
             ConsensusError::BasicError(BasicError::DocumentPropertyConstraintViolatedError(e))
                 if e.document_type_name() == "profile" && e.constraint() == rule
         )
+    }
+
+    /// DashPay v4 keeps `contactRequest` for the requests sent before protocol version 16 and
+    /// takes no new one: its `creationRestrictionMode` is 2, nobody creates. A request that
+    /// protocol version 15 takes (`dashpay_v3`) is refused, and nothing is stored.
+    #[tokio::test]
+    async fn should_refuse_a_new_contact_request() {
+        let fixture = Fixture::latest();
+        let (document, entropy) = fixture.contact_request(fixture.recipient_id(), 48);
+        assert_matches!(
+            paid_error(fixture.create("contactRequest", document, entropy, 2).await),
+            ConsensusError::BasicError(BasicError::DocumentCreationNotAllowedError(_))
+        );
     }
 
     /// The two type bytes the rule admits are the storage type bytes of the two address types

@@ -621,6 +621,36 @@ abstract class NativePersistenceBridge {
         count: Int,
     ): Int = 0
 
+    /**
+     * This wallet's Core balance in one account, in duffs, for the stored
+     * account row. Rust calls it once per account that holds the wallet's
+     * own coins, inside the begin/end bracket right after the round's
+     * changeset callback, on every round of an event that carries a
+     * balance, whether or not the account's balance moved. Each value is
+     * the account's whole balance, not a delta; the balance is computed by
+     * the rule the live per-account read uses. The account is named by the
+     * tuple [onWalletChangesetAccountBegin] carries. Descriptor
+     * `([BIBBII[B[BJJJJ)I`.
+     *
+     * Purely additive: an implementation that ignores it keeps the stored
+     * account balances at 0, as before the slot existed.
+     */
+    @Suppress("LongParameterList")
+    open fun onWalletChangesetAccountBalance(
+        walletId: ByteArray,
+        accountIndex: Int,
+        typeTag: Byte,
+        standardTag: Byte,
+        registrationIndex: Int,
+        keyClass: Int,
+        userIdentityId: ByteArray,
+        friendIdentityId: ByteArray,
+        confirmed: Long,
+        unconfirmed: Long,
+        immature: Long,
+        locked: Long,
+    ): Int = 0
+
     // ── Identities ────────────────────────────────────────────────────
 
     /**

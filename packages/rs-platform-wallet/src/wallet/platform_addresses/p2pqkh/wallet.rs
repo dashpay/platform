@@ -253,19 +253,10 @@ impl PlatformAddressWallet {
         // A handle of a wallet that is no longer registered is told so first, with no
         // question to the network. The guard is not held across that question, so the
         // check is made again below, under the guard the book is read under.
-        if !self.is_registered(&*self.wallet_manager.read().await) {
-            return Err(PlatformWalletError::WalletNotFound(hex::encode(
-                self.wallet_id,
-            )));
-        }
+        drop(self.ledger.read().await?);
         self.require_p2pqkh_addresses_active("no P2PQKH receive address is offered")
             .await?;
-        let wm = self.wallet_manager.read().await;
-        if !self.is_registered(&wm) {
-            return Err(PlatformWalletError::WalletNotFound(hex::encode(
-                self.wallet_id,
-            )));
-        }
+        let _registered = self.ledger.read().await?;
         self.p2pqkh_book()
             .first_unused(P2pqkhAddressBranch::new(account_index, key_type))
             .map(|record| record.address())
@@ -389,11 +380,13 @@ impl PlatformAddressWallet {
                 .collect(),
             ..Default::default()
         };
-        let wm = self.wallet_manager.read().await;
-        self.store_registered(&wm, |persister| persister.store_durably(changeset.into()))
-            .map_err(|_| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?
-            .map_err(|not_durable| self.persister.classify_not_durable(not_durable))?;
-        drop(wm);
+        let state = self.ledger.read().await?;
+        self.store_registered(&state, |persister| {
+            persister.store_durably(changeset.into())
+        })
+        .map_err(|_| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?
+        .map_err(|not_durable| self.persister.classify_not_durable(not_durable))?;
+        drop(state);
 
         let mut book = self.p2pqkh_book_mut();
         for record in &records {
@@ -521,6 +514,22 @@ impl PlatformAddressWallet {
         inputs: &InputSelection,
     ) -> Result<bool, PlatformWalletError> {
         self.spend_needs_p2pqkh_seed(account_index, inputs).await
+    }
+
+    /// Whether funding an identity from `account_index`, the wallet choosing the inputs, needs
+    /// the wallet's seed: what [`Self::transfer_needs_p2pqkh_seed`] says of a transfer with
+    /// [`InputSelection::Auto`]. The account has a `P2pqkh` address, and the network and this
+    /// SDK have the address type.
+    ///
+    /// # Errors
+    /// Those [`Self::transfer_needs_p2pqkh_seed`] has for [`InputSelection::Auto`], all of them
+    /// refusals before anything was sent.
+    pub async fn identity_funding_needs_p2pqkh_seed(
+        &self,
+        account_index: u32,
+    ) -> Result<bool, PlatformWalletError> {
+        self.spend_needs_p2pqkh_seed(account_index, &InputSelection::Auto)
+            .await
     }
 
     async fn spend_needs_p2pqkh_seed(
@@ -659,7 +668,7 @@ impl PlatformAddressWallet {
     }
 
     async fn require_registered_before_send(&self) -> Result<(), PlatformWalletError> {
-        if self.is_registered(&*self.wallet_manager.read().await) {
+        if self.ledger.is_current().await {
             return Ok(());
         }
         Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
@@ -899,13 +908,13 @@ impl PlatformAddressWallet {
     async fn platform_payment_accounts(
         &self,
     ) -> WalletResult<(Network, Vec<(u32, ExtendedPubKey)>)> {
-        let wm = self.wallet_manager.read().await;
-        let wallet = wm.get_wallet(&self.wallet_id).ok_or_else(|| {
+        let state = self.ledger.read().await.map_err(|_| {
             PlatformWalletError::WalletNotFound(format!(
                 "Wallet {} not found in wallet manager",
                 hex::encode(self.wallet_id)
             ))
         })?;
+        let wallet = state.wallet();
         let accounts = wallet
             .accounts
             .platform_payment_accounts

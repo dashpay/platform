@@ -52,7 +52,10 @@ class ErrorInfoTest {
         assertEquals("wallet" to 7, ErrorInfo.of(wallet(7, "no identity", UNKNOWN, false)).let { it.domain to it.code })
     }
 
-    /** A `lockHeld` failure crosses with the outpoint of the lock it holds, as the SDK error names it. */
+    /**
+     * A `lockHeld` failure crosses with the outpoint of the lock it holds, as
+     * the SDK error names it, its txid in the display order of `outPointHex`.
+     */
     @Test
     fun shouldPassTheHeldAssetLockOnWithALockHeldDelivery() {
         val txid = ByteArray(32) { it.toByte() }
@@ -66,7 +69,7 @@ class ErrorInfoTest {
         assertEquals("lockHeld", info.delivery)
         assertEquals(
             mapOf(
-                "txid" to Marshal.hex(txid),
+                "txid" to Marshal.hex(txid.reversedArray()),
                 "vout" to 1.0,
                 "outPointHex" to "${Marshal.hex(txid.reversedArray())}:1",
             ),

@@ -18,8 +18,9 @@ impl IdentityPublicKeyInCreation {
     /// ECDSA_SECP256K1 or ECDSA_P384 key, an ECDSA_P384 key at MEDIUM, an ECDSA_SECP256K1
     /// ENCRYPTION or DECRYPTION key). The other rules of the structure check (purposes a type
     /// serves, security levels, limits) still apply, and so does an emergency switch that turns
-    /// a key type off, which is chain state this function does not read. For a wallet or a test
-    /// that chooses the type of a key before it registers one.
+    /// a key type off, which is chain state this function does not read. A temporary key is
+    /// also held to the two bounds of [`Self::is_temporary_classical_key`]. For a wallet or a
+    /// test that chooses the type of a key before it registers one.
     pub fn key_type_may_be_added(
         key_type: KeyType,
         purpose: Purpose,
@@ -45,6 +46,45 @@ impl IdentityPublicKeyInCreation {
             )),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "IdentityPublicKeyInCreation::key_type_may_be_added".to_string(),
+                known_versions: vec![0, 1, 2],
+                received: version,
+            }),
+        }
+    }
+
+    /// Whether a key of `key_type`, for `purpose` at `security_level`, with or without an
+    /// expiry, is a temporary classical key at `platform_version`: a key with an expiry, of a
+    /// classical type that could not be added without one. From protocol version 16 such a key
+    /// carries a total budget of at most `SystemLimits::max_temporary_classical_key_budget`,
+    /// and its expiry is at most `SystemLimits::max_temporary_classical_key_lifetime_ms` after
+    /// the time of the block that adds the key or moves the expiry later. Before protocol
+    /// version 16 no key is one, and neither bound exists.
+    ///
+    /// The definition has this one home. Drive ABCI asks it of the keys a transition adds and
+    /// of the stored key a key limits update rewrites, and a wallet of a key it is about to
+    /// register.
+    pub fn is_temporary_classical_key(
+        key_type: KeyType,
+        purpose: Purpose,
+        security_level: SecurityLevel,
+        has_expiry: bool,
+        platform_version: &PlatformVersion,
+    ) -> Result<bool, ProtocolError> {
+        match platform_version
+            .dpp
+            .state_transition_method_versions
+            .public_key_in_creation_methods
+            .validate_identity_public_keys_structure
+        {
+            0 | 1 => Ok(false),
+            2 => Ok(v2::is_temporary_classical(
+                key_type,
+                purpose,
+                security_level,
+                has_expiry,
+            )),
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "IdentityPublicKeyInCreation::is_temporary_classical_key".to_string(),
                 known_versions: vec![0, 1, 2],
                 received: version,
             }),

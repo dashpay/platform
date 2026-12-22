@@ -46,6 +46,9 @@ internal class ShieldedArgs(private val map: ReadableMap, private val path: Stri
 
     fun hex(key: String, length: Int): ByteArray = args.hex(key, length)
 
+    /** A txid in display order, as the wire-order bytes the Kotlin SDK takes ([Marshal.txid]). */
+    fun txid(key: String): ByteArray = args.txid(key)
+
     fun bytes(key: String): ByteArray = Marshal.bytes(string(key), name(key))
 
     fun optBytes(key: String): ByteArray? = args.optBytes(key)
@@ -248,11 +251,15 @@ internal object ShieldedMarshal {
         WalletDrainOutcome.State.Completed -> "completed"
     }
 
-    /** `WalletDrainOutcome`; its error as the `DashSdkErrorInfo` fields a rejection carries ([ErrorInfo]). */
+    /**
+     * `WalletDrainOutcome`; its error as the `DashSdkErrorInfo` fields a
+     * rejection carries ([ErrorInfo]). The outpoint's `txidWire` is written
+     * in display order ([Marshal.displayHex]), as the lock rows' `outPoint`.
+     */
     fun drainOutcome(outcome: WalletDrainOutcome): Map<String, Any?> = mapOf(
         "state" to drainStateName(outcome.state),
         "outpoint" to outcome.outpoint?.let {
-            mapOf("txid" to Marshal.hex(it.txidWire), "vout" to it.vout.toDouble())
+            mapOf("txid" to Marshal.displayHex(it.txidWire), "vout" to it.vout.toDouble())
         },
         "error" to outcome.error?.let { ErrorInfo.of(it).toMap() },
     )
@@ -297,7 +304,10 @@ internal object ShieldedMarshal {
 
     // ── Events ─────────────────────────────────────────────────────────
 
-    /** `shieldedAssetLockBuilt`: the lock a funding built, reported before it is stored or sent. */
+    /**
+     * `shieldedAssetLockBuilt`: the lock a funding built, reported before it
+     * is stored or sent. Its wire-order txid is written in display order.
+     */
     fun assetLockBuiltEvent(
         managerId: String,
         walletId: ByteArray,
@@ -308,7 +318,7 @@ internal object ShieldedMarshal {
         "managerId" to managerId,
         "walletId" to Marshal.hex(walletId),
         "operationId" to operationId,
-        "txid" to Marshal.hex(outPoint.txid),
+        "txid" to Marshal.displayHex(outPoint.txid),
         "vout" to Integer.toUnsignedLong(outPoint.vout).toDouble(),
         "outPoint" to outPoint.outPointHex,
     )

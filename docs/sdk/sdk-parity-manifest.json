@@ -210,6 +210,7 @@
     "platform_wallet_manager_review_shielded_tip": "packages/rs-platform-wallet-ffi/src/shielded_tip.rs",
     "platform_wallet_manager_send_shielded_tip": "packages/rs-platform-wallet-ffi/src/shielded_tip.rs",
     "platform_wallet_manager_shielded_identity_balance": "packages/rs-platform-wallet-ffi/src/shielded_tip.rs",
+    "platform_wallet_shielded_memo_text": "packages/rs-platform-wallet-ffi/src/shielded_activity.rs",
     "platform_wallet_manager_identity_sync_register_identity": "packages/rs-platform-wallet-ffi/src/identity_sync.rs",
     "platform_wallet_manager_identity_sync_sync_now": "packages/rs-platform-wallet-ffi/src/identity_sync.rs",
     "platform_address_wallet_preflight_withdrawal_amount": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
@@ -238,7 +239,17 @@
     "dash_sdk_system_get_current_epoch": "packages/rs-sdk-ffi/src/system/queries/current_epoch.rs",
     "platform_wallet_manager_fetch_dashpay_profile": "packages/rs-platform-wallet-ffi/src/dashpay_profile.rs",
     "platform_wallet_reserve_dashpay_payment_address": "packages/rs-platform-wallet-ffi/src/dashpay.rs",
-    "platform_wallet_resolve_dpns_name": "packages/rs-platform-wallet-ffi/src/dpns.rs"
+    "platform_wallet_resolve_dpns_name": "packages/rs-platform-wallet-ffi/src/dpns.rs",
+    "dash_sdk_subscription_open": "packages/rs-sdk-ffi/src/subscription/mod.rs",
+    "dash_sdk_subscription_next": "packages/rs-sdk-ffi/src/subscription/mod.rs",
+    "dash_sdk_subscription_cancel": "packages/rs-sdk-ffi/src/subscription/mod.rs",
+    "dash_sdk_subscription_resume_height": "packages/rs-sdk-ffi/src/subscription/mod.rs",
+    "dash_sdk_subscription_destroy": "packages/rs-sdk-ffi/src/subscription/mod.rs",
+    "dash_sdk_subscription_event_free": "packages/rs-sdk-ffi/src/subscription/event.rs",
+    "platform_wallet_manager_state_transition_watch_is_running": "packages/rs-platform-wallet-ffi/src/state_transition_watch.rs",
+    "platform_wallet_manager_state_transition_watch_is_streaming": "packages/rs-platform-wallet-ffi/src/state_transition_watch.rs",
+    "platform_wallet_manager_state_transition_watch_set_stream_platform_addresses": "packages/rs-platform-wallet-ffi/src/state_transition_watch.rs",
+    "platform_wallet_manager_state_transition_watch_streams_platform_addresses": "packages/rs-platform-wallet-ffi/src/state_transition_watch.rs"
   },
   "capabilities": [
     {
@@ -8251,6 +8262,86 @@
       ]
     },
     {
+      "id": "shielded.activity_memo_text",
+      "title": "Show a shielded activity memo as the text the wallet reads from it",
+      "area": "shared_policy",
+      "shared_apis": [
+        "platform_wallet_shielded_memo_text"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "supported",
+          "restart": "not_applicable",
+          "reason": null
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "PlatformWalletManager.shieldedMemoText bridges the export through JNI (funding.rs) and FfiSmokeTest calls it through the loaded library; Rust decides what a memo shows as text. KotlinExampleApp's ShieldedActivityScreen shows no memo, so the app has no caller, where SwiftExampleApp's ShieldedActivityView shows the text in the row and the detail."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/activity/tests.rs",
+          "id": "should_read_a_memo_as_text_only_when_it_holds_text",
+          "command": "cargo test -p platform-wallet --features shielded --lib wallet::shielded::activity::tests::should_read_a_memo_as_text_only_when_it_holds_text",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/shielded_activity.rs",
+          "id": "should_return_the_text_of_a_text_memo_through_the_c_function",
+          "command": "cargo test -p platform-wallet-ffi --features shielded --lib shielded_activity",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/shielded_activity.rs",
+          "id": "should_return_no_text_for_a_text_with_a_nul_character",
+          "command": "cargo test -p platform-wallet-ffi --features shielded --lib shielded_activity",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ShieldedMemoTextTests.swift",
+          "id": "testShouldReturnTheTextOfATextMemo",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/ShieldedMemoTextTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ShieldedMemoTextTests.swift",
+          "id": "testShouldReturnNilForAMemoThatCarriesNoText",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/ShieldedMemoTextTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "SH-02",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/FfiSmokeTest.kt",
+          "id": "shieldedMemoTextSymbolBindsAndReadsTheMemo",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
       "id": "shielded.shield_from_identity_to_recipient",
       "title": "Shield an identity's credits to someone else's shielded address",
       "area": "correctness",
@@ -9094,6 +9185,267 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/FfiSmokeTest.kt",
           "id": "should_round_trip_opaque_transition_pairs_and_keep_the_native_id",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "subscriptions.state_transition_events",
+      "title": "Subscribe to committed state transitions, stop, and resume from a saved height (protocol version 16)",
+      "area": "example_app",
+      "shared_apis": [
+        "dash_sdk_subscription_open",
+        "dash_sdk_subscription_next",
+        "dash_sdk_subscription_cancel",
+        "dash_sdk_subscription_resume_height",
+        "dash_sdk_subscription_destroy",
+        "dash_sdk_subscription_event_free"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "SDK.subscribeToEvents returns a PlatformEventSubscription, an AsyncSequence that runs one dash_sdk_subscription_next per element on its own serial queue, off the cooperative pool, and buffers nothing. cancel(), cancelling the reading task and leaving the loop early call dash_sdk_subscription_cancel and end the sequence without an error; an SDK error ends it as SDKError with its code kept (a protocol version refusal is code 5); resumeHeight is readable at any time; deinit destroys the handle once, after any read in progress returned. PlatformEventSubscriptionTests drive this through a fake of the C calls, and pin the filter JSON, the settings flags and the event conversion. SwiftExampleApp's Live Events screen (Platform Queries, System & Utility) opens a subscription on a contract or on the active wallet's platform addresses, lists its events, saves the resume height per filter and resumes from it, but TEST_PLAN SYS-13..16 have not been run against a protocol version 16 network; SYS-15, the resume after a relaunch, is the restart gate still to run."
+        },
+        "kotlin": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "tested",
+          "reason": "Sdk.subscribeToEvents (subscriptions/EventSubscription.kt) bridges dash_sdk_subscription_open, _next, _cancel, _resume_height and _destroy through rs-unified-sdk-jni's SubscriptionNative, one JNI export per C function. The filter JSON, the config flags, event decoding above 2^53 and the flow's cancel, error and destroy behaviour are JVM-tested through a fake of the native calls. EventSubscriptionFfiTest checks the symbols and argument refusals on a device but has not run yet, and no subscription has been opened against a network at protocol version 16. KotlinExampleApp's Live Events screen (LiveEventsScreen.kt, the port of LiveEventsView.swift) has a JVM-tested view model, including resuming after a restart against a fake store, but the screen has not run on a device."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/subscription/tests.rs",
+          "id": "should_return_cancelled_to_a_blocked_next_when_another_thread_cancels",
+          "command": "cargo test -p rs-sdk-ffi --lib subscription",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/subscription/tests.rs",
+          "id": "should_let_a_blocked_next_finish_safely_when_the_handle_is_destroyed",
+          "command": "cargo test -p rs-sdk-ffi --lib subscription",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/subscription/tests.rs",
+          "id": "should_return_a_protocol_version_refusal_with_the_code_other_calls_give_it",
+          "command": "cargo test -p rs-sdk-ffi --lib subscription",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/PlatformEventSubscriptionTests.swift",
+          "id": "testShouldEncodeEveryFieldOfADocumentFilterWithClauseTextAsItIs",
+          "command": "swift test --package-path packages/swift-sdk --filter PlatformEvent",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/PlatformEventSubscriptionTests.swift",
+          "id": "testShouldCopyEveryFieldOfAMatchedStateTransition",
+          "command": "swift test --package-path packages/swift-sdk --filter PlatformEvent",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/PlatformEventSubscriptionTests.swift",
+          "id": "testShouldEndABlockedReadNormallyOnAnExplicitCancel",
+          "command": "swift test --package-path packages/swift-sdk --filter PlatformEvent",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/PlatformEventSubscriptionTests.swift",
+          "id": "testShouldDestroyTheHandleOnlyAfterABlockedReadReturns",
+          "command": "swift test --package-path packages/swift-sdk --filter PlatformEvent",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/PlatformEventSubscriptionTests.swift",
+          "id": "testShouldThrowTheSDKErrorWithItsCodeAndThenEnd",
+          "command": "swift test --package-path packages/swift-sdk --filter PlatformEvent",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "SYS-13",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "SYS-14",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "SYS-15",
+          "covers_restart": true
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "SYS-16",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-unified-sdk-jni/src/subscriptions.rs",
+          "id": "should_copy_every_field_of_a_state_transition_with_its_bits",
+          "command": "cargo test -p rs-unified-sdk-jni --lib subscriptions",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/subscriptions/SubscriptionFilterEncodingTest.kt",
+          "id": "shouldEncodeEveryFieldOfADocumentsFilter",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*SubscriptionFilterEncodingTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/subscriptions/SubscriptionDecodingTest.kt",
+          "id": "shouldDecodeACheckpointHeightAbove2Pow53Exactly",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*SubscriptionDecodingTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/subscriptions/EventSubscriptionTest.kt",
+          "id": "shouldReturnABlockedReadWhenCancelledAndCompleteNormally",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*EventSubscriptionTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/subscriptions/EventSubscriptionTest.kt",
+          "id": "shouldFailWithTheSdkErrorAndItsCode",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*EventSubscriptionTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/EventSubscriptionFfiTest.kt",
+          "id": "shouldRefuseFiltersThatDoNotReadBeforeTheNetwork",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.EventSubscriptionFfiTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/diagnostics/LiveEventsViewModelTest.kt",
+          "id": "shouldResumeFromTheHeightSavedBeforeARestart",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*LiveEventsViewModelTest'",
+          "covers_restart": true
+        }
+      ]
+    },
+    {
+      "id": "addresses.state_transition_watch_streaming",
+      "title": "Stream the wallets' platform addresses through the wallet's state transition watch (opt-in, protocol version 16)",
+      "area": "example_app",
+      "shared_apis": [
+        "platform_wallet_manager_state_transition_watch_is_running",
+        "platform_wallet_manager_state_transition_watch_is_streaming",
+        "platform_wallet_manager_state_transition_watch_set_stream_platform_addresses",
+        "platform_wallet_manager_state_transition_watch_streams_platform_addresses"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "PlatformWalletManager.isStateTransitionWatchRunning, isStateTransitionWatchStreaming, setStreamPlatformAddresses and streamsPlatformAddresses bridge the four exports one to one, with the export's privacy note on setStreamPlatformAddresses (PlatformWalletStateTransitionWatchTests run them against a native manager over the mock SDK). SwiftExampleApp keeps its Stream platform addresses toggle (off by default, the privacy note as its footer) in UserDefaults and sets it on every manager WalletManagerStore creates, since Rust starts each manager with it off, and the Sync tab shows Watch running and Streaming. TEST_PLAN ADDR-14, relaunch included, has not been run against a protocol version 16 network."
+        },
+        "kotlin": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "tested",
+          "reason": "PlatformWalletManager.isStateTransitionWatchRunning, isStateTransitionWatchStreaming, setStreamPlatformAddresses and streamsPlatformAddresses call the four platform_wallet_manager_state_transition_watch exports through WalletManagerNative, one JNI export each. They compile, but no device test calls them yet. KotlinExampleApp's Sync tab (SyncStatusScreen.kt, the port of PlatformAddressStreamingSection.swift) has the toggle, off by default with the privacy note, and read-only Watch running and Streaming rows; the toggle is saved in DataStore and applied to every manager the app activates. The preference surviving a relaunch is JVM-tested; the screen has not run on a device."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/state_transition_watch.rs",
+          "id": "should_stream_platform_addresses_only_once_turned_on",
+          "command": "cargo test -p platform-wallet-ffi --lib state_transition_watch",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/state_transition_watch.rs",
+          "id": "should_report_a_watch_that_is_not_running_or_streaming",
+          "command": "cargo test -p platform-wallet-ffi --lib state_transition_watch",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/PlatformWalletStateTransitionWatchTests.swift",
+          "id": "testShouldStreamPlatformAddressesOnlyOnceTurnedOnAndReadTheSettingBack",
+          "command": "swift test --package-path packages/swift-sdk --filter PlatformWalletStateTransitionWatchTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/PlatformWalletStateTransitionWatchTests.swift",
+          "id": "testShouldRefuseEveryWatchCallOnAnUnconfiguredManager",
+          "command": "swift test --package-path packages/swift-sdk --filter PlatformWalletStateTransitionWatchTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "ADDR-14",
+          "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/state/AppStateStreamPlatformAddressesTest.kt",
+          "id": "shouldRestoreTheStreamPreferenceAfterARelaunch",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*AppStateStreamPlatformAddressesTest'",
+          "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/state/AppStateStreamPlatformAddressesTest.kt",
+          "id": "shouldStartWithStreamingOff",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*AppStateStreamPlatformAddressesTest'",
           "covers_restart": false
         }
       ]

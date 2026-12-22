@@ -872,7 +872,11 @@ mod tests {
             // more for each of the contract's four types, none declaring permissions)
             // and DashPay v4 adds the private type `privateContactRequestV2`: a fifth document
             // type to register, without an index, and its definition's bytes
-            28018224000
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+380_100 in fees).
+            // and DashPay v4 closes `contactRequest` and `privateContactRequest` to new ones
+            // (`creationRestrictionMode` 2 in both definitions, +840 in fees)
+            28018604940
         );
 
         let check_result = platform
@@ -1578,7 +1582,11 @@ mod tests {
             // more for each of the contract's four types, none declaring permissions)
             // and DashPay v4 adds the private type `privateContactRequestV2`: a fifth document
             // type to register, without an index, and its definition's bytes
-            28036448000
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+760_200 in fees).
+            // and DashPay v4 closes `contactRequest` and `privateContactRequest` to new ones
+            // (`creationRestrictionMode` 2 in both definitions, +1_680 in fees for the two)
+            28037209880
         );
 
         let check_result = platform
@@ -2341,7 +2349,11 @@ mod tests {
             // more for each of the contract's four types, none declaring permissions)
             // and DashPay v4 adds the private type `privateContactRequestV2`: a fifth document
             // type to register, without an index, and its definition's bytes
-            28018224000
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+380_100 in fees).
+            // and DashPay v4 closes `contactRequest` and `privateContactRequest` to new ones
+            // (`creationRestrictionMode` 2 in both definitions, +840 in fees)
+            28018604940
         );
 
         platform
@@ -2458,7 +2470,11 @@ mod tests {
             // and DashPay v4 adds the private type `privateContactRequestV2`: a sixth document
             // type in the updated contract, without an index, and its definition's bytes, read
             // and stored
-            33003679570
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+415_100 in fees).
+            // and DashPay v4 closes `contactRequest` and `privateContactRequest` to new ones
+            // (`creationRestrictionMode` 2 in both definitions, read and stored: +960 in fees)
+            33004095630
         );
 
         let check_result = platform

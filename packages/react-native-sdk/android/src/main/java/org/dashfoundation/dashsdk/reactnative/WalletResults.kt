@@ -78,10 +78,14 @@ internal object WalletResults {
         "lastUpdatedMs" to millis(row.lastUpdated),
     )
 
-    /** `StoredTxo` from a `TxoEntity` row. */
+    /**
+     * `StoredTxo` from a `TxoEntity` row. The row stores its txids and its
+     * 36-byte outpoint in wire order; they are written in display order
+     * ([Marshal.displayHex]), as explorers show them.
+     */
     fun storedTxo(row: TxoEntity): Map<String, Any?> = mapOf(
-        "outpoint" to Marshal.hex(row.outpoint),
-        "txid" to row.txid?.let(::hexOrNull),
+        "outPointHex" to Marshal.outPointHex(row.outpoint, "outpoint"),
+        "txid" to Marshal.displayHexOrNull(row.txid),
         "vout" to row.vout,
         "amount" to Marshal.decimal(row.amount),
         "address" to row.address,
@@ -91,18 +95,22 @@ internal object WalletResults {
         "isInstantLocked" to row.isInstantLocked,
         "isLocked" to row.isLocked,
         "isSpent" to row.isSpent,
-        "spendingTxid" to row.spendingTxid?.let(::hexOrNull),
+        "spendingTxid" to Marshal.displayHexOrNull(row.spendingTxid),
         "createdAtMs" to millis(row.createdAt),
         "lastUpdatedMs" to millis(row.lastUpdated),
     )
 
-    /** `StoredTransaction` from a `TransactionEntity` row; `netAmount` is signed. */
+    /**
+     * `StoredTransaction` from a `TransactionEntity` row; `netAmount` is
+     * signed. The txid and block hash are stored in wire order and written
+     * in display order ([Marshal.displayHex]).
+     */
     fun storedTransaction(row: TransactionEntity): Map<String, Any?> = mapOf(
-        "txid" to Marshal.hex(row.txid),
+        "txid" to Marshal.displayHex(row.txid),
         "transactionData" to Marshal.hex(row.transactionData),
         "context" to row.context,
         "blockHeight" to row.blockHeight,
-        "blockHash" to row.blockHash?.let(::hexOrNull),
+        "blockHash" to Marshal.displayHexOrNull(row.blockHash),
         "blockTimestamp" to row.blockTimestamp,
         "blockPosition" to if (row.hasBlockPosition) row.blockPosition else null,
         "direction" to row.direction,

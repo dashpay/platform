@@ -113,6 +113,7 @@ use crate::consensus::state::identity::identity_public_key_budget_exceeded_error
 use crate::consensus::state::identity::identity_public_key_limit_not_raised_error::IdentityPublicKeyLimitNotRaisedError;
 use crate::consensus::state::document::document_immutable_property_changed_error::DocumentImmutablePropertyChangedError;
 use crate::consensus::state::identity::identity_public_key_limit_not_set_error::IdentityPublicKeyLimitNotSetError;
+use crate::consensus::state::identity::temporary_identity_public_key_limit_exceeded_error::TemporaryIdentityPublicKeyLimitExceededError;
 use crate::consensus::state::identity::gas_sponsor_insufficient_balance_error::GasSponsorInsufficientBalanceError;
 use crate::consensus::state::token::{TokenClaimToPoolAmountMismatchError, GasFeesPaidByNotAllowedError, InconsistentGasFeesPaidByInBatchError};
 use crate::consensus::state::identity::identity_to_freeze_does_not_exist_error::IdentityToFreezeDoesNotExistError;
@@ -833,6 +834,11 @@ pub enum StateError {
 
     #[error(transparent)]
     TokenClaimToPoolAmountMismatchError(TokenClaimToPoolAmountMismatchError),
+
+    // A temporary classical key given an expiry or a budget above what such a key may carry
+    // (protocol version 16).
+    #[error(transparent)]
+    TemporaryIdentityPublicKeyLimitExceededError(TemporaryIdentityPublicKeyLimitExceededError),
 }
 
 impl From<StateError> for ConsensusError {
@@ -1886,6 +1892,14 @@ mod tests {
                 TokenClaimToPoolAmountMismatchError::new(identity_id, 444, 445)
             )),
             193
+        );
+        // A temporary classical key given a limit above what it may carry (protocol version
+        // 16).
+        assert_eq!(
+            discriminant_of(StateError::TemporaryIdentityPublicKeyLimitExceededError(
+                TemporaryIdentityPublicKeyLimitExceededError::new(1, KeyLimit::Expiry, Some(3), 2)
+            )),
+            194
         );
     }
 }

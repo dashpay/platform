@@ -22,7 +22,7 @@ impl PlatformWallet {
         kinds: ShieldInputKinds,
         signs_for: Option<&(dyn Fn(&PlatformAddress) -> bool + Sync)>,
     ) -> WalletResult<ShieldedShieldInputPlan> {
-        // Both kinds of balance are read under one hold of the wallet manager's lock, which
+        // Both kinds of balance are read under one hold of the wallet's ledger, which
         // a transition's reconciliation writes both under: a transfer between the wallet's
         // own addresses of the two kinds is counted on one side only. Whether the network
         // has the `P2pqkh` type may have to be asked of it, which is not done under the
@@ -32,8 +32,8 @@ impl PlatformWallet {
             ShieldInputKinds::P2pkhOnly => Some(false),
             ShieldInputKinds::WithHeldP2pqkh => None,
         };
-        let (wallet_manager, p2pqkh_candidates) = loop {
-            let wallet_manager = self.wallet_manager().read().await;
+        let (wallet_info, p2pqkh_candidates) = loop {
+            let wallet_info = self.ledger().read().await?;
             let funded = match p2pqkh_active {
                 Some(false) => Vec::new(),
                 _ => self.platform().funded_p2pqkh_addresses(payment_account),
@@ -43,9 +43,9 @@ impl PlatformWallet {
                     .into_iter()
                     .filter(|(address, _, _)| signs_for.is_none_or(|signs_for| signs_for(address)))
                     .collect();
-                break (wallet_manager, held);
+                break (wallet_info, held);
             }
-            drop(wallet_manager);
+            drop(wallet_info);
             p2pqkh_active = Some(
                 self.platform()
                     .p2pqkh_addresses_active()
@@ -53,9 +53,6 @@ impl PlatformWallet {
                     .map_err(PlatformWalletError::before_dispatch)?,
             );
         };
-        let wallet_info = wallet_manager
-            .get_wallet_info(&self.wallet_id())
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id())))?;
         let account = ChildIndex::new(payment_account)
             .ok()
             .and_then(|index| {
@@ -419,8 +416,7 @@ impl PlatformWallet {
             self.admit_single_flight_shielded_spend(coordinator).await?;
 
         let identity = {
-            let wm = self.wallet_manager().read().await;
-            let info = wm.get_wallet_info(&self.wallet_id()).ok_or_else(|| {
+            let info = self.ledger().read().await.map_err(|_| {
                 PlatformWalletError::WalletNotFound(
                     "Wallet info not found in wallet manager".to_string(),
                 )
@@ -462,9 +458,10 @@ impl PlatformWallet {
             .await?;
 
         {
-            let mut wm = self.wallet_manager().write().await;
-            let managed = wm
-                .get_wallet_info_mut(&self.wallet_id())
+            let mut state = self.ledger().write().await;
+            let managed = state
+                .as_mut()
+                .ok()
                 .and_then(|info| info.identity_manager.managed_identity_mut(identity_id));
             if let Some(managed) = managed {
                 new_balance = managed.persist_confirmed_balance(

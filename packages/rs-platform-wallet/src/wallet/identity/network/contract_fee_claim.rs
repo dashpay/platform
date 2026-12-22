@@ -168,8 +168,7 @@ impl IdentityWallet {
         &self,
         identity_id: &Identifier,
     ) -> WalletResult<Identity> {
-        let wm = self.core.wallet_manager.read().await;
-        let info = self.current_wallet_info(&wm)?;
+        let info = self.core.ledger().read().await?;
         info.identity_manager
             .wallet_identity(&self.core.wallet_id, identity_id)
             .map(|managed| managed.identity.clone())
@@ -177,8 +176,7 @@ impl IdentityWallet {
     }
 
     pub(super) async fn wallet_signing_identity_ids(&self) -> WalletResult<Vec<Identifier>> {
-        let wm = self.core.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
+        let info = self.core.ledger().read().await.map_err(|_| {
             PlatformWalletError::WalletNotFound(
                 "Wallet info not found in wallet manager".to_string(),
             )

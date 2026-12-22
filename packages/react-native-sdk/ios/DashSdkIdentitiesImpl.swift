@@ -229,7 +229,7 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         guard let input = DashSdkCalls.read(reject, {
             let given = try Arguments.Object(args, "args")
             let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
-            let txid = try given.read.id("outPointTxid")
+            let txid = try given.read.txid("outPointTxid")
             let vout = try given.read.number("outPointVout")
             let keySet = try Arguments.registrationKeySet(given.fields["keySet"], given.path("keySet"))
             return (ids: ids, txid: txid, vout: vout, keySet: keySet)
@@ -448,7 +448,7 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
             let given = try Arguments.Object(args, "args")
             return (
                 ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
-                txid: try given.read.id("outPointTxid"),
+                txid: try given.read.txid("outPointTxid"),
                 vout: try given.read.number("outPointVout"),
                 identity: try given.read.id("identityId"),
                 acknowledge: try given.bool("acknowledgeUnknownConsumption"))

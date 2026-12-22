@@ -13,6 +13,7 @@ import type {
 } from '@dashevo/react-native-sdk';
 import { useSession } from '../../session';
 import { monospace, usePalette } from '../../theme';
+import { IdText } from '../../components/identified';
 
 /**
  * Calls `handle` with every event of the manager `managerId` while the
@@ -118,9 +119,9 @@ export function ago(
 }
 
 /**
- * The bytes of `hex` in the other order: a txid or proTxHash in its stored
- * wire order becomes the display (explorer) order, which is also a
- * masternode's identity id.
+ * The bytes of `hex` in the other order: a proTxHash in the wire order the
+ * package gives it becomes the display (explorer) order, which is also a
+ * masternode's identity id. Txids already come in display order.
  */
 export function reversedHex(hex: string): string {
   return (hex.match(/../g) ?? []).reverse().join('');
@@ -145,9 +146,9 @@ export function StatusRow({
   return (
     <View style={styles.row}>
       <Text style={[styles.label, { color: palette.muted }]}>{label}</Text>
-      <Text testID={testID} style={[styles.value, { color: palette.text }]}>
+      <IdText testID={testID} style={[styles.value, { color: palette.text }]}>
         {value}
-      </Text>
+      </IdText>
     </View>
   );
 }
