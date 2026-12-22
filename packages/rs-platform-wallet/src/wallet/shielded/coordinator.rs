@@ -1344,6 +1344,10 @@ impl NetworkShieldedCoordinator {
     /// progress is kept, nothing else is published, the empty summary is returned and the caught-up
     /// cooldown is cleared, so the next pass reads the pool again at once.
     ///
+    /// A completed scan that finds the tree inconsistent saves its notes and spends, runs every
+    /// later step and flushes to the host, and only then fails every wallet with
+    /// `TreeInconsistent`. It withholds just the tree checkpoint and the scan positions.
+    ///
     /// A pass cut short either way returns the default summary: no wallet results and a
     /// `sync_unix_seconds` of 0, which means no pass ran. Every pass that completed, a skipped or
     /// failed one included, sets the timestamp.
@@ -1409,7 +1413,7 @@ impl NetworkShieldedCoordinator {
         let on_progress = self.progress_handler();
         let on_tree_progress = self.tree_progress_handler();
         let mut superseded_retries = 0;
-        let notes = loop {
+        let (mut notes, inconsistent) = loop {
             match super::sync::sync_notes_across(
                 &self.sdk,
                 &self.store,
@@ -1421,7 +1425,10 @@ impl NetworkShieldedCoordinator {
             )
             .await
             {
-                Ok(NoteSyncOutcome::Completed(r)) => break r,
+                Ok(NoteSyncOutcome::Completed(r)) => break (r, None),
+                Ok(NoteSyncOutcome::TreeInconsistent { result, error }) => {
+                    break (result, Some(error));
+                }
                 Ok(NoteSyncOutcome::Cancelled) => {
                     return self.cut_short_pass_summary("cancelled");
                 }
@@ -1519,7 +1526,6 @@ impl NetworkShieldedCoordinator {
         // height, so deriving over a consumed prefix would freeze a
         // cluster that a later note at the same height could only
         // confirm, never extend.
-        let mut notes = notes;
         if let Err(e) = self
             .derive_activity_into_changeset(
                 &subwallets,
@@ -1547,6 +1553,9 @@ impl NetworkShieldedCoordinator {
 
         let changeset = std::mem::take(&mut notes.changeset);
         self.queue_pass_changeset(&epoch, changeset).await;
+        if let Some(e) = inconsistent {
+            return self.fail_all_wallets(&subwallets, &e);
+        }
 
         let any_activity = notes.total_scanned > 0
             || newly_spent_per_sub.values().any(|&n| n > 0)

@@ -761,7 +761,8 @@ pub enum PlatformWalletFFIResultCode {
 
     /// Maps `PlatformWalletError::ShieldedTreeInconsistent`: the local shielded
     /// commitment tree holds more leaves than a sufficiently fresh sync proves.
-    /// Another sync pass reports the same; call
+    /// No later sync pass repairs the tree, but passes stop reporting it once
+    /// the chain holds as many commitments as the tree has leaves. Call
     /// `platform_wallet_manager_resync_wallet`, which builds the tree again and
     /// keeps notes and spent status. Register `on_shielded_sync_outcomes_fn` in
     /// `EventHandlerCallbacksExtension` to receive this code per wallet.
@@ -994,9 +995,10 @@ pub enum PlatformWalletFFIResultCode {
     /// while the spend is assembled, before any proof is built or anything
     /// broadcast, and the note reservations are released, so nothing left the
     /// wallet: RETRYABLE. For a credit pool note, the next shielded sync
-    /// checkpoints the tree at its size; after a wallet resync, once the scan
-    /// has reached the note again. For a token pool note, a sync gets
-    /// past it only when its scan reads the missing positions: the scan
+    /// checkpoints the tree at its size, unless it reports the tree
+    /// inconsistent (67), which only a wallet resync gets past; after a wallet
+    /// resync, once the scan has reached the note again. For a token pool
+    /// note, a sync gets past it only when its scan reads the missing positions: the scan
     /// resumes from the lowest account watermark rounded down to a chunk
     /// boundary, so a gap before that point returns 88 after every sync until
     /// a scan starts at or before it (a wallet resync restarts the scan from

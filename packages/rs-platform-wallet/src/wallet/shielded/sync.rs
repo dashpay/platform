@@ -269,6 +269,14 @@ pub(super) enum NoteSyncOutcome {
     /// pool holds notes this pass did not read, so the pass is not a completed one and the next
     /// must not be skipped as caught up. See the gap note on [`sync_notes_across`].
     StoppedAtGap,
+    /// The scan completed, and its proofs show the local tree holds more leaves than the chain.
+    /// The pass committed as a completed one does, except that it neither checkpointed the tree
+    /// nor advanced a watermark. `error` is the
+    /// [`PlatformWalletError::ShieldedTreeInconsistent`] to report.
+    TreeInconsistent {
+        result: MultiSyncNotesResult,
+        error: PlatformWalletError,
+    },
 }
 
 impl NoteSyncOutcome {
@@ -305,8 +313,7 @@ const APPEND_SLICE: usize = 256;
 /// # Cancellation
 ///
 /// Observe cancellation before scanning, while waiting for the initial read or an append lock,
-/// and between batches. A stop is a clean early stop unless the prefix proves the local tree
-/// inconsistent. Once the stream ends, finish the commit even if cancelled, subject to the
+/// and between batches. Once the stream ends, finish the commit even if cancelled, subject to the
 /// snapshot check.
 ///
 /// # A gap between ranges
@@ -314,6 +321,12 @@ const APPEND_SLICE: usize = 256;
 /// Concurrently fetched ranges can be proved at different heights. Stop at a gap as for
 /// cancellation: publish no partial results. A later range might already spend an earlier
 /// receipt. Rewalk from the last completed watermark.
+///
+/// # An inconsistent tree
+///
+/// The chain's proofs may show that the local tree holds more leaves than the chain. A completed
+/// scan then returns [`NoteSyncOutcome::TreeInconsistent`]. One cut short by a stop or a gap
+/// returns the error alone, and only while the store is free and the snapshot still current.
 pub(super) async fn sync_notes_across<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
@@ -657,14 +670,19 @@ where
         return Ok(superseded(leaves_committed));
     }
 
-    check_tree_size(
+    // Notes and spends sit at positions the chain proves, so they are saved whatever the local
+    // tree holds. A note the inconsistent tree misplaces cannot be spent before a resync: a spend
+    // takes a witness only when its root is an anchor Platform recorded.
+    let inconsistent = check_tree_size(
         leaves_committed,
         tree_height,
         chain_leaf_count,
         response_height,
-    )?;
-
-    checkpoint_tree_at(&mut *store, leaves_committed)?;
+    )
+    .err();
+    if inconsistent.is_none() {
+        checkpoint_tree_at(&mut *store, leaves_committed)?;
+    }
 
     if let (Some(height), false) = (highest_batch_height, scanned_actions.is_empty()) {
         store
@@ -778,7 +796,7 @@ where
     );
 
     let new_index = scanned_to;
-    for (id, _) in subwallets {
+    for (id, _) in subwallets.iter().filter(|_| inconsistent.is_none()) {
         let advanced = watermarks.get(id).copied().unwrap_or(0).max(new_index);
         store
             .set_last_synced_note_index(*id, advanced)
@@ -793,14 +811,18 @@ where
     );
 
     let scanned_volume = (aligned_start + total_notes_scanned).saturating_sub(already_have);
-    Ok(NoteSyncOutcome::Completed(MultiSyncNotesResult {
+    let result = MultiSyncNotesResult {
         per_subwallet_new_notes,
         per_subwallet_newly_spent: newly_spent_per_subwallet,
         total_scanned: scanned_volume,
         changeset,
         covered_height,
         received_memos,
-    }))
+    };
+    Ok(match inconsistent {
+        None => NoteSyncOutcome::Completed(result),
+        Some(error) => NoteSyncOutcome::TreeInconsistent { result, error },
+    })
 }
 
 /// Compare the local count with the stream's highest proved count only

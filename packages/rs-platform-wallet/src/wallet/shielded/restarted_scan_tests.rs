@@ -6,7 +6,8 @@ use crate::manager::shielded_sync::{ShieldedSyncPassSummary, WalletShieldedOutco
 use crate::test_support::prelude::*;
 use std::collections::HashSet;
 
-use dash_sdk::Sdk;
+use dash_sdk::{platform::shielded::try_decrypt_note, Sdk};
+use drive_proof_verifier::types::ShieldedEncryptedNote;
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -284,6 +285,53 @@ async fn should_keep_a_spent_note_spent_through_a_restarted_scan() {
     let store = coordinator.store().read().await;
     assert!(store.is_note_spent(sub, &spent).unwrap());
     assert_eq!(store.get_unspent_notes(sub).unwrap().len(), 1);
+}
+
+/// A pass from the scan position starts past the spend, so only a scan from the first note reads it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_mark_a_note_spent_again_on_a_restarted_scan_after_its_spend_was_lost() {
+    let keys = viewing_keys();
+    let sub = SubwalletId::new(WALLET, 0);
+    let receipt = note_to(keys.default_address, EARLY_VALUE);
+    let (note, _) = try_decrypt_note(&keys.prepared_ivk, &receipt).unwrap();
+    let nullifier = note.nullifier(&keys.full_viewing_key).to_bytes();
+    let spend = ShieldedEncryptedNote {
+        nullifier: nullifier.to_vec(),
+        ..opaque_note(1)
+    };
+    let (sdk, _) = chunked_pool(&[vec![receipt, spend], vec![opaque_note(2)]]).await;
+    let (coordinator, host) = coordinator_over(sdk, &keys).await;
+    coordinator.sync(true, &CancellationToken::new()).await;
+    let mut lost = host.start_state();
+    for note in &mut lost.per_subwallet.get_mut(&sub).unwrap().notes {
+        assert!(std::mem::take(&mut note.is_spent));
+    }
+    coordinator.unregister_wallet(WALLET).await;
+    let host = Arc::new(RecordingPersistence::default());
+    coordinator
+        .register_wallet(
+            WALLET,
+            [(0, keys.clone())].into_iter().collect(),
+            WalletPersister::new(WALLET, host.clone()),
+        )
+        .await
+        .unwrap();
+    coordinator.restore_for_wallet(WALLET, &lost).await.unwrap();
+    coordinator.sync(true, &CancellationToken::new()).await;
+    let is_spent = || async {
+        let store = coordinator.store().read().await;
+        store.is_note_spent(sub, &nullifier).unwrap()
+    };
+    assert!(!is_spent().await);
+
+    coordinator.restart_scan().await.unwrap();
+    let summary = coordinator.sync(true, &CancellationToken::new()).await;
+
+    assert_eq!(summary.success_count(), 1, "{summary:?}");
+    assert!(is_spent().await);
+    let notes = &host.start_state().per_subwallet[&sub].notes;
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].is_spent, "the host gets the spent flag back");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

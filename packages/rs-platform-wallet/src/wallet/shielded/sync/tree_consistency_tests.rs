@@ -108,10 +108,9 @@ async fn sdk_with_notes(notes: Vec<ShieldedEncryptedNote>) -> Arc<Sdk> {
     Arc::new(sdk)
 }
 
-/// The recovery a host runs on the typed error: a resync builds the tree the chain has, and the
-/// host's row of a note spent on chain gets back the spent flag it lost.
+/// The recovery a host runs on the typed error: a resync builds the tree the chain has.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn should_repair_an_inconsistent_tree_and_a_lost_spend_with_a_resync() {
+async fn should_repair_an_inconsistent_tree_with_a_resync() {
     let keys = OrchardKeySet::from_seed(&[42; 32], Network::Testnet, 0).unwrap();
     let (spent, spent_wire) = owned_note(&keys, 0);
     // The second action spends the first note and pays its change.
@@ -176,13 +175,6 @@ async fn should_repair_an_inconsistent_tree_and_a_lost_spend_with_a_resync() {
             "the damaged tree must be reported, got {result:?}"
         );
     }
-
-    assert!(!coordinator
-        .store()
-        .read()
-        .await
-        .is_note_spent(id, &spent.nullifier)
-        .unwrap());
 
     manager.resync_wallet(&wallet_id).await.unwrap();
     manager
@@ -448,4 +440,88 @@ async fn should_not_report_the_failed_pass_of_other_wallets_to_an_unregistered_w
     unregister.await.unwrap();
 
     assert!(matches!(result, Ok(None)), "got {result:?}");
+}
+
+/// Note positions and spends come from the chain's proofs, so an inconsistent tree holds back only
+/// the checkpoint and the scan position.
+#[tokio::test]
+async fn should_save_the_notes_and_spends_of_a_pass_that_finds_the_tree_inconsistent() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.sqlite");
+    let keys = OrchardKeySet::from_seed(&[42; 32], Network::Testnet, 0).unwrap();
+    let id = SubwalletId::new([42; 32], 0);
+    let (first, first_wire) = owned_note(&keys, 0);
+    let (second, second_wire) = owned_note(&keys, 1);
+    // Received past the scan position, by the action that spends `first`.
+    let (third, third_wire) = owned_note_spending(&keys, 2, first.nullifier);
+    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    for note in [&first, &second] {
+        store.append_commitment(&note.cmx, true).unwrap();
+    }
+    store.checkpoint_tree(2).unwrap();
+    for note in [&third, &third] {
+        store.append_commitment(&note.cmx, true).unwrap();
+    }
+    store.save_note(id, &first).unwrap();
+    store.set_tree_sync_height(0).unwrap();
+    store.set_last_synced_note_index(id, 2).unwrap();
+    let host = Arc::new(RecordingPersistence::default());
+    host.store(
+        id.wallet_id,
+        PlatformWalletChangeSet {
+            shielded: Some(ShieldedChangeSet {
+                notes_saved: BTreeMap::from([(id, vec![first.clone()])]),
+                synced_indices: BTreeMap::from([(id, 2)]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let coordinator = NetworkShieldedCoordinator::new(
+        sdk_with_notes(vec![first_wire, second_wire, third_wire]).await,
+        Network::Testnet,
+        path,
+        store,
+    );
+    coordinator
+        .register_wallet(
+            id.wallet_id,
+            BTreeMap::from([(0, keys.viewing_keys())]),
+            WalletPersister::new(id.wallet_id, host.clone()),
+        )
+        .await
+        .unwrap();
+
+    let summary = coordinator.sync(true, &CancellationToken::new()).await;
+
+    assert!(
+        matches!(
+            summary.wallet_results.get(&id.wallet_id),
+            Some(WalletShieldedOutcome::TreeInconsistent {
+                local_leaf_count: 4,
+                chain_leaf_count: 3,
+            })
+        ),
+        "got {:?}",
+        summary.wallet_results
+    );
+    let store = coordinator.store().read().await;
+    assert!(store.is_note_spent(id, &first.nullifier).unwrap());
+    let received = store.get_note(id, &third.nullifier).unwrap();
+    assert!(received.is_some_and(|note| !note.is_spent));
+    assert_eq!(store.last_synced_note_index(id).unwrap(), 2);
+    assert!(
+        store.witness_at_depth(third.position, 0).unwrap().is_none(),
+        "the inconsistent tree is not checkpointed"
+    );
+    let host_state = &host.start_state().per_subwallet[&id];
+    assert_eq!(host_state.last_synced_index, 2);
+    let host_spent: BTreeMap<_, _> = host_state
+        .notes
+        .iter()
+        .map(|note| (note.cmx, note.is_spent))
+        .collect();
+    assert_eq!(host_spent.get(&first.cmx), Some(&true));
+    assert_eq!(host_spent.get(&third.cmx), Some(&false));
 }

@@ -204,6 +204,8 @@ fn should_refuse_a_note_past_the_latest_checkpoint_as_witness_unavailable() {
                 message.contains("after the next shielded sync"),
                 "{message}"
             );
+            // No sync checkpoints a tree it finds inconsistent.
+            assert!(message.contains("resync the wallet"), "{message}");
         }
         Err(other) => panic!("expected ShieldedMerkleWitnessUnavailable, got {other:?}"),
         Ok(_) => panic!("expected ShieldedMerkleWitnessUnavailable, got Ok"),
