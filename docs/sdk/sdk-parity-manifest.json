@@ -93,6 +93,10 @@
     "platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
     "platform_address_wallet_preflight_withdrawal_with_p2pqkh": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
     "platform_address_wallet_preflight_withdrawal_amount_with_p2pqkh": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
+    "platform_address_wallet_transfer_typed_within_fee_limit_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/fee_limit.rs",
+    "platform_address_wallet_preflight_transfer_with_p2pqkh": "packages/rs-platform-wallet-ffi/src/platform_addresses/fee_limit.rs",
+    "platform_address_wallet_withdraw_to_address_within_fee_limit_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/fee_limit.rs",
+    "platform_address_wallet_withdraw_amount_to_address_within_fee_limit_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/fee_limit.rs",
     "platform_wallet_batch_list_pending": "packages/rs-platform-wallet-ffi/src/batch.rs",
     "platform_wallet_batch_resolve_pending": "packages/rs-platform-wallet-ffi/src/batch.rs",
     "platform_wallet_batch_retry_pending": "packages/rs-platform-wallet-ffi/src/batch.rs",
@@ -5613,7 +5617,11 @@
         "platform_address_wallet_withdraw_to_address_with_mnemonic_resolver",
         "platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver",
         "platform_address_wallet_preflight_withdrawal_with_p2pqkh",
-        "platform_address_wallet_preflight_withdrawal_amount_with_p2pqkh"
+        "platform_address_wallet_preflight_withdrawal_amount_with_p2pqkh",
+        "platform_address_wallet_transfer_typed_within_fee_limit_with_mnemonic_resolver",
+        "platform_address_wallet_preflight_transfer_with_p2pqkh",
+        "platform_address_wallet_withdraw_to_address_within_fee_limit_with_mnemonic_resolver",
+        "platform_address_wallet_withdraw_amount_to_address_within_fee_limit_with_mnemonic_resolver"
       ],
       "required_persistence_capabilities": [
         "atomic_changesets"
@@ -5654,6 +5662,14 @@
           "kind": "unit",
           "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/P2pqkhAddressWalletTests.swift",
           "id": "testShouldCopyAPreflightAndKeepAnUnknownLimitApartFromZero",
+          "command": "swift test --package-path packages/swift-sdk --filter P2pqkhAddressWalletTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/P2pqkhAddressWalletTests.swift",
+          "id": "testShouldCopyATransferPreflightAndKeepAnUnknownMaximumApartFromZero",
           "command": "swift test --package-path packages/swift-sdk --filter P2pqkhAddressWalletTests",
           "covers_restart": false
         },

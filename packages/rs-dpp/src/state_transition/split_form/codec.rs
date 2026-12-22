@@ -264,6 +264,34 @@ pub fn slot_message(signed_part: &[u8], slot_index: usize) -> Result<Vec<u8>, Pr
     Ok(message)
 }
 
+/// Scratch space for verifying multiple slots of one immutable signed part.
+pub struct SlotMessageBuffer {
+    bytes: Vec<u8>,
+    prefix_len: usize,
+}
+
+impl SlotMessageBuffer {
+    /// Copy the signed part once and reserve space for any slot index.
+    pub fn new(signed_part: &[u8]) -> Self {
+        let mut bytes = Vec::with_capacity(
+            signed_part
+                .len()
+                .saturating_add(encoded_length_size(usize::MAX)),
+        );
+        bytes.extend_from_slice(signed_part);
+        Self {
+            bytes,
+            prefix_len: signed_part.len(),
+        }
+    }
+
+    pub(super) fn for_slot(&mut self, index: usize) -> Result<&[u8], ProtocolError> {
+        self.bytes.truncate(self.prefix_len);
+        put_varint(&mut self.bytes, index as u64)?;
+        Ok(&self.bytes)
+    }
+}
+
 /// Shared prefix of each [slot_message], available before signing. An identity signer
 /// must set the signing key ID first. A shielded transition must already carry its
 /// proofs, since their hashes are part of the declarations. Address inputs require

@@ -19,6 +19,10 @@ pub struct EmergencySwitchPauseTier {
 
 #[derive(Clone, Debug, Default)]
 pub struct SystemLimits {
+    /// Most TRANSFER keys a withdrawal without an output script may choose from.
+    /// Generation 1 of `fetch_withdrawal_destination_key` reads one more to detect overflow.
+    /// Earlier versions use a fixed window and leave this unset.
+    pub max_transfer_keys_read_for_withdrawal: Option<u16>,
     /// Maximum retained revisions removed by one erase, read by
     /// `erase_document_for_contract_operations` 0; absent before lifecycle activation.
     pub max_document_revisions_erased_per_transition: Option<u16>,

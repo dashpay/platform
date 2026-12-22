@@ -783,7 +783,10 @@ fn should_sign_minimal_or_explicit_script_bounds_and_refuse_repeated_keys() {
         let st = spending(&inputs);
         let result = st.sign_address_inputs_split(&inputs, &TEST_PLATFORM_V8);
         let Some(checks) = expected else {
-            assert!(result.is_err());
+            assert!(matches!(
+                result,
+                Err(ProtocolError::PlatformSerializationError(_))
+            ));
             continue;
         };
         let signed = result.unwrap();

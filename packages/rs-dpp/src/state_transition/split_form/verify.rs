@@ -10,7 +10,7 @@
 //! as it does in the legacy form. Shielded bundle slots are verified with their bundles.
 
 use super::address::AddressSlot;
-use super::slot_message;
+use super::{slot_message, SlotMessageBuffer};
 use crate::address_funds::{
     AddressKeySet, AddressKeySetKey, AddressPublicKey, AddressWitness, P2pqkhWitnessForm,
     P2pqshKeyWitness, PlatformAddress, P2PQSH_HASH_SIZE,
@@ -139,13 +139,27 @@ pub fn verify_proof_of_possession_entry(
     key_data: &[u8],
     entry: &[u8],
 ) -> Result<(), ProtocolError> {
-    let message = slot_message(signed_part, slot_index)?;
-    if !key_type.is_unique_key_type() {
-        return Err(refused(format!(
-            "a {key_type} key is added without a proof of possession"
-        )));
+    SlotMessageBuffer::new(signed_part)
+        .verify_proof_of_possession_entry(slot_index, key_type, key_data, entry)
+}
+
+impl SlotMessageBuffer {
+    /// Like [`verify_proof_of_possession_entry`], reusing the same signed prefix for each entry.
+    pub fn verify_proof_of_possession_entry(
+        &mut self,
+        slot_index: usize,
+        key_type: KeyType,
+        key_data: &[u8],
+        entry: &[u8],
+    ) -> Result<(), ProtocolError> {
+        let message = self.for_slot(slot_index)?;
+        if !key_type.is_unique_key_type() {
+            return Err(refused(format!(
+                "a {key_type} key is added without a proof of possession"
+            )));
+        }
+        verify_with_full_key(message, key_type, key_data, entry)
     }
-    verify_with_full_key(&message, key_type, key_data, entry)
 }
 
 /// Verifies the entry of an asset lock key slot (kind `1`): a 65-byte compact secp256k1
@@ -213,99 +227,123 @@ pub fn verify_address_entry(
     stored_public_key: Option<&AddressPublicKey>,
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
-    let message = slot_message(signed_part, slot_index)?;
-    match (slot, address, witness) {
-        (AddressSlot::P2pkh, PlatformAddress::P2pkh(hash), AddressWitness::P2pkh { signature }) => {
-            verify_secp256k1(
-                &hash_double(&message),
+    SlotMessageBuffer::new(signed_part).verify_address_entry(
+        slot_index,
+        address,
+        slot,
+        witness,
+        stored_public_key,
+        platform_version,
+    )
+}
+
+impl SlotMessageBuffer {
+    /// Like [`verify_address_entry`], reusing the same signed prefix for each entry.
+    pub fn verify_address_entry(
+        &mut self,
+        slot_index: usize,
+        address: &PlatformAddress,
+        slot: &AddressSlot,
+        witness: &AddressWitness,
+        stored_public_key: Option<&AddressPublicKey>,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), ProtocolError> {
+        let message = self.for_slot(slot_index)?;
+        match (slot, address, witness) {
+            (
+                AddressSlot::P2pkh,
+                PlatformAddress::P2pkh(hash),
+                AddressWitness::P2pkh { signature },
+            ) => verify_secp256k1(
+                &hash_double(message),
                 signature.as_slice(),
                 Secp256k1Signer::PublicKeyHash(hash),
             )
-            .map_err(|e| address_refused(format!("P2PKH signature does not verify: {e}")))
-        }
-        (
-            AddressSlot::P2sh { checks },
-            PlatformAddress::P2sh(script_hash),
-            AddressWitness::P2sh {
-                signatures,
-                redeem_script,
-            },
-        ) => verify_p2sh(&message, script_hash, *checks, signatures, redeem_script),
-        (
-            AddressSlot::P2pqkh {
-                key_type,
-                public_key_to_store: None,
-            },
-            PlatformAddress::P2pqkh(address_hash),
-            AddressWitness::P2pqkh {
-                key_type: witness_key_type,
+            .map_err(|e| address_refused(format!("P2PKH signature does not verify: {e}"))),
+            (
+                AddressSlot::P2sh { checks },
+                PlatformAddress::P2sh(script_hash),
+                AddressWitness::P2sh {
+                    signatures,
+                    redeem_script,
+                },
+            ) => verify_p2sh(message, script_hash, *checks, signatures, redeem_script),
+            (
+                AddressSlot::P2pqkh {
+                    key_type,
+                    public_key_to_store: None,
+                },
+                PlatformAddress::P2pqkh(address_hash),
+                AddressWitness::P2pqkh {
+                    key_type: witness_key_type,
+                    public_key,
+                    signature,
+                    store_public_key: false,
+                },
+            ) if witness_key_type == key_type => verify_p2pqkh_key(
+                message,
+                address_hash,
+                *key_type,
                 public_key,
                 signature,
-                store_public_key: false,
-            },
-        ) if witness_key_type == key_type => verify_p2pqkh_key(
-            &message,
-            address_hash,
-            *key_type,
-            public_key,
-            signature,
-            P2pqkhWitnessForm::CarriesPublicKey,
-        ),
-        (
-            AddressSlot::P2pqkh {
-                key_type,
-                public_key_to_store: Some(declared_key),
-            },
-            PlatformAddress::P2pqkh(address_hash),
-            AddressWitness::P2pqkh {
-                key_type: witness_key_type,
-                public_key,
+                P2pqkhWitnessForm::CarriesPublicKey,
+            ),
+            (
+                AddressSlot::P2pqkh {
+                    key_type,
+                    public_key_to_store: Some(declared_key),
+                },
+                PlatformAddress::P2pqkh(address_hash),
+                AddressWitness::P2pqkh {
+                    key_type: witness_key_type,
+                    public_key,
+                    signature,
+                    store_public_key: true,
+                },
+            ) if witness_key_type == key_type && public_key == declared_key => verify_p2pqkh_key(
+                message,
+                address_hash,
+                *key_type,
+                declared_key,
                 signature,
-                store_public_key: true,
-            },
-        ) if witness_key_type == key_type && public_key == declared_key => verify_p2pqkh_key(
-            &message,
-            address_hash,
-            *key_type,
-            declared_key,
-            signature,
-            P2pqkhWitnessForm::CarriesPublicKeyToStore,
-        ),
-        (
-            AddressSlot::P2pqkhStoredKey { key_type },
-            PlatformAddress::P2pqkh(_),
-            AddressWitness::P2pqkhStoredKey {
-                key_type: witness_key_type,
-                signature,
-            },
-        ) if witness_key_type == key_type => {
-            verify_p2pqkh_stored_key(&message, *key_type, stored_public_key, signature)
-        }
-        (
-            AddressSlot::P2pqsh {
-                threshold,
+                P2pqkhWitnessForm::CarriesPublicKeyToStore,
+            ),
+            (
+                AddressSlot::P2pqkhStoredKey { key_type },
+                PlatformAddress::P2pqkh(_),
+                AddressWitness::P2pqkhStoredKey {
+                    key_type: witness_key_type,
+                    signature,
+                },
+            ) if witness_key_type == key_type => {
+                verify_p2pqkh_stored_key(message, *key_type, stored_public_key, signature)
+            }
+            (
+                AddressSlot::P2pqsh {
+                    threshold,
+                    key_types,
+                    signer_counts,
+                },
+                PlatformAddress::P2pqsh(address_hash),
+                AddressWitness::P2pqsh {
+                    threshold: witness_threshold,
+                    keys,
+                },
+            ) if witness_threshold == threshold => verify_p2pqsh(
+                message,
+                address_hash,
+                *threshold,
                 key_types,
                 signer_counts,
-            },
-            PlatformAddress::P2pqsh(address_hash),
-            AddressWitness::P2pqsh {
-                threshold: witness_threshold,
                 keys,
-            },
-        ) if witness_threshold == threshold => verify_p2pqsh(
-            &message,
-            address_hash,
-            *threshold,
-            key_types,
-            signer_counts,
-            keys,
-            platform_version,
-        ),
-        _ => Err(address_refused(format!(
-            "the {} witness does not match the declaration of its slot or the {} address",
-            witness.kind_name(),
-            address.type_name()
-        ))),
+                platform_version,
+            ),
+            _ => Err(address_refused(format!(
+                "the {} witness does not match the declaration of its slot or the {} address",
+                witness.kind_name(),
+                address.type_name()
+            ))),
+        }
     }
 }
 

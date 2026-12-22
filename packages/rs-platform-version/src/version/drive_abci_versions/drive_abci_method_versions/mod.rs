@@ -73,6 +73,8 @@ pub struct DriveAbciMasternodeIdentitiesUpdatesMethodVersions {
     pub update_operator_identity: FeatureVersion,
     pub update_owner_withdrawal_address: FeatureVersion,
     pub update_voter_identity: FeatureVersion,
+    /// Reconciles masternode TRANSFER keys with the payout reported by Core from protocol version 16.
+    pub reconcile_payout_keys: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
