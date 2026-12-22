@@ -843,15 +843,17 @@ let outcome = try await wallet.submitAppTransition(signed.signedBytes, mayHaveBe
 
 `reviewAppTransition` signs and sends nothing. It throws `AppTransitionError`
 for a transition the wallet cannot sign as given. When `summary.complete` is
-`false`, render its `details` before approval. `signAppTransition` runs the same
-checks and signs with the reviewed key or throws `.keyChanged`. Other bytes than
-the reviewed ones throw `.invalid`.
+`false`, render its `details` before approval, and for a `.batch` the `details`
+of each row: a change can be described only there. `signAppTransition` runs the
+same checks and signs with the reviewed key or throws `.keyChanged`. Other bytes
+than the reviewed ones throw `.invalid`.
 
 `submitAppTransition` sends exactly those bytes. Pass `mayHaveBeenSent: true`
 unless it is known to be their first submission. `.pending` means a copy may
 have landed: submit the same bytes again later, and never sign the transition a
 second time. Once a copy may have reached a node, every other outcome rests on a
-proof: that these exact bytes executed, or that a block holds them with an error.
+proof: that the transition executed, or that a block holds these exact bytes with
+an error.
 
 ## BIP-39 passphrase
 

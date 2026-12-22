@@ -155,8 +155,8 @@ pub enum AppTransitionError {
 
 /// How one submission of a signed app transition ended.
 ///
-/// Once a copy may have reached a node, every outcome but `Pending` rests on a proof: that these
-/// exact bytes executed, or that a block holds them with an error. `Stale`,
+/// Once a copy may have reached a node, every outcome but `Pending` rests on a proof: that the
+/// transition executed, or that a block holds these exact bytes with an error. `Stale`,
 /// `InsufficientCredits` and `Rejected` are also reported when every node the first submission
 /// reached refused it outright.
 #[derive(Debug, Clone, PartialEq, Eq)]
