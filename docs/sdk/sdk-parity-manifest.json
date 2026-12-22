@@ -5051,7 +5051,7 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "Load Identity reads the voting, owner and payout keys as hex or WIF through Rust (KeyValidation.privateKeyBytes(fromText:)), stops the load on a refused key, and stores each into an empty Keychain slot only (KeychainManager.storeSpecialKeyIfAbsent, unit-tested), asking before a conflicting key replaces the stored one (loadIdentity.replaceKey.*). No gate recorded here loads a registered masternode with its real voting key. The key is written once at load time; there is no flow to resume."
+          "reason": "Load Identity reads the voting, owner and payout keys as hex or WIF through Rust (KeyValidation.privateKeyBytes(fromText:)), stops the load on a refused key, and stores each into an empty Keychain slot only (KeychainManager.storeSpecialKeyIfAbsent, unit-tested), asking before a conflicting key replaces the stored one (loadIdentity.replaceKey.*). For a masternode or evonode the row and the voting key are stored by the SDK call KeychainManager.storeLoadedIdentity (port of the Kotlin SDK's MasternodeVotingKeyStore.storeLoadedIdentity: Rust's rules decide from the load's check whether the key is stored, the key goes into an empty slot only, the check and the masternode's other rows' records are written as Rust says, and a row stored for another network is refused; unit-tested in KeychainManagerStoreLoadedIdentityTests), which Load Identity calls, so a host that writes no rows of its own stores the same. No gate recorded here loads a registered masternode with its real voting key. The key is written once at load time; there is no flow to resume."
         },
         "kotlin": {
           "sdk": "partial",
@@ -5067,6 +5067,14 @@
           "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/KeychainManagerStoreSpecialKeyIfAbsentTests.swift",
           "id": "testAStoredKeyIsNeverReplaced",
           "command": "swift test --package-path packages/swift-sdk --filter KeychainManagerStoreSpecialKeyIfAbsentTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/KeychainManagerStoreLoadedIdentityTests.swift",
+          "id": "testShouldStoreANewRowAndItsKeyIntoAnEmptySlot",
+          "command": "swift test --package-path packages/swift-sdk --filter KeychainManagerStoreLoadedIdentityTests",
           "covers_restart": false
         },
         {
