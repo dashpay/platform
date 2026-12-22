@@ -508,7 +508,8 @@ impl WasmSdk {
         apply_action_fee_agreement_option(&options, &mut settings)?;
         apply_signer_identity_option(&options, &mut settings)?;
         // A grantee's replace of a document still at the initial revision would be put as a
-        // create its owner signs: rs-sdk refuses it, as an invalid argument
+        // create, which only its owner signs. The put refuses it too, but only once the contract
+        // is fetched: rs-sdk says here which revision to correct, as an invalid argument
         ensure_a_replace_keeps_its_signer(
             &document,
             settings

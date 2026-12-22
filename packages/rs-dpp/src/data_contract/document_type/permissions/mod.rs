@@ -31,6 +31,8 @@
 //! `$actorId` ([`ACTOR_ID`]), the identity that signs the transition.
 
 use crate::data_contract::document_type::property_constraints::PropertyConstraint;
+use crate::data_contract::document_type::v0::DocumentTypeV0;
+use crate::data_contract::document_type::v1::DocumentTypeV1;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::{DocumentType, DocumentTypeMutRef, DocumentTypeRef};
 use std::collections::{BTreeMap, BTreeSet};
@@ -272,6 +274,20 @@ pub trait DocumentTypePermissionsGetters {
     /// The type's `permissions`, `None` for a type that declares none, whose access follows
     /// the shortcut keywords.
     fn permissions(&self) -> Option<&DocumentPermissions>;
+}
+
+/// Only a [`DocumentTypeV2`] declares permissions.
+impl DocumentTypePermissionsGetters for DocumentTypeV0 {
+    fn permissions(&self) -> Option<&DocumentPermissions> {
+        None
+    }
+}
+
+/// Only a [`DocumentTypeV2`] declares permissions.
+impl DocumentTypePermissionsGetters for DocumentTypeV1 {
+    fn permissions(&self) -> Option<&DocumentPermissions> {
+        None
+    }
 }
 
 impl DocumentTypePermissionsGetters for DocumentTypeV2 {
