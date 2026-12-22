@@ -76,25 +76,13 @@ impl PlatformWallet {
         }
         self.ensure_seed_of_this_wallet(seed)?;
         let network = self.sdk().network;
-        let mut accounts: std::collections::BTreeSet<u32> = accounts.iter().copied().collect();
-        accounts.extend(self.discovered_tip_accounts().await?);
         let start = self
             .persister()
             .load()
             .map_err(PlatformWalletError::from_load_failure)?;
-        accounts.extend(
-            start
-                .shielded
-                .viewing_keys
-                .keys()
-                .filter(|id| {
-                    id.wallet_id == self.wallet_id()
-                        && super::super::shielded::is_shielded_identity_account(id.account_index)
-                })
-                .map(|id| id.account_index),
-        );
-        // A Clear wipes those rows; the coordinator's store keeps their account numbers through it.
-        accounts.extend(coordinator.kept_identity_accounts(self.wallet_id()).await);
+        let accounts = self
+            .shielded_bind_accounts(accounts, &start, coordinator)
+            .await?;
         let mut account_views: std::collections::BTreeMap<u32, AccountViewingKeys> =
             std::collections::BTreeMap::new();
         for &account in &accounts {
@@ -182,21 +170,9 @@ impl PlatformWallet {
             .persister()
             .load()
             .map_err(PlatformWalletError::from_load_failure)?;
-        let mut accounts: std::collections::BTreeSet<u32> = accounts.iter().copied().collect();
-        accounts.extend(self.discovered_tip_accounts().await?);
-        accounts.extend(
-            start
-                .shielded
-                .viewing_keys
-                .keys()
-                .filter(|id| {
-                    id.wallet_id == self.wallet_id()
-                        && super::super::shielded::is_shielded_identity_account(id.account_index)
-                })
-                .map(|id| id.account_index),
-        );
-        // A Clear wipes those rows; the coordinator's store keeps their account numbers through it.
-        accounts.extend(coordinator.kept_identity_accounts(self.wallet_id()).await);
+        let accounts = self
+            .shielded_bind_accounts(accounts, &start, coordinator)
+            .await?;
         let mut account_views: std::collections::BTreeMap<u32, AccountViewingKeys> =
             std::collections::BTreeMap::new();
         for &account in &accounts {
@@ -503,6 +479,32 @@ impl PlatformWallet {
             ));
         }
         Ok(())
+    }
+
+    /// The accounts a bind scans, the same for a seed-backed and a persisted bind: the requested
+    /// ones, the discovered tip accounts, this wallet's identity accounts in `start`, and those the
+    /// coordinator's store kept through a Clear that wiped their rows.
+    async fn shielded_bind_accounts(
+        &self,
+        requested: &[u32],
+        start: &ClientStartState,
+        coordinator: &NetworkShieldedCoordinator,
+    ) -> WalletResult<BTreeSet<u32>> {
+        let mut accounts: BTreeSet<u32> = requested.iter().copied().collect();
+        accounts.extend(self.discovered_tip_accounts().await?);
+        accounts.extend(
+            start
+                .shielded
+                .viewing_keys
+                .keys()
+                .filter(|id| {
+                    id.wallet_id == self.wallet_id()
+                        && super::super::shielded::is_shielded_identity_account(id.account_index)
+                })
+                .map(|id| id.account_index),
+        );
+        accounts.extend(coordinator.kept_identity_accounts(self.wallet_id()).await);
+        Ok(accounts)
     }
 
     pub(crate) fn ensure_shielded_bound_on(
