@@ -19,7 +19,8 @@
   emergency switch went off, and keeps the ones appended before.
   `UnverifiedKeyExchange::verify` and `verify_fetched` take the cut-off as a
   new last argument, a `KeyExchangeSigningCutOff`, which
-  `Sdk::fetch_key_exchange_signing_cut_off` reads with a proof. New:
+  `Sdk::fetch_key_exchange_signing_cut_off` reads with a proof and answers from
+  the latest block the SDK has read the switches at, so it never goes back. New:
   `KeyExchangeError::SignedAfterCutOff` (final),
   `KeyExchangeCheck::SigningCutOffNotYetProvable` (read the cut-off again) and
   `UnverifiedKeyExchange::check_signing_cut_off`, what the cut-off alone

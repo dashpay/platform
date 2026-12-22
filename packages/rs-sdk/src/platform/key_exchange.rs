@@ -1811,6 +1811,11 @@ impl Sdk {
     /// ([`KeyExchangeSigningCutOff::decides_up_to_height`]). A failed read is an error, to
     /// read again later: it refuses no entry.
     ///
+    /// The answer never goes back: it is of the latest block this SDK, or a clone of it, has
+    /// read the switches at, this read included. So a read served from an older block cannot
+    /// undo a switch this SDK has already seen off, and a writer that read its buckets with
+    /// this SDK signs on evidence at least as new as its reader's.
+    ///
     /// Below protocol version 16 the call is refused with [`Error::ProtocolVersionNotActive`]
     /// before anything is read: the SDK may first ask the network which version it runs.
     pub async fn fetch_key_exchange_signing_cut_off(
@@ -1821,7 +1826,7 @@ impl Sdk {
             None,
         )
         .await?;
-        let snapshot = self.emergency_switch_snapshot().await?;
+        let snapshot = self.latest_emergency_switch_snapshot().await?;
         Ok(KeyExchangeSigningCutOff::from_snapshot(&snapshot))
     }
 
@@ -3097,6 +3102,40 @@ mod tests {
                 .expect("the switches are read");
             assert_eq!(cut_off.off_since_ms(), off_since_ms);
             assert_eq!(cut_off.proved_at_height(), APPENDED_AT_HEIGHT + 3);
+        }
+
+        // A later read served from an older block, where the switch was not off yet, does not
+        // undo what this SDK has seen: the cut-off stays off, at the later block.
+        let mut sdk: Sdk = crate::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .expect("a mock sdk");
+        let off: EmergencySwitchStatuses = EmergencySwitchStatuses(
+            [(EmergencySwitch::KeyTypeEcdsaP384, off_since(APPENDED_AT))].into(),
+        );
+        for (height, statuses, expected) in [
+            (APPENDED_AT_HEIGHT, Some(off), Some(APPENDED_AT)),
+            (APPENDED_AT_HEIGHT - 1, None, Some(APPENDED_AT)),
+        ] {
+            sdk.mock()
+                .set_response_protocol_version(PlatformVersion::latest().protocol_version)
+                .set_response_height(height)
+                .set_response_time_ms(APPENDED_AT);
+            sdk.mock()
+                .remove_fetch_expectation::<EmergencySwitchStatuses, _>(
+                    EmergencySwitchStatusesQuery,
+                )
+                .await;
+            sdk.mock()
+                .expect_fetch(EmergencySwitchStatusesQuery, statuses)
+                .await
+                .expect("the expectation is set");
+            let cut_off = sdk
+                .fetch_key_exchange_signing_cut_off()
+                .await
+                .expect("the switches are read");
+            assert_eq!(cut_off.off_since_ms(), expected, "read at {height}");
+            assert_eq!(cut_off.proved_at_height(), APPENDED_AT_HEIGHT);
         }
 
         // Below protocol version 16 nothing is read

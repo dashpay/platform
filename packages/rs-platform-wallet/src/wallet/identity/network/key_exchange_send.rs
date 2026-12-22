@@ -342,6 +342,11 @@ fn refuse_stale_proof(
 /// The signing cut-off as `source` proves it now, refused when ECDSA P-384 is off
 /// ([`PlatformWalletError::KeyExchangeSigningTurnedOff`], final). A failed read is the error,
 /// marked as made before anything was dispatched.
+///
+/// The SDK's read never goes back (`Sdk::fetch_key_exchange_signing_cut_off`): it answers from
+/// the latest block it has read the switches at. The send's own reading of its buckets, which
+/// comes before this and reads the cut-off through the same SDK, is therefore never newer than
+/// what this gives, and a switch that reading saw off is off here.
 #[cfg(feature = "shielded")]
 async fn read_signing_cut_off(
     source: &dyn KeyExchangeWriteSource,
