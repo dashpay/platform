@@ -943,10 +943,14 @@ pub unsafe extern "C" fn platform_wallet_manager_is_own_shielded_address(
 /// you want to avoid concurrent passes. Returns an error if the
 /// wallet doesn't exist or the sync itself fails. Wallets with no
 /// bound shielded sub-wallet succeed silently with no observable
-/// state change, and so does a pass whose scan a concurrent
-/// [`platform_wallet_manager_shielded_sync_stop`] cut short: it
-/// published nothing, and the next pass re-walks from the last
-/// completed watermark.
+/// state change, and so does a pass whose scan was cut short, by a
+/// concurrent [`platform_wallet_manager_shielded_sync_stop`] or at a
+/// gap between two fetched ranges: it published nothing, and the next
+/// pass re-walks from the last completed watermark.
+///
+/// Returns `ErrorShieldedTreeInconsistent` (67) when the pass, cut
+/// short or not, read proof that the local commitment tree holds more
+/// leaves than the chain.
 ///
 /// # Safety
 /// - `wallet_id_bytes` must point at 32 readable bytes.

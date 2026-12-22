@@ -448,6 +448,8 @@ where
             };
             let batch = item.map_err(|e| PlatformWalletError::ShieldedSyncFailed(e.to_string()))?;
             total_target = total_target.max(batch.total_count);
+            chain_leaf_count = Some(chain_leaf_count.unwrap_or(0).max(batch.total_count));
+            response_height = response_height.max(batch.block_height);
             if batch.start_index > scanned_to && !batch.notes.is_empty() {
                 info!(
                     scanned_to,
@@ -460,8 +462,6 @@ where
             }
             total_notes_scanned += batch.notes.len() as u64;
             highest_batch_height = highest_batch_height.max(Some(batch.block_height));
-            chain_leaf_count = Some(chain_leaf_count.unwrap_or(0).max(batch.total_count));
-            response_height = response_height.max(batch.block_height);
             if batch.start_index <= scanned_to {
                 let end = batch.start_index.saturating_add(batch.notes.len() as u64);
                 scanned_to = scanned_to.max(end);
@@ -620,22 +620,20 @@ where
     // caller. See the cancellation and gap notes on `sync_notes_across` for
     // why a consumed prefix must not reach the ledger.
     if cancelled || stopped_at_gap {
-        if cancelled {
-            // Validate against the same snapshot without making stop wait
-            // behind a writer. A later pass rechecks if the store is busy
-            // or cannot be read.
-            if let Ok(guard) = store.try_read() {
-                if matches!(
-                    snapshot_still_current(&*guard, epoch, subwallets, leaves_committed),
-                    Ok(true)
-                ) {
-                    check_tree_size(
-                        leaves_committed,
-                        tree_height,
-                        chain_leaf_count,
-                        response_height,
-                    )?;
-                }
+        // Validate against the same snapshot without making stop wait
+        // behind a writer. A later pass rechecks if the store is busy
+        // or cannot be read.
+        if let Ok(guard) = store.try_read() {
+            if matches!(
+                snapshot_still_current(&*guard, epoch, subwallets, leaves_committed),
+                Ok(true)
+            ) {
+                check_tree_size(
+                    leaves_committed,
+                    tree_height,
+                    chain_leaf_count,
+                    response_height,
+                )?;
             }
         }
         let outcome = if cancelled {
