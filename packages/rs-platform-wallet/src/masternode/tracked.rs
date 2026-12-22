@@ -93,7 +93,9 @@ impl PlatformKeySnapshot {
             })
             .and_then(|key| key.data().as_slice().try_into().ok());
         self.payout_key_hash = active_p2pkh_transfer_key_hash(identity);
-        self.payout_script = drive_payout_script(identity, rule).map(|script| script.to_bytes());
+        self.payout_script = drive_payout_script(identity, rule)
+            .into_script()
+            .map(|script| script.to_bytes());
         self.owner_identity_balance = Some(identity.balance());
     }
 

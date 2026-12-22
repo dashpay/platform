@@ -537,12 +537,23 @@ fn should_select_the_highest_numeric_transfer_id_for_signing() {
     );
 }
 
+#[tokio::test]
+async fn should_keep_the_proved_latest_payout_when_status_is_unavailable() {
+    let identity = payout_identity([255, 256], &[255, 256]);
+    let mut platform = PlatformKeySnapshot::default();
+    let rule = PayoutRule::fetch(&mock_testnet(), PlatformVersion::latest().protocol_version).await;
+    platform.update_owner(&identity, rule);
+    assert_eq!(
+        platform.payout_script,
+        Some(CoreScript::new_p2pkh([0; 20]).to_bytes())
+    );
+}
+
 #[test]
 fn should_clear_an_uncertain_owner_payout_without_losing_the_signing_key() {
     let mut row = tracked();
     let identity = payout_identity([255, 256], &[255, 256]);
-    let max = PlatformVersion::get(16)
-        .unwrap()
+    let max = PlatformVersion::latest()
         .system_limits
         .max_transfer_keys_read_for_withdrawal
         .unwrap();
@@ -550,6 +561,7 @@ fn should_clear_an_uncertain_owner_payout_without_losing_the_signing_key() {
         (PayoutRule::Legacy, Some([255; 20])),
         (PayoutRule::Capped(max), Some([0; 20])),
         (PayoutRule::RequireAgreement, None),
+        (PayoutRule::Unsupported, None),
     ] {
         let platform = row.snapshot.platform.as_mut().unwrap();
         platform.update_owner(&identity, rule);
