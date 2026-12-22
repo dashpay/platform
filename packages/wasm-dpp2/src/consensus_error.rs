@@ -405,10 +405,16 @@ impl DocumentGeneratedFromErrorCodeWasm {
 /// sponsor is judged in full when it is broadcast, so a refusal found then comes back that
 /// way. The state can change while such a batch waits in the mempool, for example when its
 /// signer loses a role: a refusal that arises then is not reported to the broadcast, since the
-/// recheck only drops the batch, and the wait for its result gets none. Any other refusal that needs the roles or totals a block reads is made in the block, paid
-/// with the nonce spent, and comes back while the SDK waits for the result, as an
-/// unconfirmed result whose `code` is -1 and whose message carries the node's error: that
-/// message is what the node reported, not a proved refusal.
+/// recheck only drops the batch, and the wait for its result gets none.
+///
+/// Any other refusal that needs the roles or totals a block reads is made in the block, paid
+/// with the nonce spent, and comes back while the document call waits for the result. The code
+/// is there too when a verified receipt proves that the block refused this very transition with
+/// it: the SDK takes the receipt from the wait's answer, or else looks it up in the block.
+/// Without such a receipt the call ends as an unconfirmed result whose `code` is -1 and whose
+/// message carries the node's error: that message is what the node reported, not a proved
+/// refusal. The waits that accept an affected state (`waitForAffectedState` and
+/// `broadcastAndWaitForAffectedState`) pass the node's code on with or without a receipt.
 #[wasm_bindgen(js_name = "DocumentPermissionErrorCode")]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum DocumentPermissionErrorCodeWasm {
