@@ -28,9 +28,8 @@ so far:
   Release APK built without R8): all 42 calls, every event, a JavaScript
   reload, `closeManager` while a sync runs, the error fields, both
   `androidKeySecurityPolicy` values, and calls on a locked device. A Release
-  build with R8 on needs a keep rule (see
-  [Android: R8 minification](#android-r8-minification), tracked in
-  [#7197](https://github.com/dashpay/platform/issues/7197)).
+  build with R8 on has not been run live since the Kotlin SDK gained the keep
+  rule it needs (see [Android: R8 minification](#android-r8-minification)).
 - **iOS: built, not run yet.** Debug and Release build for the iOS
   Simulator, with static libraries and with both `use_frameworks!` linkages;
   a Debug build with `:static` linkage needs React Native built from source
@@ -147,19 +146,9 @@ them instead. See `packages/kotlin-sdk/sdk/src/main/res/xml/`.
 
 ### Android: R8 minification
 
-The Kotlin SDK's library does not ship a keep rule for the DataStore classes
-its secret store uses yet
-([#7197](https://github.com/dashpay/platform/issues/7197)). With R8 on
-(`minifyEnabled = true`), R8 renames their fields, and `createWallet` and
-every mnemonic read fail. Until a release of `org.dashj:dash-sdk-android`
-ships the rule, a host that minifies adds it to its own ProGuard rules
-(`android/app/proguard-rules.pro`):
-
-```proguard
--keepclassmembers class * extends androidx.datastore.preferences.protobuf.GeneratedMessageLite {
-    <fields>;
-}
-```
+The Kotlin SDK's library ships the keep rules a host that minifies
+(`minifyEnabled = true`) needs, including the one for the DataStore classes its
+secret store uses. The host adds none of its own.
 
 ### Android: `androidKeySecurityPolicy`
 
