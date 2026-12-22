@@ -23,9 +23,12 @@ enum class MasternodeIdentityType(val rawValue: String) {
 sealed interface MasternodeLoadedIdentityStore {
     /**
      * The identity's row is stored on the network, and [key] says what became of its voting
-     * key ([MasternodeVotingKeyStore.storeIfAbsent]). [checkRecorded] is false when the load's
-     * check of the key could not be written on the row (the key is stored either way; a later
-     * load or check writes it).
+     * key ([MasternodeVotingKeyStore.storeIfAbsent]). [checkRecorded] is true when the load
+     * checked no key, or when its check was recorded as Rust says on the row naming the entered
+     * key and on the masternode's other rows. It is false when the load checked the key and that
+     * did not happen: the key was not stored ([key] is conflicting or failed), the row named
+     * another key by the time the record was written, or the write failed. A later load or check
+     * of the stored key writes it.
      */
     data class Saved(val key: MasternodeKeyStoreOutcome, val checkRecorded: Boolean = true) :
         MasternodeLoadedIdentityStore
@@ -125,11 +128,16 @@ suspend fun MasternodeVotingKeyStore.storeLoadedIdentity(
         is MasternodeKeyStoreOutcome.AlreadyStored -> key.identifier
         else -> null
     }
-    if (check == null || identifier == null) return MasternodeLoadedIdentityStore.Saved(key)
+    if (check == null) return MasternodeLoadedIdentityStore.Saved(key)
+    // The key was not stored: the load's check is not recorded on anything.
+    if (identifier == null) return MasternodeLoadedIdentityStore.Saved(key, checkRecorded = false)
     val recorded = try {
-        MasternodeVotingKeyRecords.record(database, identityId, networkRaw, identifier, check, rules)
-        MasternodeVotingKeyRecords.recordSiblings(database, networkRaw, proTxHash, identityId, identifier, check, rules)
-        true
+        // Null when the row no longer names the entered key, so nothing was written.
+        val written = MasternodeVotingKeyRecords.record(database, identityId, networkRaw, identifier, check, rules) != null
+        if (written) {
+            MasternodeVotingKeyRecords.recordSiblings(database, networkRaw, proTxHash, identityId, identifier, check, rules)
+        }
+        written
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {

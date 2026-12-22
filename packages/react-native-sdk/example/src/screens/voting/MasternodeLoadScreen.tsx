@@ -62,8 +62,13 @@ function storeRows(
               : undefined,
         },
         {
+          // A key that was not stored is reported in the row above; "not
+          // recorded" is about the stored key's own record.
           title: `Key check: ${result.votingKeyCheck?.kind ?? 'not given'}${
-            result.checkRecorded ? '' : ' (not recorded)'
+            result.checkRecorded ||
+            (result.key.kind !== 'stored' && result.key.kind !== 'alreadyStored')
+              ? ''
+              : ' (not recorded)'
           }`,
           detail:
             result.votingKeyCheck !== null &&
@@ -128,6 +133,13 @@ export function MasternodeLoadScreen({ params }: ScreenProps) {
     setStored(result);
     if (result?.kind === 'saved') {
       setIdentityId(result.identityId);
+    }
+    // Offered to the vote screens only when the entered key is the stored
+    // one: a conflicting or failed key would vote with another key, or none.
+    if (
+      result?.kind === 'saved' &&
+      (result.key.kind === 'stored' || result.key.kind === 'alreadyStored')
+    ) {
       rememberVoters([
         {
           identityId: result.identityId,

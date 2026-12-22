@@ -877,10 +877,12 @@ struct LoadIdentityView: View {
         }
 
         // The SDK could not record the load's check of the voting key it
-        // stored, on its row or on the masternode's other rows.
-        let recordNote = checkRecorded
-            ? nil
-            : "The result of the voting key's check could not be saved on this device, and other voting keys stored for this masternode were not marked to be checked again. Load the identity again to retry."
+        // stored, on its row or on the masternode's other rows. A voting key
+        // that is not in its slot is reported on its own, and a replacement
+        // of a conflicting one records the check itself.
+        let recordNote = enteredVotingKeyStored && !checkRecorded
+            ? "The result of the voting key's check could not be saved on this device, and other voting keys stored for this masternode were not marked to be checked again. Load the identity again to retry."
+            : nil
         let unstoredNote = reportLoad(
             unstoredKeys: unstoredKeys,
             conflictingKeys: conflictingKeys,

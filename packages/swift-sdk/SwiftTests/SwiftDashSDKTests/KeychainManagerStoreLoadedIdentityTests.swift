@@ -139,13 +139,59 @@ final class KeychainManagerStoreLoadedIdentityTests: XCTestCase {
             votingPrivateKey: keyA, in: container.mainContext
         )
 
-        XCTAssertEqual(store, .saved(key: .conflicting(storedKeyDigest: Data(SHA256.hash(data: keyB)))))
+        // The load checked the entered key, and that check is not recorded:
+        // the row does not name the key.
+        XCTAssertEqual(
+            store,
+            .saved(
+                key: .conflicting(storedKeyDigest: Data(SHA256.hash(data: keyB))),
+                checkRecorded: false,
+                earlierCheckKept: false
+            )
+        )
         XCTAssertEqual(try keychain.readSpecialKey(identityId: ownerIdentityId, keyType: .voting).get(), keyB)
         // The identity loaded, so its row is stored; it names no key and
         // records nothing for the entered one.
         let row = try XCTUnwrap(rows(container).first)
         XCTAssertNil(row.votingPrivateKeyIdentifier)
         XCTAssertNil(row.recordedVotingKey)
+    }
+
+    /// A load that checked no key has no check to record, whether the key
+    /// it was given is stored or kept out by a different stored key.
+    func testShouldReportNoCheckToRecordForAKeyGivenWithoutACheck() throws {
+        let container = try DashModelContainer.createInMemory()
+        let otherIdentityId = Data(repeating: 0x42, count: 32)
+        let keychain = makeKeychain(clearing: [ownerIdentityId, otherIdentityId])
+        let load = try loaded(check: nil, checkedKey: nil)
+
+        let stored = try keychain.storeLoadedIdentity(
+            load, proTxHash: proTxHash, identityType: .masternode, network: .testnet,
+            votingPrivateKey: keyA, in: container.mainContext
+        )
+        guard case .saved(.stored(let identifier)?, true, false) = stored else {
+            return XCTFail("a key given without a check is stored with nothing to record, got \(stored)")
+        }
+        let row = try XCTUnwrap(rows(container).first)
+        XCTAssertEqual(row.votingPrivateKeyIdentifier, identifier)
+        XCTAssertNil(row.recordedVotingKey)
+
+        guard case .stored = keychain.storeSpecialKeyIfAbsent(keyB, identityId: otherIdentityId, keyType: .voting) else {
+            return XCTFail("an empty slot stores the key")
+        }
+        let conflicting = try keychain.storeLoadedIdentity(
+            try loaded(otherIdentityId, check: nil, checkedKey: nil),
+            proTxHash: proTxHash, identityType: .masternode, network: .testnet,
+            votingPrivateKey: keyA, in: container.mainContext
+        )
+        XCTAssertEqual(
+            conflicting,
+            .saved(
+                key: .conflicting(storedKeyDigest: Data(SHA256.hash(data: keyB))),
+                checkRecorded: true,
+                earlierCheckKept: false
+            )
+        )
     }
 
     func testShouldStoreNothingForAnInvalidCheckOfAKeyNotStored() throws {
@@ -392,7 +438,7 @@ final class KeychainManagerStoreLoadedIdentityTests: XCTestCase {
             votingPrivateKey: nil, in: container.mainContext
         )
 
-        XCTAssertEqual(store, .saved(key: nil))
+        XCTAssertEqual(store, .saved(key: nil, checkRecorded: true, earlierCheckKept: false))
         let row = try XCTUnwrap(rows(container).first)
         XCTAssertNil(row.votingPrivateKeyIdentifier)
         XCTAssertEqual(row.masternodeProTxHash, proTxHash)

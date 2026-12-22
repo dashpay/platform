@@ -204,13 +204,28 @@ class MasternodeVotingKeyStoreIfAbsentTest {
             testnet, key(2), rules = rules,
         )
 
+        // The entered key was not stored, so the load's check of it is not recorded.
         assertEquals(
             MasternodeLoadedIdentityStore.Saved(
                 MasternodeKeyStoreOutcome.Conflicting(MessageDigest.getInstance("SHA-256").digest(key(1))),
+                checkRecorded = false,
             ),
             result,
         )
         assertEquals(identifierOf(1), db.identityDao().getByIdentityId(identityId)?.votingPrivateKeyIdentifier)
+    }
+
+    @Test
+    fun shouldReportTheLoadsCheckRecordedOnceTheEnteredKeyIsStored() = runBlocking<Unit> {
+        val result = keys.storeLoadedIdentity(
+            db, loaded(MasternodeVotingKeyCheck.Valid), proTxHash, MasternodeIdentityType.MASTERNODE,
+            testnet, key(2), rules = refusalRules,
+        )
+
+        assertEquals(
+            MasternodeLoadedIdentityStore.Saved(MasternodeKeyStoreOutcome.Stored(identifierOf(2)), checkRecorded = true),
+            result,
+        )
     }
 
     @Test

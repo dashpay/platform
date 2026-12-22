@@ -494,9 +494,12 @@ export interface LoadAndStoreMasternodeIdentityArgs {
  *   network, and `key` says what became of the voting key (as
  *   {@link storeMasternodeKey} reports it: `stored`, `alreadyStored`,
  *   `conflicting` with the kept key's digest, or `failed`). `votingKeyCheck`
- *   is the load's check of the key. `checkRecorded` is false when that check
- *   could not be written on the row or on the masternode's other rows; the
- *   key is stored either way, and a later load writes it.
+ *   is the load's check of the key. `checkRecorded` is true when that check
+ *   was recorded as Rust says on the row naming the entered key (and on the
+ *   masternode's other rows); it is false when the key was not stored
+ *   (`conflicting`, `failed`) or the record could not be written, and a later
+ *   load of the stored key writes it. Only `stored` and `alreadyStored` make
+ *   the entered key the one a {@link MasternodeVoter} vote signs with.
  * - `keyRefused`: Rust's rules refused the voting key the load checked
  *   (`message` is the check's reason). Neither the key nor the row was
  *   stored; what Rust says to record for the same key already stored is

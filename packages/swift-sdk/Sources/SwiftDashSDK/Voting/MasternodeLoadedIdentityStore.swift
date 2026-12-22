@@ -20,9 +20,13 @@ public enum MasternodeLoadedIdentityStore: Sendable, Equatable {
     /// (``KeychainManager/storeSpecialKeyIfAbsent(_:identityId:keyType:)``):
     /// `nil` only when no voting key was given.
     ///
-    /// `checkRecorded` is false when the load's check of the key could not be
-    /// written on the row or on the masternode's other rows (the key is
-    /// stored either way; a later load writes it).
+    /// `checkRecorded` is true when the load checked no key, or when its
+    /// check was recorded as Rust's outcome says: on the row naming the
+    /// entered key and on the masternode's other rows. It is false when the
+    /// load checked a key and that did not happen: the key was not stored
+    /// (`key` is conflicting, failed or changed since confirmation), the row
+    /// could not be saved naming it, or the record could not be saved. A
+    /// later load that finds the key stored records it.
     ///
     /// `earlierCheckKept` (Swift only) is true when the check was recorded
     /// as Rust's outcome says and that outcome kept what the row already
@@ -110,8 +114,9 @@ extension KeychainManager {
     /// Keychain write, so a row that cannot be saved stores no key. Call it
     /// with no unsaved changes in `modelContext`: a failed save rolls the
     /// context back. A row that names the key could not be saved after the
-    /// Keychain stored it is reported as `.failed`; a later load with the same
-    /// key finds it stored and names it. `votingPrivateKey` stays the caller's
+    /// Keychain stored it is reported as `.failed`, with the check not
+    /// recorded; a later load with the same key finds it stored, names it and
+    /// records the check. `votingPrivateKey` stays the caller's
     /// to zero.
     ///
     /// - Parameters:
@@ -214,13 +219,14 @@ extension KeychainManager {
         case .stored(let stored), .alreadyStored(let stored):
             identifier = stored
         case .conflicting, .failed, .changedSinceConfirmation:
-            return .saved(key: key)
+            // A check is recorded only on a row naming the entered key.
+            return .saved(key: key, checkRecorded: check == nil)
         }
         row.votingPrivateKeyIdentifier = identifier
         do {
             try Self.save(modelContext)
         } catch {
-            return .saved(key: .failed)
+            return .saved(key: .failed, checkRecorded: check == nil)
         }
 
         guard let check, let enteredAddress else { return .saved(key: key) }
