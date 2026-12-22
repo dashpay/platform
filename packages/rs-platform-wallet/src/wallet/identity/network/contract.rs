@@ -40,7 +40,7 @@ use super::*;
 
 const LATER_CONTRACT_VERSION: &str = "a data contract built at a later protocol version";
 
-fn contract_signing_key(
+pub(super) fn contract_signing_key(
     identity: &Identity,
     signer: &impl Signer<IdentityPublicKey>,
     security_levels: &[SecurityLevel],

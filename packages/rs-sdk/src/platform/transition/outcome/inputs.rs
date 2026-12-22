@@ -31,6 +31,7 @@ use dpp::state_transition::private_document_create_from_shielded_pool_transition
 use dpp::state_transition::shield_from_identity_transition::accessors::ShieldFromIdentityTransitionAccessorsV0;
 use dpp::state_transition::shielded_transfer_transition::accessors::ShieldedTransferTransitionAccessorsV0;
 use dpp::state_transition::shielded_withdrawal_transition::accessors::ShieldedWithdrawalTransitionAccessorsV0;
+use dpp::state_transition::smart_contract_transition::accessors::SmartContractTransitionAccessorsV0;
 use dpp::state_transition::token_purchase_from_shielded_pool_transition::accessors::TokenPurchaseFromShieldedPoolTransitionAccessorsV0;
 use dpp::state_transition::token_shielded_transfer_with_shielded_fee_transition::accessors::TokenShieldedTransferWithShieldedFeeTransitionAccessorsV0;
 use dpp::state_transition::token_unshield_with_shielded_fee_transition::accessors::TokenUnshieldWithShieldedFeeTransitionAccessorsV0;
@@ -187,6 +188,13 @@ impl TransitionInputs {
                 }])
             }
             StateTransition::ContractFeeClaim(st) => {
+                TransitionInputs::Nonces(vec![NonceInput::IdentityContract {
+                    identity_id: st.owner_id(),
+                    contract_id: st.data_contract_id(),
+                    nonce: st.identity_contract_nonce(),
+                }])
+            }
+            StateTransition::SmartContract(st) => {
                 TransitionInputs::Nonces(vec![NonceInput::IdentityContract {
                     identity_id: st.owner_id(),
                     contract_id: st.data_contract_id(),

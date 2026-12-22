@@ -6,6 +6,7 @@ mod document;
 mod helpers;
 mod identity;
 mod shielded;
+mod smart_contract;
 mod token;
 mod voting;
 
@@ -16,5 +17,6 @@ pub use data_contract::*;
 pub use document::*;
 pub use identity::*;
 pub use shielded::*;
+pub use smart_contract::*;
 pub use token::*;
 pub use voting::*;

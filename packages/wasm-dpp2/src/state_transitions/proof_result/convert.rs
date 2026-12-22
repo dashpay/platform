@@ -28,6 +28,7 @@ use super::shielded::{
     VerifiedShieldedNullifiersWithWithdrawalDocumentWasm,
     VerifiedTokenGroupActionWithShieldedNullifiersWasm,
 };
+use super::smart_contract::VerifiedSmartContractActionWasm;
 use super::token::{
     VerifiedTokenActionWithDocumentWasm, VerifiedTokenBalanceAbsenceWasm, VerifiedTokenBalanceWasm,
     VerifiedTokenGroupActionWithDocumentWasm, VerifiedTokenGroupActionWithShieldedPoolBalanceWasm,
@@ -85,6 +86,7 @@ export type StateTransitionProofResultType =
   | VerifiedIdentityWithShieldedNullifiers
   | VerifiedContractModerationListStatuses
   | VerifiedContractFeeClaim
+  | VerifiedSmartContractAction
   | VerifiedContractDocumentRemoval
   | VerifiedTokenGroupActionWithShieldedPoolBalance
   | VerifiedTokenGroupActionWithShieldedNullifiers
@@ -443,6 +445,9 @@ pub fn convert_proof_result(
                 balances,
             }
             .into()
+        }
+        StateTransitionProofResult::VerifiedSmartContractAction(contract_id, outcome) => {
+            VerifiedSmartContractActionWasm::new(contract_id.into(), outcome).into()
         }
         StateTransitionProofResult::VerifiedContractDocumentRemoval(
             contract_id,

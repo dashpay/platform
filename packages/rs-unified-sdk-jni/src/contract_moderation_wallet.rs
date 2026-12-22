@@ -70,7 +70,7 @@ fn read_optional_id32(env: &mut JNIEnv, arr: &JByteArray, field: &str) -> Option
 
 /// The signer handle as the C functions take it; throws and returns `None`
 /// for 0, which is no signer.
-fn read_signer(env: &mut JNIEnv, signer_handle: jlong) -> Option<*mut SignerHandle> {
+pub(crate) fn read_signer(env: &mut JNIEnv, signer_handle: jlong) -> Option<*mut SignerHandle> {
     if signer_handle == 0 {
         throw_sdk_exception(env, 1, "signerHandle must not be 0");
         return None;
@@ -111,7 +111,7 @@ unsafe fn unpaid_output(
 ///
 /// # Safety
 /// `json` must be what the C function `call` wrote into its out pointer.
-unsafe fn paid_output(
+pub(crate) unsafe fn paid_output(
     env: &mut JNIEnv,
     result: PlatformWalletFFIResult,
     json: *mut c_char,

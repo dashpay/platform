@@ -120,6 +120,7 @@ pub mod shielded_types;
 pub mod shielded_wallet_drain;
 pub mod sign_with_identity_key_at_path;
 pub mod sign_with_mnemonic_resolver;
+pub mod smart_contract;
 pub mod spv;
 pub mod state_transition_watch;
 #[cfg(test)]
@@ -240,6 +241,7 @@ pub use shielded_types::*;
 pub use shielded_wallet_drain::*;
 pub use sign_with_identity_key_at_path::*;
 pub use sign_with_mnemonic_resolver::*;
+pub use smart_contract::*;
 pub use spv::*;
 pub use state_transition_watch::*;
 pub use token_persistence::*;

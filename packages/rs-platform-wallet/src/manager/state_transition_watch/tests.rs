@@ -8,6 +8,7 @@ use crate::wallet::identity::{
 use crate::wallet::platform_addresses::p2pqkh::DEFAULT_P2PQKH_KEY_TYPE;
 use dash_sdk::dpp::document::{Document, DocumentV0, DocumentV0Getters};
 use dash_sdk::dpp::identity::{v0::IdentityV0, Identity};
+use dash_sdk::dpp::smart_contract::action::{ContractDeposit, SmartContractAction};
 use dash_sdk::dpp::{
     state_transition::{
         address_funds_transfer_transition::{
@@ -33,6 +34,7 @@ use dash_sdk::dpp::{
         identity_credit_transfer_transition::{
             v0::IdentityCreditTransferTransitionV0, IdentityCreditTransferTransition,
         },
+        smart_contract_transition::{v0::SmartContractTransitionV0, SmartContractTransition},
     },
     system_data_contracts::load_system_data_contract,
 };
@@ -1135,6 +1137,18 @@ fn token_burn_by(owner_id: Identifier) -> StateTransition {
     }))
 }
 
+fn on_a_smart_contract(owner_id: Identifier, action: SmartContractAction) -> StateTransition {
+    StateTransition::SmartContract(SmartContractTransition::V0(SmartContractTransitionV0 {
+        owner_id,
+        data_contract_id: identifier(0x60),
+        action,
+        identity_contract_nonce: 1,
+        user_fee_increase: 0,
+        signature_public_key_id: 0,
+        signature: Default::default(),
+    }))
+}
+
 fn own(identity_ids: &[u8]) -> OwnIdentities {
     OwnIdentities::of(
         identity_ids.iter().copied().map(identifier),
@@ -1310,6 +1324,24 @@ fn should_ask_for_what_each_kind_of_transition_may_have_changed() {
             ..balance_of(&mine)
         },
         "from the token balance into the token's pool"
+    );
+    let deposit = SmartContractAction::Deposit(ContractDeposit {
+        bucket: "main".to_string(),
+        amounts: vec![],
+    });
+    assert_eq!(
+        reads_of(&on_a_smart_contract(me, deposit), &mine),
+        Reads {
+            tokens: BTreeSet::from([me]),
+            ..balance_of(&mine)
+        },
+        "a contract may take and pay tokens"
+    );
+    let cancel = SmartContractAction::CancelPendingVersion { version: 2 };
+    assert_eq!(
+        reads_of(&on_a_smart_contract(me, cancel), &mine),
+        balance_of(&mine),
+        "about the contract's code: only the balance"
     );
     let with_keys = Reads {
         identities: BTreeMap::from([(me, true)]),

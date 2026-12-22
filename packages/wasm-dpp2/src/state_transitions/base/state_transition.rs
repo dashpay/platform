@@ -17,7 +17,7 @@ use dpp::serialization::{PlatformDeserializableUntrusted, PlatformSerializable, 
 use dpp::state_transition::StateTransition::{
     Batch, ContractFeeClaim, ContractUserModeration, DataContractCreate, DataContractUpdate,
     IdentityCreditTransfer, IdentityCreditWithdrawal, IdentityKeyLimitsUpdate, IdentityUpdate,
-    MasternodeVote, ShieldFromIdentity,
+    MasternodeVote, ShieldFromIdentity, SmartContract,
 };
 use dpp::state_transition::batch_transition::BatchTransition;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
@@ -40,6 +40,7 @@ use dpp::state_transition::identity_update_transition::accessors::IdentityUpdate
 use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
 use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
 use dpp::state_transition::shield_from_identity_transition::accessors::ShieldFromIdentityTransitionAccessorsV0;
+use dpp::state_transition::smart_contract_transition::accessors::SmartContractTransitionAccessorsV0;
 use dpp::state_transition::{
     StateTransition, StateTransitionIdentitySigned, StateTransitionSigningOptions,
 };
@@ -250,6 +251,17 @@ impl StateTransitionWasm {
 
                 st.verify_public_key_is_enabled(&public_key.clone().into())?;
             }
+            SmartContract(st) => {
+                st.verify_public_key_level_and_purpose(
+                    &public_key.clone().into(),
+                    StateTransitionSigningOptions {
+                        allow_signing_with_any_security_level,
+                        allow_signing_with_any_purpose,
+                    },
+                )?;
+
+                st.verify_public_key_is_enabled(&public_key.clone().into())?;
+            }
             IdentityCreditTransfer(st) => {
                 st.verify_public_key_level_and_purpose(
                     &public_key.clone().into(),
@@ -391,6 +403,7 @@ impl StateTransitionWasm {
             TokenUnshieldWithShieldedFee(_) => 27,
             TokenPurchaseFromShieldedPool(_) => 28,
             PrivateDocumentCreateFromShieldedPool(_) => 29,
+            SmartContract(_) => 30,
         }
     }
 
@@ -454,6 +467,7 @@ impl StateTransitionWasm {
             DataContractUpdate(contract_update) => Some(contract_update.identity_contract_nonce()),
             ContractUserModeration(st) => Some(st.identity_contract_nonce()),
             ContractFeeClaim(st) => Some(st.identity_contract_nonce()),
+            SmartContract(st) => Some(st.identity_contract_nonce()),
             Batch(batch) => match batch {
                 BatchTransition::V0(v0) => Some(v0.transitions.first()?.identity_contract_nonce()),
                 BatchTransition::V1(v1) => match v1.transitions.first()? {
@@ -507,6 +521,7 @@ impl StateTransitionWasm {
             IdentityKeyLimitsUpdate(st) => Some(st.nonce()),
             ContractUserModeration(_) => None,
             ContractFeeClaim(_) => None,
+            SmartContract(_) => None,
             IdentityCreditTransfer(credit_transfer) => Some(credit_transfer.nonce()),
             MasternodeVote(mn_vote) => Some(mn_vote.nonce()),
             IdentityCreditTransferToAddresses(ct) => Some(ct.nonce()),
@@ -667,6 +682,11 @@ impl StateTransitionWasm {
 
                 self.0 = ContractFeeClaim(st);
             }
+            SmartContract(mut st) => {
+                st.set_owner_id(owner_id);
+
+                self.0 = SmartContract(st);
+            }
             IdentityCreditTransfer(mut credit_transfer) => {
                 credit_transfer.set_identity_id(owner_id);
 
@@ -752,6 +772,11 @@ impl StateTransitionWasm {
                 st.into()
             }
             ContractFeeClaim(mut st) => {
+                st.set_identity_contract_nonce(nonce);
+
+                st.into()
+            }
+            SmartContract(mut st) => {
                 st.set_identity_contract_nonce(nonce);
 
                 st.into()
@@ -885,6 +910,11 @@ impl StateTransitionWasm {
             ContractFeeClaim(_) => {
                 return Err(WasmDppError::invalid_argument(
                     "Cannot set identity nonce for Contract Fee Claim",
+                ));
+            }
+            SmartContract(_) => {
+                return Err(WasmDppError::invalid_argument(
+                    "Cannot set identity nonce for Smart Contract",
                 ));
             }
             IdentityCreditTransfer(mut credit_transfer) => {

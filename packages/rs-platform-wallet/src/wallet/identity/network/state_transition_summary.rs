@@ -339,7 +339,8 @@ fn carries_signature(transition: &StateTransition) -> bool {
         | StateTransition::TokenShieldedTransferWithShieldedFee(_)
         | StateTransition::TokenUnshieldWithShieldedFee(_)
         | StateTransition::TokenPurchaseFromShieldedPool(_)
-        | StateTransition::PrivateDocumentCreateFromShieldedPool(_) => false,
+        | StateTransition::PrivateDocumentCreateFromShieldedPool(_)
+        | StateTransition::SmartContract(_) => false,
     };
     has_witness || transition.signature().is_some_and(|sig| !sig.is_empty())
 }

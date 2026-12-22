@@ -8,11 +8,13 @@ use dash_sdk::dash_platform_queries::subscriptions::{
 };
 use dash_sdk::dpp::data_contracts::SystemDataContract;
 use dash_sdk::dpp::prelude::Identifier;
+use dash_sdk::dpp::smart_contract::action::SmartContractAction;
 use dash_sdk::dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dash_sdk::dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
 use dash_sdk::dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
 use dash_sdk::dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
 use dash_sdk::dpp::state_transition::batch_transition::document_base_transition::v1::v1_methods::DocumentBaseTransitionV1Methods;
+use dash_sdk::dpp::state_transition::smart_contract_transition::accessors::SmartContractTransitionAccessorsV0;
 use dash_sdk::dpp::state_transition::StateTransition;
 use dash_sdk::dpp::version::PlatformVersion;
 
@@ -24,7 +26,8 @@ pub(super) struct Changes {
     pub(super) dashpay: bool,
     /// A DPNS document: a name it registered, put up for sale, bought or transferred.
     pub(super) names: bool,
-    /// A token balance: a token transition, or a document whose cost is paid in a token.
+    /// A token balance: a token transition, a document whose cost is paid in a token, or a call
+    /// of a contract.
     pub(super) tokens: bool,
     /// Its keys or their limits.
     pub(super) keys: bool,
@@ -72,6 +75,14 @@ pub(super) fn changes_for_signer(transition: &StateTransition) -> Changes {
         },
         StateTransition::ShieldFromIdentity(_) => Changes {
             shielded: true,
+            ..Default::default()
+        },
+        // Code may take tokens the call allows it to and pay out others, whatever is attached.
+        StateTransition::SmartContract(transition) => Changes {
+            tokens: matches!(
+                transition.action(),
+                SmartContractAction::Call(_) | SmartContractAction::Deposit(_)
+            ),
             ..Default::default()
         },
         // Signed by an identity, and nothing the wallet keeps changes but its balance.

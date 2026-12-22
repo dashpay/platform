@@ -86,6 +86,7 @@ pub(crate) use register_from_addresses::{
 };
 mod registration;
 pub use crate::wallet::asset_lock::min_top_up_duffs;
+mod smart_contract;
 mod state_transition_summary;
 mod temporary_key_bounds;
 mod top_up;

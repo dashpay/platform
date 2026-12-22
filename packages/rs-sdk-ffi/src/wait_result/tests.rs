@@ -11,7 +11,8 @@ use crate::{
     dash_sdk_identity_put_to_platform_with_chain_lock_and_wait,
     dash_sdk_identity_put_to_platform_with_chain_lock_and_wait_with_wait_result,
     dash_sdk_identity_transfer_credits, dash_sdk_identity_transfer_credits_with_wait_result,
-    dash_sdk_result_free, dash_sdk_string_free, dash_sdk_token_mint,
+    dash_sdk_result_free, dash_sdk_smart_contract_vote,
+    dash_sdk_smart_contract_vote_with_wait_result, dash_sdk_string_free, dash_sdk_token_mint,
     dash_sdk_token_mint_with_wait_result, DashSDKError, DashSDKErrorCode, FFINetwork,
     OTHER_STATE_BEFORE_BLOCK_TAG,
 };
@@ -493,6 +494,31 @@ fn should_refuse_the_same_inputs_in_both_forms_of_each_family() {
             },
             |out| {
                 dash_sdk_emergency_switch_vote_with_wait_result(
+                    ptr::null(),
+                    ptr::null(),
+                    true,
+                    ptr::null(),
+                    ptr::null(),
+                    FFINetwork::Testnet,
+                    out,
+                )
+            },
+        );
+        assert_same_refusal(
+            || {
+                dash_sdk_smart_contract_vote(
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null(),
+                    true,
+                    ptr::null(),
+                    ptr::null(),
+                    FFINetwork::Testnet,
+                )
+            },
+            |out| {
+                dash_sdk_smart_contract_vote_with_wait_result(
+                    ptr::null(),
                     ptr::null(),
                     ptr::null(),
                     true,

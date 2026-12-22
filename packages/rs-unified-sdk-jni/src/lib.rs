@@ -74,6 +74,7 @@ mod shielded_token_identity;
 mod shielded_token_pools;
 mod shielded_token_purchase;
 mod signer;
+mod smart_contracts;
 mod subscriptions;
 mod support;
 mod sync_status;

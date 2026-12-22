@@ -354,6 +354,9 @@ impl MockDashPlatformSdk {
                         &mut dapi, filename,
                     )?
                 }
+                "GetContractExecutionRequest" => {
+                    load_expectation::<proto::GetContractExecutionRequest>(&mut dapi, filename)?
+                }
                 "GetContractFeePotsRequest" => {
                     load_expectation::<proto::GetContractFeePotsRequest>(&mut dapi, filename)?
                 }

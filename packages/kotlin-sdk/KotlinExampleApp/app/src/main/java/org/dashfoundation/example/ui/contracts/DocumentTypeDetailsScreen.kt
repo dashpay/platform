@@ -244,7 +244,7 @@ fun DocumentTypeDetailsScreen(
                 if (restriction > 0) {
                     LabeledContent(
                         "Creation",
-                        if (restriction == 1) "Owner Only" else "System Only",
+                        if (restriction == 1) "Owner Only" else "Contract or System",
                     )
                 }
                 if (schema.boolField("requiresIdentityEncryptionBoundedKey") == true) {

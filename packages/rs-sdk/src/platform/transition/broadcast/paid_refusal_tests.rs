@@ -30,6 +30,7 @@ use dpp::consensus::signature::IdentityNotFoundError;
 use dpp::consensus::ConsensusError;
 use dpp::prelude::Identifier;
 use dpp::serialization::PlatformSerializableWithPlatformVersion;
+use dpp::smart_contract::action::{ContractMethodCall, SmartContractAction};
 use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
 use dpp::state_transition::identity_create_from_addresses_transition::v0::IdentityCreateFromAddressesTransitionV0;
 use dpp::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
@@ -38,6 +39,8 @@ use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
 use dpp::state_transition::identity_topup_transition::v0::IdentityTopUpTransitionV0;
 use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::smart_contract_transition::v0::SmartContractTransitionV0;
+use dpp::state_transition::smart_contract_transition::SmartContractTransition;
 use dpp::state_transition::StateTransition;
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use dpp::version::{PlatformVersion, TryFromPlatformVersioned};
@@ -83,6 +86,26 @@ fn contract_update() -> StateTransition {
     DataContractUpdateTransition::try_from_platform_versioned((contract, 1), version)
         .unwrap()
         .into()
+}
+
+fn contract_call() -> StateTransition {
+    StateTransition::SmartContract(SmartContractTransition::V0(SmartContractTransitionV0 {
+        owner_id: Identifier::from([1; 32]),
+        data_contract_id: Identifier::from([2; 32]),
+        identity_contract_nonce: 1,
+        action: SmartContractAction::Call(ContractMethodCall {
+            method: "count.add".to_string(),
+            version: None,
+            arguments: vec![0].into(),
+            deposits: vec![],
+            rights: vec![],
+            max_units: 1,
+            max_fee: 1,
+        }),
+        user_fee_increase: 0,
+        signature_public_key_id: 0,
+        signature: vec![7; 65].into(),
+    }))
 }
 
 fn batch() -> StateTransition {
@@ -212,14 +235,15 @@ async fn should_keep_a_proved_paid_refusal_unconfirmed_for_kinds_that_cannot_acc
     }
 }
 
-/// A batch's and a data contract update's paid refusal moves nothing but the owner's balance
-/// and the nonce the SDK already moved past: a receipt that proves it settles a strict wait as
+/// The paid refusal of a batch, of a data contract update and of a contract call moves nothing but
+/// the owner's balance and the nonce the SDK already moved past: a receipt that proves it settles a strict wait as
 /// Platform's verdict, whether the wait's answer or the block carried the receipt.
 #[tokio::test]
-async fn should_settle_a_proved_paid_refusal_of_a_batch_or_a_contract_update() {
+async fn should_settle_a_proved_paid_refusal_that_only_costs_the_owner() {
     let kinds = [
         ("document batch", batch()),
         ("data contract update", contract_update()),
+        ("contract call", contract_call()),
     ];
     for (kind, transition) in kinds {
         for from in [ReceiptFrom::Answer, ReceiptFrom::Block] {

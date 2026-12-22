@@ -954,8 +954,8 @@ impl TransitionSubmission<'_> {
     /// whether a refusal settles. It reads as unconfirmed: the wait's answer is decoded before
     /// any proof, so even a typed refusal is one node's word.
     ///
-    /// A refusal of a batch (documents and tokens) or of a data contract create or update is
-    /// settled when a verified receipt shows these exact bytes included with the reported
+    /// A refusal of a batch (documents and tokens), of a data contract create or update or of an
+    /// action on the code of a contract is settled when a verified receipt shows these exact bytes included with the reported
     /// nonzero code: Platform refused it in that block, charged its fee and spent its nonce, so
     /// it can never execute, and the refusal is returned as Platform's verdict. The receipt is
     /// `receipt`, the one the wait's answer carried, when it proves the refusal, and otherwise
@@ -979,6 +979,7 @@ impl TransitionSubmission<'_> {
             StateTransition::Batch(_)
                 | StateTransition::DataContractCreate(_)
                 | StateTransition::DataContractUpdate(_)
+                | StateTransition::SmartContract(_)
         );
         if !settles_paid_refusals || !matches!(error, Error::StateTransitionBroadcastError(_)) {
             return error.into_unconfirmed();

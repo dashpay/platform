@@ -162,11 +162,11 @@ impl<S: Signer<IdentityPublicKey>> PutVoteWithWaitResult<S> for Vote {
 
         let settings = settings.unwrap_or_default();
 
-        // Only a resource vote is read back by its poll below; a vote on an emergency switch
-        // answers no poll at all.
+        // Only a resource vote is read back by its poll below; the others keep their own proof
+        // wait.
         let resource_vote_poll_id = match self {
             Vote::ResourceVote(_) => Some(self.vote_poll_unique_id(sdk.version())?),
-            Vote::YesNoVote(_) | Vote::EmergencySwitchVote(_) => None,
+            Vote::YesNoVote(_) | Vote::EmergencySwitchVote(_) | Vote::ContractVote(_) => None,
         };
 
         let masternode_vote_transition = MasternodeVoteTransition::try_from_vote_with_signer(
@@ -218,6 +218,9 @@ impl<S: Signer<IdentityPublicKey>> PutVoteWithWaitResult<S> for Vote {
                         Vote::EmergencySwitchVote(proved) => {
                             format!("flipped: {}", proved.flipped())
                         }
+                        Vote::ContractVote(proved) => {
+                            format!("in favour: {}", proved.in_favour())
+                        }
                     };
                     return Err(Error::InvalidProvedResponse(format!(
                         "vote was said to exist, but the vote proved on its poll is \
@@ -228,7 +231,7 @@ impl<S: Signer<IdentityPublicKey>> PutVoteWithWaitResult<S> for Vote {
                 }
             }
             // VoteQuery only reads resource votes; yes/no votes and votes on emergency
-            // switches retain their own proof wait.
+            // switches and contracts retain their own proof wait.
             submission
                 .wait_for_execution_with_wait_result(sdk, Some(settings))
                 .await

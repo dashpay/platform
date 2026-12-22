@@ -18,6 +18,7 @@ pub mod queries;
 pub mod sdk;
 pub mod serialization;
 pub mod settings;
+pub mod smart_contracts;
 pub mod state_transitions;
 pub mod verified_context;
 pub mod wallet;
