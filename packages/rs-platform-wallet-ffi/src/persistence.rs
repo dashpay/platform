@@ -11157,7 +11157,7 @@ mod tests {
                 .push((height, timestamp, recent));
             0
         }
-        let handed = std::sync::Mutex::new(Vec::new());
+        let handed = std::sync::Mutex::new(Vec::<(u64, u64, u64)>::new());
         let persister = FFIPersister::new(PersistenceCallbacks {
             context: std::ptr::from_ref(&handed) as *mut c_void,
             on_changeset_begin_fn: Some(noop_begin),
