@@ -3807,6 +3807,12 @@ mod document_permissions_tests {
         let mut setup = Setup::new().await;
         let grown = author_page_of(&mut setup, "s").await;
         let fixed = author_page_of(&mut setup, "s").await;
+        // An identity's first write on a contract also stores its nonce there
+        let first = author_page_of(&mut setup, "s").await;
+        let result = setup
+            .replace(Who::Editor, "page", &first, &[("text", "f".into())])
+            .await;
+        assert_successful(&result, "editorsFixText");
 
         // Both writes record the editor as `$editorId`; only the second adds text
         let mut added_storage = vec![];
@@ -3823,9 +3829,16 @@ mod document_permissions_tests {
             .fee_version
             .storage
             .storage_disk_usage_credit_per_byte;
+        assert_eq!(
+            added_storage[0],
+            32 * per_byte,
+            "a fix of the same length stores the `$editorId` alone, not the page again"
+        );
+        let added_bytes = (added_storage[1] - added_storage[0]) / per_byte;
         assert!(
-            added_storage[1] >= 199 * per_byte,
-            "the editor pays the storage of the 199 characters it adds: {added_storage:?}"
+            (199..=207).contains(&added_bytes),
+            "the editor pays for the 199 characters it adds and their longer length prefixes, \
+             and for nothing the page already held: {added_bytes} bytes"
         );
 
         let mut refunded = vec![];
