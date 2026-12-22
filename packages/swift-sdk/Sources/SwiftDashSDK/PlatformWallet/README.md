@@ -823,6 +823,32 @@ key that carries no budget or that the identity does not have. The network
 read runs on the SDK's query queue, so awaiting it does not hold the caller's
 actor.
 
+## Signing a transition an app built
+
+An app that cannot sign a state transition itself hands the wallet the unsigned
+one (App Connect `dashpay://sign`). Three calls on `ManagedPlatformWallet`:
+
+```swift
+let review = try await wallet.reviewAppTransition(st, signer: signer)
+// show review.summary and review.signingKey, ask the user, then
+let signed = try await wallet.signAppTransition(
+    st, expectedKeyId: review.signingKey.id, signer: signer
+)
+// store signed.signedBytes before the first submission, then
+let outcome = try await wallet.submitAppTransition(signed.signedBytes, mayHaveBeenSent: false)
+```
+
+`reviewAppTransition` signs and sends nothing. It throws `AppTransitionError`
+for a transition the wallet cannot sign as given. When `summary.complete` is
+`false`, render its `details` before approval. `signAppTransition` runs the same
+checks and signs with the reviewed key or throws `.keyChanged`.
+
+`submitAppTransition` sends exactly those bytes. Pass `mayHaveBeenSent: true`
+unless it is known to be their first submission. `.pending` means a copy may
+have landed: submit the same bytes again later, and never sign the transition a
+second time. `.stale`, `.insufficientCredits` and `.rejected` are only reported
+when no copy can have taken effect.
+
 ## BIP-39 passphrase
 
 A wallet can be created with a BIP-39 passphrase (the "25th word"). The
