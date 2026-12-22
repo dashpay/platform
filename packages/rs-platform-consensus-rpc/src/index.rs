@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use platform_consensus::proto::abci::{Event, ResponseProcessProposal};
@@ -61,6 +61,8 @@ impl Limit {
 #[derive(Clone)]
 pub(crate) struct Index {
     database: Arc<dyn Database>,
+    /// Two may add blocks, and look at what is there first.
+    adding: Arc<Mutex<()>>,
 }
 
 fn write_place((height, index): Place) -> [u8; 12] {
@@ -133,7 +135,10 @@ struct Range<'a> {
 
 impl Index {
     pub(crate) fn new(database: Arc<dyn Database>) -> Self {
-        Self { database }
+        Self {
+            database,
+            adding: Arc::default(),
+        }
     }
 
     /// The last height that is in the index.
@@ -208,6 +213,7 @@ impl Index {
         response: &ResponseProcessProposal,
         mark: Write,
     ) -> io::Result<()> {
+        let _adding = self.adding.lock().unwrap_or_else(PoisonError::into_inner);
         let mut batch = Batch::new();
         let mut add = |kind: Kind, events: &[Event], place: Place| {
             let mut put = |tag: &str, value: &str| {

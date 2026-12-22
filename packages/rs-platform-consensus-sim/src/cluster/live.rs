@@ -17,6 +17,7 @@ use platform_consensus_node::{
 use platform_consensus_p2p::{
     NodeAddress, NodeInfo, NodeKey, PeerSettings, RouterSettings, P2P_VERSION,
 };
+use platform_consensus_rpc::{AppVersion, RpcParts, RpcSettings};
 use platform_consensus_safety::Guard;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -352,6 +353,24 @@ impl LiveNetwork {
         let task = tokio::spawn(async move { running.await.map_err(|error| error.to_string()) });
         member.running = Some(Running::Engine(handle, task));
         Ok(())
+    }
+
+    /// What an RPC server for a running engine needs.
+    pub fn rpc(&self, index: usize) -> Option<RpcParts> {
+        let node = self.node(index)?.clone();
+        Some(RpcParts {
+            settings: RpcSettings::default(),
+            database: node.store().database().clone(),
+            node,
+            genesis: self.genesis.clone(),
+            app: AppVersion {
+                version: "simulated".to_string(),
+                app_version: 7,
+            },
+            queries: None,
+            pro_tx_hash: Some(self.members[index].pro_tx_hash),
+            bls: Arc::new(Bls),
+        })
     }
 
     /// Stops a node. With `crash`, it forgets what it had not synced.

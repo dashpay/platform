@@ -38,6 +38,8 @@ const BETWEEN_ADDRESS_REQUESTS: Duration = Duration::from_millis(100);
 /// How often this node asks one of its peers.
 const ADDRESS_REQUEST_INTERVAL: Duration = Duration::from_secs(10);
 const MAX_EVIDENCE: usize = 100;
+/// The transactions of clients that wait to be checked.
+const MAX_QUEUED: usize = 1000;
 /// Tenderdash puts one transaction in a message.
 const MAX_TRANSACTIONS: usize = 100;
 
@@ -95,6 +97,9 @@ pub enum SubmitError {
         /// The transaction's size.
         actual: usize,
     },
+    /// Too many wait to be checked.
+    #[error("too many transactions wait to be checked")]
+    Busy,
     /// The application did not answer.
     #[error("{0}")]
     Failed(String),
@@ -110,6 +115,8 @@ pub struct TransactionGate {
     inbox: Arc<Inbox>,
     /// How many are checked at a time.
     room: Arc<Semaphore>,
+    /// How many of clients are checked or wait for that.
+    queue: Arc<Semaphore>,
     start: Instant,
 }
 
@@ -122,6 +129,7 @@ impl TransactionGate {
             news: Arc::new(Notify::new()),
             inbox,
             room: Arc::new(Semaphore::new(2 * threads)),
+            queue: Arc::new(Semaphore::new(MAX_QUEUED)),
             start: Instant::now(),
         }
     }
@@ -145,10 +153,13 @@ impl TransactionGate {
     /// Takes a transaction from a client. Gives the application's answer, or why there is none.
     /// The transaction is checked and passed on also when nobody waits for the answer any more.
     pub async fn submit(&self, transaction: Vec<u8>) -> Result<ResponseCheckTx, SubmitError> {
+        let queued = self.queue.clone().try_acquire_owned();
+        let queued = queued.map_err(|_| SubmitError::Busy)?;
         match self.mempool.admit(&transaction, None) {
             Admission::Check => {
                 let gate = self.clone();
                 let checked = tokio::spawn(async move {
+                    let _queued = queued;
                     // The semaphore is never closed.
                     let place = gate.room.clone().acquire_owned().await;
                     let place = place.map_err(|error| error.to_string())?;

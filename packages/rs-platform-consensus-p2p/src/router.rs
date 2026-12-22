@@ -20,7 +20,7 @@ use crate::address::NodeAddress;
 use crate::connection::{send_all, Channel, ConnectionSettings, Inbox, Outbox, Pulse, Sent};
 use crate::identity::{NodeId, NodeKey};
 use crate::info::NodeInfo;
-use crate::peers::{Dial, PeerSettings, Peers};
+use crate::peers::{Dial, Direction, PeerSettings, Peers};
 use crate::secret::{broken, shake_hands, ConnectionError};
 
 const MAX_NODE_INFO: usize = 10_240;
@@ -49,6 +49,7 @@ const DIAL_TIMEOUT: Duration = Duration::from_secs(3);
 
 struct Connection {
     info: NodeInfo,
+    direction: Direction,
     outbox: Arc<Outbox>,
     router: Arc<Shared>,
 }
@@ -118,6 +119,11 @@ impl Peer {
         info!(peer = %self.id(), %reason, "ending the connection to a peer");
         self.connection.router.peers().rate(self.id(), -1);
         self.connection.outbox.close();
+    }
+
+    /// How the connection came about.
+    pub fn direction(&self) -> Direction {
+        self.connection.direction
     }
 
     /// Ends the connection to make room for others.
@@ -595,6 +601,10 @@ async fn talk(router: Arc<Shared>, greeted: Greeted, address: Option<&NodeAddres
         number: router.next_number.fetch_add(1, Ordering::Relaxed),
         connection: Arc::new(Connection {
             info: info.clone(),
+            direction: match &address {
+                Some(_) => Direction::Outgoing,
+                None => Direction::Incoming,
+            },
             outbox: outbox.clone(),
             router: router.clone(),
         }),

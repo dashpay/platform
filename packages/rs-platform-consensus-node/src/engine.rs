@@ -50,6 +50,8 @@ pub(crate) fn run_engine(
     let mut timer: Option<(Instant, Timeout)> = None;
     let mut silence: Option<(Instant, Silence)> = None;
     let mut outputs = first;
+    // Own messages take turns with the others, so that nobody waits for ever.
+    let mut is_own_turn = true;
     loop {
         for output in &outputs {
             match output {
@@ -73,7 +75,15 @@ pub(crate) fn run_engine(
             outputs,
         });
 
+        if is_own_turn && node.has_own() {
+            is_own_turn = false;
+            outputs = node.go_on()?;
+            continue;
+        }
+        is_own_turn = true;
+        let now = node.has_own().then(Instant::now);
         let deadline = [
+            now,
             timer.map(|(deadline, _)| deadline),
             silence.map(|(deadline, _)| deadline),
         ]
@@ -91,8 +101,10 @@ pub(crate) fn run_engine(
                 continue;
             }
             Ok(Some(Item::ClientEvidence(evidence, answer))) => {
-                // Nobody minds when the client is gone.
-                let _ = answer.send(node.judge_evidence(&evidence)?);
+                if !answer.is_closed() {
+                    // The client can go meanwhile.
+                    let _ = answer.send(node.judge_evidence(&evidence)?);
+                }
                 outputs = Vec::new();
                 continue;
             }

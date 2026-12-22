@@ -24,6 +24,12 @@ their logs, splits the network, silences proposers and has validators vote twice
 same blocks while each of them is killed and comes back. Tenderdash is the released program; both kinds of nodes run the
 same simulated application, Tenderdash over its socket protocol.
 
+**End-to-end networks:** the tests of Tenderdash's own end-to-end networks that pass when the engine runs in some or all
+of their nodes, next to those that pass with Tenderdash alone. The networks run in Docker with Tenderdash's test
+application, restart, kill, pause and disconnect nodes, change validators, and start nodes from snapshots.
+
+**RPC:** the share of calls to a Tenderdash node that the engine answers with the same JSON.
+
 ## Running it
 
 The oracle is a Go program, because it calls Tenderdash's own packages. Build it in a Tenderdash v2.0.0 checkout whose
@@ -59,3 +65,18 @@ at the quorum's signature. `--verbose` prints both implementations' reasons side
 
 The tests need neither the oracle nor a network: `tests/fixtures` holds testnet's first blocks, the digests Tenderdash
 computed for them, its verdicts on damaged copies, and digests of what its state machine did in a few runs of `steps`.
+
+`e2e/run.sh` builds an image in which Tenderdash gives way to the engine, and starts Tenderdash's runner. Build
+Tenderdash's image, runner and tests first, with `make docker runner tests` in its `test/e2e`:
+
+```bash
+packages/rs-platform-consensus-sim/e2e/run.sh ~/tenderdash dashcore
+packages/rs-platform-consensus-sim/e2e/run.sh ~/tenderdash dashcore 'validator0[24]|seed01'
+```
+
+`rpc serve` answers calls from a dumped history, and `rpc compare` asks two servers the same questions:
+
+```bash
+cargo run --release -p platform-consensus-sim --bin rpc -- serve /tmp/corpus/testnet --listen 127.0.0.1:24999
+cargo run --release -p platform-consensus-sim --bin rpc -- compare --help
+```

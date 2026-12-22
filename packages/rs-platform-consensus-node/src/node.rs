@@ -187,16 +187,32 @@ impl Node {
     }
 
     /// Handles an input and the messages of this validator's own that follow from it. Gives what
-    /// is to be done, in order.
+    /// is to be done, in order. [`Self::go_on`] handles what is left.
     pub fn handle(&mut self, input: Input) -> Result<Vec<Output>, NodeError> {
         let mut outputs = self.step(input)?;
         outputs.extend(self.handle_own()?);
         Ok(outputs)
     }
 
+    /// Whether there are messages of this validator's own that it did not handle yet.
+    pub fn has_own(&self) -> bool {
+        !self.own.is_empty()
+    }
+
+    /// Handles this validator's own messages.
+    pub fn go_on(&mut self) -> Result<Vec<Output>, NodeError> {
+        Ok(self.handle_own()?)
+    }
+
+    /// Handles own messages until there are none or a height is decided. A network's only
+    /// validator would never come to an end otherwise.
     fn handle_own(&mut self) -> Result<Vec<Output>, Halt> {
+        let height = self.machine.state().height;
         let mut outputs = Vec::new();
-        while let Some(message) = self.own.pop_front() {
+        while self.machine.state().height == height {
+            let Some(message) = self.own.pop_front() else {
+                break;
+            };
             let received = (self.host.clock)().canonical();
             outputs.extend(self.step(Input::Message {
                 message,

@@ -232,6 +232,7 @@ pub fn start(
         state_sync,
         bls,
     } = parts;
+    let has_peers = !(router.peers.persistent.is_empty() && router.peers.bootstrap.is_empty());
     let mut builder = RouterBuilder::new(key, info, router);
     let consensus_events = builder.open(consensus_channels(), 1024);
     let block_events = builder.open(vec![block_channel()], 256);
@@ -317,19 +318,24 @@ pub fn start(
                     height_sender.send_replace(follower.chain().last_height);
                     lock(&blocks).begin(next, stopwatch.now());
                     let validators = &follower.chain().validators.validators;
-                    let app = match validators.as_slice() {
-                        // No block was decided without the only validator.
-                        [only] if Some(only.pro_tx_hash) == own => {
-                            lock(&blocks).stop();
-                            follower.into_app()
-                        }
-                        _ => {
-                            let app =
-                                catch_up(follower, &blocks, &inbox, &height_sender, stopwatch)?;
-                            let Some(app) = app else { return Ok(()) };
-                            app
-                        }
+                    // The only validator need not wait for peers. It gives them time to answer
+                    // when there are some, as they can have blocks that it lost.
+                    let patience = match validators.as_slice() {
+                        [only] if Some(only.pro_tx_hash) == own => match has_peers {
+                            true => Some(ONLY_VALIDATOR_PATIENCE),
+                            false => Some(0),
+                        },
+                        _ => None,
                     };
+                    let app = catch_up(
+                        follower,
+                        &blocks,
+                        &inbox,
+                        &height_sender,
+                        stopwatch,
+                        patience,
+                    )?;
+                    let Some(app) = app else { return Ok(()) };
                     let (validator, signer) = validator.unzip();
                     let (node, outputs) = Node::open(Parts {
                         config,
@@ -470,18 +476,30 @@ impl Origin {
     }
 }
 
-/// Applies the blocks that peers have until there are no more. Gives the application back, or
-/// nothing when the node is to stop.
+/// How long the only validator waits for a peer to tell of its blocks, in milliseconds.
+const ONLY_VALIDATOR_PATIENCE: i64 = 10_000;
+
+/// Applies the blocks that peers have until there are no more, or until none of them told of its
+/// blocks for the time in `patience`. Gives the application back, or nothing when the node is to
+/// stop.
 fn catch_up(
     mut follower: Follower,
     blocks: &Mutex<BlockSync>,
     inbox: &Inbox,
     stored: &watch::Sender<i64>,
     stopwatch: Stopwatch,
+    patience: Option<i64>,
 ) -> Result<Option<Box<dyn Application>>, NodeError> {
+    let start = stopwatch.now();
     loop {
         if inbox.is_closed() {
             return Ok(None);
+        }
+        let is_over = patience.is_some_and(|patience| stopwatch.now() - start >= patience);
+        if is_over && lock(blocks).highest().is_none() {
+            info!("no peer tells of its blocks");
+            lock(blocks).stop();
+            return Ok(Some(follower.into_app()));
         }
         let (block, state) = {
             let mut blocks = lock(blocks);

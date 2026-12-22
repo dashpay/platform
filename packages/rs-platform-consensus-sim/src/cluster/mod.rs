@@ -502,7 +502,7 @@ impl Cluster {
                 ));
                 member.node = Some(node);
                 self.cut(|one, other| one == index || other == index);
-                self.follow(index, outputs)
+                self.take_result(index, Ok(outputs))
             }
             Err(error) => self.fall(index, &error.to_string()),
         }
@@ -546,12 +546,27 @@ impl Cluster {
             return Ok(());
         };
         let result = node.handle(input);
-        self.check_decision(index)?;
-        match result {
-            Ok(outputs) => self.follow(index, outputs)?,
-            Err(NodeError(halt)) => return self.fall(index, &halt.to_string()),
-        }
+        self.take_result(index, result)?;
         self.notify(index)
+    }
+
+    /// Follows what came of an input, and of the node's own messages after it.
+    fn take_result(
+        &mut self,
+        index: usize,
+        mut result: Result<Vec<Output>, NodeError>,
+    ) -> Result<(), Failure> {
+        loop {
+            self.check_decision(index)?;
+            match result {
+                Ok(outputs) => self.follow(index, outputs)?,
+                Err(NodeError(halt)) => return self.fall(index, &halt.to_string()),
+            }
+            match &mut self.members[index].node {
+                Some(node) if node.has_own() => result = node.go_on(),
+                _ => return Ok(()),
+            }
+        }
     }
 
     /// Tells a node once a height that transactions wait.

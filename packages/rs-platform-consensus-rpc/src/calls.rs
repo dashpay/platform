@@ -100,6 +100,7 @@ impl From<SubmitError> for RpcError {
         match error {
             SubmitError::Known => Self::new(-32000, "Tx already exists in cache", error),
             SubmitError::TooLarge { .. } => Self::new(-32001, "Tx too large", error),
+            SubmitError::Busy => Self::new(-32004, "Too many requests", error),
             SubmitError::Failed(_) => Self::internal(error),
         }
     }
@@ -137,16 +138,18 @@ pub(crate) struct Calls {
 /// How much is done at a time.
 pub(crate) struct Room {
     broadcasts: Arc<Semaphore>,
-    look_ups: Semaphore,
-    searches: Semaphore,
+    look_ups: Arc<Semaphore>,
+    searches: Arc<Semaphore>,
+    evidence: Semaphore,
 }
 
 impl Default for Room {
     fn default() -> Self {
         Self {
             broadcasts: Arc::new(Semaphore::new(MAX_ASYNC)),
-            look_ups: Semaphore::new(MAX_LOOK_UPS),
-            searches: Semaphore::new(MAX_SEARCHES),
+            look_ups: Arc::new(Semaphore::new(MAX_LOOK_UPS)),
+            searches: Arc::new(Semaphore::new(MAX_SEARCHES)),
+            evidence: Semaphore::new(1),
         }
     }
 }
@@ -225,13 +228,17 @@ impl Calls {
         };
         let _waiter = Waiter(limit.clone());
         let is_search = method.ends_with("_search");
-        let _searching = match is_search {
-            true => Some(self.room.searches.acquire().await),
+        let searching = match is_search {
+            true => Some(self.room.searches.clone().acquire_owned().await),
             false => None,
         };
-        let _looking = self.room.look_ups.acquire().await;
+        let looking = self.room.look_ups.clone().acquire_owned().await;
         let calls = self.clone();
-        let answer = spawn_blocking(move || write(calls.look_up(&method, &params, &limit)));
+        let answer = spawn_blocking(move || {
+            // The work goes on when the client is gone, and counts until it ends.
+            let _places = (searching, looking);
+            write(calls.look_up(&method, &params, &limit))
+        });
         answer.await.map_err(RpcError::internal)?
     }
 
@@ -430,6 +437,8 @@ impl Calls {
                     "txs": null,
                 }))
             }
+            // Tenderdash has none either unless it is told to keep one.
+            "events" => Err(RpcError::internal("the event log is not enabled")),
             "abci_info" => self.app_info(),
             "abci_query" => self.query(params),
             _ => Err(RpcError::no_method(method)),
@@ -439,7 +448,6 @@ impl Calls {
     fn status(&self) -> Answer {
         let (_, last) = self.range()?;
         let first = self.store().oldest()?.unwrap_or_default().min(last);
-        let params = self.store().params(last + 1)?;
         let ends = [first, last].map(|height| self.store().meta(height));
         let [first_meta, last_meta] = ends;
         let (first_meta, last_meta) = (first_meta?, last_meta?);
@@ -458,6 +466,10 @@ impl Calls {
         };
         let (first_hash, first_app_hash, first_time) = of(&first_meta);
         let (last_hash, last_app_hash, last_time) = of(&last_meta);
+        // The version of the last block, which is not the one the application wants.
+        let version = last_meta.as_ref().and_then(|meta| meta.header.as_ref());
+        let version = version.and_then(|header| header.version);
+        let version = version.map_or(self.genesis.params.app_version, |version| version.app);
         let info = self.node.router().info();
         let mut validator = json!({"pro_tx_hash": "", "voting_power": 100});
         if let Some(own) = self.pro_tx_hash {
@@ -468,8 +480,7 @@ impl Calls {
                 "protocol_version": {
                     "p2p": info.p2p_version.to_string(),
                     "block": info.block_version.to_string(),
-                    // The version in force, which is not the one the application wants.
-                    "app": params.map_or(0, |params| params.app_version).to_string(),
+                    "app": version.to_string(),
                 },
                 "id": info.id.to_string(),
                 "listen_addr": info.listen_address,
@@ -793,6 +804,8 @@ impl Calls {
         let evidence = json::read_evidence(params.value("evidence"))
             .ok_or_else(|| RpcError::invalid_params("this is no evidence of two votes"))?;
         let hash = json::hex(&Sha256::digest(evidence.encode_to_vec()));
+        // The state machine judges it, which has other things to do.
+        let _place = self.room.evidence.acquire().await;
         let verdict = timeout(COMMIT_TIME, self.node.submit_evidence(evidence)).await;
         match verdict.ok().flatten() {
             None => Err(RpcError::internal("this node does not take part yet")),

@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::runtime::Handle;
 use tokio::sync::{broadcast, watch};
-use tokio::time::sleep;
+use tokio::time::timeout;
 use tracing::error;
 
 use crate::index::Index;
@@ -155,6 +155,12 @@ pub(crate) struct Announcer {
 /// How long to wait before trying again after a failure.
 const PAUSE: Duration = Duration::from_secs(5);
 
+/// Waits before another try. Gives `false` when the node is gone.
+async fn rest(height: &mut watch::Receiver<i64>) -> bool {
+    let is_gone = async { while height.changed().await.is_ok() {} };
+    timeout(PAUSE, is_gone).await.is_err()
+}
+
 type Decided = (Arc<Block>, ResponseProcessProposal);
 
 impl Announcer {
@@ -208,11 +214,7 @@ impl Announcer {
             let last = *height.borrow_and_update();
             if let Err(error) = self.catch_up(last) {
                 error!(%error, "cannot index a block, trying again");
-                let is_gone = runtime.block_on(async {
-                    sleep(PAUSE).await;
-                    height.has_changed().is_err()
-                });
-                if is_gone {
+                if !runtime.block_on(rest(&mut height)) {
                     return;
                 }
                 continue;
@@ -239,17 +241,20 @@ impl Announcer {
     }
 
     /// Adds the blocks from before the index. This blocks until all are there or the node is gone.
-    pub(crate) fn run_older(&self, runtime: &Handle, height: &watch::Receiver<i64>) {
-        // The index begins with the first block that comes.
+    pub(crate) fn run_older(&self, runtime: &Handle, mut height: watch::Receiver<i64>) {
         while height.has_changed().is_ok() {
-            match (self.fill(), self.index.last()) {
-                (Ok(true), _) => {}
-                (Ok(false), Ok(Some(_))) => return,
-                (Ok(false), Ok(None)) => runtime.block_on(sleep(PAUSE)),
+            // The index begins with the first block that comes, and its gap with it.
+            let has_begun = self.index.last().map(|last| last.is_some());
+            match (has_begun, self.fill()) {
+                (Ok(_), Ok(true)) => continue,
+                (Ok(true), Ok(false)) => return,
+                (Ok(false), Ok(false)) => {}
                 (Err(error), _) | (_, Err(error)) => {
                     error!(%error, "cannot index an older block, trying again");
-                    runtime.block_on(sleep(PAUSE));
                 }
+            }
+            if !runtime.block_on(rest(&mut height)) {
+                return;
             }
         }
     }

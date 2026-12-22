@@ -16,6 +16,6 @@ pub use address::{NodeAddress, NotAnAddress};
 pub use connection::{Channel, ConnectionSettings, Sent};
 pub use identity::{NodeId, NodeKey, NotANodeId};
 pub use info::{NodeInfo, P2P_VERSION};
-pub use peers::{PeerSettings, Refusal};
+pub use peers::{Direction, PeerSettings, Refusal};
 pub use router::{Event, Letter, Peer, Place, Router, RouterBuilder, RouterSettings};
 pub use secret::ConnectionError;

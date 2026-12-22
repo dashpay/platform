@@ -105,6 +105,9 @@ const MAX_MISSED: usize = 3;
 /// How long to wait before asking again for a block that nobody has yet.
 const PAUSE: Duration = Duration::from_secs(2);
 
+/// How long to wait before sending to a peer whose connection is full.
+const SHORT_PAUSE: Duration = Duration::from_millis(200);
+
 /// Why a snapshot was not restored.
 enum Failure {
     /// The chain is not that far yet, or no peer that knows is there.
@@ -358,6 +361,12 @@ impl Mailbox<'_> {
         is_sent
     }
 
+    /// Forgets the open requests, whose answers nobody wants any more.
+    fn start_over(&mut self) {
+        self.asked.clear();
+        self.answers.clear();
+    }
+
     fn count(&self, peer: u64) -> usize {
         let theirs = self.asked.iter().filter(|asked| asked.peer == peer);
         theirs.count()
@@ -516,6 +525,7 @@ impl<'a> StateSync<'a> {
     /// others the word of most peers counts.
     async fn join(&mut self, last: &LightBlock, next: &LightBlock) -> Result<ChainState, Failure> {
         let height = next.header.height;
+        self.mailbox.start_over();
         let peers: Vec<_> = self.mailbox.peers.keys().copied().collect();
         for peer in peers {
             let request = Sum::ParamsRequest(ParamsRequest {
@@ -575,6 +585,7 @@ impl<'a> StateSync<'a> {
 
     /// Fetches headers from one peer or another. Those that nobody has are left out.
     async fn headers(&mut self, heights: Vec<i64>) -> Result<BTreeMap<i64, LightBlock>, Failure> {
+        self.mailbox.start_over();
         let mut found = BTreeMap::new();
         let mut wanted = VecDeque::from(heights);
         // Each peer is asked once for a height.
@@ -715,6 +726,7 @@ impl<'a> StateSync<'a> {
     ) -> Result<bool, Failure> {
         let mut wanted = VecDeque::from([offer.hash.clone()]);
         let mut attempts: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
+        self.mailbox.start_over();
         loop {
             while self.mailbox.asked.len() < self.settings.fetchers.max(1) {
                 let Some(id) = wanted.pop_front() else { break };
@@ -735,7 +747,9 @@ impl<'a> StateSync<'a> {
                     chunk_id: id.clone(),
                 });
                 if !self.mailbox.ask(peer, CHUNK_CHANNEL, wants, request) {
+                    // The peer takes no more for now.
                     wanted.push_back(id);
+                    self.mailbox.listen(Instant::now() + SHORT_PAUSE).await?;
                 }
             }
             if self.mailbox.asked.is_empty() && self.mailbox.answers.is_empty() {

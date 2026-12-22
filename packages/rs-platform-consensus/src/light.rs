@@ -167,8 +167,6 @@ impl LightBlock {
             next.header.consensus_hash == params.hash(),
             "consensus hash",
         )?;
-        let app_version = next.header.version.unwrap_or_default().app;
-        check(params.app_version == app_version, "app version")?;
         let header = &self.header;
         Ok(ChainState {
             chain_id: header.chain_id.clone(),

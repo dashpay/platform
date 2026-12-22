@@ -3,7 +3,7 @@
 use std::io::{self, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::os::unix::net::UnixStream;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -31,11 +31,11 @@ const P2P_VERSION: u64 = 11;
 
 /// Reads a message with its length before it.
 pub fn read_frame(reader: &mut impl Read) -> io::Result<Vec<u8>> {
-    let mut length = 0_usize;
+    let mut length = 0_u64;
     for shift in (0..).step_by(7) {
         let mut byte = [0];
         reader.read_exact(&mut byte)?;
-        length |= usize::from(byte[0] & 0x7f) << shift;
+        length |= u64::from(byte[0] & 0x7f) << shift;
         if byte[0] < 0x80 {
             break;
         }
@@ -43,6 +43,7 @@ pub fn read_frame(reader: &mut impl Read) -> io::Result<Vec<u8>> {
             return Err(io::Error::other("an odd length"));
         }
     }
+    let length = usize::try_from(length).unwrap_or(usize::MAX);
     if length > MAX_FRAME {
         return Err(io::Error::other("a message is too long"));
     }
@@ -56,7 +57,9 @@ macro_rules! call {
     ($connection:expr, $name:ident, $request:expr) => {
         match $connection.call(request::Value::$name($request))? {
             response::Value::$name(answer) => Ok(answer),
-            _ => Err("the application answers another call".to_string()),
+            _ => Err(Failure::Broken(
+                "the application answers another call".to_string(),
+            )),
         }
     };
 }
@@ -65,31 +68,55 @@ trait Stream: Read + Write + Send {}
 
 impl<T: Read + Write + Send> Stream for T {}
 
+/// Why there is no answer.
+enum Failure {
+    /// The application does not want to give one.
+    Refused(String),
+    /// The connection is of no use any more.
+    Broken(String),
+}
+
+impl From<Failure> for String {
+    fn from(failure: Failure) -> Self {
+        match failure {
+            Failure::Refused(error) | Failure::Broken(error) => error,
+        }
+    }
+}
+
 /// One connection to an application. It answers one call after the other.
 struct Connection(BufReader<Box<dyn Stream>>);
 
 impl Connection {
-    /// Connects to `tcp://<host>:<port>` or `unix://<path>`, and waits until something listens
-    /// there.
-    fn open(address: &str) -> io::Result<Self> {
+    /// Connects to `tcp://<host>:<port>` or `unix://<path>` once something listens there.
+    fn wait_for(address: &str, answer_time: Option<Duration>) -> io::Result<Self> {
         let start = Instant::now();
         loop {
-            let stream = match address.strip_prefix("unix://") {
-                Some(path) => UnixStream::connect(path).map(|stream| Box::new(stream) as Box<_>),
-                None => {
-                    let host = address.strip_prefix("tcp://").unwrap_or(address);
-                    TcpStream::connect(host).and_then(|stream| {
-                        stream.set_nodelay(true)?;
-                        Ok(Box::new(stream) as Box<dyn Stream>)
-                    })
-                }
-            };
-            match stream {
-                Ok(stream) => return Ok(Self(BufReader::new(stream))),
-                Err(error) if start.elapsed() > PATIENCE => return Err(error),
-                Err(_) => thread::sleep(Duration::from_millis(100)),
+            match Self::open(address, answer_time) {
+                Err(_) if start.elapsed() < PATIENCE => thread::sleep(Duration::from_millis(100)),
+                result => return result,
             }
         }
+    }
+
+    fn open(address: &str, answer_time: Option<Duration>) -> io::Result<Self> {
+        let stream: Box<dyn Stream> = match address.strip_prefix("unix://") {
+            Some(path) => {
+                let stream = UnixStream::connect(path)?;
+                stream.set_read_timeout(answer_time)?;
+                stream.set_write_timeout(answer_time)?;
+                Box::new(stream)
+            }
+            None => {
+                let host = address.strip_prefix("tcp://").unwrap_or(address);
+                let stream = TcpStream::connect(host)?;
+                stream.set_nodelay(true)?;
+                stream.set_read_timeout(answer_time)?;
+                stream.set_write_timeout(answer_time)?;
+                Box::new(stream)
+            }
+        };
+        Ok(Self(BufReader::new(stream)))
     }
 
     fn receive(&mut self) -> io::Result<Option<response::Value>> {
@@ -115,15 +142,18 @@ impl Connection {
         }
     }
 
-    fn call(&mut self, call: request::Value) -> Result<response::Value, String> {
-        match self.exchange(call).map_err(|error| error.to_string())? {
-            Some(response::Value::Exception(exception)) => Err(exception.error),
+    fn call(&mut self, call: request::Value) -> Result<response::Value, Failure> {
+        let answer = self.exchange(call);
+        match answer.map_err(|error| Failure::Broken(error.to_string()))? {
+            Some(response::Value::Exception(exception)) => Err(Failure::Refused(exception.error)),
             Some(answer) => Ok(answer),
-            None => Err("the application's answer is empty".to_string()),
+            None => Err(Failure::Broken(
+                "the application's answer is empty".to_string(),
+            )),
         }
     }
 
-    fn info(&mut self) -> Result<ResponseInfo, String> {
+    fn info(&mut self) -> Result<ResponseInfo, Failure> {
         let request = RequestInfo {
             version: "2.0.0".to_string(),
             block_version: BLOCK_VERSION,
@@ -140,7 +170,8 @@ pub struct SocketApp(Connection);
 impl SocketApp {
     /// Connects to an application at `tcp://<host>:<port>` or `unix://<path>`.
     pub fn open(address: &str) -> io::Result<Self> {
-        Connection::open(address).map(Self)
+        // Nobody can tell how long a block takes.
+        Connection::wait_for(address, None).map(Self)
     }
 }
 
@@ -155,72 +186,96 @@ impl Application for SocketApp {
     }
 
     fn init_chain(&mut self, request: RequestInitChain) -> Result<ResponseInitChain, String> {
-        call!(self.0, InitChain, request)
+        Ok(call!(self.0, InitChain, request)?)
     }
 
     fn prepare_proposal(
         &mut self,
         request: RequestPrepareProposal,
     ) -> Result<ResponsePrepareProposal, String> {
-        call!(self.0, PrepareProposal, request)
+        Ok(call!(self.0, PrepareProposal, request)?)
     }
 
     fn process_proposal(
         &mut self,
         request: RequestProcessProposal,
     ) -> Result<ResponseProcessProposal, String> {
-        call!(self.0, ProcessProposal, request)
+        Ok(call!(self.0, ProcessProposal, request)?)
     }
 
     fn extend_vote(&mut self, request: RequestExtendVote) -> Result<ResponseExtendVote, String> {
-        call!(self.0, ExtendVote, request)
+        Ok(call!(self.0, ExtendVote, request)?)
     }
 
     fn verify_vote_extension(
         &mut self,
         request: RequestVerifyVoteExtension,
     ) -> Result<ResponseVerifyVoteExtension, String> {
-        call!(self.0, VerifyVoteExtension, request)
+        Ok(call!(self.0, VerifyVoteExtension, request)?)
     }
 
     fn offer_snapshot(
         &mut self,
         request: RequestOfferSnapshot,
     ) -> Result<ResponseOfferSnapshot, String> {
-        call!(self.0, OfferSnapshot, request)
+        Ok(call!(self.0, OfferSnapshot, request)?)
     }
 
     fn apply_snapshot_chunk(
         &mut self,
         request: RequestApplySnapshotChunk,
     ) -> Result<ResponseApplySnapshotChunk, String> {
-        call!(self.0, ApplySnapshotChunk, request)
+        Ok(call!(self.0, ApplySnapshotChunk, request)?)
     }
 
     fn finalize_block(
         &mut self,
         request: RequestFinalizeBlock,
     ) -> Result<ResponseFinalizeBlock, String> {
-        call!(self.0, FinalizeBlock, request)
+        Ok(call!(self.0, FinalizeBlock, request)?)
     }
 }
 
+/// How long the application has to answer what is not about a block.
+const ANSWER_TIME: Duration = Duration::from_secs(60);
+
 /// The application behind a socket, for what many may ask at any time.
-pub struct SharedApp(Mutex<Connection>);
+pub struct SharedApp {
+    address: String,
+    /// It is gone after a failure, as nobody can tell what comes next on it.
+    connection: Mutex<Option<Connection>>,
+}
 
 impl SharedApp {
     /// Connects to an application at `tcp://<host>:<port>` or `unix://<path>`.
     pub fn open(address: &str) -> io::Result<Self> {
-        Connection::open(address).map(|connection| Self(Mutex::new(connection)))
+        let connection = Connection::wait_for(address, Some(ANSWER_TIME))?;
+        Ok(Self {
+            address: address.to_string(),
+            connection: Mutex::new(Some(connection)),
+        })
     }
 
     /// What the application says about itself.
     pub fn info(&self) -> Result<ResponseInfo, String> {
-        self.lock().info()
+        self.ask(Connection::info)
     }
 
-    fn lock(&self) -> MutexGuard<'_, Connection> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    fn ask<T>(&self, ask: impl FnOnce(&mut Connection) -> Result<T, Failure>) -> Result<T, String> {
+        let mut place = self
+            .connection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut connection = match place.take() {
+            Some(connection) => connection,
+            None => Connection::open(&self.address, Some(ANSWER_TIME))
+                .map_err(|error| error.to_string())?,
+        };
+        let answer = ask(&mut connection);
+        if !matches!(answer, Err(Failure::Broken(_))) {
+            *place = Some(connection);
+        }
+        Ok(answer?)
     }
 }
 
@@ -234,13 +289,14 @@ impl Checker for SharedApp {
             tx: transaction.to_vec(),
             r#type: kind.into(),
         };
-        call!(self.lock(), CheckTx, request)
+        self.ask(|connection| call!(connection, CheckTx, request))
     }
 }
 
 impl SnapshotSource for SharedApp {
     fn snapshots(&self) -> Result<Vec<Snapshot>, String> {
-        let answer = call!(self.lock(), ListSnapshots, RequestListSnapshots {});
+        let answer =
+            self.ask(|connection| call!(connection, ListSnapshots, RequestListSnapshots {}));
         answer.map(|answer| answer.snapshots)
     }
 
@@ -250,13 +306,13 @@ impl SnapshotSource for SharedApp {
             version,
             chunk_id: id.to_vec(),
         };
-        let answer = call!(self.lock(), LoadSnapshotChunk, request);
+        let answer = self.ask(|connection| call!(connection, LoadSnapshotChunk, request));
         answer.map(|answer| Some(answer.chunk).filter(|chunk| !chunk.is_empty()))
     }
 }
 
 impl Queries for SharedApp {
     fn query(&self, request: RequestQuery) -> Result<ResponseQuery, String> {
-        call!(self.lock(), Query, request)
+        self.ask(|connection| call!(connection, Query, request))
     }
 }

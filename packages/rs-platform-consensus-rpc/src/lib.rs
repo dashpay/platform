@@ -11,6 +11,7 @@ mod metrics;
 mod params;
 mod query;
 mod server;
+mod stream;
 
 pub use calls::{AppVersion, Queries};
 pub use metrics::serve_metrics;

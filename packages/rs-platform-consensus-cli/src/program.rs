@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use platform_consensus::{Bls, SignatureScheme, Time};
 use platform_consensus_node::{
     run_seed, start, Application, Checker, FileLogs, Genesis, GossipSettings, QuorumSource,
-    RocksDatabase, RuntimeParts, SnapshotSource, StateSyncSettings, Validator,
+    RocksDatabase, RuntimeParts, SnapshotSource, StateSyncSettings, Store, Validator,
 };
 use platform_consensus_p2p::{NodeAddress, NodeInfo, NodeKey, RouterSettings, P2P_VERSION};
 use platform_consensus_rpc::{serve, serve_metrics, AppVersion, Queries, RpcParts};
@@ -84,7 +84,7 @@ fn open_validator(
     home: &Home,
     genesis: &Genesis,
     is_new: bool,
-    app_height: i64,
+    last_height: i64,
 ) -> Result<(Validator, Signer), Box<dyn Error>> {
     if is_new && home.state_sync.is_some() {
         return Err("a chain that is new to this masternode has no state to start from".into());
@@ -99,7 +99,7 @@ fn open_validator(
         now()?,
     )?;
     if is_new && guard.record().is_none() {
-        guard.start_new_chain(genesis.chain.initial_height, app_height)?;
+        guard.start_new_chain(genesis.chain.initial_height, last_height)?;
     }
     Ok((Validator { pro_tx_hash, guard }, second))
 }
@@ -162,8 +162,11 @@ pub async fn run(
     let app_info = app.info()?;
     info.app_version = app_info.app_version;
     fs::create_dir_all(&home.data)?;
+    let database = Arc::new(RocksDatabase::open(&home.data.join("blocks"))?);
+    let stored = Store::new(database.clone()).range()?;
+    let last_height = stored.map_or(0, |(_, last)| last).max(app_info.height);
     let validator = (home.mode == Mode::Validator)
-        .then(|| open_validator(home, &genesis, is_new, app_info.height))
+        .then(|| open_validator(home, &genesis, is_new, last_height))
         .transpose()?;
     let pro_tx_hash = validator
         .as_ref()
@@ -176,7 +179,6 @@ pub async fn run(
         }),
         None => None,
     };
-    let database = Arc::new(RocksDatabase::open(&home.data.join("blocks"))?);
     let (handle, running) = start(
         RuntimeParts {
             config: home.machine(app_info.app_version),
@@ -224,14 +226,15 @@ pub async fn run(
         None => None,
     };
     tokio::pin!(running);
-    tokio::select! {
+    let ended = tokio::select! {
         result = &mut running => return Ok(result?),
-        result = until_it_ends(server) => return Ok(result?),
-        result = until_it_ends(metrics) => return Ok(result?),
-        result = told_to_stop() => result?,
-    }
+        result = until_it_ends(server) => result,
+        result = until_it_ends(metrics) => result,
+        result = told_to_stop() => result,
+    };
     handle.stop();
-    Ok(running.await?)
+    running.await?;
+    Ok(ended?)
 }
 
 /// Waits for a server, or for ever when there is none.

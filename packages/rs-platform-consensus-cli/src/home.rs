@@ -178,6 +178,21 @@ impl Section<'_> {
         peers.map(|peer| peer.parse().map_err(odd)).collect()
     }
 
+    /// A number for which Tenderdash takes its default, or no limit, when it is 0.
+    fn number_or_zero(&self, name: &str, default: usize) -> io::Result<usize> {
+        Ok(match self.number(name, default)? {
+            0 => default,
+            number => number,
+        })
+    }
+
+    fn refuse_text(&self, name: &str) -> io::Result<()> {
+        match self.text(name, "")?.is_empty() {
+            true => Ok(()),
+            false => Err(odd(format!("this engine has no {}.{name}", self.name))),
+        }
+    }
+
     fn refuse(&self, name: &str) -> io::Result<()> {
         match self.flag(name, false)? {
             true => Err(odd(format!("this engine has no {}.{name}", self.name))),
@@ -221,6 +236,10 @@ impl Home {
 
         let keys = section("priv-validator");
         let core = keys.text("core-rpc-host", "")?;
+        if mode == Mode::Validator && core.is_empty() {
+            // The key file is there also when another program is to sign.
+            keys.refuse_text("laddr")?;
+        }
         let signer = match core.is_empty() {
             true => SignerSettings::File(
                 root.join(keys.text("key-file", "config/priv_validator_key.json")?),
@@ -246,8 +265,8 @@ impl Home {
             private: private
                 .map(|id| id.parse::<NodeId>().map_err(odd))
                 .collect::<io::Result<_>>()?,
-            max_connected: p2p.number("max-connections", limits.max_connected)?,
-            max_outgoing: p2p.number("max-outgoing-connections", limits.max_outgoing)?,
+            max_connected: p2p.number_or_zero("max-connections", limits.max_connected)?,
+            max_outgoing: p2p.number_or_zero("max-outgoing-connections", limits.max_outgoing)?,
             ..limits
         };
         let visit = p2p.duration("max-incoming-connection-time", Duration::ZERO)?;
@@ -269,10 +288,13 @@ impl Home {
         };
 
         let rpc = section("rpc");
+        for name in ["tls-cert-file", "tls-key-file"] {
+            rpc.refuse_text(name)?;
+        }
         let limits = RpcSettings::default();
         let check_time = rpc.duration("timeout-broadcast-tx", Duration::from_secs(1))?;
         let rpc_settings = RpcSettings {
-            max_connections: rpc.number("max-open-connections", limits.max_connections)?,
+            max_connections: rpc.number_or_zero("max-open-connections", limits.max_connections)?,
             max_listeners: rpc.number("max-subscription-clients", limits.max_listeners)?,
             max_body: rpc.number("max-body-bytes", limits.max_body)?,
             check_time: Some(check_time).filter(|time| !time.is_zero()),
@@ -406,6 +428,8 @@ mod tests {
         for text in [
             "mode = \"archive\"",
             "[p2p]\nallowlist-only = true",
+            "[rpc]\ntls-cert-file = \"cert.pem\"",
+            "mode = \"validator\"\n[priv-validator]\nladdr = \"tcp://127.0.0.1:1\"",
             "[p2p]\npersistent-peers = \"nobody\"",
             "[mempool]\nttl-duration = \"soon\"",
         ] {

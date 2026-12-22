@@ -1,9 +1,16 @@
 //! Runs small networks over real connections.
 
 use std::path::PathBuf;
+use std::thread::sleep;
 use std::time::Duration;
 
+use platform_consensus_rpc::serve;
 use platform_consensus_sim::cluster::live::{LateStart, LiveNetwork, LiveSettings};
+use platform_consensus_sim::rpc::post;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use tokio::net::TcpListener;
+use tokio::task::spawn_blocking;
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -61,6 +68,40 @@ async fn should_decide_blocks_and_let_a_late_node_catch_up() {
         .info()
         .pro_tx_hash;
     assert!(validators.is_some_and(|set| set.index_of(&late).is_some()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_decide_blocks_alone() {
+    let mut network = network(1, 0, 2, LateStart::Blocks).await;
+    network.start(0).await.expect("the node starts");
+    network.reach(3, PATIENCE).await.expect("blocks");
+    network.submit(0, b"transaction").await.expect("it is good");
+    let height = network.height(0) + 5;
+    network.reach(height, PATIENCE).await.expect("blocks");
+    assert_eq!(network.transactions(0), [b"transaction"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_index_a_chain_from_its_first_block() {
+    let mut network = network(1, 0, 2, LateStart::Blocks).await;
+    network.start(0).await.expect("the node starts");
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let address = listener.local_addr().expect("an address").to_string();
+    tokio::spawn(serve(network.rpc(0).expect("it runs"), listener));
+    let transaction = b"transaction";
+    network.submit(0, transaction).await.expect("it is good");
+    let height = network.height(0) + 5;
+    network.reach(height, PATIENCE).await.expect("blocks");
+    let hash = hex::encode(Sha256::digest(transaction));
+    let question = json!({"jsonrpc": "2.0", "id": 1, "method": "tx", "params": {"hash": hash}});
+    let answer = spawn_blocking(move || {
+        (0..100).find_map(|_| {
+            sleep(Duration::from_millis(50));
+            let answer = post(&address, &question).expect("an answer");
+            answer["result"]["height"].as_str().map(str::to_string)
+        })
+    });
+    assert!(answer.await.expect("no panic").is_some());
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -81,6 +81,16 @@ pub(crate) const METHODS: &[Method] = &[
         ],
     ),
     method("broadcast_evidence", &[("evidence", false)]),
+    method(
+        "events",
+        &[
+            ("filter", false),
+            ("maxItems", false),
+            ("before", false),
+            ("after", false),
+            ("waitTime", false),
+        ],
+    ),
 ];
 
 const fn method(name: &'static str, parameters: &'static [(&'static str, bool)]) -> Method {

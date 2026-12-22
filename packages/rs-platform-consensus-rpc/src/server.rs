@@ -26,8 +26,8 @@ use serde_json::{json, Value};
 use socket2::SockRef;
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
-use tokio::sync::{broadcast, OwnedSemaphorePermit, Semaphore};
-use tokio::task::spawn_blocking;
+use tokio::sync::{broadcast, watch, OwnedSemaphorePermit, Semaphore};
+use tokio::task::{spawn_blocking, JoinSet};
 use tokio::time::{interval, sleep, timeout, Instant, MissedTickBehavior};
 use tower::ServiceExt;
 use tracing::{debug, warn};
@@ -37,6 +37,7 @@ use crate::events::{Announcer, Notice, UNTOLD};
 use crate::index::Index;
 use crate::params::{find, Params};
 use crate::query::Query;
+use crate::stream::Lenient;
 
 const MAX_BATCH: usize = 100;
 /// The bytes of all answers to a batch.
@@ -102,6 +103,8 @@ pub struct RpcParts {
 struct Server {
     calls: Arc<Calls>,
     notices: broadcast::Sender<Arc<Notice>>,
+    /// It ends when the server does.
+    closing: watch::Receiver<()>,
     listeners: Arc<Semaphore>,
     max_listeners: usize,
     max_body: usize,
@@ -135,7 +138,9 @@ pub fn serve(parts: RpcParts, listener: TcpListener) -> impl Future<Output = io:
         subscribers: notices.clone(),
         start: *height.borrow(),
     };
+    let (open, closing) = watch::channel(());
     let server = Server {
+        closing,
         calls: Arc::new(Calls {
             node,
             genesis,
@@ -158,10 +163,12 @@ pub fn serve(parts: RpcParts, listener: TcpListener) -> impl Future<Output = io:
         .route("/{method}", get(answer_url).post(answer_url))
         .with_state(server);
     async move {
+        // WebSockets hear of the end when this goes.
+        let _open = open;
         // They end when the node is gone.
         let (older, blocks) = (announcer.clone(), height.clone());
         let runtime = Handle::current();
-        spawn_blocking(move || older.run_older(&runtime, &blocks));
+        spawn_blocking(move || older.run_older(&runtime, blocks));
         let runtime = Handle::current();
         spawn_blocking(move || announcer.run(&runtime, height));
         accept(listener, routes, settings.max_connections).await
@@ -171,7 +178,10 @@ pub fn serve(parts: RpcParts, listener: TcpListener) -> impl Future<Output = io:
 /// Serves up to `most` connections at a time.
 pub(crate) async fn accept(listener: TcpListener, routes: Router, most: usize) -> io::Result<()> {
     let room = Arc::new(Semaphore::new(most));
+    // They end with this.
+    let mut connections = JoinSet::new();
     loop {
+        while connections.try_join_next().is_some() {}
         let permit = room.clone().acquire_owned().await;
         let place = Place {
             _permit: Arc::new(permit.map_err(io::Error::other)?),
@@ -185,7 +195,7 @@ pub(crate) async fn accept(listener: TcpListener, routes: Router, most: usize) -
             }
         };
         let routes = routes.clone();
-        tokio::spawn(async move {
+        connections.spawn(async move {
             // A client that takes no answer must go, and the system can tell.
             #[cfg(target_os = "linux")]
             if let Err(error) = SockRef::from(&stream).set_tcp_user_timeout(Some(WRITE_TIME)) {
@@ -199,7 +209,7 @@ pub(crate) async fn accept(listener: TcpListener, routes: Router, most: usize) -
             let served = Builder::new()
                 .timer(TokioTimer::new())
                 .header_read_timeout(READ_TIME)
-                .serve_connection(TokioIo::new(stream), service)
+                .serve_connection(TokioIo::new(Lenient::new(stream)), service)
                 .with_upgrades()
                 .await;
             if let Err(error) = served {
@@ -415,7 +425,7 @@ struct Told<'a> {
 /// A call that is under way, as the text of its response.
 type Pending = Pin<Box<dyn Future<Output = String> + Send>>;
 
-async fn listen(server: Server, mut socket: WebSocket) -> Result<(), String> {
+async fn listen(mut server: Server, mut socket: WebSocket) -> Result<(), String> {
     let mut subscriptions: Vec<Subscription> = Vec::new();
     // The connection counts once it listens for something.
     let mut place = None;
@@ -427,6 +437,7 @@ async fn listen(server: Server, mut socket: WebSocket) -> Result<(), String> {
     let mut call: Option<Pending> = None;
     loop {
         tokio::select! {
+            _ = server.closing.changed() => return Ok(()),
             _ = pings.tick() => {
                 if call.is_none() && heard.elapsed() > SILENCE {
                     return Err("it is silent".to_string());
@@ -490,7 +501,9 @@ async fn listen(server: Server, mut socket: WebSocket) -> Result<(), String> {
                 let Some(id) = request.id.clone() else {
                     continue;
                 };
-                if !request.method.contains("subscribe") {
+                let is_about_events =
+                    ["subscribe", "unsubscribe", "unsubscribe_all"].contains(&&*request.method);
+                if !is_about_events {
                     let server = server.clone();
                     call = Some(Box::pin(async move {
                         let answer = server.call(request).await;
@@ -509,6 +522,9 @@ async fn listen(server: Server, mut socket: WebSocket) -> Result<(), String> {
                 } else {
                     change(&mut subscriptions, &request)
                 };
+                if subscriptions.is_empty() {
+                    place = None;
+                }
                 let answer = answer.and_then(|answer| written(&answer));
                 let text = response(Some(&id), answer.as_deref().map_err(Clone::clone));
                 send(&mut socket, Message::Text(text.into())).await?;

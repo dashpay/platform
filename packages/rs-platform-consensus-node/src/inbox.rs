@@ -33,6 +33,9 @@ struct Queues {
     is_closed: bool,
 }
 
+/// The number of the queue of clients, which no connection has.
+const CLIENTS: u64 = u64::MAX;
+
 /// The node stops.
 pub(crate) struct Closed;
 
@@ -57,9 +60,12 @@ impl Inbox {
         evidence: DuplicateVoteEvidence,
         answer: oneshot::Sender<Verdict>,
     ) {
-        let item = Item::ClientEvidence(Box::new(evidence), answer);
-        self.queues().own.push_back(item);
-        self.news.notify_one();
+        // Clients have to wait for their turn as peers do.
+        self.push(
+            CLIENTS,
+            Item::ClientEvidence(Box::new(evidence), answer),
+            None,
+        );
     }
 
     pub(crate) fn push_transactions_available(&self) {
@@ -68,6 +74,9 @@ impl Inbox {
 
     pub(crate) fn push(&self, peer: u64, item: Item, place: Option<Place>) {
         let mut queues = self.queues();
+        if queues.is_closed {
+            return;
+        }
         let queue = queues.peers.entry(peer).or_default();
         queue.push_back((item, place));
         if queue.len() == 1 {
@@ -85,7 +94,11 @@ impl Inbox {
     }
 
     pub(crate) fn close(&self) {
-        self.queues().is_closed = true;
+        // Whoever waits for an answer hears that there will be none.
+        *self.queues() = Queues {
+            is_closed: true,
+            ..Queues::default()
+        };
         self.news.notify_all();
     }
 
