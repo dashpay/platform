@@ -66,6 +66,8 @@ class DashDatabaseTest {
         dao.upsertNote(note(5, 0, 700, spent = true))
         dao.upsertNote(note(6, 0, 800, wallet = ByteArray(32) { 2 }))
         assertEquals(300L, dao.observeUnspentNotesByWalletAccount(walletId, 0).first().sumOf { it.value })
+        // Every account of the wallet, still without spent notes or another wallet's.
+        assertEquals(1_700L, dao.observeUnspentNotesByWallet(walletId).first().sumOf { it.value })
     }
 
     @Test

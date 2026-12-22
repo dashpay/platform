@@ -16,25 +16,13 @@ use std::sync::{Arc, PoisonError, Weak};
 pub(crate) struct PreparedTipAccount {
     account: u32,
     coordinator: Weak<NetworkShieldedCoordinator>,
-    clear_generation: u64,
     master_key_hash: [u8; 20],
 }
 
 impl PreparedTipAccount {
-    pub(crate) fn coordinator(&self) -> Option<Arc<NetworkShieldedCoordinator>> {
-        self.coordinator.upgrade()
-    }
-
-    pub(crate) fn standing_account(&self) -> Option<u32> {
-        self.coordinator
-            .upgrade()
-            .is_some_and(|coordinator| coordinator.clear_generation() == self.clear_generation)
-            .then_some(self.account)
-    }
-
     pub(crate) fn standing_account_of(&self, identity: &dpp::identity::Identity) -> Option<u32> {
-        self.standing_account()
-            .filter(|_| carries_master_key(identity, &self.master_key_hash))
+        (self.coordinator.strong_count() > 0 && carries_master_key(identity, &self.master_key_hash))
+            .then_some(self.account)
     }
 }
 
@@ -147,13 +135,8 @@ impl PlatformWallet {
         coordinator: &Arc<NetworkShieldedCoordinator>,
     ) -> WalletResult<[u8; 43]> {
         coordinator.ensure_network(self.sdk().network)?;
-        let clear_generation = coordinator.clear_generation();
         self.ensure_seed_of_this_wallet(seed)?;
         let _binding = self.begin_shielded_bind().await?;
-        let _operation = coordinator.operation_guard().await;
-        if coordinator.clear_generation() != clear_generation {
-            return Err(PlatformWalletError::ShieldedNotBound);
-        }
         let (account, master_key_hash) = self.verified_tip_account(seed, identity_id).await?;
         let _config = self.shielded().config.lock().await;
         self.ensure_shielded_bound_on(coordinator)?;
@@ -164,7 +147,7 @@ impl PlatformWallet {
         #[cfg(test)]
         test_hooks::after_snapshot(self).await;
         accounts.push(account);
-        self.bind_shielded_locked_unfenced(seed, &accounts, coordinator, clear_generation)
+        self.bind_shielded_locked_unfenced(seed, &accounts, coordinator)
             .await?;
         self.persister()
             .flush()
@@ -173,9 +156,6 @@ impl PlatformWallet {
             .shielded_default_address(account)
             .await
             .ok_or(PlatformWalletError::ShieldedNotBound)?;
-        if coordinator.clear_generation() != clear_generation {
-            return Err(PlatformWalletError::ShieldedNotBound);
-        }
         let info = self.ledger().read().await?;
         if self.verified_tip_account_in(&info, seed, identity_id)?.0 != account {
             return Err(PlatformWalletError::InvalidIdentityData(
@@ -193,7 +173,6 @@ impl PlatformWallet {
                 PreparedTipAccount {
                     account,
                     coordinator: Arc::downgrade(coordinator),
-                    clear_generation,
                     master_key_hash,
                 },
             );
@@ -203,7 +182,7 @@ impl PlatformWallet {
 
     /// The shielded account prepared for `identity_id` in this session
     /// ([`Self::prepare_shielded_identity_address`]), while the preparation stands: its coordinator
-    /// is alive and has not been cleared since, the wallet has not been removed, and the identity
+    /// is alive, the wallet has not been removed, and the identity
     /// still holds the slot that selects the account and still carries the key the seed proved
     /// there. `None` otherwise. A recorded identity index alone is not proof of the account, so
     /// this is what tells a caller that the seed proved it.
@@ -291,20 +270,6 @@ impl PlatformWallet {
         }
     }
 
-    /// The coordinator `identity_id`'s shielded account was prepared on in this session, while it
-    /// is alive. `None` when the identity was never prepared.
-    pub(crate) fn prepared_tip_coordinator(
-        &self,
-        identity_id: &Identifier,
-    ) -> Option<Arc<NetworkShieldedCoordinator>> {
-        self.shielded()
-            .prepared_tips
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(identity_id)
-            .and_then(PreparedTipAccount::coordinator)
-    }
-
     /// The tip account of a wallet-owned identity's slot, proved with the seed. A restored index is
     /// metadata, and hosts that cannot represent "unknown" restore a placeholder 0 for
     /// wallet-attached identities, so the seed must reproduce the identity's MASTER key at the
@@ -360,21 +325,14 @@ pub(crate) mod test_hooks {
     use tokio::sync::oneshot;
 
     type Hook = (oneshot::Sender<()>, oneshot::Receiver<()>);
-    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-    enum Stage {
-        Snapshot,
-        PublicationAdmitted,
-        PublicationChecked,
-    }
-    static HOOKS: Mutex<Option<HashMap<(usize, Stage), Hook>>> = Mutex::new(None);
+    static HOOKS: Mutex<Option<HashMap<usize, Hook>>> = Mutex::new(None);
 
     fn key(wallet: &PlatformWallet) -> usize {
         std::ptr::from_ref(&wallet.shielded().config) as usize
     }
 
-    fn pause(
+    pub(crate) fn pause_after_snapshot(
         wallet: &PlatformWallet,
-        stage: Stage,
     ) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
         let (reached_tx, reached_rx) = oneshot::channel();
         let (resume_tx, resume_rx) = oneshot::channel();
@@ -382,50 +340,20 @@ pub(crate) mod test_hooks {
             .lock()
             .unwrap()
             .get_or_insert_with(HashMap::new)
-            .insert((key(wallet), stage), (reached_tx, resume_rx));
+            .insert(key(wallet), (reached_tx, resume_rx));
         (reached_rx, resume_tx)
     }
 
-    async fn reach(wallet: &PlatformWallet, stage: Stage) {
+    pub(crate) async fn after_snapshot(wallet: &PlatformWallet) {
         let hook = HOOKS
             .lock()
             .unwrap()
             .as_mut()
-            .and_then(|hooks| hooks.remove(&(key(wallet), stage)));
+            .and_then(|hooks| hooks.remove(&key(wallet)));
         if let Some((reached, resume)) = hook {
             let _ = reached.send(());
             let _ = resume.await;
         }
-    }
-
-    pub(crate) fn pause_after_snapshot(
-        wallet: &PlatformWallet,
-    ) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
-        pause(wallet, Stage::Snapshot)
-    }
-
-    pub(crate) async fn after_snapshot(wallet: &PlatformWallet) {
-        reach(wallet, Stage::Snapshot).await;
-    }
-
-    pub(crate) fn pause_before_publication_check(
-        wallet: &PlatformWallet,
-    ) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
-        pause(wallet, Stage::PublicationAdmitted)
-    }
-
-    pub(crate) async fn before_publication_check(wallet: &PlatformWallet) {
-        reach(wallet, Stage::PublicationAdmitted).await;
-    }
-
-    pub(crate) fn pause_after_publication_check(
-        wallet: &PlatformWallet,
-    ) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
-        pause(wallet, Stage::PublicationChecked)
-    }
-
-    pub(crate) async fn after_publication_check(wallet: &PlatformWallet) {
-        reach(wallet, Stage::PublicationChecked).await;
     }
 }
 

@@ -21,7 +21,7 @@ use dash_context_provider::{ContextProvider, ContextProviderError};
 use dpp::dashcore::Network;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use dpp::version::PlatformVersion;
-use drive_proof_verifier::FromProof;
+use drive_proof_verifier::{FromProof, StateBeforeBlockVerification};
 use rs_dapi_client::mock::MockError;
 use rs_dapi_client::{
     mock::{Key, MockDapiClient},
@@ -44,7 +44,16 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 #[derive(Debug)]
 pub struct MockDashPlatformSdk {
     from_proof_expectations: BTreeMap<Key, Vec<u8>>,
-    pub(crate) batch_snapshots: BTreeMap<[u8; 32], (StateTransitionProofOutcome, ResponseMetadata)>,
+    /// The reading of the two state proofs a legacy wait stubs, by transaction id: the state
+    /// the block left, its block and the state before it.
+    pub(crate) batch_snapshots: BTreeMap<
+        [u8; 32],
+        (
+            StateTransitionProofOutcome,
+            ResponseMetadata,
+            StateBeforeBlockVerification,
+        ),
+    >,
     dapi: Arc<Mutex<MockDapiClient>>,
     sdk: ArcSwapOption<Sdk>,
     /// The block time the metadata of a response answered from an expectation reports

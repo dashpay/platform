@@ -21,7 +21,7 @@ use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::signature::IdentityNotFoundError;
 use dpp::consensus::ConsensusError;
 use dpp::identity::PartialIdentity;
-use dpp::prelude::Identifier;
+use dpp::prelude::{DataContract, Identifier};
 use dpp::serialization::PlatformSerializableWithPlatformVersion;
 use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
 use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
@@ -268,6 +268,60 @@ async fn should_return_each_kind_of_state_before_the_block_beside_the_state_afte
             );
         }
     }
+}
+
+/// A typed result keeps everything the wait established: the typed value comes out of the
+/// result, the state before the block and the receipt are moved across, and a result of
+/// another type fails as the plain typed wait fails.
+#[tokio::test]
+async fn should_keep_the_state_before_the_block_beside_the_typed_value() {
+    for verified in [
+        verified_before as fn() -> StateBeforeBlockVerification,
+        || StateBeforeBlockVerification::NotInResponse,
+    ] {
+        let sdk = sdk();
+        let transition = transfer();
+        answer(&sdk, &transition, None, proved(&transition, None)).await;
+        let wait = wait_verified_as(&sdk, &transition, AffectedState, verified)
+            .await
+            .expect("an ordinary wait result");
+        let receipt = wait.receipt;
+
+        let typed = wait
+            .into_typed::<(PartialIdentity, PartialIdentity)>()
+            .expect("a balance transfer");
+
+        assert_eq!(
+            StateTransitionProofResult::VerifiedBalanceTransfer(
+                typed.value.0.clone(),
+                typed.value.1.clone()
+            ),
+            transfer_outcome().into_result()
+        );
+        assert_eq!(typed.guarantee, AffectedState);
+        assert_eq!(typed.metadata.height, HEIGHT);
+        assert_eq!(typed.receipt, receipt);
+        assert!(typed.is_execution_proved());
+        assert_eq!(typed.state_before_block, verified());
+    }
+
+    let sdk = sdk();
+    let transition = transfer();
+    answer(&sdk, &transition, None, proved(&transition, None)).await;
+    let wait = wait_verified_as(&sdk, &transition, AffectedState, verified_before)
+        .await
+        .expect("an ordinary wait result");
+    let typed_error = wait
+        .into_typed::<DataContract>()
+        .expect_err("a transfer is not a contract");
+    let plain_sdk = self::sdk();
+    answer(&plain_sdk, &transition, None, proved(&transition, None)).await;
+    let plain_error = wait_verified_as(&plain_sdk, &transition, AffectedState, verified_before)
+        .await
+        .expect("an ordinary wait result")
+        .into_result::<DataContract>()
+        .expect_err("a transfer is not a contract");
+    assert_eq!(typed_error.to_string(), plain_error.to_string());
 }
 
 /// A state before the block that does not verify fails the whole wait: the state after the

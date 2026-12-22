@@ -395,14 +395,14 @@ final class ErrorHandlingTests: XCTestCase {
         // Swift mapping: one that starts folding into `errorUnknown` fails.
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
-        var known: Set<Int> = [29, 31, 89, 90, 91, 92, 93, 94, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107]
+        var known: Set<Int> = [29, 31, 83, 89, 90, 91, 92, 93, 94, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107]
         known.formUnion(109...116)
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
         known.formUnion(63...66)
         known.formUnion(68...81)
-        known.formUnion(83...88)
+        known.formUnion(85...88)
         for raw in 1...127 {
             let code = PlatformWalletFFIResultCode(rawValue: numericCast(raw))
             let expectedCode: Int32 = known.contains(raw) ? Int32(raw) : 99
@@ -1527,23 +1527,6 @@ final class ErrorHandlingTests: XCTestCase {
         guard case .balanceHistoryInconsistentHeights(let message, _) =
             PlatformWalletError(code: code, message: detail) else {
             return XCTFail("lost typed balance history height error")
-        }
-        XCTAssertEqual(message, detail)
-    }
-
-    /// A shielded Clear refused while an operation is in flight keeps its own
-    /// code and typed case, so the host can keep its rows and offer a retry
-    /// instead of treating it as a failed reset.
-    func testShouldReportAClearRefusedDuringAShieldedOperationByItsOwnCode() {
-        let code = PlatformWalletResultCode(
-            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_OPERATION_IN_PROGRESS
-        )
-        XCTAssertEqual(code, .errorShieldedOperationInProgress)
-        XCTAssertEqual(code.rawValue, 84)
-        let detail = "A shielded operation is in progress; clear the shielded state once it has finished"
-        guard case .shieldedOperationInProgress(let message, _) =
-            PlatformWalletError(code: code, message: detail) else {
-            return XCTFail("lost typed shielded operation in progress error")
         }
         XCTAssertEqual(message, detail)
     }

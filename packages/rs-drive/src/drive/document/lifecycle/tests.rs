@@ -22,7 +22,8 @@ use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
 use dpp::block::block_info::BlockInfo;
 use dpp::block::epoch::Epoch;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::data_contract::document_type::DocumentTypeRef;
+use dpp::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
+use dpp::data_contract::document_type::{DocumentTypeRef, EDITOR_ID_SIZE};
 use dpp::data_contract::DataContract;
 use dpp::document::lifecycle::DocumentLifecycleRecord;
 use dpp::document::{DocumentV0Getters, DocumentV0Setters};
@@ -630,6 +631,35 @@ fn should_price_an_erase_for_a_full_chunk_whatever_the_document_retains() {
             actual.processing_fee
         );
     }
+}
+
+/// On a type with permissions every revision of the chunk may name its editor, so the
+/// estimate reads the bytes of one more `$editorId` for each revision it enumerates.
+#[test]
+fn should_price_the_editor_of_every_revision_on_a_type_with_permissions() {
+    let version = latest();
+    let drive = setup_drive_with_initial_state_structure(None);
+    let schema: serde_json::Value = serde_json::from_reader(
+        std::fs::File::open(FAMILY_HISTORY_CONTRACT).expect("the family history contract opens"),
+    )
+    .expect("the family history contract is JSON");
+    let mut with_permissions = schema.clone();
+    with_permissions["documentSchemas"]["person"]["permissions"] = serde_json::json!({
+        "anyoneEdits": {"roles": "$authenticated", "actions": ["replace"], "fields": ["*"]}
+    });
+    let id = Identifier::new([21; 32]);
+    let [without, with] = [schema, with_permissions].map(|schema| {
+        let contract = DataContract::from_json(schema, false, version).expect("it parses");
+        estimated_erase_fee(&drive, &contract, id).processing_fee
+    });
+
+    let editors = (chunk_size() + 1)
+        * u64::from(EDITOR_ID_SIZE)
+        * version.fee_version.storage.storage_load_credit_per_byte;
+    assert!(
+        with >= without + editors,
+        "the estimate leaves out the editors: {with} against {without} and {editors}"
+    );
 }
 
 /// The history a delete leaves behind is still fully readable, page by page and
@@ -3214,7 +3244,6 @@ fn should_cover_applied_delete_fees_for_a_history_tree_node_with_two_children() 
 #[test]
 fn should_cover_applied_delete_fees_for_migrated_history_with_multi_epoch_contract_flags() {
     use dpp::block::epoch::Epoch;
-    use dpp::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
     use dpp::tests::json_document::json_document_to_json_value;
 
     let old = PlatformVersion::get(14).unwrap();

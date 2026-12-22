@@ -444,6 +444,74 @@ async fn should_update_a_contract_only_keeping_its_permissions() {
     assert_executed(&outcome, "the update adding a type with permissions");
 }
 
+/// The club whose `event`, a type with permissions, declares a property named `$updatedAt`, as
+/// a transition carries it: a client refuses to build it.
+fn club_declaring_a_system_name(version: u32) -> DataContract {
+    let mut contract = club();
+    contract["version"] = json!(version);
+    let properties = &mut contract["documentSchemas"]["event"]["properties"];
+    let position = properties
+        .as_object()
+        .expect("properties is an object")
+        .len();
+    properties["$updatedAt"] = json!({ "type": "i64", "position": position });
+    let value = dpp::platform_value::to_value(contract).expect("the contract converts");
+    DataContract::from_value(value, false, PlatformVersion::latest())
+        .expect("the contract parses without full validation")
+}
+
+/// What a refusal of [`club_declaring_a_system_name`] says.
+const SYSTEM_NAME_DECLARED: &str = "properties declare \"$updatedAt\", a system name";
+
+/// A create carrying a type with permissions that declares a property under a system name is
+/// refused in the block, paid, as any structure full validation refuses.
+#[tokio::test]
+async fn should_refuse_a_create_declaring_a_system_name_on_a_type_with_permissions() {
+    let owner = owner_at(PlatformVersion::latest().protocol_version);
+    let (state_transition, _) = create_transition_carrying(
+        &owner,
+        club_declaring_a_system_name(1),
+        PlatformVersion::latest(),
+    )
+    .await;
+    let outcome = process_create(
+        &owner,
+        bytes_of(&state_transition),
+        PlatformVersion::latest(),
+    );
+    assert_paid_contract_structure_error_in_block(&outcome, SYSTEM_NAME_DECLARED, 1);
+    assert_structure_error_code(&outcome);
+}
+
+/// An update adding such a property to a registered type with permissions is refused as the
+/// create is.
+#[tokio::test]
+async fn should_refuse_an_update_declaring_a_system_name_on_a_type_with_permissions() {
+    let owner = owner_at(PlatformVersion::latest().protocol_version);
+    let (state_transition, id) =
+        create_transition(&owner, parsed(&club()), PlatformVersion::latest()).await;
+    assert_executed(
+        &process_create(
+            &owner,
+            bytes_of(&state_transition),
+            PlatformVersion::latest(),
+        ),
+        "club",
+    );
+
+    let mut next = club();
+    next["version"] = json!(2);
+    let mut next_club = parsed(&next);
+    next_club.set_id(id);
+    next_club.set_owner_id(owner.identity.id());
+    let mut changed = club_declaring_a_system_name(2);
+    changed.set_id(id);
+    changed.set_owner_id(owner.identity.id());
+    let outcome = process_update_carrying(&owner, next_club, Some(changed), 2).await;
+    assert_paid_contract_structure_error_in_block(&outcome, SYSTEM_NAME_DECLARED, 2);
+    assert_structure_error_code(&outcome);
+}
+
 // ---- shared roles naming another contract ------------------------------------------------------
 
 /// The create transition of `contract` by `owner` with the identity nonce `nonce`, and the id it

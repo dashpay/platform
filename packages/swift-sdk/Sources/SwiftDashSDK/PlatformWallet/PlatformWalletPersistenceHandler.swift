@@ -1458,10 +1458,13 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
 
     // MARK: - Sync State
 
-    /// Upsert sync state into SwiftData.
+    /// Upsert the wallet's address sync position into SwiftData, as given:
+    /// Rust rewinds it to zero for a resync.
     ///
-    /// The BLAST watermark is network-scoped, not wallet-scoped: every
-    /// wallet on the same network shares one merged checkpoint.
+    /// Each wallet has its own, because Rust scans each wallet on its own.
+    /// Earlier versions kept one per network, where a wallet's pass moved
+    /// the others past blocks they had not scanned. That row is dropped,
+    /// so each wallet scans its addresses in full once.
     func persistSyncState(
         walletId: Data,
         syncHeight: UInt64,
@@ -1472,12 +1475,11 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             guard let network = walletNetwork(walletId: walletId) else {
                 return
             }
-            let scopeId = syncStateScopeId(for: network)
-            let descriptor = FetchDescriptor<PersistentPlatformAddressesSyncState>(
-                predicate: #Predicate { $0.walletId == scopeId }
-            )
+            if let legacy = syncStateRow(key: legacySyncStateKey(for: network)) {
+                backgroundContext.delete(legacy)
+            }
 
-            if let existing = try? backgroundContext.fetch(descriptor).first {
+            if let existing = syncStateRow(key: walletId) {
                 existing.network = network
                 existing.syncHeight = syncHeight
                 existing.syncTimestamp = syncTimestamp
@@ -1485,7 +1487,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 existing.lastUpdated = Date()
             } else {
                 let record = PersistentPlatformAddressesSyncState(
-                    walletId: scopeId,
+                    walletId: walletId,
                     network: network,
                     syncHeight: syncHeight,
                     syncTimestamp: syncTimestamp,
@@ -1498,37 +1500,22 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         }
     }
 
-    /// Load cached sync state for a wallet's network.
+    /// Load a wallet's cached address sync position.
     public func loadCachedSyncState(walletId: Data) -> (syncHeight: UInt64, syncTimestamp: UInt64, lastKnownRecentBlock: UInt64)? {
-        onQueue {
-            guard let network = walletNetwork(walletId: walletId) else {
-                return nil
-            }
-            return loadCachedSyncStateOnQueue(network: network)
-        }
+        onQueue { loadCachedSyncStateOnQueue(walletId: walletId) }
     }
 
-    /// Load cached sync state for a specific network.
-    public func loadCachedSyncState(network: Network) -> (syncHeight: UInt64, syncTimestamp: UInt64, lastKnownRecentBlock: UInt64)? {
-        onQueue { loadCachedSyncStateOnQueue(network: network) }
+    /// `loadCachedSyncState` for a caller already on `serialQueue`, where
+    /// `onQueue` would deadlock.
+    private func loadCachedSyncStateOnQueue(walletId: Data) -> (syncHeight: UInt64, syncTimestamp: UInt64, lastKnownRecentBlock: UInt64)? {
+        syncStateRow(key: walletId).map { ($0.syncHeight, $0.syncTimestamp, $0.lastKnownRecentBlock) }
     }
 
-    /// Implementation for `loadCachedSyncState` that assumes it is
-    /// already running on `serialQueue`. Both public overloads
-    /// route through this so the `(walletId:)` variant can resolve
-    /// the network and read the row in a single queue hop without
-    /// recursing into `onQueue`, which would deadlock.
-    private func loadCachedSyncStateOnQueue(network: Network) -> (syncHeight: UInt64, syncTimestamp: UInt64, lastKnownRecentBlock: UInt64)? {
-        let scopeId = syncStateScopeId(for: network)
+    private func syncStateRow(key: Data) -> PersistentPlatformAddressesSyncState? {
         let descriptor = FetchDescriptor<PersistentPlatformAddressesSyncState>(
-            predicate: #Predicate { $0.walletId == scopeId }
+            predicate: #Predicate { $0.walletId == key }
         )
-
-        guard let record = try? backgroundContext.fetch(descriptor).first else {
-            return nil
-        }
-
-        return (record.syncHeight, record.syncTimestamp, record.lastKnownRecentBlock)
+        return try? backgroundContext.fetch(descriptor).first
     }
 
     // MARK: - Wallet Changeset (transactions, utxos, accounts, balance, chain)
@@ -7088,9 +7075,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     walletId: entry.walletId,
                     accountIndex: entry.accountIndex
                 )
-                if entry.lastSyncedIndex > row.lastSyncedIndex {
-                    row.lastSyncedIndex = entry.lastSyncedIndex
-                }
+                // Stored as handed over: Rust advances it, and rewinds it to
+                // 0 for a resync.
+                row.lastSyncedIndex = entry.lastSyncedIndex
                 row.lastUpdated = Date()
             }
             saveBackgroundContextIfNeeded(operation: "shielded_sync_indices", walletId: walletId)
@@ -8162,21 +8149,13 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     backgroundContext.delete(tx)
                 }
 
-                if let walletNetwork = walletNetwork {
-                    let networkRaw = walletNetwork.rawValue
-                    let siblingDescriptor = FetchDescriptor<PersistentWallet>(
-                        predicate: #Predicate<PersistentWallet> { $0.networkRaw == networkRaw }
+                let syncKeys = [walletId] + (walletNetwork.map { [legacySyncStateKey(for: $0)] } ?? [])
+                for key in syncKeys {
+                    let syncDescriptor = FetchDescriptor<PersistentPlatformAddressesSyncState>(
+                        predicate: #Predicate { $0.walletId == key }
                     )
-                    let remaining = try backgroundContext.fetch(siblingDescriptor)
-                        .filter { $0.walletId != walletId }
-                    if remaining.isEmpty {
-                        let scopeId = syncStateScopeId(for: walletNetwork)
-                        let syncDescriptor = FetchDescriptor<PersistentPlatformAddressesSyncState>(
-                            predicate: #Predicate { $0.walletId == scopeId }
-                        )
-                        if let syncRow = try backgroundContext.fetch(syncDescriptor).first {
-                            backgroundContext.delete(syncRow)
-                        }
+                    for syncRow in try backgroundContext.fetch(syncDescriptor) {
+                        backgroundContext.delete(syncRow)
                     }
                 }
 
@@ -8740,7 +8719,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 }
             }
 
-            let syncState = w.network.flatMap { loadCachedSyncStateOnQueue(network: $0) }
+            let syncState = loadCachedSyncStateOnQueue(walletId: w.walletId)
 
             // Identity slice. Sorted by `identityIndex` then
             // `identityId` so the rehydrated `IndexMap` order is
@@ -10667,10 +10646,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         }
     }
 
-    /// Build the 32-byte synthetic walletId used as the uniqueness
-    /// key for the per-network `PersistentPlatformAddressesSyncState` row. The content
-    /// is "platform-sync:<networkName>" zero-padded to 32 bytes.
-    private func syncStateScopeId(for network: Network) -> Data {
+    /// The key of the per-network `PersistentPlatformAddressesSyncState` row
+    /// earlier versions kept: "platform-sync:<networkName>" zero-padded to
+    /// 32 bytes.
+    private func legacySyncStateKey(for network: Network) -> Data {
         let scopeString = "platform-sync:\(network.networkName)"
         var data = Data(scopeString.utf8.prefix(32))
         if data.count < 32 {
