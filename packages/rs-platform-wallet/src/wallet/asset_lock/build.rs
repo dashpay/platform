@@ -2181,9 +2181,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .await?;
 
         // 6. Attach the proof to the row and queue the final changeset.
-        let cs_final = self
-            .attach_asset_lock_proof(out_point, proof.clone())
-            .await?;
+        let (proof, cs_final) = self.attach_asset_lock_proof(out_point, proof).await?;
         self.queue_asset_lock_changeset(cs_final);
 
         Ok(proof)

@@ -1,10 +1,11 @@
 use crate::{test_support::prelude::*, WalletResult};
+use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::prelude::AssetLockProof;
 use futures::FutureExt;
 use key_wallet::signer::ExtendedPubKeySigner;
 use std::sync::{atomic::Ordering, mpsc, Mutex};
 
-use dashcore::{consensus::serialize, OutPoint};
+use dashcore::{consensus::serialize, ephemerealdata::instant_lock::InstantLock, OutPoint};
 use key_wallet::{
     bip32::{ChildNumber, DerivationPath},
     managed_account::transaction_record::{TransactionDirection, TransactionRecord},
@@ -2410,6 +2411,160 @@ async fn should_keep_a_chain_recovered_row_when_a_funding_call_attaches_its_proo
     );
 }
 
+/// Leaves the lock as another flow's ChainLock fallback does when it proves the mined height
+/// itself: a ChainLock proof on the row at `status`, beside a Core record that still holds the
+/// InstantSend lock. Returns the row's proof.
+async fn prove_the_row_past_its_instant_send_record<B: TransactionBroadcaster>(
+    manager: &AssetLockManager<B>,
+    out_point: &OutPoint,
+    status: AssetLockStatus,
+) -> AssetLockProof {
+    let proof = AssetLockProof::Chain(ChainAssetLockProof {
+        core_chain_locked_height: 77,
+        out_point: *out_point,
+    });
+    {
+        let mut wm = manager.core.wallet_manager.write().await;
+        let (_, info) = wm.get_wallet_and_info_mut(&manager.core.wallet_id).unwrap();
+        let record = TransactionRecord::new(
+            info.tracked_asset_locks[out_point].transaction.clone(),
+            fixtures::BIP44,
+            TransactionContext::InstantSend(InstantLock::default()),
+            TransactionType::Standard,
+            TransactionDirection::Outgoing,
+            Vec::new(),
+            Vec::new(),
+            0,
+        );
+        info.core_wallet
+            .accounts
+            .standard_bip44_accounts
+            .get_mut(&ChildIndex::ZERO)
+            .unwrap()
+            .transactions_mut()
+            .insert(record.txid, record);
+    }
+    let changes = manager
+        .advance_asset_lock_status(out_point, status, Some(proof.clone()))
+        .await
+        .unwrap();
+    manager.queue_asset_lock_changeset(changes);
+    proof
+}
+
+/// Checks in one comparison the proof a call returned, the live row and the last stored row.
+async fn assert_returned_live_and_stored<B: TransactionBroadcaster>(
+    manager: &AssetLockManager<B>,
+    persistence: &CapturingPersistence,
+    out_point: &OutPoint,
+    returned: AssetLockProof,
+    status: AssetLockStatus,
+    evidence: AssetLockProof,
+) {
+    let live = manager.list_tracked_locks().await.remove(0);
+    let stored = persistence.last_stored_row(out_point);
+    let row = (status, Some(evidence.clone()));
+    assert_eq!(
+        (
+            returned,
+            (live.status, live.proof),
+            (stored.status, stored.proof)
+        ),
+        (evidence, row.clone(), row)
+    );
+}
+
+/// A funding call whose wait ends on the InstantSend lock in Core's record returns the ChainLock
+/// proof another flow put on the row meanwhile, and leaves the row as that flow set it.
+#[tokio::test]
+async fn should_keep_and_return_the_rows_chain_lock_proof_when_a_funding_call_holds_an_instant_one()
+{
+    for status in [
+        AssetLockStatus::ChainLocked,
+        AssetLockStatus::RecoveredFromChain,
+    ] {
+        let broadcaster = Arc::new(CountingOkBroadcaster::default());
+        let (manager, signer, persistence) = funded_asset_lock_manager(broadcaster).await;
+        let (_path, out_point) = manager
+            .broadcast_funded_asset_lock(
+                1_000_000,
+                0,
+                AssetLockFundingType::IdentityRegistration,
+                0,
+                &signer,
+            )
+            .await
+            .expect("the send is accepted");
+        let mut wait = Box::pin(manager.wait_for_funded_asset_lock_proof(&out_point, 0));
+        assert!(wait.as_mut().now_or_never().is_none(), "the wait parks");
+        let evidence =
+            prove_the_row_past_its_instant_send_record(&manager, &out_point, status.clone()).await;
+        manager.core.finality_cancel.cancel();
+
+        let proof = wait.await.expect("the wait ends with a proof");
+
+        assert_returned_live_and_stored(
+            &manager,
+            &persistence,
+            &out_point,
+            proof,
+            status,
+            evidence,
+        )
+        .await;
+    }
+}
+
+/// The same for a resume cancelled in its transport wait: it ends on the InstantSend lock in
+/// Core's record, and another flow has put a ChainLock proof on the row meanwhile.
+#[tokio::test]
+async fn should_keep_and_return_the_rows_chain_lock_proof_when_a_cancelled_resume_holds_an_instant_one(
+) {
+    for status in [
+        AssetLockStatus::ChainLocked,
+        AssetLockStatus::RecoveredFromChain,
+    ] {
+        let persistence = Arc::new(CapturingPersistence::default());
+        let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
+        let manager = AssetLockManager::new(
+            Arc::new(mock_testnet()),
+            wallet_manager,
+            wallet_id,
+            Arc::new(Notify::new()),
+            Arc::new(NeverReadyBroadcaster),
+            WalletPersister::new(wallet_id, Arc::clone(&persistence) as Arc<_>),
+            generation,
+        );
+        let (_path, out_point) = manager
+            .broadcast_funded_asset_lock(
+                1_000_000,
+                0,
+                AssetLockFundingType::IdentityRegistration,
+                0,
+                &signer,
+            )
+            .await
+            .expect("the send is accepted");
+        let mut resume = Box::pin(manager.resume_asset_lock(&out_point, None));
+        assert!(futures::poll!(resume.as_mut()).is_pending());
+        let evidence =
+            prove_the_row_past_its_instant_send_record(&manager, &out_point, status.clone()).await;
+        manager.core.finality_cancel.cancel();
+
+        let (proof, _path) = resume.await.expect("the resume ends with a proof");
+
+        assert_returned_live_and_stored(
+            &manager,
+            &persistence,
+            &out_point,
+            proof,
+            status,
+            evidence,
+        )
+        .await;
+    }
+}
+
 /// Accepts every send, but never reports its transport ready, so a resume stays in its transport
 /// wait until it is cancelled.
 struct NeverReadyBroadcaster;
@@ -4557,8 +4712,6 @@ struct FinalizeDuringCreateBroadcast {
 #[async_trait]
 impl TransactionBroadcaster for FinalizeDuringCreateBroadcast {
     async fn broadcast(&self, transaction: &Transaction) -> Result<Txid, BroadcastError> {
-        use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
-
         let mut wm = self.wallet_manager.write().await;
         let lock = wm
             .info_mut(&self.wallet_id)
@@ -7237,8 +7390,6 @@ impl PlatformWalletPersistence for RecordThenFailPersistence {
 
 #[tokio::test]
 async fn should_hold_the_lock_when_the_proof_half_fails_after_the_broadcast() {
-    use dashcore::ephemerealdata::instant_lock::InstantLock;
-
     let persistence = Arc::new(RecordThenFailPersistence {
         record: Mutex::new(None),
     });

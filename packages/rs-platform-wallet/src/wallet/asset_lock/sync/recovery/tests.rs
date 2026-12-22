@@ -2354,11 +2354,12 @@ async fn should_take_a_proof_with_the_status_the_live_row_calls_for() {
         let fixture = tracked_lock_at(Arc::new(RecordingBroadcaster::default()), before).await;
         let proof = chain_proof_at(&fixture, 78);
 
-        let changes = fixture
+        let (attached, changes) = fixture
             .manager
             .attach_asset_lock_proof(&fixture.out_point, proof.clone())
             .await
             .unwrap();
+        assert_eq!(attached, proof);
 
         assert_eq!(changes.asset_locks[&fixture.out_point].status, after);
         assert_eq!(fixture.status().await, Some(after));

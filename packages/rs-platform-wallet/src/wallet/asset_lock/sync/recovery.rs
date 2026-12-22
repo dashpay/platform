@@ -1191,9 +1191,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .validate_or_upgrade_proof(proof, account_index, out_point)
             .await?;
 
-        let cs = self
-            .attach_asset_lock_proof(out_point, proof.clone())
-            .await?;
+        let (proof, cs) = self.attach_asset_lock_proof(out_point, proof).await?;
         self.queue_asset_lock_changeset(cs);
         drop(local_claim);
 
