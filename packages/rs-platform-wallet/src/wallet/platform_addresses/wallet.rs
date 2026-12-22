@@ -1,6 +1,6 @@
 //! Platform address wallet for DIP-17 platform payment addresses.
 
-use crate::WalletResult;
+use crate::{PlatformAddressBalanceEntry, PlatformAddressChangeSet, WalletResult};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{
     Arc, Mutex as SyncMutex, MutexGuard, PoisonError, RwLock as SyncRwLock, RwLockReadGuard,
@@ -28,6 +28,7 @@ use crate::wallet::persister::WalletPersister;
 use super::p2pqkh::{P2pqkhAddressBook, P2pqkhAddressEntry, P2pqkhAddressHash};
 use super::provider::PlatformPaymentAddressProvider;
 
+use dash_sdk::platform::address_sync::AddressProvider;
 use dash_sdk::query_types::AddressInfos;
 
 pub(crate) fn merge_platform_payment_candidate_addresses(
@@ -713,10 +714,53 @@ impl PlatformAddressWallet {
         .await;
     }
 
+    /// Make the next [`sync_balances`](Self::sync_balances) scan every address again, keeping the
+    /// balances held until it corrects them.
+    ///
+    /// Stores the zeroed position first, with the balances held: a pass stores only what differs
+    /// from memory, so it would leave a held balance that is wrong in the store alone. A host that keeps one
+    /// position for all wallets of a network loses the zero to another wallet's next pass, so there
+    /// it holds across a restart only once this wallet's own pass has run. Waits for a pass in
+    /// flight.
+    pub(crate) async fn restart_scan(&self) -> WalletResult<()> {
+        let mut provider = self.provider.write().await;
+        let state = self.ledger.read().await?;
+        let restart = PlatformAddressChangeSet {
+            addresses: provider
+                .iter()
+                .flat_map(|provider| provider.current_balances())
+                .map(
+                    |((wallet_id, account_index, address_index), address, funds)| {
+                        PlatformAddressBalanceEntry {
+                            wallet_id,
+                            account_index,
+                            address_index,
+                            address,
+                            funds,
+                        }
+                    },
+                )
+                .collect(),
+            sync_height: Some(0),
+            sync_timestamp: Some(0),
+            last_known_recent_block: Some(0),
+            ..Default::default()
+        };
+        self.store_registered(&state, |persister| persister.store(restart.into()))
+            .map_err(|NotRegistered| {
+                PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id))
+            })?
+            .map_err(PlatformWalletError::from_unstaged_store_failure)?;
+        if let Some(provider) = provider.as_mut() {
+            provider.set_stored_sync_state(0, 0, 0);
+        }
+        Ok(())
+    }
+
     /// Reset the platform-address sync watermark and drop every cached balance for this wallet,
     /// forcing a full trunk/branch/compact rescan on the next `sync_balances`.
     ///
-    /// Backs the host's "Clear" flow. Clears BOTH in-memory balance
+    /// Clears BOTH in-memory balance
     /// stores a resume would otherwise read from:
     ///   * the provider's incremental seed (`found`) + watermark — what
     ///     makes a resync "fast" (see
@@ -739,7 +783,7 @@ impl PlatformAddressWallet {
     ///
     /// A backend that keeps the trait's default does nothing in that step. The FFI callbacks carry
     /// no reset, so for a host that stores through them this clears what Rust holds and the host
-    /// clears its own rows after it returns, as the example apps do; until it has, a restart
+    /// clears its own rows after it returns; until it has, a restart
     /// reloads them.
     ///
     /// # Errors

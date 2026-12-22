@@ -7088,9 +7088,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     walletId: entry.walletId,
                     accountIndex: entry.accountIndex
                 )
-                if entry.lastSyncedIndex > row.lastSyncedIndex {
-                    row.lastSyncedIndex = entry.lastSyncedIndex
-                }
+                // Stored as handed over: Rust advances it, and rewinds it to
+                // 0 for a resync.
+                row.lastSyncedIndex = entry.lastSyncedIndex
                 row.lastUpdated = Date()
             }
             saveBackgroundContextIfNeeded(operation: "shielded_sync_indices", walletId: walletId)

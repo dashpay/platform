@@ -540,8 +540,8 @@ finalized. Rows are removed when the transaction becomes confirmed.
 
 ### `core_sync_state`
 
-One row per wallet, holding monotonically-advancing SPV sync watermarks and
-the last applied ChainLock. `last_processed_height` and `synced_height` are
+One row per wallet, holding SPV sync watermarks, which only advance except when
+`synced_height` is rewound to scan again, and the last applied ChainLock. `last_processed_height` and `synced_height` are
 NULL until the first block is processed. `last_applied_chain_lock` is NULL
 until a ChainLock has been applied and flushed.
 

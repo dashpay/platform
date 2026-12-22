@@ -530,12 +530,12 @@ DashPay syncs. Their events (`spvProgress`, `spvTip`,
 `platformAddressSyncWalletResult`, `platformAddressSyncCompleted`; see
 `SyncEvent`) come from the native module `DashSdkSync`, which forwards a
 manager's events from the first call of `sync.ts` that names that manager.
-`resetPlatformAddressSyncState` and `clearShielded` reset what the SDK holds
-in memory and leave the SDK's stored rows as they are: both SDKs leave those
-to the host, and this package never writes the SDKs' stores (on Android the
-Kotlin SDK forgets the stored post-quantum addresses' proven state in its own
-`PlatformBalanceSyncService.clearLocalState`, which this package does not
-call). The Platform address sync events and `syncPlatformAddressNow`'s result
+`resyncWallet` is the recovery for a wallet whose synced data is wrong or
+stuck: it reads the chain again and deletes nothing.
+`resetPlatformAddressSyncState` resets what the SDK holds in memory and leaves
+the SDK's stored rows as they are: both SDKs leave those to the host, and this
+package never writes the SDKs' stores.
+The Platform address sync events and `syncPlatformAddressNow`'s result
 carry a pass id: after a reset, drop every event whose id is below the one
 `syncPlatformAddressNow` resolved, which came from a pass that began before
 the reset.

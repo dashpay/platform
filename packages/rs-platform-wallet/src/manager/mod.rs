@@ -811,58 +811,50 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .map(Arc::clone)
     }
 
-    /// Drain shielded sync, clear the coordinator's registries and verify the on-disk commitment
-    /// tree is empty. The SQLite file remains; the next bind starts scanning at index zero.
+    /// Restart sync for a wallet: its Core filters from the wallet's birth height, its Platform
+    /// address balances with a full scan, and the shielded pools from their first note.
     ///
-    /// **Only wipe host rows after success.** A missing coordinator, drain timeout or store reset
-    /// failure is an error. An admitted operation returns
-    /// [`PlatformWalletError::ShieldedOperationInProgress`] before stopping sync or resetting
-    /// anything; retry after the operation finishes.
+    /// The recovery for a wallet whose synced data is wrong or stuck. Nothing is deleted: saved
+    /// positions are rewound and the data held is corrected as the scans read it again, so
+    /// history, keys, contacts and unresolved payments stay, and the host removes nothing from its
+    /// own store. The shielded pools are scanned once for the whole network, so that scan restarts
+    /// for its other wallets too; a shielded note can be spent again once the scan reaches it.
     ///
-    /// New operations wait while clear drains the active sync pass, including its persistence
-    /// callbacks. A completion handler must not wait for its own shielded operation: that would
-    /// wait on the clear that is waiting on the handler, until the drain times out with
-    /// `ShutdownIncomplete`.
-    #[cfg(feature = "shielded")]
-    pub async fn clear_shielded(&self) -> WalletResult<()> {
-        let coordinator = self.shielded_coordinator().await;
-        let admission = coordinator
-            .as_deref()
-            .map(NetworkShieldedCoordinator::try_admit_clear)
-            .transpose()?;
-        let _clearing = self.registry.hold_clearing(WalletWorker::ShieldedSync);
-        let Some(_quiesced) = self.shielded_sync_manager.quiesce_held().await else {
-            // Fail closed: a pass is still holding `is_syncing` after the
-            // drain budget, so wiping the store now would race its
-            // persister fan-out. The host must NOT commit its own wipe.
-            return Err(PlatformWalletError::ShutdownIncomplete(
-                "shielded sync pass did not drain within the quiesce budget; \
-                 clear aborted — retry once sync is idle"
-                    .to_string(),
-            ));
+    /// Identity and DashPay data is not part of this: each session reads it in full.
+    ///
+    /// Starts no sync loop. A running one carries on from the rewound position on its next pass.
+    ///
+    /// # Errors
+    ///
+    /// [`PlatformWalletError::WalletNotFound`] for a wallet that is not registered. Otherwise the
+    /// first part that failed; the others are still restarted, and calling again is safe.
+    pub async fn resync_wallet(&self, wallet_id: &WalletId) -> WalletResult<()> {
+        let not_found = || PlatformWalletError::WalletNotFound(hex::encode(wallet_id));
+        let wallet = self.get_wallet(wallet_id).await.ok_or_else(not_found)?;
+        // A removal waits, so nothing is stored for a wallet the host is deleting.
+        let _lifecycle = wallet.core().generation_payment_guard().await;
+        if !wallet.core().is_current_generation().await {
+            return Err(not_found());
+        }
+        let core = wallet.restart_core_scan().await;
+        let addresses = wallet.platform().restart_scan().await;
+        #[cfg(feature = "shielded")]
+        let shielded = match self.shielded_coordinator().await {
+            Some(coordinator) => coordinator.restart_scan().await,
+            None => Ok(()),
         };
-        let Some(admission) = admission else {
-            tracing::error!(
-                "clear_shielded: no shielded coordinator installed on this manager — the \
-                 on-disk commitment tree cannot be reset. configure_shielded never ran on \
-                 THIS manager instance (or ran on a different one)."
-            );
-            return Err(PlatformWalletError::ShieldedStoreError(
-                "shielded clear requested but no coordinator is configured on this manager — \
-                 on-disk tree not reset"
-                    .to_string(),
-            ));
-        };
-        admission.clear().await
+        #[cfg(not(feature = "shielded"))]
+        let shielded = Ok(());
+        core.and(addresses).and(shielded)
     }
 
     /// Reset the platform-address (BLAST/DIP-17) incremental-sync watermark and drop every cached
     /// balance across **all** registered wallets, forcing a full rescan on the next sync.
     ///
-    /// Backs the SwiftExampleApp "Clear" button. Manager-level (not per-wallet) to match
-    /// [`clear_shielded`](Self::clear_shielded): the host's persistence delete is global, so a
-    /// per-wallet reset would leave sibling wallets' in-memory watermarks to re-populate the
-    /// deleted rows on the next sync.
+    /// To recover a wallet use [`resync_wallet`](Self::resync_wallet), which deletes nothing. This
+    /// is for a host that deletes its own platform address rows. It is manager-level (not
+    /// per-wallet) because that delete is global: a per-wallet reset would leave sibling wallets'
+    /// in-memory watermarks to re-populate the deleted rows on the next sync.
     ///
     /// Each wallet's store is reset first, whole or not at all
     /// ([`PlatformWalletPersistence::reset_platform_address_state`](crate::changeset::PlatformWalletPersistence::reset_platform_address_state)),
@@ -871,7 +863,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ///
     /// A store that keeps the default does nothing there. The FFI callbacks carry no reset, so for
     /// a host that stores through them this resets what Rust holds and nothing in the host's store:
-    /// the host clears its own platform address rows after this returns, as the example apps do,
+    /// the host clears its own platform address rows after this returns,
     /// and a process that ends between the two steps reloads those rows at its next start. Carrying
     /// the reset to such a host is a new persistence callback and a host change.
     ///

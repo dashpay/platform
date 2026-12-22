@@ -9,6 +9,7 @@ mod binding;
 mod funding;
 #[cfg(feature = "shielded")]
 mod private_payments;
+mod resync;
 #[cfg(feature = "shielded")]
 mod shield_from_p2pqkh;
 #[cfg(feature = "shielded")]
@@ -114,9 +115,8 @@ use {
         token_unshield_from_identity, TokenPoolIdentitySpender,
     },
     super::shielded::{
-        is_shielded_identity_account, AccountViewingKeys, FileBackedShieldedStore,
-        NetworkShieldedCoordinator, OrchardKeySet, ShieldedBalanceSource,
-        ShieldedLocalBalanceState, ShieldedStore,
+        AccountViewingKeys, FileBackedShieldedStore, NetworkShieldedCoordinator, OrchardKeySet,
+        ShieldedBalanceSource, ShieldedLocalBalanceState, ShieldedStore,
     },
     crate::util::now_ms,
     crate::{
@@ -568,7 +568,7 @@ pub(crate) struct ShieldedSession {
     pub(crate) tip_send: Arc<tokio::sync::Mutex<()>>,
     /// A handle outliving removal must never register the wallet again.
     detached: std::sync::atomic::AtomicBool,
-    binding: std::sync::Mutex<Option<ShieldedBinding>>,
+    binding: std::sync::Mutex<std::sync::Weak<NetworkShieldedCoordinator>>,
     restores: Arc<std::sync::Mutex<PrivatePaymentRestores>>,
     /// Serialize the pair check, payment and readback across all handles of this session.
     key_exchange_send_turn: tokio::sync::Mutex<()>,
@@ -588,25 +588,6 @@ fn ensure_ordinary_shielded_accounts(accounts: &[u32]) -> Result<(), PlatformWal
         ))),
         None => Ok(()),
     }
-}
-
-/// What a spend from a shielded pool holds while it runs
-/// ([`PlatformWallet::admit_shielded_spend`]): the wallet generation's
-/// lifecycle gate, so a removal of the wallet waits for the spend, and the
-/// coordinator's operation admission, so a Clear does not run under it.
-#[cfg(feature = "shielded")]
-struct ShieldedSpendAdmission<'a> {
-    _lifecycle: RwLockReadGuard<'a, ()>,
-    _operation: RwLockReadGuard<'a, ()>,
-}
-
-/// A coordinator a wallet handle's shielded keys were installed on, with the coordinator's clear
-/// generation at that install: a later generation means a Clear has dropped the registration since.
-#[cfg(feature = "shielded")]
-#[derive(Clone)]
-struct ShieldedBinding {
-    coordinator: std::sync::Weak<NetworkShieldedCoordinator>,
-    clear_generation: u64,
 }
 
 impl PlatformWallet {
@@ -631,10 +612,7 @@ impl PlatformWallet {
             return Ok(store);
         }
         #[cfg(feature = "shielded")]
-        if let Some(coordinator) = self
-            .shielded_binding()
-            .and_then(|binding| binding.coordinator.upgrade())
-        {
+        if let Some(coordinator) = self.bound_coordinator() {
             return Ok(coordinator.store().clone());
         }
         Err(PlatformWalletError::PendingBatchStoreUnavailable)
@@ -1398,27 +1376,25 @@ impl PlatformWallet {
         }
     }
 
-    /// Hold the generation gate and coordinator admission from before key access through
-    /// settlement. Reject a removed or replaced wallet and any binding predating Clear. Removal
-    /// waits; Clear must not purge reservations or leave a shield crediting an account nobody
-    /// scans.
+    /// Hold the generation gate from before key access through settlement, so a removal waits.
+    /// Reject a removed or replaced wallet and one not bound on `coordinator`.
     ///
     /// # Lock ordering
     ///
-    /// A bind or single-flight spend takes funding first. Never wait for funding with admission
-    /// held: an unbounded proof wait can need removal to take the exclusive generation gate.
-    /// Take the gate, coordinator admission and configuration in that order. Release configuration
-    /// immediately after checking the binding so proofs do not serialize transfers and rebinds.
+    /// A bind or single-flight spend takes funding first. Never wait for funding with the gate
+    /// held: an unbounded proof wait can need removal to take it exclusively. Take the gate, then
+    /// configuration, and release configuration immediately after checking the binding so proofs
+    /// do not serialize transfers and rebinds.
     ///
     /// # Signers
     ///
-    /// Host signers must return in bounded time. They run with gate and admission held.
+    /// Host signers must return in bounded time. They run with the gate held.
     #[cfg(feature = "shielded")]
-    async fn admit_shielded_spend<'a>(
-        &'a self,
-        coordinator: &'a Arc<NetworkShieldedCoordinator>,
-    ) -> WalletResult<ShieldedSpendAdmission<'a>> {
-        let admission = self.admit_current_generation(coordinator).await?;
+    async fn admit_shielded_spend(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+    ) -> WalletResult<RwLockReadGuard<'_, ()>> {
+        let admission = self.admit_current_generation().await?;
         {
             let _config = self.shielded().config.lock().await;
             self.ensure_shielded_bound_on(coordinator)?;
@@ -1428,7 +1404,6 @@ impl PlatformWallet {
 
     /// Admit a token purchase, private request or document payment as in
     /// [`Self::admit_shielded_spend`], without waiting for configuration or funding.
-    /// Admission excludes Clear, the only operation that invalidates a binding.
     ///
     /// A concurrent bind may remove a payment's reserved notes before it saves its record. Once
     /// saved, the install refuses the removal or preserves store state. A first bind may still be
@@ -1436,41 +1411,36 @@ impl PlatformWallet {
     ///
     /// # Lock ordering
     ///
-    /// Take generation gate then admission before manager or store. Neither is reentrant; hold
-    /// neither on entry.
+    /// Take the generation gate before manager or store. It is not reentrant; do not hold it on
+    /// entry.
     #[cfg(feature = "shielded")]
-    async fn admit_shielded_payment<'a>(
-        &'a self,
-        coordinator: &'a Arc<NetworkShieldedCoordinator>,
-    ) -> WalletResult<ShieldedSpendAdmission<'a>> {
-        let admission = self.admit_current_generation(coordinator).await?;
+    async fn admit_shielded_payment(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+    ) -> WalletResult<RwLockReadGuard<'_, ()>> {
+        let admission = self.admit_current_generation().await?;
         self.ensure_shielded_bound_on(coordinator)?;
         Ok(admission)
     }
 
     #[cfg(feature = "shielded")]
-    async fn admit_current_generation<'a>(
-        &'a self,
-        coordinator: &'a Arc<NetworkShieldedCoordinator>,
-    ) -> WalletResult<ShieldedSpendAdmission<'a>> {
+    pub(in crate::wallet) async fn admit_current_generation(
+        &self,
+    ) -> WalletResult<RwLockReadGuard<'_, ()>> {
         let lifecycle = self.core().generation_payment_guard().await;
         if !self.core().is_current_generation().await {
             return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
                 self.wallet_id(),
             )));
         }
-        let operation = coordinator.operation_guard().await;
-        Ok(ShieldedSpendAdmission {
-            _lifecycle: lifecycle,
-            _operation: operation,
-        })
+        Ok(lifecycle)
     }
 
     #[cfg(feature = "shielded")]
-    async fn admit_single_flight_shielded_spend<'a>(
-        &'a self,
-        coordinator: &'a Arc<NetworkShieldedCoordinator>,
-    ) -> WalletResult<(ShieldedSpendAdmission<'a>, tokio::sync::MutexGuard<'a, ()>)> {
+    async fn admit_single_flight_shielded_spend(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+    ) -> WalletResult<(RwLockReadGuard<'_, ()>, tokio::sync::MutexGuard<'_, ()>)> {
         let funding = match self.shielded().funding.try_lock() {
             Ok(guard) => guard,
             Err(_) => {
@@ -1636,9 +1606,7 @@ impl PlatformWallet {
     ///   could not tell whether it is its own.
     ///
     /// A removed or replaced wallet publishes nothing, and wallet removal waits for a write in
-    /// flight. So does a Clear of the coordinator the identity's shielded account was prepared on,
-    /// when the write sets a shielded address. A caller must hold neither the wallet generation's
-    /// lifecycle gate nor that coordinator's operation admission.
+    /// flight. A caller must not hold the wallet generation's lifecycle gate.
     pub async fn write_dashpay_profile<S>(
         &self,
         identity_id: &Identifier,
@@ -1665,37 +1633,13 @@ impl PlatformWallet {
             .before_dispatch());
         }
         #[cfg(feature = "shielded")]
-        let prepared_coordinator = match &input.shielded_address {
-            PaymentAddressUpdate::Set(_) => self.prepared_tip_coordinator(identity_id),
-            PaymentAddressUpdate::Keep | PaymentAddressUpdate::Remove => None,
-        };
-        #[cfg(feature = "shielded")]
-        let _coordinator_operation = match prepared_coordinator.as_ref() {
-            Some(coordinator) => Some(coordinator.operation_guard().await),
-            None => None,
-        };
-        #[cfg(all(test, feature = "shielded"))]
-        super::shielded::tips::test_hooks::before_publication_check(self).await;
-        #[cfg(feature = "shielded")]
         if let PaymentAddressUpdate::Set(bytes) = &input.shielded_address {
             if let Some(address) = validated_shielded_address(bytes) {
                 self.check_shielded_address_publication(identity_id, &address)
                     .await
                     .map_err(PlatformWalletError::before_dispatch)?;
             }
-            let held = prepared_coordinator.as_ref().map(Arc::as_ptr);
-            let recorded = self.prepared_tip_coordinator(identity_id);
-            if held != recorded.as_ref().map(Arc::as_ptr) {
-                return Err(PlatformWalletError::InvalidIdentityData(
-                    "The identity's shielded account was prepared while this profile write \
-                     was starting; write the profile again"
-                        .to_string(),
-                )
-                .before_dispatch());
-            }
         }
-        #[cfg(all(test, feature = "shielded"))]
-        super::shielded::tips::test_hooks::after_publication_check(self).await;
         let dashpay = self.identity().dashpay();
         if create {
             dashpay

@@ -460,9 +460,10 @@ impl FileBackedShieldedStore {
         index: u64,
         has_sync_state: bool,
         has_notes: bool,
-    ) {
+    ) -> Result<(), FileShieldedStoreError> {
+        let tree_size = self.tree_size()?;
         let state = self.subwallets.entry(id).or_default();
-        state.last_synced_index = state.last_synced_index.max(index);
+        state.last_synced_index = state.last_synced_index.max(index.min(tree_size));
         if has_sync_state || index > 0 {
             state.last_scanned_index = Some(state.last_scanned_index.unwrap_or(0).max(index));
         }
@@ -471,12 +472,73 @@ impl FileBackedShieldedStore {
         {
             state.balance_source = ShieldedBalanceSource::Restored;
         }
+        Ok(())
     }
 
-    pub(super) fn forget_scan_evidence(&mut self) {
+    /// The subwallets that have been scanned, whose hosts hold a scan position too.
+    pub(super) fn scanned_subwallets(&self) -> Vec<SubwalletId> {
+        self.subwallets
+            .iter()
+            .filter(|(_, state)| state.last_scanned_index.is_some())
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Move every scan position back to the first note.
+    pub(super) fn rewind_scan_positions(&mut self) {
         for state in self.subwallets.values_mut() {
-            state.last_scanned_index = None;
-            state.balance_source = ShieldedBalanceSource::NoHistory;
+            state.last_synced_index = 0;
+        }
+    }
+
+    /// Empty the shared commitment tree back to zero leaves, durably.
+    pub(super) fn reset_commitment_tree(&mut self) -> Result<(), FileShieldedStoreError> {
+        let size = self.tree_size()?;
+        self.raise_largest_tree_size(size)?;
+        let mut tree = self.lock_tree()?;
+
+        {
+            let conn = Self::open_tuned_connection(&self.path)?;
+            conn.execute_batch(
+                "DELETE FROM commitment_tree_checkpoint_marks_removed;
+                 DELETE FROM commitment_tree_checkpoints;
+                 DELETE FROM commitment_tree_shards;
+                 DELETE FROM commitment_tree_cap;",
+            )
+            .map_err(|e| {
+                FileShieldedStoreError::Storage(format!("reset commitment tree tables: {e}"))
+            })?;
+
+            // Checkpoint with TRUNCATE before closing: a crash can skip the clean-close
+            // checkpoint. The main database must be left empty, not just have deletions appended
+            // to the WAL.
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+                .map_err(|e| {
+                    FileShieldedStoreError::Storage(format!("checkpoint after tree reset: {e}"))
+                })?;
+        }
+
+        let conn = Self::open_tuned_connection(&self.path)?;
+        *tree = ClientPersistentCommitmentTree::open(conn, self.max_checkpoints)
+            .map_err(|e| FileShieldedStoreError::Storage(format!("reopen commitment tree: {e}")))?;
+        Ok(())
+    }
+
+    /// Empty the commitment tree and the token pools' leaves and scan positions, durably.
+    pub(super) fn restart_trees(&mut self) -> Result<(), FileShieldedStoreError> {
+        {
+            let mut conn = self.pending_conn.lock().expect("pending_conn mutex");
+            super::token_pool::restart_scans(&mut conn).map_err(|e| {
+                FileShieldedStoreError::Storage(format!("restart token pool scans: {e}"))
+            })?;
+        }
+        self.reset_commitment_tree()?;
+        // A tree that kept its leaves would make the next scan skip every note it fetches.
+        match self.tree_size()? {
+            0 => Ok(()),
+            leaves => Err(FileShieldedStoreError::Storage(format!(
+                "commitment tree still has {leaves} leaves after reset"
+            ))),
         }
     }
 
@@ -1706,12 +1768,6 @@ impl ShieldedStore for FileBackedShieldedStore {
             None | Some(None) => false,
         };
         if !covered {
-            let size = self.tree_size()?;
-            if position >= size {
-                return Err(FileShieldedStoreError::Storage(format!(
-                    "note position {position} is not in the commitment tree (size {size})"
-                )));
-            }
             return Ok(None);
         }
 
@@ -1824,61 +1880,8 @@ impl ShieldedStore for FileBackedShieldedStore {
         Ok(())
     }
 
-    fn purge_all_subwallets(&mut self) -> Result<(), Self::Error> {
-        {
-            let conn = self.pending_conn.lock().expect("pending_conn mutex");
-            conn.execute("DELETE FROM shielded_pending_spends", [])
-                .map_err(|e| {
-                    FileShieldedStoreError::Storage(format!("purge all pending spends: {e}"))
-                })?;
-        }
-        {
-            let mut conn = self.pending_conn.lock().expect("pending_conn mutex");
-            super::token_pool::purge_all(&mut conn).map_err(|e| {
-                FileShieldedStoreError::Storage(format!("purge all token pools: {e}"))
-            })?;
-        }
-        self.subwallets.clear();
-        self.private_contact_payments.clear();
-        self.unloaded_private_contact_payments.clear();
-        self.unloaded_note_spends.clear();
-        Ok(())
-    }
-
     fn legacy_anchor_tree_bound(&self) -> Option<u64> {
         self.legacy_anchor_tree_bound
-    }
-
-    fn reset_commitment_tree(&mut self) -> Result<(), Self::Error> {
-        let size = self.tree_size()?;
-        self.raise_largest_tree_size(size)?;
-        let mut tree = self.lock_tree()?;
-
-        {
-            let conn = Self::open_tuned_connection(&self.path)?;
-            conn.execute_batch(
-                "DELETE FROM commitment_tree_checkpoint_marks_removed;
-                 DELETE FROM commitment_tree_checkpoints;
-                 DELETE FROM commitment_tree_shards;
-                 DELETE FROM commitment_tree_cap;",
-            )
-            .map_err(|e| {
-                FileShieldedStoreError::Storage(format!("reset commitment tree tables: {e}"))
-            })?;
-
-            // Checkpoint with TRUNCATE before closing: a crash can skip the clean-close
-            // checkpoint. Clear must leave the main database empty, not just append deletions to
-            // the WAL.
-            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
-                .map_err(|e| {
-                    FileShieldedStoreError::Storage(format!("checkpoint after tree reset: {e}"))
-                })?;
-        }
-
-        let conn = Self::open_tuned_connection(&self.path)?;
-        *tree = ClientPersistentCommitmentTree::open(conn, self.max_checkpoints)
-            .map_err(|e| FileShieldedStoreError::Storage(format!("reopen commitment tree: {e}")))?;
-        Ok(())
     }
 }
 

@@ -1789,3 +1789,26 @@ pub(crate) mod block_rescan {
             .await;
     }
 }
+
+/// Whether removing `wallet` has to wait now, for a payment holding its lifecycle gate.
+#[cfg(all(test, feature = "shielded"))]
+pub(crate) async fn removal_waits(wallet: &crate::PlatformWallet) -> bool {
+    tokio::time::timeout(
+        std::time::Duration::from_millis(100),
+        wallet.generation().teardown_guard(),
+    )
+    .await
+    .is_err()
+}
+
+/// Wait until the payment `what` holds the lifecycle gate of `wallet`.
+#[cfg(all(test, feature = "shielded"))]
+pub(crate) async fn payment_admitted(wallet: &crate::PlatformWallet, what: impl std::fmt::Debug) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !removal_waits(wallet).await {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{what:?}: never admitted"
+        );
+    }
+}

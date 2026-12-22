@@ -4745,17 +4745,19 @@ class PlatformWalletPersistenceHandlerTest {
     }
 
     @Test
-    fun shieldedSyncStateAdvancesMonotonically() = runTest {
+    fun shouldStoreTheShieldedPositionRustHandsOverARewindIncluded() = runTest {
         handler.onChangesetBegin(walletId)
         handler.onPersistShieldedSyncedIndex(walletId, walletId, 0, 100)
         handler.onChangesetEnd(walletId, success = true)
 
-        // A lower watermark must not regress.
+        assertEquals(100L, db.shieldedDao().getSyncState(walletId, 0)!!.lastSyncedIndex)
+
+        // A resync rewinds it: kept at 100, the next launch would skip the notes below it.
         handler.onChangesetBegin(walletId)
-        handler.onPersistShieldedSyncedIndex(walletId, walletId, 0, 50)
+        handler.onPersistShieldedSyncedIndex(walletId, walletId, 0, 0)
         handler.onChangesetEnd(walletId, success = true)
 
-        assertEquals(100L, db.shieldedDao().getSyncState(walletId, 0)!!.lastSyncedIndex)
+        assertEquals(0L, db.shieldedDao().getSyncState(walletId, 0)!!.lastSyncedIndex)
     }
 
     // ── Wallet-list load ──────────────────────────────────────────────

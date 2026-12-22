@@ -28,7 +28,7 @@ pub struct ShieldedChangeSet {
     /// subwallet.
     pub outgoing_notes: BTreeMap<SubwalletId, Vec<ShieldedOutgoingNote>>,
     /// Latest per-subwallet `last_synced_note_index`. Last write
-    /// wins on merge (sync only ever advances this monotonically).
+    /// wins on merge: a pass only advances it, and a restarted scan sets it back to 0.
     pub synced_indices: BTreeMap<SubwalletId, u64>,
     /// Derived activity-log entries to persist, per subwallet.
     pub activity_entries: BTreeMap<SubwalletId, Vec<ShieldedActivityEntry>>,
