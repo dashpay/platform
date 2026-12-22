@@ -25,6 +25,8 @@ pub(crate) enum Item {
 
 #[derive(Default)]
 struct Queues {
+    /// Whether transactions wait and the state machine was not told yet.
+    has_transactions: bool,
     /// What this node itself has to say, which goes first.
     own: VecDeque<Item>,
     peers: BTreeMap<u64, VecDeque<(Item, Option<Place>)>>,
@@ -69,7 +71,9 @@ impl Inbox {
     }
 
     pub(crate) fn push_transactions_available(&self) {
-        self.push_own(Input::TransactionsAvailable);
+        // This is no news to a state machine that is still to hear it.
+        self.queues().has_transactions = true;
+        self.news.notify_one();
     }
 
     pub(crate) fn push(&self, peer: u64, item: Item, place: Option<Place>) {
@@ -135,6 +139,9 @@ impl Inbox {
 }
 
 fn take(queues: &mut Queues) -> Option<Item> {
+    if std::mem::take(&mut queues.has_transactions) {
+        return Some(Item::Input(Box::new(Input::TransactionsAvailable)));
+    }
     if let Some(item) = queues.own.pop_front() {
         return Some(item);
     }
@@ -159,6 +166,7 @@ mod tests {
         std::iter::from_fn(|| match inbox.next(Some(Instant::now())) {
             Ok(Some(Item::Input(input))) => match *input {
                 Input::PeerConnected(name) => Some(name),
+                Input::TransactionsAvailable => Some("transactions".to_string()),
                 _ => None,
             },
             _ => None,
@@ -176,7 +184,12 @@ mod tests {
         inbox.push(9, Item::Input(Box::new(input(9, 0))), None);
         inbox.push_own(input(0, 0));
         inbox.forget(9);
-        assert_eq!(all(&inbox), ["0 0", "7 0", "8 0", "7 1", "7 2"]);
+        inbox.push_transactions_available();
+        inbox.push_transactions_available();
+        assert_eq!(
+            all(&inbox),
+            ["transactions", "0 0", "7 0", "8 0", "7 1", "7 2"]
+        );
         inbox.close();
         assert!(inbox.next(None).is_err());
     }
