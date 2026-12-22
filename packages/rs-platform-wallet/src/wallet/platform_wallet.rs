@@ -7,6 +7,7 @@ mod account_address_top_up;
 mod binding;
 #[cfg(feature = "shielded")]
 mod funding;
+mod identity_withdrawal;
 #[cfg(feature = "shielded")]
 mod private_payments;
 #[cfg(feature = "shielded")]

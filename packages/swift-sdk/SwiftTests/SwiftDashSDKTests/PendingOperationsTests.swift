@@ -48,6 +48,15 @@ final class PendingOperationsTests: XCTestCase {
         XCTAssertEqual(operation.idHex, String(repeating: "07", count: 16))
     }
 
+    func testShouldCarryTheIdentityOfAWithdrawal() throws {
+        let operation = try XCTUnwrap(PendingOperation.decode(
+            row(kind: PENDING_OPERATION_KIND_FFI_IDENTITY_CREDIT_WITHDRAWAL)))
+
+        XCTAssertEqual(
+            operation.kind, .identityCreditWithdrawal(identityId: Data(repeating: 5, count: 32)))
+        XCTAssertEqual(operation.status, .dispatched)
+    }
+
     func testShouldCarryTheHeightAndCodeOfEachKnownOutcome() throws {
         func status(_ status: PendingOperationStatusFFI) throws -> PendingOperationStatus {
             var ffi = row(status: status)
