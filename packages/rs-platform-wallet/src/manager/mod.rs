@@ -1008,7 +1008,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// with a zero timeout still probes the wallet as before.
     ///
     /// One-way and idempotent: every later wait of this manager ends the same way, and a resume
-    /// sends nothing, a deferred retry included. Build a new manager to wait for finality again.
+    /// sends nothing, a deferred retry included. A lock whose resume ended this way before it was
+    /// recorded as sent keeps its row and reservations even if the build that made it is rejected
+    /// afterwards. Build a new manager to wait for finality again.
     pub fn cancel_pending_asset_lock_waits(&self) {
         self.asset_lock_wait_cancel.cancel();
     }

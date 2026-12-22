@@ -968,12 +968,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             }
         };
         let Some(delivery) = delivery else {
+            // However the cancelled resume ends, the lock stays for a later one: a rejection of
+            // its original build, still in flight, must not remove the row and free its inputs.
+            if built {
+                claim.preserve_on_drop();
+            }
             // The finality can land in the wallet's records during the transport wait, without
             // reaching the row: a local probe answers before the wait ends cancelled.
             if let Ok(proof) = self.wait_for_proof(out_point, Some(Duration::ZERO)).await {
-                if built {
-                    claim.preserve_on_drop();
-                }
                 return Ok(proof);
             }
             return self
@@ -1045,6 +1047,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         InstantSend/ChainLock proof arrived within {limit:?}; the lock remains tracked and resumable"),
                 };
                 Err(PlatformWalletError::TransactionBroadcastUnconfirmed(reason))
+            }
+            Err(cancelled @ PlatformWalletError::FinalityCancelled { .. }) => {
+                if let Some(claim) = &mut contested_build {
+                    claim.preserve_on_drop();
+                }
+                Err(cancelled)
             }
             Err(error) => Err(error),
         }

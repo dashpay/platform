@@ -5740,6 +5740,151 @@ async fn should_release_cleanup_exclusion_after_a_predispatch_resume_rejection()
     );
 }
 
+/// How the resume of a `Built` lock ends, before its original build is rejected.
+#[derive(Clone, Copy, PartialEq)]
+enum ResumeEnd {
+    /// The manager's cancellation ends the transport wait: nothing is sent.
+    CancelledBeforeTheSend,
+    /// The send is rejected, an input looks spent, and the cancellation ends the proof wait.
+    CancelledInTheContestedWait,
+    /// As above, but the proof wait runs to its deadline.
+    ContestedWaitExpired,
+}
+
+/// Ends the resume of a `Built` lock as `end` says, then rejects the build that is still
+/// broadcasting the lock. A cancelled resume leaves the row and its input reserved; one that ran
+/// out of time lets the rejection remove the row and release the input.
+async fn reject_the_build_after_its_resume_ended(end: ResumeEnd) {
+    let (wallet_manager, wallet_id, _generation, signer) = fixtures::funded_bip44().await;
+    let broadcaster = Arc::new(RejectTheBuildAndParkTheResume {
+        calls: std::sync::atomic::AtomicUsize::new(0),
+        dispatched: Mutex::new(Vec::new()),
+        at_broadcast: Arc::new(tokio::sync::Barrier::new(2)),
+        reject_gate: Arc::new(tokio::sync::Barrier::new(2)),
+        resume_parked: Arc::new(tokio::sync::Barrier::new(2)),
+        transport_gate: Arc::new(tokio::sync::Barrier::new(2)),
+        resume_sent: None,
+        accept_resume: false,
+    });
+    let (manager, persistence) = asset_lock_manager_over(
+        Arc::clone(&wallet_manager),
+        wallet_id,
+        Arc::clone(&broadcaster),
+    );
+    let contested = end != ResumeEnd::CancelledBeforeTheSend;
+    let timeout = (end == ResumeEnd::ContestedWaitExpired).then_some(Duration::from_millis(1));
+
+    let build = async { manager.prove_registration(1_000_000, &signer).await };
+    let coordinator = async {
+        broadcaster.at_broadcast.wait().await;
+        let out_point = the_only_tracked_outpoint(&wallet_manager, wallet_id).await;
+        if contested {
+            file_a_confirmed_spend_of_the_locks_input(&wallet_manager, wallet_id, &out_point).await;
+        }
+        let resume = tokio::spawn({
+            let manager = Arc::clone(&manager);
+            async move { manager.resume_asset_lock(&out_point, timeout).await }
+        });
+        broadcaster.resume_parked.wait().await;
+        if contested {
+            broadcaster.transport_gate.wait().await;
+            while broadcaster.dispatched().len() < 2 {
+                tokio::task::yield_now().await;
+            }
+        }
+        if end != ResumeEnd::ContestedWaitExpired {
+            manager.core.finality_cancel.cancel();
+        }
+        let error = resume.await.unwrap().unwrap_err();
+        assert_eq!(error.held_asset_lock(), Some(out_point), "{error:?}");
+        assert_eq!(
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::FinalityCancelled { .. }
+            ),
+            end != ResumeEnd::ContestedWaitExpired,
+            "{error:?}"
+        );
+        broadcaster.reject_gate.wait().await;
+        out_point
+    };
+    let (build_result, out_point) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(build, coordinator)
+    })
+    .await
+    .expect("the interleaving completes");
+    let build_error = build_result.unwrap_err();
+    let tracked = manager.list_tracked_locks().await;
+    let rebuilt = manager.build_registration(1_000_000, &signer).await;
+
+    if end == ResumeEnd::ContestedWaitExpired {
+        assert_matches!(build_error, PlatformWalletError::TransactionBroadcast(_));
+        assert!(tracked.is_empty());
+        assert_eq!(persistence.removed_outpoints(), vec![out_point]);
+        assert!(rebuilt.is_ok(), "the released input funds another lock");
+    } else {
+        assert_matches!(
+            build_error.dispatched_source(),
+            PlatformWalletError::TransactionBroadcastUnconfirmed(_)
+        );
+        assert_eq!(tracked.len(), 1);
+        assert_eq!(tracked[0].out_point, out_point);
+        assert_eq!(tracked[0].status, AssetLockStatus::Built);
+        assert!(persistence.removed_outpoints().is_empty());
+        assert_matches!(
+            rebuilt,
+            Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. })
+        );
+    }
+}
+
+/// Files a confirmed transaction spending the input of the lock at `out_point`.
+async fn file_a_confirmed_spend_of_the_locks_input(
+    wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    wallet_id: WalletId,
+    out_point: &OutPoint,
+) {
+    let mut wm = wallet_manager.write().await;
+    let (_, info) = wm.get_wallet_and_info_mut(&wallet_id).unwrap();
+    let input = info.tracked_asset_locks[out_point].transaction.input[0].clone();
+    let spend = TransactionRecord::new(
+        fixtures::transaction(1, vec![input], Vec::new()),
+        fixtures::BIP44,
+        TransactionContext::InBlock(BlockInfo::new(
+            1_234,
+            dashcore::BlockHash::all_zeros(),
+            1_700_000_000,
+        )),
+        TransactionType::Standard,
+        TransactionDirection::Outgoing,
+        Vec::new(),
+        Vec::new(),
+        0,
+    );
+    info.core_wallet
+        .accounts
+        .standard_bip44_accounts
+        .get_mut(&ChildIndex::ZERO)
+        .unwrap()
+        .transactions_mut()
+        .insert(spend.txid, spend);
+}
+
+#[tokio::test]
+async fn should_keep_a_built_lock_when_its_build_is_rejected_after_a_cancelled_resume() {
+    reject_the_build_after_its_resume_ended(ResumeEnd::CancelledBeforeTheSend).await;
+}
+
+#[tokio::test]
+async fn should_keep_a_built_lock_when_its_build_is_rejected_after_a_cancelled_contested_wait() {
+    reject_the_build_after_its_resume_ended(ResumeEnd::CancelledInTheContestedWait).await;
+}
+
+#[tokio::test]
+async fn should_release_a_built_lock_when_its_build_is_rejected_after_an_expired_contested_wait() {
+    reject_the_build_after_its_resume_ended(ResumeEnd::ContestedWaitExpired).await;
+}
+
 #[tokio::test]
 async fn cancelling_after_an_observable_resume_send_keeps_cleanup_excluded() {
     let (wallet_manager, wallet_id, _generation, signer) = fixtures::funded_bip44().await;
