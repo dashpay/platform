@@ -657,8 +657,9 @@ pub struct WalletRestoreEntryFFI {
     /// Swift-owned and valid only for the duration of the callback.
     pub platform_address_balances: *const AddressBalanceEntryFFI,
     pub platform_address_balances_count: usize,
-    /// Network-scoped incremental BLAST sync watermark, repeated on
-    /// each wallet entry for that network during restore.
+    /// The wallet's own platform-address sync position, exactly as its
+    /// sync state callback last delivered it, zeros included. Zero in all
+    /// three makes the next pass a full scan.
     pub platform_sync_height: u64,
     pub platform_sync_timestamp: u64,
     pub platform_last_known_recent_block: u64,

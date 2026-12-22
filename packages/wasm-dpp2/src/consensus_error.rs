@@ -1,8 +1,13 @@
 use crate::error::WasmDppResult;
+use crate::identifier::IdentifierWasm;
 use crate::impl_wasm_type_info;
 use dpp::consensus::ConsensusError;
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::codes::ErrorWithCode;
+use dpp::consensus::state::document::document_action_not_permitted_error::{
+    DocumentActionNotPermittedError, DocumentActionRefusal,
+};
+use dpp::consensus::state::state_error::StateError;
 use dpp::serialization::PlatformDeserializableUntrusted;
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -395,9 +400,13 @@ impl DocumentGeneratedFromErrorCodeWasm {
 /// } catch (e) {
 ///   if (e.code === DocumentPermissionErrorCode.DocumentActionNotPermitted) {
 ///     // no rule of the type grants the signer this action on the document
+///     const { reason, action, actorId } = e.documentActionNotPermitted ?? {};
 ///   }
 /// }
 /// ```
+///
+/// `documentActionNotPermitted` says which action of which document was refused, to whom and
+/// why (see [`DocumentActionNotPermittedWasm`]).
 ///
 /// The code is there when the node refuses the transition as it is broadcast: no rule could
 /// permit it whatever the roles and totals, the transition never enters the mempool, and
@@ -434,6 +443,77 @@ impl DocumentPermissionErrorCodeWasm {
             40156 => Some(Self::DocumentActionNotPermitted),
             _ => None,
         }
+    }
+}
+
+/// Why a document type's `permissions` refuse an action.
+///
+/// `FieldsNotGranted`: rules grant the action, but none of them covers every top-level property
+/// the create sets or the replace changes, so no rule could permit it, whoever signs.
+/// `NotPermitted`: no rule grants the action at all, or none that covers what is written names
+/// the signer as a subject it holds with a `when` that holds. Only the type's rules
+/// (`DataContract.documentTypePermissions`) tell whether another signer could do it.
+#[wasm_bindgen(js_name = "DocumentActionRefusal")]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum DocumentActionRefusalWasm {
+    FieldsNotGranted = "FieldsNotGranted",
+    NotPermitted = "NotPermitted",
+}
+
+impl From<DocumentActionRefusal> for DocumentActionRefusalWasm {
+    fn from(refusal: DocumentActionRefusal) -> Self {
+        match refusal {
+            DocumentActionRefusal::FieldsNotGranted => Self::FieldsNotGranted,
+            DocumentActionRefusal::NotPermitted => Self::NotPermitted,
+        }
+    }
+}
+
+/// What a permissions refusal (code 40156) says: which action of which document was refused,
+/// to whom, and why.
+#[wasm_bindgen(js_name = "DocumentActionNotPermitted")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DocumentActionNotPermittedWasm(DocumentActionNotPermittedError);
+
+impl DocumentActionNotPermittedWasm {
+    /// The permissions refusal `error` is, or `None` for any other consensus error.
+    pub fn of(error: &ConsensusError) -> Option<Self> {
+        match error {
+            ConsensusError::StateError(StateError::DocumentActionNotPermittedError(refusal)) => {
+                Some(Self(refusal.clone()))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[wasm_bindgen(js_class = DocumentActionNotPermitted)]
+impl DocumentActionNotPermittedWasm {
+    #[wasm_bindgen(getter = "documentId")]
+    pub fn document_id(&self) -> IdentifierWasm {
+        (*self.0.document_id()).into()
+    }
+
+    #[wasm_bindgen(getter = "documentTypeName")]
+    pub fn document_type_name(&self) -> String {
+        self.0.document_type_name().to_string()
+    }
+
+    /// The action refused, as a rule of `permissions` spells it.
+    #[wasm_bindgen(getter = "action", unchecked_return_type = "DocumentPermissionAction")]
+    pub fn action(&self) -> String {
+        self.0.action().to_string()
+    }
+
+    /// The identity that signed the transition.
+    #[wasm_bindgen(getter = "actorId")]
+    pub fn actor_id(&self) -> IdentifierWasm {
+        (*self.0.actor_id()).into()
+    }
+
+    #[wasm_bindgen(getter = "reason")]
+    pub fn reason(&self) -> DocumentActionRefusalWasm {
+        self.0.reason().into()
     }
 }
 
@@ -577,6 +657,12 @@ impl ConsensusErrorWasm {
     pub fn document_permission_error_code(&self) -> Option<DocumentPermissionErrorCodeWasm> {
         DocumentPermissionErrorCodeWasm::from_code(self.0.code())
     }
+
+    /// What the permissions refusal says, or `undefined` when this is not code 40156.
+    #[wasm_bindgen(getter = "documentActionNotPermitted")]
+    pub fn document_action_not_permitted(&self) -> Option<DocumentActionNotPermittedWasm> {
+        DocumentActionNotPermittedWasm::of(&self.0)
+    }
 }
 
 impl From<ConsensusError> for ConsensusErrorWasm {
@@ -653,6 +739,50 @@ mod tests {
         );
         // A neighbouring code is not claimed.
         assert_eq!(DocumentImmutabilityErrorCodeWasm::from_code(40127), None);
+    }
+
+    /// Every field of a permissions refusal reaches JS as a value, so an app does not read
+    /// them out of the message.
+    #[test]
+    fn should_give_every_field_of_a_permissions_refusal() {
+        let (document_id, actor_id) = (id(), Identifier::from([2u8; 32]));
+        for (reason, expected) in [
+            (
+                DocumentActionRefusal::FieldsNotGranted,
+                DocumentActionRefusalWasm::FieldsNotGranted,
+            ),
+            (
+                DocumentActionRefusal::NotPermitted,
+                DocumentActionRefusalWasm::NotPermitted,
+            ),
+        ] {
+            let error = ConsensusErrorWasm(
+                DocumentActionNotPermittedError::new(
+                    document_id,
+                    "page".to_string(),
+                    "update_price".to_string(),
+                    actor_id,
+                    reason,
+                )
+                .into(),
+            );
+            assert_eq!(
+                error.document_permission_error_code(),
+                Some(DocumentPermissionErrorCodeWasm::DocumentActionNotPermitted)
+            );
+            let refusal = error
+                .document_action_not_permitted()
+                .expect("a permissions refusal");
+            assert_eq!(Identifier::from(refusal.document_id()), document_id);
+            assert_eq!(refusal.document_type_name(), "page");
+            assert_eq!(refusal.action(), "update_price");
+            assert_eq!(Identifier::from(refusal.actor_id()), actor_id);
+            assert_eq!(refusal.reason(), expected);
+        }
+        assert_eq!(
+            ConsensusErrorWasm(ConsensusError::DefaultError).document_action_not_permitted(),
+            None
+        );
     }
 
     #[test]

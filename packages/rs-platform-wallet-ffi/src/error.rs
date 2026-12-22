@@ -271,7 +271,7 @@ pub enum PlatformWalletFFIResultCode {
     /// restart (#6773).
     ErrorTransactionBroadcastRejected = 26,
     /// A quiesce/drain barrier did not complete within its budget: an
-    /// in-flight sync pass was still running when a Clear / reset /
+    /// in-flight sync pass was still running when a reset or
     /// sync-stop needed it provably drained. The operation failed closed
     /// (no state was wiped) and the host should retry once sync is idle.
     /// Also returned by SPV start, stop and storage clear while an SPV
@@ -950,18 +950,6 @@ pub enum PlatformWalletFFIResultCode {
     /// branches hold 77 to 82 (see `ERROR_CODE_REGISTRY.md`).
     ErrorBalanceHistoryInconsistentHeights = 83,
 
-    /// Maps `PlatformWalletError::ShieldedOperationInProgress`: a shielded
-    /// Clear was refused because a shielded operation (a bind, an account
-    /// being added, a token pool transfer or unshield, a DashPay profile
-    /// write, a tip address preparation or a shielded tip being sent, or
-    /// another Clear) is in flight.
-    /// Clear does not wait for it: it returned at once and changed nothing,
-    /// so the sync loop keeps running and the host must not wipe its own
-    /// rows. Retryable once the operation has finished. Returned by
-    /// `platform_wallet_manager_shielded_clear`. Not the reverse case, an
-    /// operation refused because a Clear holds the wallet.
-    ErrorShieldedOperationInProgress = 84,
-
     /// Maps `PlatformWalletError::ShieldedTipPending`: a shielded tip was
     /// refused before anything was selected, built or sent, because another
     /// tip from this wallet is being sent or an earlier shielded payment to
@@ -982,9 +970,8 @@ pub enum PlatformWalletFFIResultCode {
 
     /// A local shielded balance read did not finish within its wait budget
     /// (the wallet's state or its shielded store was held, by a scan for
-    /// instance), or a shielded Clear was running. Nothing failed and
-    /// nothing changed: keep the last state shown and read again later.
-    /// The only code of that read that means retry. Maps
+    /// instance). Nothing failed and nothing changed: keep the last state
+    /// shown and read again later. The only code of that read that means retry. Maps
     /// `PlatformWalletError::ShieldedBalanceBusy`, which the wallet's bounded
     /// read (`PlatformWallet::shielded_identity_balance_now`) returns.
     /// Returned by `platform_wallet_manager_shielded_identity_balance`;
@@ -999,11 +986,12 @@ pub enum PlatformWalletFFIResultCode {
     /// while the spend is assembled, before any proof is built or anything
     /// broadcast, and the note reservations are released, so nothing left the
     /// wallet: RETRYABLE. For a credit pool note, the next shielded sync
-    /// checkpoints the tree at its size. For a token pool note, a sync gets
+    /// checkpoints the tree at its size; after a wallet resync, once the scan
+    /// has reached the note again. For a token pool note, a sync gets
     /// past it only when its scan reads the missing positions: the scan
     /// resumes from the lowest account watermark rounded down to a chunk
     /// boundary, so a gap before that point returns 88 after every sync until
-    /// a scan starts at or before it (a shielded Clear restarts the scan from
+    /// a scan starts at or before it (a wallet resync restarts the scan from
     /// position 0). Only those cases: a store that cannot produce the path
     /// (unreadable, poisoned, a covered position the tree cannot witness, or a
     /// token pool tree that does not build) is `ShieldedStoreError`, which
@@ -2305,11 +2293,6 @@ impl PlatformWalletFFIResult {
             // heights: no history was returned, and the read can be retried.
             PlatformWalletError::BalanceHistoryInconsistentHeights { .. } => {
                 PlatformWalletFFIResultCode::ErrorBalanceHistoryInconsistentHeights
-            }
-            // A Clear refused while a shielded operation is in flight changed
-            // nothing: the host keeps its rows and offers the Clear again.
-            PlatformWalletError::ShieldedOperationInProgress => {
-                PlatformWalletFFIResultCode::ErrorShieldedOperationInProgress
             }
             // A shielded tip refused with nothing sent while an earlier
             // payment to the recipient is unresolved: pending, not failed and
@@ -5580,27 +5563,6 @@ mod private_contact_request_error_tests {
             .to_owned();
         assert!(message.contains("height 11"), "{message}");
         assert!(message.contains("height 12"), "{message}");
-        unsafe { platform_wallet_ffi_result_free(&mut result) };
-    }
-
-    /// A shielded Clear refused while an operation is in flight reaches the
-    /// host by its own code with its message, so the host can tell "nothing
-    /// changed, retry" apart from a failed store reset.
-    #[test]
-    fn should_report_a_clear_refused_during_a_shielded_operation_by_its_own_code() {
-        let mut result =
-            PlatformWalletFFIResult::from(PlatformWalletError::ShieldedOperationInProgress);
-
-        assert_eq!(
-            result.code,
-            PlatformWalletFFIResultCode::ErrorShieldedOperationInProgress
-        );
-        assert_eq!(result.code as u32, 84);
-        let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
-            .to_str()
-            .expect("UTF-8 message")
-            .to_owned();
-        assert!(message.contains("in progress"), "{message}");
         unsafe { platform_wallet_ffi_result_free(&mut result) };
     }
 

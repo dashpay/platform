@@ -244,7 +244,6 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::TokenBurnFromPoolNotPermitted { .. }
             | PlatformWalletError::TokenShieldedInsufficientBalance { .. }
             | PlatformWalletError::TokenShieldedPoolSpendPending { .. }
-            | PlatformWalletError::ShieldedOperationInProgress
             | PlatformWalletError::MasternodeVotingKeyNotInWallet { .. }
             | PlatformWalletError::KeyExchangeNoShieldedFunds { .. }
             | PlatformWalletError::KeyExchangeSigningKeyMissing { .. }

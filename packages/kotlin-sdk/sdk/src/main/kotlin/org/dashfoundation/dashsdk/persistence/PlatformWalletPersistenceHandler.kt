@@ -844,7 +844,12 @@ class PlatformWalletPersistenceHandler(
         0
     }
 
-    // ── Sync state (network-scoped) ───────────────────────────────────
+    // ── Sync state (one position per wallet) ──────────────────────────
+    //
+    // Stored as given: Rust rewinds it to zero for a resync. Earlier versions
+    // kept one row per network, where a wallet's pass moved the others past
+    // blocks they had not scanned. That row is dropped, so each wallet scans
+    // its addresses in full once.
 
     override fun onPersistSyncState(
         walletId: ByteArray,
@@ -853,14 +858,12 @@ class PlatformWalletPersistenceHandler(
         lastKnownRecentBlock: Long,
     ): Int = guarded {
         stage(walletId) { db ->
-            // Network-scoped, keyed by a "platform-sync:<network>" pseudo
-            // id (mirror of `syncStateScopeId`). Resolve the network from
-            // the wallet row; skip if unknown.
+            // Resolve the network from the wallet row; skip if unknown.
             val networkRaw = db.walletDao().getByWalletId(walletId)?.networkRaw ?: return@stage
-            val scopeId = syncStateScopeId(networkRaw)
+            db.platformAddressDao().deleteSyncState(legacySyncStateKey(networkRaw))
             db.platformAddressDao().upsertSyncState(
                 PlatformAddressesSyncStateEntity(
-                    walletId = scopeId,
+                    walletId = walletId,
                     networkRaw = networkRaw,
                     syncHeight = syncHeight,
                     syncTimestamp = syncTimestamp,
@@ -4725,9 +4728,7 @@ class PlatformWalletPersistenceHandler(
         lastSyncedIndex: Long,
     ): Int = guarded {
         stage(walletId) { db ->
-            val existing = db.shieldedDao().getSyncState(noteWalletId, accountIndex)
-            // Monotonic watermark: only advance.
-            if (existing != null && existing.lastSyncedIndex >= lastSyncedIndex) return@stage
+            // Stored as handed over: Rust advances it, and rewinds it to 0 for a resync.
             db.shieldedDao().upsertSyncState(
                 ShieldedSyncStateEntity(
                     walletId = noteWalletId,
@@ -4880,9 +4881,7 @@ class PlatformWalletPersistenceHandler(
                         accountXpubBytes = a.accountExtendedPubKeyBytes ?: ByteArray(0),
                     )
                 }.toTypedArray()
-                val syncState = w.networkRaw?.let {
-                    database.platformAddressDao().getSyncState(syncStateScopeId(it))
-                }
+                val syncState = database.platformAddressDao().getSyncState(w.walletId)
                 // Wallet-owned identities + their public keys, so each
                 // restored `Identity` enters the in-memory `IdentityManager`
                 // with a populated `public_keys` map — the gap that left
@@ -5818,10 +5817,7 @@ class PlatformWalletPersistenceHandler(
      *    inputs, asset locks, invitations, platform addresses + sync
      *    state, and the five shielded (Orchard) tables.
      *
-     * The platform-addresses network sync-state row is shared across a
-     * network's wallets (keyed by [syncStateScopeId]); it is dropped only
-     * when no sibling wallet remains on this network — mirroring Swift's
-     * sibling check. Idempotent: deleting an already-removed wallet is a
+     * Idempotent: deleting an already-removed wallet is a
      * no-op.
      *
      * Runs under [withCallbackExclusion] so no persistence callback (and
@@ -5894,14 +5890,9 @@ class PlatformWalletPersistenceHandler(
             // transactions no TXO / pending-input references anymore.
             database.transactionDao().deleteOrphanTransactions()
 
-            // Network sync-state is shared by every wallet on this
-            // network; only drop it once the last one is gone.
+            database.platformAddressDao().deleteSyncState(walletId)
             if (walletNetwork != null) {
-                val siblings = database.walletDao().getByNetwork(walletNetwork)
-                    .count { !it.walletId.contentEquals(walletId) }
-                if (siblings == 0) {
-                    database.platformAddressDao().deleteSyncState(syncStateScopeId(walletNetwork))
-                }
+                database.platformAddressDao().deleteSyncState(legacySyncStateKey(walletNetwork))
             }
         }
         // Only AFTER the delete transaction commits: prune every pending
@@ -7675,10 +7666,10 @@ internal fun normalizeDpnsLabel(label: String): String =
     }
 
 /**
- * Network-scoped sync-state pseudo id: UTF-8 of `"platform-sync:<network>"`
- * zero-padded to 32 bytes (mirror of `syncStateScopeId`).
+ * The key of the per-network address sync-state row earlier versions kept:
+ * UTF-8 of `"platform-sync:<network>"` zero-padded to 32 bytes.
  */
-internal fun syncStateScopeId(networkRaw: Int): ByteArray {
+internal fun legacySyncStateKey(networkRaw: Int): ByteArray {
     val name = when (networkRaw) {
         0 -> "mainnet"
         1 -> "testnet"

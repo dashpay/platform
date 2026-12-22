@@ -24,7 +24,8 @@ use crate::{
     broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses},
     wallet::shielded::{
         token_pool::{
-            insert_note_for_test, orphaned_reservations, purge_all, purge_subwallet, purge_wallet,
+            insert_note_for_test, orphaned_reservations, purge_subwallet, purge_wallet,
+            restart_scans,
         },
         token_pool_identity::tests::{
             on, token_contract, TestTables, UnreachableProver, CONTRACT, IDENTITY, PROOF_HEIGHT,
@@ -978,10 +979,10 @@ async fn should_drop_the_records_with_the_notes_they_hold() {
 
     let store = recorded().await;
     on(&store, |conn| {
-        purge_all(conn).map_err(storage("test purge"))
+        restart_scans(conn).map_err(storage("test restart"))
     })
     .await;
-    assert!(records(&store).await.is_empty());
+    assert_eq!(records(&store).await.len(), 1);
 }
 
 #[tokio::test]

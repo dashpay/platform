@@ -1017,6 +1017,25 @@ async fn should_reset_in_memory_alone_on_a_backend_that_keeps_the_default() {
 }
 
 #[tokio::test]
+async fn should_scan_every_address_again_and_keep_the_balances_on_a_restarted_scan() {
+    let (wallet, persister) = funded_wallet_on(RecordingPersister::default()).await;
+    let platform = wallet.platform();
+
+    persister.refuse_stores(true);
+    assert_matches!(
+        platform.restart_scan().await,
+        Err(PlatformWalletError::PersisterStore(_))
+    );
+    assert_eq!(platform.sync_watermark().await, Some(490));
+
+    persister.refuse_stores(false);
+    platform.restart_scan().await.unwrap();
+    assert_eq!(platform.sync_watermark().await, None);
+    assert_eq!(platform.p2pqkh_balance().proven, 10);
+    assert_eq!(platform.total_credits().await, 10);
+}
+
+#[tokio::test]
 async fn should_reset_the_store_first_and_change_nothing_when_it_refuses() {
     let (wallet, persister) = funded_wallet_on(ResettingPersister::default()).await;
     let platform = wallet.platform();

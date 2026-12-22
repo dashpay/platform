@@ -87,7 +87,7 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// released and a corrected transaction may be submitted again.
     case errorTransactionBroadcastRejected = 26
     /// A quiesce/drain barrier did not complete within its budget: an
-    /// in-flight sync pass was still running when a Clear / reset /
+    /// in-flight sync pass was still running when a reset or
     /// sync-stop needed it provably drained. The operation failed closed —
     /// no state was wiped — and the caller should retry once sync is idle.
     /// (Not returned by `destroy`: Rust owns the callback contexts, so a
@@ -382,13 +382,6 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// history was returned; the read can be made again later. SDK errors
     /// (stale-node rejection, transport or proof failures) are not this code.
     case errorBalanceHistoryInconsistentHeights = 83
-    /// A shielded Clear was refused because a shielded operation (a bind, an
-    /// account being added, a token pool transfer or unshield, a DashPay
-    /// profile write, a tip address preparation or a shielded tip being
-    /// sent, or another Clear) is in flight. Clear does not wait for it:
-    /// nothing was changed and sync keeps
-    /// running, so the host keeps its rows. Retry once it has finished.
-    case errorShieldedOperationInProgress = 84
     /// A shielded tip was refused before anything was selected, built or
     /// sent: another tip from this wallet is being sent, or an earlier
     /// shielded payment to the same recipient may still execute. This call
@@ -403,8 +396,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     case errorShieldedTipRecipientMismatch = 86
     /// A local shielded balance read did not finish within its wait budget
     /// (the wallet's state or its shielded store was held, by a scan for
-    /// instance), or a shielded Clear was running. Nothing failed and
-    /// nothing changed: keep the last state shown and read again later. The
+    /// instance). Nothing failed and nothing changed: keep the last
+    /// state shown and read again later. The
     /// only code of that read that means retry.
     case errorShieldedBalanceBusy = 87
     /// A shielded spend selected a note no checkpoint of the wallet's local
@@ -415,7 +408,7 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// next shielded sync, which checkpoints the tree. For a token pool note, a
     /// sync gets past it only when its scan reads the missing positions; a gap
     /// before the point the scan resumes from returns this after every sync
-    /// until a scan starts at or before it (a shielded Clear restarts the scan
+    /// until a scan starts at or before it (a wallet resync restarts the scan
     /// from position 0). The message is the wallet's diagnostic, which says
     /// how to get past it, with no "try again shortly" prefix. A store that
     /// cannot produce the path is not this case: it stays
@@ -713,8 +706,6 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorIdentityLookupFailed
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_BALANCE_HISTORY_INCONSISTENT_HEIGHTS:
             self = .errorBalanceHistoryInconsistentHeights
-        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_OPERATION_IN_PROGRESS:
-            self = .errorShieldedOperationInProgress
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TIP_PENDING:
             self = .errorShieldedTipPending
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TIP_RECIPIENT_MISMATCH:
@@ -1406,14 +1397,6 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// failures) keep their existing mapping. Nothing changed; load the
     /// history again later.
     case balanceHistoryInconsistentHeights(String, payment: PlatformPaymentClass? = nil)
-    /// `PlatformWalletManager.clearShielded()` was refused at once because a
-    /// shielded operation (a bind, an account being added, a token pool
-    /// transfer or unshield, a DashPay profile write or a tip address
-    /// preparation, or another Clear) is in flight. Clear does not wait for
-    /// it. Nothing was changed: sync keeps running and no shielded state was
-    /// reset, so the host must not wipe its own rows. Clear again once the
-    /// operation has finished.
-    case shieldedOperationInProgress(String, payment: PlatformPaymentClass? = nil)
     /// `sendShieldedTip` refused the tip with nothing sent: another tip from
     /// this wallet is being sent, or an earlier shielded payment to the
     /// recipient may still execute. This call sent nothing, unlike
@@ -1430,8 +1413,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     case shieldedTipRecipientMismatch(String, payment: PlatformPaymentClass? = nil)
     /// `shieldedIdentityBalance` did not finish within its wait budget (the
     /// wallet's state or its shielded store was held, by a scan for
-    /// instance), or a shielded Clear was running. Nothing failed and
-    /// nothing changed: keep the last state shown and read again later. The
+    /// instance). Nothing failed and nothing changed: keep the last
+    /// state shown and read again later. The
     /// only error of that read that means retry.
     case shieldedBalanceBusy(String, payment: PlatformPaymentClass? = nil)
     case walletAlreadyExists(String, payment: PlatformPaymentClass? = nil)
@@ -1487,7 +1470,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// retryable. For a credit pool note, the next shielded sync checkpoints
     /// the tree. For a token pool note, a gap before the point the scan
     /// resumes from returns this after every sync until a scan starts at or
-    /// before it (a shielded Clear restarts the scan from position 0). The
+    /// before it (a wallet resync restarts the scan from position 0). The
     /// message is the wallet's diagnostic, which says how to get past it.
     /// Distinct from `shieldedSpendUnconfirmed`, which must NOT be retried.
     case shieldedMerkleWitnessUnavailable(String, payment: PlatformPaymentClass? = nil)
@@ -1530,7 +1513,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// `transactionBroadcastUnconfirmed`). The submitted and
     /// expected nonce values are in the message.
     case addressNonceMismatch(String, payment: PlatformPaymentClass? = nil)
-    /// A quiesce/drain barrier (Clear / reset / sync-stop) timed out with a
+    /// A quiesce/drain barrier (a reset or sync-stop) timed out with a
     /// sync pass still in flight. The operation failed closed — retry once
     /// sync is idle. SPV start, stop and storage clear also throw it while an
     /// SPV teardown is still running: call `stopSpv()` again.
@@ -1780,7 +1763,6 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .networkProtocolVersionUnsupported(_, let payment),
              .identityLookupFailed(_, let payment),
              .balanceHistoryInconsistentHeights(_, let payment),
-             .shieldedOperationInProgress(_, let payment),
              .shieldedTipPending(_, let payment),
              .shieldedTipRecipientMismatch(_, let payment),
              .shieldedBalanceBusy(_, let payment),
@@ -1919,7 +1901,6 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .networkProtocolVersionUnsupported: return .errorNetworkProtocolVersionUnsupported
         case .identityLookupFailed: return .errorIdentityLookupFailed
         case .balanceHistoryInconsistentHeights: return .errorBalanceHistoryInconsistentHeights
-        case .shieldedOperationInProgress: return .errorShieldedOperationInProgress
         case .shieldedTipPending: return .errorShieldedTipPending
         case .shieldedTipRecipientMismatch: return .errorShieldedTipRecipientMismatch
         case .shieldedBalanceBusy: return .errorShieldedBalanceBusy
@@ -1996,7 +1977,6 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .networkProtocolVersionUnsupported(let m, _),
              .identityLookupFailed(let m, _),
              .balanceHistoryInconsistentHeights(let m, _),
-             .shieldedOperationInProgress(let m, _),
              .shieldedTipPending(let m, _), .shieldedTipRecipientMismatch(let m, _),
              .shieldedBalanceBusy(let m, _),
              .walletAlreadyExists(let m, _), .shieldedBroadcastFailed(let m, _),
@@ -2345,8 +2325,6 @@ public enum PlatformWalletError: LocalizedError, Equatable {
             self = .identityLookupFailed(detail, payment: payment)
         case .errorBalanceHistoryInconsistentHeights:
             self = .balanceHistoryInconsistentHeights(detail, payment: payment)
-        case .errorShieldedOperationInProgress:
-            self = .shieldedOperationInProgress(detail, payment: payment)
         case .errorShieldedTipPending:
             self = .shieldedTipPending(detail, payment: payment)
         case .errorShieldedTipRecipientMismatch:

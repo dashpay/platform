@@ -41,7 +41,7 @@ use simple_signer::signer::SimpleSigner;
 use super::*;
 use crate::{
     broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses},
-    wallet::shielded::token_pool::{create_tables, purge_all, purge_wallet},
+    wallet::shielded::token_pool::{create_tables, purge_wallet, restart_scans},
     PaymentDelivery,
 };
 
@@ -759,7 +759,7 @@ async fn should_count_the_scan_as_covering_only_with_every_leaf() {
 }
 
 #[tokio::test]
-async fn should_keep_deposits_through_a_clear_and_drop_them_with_the_wallet() {
+async fn should_keep_deposits_through_a_restarted_scan_and_drop_them_with_the_wallet() {
     let store = TestTables::new();
     let depositor = depositor();
     let other_identity = TokenPoolDepositor {
@@ -779,7 +779,7 @@ async fn should_keep_deposits_through_a_clear_and_drop_them_with_the_wallet() {
     assert!(recorded_nonces(&store, other_token).await.is_empty());
 
     on(&store, |conn| {
-        purge_all(conn).map_err(storage("test clear"))
+        restart_scans(conn).map_err(storage("test restart"))
     })
     .await;
     assert_eq!(recorded_nonces(&store, depositor).await, vec![7]);

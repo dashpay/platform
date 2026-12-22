@@ -28,7 +28,7 @@ pub struct ShieldedChangeSet {
     /// subwallet.
     pub outgoing_notes: BTreeMap<SubwalletId, Vec<ShieldedOutgoingNote>>,
     /// Latest per-subwallet `last_synced_note_index`. Last write
-    /// wins on merge (sync only ever advances this monotonically).
+    /// wins on merge: a pass only advances it, and a restarted scan sets it back to 0.
     pub synced_indices: BTreeMap<SubwalletId, u64>,
     /// Derived activity-log entries to persist, per subwallet.
     pub activity_entries: BTreeMap<SubwalletId, Vec<ShieldedActivityEntry>>,
@@ -71,12 +71,9 @@ impl ShieldedChangeSet {
         self.activity_entries.entry(id).or_default().push(entry);
     }
 
-    /// Accumulator helper: advance the per-subwallet sync watermark.
+    /// Accumulator helper: record the per-subwallet sync watermark. Last write wins.
     pub fn record_synced_index(&mut self, id: SubwalletId, index: u64) {
-        let entry = self.synced_indices.entry(id).or_insert(index);
-        if *entry < index {
-            *entry = index;
-        }
+        self.synced_indices.insert(id, index);
     }
 
     /// Accumulator helper: record a subwallet's Orchard viewing key
@@ -180,12 +177,7 @@ impl Merge for ShieldedChangeSet {
         for (id, outs) in other.outgoing_notes {
             self.outgoing_notes.entry(id).or_default().extend(outs);
         }
-        for (id, idx) in other.synced_indices {
-            let entry = self.synced_indices.entry(id).or_insert(idx);
-            if *entry < idx {
-                *entry = idx;
-            }
-        }
+        self.synced_indices.extend(other.synced_indices);
         for (id, entries) in other.activity_entries {
             self.activity_entries.entry(id).or_default().extend(entries);
         }
@@ -226,6 +218,18 @@ mod activity_changeset_tests {
             note_cmxs: vec![[id; 32]],
             spent_nullifiers: vec![],
         }
+    }
+
+    /// A rewind buffered behind an earlier pass's position must be what the store commits.
+    #[test]
+    fn should_keep_the_last_position_on_merge() {
+        let id = SubwalletId::new([7; 32], 0);
+        let mut buffered = ShieldedChangeSet::default();
+        buffered.record_synced_index(id, 4096);
+        let mut rewind = ShieldedChangeSet::default();
+        rewind.record_synced_index(id, 0);
+        buffered.merge(rewind);
+        assert_eq!(buffered.synced_indices[&id], 0);
     }
 
     #[test]

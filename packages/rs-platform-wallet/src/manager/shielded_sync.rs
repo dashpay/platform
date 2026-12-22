@@ -140,11 +140,9 @@ impl ShieldedSyncManager {
     /// already running is a no-op.
     pub fn start(self: Arc<Self>) {
         // The registry owns the whole lifecycle under one slot lock: it
-        // refuses the start if teardown has latched `closing` OR a
-        // `clear_shielded` holds this key's clearing latch (so no fresh pass
-        // can re-persist notes into the store the clear is about to wipe),
-        // installs the cancellation token, spawns the thread, and reaps any
-        // prior generation. No check-then-spawn gap to race.
+        // refuses the start if teardown has latched `closing`, installs the
+        // cancellation token, spawns the thread, and reaps any prior
+        // generation. No check-then-spawn gap to race.
         //
         // A `quiesce` that timed out latched the gate closed. The start
         // clears it if the wedged pass has since drained; otherwise the
@@ -165,11 +163,6 @@ impl ShieldedSyncManager {
         };
         previous.cancel();
         self.sync.cancel_loop();
-    }
-
-    #[must_use = "None means the pass did NOT drain; the caller must fail closed"]
-    pub(crate) async fn quiesce_held(&self) -> Option<QuiesceGuard<'_>> {
-        self.quiesce_held_within(COORDINATOR_DRAIN_BUDGET).await
     }
 
     pub(crate) async fn quiesce_held_within(&self, budget: Duration) -> Option<QuiesceGuard<'_>> {

@@ -22,8 +22,8 @@ use super::*;
 mod document_permissions_tests {
     use super::super::gas_sponsorship::gas_sponsorship_tests::IDENTITY_INSUFFICIENT_BALANCE;
     use super::super::reference_test_setup::{
-        assert_successful, create_document, create_transition, process_and_commit,
-        process_and_commit_at,
+        assert_recipient_does_not_exist, assert_successful, create_document, create_transition,
+        process_and_commit, process_and_commit_at,
     };
     use super::*;
     use super::super::gas_sponsorship::gas_sponsorship_tests::signed_pair;
@@ -722,6 +722,18 @@ mod document_permissions_tests {
             recipient: Who,
         ) -> StateTransition {
             let recipient_id = self.member(recipient).id;
+            self.transfer_transition_to(who, type_name, document, recipient_id)
+                .await
+        }
+
+        /// [`Setup::transfer_transition`] to any identifier, an identity's or not.
+        async fn transfer_transition_to(
+            &mut self,
+            who: Who,
+            type_name: &str,
+            document: &Document,
+            recipient_id: Identifier,
+        ) -> StateTransition {
             let type_name = type_name.to_string();
             let mut transferred = document.clone();
             transferred.properties_mut().remove("$price");
@@ -1293,10 +1305,11 @@ mod document_permissions_tests {
         assert_eq!(stored.get("normalizedName"), Some(&Value::from("gold")));
     }
 
-    /// `transition` with its document's `normalizedName` set to `value`, signed again with `key`.
-    async fn sending_normalized_name(
+    /// `transition` with its document's `property` set to `value`, signed again with `key`.
+    async fn sending(
         mut transition: StateTransition,
-        value: &str,
+        property: &str,
+        value: Value,
         key: &IdentityPublicKey,
         signer: &SimpleSigner,
     ) -> StateTransition {
@@ -1312,7 +1325,7 @@ mod document_permissions_tests {
             document_transition
                 .data_mut()
                 .expect("the transition carries data")
-                .insert("normalizedName".to_string(), Value::from(value));
+                .insert(property.to_string(), value);
         }
         transition
             .sign_external(key, signer, Some(|_, _| Ok(SecurityLevel::HIGH)))
@@ -1353,8 +1366,14 @@ mod document_permissions_tests {
             PlatformVersion::latest(),
         )
         .await;
-        let transition =
-            sending_normalized_name(transition, "GOLD", &author.key, &author.signer).await;
+        let transition = sending(
+            transition,
+            "normalizedName",
+            "GOLD".into(),
+            &author.key,
+            &author.signer,
+        )
+        .await;
         let result = process(&setup.platform, &setup.platform_state, &transition);
         assert_not_generated(&result, "the author's create");
 
@@ -1386,13 +1405,78 @@ mod document_permissions_tests {
         )
         .await
         .expect("expected the replace transition");
-        let transition =
-            sending_normalized_name(transition, "SILVER", &stranger.key, &stranger.signer).await;
+        let transition = sending(
+            transition,
+            "normalizedName",
+            "SILVER".into(),
+            &stranger.key,
+            &stranger.signer,
+        )
+        .await;
         let result = process(&setup.platform, &setup.platform_state, &transition);
         assert_not_generated(&result, "a grantee's rename");
         let stored = setup.stored("tag", tag.id()).expect("the tag is stored");
         assert_eq!(stored.get("name"), Some(&Value::from("Gold")));
         assert_eq!(stored.get("normalizedName"), Some(&Value::from("gold")));
+    }
+
+    /// No type with permissions declares a property under a system name, so a create or a
+    /// replace sending a value under one is refused by the type's schema, whoever signs it, and
+    /// the stored document keeps its values and its price.
+    #[tokio::test]
+    async fn should_refuse_a_write_sending_a_value_under_a_system_name() {
+        let mut setup = Setup::new().await;
+        let (item, result) = setup
+            .create(
+                Who::Author,
+                "item",
+                &[("name", "Lamp".into()), ("notes", "new".into())],
+            )
+            .await;
+        assert_successful(&result, "anyoneLists");
+        let result = setup.update_price(Who::Author, &item, 500).await;
+        assert_successful(&result, "ownerPrices");
+        let listed = setup.stored("item", item.id()).expect("the item");
+
+        let refused_by_the_schema =
+            |result: &StateTransitionsProcessingResult, because: &str| match result
+                .execution_results()
+                .as_slice()
+            {
+                [StateTransitionExecutionResult::PaidConsensusError {
+                    error: ConsensusError::BasicError(BasicError::JsonSchemaError(_)),
+                    ..
+                }] => {}
+                other => panic!("{because}: expected the schema to refuse it, got {other:?}"),
+            };
+        for name in ["$updatedAt", "$revision", "$ownerId", "$price"] {
+            let author = &mut setup.author;
+            let nonce = author.next_nonce();
+            let (_, create) = create_transition(
+                &setup.contract,
+                "item",
+                &[("name", "Lamp".into()), ("notes", "new".into())],
+                author.id,
+                &author.key,
+                nonce,
+                &author.signer,
+                &mut setup.rng,
+                PlatformVersion::latest(),
+            )
+            .await;
+            let create = sending(create, name, 7u64.into(), &author.key, &author.signer).await;
+            let result = process(&setup.platform, &setup.platform_state, &create);
+            refused_by_the_schema(&result, &format!("a create sending {name}"));
+
+            let replace = setup
+                .replace_transition(Who::Editor, "item", &listed, &[("notes", "checked".into())])
+                .await;
+            let editor = &setup.editor;
+            let replace = sending(replace, name, 7u64.into(), &editor.key, &editor.signer).await;
+            let result = process(&setup.platform, &setup.platform_state, &replace);
+            refused_by_the_schema(&result, &format!("a grantee's replace sending {name}"));
+            assert_eq!(setup.stored("item", item.id()), Some(listed.clone()));
+        }
     }
 
     /// An editor's annotation keeps the item listed, since the editor may not reprice it; the
@@ -2227,6 +2311,102 @@ mod document_permissions_tests {
                 .owner_id(),
             setup.editor.id
         );
+    }
+
+    /// Who may transfer a badge does not matter once the rules permit it: a transfer to an
+    /// identifier that is no identity is refused, paid, whether its owner or an editor sends
+    /// it, and the badge stays with its owner, who can still give it to an identity.
+    #[tokio::test]
+    async fn should_refuse_a_permitted_transfer_to_a_recipient_that_is_no_identity() {
+        let mut setup = Setup::new().await;
+        let badge = authors_badge(&mut setup).await;
+        let stored = setup.stored("badge", badge.id());
+        let no_identity = Identifier::from([7u8; 32]);
+
+        for (who, rule) in [(Who::Author, "ownerTrades"), (Who::Editor, "editorsBroker")] {
+            let transfer = setup
+                .transfer_transition_to(who, "badge", &badge, no_identity)
+                .await;
+            let result = process(&setup.platform, &setup.platform_state, &transfer);
+            let paid = assert_recipient_does_not_exist(&result, no_identity, rule);
+            assert!(paid > 0, "{rule}: the sender pays for the refusal");
+            assert_eq!(
+                setup.stored("badge", badge.id()),
+                stored,
+                "{rule}: the refused transfer leaves the badge as it was"
+            );
+        }
+
+        let result = setup.transfer(Who::Author, &badge, Who::Stranger).await;
+        assert_successful(&result, "ownerTrades: the stranger is an identity");
+    }
+
+    /// Check tx does not look a transfer's recipient up, but holds the sender to what the block
+    /// bills for it: the fee and the gas each check asks for are higher by that one read than
+    /// under a version whose transfer validation does not make it. The type has no permissions,
+    /// so nothing else is reserved, and a sender holding exactly what the first check asks for
+    /// pays for the transfer in the block.
+    #[tokio::test]
+    async fn should_reserve_the_lookup_of_a_transfers_recipient_when_admitting_it() {
+        let mut contract = wiki_contract();
+        contract["documentSchemas"]["plain"]["transferable"] = json!(1);
+        let mut setup = Setup::with_contract(contract).await;
+        let (plain, result) = setup
+            .create(Who::Author, "plain", &[("text", "a".into())])
+            .await;
+        assert_successful(&result, "anyone creates a plain document");
+        let transfer = setup
+            .transfer_transition(Who::Author, "plain", &plain, Who::Stranger)
+            .await;
+        let raw = transfer
+            .serialize_to_bytes()
+            .expect("expected the transition to serialize");
+        let version = PlatformVersion::latest();
+        let mut without_lookup = version.clone();
+        without_lookup
+            .drive_abci
+            .validation_and_processing
+            .state_transitions
+            .batch_state_transition
+            .document_transfer_transition_state_validation = 0;
+        // What `RetrieveIdentityInfo::only_revision` is billed
+        let lookup = version
+            .fee_version
+            .processing
+            .fetch_identity_balance_processing_cost;
+        assert!(lookup > 0);
+
+        let state = setup.platform.state.load_full();
+        let checked = |setup: &Setup, level: CheckTxLevel, version: &PlatformVersion| {
+            let platform_ref = PlatformRef {
+                drive: &setup.platform.drive,
+                state: &state,
+                config: &setup.platform.config,
+                core_rpc: &setup.platform.core_rpc,
+            };
+            let result = setup
+                .platform
+                .check_tx(&raw, level, &platform_ref, version)
+                .expect("expected to check the transaction");
+            assert!(result.is_valid(), "{:?}", result.errors);
+            let checked = result.into_data().expect("expected the check's data");
+            let required = checked
+                .fee_result
+                .expect("expected an estimated fee")
+                .total_base_fee();
+            (required, checked.gas_wanted)
+        };
+        for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
+            let (required, gas) = checked(&setup, level, version);
+            let (required_without, gas_without) = checked(&setup, level, &without_lookup);
+            assert_eq!(required - required_without, lookup, "{level:?}");
+            assert_eq!(gas - gas_without, lookup, "{level:?}");
+        }
+
+        let (required, _) = checked(&setup, CheckTxLevel::FirstTimeCheck, version);
+        setup.set_balance(Who::Author, required);
+        let result = process(&setup.platform, &setup.platform_state, &transfer);
+        assert_successful(&result, "the sender holds what check tx asked for");
     }
 
     /// Check tx reserves the fetch of another contract a role's leaf reads, without reading it:
