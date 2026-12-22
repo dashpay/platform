@@ -52,8 +52,10 @@ use drive_proof_verifier::block_proof::{
     BlockProofError, MerkleTree,
 };
 use drive_proof_verifier::{
-    verify_state_transition_result_around_block, ContextProvider, ContextProviderError,
-    StateBeforeBlockVerification, StateTransitionResultAroundBlock,
+    verify_state_transition_result_around_block,
+    verify_state_transition_result_around_verified_inclusion, verify_wait_inclusion,
+    ContextProvider, ContextProviderError, StateBeforeBlockVerification,
+    StateTransitionResultAroundBlock,
 };
 use serde_json::json;
 use signed_response::{signed_by_quorum_for_block, Provider, NEWER_PROTOCOL_VERSION};
@@ -621,6 +623,50 @@ fn should_return_the_receipt_of_the_transition_in_the_block_between_the_two_stat
         verified.state_before_block,
         StateBeforeBlockVerification::Verified(_)
     ));
+}
+
+/// A caller that verified the receipt itself, over the exact bytes it submitted, reads the pair
+/// beside that receipt and gets it back as the result's. Without a receipt the pair is refused
+/// there as well.
+#[test]
+fn should_read_the_pair_beside_a_receipt_the_caller_verified() {
+    let fixture = fixture();
+    let response = response(fixture.after, Some(fixture.before));
+    let inclusion = verify_wait_inclusion(&fixture.request.state_transition, &response, &Provider)
+        .expect("expected the receipt to verify")
+        .expect("expected the answer to carry the receipt");
+
+    let verified = verify_state_transition_result_around_verified_inclusion(
+        fixture.request.clone(),
+        response.clone(),
+        Some(inclusion.clone()),
+        &Provider,
+        PlatformVersion::latest(),
+    )
+    .expect("expected the pair to verify beside its receipt");
+    assert_eq!(verified.receipt, Some(inclusion));
+    assert!(matches!(
+        verified.state_before_block,
+        StateBeforeBlockVerification::Verified(_)
+    ));
+
+    let error = verify_state_transition_result_around_verified_inclusion(
+        fixture.request,
+        response,
+        None,
+        &Provider,
+        PlatformVersion::latest(),
+    )
+    .expect_err("a pair says nothing of the transition without its receipt");
+    assert!(
+        matches!(
+            error,
+            drive_proof_verifier::Error::InvalidBlockProof(
+                BlockProofError::StateBeforeBlockWithoutReceipt
+            )
+        ),
+        "{error:?}"
+    );
 }
 
 /// The fixture is a block as a chain has it. A commit has one signature, over a vote that
