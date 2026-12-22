@@ -325,6 +325,62 @@ async fn should_leave_a_fresh_send_to_its_sender_and_space_its_own_looks() {
     assert_eq!(reads.count(), 3);
 }
 
+/// A pass that cannot list a wallet's operations knows nothing of them.
+/// It must not take them for closed and forget when each is next due: the
+/// next pass would look at once, before the wait is over.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_keep_the_wait_of_an_operation_past_a_pass_that_could_not_list_it() {
+    let store = ScriptedStore::over(Arc::new(InMemoryOutboxStore::new()));
+    let fixture = Fixture::over(store.clone()).await;
+    fixture.dispatched();
+    let reads = Reads::still_possible();
+    let first = SENT_AT + POLICY.check_base;
+    fixture.pass(&reads, first).await;
+    assert_eq!(reads.count(), 1);
+
+    store.fail("open_operations");
+    fixture.pass(&reads, first + 1).await;
+    store.heal();
+
+    fixture
+        .pass(&reads, first + POLICY.check_delay(0) - 1)
+        .await;
+    assert_eq!(reads.count(), 1, "looked at again before its wait was over");
+    fixture.pass(&reads, first + POLICY.check_delay(0)).await;
+    assert_eq!(reads.count(), 2);
+}
+
+/// An operation that is not sent yet is refused before the store is asked.
+/// Its sender claims the send without the engine's lock, so a store asked
+/// a moment later could accept and close it with no handler told.
+#[test]
+fn should_refuse_to_give_up_on_an_unsent_operation_without_asking_the_store() {
+    let (outbox, store, events) = observed_engine();
+    let reservation = outbox
+        .reserve(
+            WALLET,
+            probe(Attribution::Unknown),
+            IntentKey::new("signing"),
+            vec![gate(1)],
+        )
+        .expect("reserved");
+
+    let refused = outbox.abandon(WALLET, reservation.id());
+
+    assert!(
+        matches!(
+            refused,
+            Err(OutboxStoreError::NotAllowed {
+                state: OperationState::Recorded,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    assert!(!store.calls().contains(&"abandon"));
+    assert!(events.seen().is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn should_stop_sending_at_the_limit_and_keep_looking_and_holding() {
     let fixture = Fixture::in_memory().await;

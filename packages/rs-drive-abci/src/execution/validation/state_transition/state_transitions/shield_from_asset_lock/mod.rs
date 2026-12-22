@@ -15,8 +15,7 @@ use crate::execution::validation::state_transition::authorization::{
 };
 use crate::execution::validation::state_transition::shield_from_asset_lock::transform_into_action::v0::ShieldFromAssetLockStateTransitionTransformIntoActionValidationV0;
 use crate::execution::validation::state_transition::shield_from_asset_lock::transform_into_action::v1::ShieldFromAssetLockStateTransitionTransformIntoActionValidationV1;
-use crate::execution::validation::state_transition::shield_from_asset_lock::transform_into_action::v3::ShieldFromAssetLockStateTransitionTransformIntoActionValidationV3;
-use crate::execution::validation::state_transition::shield_from_asset_lock::transform_into_action::v2::transform_into_action_v2;
+use crate::execution::validation::state_transition::shield_from_asset_lock::transform_into_action::v3::transform_into_action_v3;
 use crate::execution::validation::state_transition::ValidationMode;
 use crate::platform_types::platform::PlatformRef;
 use crate::platform_types::check_tx_proof_verifier::CheckTxProofVerifier;
@@ -137,30 +136,16 @@ pub(in crate::execution) fn transform_shield_from_asset_lock_into_action<C: Core
             check_tx_proof_verifier,
             tx,
         ),
-        (
-            3,
-            ShieldFromAssetLockToTransform::LegacyForm {
-                transition,
-                signable_bytes,
-            },
-        ) => transition.transform_into_action_v3(
-            platform,
-            signable_bytes,
-            validation_mode,
-            execution_context,
-            check_tx_proof_verifier,
-            tx,
-        ),
-        (0 | 1 | 3, ShieldFromAssetLockToTransform::ExecutionInput { .. }) => {
+        (0 | 1, ShieldFromAssetLockToTransform::ExecutionInput { .. }) => {
             Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
-                "generations 0, 1 and 3 of the shield from asset lock transform verify the witness a transition carries, and an execution input carries none",
+                "generations 0 and 1 of the shield from asset lock transform verify the witness a transition carries, and an execution input carries none",
             )))
         }
         // The legacy form is its own authorization, and execution reads it without its witness,
         // as generation 1 of the processing does
-        (2, ShieldFromAssetLockToTransform::LegacyForm { transition, .. }) => {
+        (3, ShieldFromAssetLockToTransform::LegacyForm { transition, .. }) => {
             let state_transition = StateTransition::ShieldFromAssetLock(transition.clone());
-            transform_into_action_v2(
+            transform_into_action_v3(
                 &ExecutionInput::from_legacy_form(&state_transition, 0, platform_version)?,
                 &state_transition,
                 platform,
@@ -171,12 +156,12 @@ pub(in crate::execution) fn transform_shield_from_asset_lock_into_action<C: Core
             )
         }
         (
-            2,
+            3,
             ShieldFromAssetLockToTransform::ExecutionInput {
                 execution_input,
                 authorization,
             },
-        ) => transform_into_action_v2(
+        ) => transform_into_action_v3(
             execution_input,
             authorization,
             platform,
@@ -187,7 +172,7 @@ pub(in crate::execution) fn transform_shield_from_asset_lock_into_action<C: Core
         ),
         (version, _) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
             method: "shield from asset lock transition: transform_into_action".to_string(),
-            known_versions: vec![0, 1, 2, 3],
+            known_versions: vec![0, 1, 3],
             received: version,
         })),
     }

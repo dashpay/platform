@@ -20,7 +20,7 @@ pub(crate) use bundle::fill_proof_lengths;
 pub(crate) use codec::require_split_form;
 pub use codec::{
     decode_for_metering, slot_message, split_signed_part, split_transaction_len,
-    validate_broadcast_size,
+    validate_broadcast_size, SlotMessageBuffer,
 };
 pub use sighash::split_bundle_sighashes;
 pub use slots::SlotDeclaration;

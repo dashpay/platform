@@ -177,6 +177,7 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::ChangeBelowMinimumOutput { .. }
             | PlatformWalletError::InputSumOverflow
             | PlatformWalletError::WithdrawalAmountOutOfRange { .. }
+            | PlatformWalletError::AddressFeeAboveLimit { .. }
             | PlatformWalletError::AddressNotFound(..)
             | PlatformWalletError::KeyDerivation(..)
             | PlatformWalletError::WalletLocked

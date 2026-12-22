@@ -9,6 +9,8 @@ use super::{
 /// Drive ABCI validation versions 12, introduced in protocol version 16 with the emergency
 /// switches. Differs from v11 in:
 ///
+/// - Identity credit withdrawal `transform_into_action` 2 charges for resolving the
+///   destination, including on refusal. Only a valid withdrawal pays for signing.
 /// - `validate_emergency_switches`, `Some(0)` rather than `None`: a state transition that a
 ///   paused or switched-off emergency switch gates is refused without a fee, in check tx and
 ///   in a block.
@@ -116,6 +118,13 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
     DriveAbciValidationVersions {
         validate_minimum_shielded_fee: 1,
         state_transitions: DriveAbciStateTransitionValidationVersions {
+            identity_credit_withdrawal_state_transition:
+                DriveAbciStateTransitionValidationVersion {
+                    transform_into_action: 2, // changed: charge the TRANSFER key read even on refusal
+                    ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                        .state_transitions
+                        .identity_credit_withdrawal_state_transition
+                },
             unshield_state_transition: DriveAbciStateTransitionValidationVersion {
                 transform_into_action: 1,
                 ..DRIVE_ABCI_VALIDATION_VERSIONS_V11

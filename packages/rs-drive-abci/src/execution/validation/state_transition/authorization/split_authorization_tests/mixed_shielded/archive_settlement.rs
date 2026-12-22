@@ -206,3 +206,43 @@ async fn should_bill_the_resolved_identity_signature_and_bundle_on_a_paid_nullif
         );
     }
 }
+
+#[test]
+fn should_replay_split_asset_lock_shield_with_production_transform_and_archive_fee() {
+    let version = PlatformVersion::latest();
+    let amount = dash_to_credits!(0.9);
+    let (proof, key) = asset_lock(912);
+    let surplus = create_output_address_for(91, version);
+    let (complete, pruned) = mixed_pair(asset_lock_shield(amount, proof, key, surplus));
+    let StateTransition::ShieldFromAssetLock(ShieldFromAssetLockTransition::V1(st)) =
+        &complete.transition
+    else {
+        panic!("expected a shield from an asset lock")
+    };
+    // The wire gate is still closed. Decode with the enabled codec, then run replay
+    // with the production state's transform, validation and settlement tables.
+    let p = platform();
+    let replay = apply_checked(
+        &p,
+        &input(&pruned),
+        &WitnessOmitted,
+        true,
+        |_, _| {},
+        version,
+    )
+    .unwrap();
+    assert_eq!(
+        replay.1.archive_fee,
+        expected_archive(&complete, st.actions.len(), 66)
+    );
+    assert_eq!(pool(&p), amount);
+    let authorized = apply(
+        &platform(),
+        &complete,
+        &SplitStateTransitionAuthorization::new(&complete, ARCHIVE),
+        true,
+        ARCHIVE,
+    )
+    .unwrap();
+    assert_eq!(replay, authorized);
+}

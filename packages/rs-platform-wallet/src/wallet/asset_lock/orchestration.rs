@@ -590,6 +590,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::ShieldedSpendTooManyNotes { .. }
         | E::ShieldedWithdrawalAmountOutOfRange { .. }
         | E::WithdrawalAmountOutOfRange { .. }
+        | E::AddressFeeAboveLimit { .. }
         | E::NetworkProtocolVersionUnsupported { .. }
         | E::PlatformShieldCapacityExceeded { .. }
         | E::ShieldedBuildError(..)
