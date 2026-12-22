@@ -105,13 +105,16 @@ async fn should_start_from_a_snapshot_or_from_what_the_application_has() {
     assert!(store.meta(1).expect("no damage").is_some());
     assert!(store.block(1).expect("no damage").is_none());
 
-    // It loses its blocks and its state, but the application goes on.
-    network.stop(5, false).await.expect("the node stops");
-    network.forget_blocks(5);
-    let height = network.height(1) + 5;
-    network.reach(height, PATIENCE).await.expect("blocks");
-    network.start(5).await.expect("the node starts");
-    let height = height + 5;
-    network.reach(height, PATIENCE).await.expect("blocks");
+    // It loses its blocks and its state, but the application goes on, first where the others
+    // are and then behind them.
+    for behind in [0, 5] {
+        network.stop(5, false).await.expect("the node stops");
+        network.forget_blocks(5);
+        let height = network.height(1) + behind;
+        network.reach(height, PATIENCE).await.expect("blocks");
+        network.start(5).await.expect("the node starts");
+        let height = height + 5;
+        network.reach(height, PATIENCE).await.expect("blocks");
+    }
     network.check().expect("one chain");
 }

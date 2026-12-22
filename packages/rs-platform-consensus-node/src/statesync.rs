@@ -79,8 +79,13 @@ const MAX_ATTEMPTS: usize = 20;
 /// The headers to ask a peer for at a time.
 const HEADERS_PER_PEER: usize = 4;
 
+/// How long to wait before asking again for a block that nobody has yet.
+const PAUSE: Duration = Duration::from_secs(2);
+
 /// Why a snapshot was not restored.
 enum Failure {
+    /// The chain is not that far yet, or no peer that knows is there.
+    Later(String),
     /// Another one may do.
     Snapshot(String),
     /// None of this version will do.
@@ -260,13 +265,15 @@ impl<'a> StateSync<'a> {
                 }
             }
             while self.mailbox.wait(deadline).await? {}
+            let mut later: BTreeSet<Offer> = BTreeSet::new();
             loop {
                 let best = self
                     .mailbox
                     .offers
                     .iter()
                     .filter(|(offer, _)| {
-                        !rejected.contains(offer) && !versions.contains(&offer.version)
+                        let is_left = !rejected.contains(offer) && !later.contains(offer);
+                        is_left && !versions.contains(&offer.version)
                     })
                     .max_by_key(|(offer, peers)| (offer.height, offer.version, peers.len()));
                 let Some((offer, _)) = best else { break };
@@ -274,6 +281,10 @@ impl<'a> StateSync<'a> {
                 info!(height = offer.height, "restoring a snapshot");
                 match self.restore_one(app, &offer).await {
                     Ok(()) => return Ok(true),
+                    Err(Failure::Later(reason)) => {
+                        info!(height = offer.height, %reason, "a snapshot is of no use yet");
+                        later.insert(offer);
+                    }
                     Err(Failure::Snapshot(reason)) => {
                         warn!(height = offer.height, %reason, "a snapshot is no good");
                         rejected.insert(offer);
@@ -304,12 +315,22 @@ impl<'a> StateSync<'a> {
             height = info.height,
             "looking for the state that the application belongs to"
         );
-        let (state, last) = self.state(info.height).await.map_err(|error| match error {
-            Failure::Stop(error) => error,
-            Failure::Snapshot(reason) | Failure::Version(reason) | Failure::Senders(reason) => {
-                NodeError(Halt(reason))
+        let (state, last) = loop {
+            match self.state(info.height).await {
+                Ok(found) => break found,
+                Err(Failure::Stop(error)) => return Err(error),
+                Err(
+                    Failure::Later(reason)
+                    | Failure::Snapshot(reason)
+                    | Failure::Version(reason)
+                    | Failure::Senders(reason),
+                ) => {
+                    info!(%reason, "waiting for the chain to go on");
+                    let deadline = Instant::now() + PAUSE;
+                    while self.mailbox.wait(deadline).await? {}
+                }
             }
-        })?;
+        };
         if state.last_app_hash != info.app_hash {
             return Err(NodeError(Halt(
                 "the application's state is not the one the chain has at its height".to_string(),
@@ -322,17 +343,20 @@ impl<'a> StateSync<'a> {
     async fn state(&mut self, height: i64) -> Result<(ChainState, LightBlock), Failure> {
         let last = self.header(height).await?;
         let next = self.header(height + 1).await?;
-        let mut failure = "no peer tells the consensus parameters".to_string();
+        let mut failure = None;
         for _ in 0..MAX_ATTEMPTS {
             let Some(params) = self.params(height + 1).await? else {
                 continue;
             };
             match self.join(&last, &next, params) {
                 Ok(state) => return Ok((state, last)),
-                Err(error) => failure = error,
+                Err(error) => failure = Some(error),
             }
         }
-        Err(Failure::Snapshot(failure))
+        Err(failure.map_or_else(
+            || Failure::Later("no peer tells the consensus parameters".to_string()),
+            Failure::Snapshot,
+        ))
     }
 
     fn join(
@@ -359,7 +383,7 @@ impl<'a> StateSync<'a> {
         .await?;
         found
             .pop()
-            .ok_or_else(|| Failure::Snapshot(format!("no peer has the header of height {height}")))
+            .ok_or_else(|| Failure::Later(format!("no peer has the header of height {height}")))
     }
 
     /// Fetches headers and hands each to `keep`, in any order. Those that nobody has are left
