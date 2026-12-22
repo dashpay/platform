@@ -509,12 +509,13 @@ async fn should_preflight_the_plan_the_transfer_makes() {
         planned.fee_reserve
             > transfer_admission_reserve(planned.inputs.keys(), outputs.keys(), latest)
     );
-    let made = platform
+    let (made, made_at) = platform
         .plan_transfer(0, &outputs, &DEDUCT, &SignsP2pqkhOnly, None)
         .await
         .unwrap();
 
     assert_eq!(planned, made);
+    assert_eq!(made_at, latest.protocol_version);
     assert_eq!(planned.inputs, BTreeMap::from([(addresses[0], DASH)]));
     assert_eq!(preflight.max_sendable, 5 * DASH - planned.fee_reserve);
 

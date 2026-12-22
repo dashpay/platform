@@ -300,7 +300,7 @@ impl PlatformAddressWallet {
             }
             InputSelection::Auto => {
                 require_auto_fee_strategy(&fee_strategy)?;
-                let plan = self
+                let (plan, _) = self
                     .plan_transfer(
                         account_index,
                         &outputs,
@@ -386,11 +386,11 @@ impl PlatformAddressWallet {
             }
             InputSelection::Auto => {
                 require_auto_fee_strategy(&fee_strategy)?;
-                let plan = self
+                // The version the fee was worked out at, and not one read afterwards.
+                let (plan, planned_at) = self
                     .plan_transfer(account_index, &outputs, &fee_strategy, address_signer, None)
                     .await
                     .map_err(PlatformWalletError::before_dispatch)?;
-                let planned_at = self.sdk.version().protocol_version;
                 self.ensure_no_pending_spend(plan.inputs.keys())?;
                 refuse_fee_above_limit(plan.fee_reserve, Some(max_fee_credits))?;
                 let with_nonces = self.with_next_nonces(&plan.inputs).await?;

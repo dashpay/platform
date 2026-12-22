@@ -230,15 +230,19 @@ unsafe fn write_transfer_preflight(
             };
             PlatformWalletFFIResult::ok()
         }
+        // The policy of the withdrawal preflights, for a refused plan as for a
+        // refused call: "cannot fund" and "cannot confirm right now" are
+        // answers, anything else is an error.
         Ok(TransferPreflight {
             plan: Err(refusal),
             max_sendable,
-        }) => {
-            *out = cannot(max_sendable);
-            PlatformWalletFFIResult::success_with_message(refusal.to_string())
-        }
-        // The policy of the withdrawal preflights: "cannot fund" and "cannot
-        // confirm right now" are answers, anything else is an error.
+        }) => match classify_preflight_error(&refusal) {
+            PreflightOutcome::DisabledWithReason => {
+                *out = cannot(max_sendable);
+                PlatformWalletFFIResult::success_with_message(refusal.to_string())
+            }
+            PreflightOutcome::Structural => refusal.into(),
+        },
         Err(err) => match classify_preflight_error(&err) {
             PreflightOutcome::DisabledWithReason => {
                 *out = cannot(0);

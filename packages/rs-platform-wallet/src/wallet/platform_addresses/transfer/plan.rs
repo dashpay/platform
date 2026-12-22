@@ -9,7 +9,7 @@ use dpp::identity::KeyType;
 use dpp::prelude::AddressNonce;
 use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
 use dpp::state_transition::StateTransitionStructureValidation;
-use dpp::version::PlatformVersion;
+use dpp::version::{PlatformVersion, ProtocolVersion};
 
 use super::{
     each_input_set_by_witness_kind, names_a_p2pqkh_address, select_auto_inputs_within_limits,
@@ -125,7 +125,8 @@ impl PlatformAddressWallet {
         })
     }
 
-    /// The plan of a transfer whose inputs the wallet chooses.
+    /// The plan of a transfer whose inputs the wallet chooses, and the protocol version its
+    /// fee was worked out at.
     pub(super) async fn plan_transfer<S: Signer<PlatformAddress>>(
         &self,
         account_index: u32,
@@ -133,7 +134,7 @@ impl PlatformAddressWallet {
         fee_strategy: &[AddressFundsFeeStrategyStep],
         address_signer: &S,
         explicit_version: Option<&PlatformVersion>,
-    ) -> Result<TransferPlan, PlatformWalletError> {
+    ) -> Result<(TransferPlan, ProtocolVersion), PlatformWalletError> {
         let (candidates, p2pqkh_key_types, platform_version) = self
             .auto_select_candidates(account_index, outputs, address_signer, explicit_version)
             .await?;
@@ -144,6 +145,7 @@ impl PlatformAddressWallet {
             &p2pqkh_key_types,
             platform_version,
         )
+        .map(|plan| (plan, platform_version.protocol_version))
     }
 
     /// What a transfer from inputs the caller named keeps for its fee, for a caller that gave a

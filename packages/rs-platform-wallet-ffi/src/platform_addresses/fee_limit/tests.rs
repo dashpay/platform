@@ -431,6 +431,31 @@ fn should_answer_what_could_be_sent_when_the_amount_cannot_be() {
     assert_eq!(too_much.max_sendable, FUNDED - fits.fee_reserve);
 }
 
+/// A plan refused for a reason that is not the account's funds, such as a store that could not
+/// be read, is an error and not an answer, and leaves `out` as it was.
+#[test]
+fn should_report_a_plan_that_failed_for_another_reason_as_an_error() {
+    let mut out = UNTOUCHED;
+    let failed = Ok(TransferPreflight {
+        plan: Err(PlatformWalletError::PendingOperationStore(
+            "unreadable".to_string(),
+        )),
+        max_sendable: 7,
+    });
+    let result = unsafe { write_transfer_preflight(failed, &mut out) };
+    assert_ne!(result.code, PlatformWalletFFIResultCode::Success);
+    assert_eq!(out.max_sendable, UNTOUCHED.max_sendable);
+
+    let cannot_fund = Ok(TransferPreflight {
+        plan: Err(PlatformWalletError::AddressOperation("short".to_string())),
+        max_sendable: 7,
+    });
+    let result = unsafe { write_transfer_preflight(cannot_fund, &mut out) };
+    assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+    assert!(!out.can_transfer);
+    assert_eq!(out.max_sendable, 7);
+}
+
 /// A call that cannot be made leaves `out` as it was.
 #[test]
 fn should_leave_the_transfer_preflight_untouched_when_the_call_cannot_be_made() {
