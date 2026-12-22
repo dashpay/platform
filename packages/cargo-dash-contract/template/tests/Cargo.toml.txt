@@ -1,0 +1,9 @@
+[package]
+name = "tests"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dev-dependencies]
+counter = { path = "../counter" }
+dash-contract-test = { workspace = true }

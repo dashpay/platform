@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["counter", "tests"]
+
+[workspace.dependencies]
+dash-sdk-contract = { {{sdk}} }
+dash-contract-test = { {{test}} }
+
+[profile.release]
+opt-level = "s"
+
+[workspace.metadata.dash-contract]
+name = "{{name}}"
+capabilities = ["readDocuments", "writeDocuments"]
+
+[workspace.metadata.dash-contract.modules.counter]
+package = "counter"

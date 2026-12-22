@@ -1,0 +1,33 @@
+[package]
+name = "dash-sdk-contract"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+authors = ["Dash Core Team"]
+license = "MIT"
+description = "Write smart contracts for Dash Platform in Rust: stored structs, entry points, typed queries and calls."
+
+[dependencies]
+dashvm-abi = { path = "../rs-dashvm-abi" }
+dash-contract-macros = { path = "../rs-dash-contract-macros" }
+bincode = { package = "grovedb-bincode", version = "=2.1.0", default-features = false, features = [
+  "alloc",
+  "derive",
+] }
+serde = { version = "1.0.228", default-features = false, features = [
+  "alloc",
+  "derive",
+], optional = true }
+
+[features]
+default = ["guest"]
+# The allocator and the panic handler a module without the standard library needs.
+guest = []
+# Exports what a module declares, instead of what it does. The build tool switches it on.
+describe = []
+# Reads and writes declarations as JSON, for the build tool.
+serde = ["dep:serde", "dashvm-abi/serde"]
+
+# The macros name this crate the way a contract does.
+[dev-dependencies]
+dash-sdk-contract = { path = ".", default-features = false }

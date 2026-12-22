@@ -1,0 +1,30 @@
+[package]
+name = "dash-contract-build"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+authors = ["Dash Core Team"]
+license = "MIT"
+description = "Builds smart contracts for Dash Platform reproducibly: WebAssembly modules, one manifest, document schemas and typed clients."
+
+[dependencies]
+base64 = "0.22.1"
+dash-sdk-contract = { path = "../rs-dash-sdk-contract", default-features = false, features = [
+  "serde",
+] }
+dashvm = { path = "../rs-dashvm" }
+dashvm-abi = { path = "../rs-dashvm-abi", features = ["serde"] }
+dpp = { path = "../rs-dpp", default-features = false, features = [
+  "json-conversion",
+  "state-transitions",
+  "validation",
+] }
+heck = "0.5.0"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = { version = "1.0", features = ["preserve_order"] }
+thiserror = "2.0"
+# The version admission reads modules with.
+wasmparser = { version = "=0.254.2", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tempfile = "3.0"

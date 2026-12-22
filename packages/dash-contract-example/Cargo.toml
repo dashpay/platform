@@ -1,0 +1,23 @@
+# A workspace of its own: its members are built for DashVM, not for this machine, by
+# `cargo dash-contract build`.
+[workspace]
+resolver = "2"
+members = ["interface", "points", "scores"]
+
+[workspace.dependencies]
+dash-sdk-contract = { path = "../rs-dash-sdk-contract" }
+points-interface = { path = "interface" }
+
+[profile.release]
+opt-level = "s"
+
+[workspace.metadata.dash-contract]
+name = "score-board"
+capabilities = ["readDocuments", "writeDocuments", "callContracts"]
+
+[workspace.metadata.dash-contract.modules.points]
+package = "points"
+
+[workspace.metadata.dash-contract.modules.scores]
+package = "scores"
+dependencies = ["points"]

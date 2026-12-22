@@ -142,6 +142,8 @@ if ! cargo test --quiet --package rs-sdk-trusted-context-provider --test checkpo
 fi
 
 cargo metadata --format-version 1 > /dev/null
+# The example contract is a workspace of its own, whose lock file names the crates of this one
+cargo metadata --format-version 1 --manifest-path "$DIR/../../packages/dash-contract-example/Cargo.toml" > /dev/null
 
 NEW_PACKAGE_VERSION=$(cat $DIR/../../package.json|grep version|head -1|awk -F: '{ print $2 }'|sed 's/[", ]//g')
 

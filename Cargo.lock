@@ -956,6 +956,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "cargo-dash-contract"
+version = "5.2.0-dev.1"
+dependencies = [
+ "anyhow",
+ "clap",
+ "dash-contract-build",
+ "dash-sdk",
+ "dashvm",
+ "dpp",
+ "hex",
+ "rand 0.8.8",
+ "rs-sdk-trusted-context-provider",
+ "serde",
+ "serde_json",
+ "simple-signer",
+ "tempfile",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "cast"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1909,6 +1930,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "dash-contract-build"
+version = "5.2.0-dev.1"
+dependencies = [
+ "base64 0.22.1",
+ "dash-sdk-contract",
+ "dashvm",
+ "dashvm-abi",
+ "dpp",
+ "heck 0.5.0",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "wasmparser",
+]
+
+[[package]]
+name = "dash-contract-macros"
+version = "5.2.0-dev.1"
+dependencies = [
+ "heck 0.5.0",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "dash-contract-test"
+version = "5.2.0-dev.1"
+dependencies = [
+ "blake3",
+ "dash-contract-build",
+ "dash-contract-test",
+ "dash-sdk-contract",
+ "dashvm",
+ "dpp",
+ "drive",
+ "drive-abci",
+ "futures",
+ "rand 0.8.8",
+ "simple-signer",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "dash-core-proof"
 version = "5.2.0-dev.1"
 dependencies = [
@@ -2096,6 +2162,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dash-sdk-contract"
+version = "5.2.0-dev.1"
+dependencies = [
+ "dash-contract-macros",
+ "dash-sdk-contract",
+ "dashvm-abi",
+ "grovedb-bincode",
+ "serde",
+]
+
+[[package]]
 name = "dash-sdk-cxx"
 version = "5.2.0-dev.1"
 dependencies = [
@@ -2270,10 +2347,12 @@ dependencies = [
 
 [[package]]
 name = "dashvm"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
+ "blake3",
  "dashvm-abi",
  "dashvm-validation",
+ "platform-version",
  "stacker",
  "tempfile",
  "thiserror 2.0.21",
@@ -2284,17 +2363,20 @@ dependencies = [
 
 [[package]]
 name = "dashvm-abi"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
+ "base64 0.22.1",
+ "bs58",
  "grovedb-bincode",
  "serde",
 ]
 
 [[package]]
 name = "dashvm-validation"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "dashvm-abi",
+ "platform-version",
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "wasm-encoder",
@@ -2585,6 +2667,7 @@ dependencies = [
  "dashcore",
  "dashcore-crypto",
  "dashcore-rpc",
+ "dashvm-abi",
  "data-contracts",
  "derive_more 1.0.0",
  "dpp",
@@ -2727,6 +2810,7 @@ dependencies = [
  "dpp",
  "drive",
  "drive-abci",
+ "drive-contracts",
  "drive-proof-verifier",
  "envy",
  "file-rotate",
@@ -2773,6 +2857,20 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "wat",
+]
+
+[[package]]
+name = "drive-contracts"
+version = "5.2.0-dev.1"
+dependencies = [
+ "blake3",
+ "dashvm",
+ "dpp",
+ "drive",
+ "moka",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
