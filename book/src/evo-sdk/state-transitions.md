@@ -309,6 +309,34 @@ code at `.receipt.blockHeight`, which can differ from the snapshot height.
 Check `.executionProved` to see whether the proof or a success receipt establishes
 execution of the submitted transition.
 
+### The state before the block
+
+From protocol version 16 a wait also asks the node for a proof of the same keys
+at the block before the one that executed the transition. Together with
+`.result` it shows what that block changed. The result carries it as
+`.stateBeforeBlock`:
+
+```typescript
+const wait = await sdk.stateTransitions.broadcastAndWait(stateTransition);
+const before = wait.stateBeforeBlock.verified;
+if (before) {
+  console.log(before.metadata.height); // wait.metadata.height - 1
+  console.log(before.result, before.ownerBalance);
+}
+```
+
+`.stateBeforeBlock.type` is `verified`, `notInResponse` or `notReadable`. The
+state before the block is often missing (`notInResponse`), and that is an
+ordinary result: a node proves it only when the wait reached it before the block
+was finalized, and within its limits. It comes only beside the transition's
+receipt in that block, so `.receipt` is set whenever `.stateBeforeBlock.type` is
+not `notInResponse`. `notReadable` means the SDK cannot read
+the one the node sent. One that the node sent and that does not verify fails the
+wait as a whole, so `.result` is never returned beside a bad one. The pair
+shows the change of the whole block, so another transition of the same block
+that touched the same keys is part of it. Pass `{ proveStateBeforeBlock: false }`
+in the settings of a wait to not ask for it.
+
 `waitForStateTransitionResult(stateTransitionHash)` is a separate status lookup.
 It does not authenticate a returned proof, so use a full-transition wait when
 the application needs verified results.
