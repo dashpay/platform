@@ -49,8 +49,9 @@ impl PlatformWallet {
     /// - [`PlatformWalletError::PendingOperationStore`]: the record could not be written, so
     ///   nothing was sent.
     /// - An unconfirmed result ([`dash_sdk::Error::StateTransitionResultUnconfirmed`]): the
-    ///   withdrawal was sent and no proof shows its outcome yet. Its record stays open and the
-    ///   wallet keeps looking; the host hears of it when it is resolved.
+    ///   withdrawal was sent and no proof shows its outcome yet, whatever the node answered
+    ///   the result wait. Its record stays open and the wallet keeps looking; the host hears
+    ///   of it when it is resolved.
     /// - A node's own refusal of the transition is returned as it is. It is not proved, so the
     ///   record stays open until proved reads settle it or the user gives up on it.
     pub async fn withdraw_identity_credits<S>(
@@ -110,7 +111,15 @@ impl PlatformWallet {
         // nothing: its proof shows the identity's balance, not that this transition executed.
         let resolved = self.outbox().resolve(source, self, operation, None).await;
         match resolved {
-            Ok(Resolution::Closed(OperationState::Landed { .. })) => return Ok(()),
+            // Proved executed. One whose balance is not stored yet is executed all the same:
+            // its record stays open and stores the balance later.
+            Ok(
+                Resolution::Closed(OperationState::Landed { .. })
+                | Resolution::NotApplied {
+                    outcome: OperationState::Landed { .. },
+                    ..
+                },
+            ) => return Ok(()),
             Ok(Resolution::Closed(OperationState::FailedPaid { height, code })) => {
                 return Err(withdrawal_failure(waited.err().unwrap_or_else(|| {
                     dash_sdk::Error::Generic(format!(
@@ -145,9 +154,9 @@ impl PlatformWallet {
             }
         }
         match waited {
-            // The node answered that it executed, and the proved reads do not show it yet (a
-            // node behind the block). The record stays open and is resolved later; an error
-            // here would invite a second withdrawal.
+            // The node answered the wait, and no proved read shows the withdrawal yet (a node
+            // behind the block). The wait's proof shows the identity's balance, which is
+            // stored, not that this transition executed: the outcome is still unconfirmed.
             Ok(proved_balance) => {
                 if let Some((balance, metadata)) = proved_balance {
                     let lifecycle = self.core().generation_payment_guard().await;
@@ -157,7 +166,11 @@ impl PlatformWallet {
                             .await;
                     }
                 }
-                Ok(())
+                Err(unconfirmed_withdrawal(dash_sdk::Error::Generic(
+                    "the node answered the withdrawal's result, and no proof shows yet that it \
+                     executed"
+                        .to_string(),
+                )))
             }
             Err(refusal) if carries_consensus_rejection(&refusal) => {
                 Err(withdrawal_failure(refusal))
@@ -250,8 +263,9 @@ impl PlatformWallet {
 
     /// Write the outcome of the withdrawal `withdrawal` to the wallet's state.
     ///
-    /// A withdrawal that executed has the identity's balance read again, proved, and stored.
-    /// Any other outcome changes nothing the wallet tracks from this transition.
+    /// A withdrawal a block holds changed the identity's balance, by the amount and the fee
+    /// when it executed and by the fee alone when it failed: the balance is read again,
+    /// proved, and stored. Any other outcome changes nothing the wallet tracks.
     pub(crate) async fn apply_identity_withdrawal_outcome(
         &self,
         withdrawal: &IdentityWithdrawal,
@@ -259,7 +273,7 @@ impl PlatformWallet {
         lifecycle: &RwLockReadGuard<'_, ()>,
     ) -> Result<DurablyApplied, ApplyError> {
         match outcome {
-            OperationState::Landed { height, .. } => {
+            OperationState::Landed { height, .. } | OperationState::FailedPaid { height, .. } => {
                 let handler = |error: dash_sdk::Error| {
                     ApplyError::Handler(Box::new(PlatformWalletError::from(error)))
                 };
@@ -272,7 +286,7 @@ impl PlatformWallet {
                         withdrawal.identity_id,
                     )))
                 })?;
-                // A node behind the block the withdrawal landed in proves the balance from
+                // A node behind the block that holds the withdrawal proves the balance from
                 // before it, and storing that would close the record over a stale balance.
                 if metadata.height < *height {
                     return Err(handler(dash_sdk::Error::StaleNode(
@@ -294,8 +308,7 @@ impl PlatformWallet {
                     Err(ApplyError::NotStored)
                 }
             }
-            OperationState::FailedPaid { .. }
-            | OperationState::CannotLand { .. }
+            OperationState::CannotLand { .. }
             | OperationState::Unattributed { .. }
             | OperationState::Abandoned => Ok(DurablyApplied::nothing_to_store()),
             // Not outcomes: nothing to write, and nothing to close.

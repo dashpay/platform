@@ -567,24 +567,27 @@ async fn should_keep_a_withdrawal_open_when_its_document_is_read_before_the_nonc
 }
 
 /// A proved block holding the transition with an error closes the record as paid and failed,
-/// with nothing withdrawn.
+/// once the identity's balance, less the fee, is read again and stored.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_close_a_withdrawal_included_with_an_error_as_failed_and_paid() {
-    let fixture = Fixture::new().await;
+    let mut fixture = Fixture::new().await;
     fixture.withdraw().await.unwrap_err();
     let record = fixture.pending();
+    fixture.expect_balance_on_platform().await;
 
     let resolution = fixture
-        .resolve(&record, &ScriptedReads::in_block(40_000, 12))
+        .resolve(&record, &ScriptedReads::in_block(40_000, 0))
         .await;
 
     assert_matches!(
         resolution,
         Resolution::Closed(OperationState::FailedPaid {
-            height: 12,
+            height: 0,
             code: 40_000
         })
     );
+    // The fee it paid is in the stored balance.
+    assert_eq!(fixture.balance().await, BALANCE_AFTER);
     assert!(fixture.open().is_empty());
 }
 
@@ -625,22 +628,46 @@ async fn should_succeed_when_proved_reads_show_the_withdrawal_executed() {
     assert!(fixture.open().is_empty());
 }
 
-/// The node answered the result wait and the proved reads do not show the withdrawal yet: the
-/// call succeeds with the wait's balance, and the record stays open to be resolved later.
+/// The node answered the result wait and no proved read shows the withdrawal yet. The wait
+/// proves the balance, which is stored, and not the execution: the call is unconfirmed and
+/// the record stays open to be resolved later.
 #[tokio::test(flavor = "multi_thread")]
-async fn should_succeed_and_stay_recorded_when_only_the_result_wait_confirms() {
+async fn should_stay_unconfirmed_when_only_the_result_wait_answers() {
     let fixture = Fixture::new().await;
 
-    fixture
+    let error = fixture
         .withdraw_with(
             &ScriptedReads::nonce(still_possible()),
             Ok(Some((BALANCE_AFTER, ResponseMetadata::default()))),
         )
         .await
-        .expect("the node confirmed the withdrawal");
+        .unwrap_err();
 
+    assert_matches!(
+        &error,
+        PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(_))
+    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
     assert_eq!(fixture.balance().await, BALANCE_AFTER);
     assert_eq!(fixture.pending().state, OperationState::Dispatched);
+}
+
+/// Proved executed while the balance cannot be read yet: the withdrawal executed, so the call
+/// succeeds, and the record stays open until the balance is stored.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_succeed_when_the_withdrawal_is_proved_and_its_balance_is_not_stored_yet() {
+    let mut fixture = Fixture::new().await;
+    fixture.expect_withdrawal_document(Some(AMOUNT)).await;
+
+    fixture
+        .withdraw_with(
+            &ScriptedReads::nonce(nonce_used_by(0)),
+            Err(dash_sdk::Error::Generic("the wait timed out".to_string())),
+        )
+        .await
+        .expect("the withdrawal is proved executed");
+
+    assert_matches!(fixture.pending().state, OperationState::Landed { .. });
 }
 
 /// A node's own refusal is returned as the failure it names. It is not proved, so the record
@@ -677,11 +704,12 @@ async fn should_return_a_nodes_refusal_and_keep_the_withdrawal_recorded() {
 /// wait reported, and closes the record: the next withdrawal is free to go.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_fail_and_close_when_a_proved_block_holds_the_withdrawal_with_an_error() {
-    let fixture = Fixture::new().await;
+    let mut fixture = Fixture::new().await;
+    fixture.expect_balance_on_platform().await;
 
     let error = fixture
         .withdraw_with(
-            &ScriptedReads::in_block(40_000, 12),
+            &ScriptedReads::in_block(40_000, 0),
             Err(insufficient_balance()),
         )
         .await

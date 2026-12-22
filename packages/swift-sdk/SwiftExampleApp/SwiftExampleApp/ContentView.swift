@@ -91,72 +91,72 @@ struct ContentView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            TabView(selection: selectedTab) {
-                // Tab 1: Sync Status
-                SyncStatusView()
-                    .tabItem {
-                        Label("Sync", systemImage: "arrow.triangle.2.circlepath")
-                    }
-                    .tag(RootTab.sync)
-
-                // Tab 2: Wallets
-                WalletsTabView()
-                    .accessibilityIdentifier("rootTab.wallets")
-                    .tabItem {
-                        Label("Wallets", systemImage: "wallet.pass")
-                    }
-                    .tag(RootTab.wallets)
-
-                // Tab 3: Identities
-                IdentitiesTabView(network: platformState.currentNetwork)
-                    .tabItem {
-                        Label("Identities", systemImage: "person.crop.circle")
-                    }
-                    .tag(RootTab.identities)
-
-                // Tab 4: DashPay — first-class contacts / requests /
-                // payments surface. The root-tab
-                // selection binding lets its empty states
-                // deep-link to the Wallets / Identities tabs.
-                DashPayTabView(
-                    network: platformState.currentNetwork,
-                    selectedTab: selectedTab
-                )
-                .accessibilityIdentifier("dashpay.tab")
-                .tabItem {
-                    Label("DashPay", systemImage: "person.2.fill")
-                }
-                .tag(RootTab.dashpay)
-
-                // Tab 5: Settings (Platform section + Contracts, which
-                // moved here from its own tab so the bar shows 5 tabs
-                // directly instead of collapsing into iOS's "More").
-                SettingsView()
-                    .tabItem {
-                        Label("Settings", systemImage: "gearshape")
-                    }
-                    .tag(RootTab.settings)
-            }
-            .overlay(alignment: .top) {
-                // The sync indicator depends on `walletManager.spvProgress`,
-                // which publishes on a fast cadence while syncing. Reading
-                // it directly in `ContentView.body` would subscribe the
-                // whole `TabView` to every progress tick, re-creating each
-                // tab's content (and any sheet it presents) several times a
-                // second — which tears down a pushed drill-down and
-                // dismisses sheets presented from it (e.g. the
-                // document-create flow). Isolating the volatile observation
-                // in this leaf keeps the tab content stable; only the
-                // overlay re-renders on progress.
-                GlobalSyncIndicatorOverlay(isSyncTab: selectedTab.wrappedValue == .sync)
-            }
-            // A settled pending operation is announced on every screen; a
-            // leaf for the same reason as the indicator. It takes its own
-            // room above the tabs' content instead of lying over it: laid
-            // over, it covered the navigation bar, whose buttons then did
-            // not answer and took the taps meant for its Dismiss.
-            .safeAreaInset(edge: .top, spacing: 0) {
+            // A settled pending operation is announced on every screen. The
+            // banner takes its own room above the tabs: laid over them it
+            // covered the navigation bar, whose buttons then did not answer
+            // and took the taps meant for its Dismiss. A leaf for the same
+            // reason as the sync indicator below.
+            VStack(spacing: 0) {
                 ResolvedPendingOperationBanner()
+                TabView(selection: selectedTab) {
+                    // Tab 1: Sync Status
+                    SyncStatusView()
+                        .tabItem {
+                            Label("Sync", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        .tag(RootTab.sync)
+
+                    // Tab 2: Wallets
+                    WalletsTabView()
+                        .accessibilityIdentifier("rootTab.wallets")
+                        .tabItem {
+                            Label("Wallets", systemImage: "wallet.pass")
+                        }
+                        .tag(RootTab.wallets)
+
+                    // Tab 3: Identities
+                    IdentitiesTabView(network: platformState.currentNetwork)
+                        .tabItem {
+                            Label("Identities", systemImage: "person.crop.circle")
+                        }
+                        .tag(RootTab.identities)
+
+                    // Tab 4: DashPay — first-class contacts / requests /
+                    // payments surface. The root-tab
+                    // selection binding lets its empty states
+                    // deep-link to the Wallets / Identities tabs.
+                    DashPayTabView(
+                        network: platformState.currentNetwork,
+                        selectedTab: selectedTab
+                    )
+                    .accessibilityIdentifier("dashpay.tab")
+                    .tabItem {
+                        Label("DashPay", systemImage: "person.2.fill")
+                    }
+                    .tag(RootTab.dashpay)
+
+                    // Tab 5: Settings (Platform section + Contracts, which
+                    // moved here from its own tab so the bar shows 5 tabs
+                    // directly instead of collapsing into iOS's "More").
+                    SettingsView()
+                        .tabItem {
+                            Label("Settings", systemImage: "gearshape")
+                        }
+                        .tag(RootTab.settings)
+                }
+                .overlay(alignment: .top) {
+                    // The sync indicator depends on `walletManager.spvProgress`,
+                    // which publishes on a fast cadence while syncing. Reading
+                    // it directly in `ContentView.body` would subscribe the
+                    // whole `TabView` to every progress tick, re-creating each
+                    // tab's content (and any sheet it presents) several times a
+                    // second — which tears down a pushed drill-down and
+                    // dismisses sheets presented from it (e.g. the
+                    // document-create flow). Isolating the volatile observation
+                    // in this leaf keeps the tab content stable; only the
+                    // overlay re-renders on progress.
+                    GlobalSyncIndicatorOverlay(isSyncTab: selectedTab.wrappedValue == .sync)
+                }
             }
             .onAppear { checkForOrphanMnemonic() }
             .onChange(of: persistentWallets.count) { _, _ in
