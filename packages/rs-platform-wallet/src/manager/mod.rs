@@ -123,7 +123,9 @@ pub enum WalletWorker {
     /// refuses new ones and waits a bounded time for the running ones; `Timeout` means a snapshot
     /// read may still call the host's store. `Ok` says nothing of the store calls a load or
     /// another call makes inline, or of its other reads on the blocking pool: those run within
-    /// the caller's own call, which the host joins before it releases the store.
+    /// the caller's own call, which the host joins before it releases the store. Nor does it cover
+    /// a detached retry of an asset-lock resume, which no call joins: see
+    /// [`shutdown`](PlatformWalletManager::shutdown).
     PersisterReads,
 }
 
@@ -1052,7 +1054,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// already running get the coordinators' drain budget ([`WalletWorker::PersisterReads`]). Only
     /// those reads are counted: a load or registration past its snapshot read, and every other
     /// call, can still call the store inline, so the host joins its own calls into the manager
-    /// before it releases the store.
+    /// before it releases the store. The detached retry above is neither counted nor joined.
     ///
     /// SPV can wait without a bound for concurrent start/stop and outstanding query locks. Its
     /// teardown wait and the remaining phases are bounded. A timeout or cancellation leaves
