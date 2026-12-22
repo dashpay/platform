@@ -3464,23 +3464,24 @@ impl Drive {
     /// document transitions bind their document, except for erase, index-only
     /// storage, and shielded token payments, whose affected state does not
     /// identify the specific request that produced it. With
-    /// `writes_in_the_owners_name` (verifier generation 2, or a producer that writes
-    /// in the owner's name), neither does a delete on any document type: its proof is
-    /// the document's absence, which an earlier removal, or a document that never
-    /// existed, leaves too. Neither, there, does any write but a create on a document
-    /// type with permissions: another identity may replace or reprice a document in the
-    /// owner's name, or transfer it, and what the proved document records
-    /// (its owner, revision and `$editorId`) does not identify the write that left it.
-    /// An owner's transfer to an identity leaves what that
-    /// identity's replace or purchase would, and a moderator's change keeps the
-    /// editor of the write before it. With `names_identity_keys` (a producer at generation 2
-    /// of `prove_state_transition`), neither does an identity create's: its proof holds the keys
-    /// it names, not the identity's whole key set.
+    /// `by_generation_2_rules` (verifier generation 2, or a producer that writes
+    /// in the owner's name, whose proof every generation reads by those rules),
+    /// neither does a delete on any document type: its proof is the document's
+    /// absence, which an earlier removal, or a document that never existed, leaves
+    /// too. Neither, there, does any write but a create on a document type with
+    /// permissions: another identity may replace or reprice a document in the
+    /// owner's name, or transfer it, and what the proved document records (its
+    /// owner, revision and `$editorId`) does not identify the write that left it.
+    /// An owner's transfer to an identity leaves what that identity's replace or
+    /// purchase would, and a moderator's change keeps the editor of the write
+    /// before it. With `names_identity_keys` (a producer at generation 2 of
+    /// `prove_state_transition`), neither does an identity create's: its proof
+    /// holds the keys it names, not the identity's whole key set.
     fn state_transition_proof_binds_execution(
         state_transition: &StateTransition,
         known_contracts_provider_fn: &ContractLookupFn,
         producer_registers_contracts_from_definitions: bool,
-        writes_in_the_owners_name: bool,
+        by_generation_2_rules: bool,
         names_identity_keys: bool,
     ) -> Result<bool, Error> {
         let binds = match state_transition {
@@ -3538,7 +3539,7 @@ impl Drive {
                         // it ever existed. Where neither the caller nor the producer is at
                         // protocol version 16, waits carry no receipt that would prove the
                         // delete executed, and the absence binds it below, as it shipped.
-                        DocumentTransition::Delete(_) if writes_in_the_owners_name => false,
+                        DocumentTransition::Delete(_) if by_generation_2_rules => false,
                         _ => {
                             use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
                     use dpp::state_transition::batch_transition::document_base_transition::v1::v1_methods::DocumentBaseTransitionV1Methods;
@@ -3560,7 +3561,7 @@ impl Drive {
                             // what the proved document records does not tell which write left
                             // it: a transfer to an identity leaves what its purchase does. A
                             // create's document id derives from its signer
-                            let written_by_any_grantee = writes_in_the_owners_name
+                            let written_by_any_grantee = by_generation_2_rules
                                 && document_type.permissions().is_some()
                                 && !matches!(document_transition, DocumentTransition::Create(_));
                             // A document whose token cost is paid from a shielded pool is proven by the

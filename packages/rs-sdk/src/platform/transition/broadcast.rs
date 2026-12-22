@@ -1594,6 +1594,9 @@ impl TransitionSubmission<'_> {
 mod address_nonce_tests;
 
 #[cfg(all(test, feature = "mocks"))]
+mod document_delete_tests;
+
+#[cfg(all(test, feature = "mocks"))]
 mod state_before_block_tests;
 
 #[cfg(all(test, feature = "mocks"))]
