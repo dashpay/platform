@@ -293,11 +293,6 @@ struct RecoveryReadTracker: Equatable {
         return reads.startSuperseding()
     }
 
-    /// Forget every read started so far (a shielded Clear).
-    mutating func reset() {
-        reads.reset()
-    }
-
     mutating func finish(_ generation: UInt64) -> (apply: Bool, next: UInt64?) {
         reads.finish(generation)
     }
@@ -366,14 +361,6 @@ final class ShieldedIdentityDebitRecoveryModel: ObservableObject {
     func invalidate(walletId: Data) async {
         guard let generation = tracker.invalidate(walletId: walletId) else { return }
         await runReads(from: generation, walletId: walletId)
-    }
-
-    /// Forget the records and every read already started, so none of them
-    /// can apply. Used after a shielded Clear, which purges the records
-    /// without a sync event.
-    func resetSnapshot() {
-        state = ShieldedIdentityDebitRecoveryReadState()
-        tracker.reset()
     }
 
     private var changeSubscription: AnyCancellable?

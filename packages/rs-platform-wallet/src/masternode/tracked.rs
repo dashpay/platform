@@ -28,7 +28,7 @@ use crate::changeset::{PersistenceCapabilities, PlatformWalletPersistence};
 use crate::error::PlatformWalletError;
 use crate::manager::PlatformWalletManager;
 use crate::wallet::masternode_withdrawal::{
-    drive_payout_script, execute_masternode_withdrawal, MasternodeWithdrawalKey,
+    drive_payout_script, execute_masternode_withdrawal, MasternodeWithdrawalKey, PayoutRule,
     RawSecretCoreSigner,
 };
 use crate::wallet::outpoint_locks::{
@@ -81,12 +81,14 @@ impl PlatformKeySnapshot {
         self.owner_identity_balance.is_some()
     }
 
-    fn update_owner(&mut self, identity: &Identity) {
+    fn update_owner(&mut self, identity: &Identity, rule: PayoutRule) {
         self.owner_key_hash = enabled_key_hash(identity, Purpose::OWNER);
         // An explicit output can be signed by a re-enabled key outside Drive's default
         // payout window, so this need not be the key `drive_payout_script` reads.
         self.payout_key_hash = enabled_key_hash(identity, Purpose::TRANSFER);
-        self.payout_script = drive_payout_script(identity).map(|script| script.to_bytes());
+        self.payout_script = drive_payout_script(identity, rule)
+            .into_script()
+            .map(|script| script.to_bytes());
         self.owner_identity_balance = Some(identity.balance());
     }
 
@@ -823,14 +825,17 @@ impl TrackedMasternodes {
         display.reverse();
         let mut first_error: Option<PlatformWalletError> = None;
 
-        match Identity::fetch(self.sdk.as_ref(), Identifier::from(display)).await {
-            Ok(Some(identity)) => {
+        match Identity::fetch_with_metadata(self.sdk.as_ref(), Identifier::from(display), None)
+            .await
+        {
+            Ok((Some(identity), metadata)) => {
+                let rule = PayoutRule::fetch(self.sdk.as_ref(), metadata.protocol_version).await;
                 snapshot
                     .platform
                     .get_or_insert_default()
-                    .update_owner(&identity);
+                    .update_owner(&identity, rule);
             }
-            Ok(None) => {}
+            Ok((None, _)) => {}
             Err(e) => {
                 first_error.get_or_insert(PlatformWalletError::InvalidIdentityData(format!(
                     "failed to fetch the masternode's owner identity: {e}"

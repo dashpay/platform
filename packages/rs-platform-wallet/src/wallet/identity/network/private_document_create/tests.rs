@@ -319,7 +319,7 @@ fn should_preview_the_fee_a_create_reserves_at_two_actions() {
 #[cfg(feature = "shielded")]
 mod create {
     use super::*;
-    use crate::test_support::UnreachableProver;
+    use crate::test_support::{payment_admitted, removal_waits, UnreachableProver};
     use crate::wallet::identity::network::private_documents::tests::wallet_keeping;
     use crate::wallet::shielded::viewing_key_bind_tests::CapturingPersistence;
     use crate::wallet::shielded::{NetworkShieldedCoordinator, ShieldedStore, SubwalletId};
@@ -469,7 +469,7 @@ mod create {
     }
 
     #[tokio::test]
-    async fn should_hold_removal_and_refuse_a_clear_until_a_create_returns() {
+    async fn should_hold_removal_until_a_create_returns() {
         let dir = tempfile::tempdir().unwrap();
         let (_manager, wallet, coordinator) = bound_alice(dir.path()).await;
 
@@ -487,27 +487,7 @@ mod create {
                 .await
             })
         };
-        let deadline = tokio::time::Instant::now() + REACHED;
-        while !coordinator.has_admitted_operation() {
-            assert!(tokio::time::Instant::now() < deadline);
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        let removal_waits = || async {
-            tokio::time::timeout(
-                Duration::from_millis(100),
-                wallet.generation().teardown_guard(),
-            )
-            .await
-            .is_err()
-        };
-        assert!(removal_waits().await);
-        let refused = tokio::time::timeout(REACHED, coordinator.clear())
-            .await
-            .unwrap();
-        assert_matches!(
-            refused,
-            Err(PlatformWalletError::ShieldedOperationInProgress)
-        );
+        payment_admitted(&wallet, "create").await;
         assert!(!running.is_finished());
         assert!(wallet.shielded().config.try_lock().is_ok());
 
@@ -522,16 +502,13 @@ mod create {
                 Err(PlatformWalletError::WalletRemovedBeforeSend(_)
                     | PlatformWalletError::ShieldedNotBound)
             ),
-            "the wallet was current and bound when it was checked, and the refused Clear \
-             changed nothing: {returned:?}"
+            "the wallet was current and bound when it was checked: {returned:?}"
         );
-        assert!(!coordinator.has_admitted_operation());
-        assert!(!removal_waits().await);
-        coordinator.clear().await.unwrap();
+        assert!(!removal_waits(&wallet).await);
     }
 
     #[tokio::test]
-    async fn should_refuse_a_clear_while_a_create_holds_a_reserved_note() {
+    async fn should_hold_removal_while_a_create_holds_a_reserved_note() {
         let dir = tempfile::tempdir().unwrap();
         let (_manager, wallet, coordinator) = bound_alice(dir.path()).await;
         let id = SubwalletId::new(wallet.wallet_id(), 0);
@@ -563,15 +540,7 @@ mod create {
             held = tokio::time::timeout(REACHED, next).await.unwrap();
         }
 
-        assert!(coordinator.has_admitted_operation());
-        let refused = tokio::time::timeout(REACHED, coordinator.clear())
-            .await
-            .unwrap();
-        assert_matches!(
-            refused,
-            Err(PlatformWalletError::ShieldedOperationInProgress)
-        );
-        assert!(held.get_unspent_notes(id).unwrap().is_empty());
+        assert!(removal_waits(&wallet).await);
 
         drop(held);
         let created = tokio::time::timeout(REACHED, creating).await.unwrap();
@@ -591,8 +560,6 @@ mod create {
                 .collect::<Vec<_>>(),
             vec![note.nullifier]
         );
-        assert!(!coordinator.has_admitted_operation());
-        coordinator.clear().await.unwrap();
     }
 
     #[tokio::test]
@@ -605,7 +572,6 @@ mod create {
         let mut bind = Box::pin(wallet.bind_shielded(&alice_seed, &[0], &coordinator));
         assert!(futures::poll!(bind.as_mut()).is_pending());
         assert!(wallet.shielded().config.try_lock().is_ok());
-        assert!(!coordinator.has_admitted_operation());
 
         let returned = tokio::time::timeout(
             REACHED,
@@ -630,34 +596,6 @@ mod create {
 
         drop(funding);
         tokio::time::timeout(REACHED, bind).await.unwrap().unwrap();
-        assert!(!coordinator.has_admitted_operation());
-    }
-
-    #[tokio::test]
-    async fn should_refuse_a_create_after_a_clear_until_the_wallet_is_bound_again() {
-        let dir = tempfile::tempdir().unwrap();
-        let (_manager, wallet, coordinator) = bound_alice(dir.path()).await;
-        let new = new_entry(PrivateDocumentSenderAuth::DeniableMac, "hello Bob");
-
-        coordinator.clear().await.unwrap();
-        assert!(wallet.is_shielded_bound().await);
-        let refused = create(&wallet, &coordinator, &alice_crypto(), &new).await;
-        assert_matches!(refused, Err(PlatformWalletError::ShieldedNotBound));
-        assert!(!coordinator.has_admitted_operation());
-
-        wallet
-            .bind_shielded(&seed(ALICE_PHRASE), &[0], &coordinator)
-            .await
-            .unwrap();
-        let admitted = create(&wallet, &coordinator, &alice_crypto(), &new).await;
-        assert!(
-            !matches!(
-                admitted,
-                Err(PlatformWalletError::ShieldedNotBound
-                    | PlatformWalletError::WalletRemovedBeforeSend(_))
-            ),
-            "a wallet bound again is admitted: {admitted:?}"
-        );
     }
 }
 

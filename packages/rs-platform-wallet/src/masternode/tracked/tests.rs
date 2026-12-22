@@ -7,6 +7,7 @@ use crate::test_support::{
 use crate::PaymentDelivery;
 use dpp::identity::core_script::CoreScript;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
+use dpp::version::PlatformVersion;
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -518,7 +519,7 @@ fn should_keep_an_explicit_payout_key_outside_the_default_withdrawal_window() {
     let mut row = tracked();
     let identity = payout_identity([0, 2, 3, 4, 5, 6, 7], &[0]);
     let platform = row.snapshot.platform.as_mut().unwrap();
-    platform.update_owner(&identity);
+    platform.update_owner(&identity, PayoutRule::Legacy);
     platform.update_operator(&identity);
     assert_eq!(platform.payout_script, None);
     assert_eq!(platform.payout_key_hash, Some([0; 20]));
@@ -531,7 +532,7 @@ fn should_keep_an_explicit_payout_key_outside_the_default_withdrawal_window() {
 fn should_select_the_highest_numeric_transfer_id_for_signing() {
     let identity = payout_identity([255, 256], &[255, 256]);
     let mut platform = PlatformKeySnapshot::default();
-    platform.update_owner(&identity);
+    platform.update_owner(&identity, PayoutRule::Legacy);
     assert_eq!(platform.payout_key_hash, Some([0; 20]));
     assert_eq!(
         platform.payout_script,
@@ -539,12 +540,49 @@ fn should_select_the_highest_numeric_transfer_id_for_signing() {
     );
 }
 
+#[tokio::test]
+async fn should_keep_the_proved_latest_payout_when_status_is_unavailable() {
+    let identity = payout_identity([255, 256], &[255, 256]);
+    let mut platform = PlatformKeySnapshot::default();
+    let rule = PayoutRule::fetch(&mock_testnet(), PlatformVersion::latest().protocol_version).await;
+    platform.update_owner(&identity, rule);
+    assert_eq!(
+        platform.payout_script,
+        Some(CoreScript::new_p2pkh([0; 20]).to_bytes())
+    );
+}
+
+#[test]
+fn should_clear_an_uncertain_owner_payout_without_losing_the_signing_key() {
+    let mut row = tracked();
+    let identity = payout_identity([255, 256], &[255, 256]);
+    let max = PlatformVersion::latest()
+        .system_limits
+        .max_transfer_keys_read_for_withdrawal
+        .unwrap();
+    for (rule, expected) in [
+        (PayoutRule::Legacy, Some([255; 20])),
+        (PayoutRule::Capped(max), Some([0; 20])),
+        (PayoutRule::RequireAgreement, None),
+        (PayoutRule::Unsupported, None),
+    ] {
+        let platform = row.snapshot.platform.as_mut().unwrap();
+        platform.update_owner(&identity, rule);
+        assert_eq!(platform.payout_key_hash, Some([0; 20]));
+        row.snapshot = snapshot_from_json(&snapshot_to_json(&row.snapshot));
+        assert_eq!(
+            row.record(None).payout_script,
+            expected.map(|hash| CoreScript::new_p2pkh(hash).to_bytes())
+        );
+    }
+}
+
 #[test]
 fn should_refresh_payout_hashes_from_only_the_active_p2pkh_key() {
     let mut row = tracked();
     let platform = row.snapshot.platform.as_mut().unwrap();
     let mut identity = payout_identity(1..=3, &[2]);
-    platform.update_owner(&identity);
+    platform.update_owner(&identity, PayoutRule::Legacy);
     platform.update_operator(&identity);
     assert_eq!(platform.payout_key_hash, Some([2; 20]));
     assert_eq!(platform.operator_payout_key_hash, Some([2; 20]));
@@ -554,7 +592,7 @@ fn should_refresh_payout_hashes_from_only_the_active_p2pkh_key() {
         .get_mut(&2)
         .unwrap()
         .set_key_type(KeyType::BIP13_SCRIPT_HASH);
-    platform.update_owner(&identity);
+    platform.update_owner(&identity, PayoutRule::Legacy);
     platform.update_operator(&identity);
     assert_eq!(platform.payout_key_hash, None);
     assert_eq!(platform.operator_payout_key_hash, None);
@@ -580,7 +618,7 @@ fn should_stop_showing_the_registration_payout_after_an_owner_fetch_without_a_pa
         .platform
         .as_mut()
         .unwrap()
-        .update_owner(&bare_identity(identifier(7)));
+        .update_owner(&bare_identity(identifier(7)), PayoutRule::RequireAgreement);
     assert_eq!(row.record(None).payout_script, None);
 }
 
@@ -621,7 +659,7 @@ async fn tracked_owner_withdrawal_error(
             .into(),
         );
     }
-    platform.update_owner(&identity);
+    platform.update_owner(&identity, PayoutRule::Legacy);
     let mut sdk = mock_testnet();
     sdk.mock()
         .expect_fetch::<Identity, Identifier>(identity.id(), Some(identity))
@@ -691,7 +729,7 @@ async fn should_refuse_an_owner_key_the_read_owner_identity_lacks_without_asking
 
     let mut read = tracked();
     let mut platform = PlatformKeySnapshot::default();
-    platform.update_owner(&bare_identity(identifier(7)));
+    platform.update_owner(&bare_identity(identifier(7)), PayoutRule::Legacy);
     read.snapshot.platform = Some(platform);
     service
         .registry
@@ -745,7 +783,7 @@ fn should_not_fall_back_to_the_registered_owner_key_once_the_owner_identity_was_
     assert_eq!(node.record(None).owner_key_hash, Some(registered));
 
     let mut platform = PlatformKeySnapshot::default();
-    platform.update_owner(&owner_identity(1, registered, true));
+    platform.update_owner(&owner_identity(1, registered, true), PayoutRule::Legacy);
     node.snapshot.platform = Some(platform);
     assert_eq!(node.key_reference().owner_key_hash, None);
     assert_eq!(node.record(None).owner_key_hash, None);
@@ -754,7 +792,7 @@ fn should_not_fall_back_to_the_registered_owner_key_once_the_owner_identity_was_
         .platform
         .as_mut()
         .expect("set above")
-        .update_owner(&owner_identity(2, [0x22; 20], false));
+        .update_owner(&owner_identity(2, [0x22; 20], false), PayoutRule::Legacy);
     assert_eq!(node.key_reference().owner_key_hash, Some([0x22; 20]));
     assert_eq!(node.record(None).owner_key_hash, Some([0x22; 20]));
 }

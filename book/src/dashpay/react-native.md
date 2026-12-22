@@ -119,17 +119,8 @@ stop a device-to-device transfer, so it does not replace the rules.
   device's screen lock itself.
 
 **R8.** A host that enables R8 (`minifyEnabled`, which the React Native template turns on
-with `enableProguardInReleaseBuilds`) adds this rule to its ProGuard file until the Kotlin
-SDK ships it ([#7197](https://github.com/dashpay/platform/issues/7197)):
-
-```proguard
--keepclassmembers class * extends androidx.datastore.preferences.protobuf.GeneratedMessageLite {
-    <fields>;
-}
-```
-
-Without it, `createWallet` and every call that reads the stored mnemonic fail in a minified
-build.
+with `enableProguardInReleaseBuilds`) needs no rules of its own with a Kotlin SDK of version
+5.2.0 or later, whose library ships them.
 
 ## Values across the bridge
 

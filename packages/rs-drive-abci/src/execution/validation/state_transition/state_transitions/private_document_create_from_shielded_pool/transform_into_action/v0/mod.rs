@@ -4,7 +4,7 @@ use crate::execution::validation::state_transition::state_transitions::shielded_
     read_pool_total_balance, validate_anchor_exists, validate_minimum_pool_notes,
     validate_nullifiers,
 };
-use dpp::consensus::basic::document::{DocumentCreationNotAllowedError, InvalidDocumentTypeError};
+use dpp::consensus::basic::document::InvalidDocumentTypeError;
 use dpp::consensus::state::data_contract::data_contract_not_found_error::DataContractNotFoundError;
 use dpp::consensus::state::document::document_type_not_private_error::DocumentTypeNotPrivateError;
 use dpp::consensus::state::document::private_document_bucket_not_found_error::PrivateDocumentBucketNotFoundError;
@@ -13,8 +13,8 @@ use dpp::consensus::state::shielded::invalid_shielded_proof_error::InvalidShield
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
-use dpp::data_contract::document_type::restricted_creation::CreationRestrictionMode;
+use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
+use dpp::fee::Credits;
 use dpp::prelude::ConsensusValidationResult;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::{
     PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0, PrivateDocumentEntriesTargetRef,
@@ -56,31 +56,41 @@ impl PrivateDocumentCreateFromShieldedPoolStateTransitionTransformIntoActionVali
     /// they were before a transition could name several: protocol version 15 selects this
     /// generation and admits version 0 only (`active_version_range` starts version 1 at 16).
     ///
-    /// The checks are `transform_checking_each_target`'s, without the one generation 1 adds.
+    /// Generation 1 runs the same pool checks and the same checks of each target
+    /// (`checked_pool_balance`, `checked_target`), and adds one of its own to each target.
     fn transform_into_action_v0(
         &self,
         drive: &Drive,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
-        transform_checking_each_target(self, false, drive, transaction, platform_version)
+        let current_total_balance =
+            match checked_pool_balance(self, drive, transaction, platform_version)? {
+                Ok(current_total_balance) => current_total_balance,
+                Err(refusal) => return Ok(refusal),
+            };
+
+        let mut targets = Vec::new();
+        for target in self.targets() {
+            match checked_target(drive, &target, &targets, transaction, platform_version)? {
+                Ok(target) => targets.push(target),
+                Err(refusal) => return Ok(ConsensusValidationResult::new_with_error(refusal)),
+            }
+        }
+
+        Ok(action_appending_to(self, targets, current_total_balance))
     }
 }
 
-/// The transform of a private document create, for both generations: the pool checks, then
-/// every target checked whole, in the transition's order, so the first target that is refused
-/// gives the transition's refusal, whichever of its checks refuses it.
-///
-/// `types_must_take_new_entries` is the one difference between the generations: generation 1
-/// (protocol version 16) refuses a target whose type takes no new entries, as the last check
-/// of that target; generation 0 has no such check.
-pub(in crate::execution::validation::state_transition::state_transitions::private_document_create_from_shielded_pool) fn transform_checking_each_target(
+/// The pool checks of a private document create, the same in every generation: the pool notes
+/// floor, the anchor, unspent nullifiers, and a pool balance that covers the fee. Gives the
+/// pool's balance, or the refusal of the transition.
+pub(in crate::execution::validation::state_transition::state_transitions::private_document_create_from_shielded_pool) fn checked_pool_balance(
     transition: &PrivateDocumentCreateFromShieldedPoolTransition,
-    types_must_take_new_entries: bool,
     drive: &Drive,
     transaction: TransactionArg,
     platform_version: &PlatformVersion,
-) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
+) -> Result<Result<Credits, ConsensusValidationResult<StateTransitionAction>>, Error> {
     let value_balance = transition.value_balance();
     let anchor = transition.anchor();
 
@@ -93,7 +103,7 @@ pub(in crate::execution::validation::state_transition::state_transitions::privat
     if let Some(consensus_error) =
         validate_minimum_pool_notes(drive, transaction, &mut drive_operations, platform_version)?
     {
-        return Ok(consensus_error);
+        return Ok(Err(consensus_error));
     }
 
     if let Some(consensus_error) = validate_anchor_exists(
@@ -103,7 +113,7 @@ pub(in crate::execution::validation::state_transition::state_transitions::privat
         &mut drive_operations,
         platform_version,
     )? {
-        return Ok(consensus_error);
+        return Ok(Err(consensus_error));
     }
 
     if let Some(consensus_error) = validate_nullifiers(
@@ -113,64 +123,56 @@ pub(in crate::execution::validation::state_transition::state_transitions::privat
         &mut drive_operations,
         platform_version,
     )? {
-        return Ok(consensus_error);
+        return Ok(Err(consensus_error));
     }
 
     if current_total_balance < value_balance {
-        return Ok(ConsensusValidationResult::new_with_error(
+        return Ok(Err(ConsensusValidationResult::new_with_error(
             StateError::InvalidShieldedProofError(InvalidShieldedProofError::new(format!(
                 "shielded pool has insufficient balance: pool has {} but the private \
                  document create's fee is {}",
                 current_total_balance, value_balance
             )))
             .into(),
-        ));
+        )));
     }
 
-    let mut targets = Vec::new();
-    for target in transition.targets() {
-        match checked_target(
-            drive,
-            &target,
-            &targets,
-            types_must_take_new_entries,
-            transaction,
-            platform_version,
-        )? {
-            Ok(target) => targets.push(target),
-            Err(refusal) => return Ok(ConsensusValidationResult::new_with_error(refusal)),
-        }
-    }
+    Ok(Ok(current_total_balance))
+}
 
-    // The minimum fee validation held the value balance to the fee for these entries, each
-    // target's at its first entry's size, which is its type's `entrySize`, so the whole
-    // value balance is the fee.
-    let result = PrivateDocumentCreateFromShieldedPoolTransitionAction::try_from_transition(
+/// The action appending `transition`'s entries to `targets`, each checked against state, from
+/// a pool holding `current_total_balance`.
+///
+/// The minimum fee validation held the value balance to the fee for these entries, each
+/// target's at its first entry's size, which is its type's `entrySize`, so the whole value
+/// balance is the fee.
+pub(in crate::execution::validation::state_transition::state_transitions::private_document_create_from_shielded_pool) fn action_appending_to(
+    transition: &PrivateDocumentCreateFromShieldedPoolTransition,
+    targets: Vec<PrivateDocumentEntriesActionTarget>,
+    current_total_balance: Credits,
+) -> ConsensusValidationResult<StateTransitionAction> {
+    PrivateDocumentCreateFromShieldedPoolTransitionAction::try_from_transition(
         transition,
         targets,
         current_total_balance,
-        value_balance,
-    );
-
-    Ok(result.map(|action| action.into()))
+        transition.value_balance(),
+    )
+    .map(|action| action.into())
 }
 
 /// One target of a private document create checked against state, as the action takes it, or
 /// the consensus error that refuses the transition: the contract and the type must exist, the
 /// type must be private, the entries must take its `entrySize`, and the bucket must be one the
 /// type has. Its store must be there to take them: one missing is corrupted state, an error of
-/// the node and no refusal. Last, when `type_must_take_new_entries`, the type must take new
-/// entries: a private type may declare `creationRestrictionMode` from protocol version 16
-/// (`parse_private_document` 1), and only as 0 or 2, so anything but "no restrictions" means
-/// nobody creates.
+/// the node and no refusal. These are the checks every generation makes of a target; one that
+/// adds a check makes it on what this gives, in its own module.
 ///
 /// `checked` are the transition's targets before this one: a contract one of them names is
 /// taken from it, not read and decoded again.
-fn checked_target(
+pub(in crate::execution::validation::state_transition::state_transitions::private_document_create_from_shielded_pool) fn checked_target(
     drive: &Drive,
     target: &PrivateDocumentEntriesTargetRef<'_>,
     checked: &[PrivateDocumentEntriesActionTarget],
-    type_must_take_new_entries: bool,
     transaction: TransactionArg,
     platform_version: &PlatformVersion,
 ) -> Result<Result<PrivateDocumentEntriesActionTarget, ConsensusError>, Error> {
@@ -258,18 +260,6 @@ fn checked_target(
             ),
         )));
     };
-
-    if type_must_take_new_entries {
-        let creation_restriction_mode = document_type.creation_restriction_mode();
-        if creation_restriction_mode != CreationRestrictionMode::NoRestrictions {
-            return Ok(Err(DocumentCreationNotAllowedError::new(
-                data_contract_id,
-                document_type_name.to_string(),
-                creation_restriction_mode,
-            )
-            .into()));
-        }
-    }
 
     Ok(Ok(PrivateDocumentEntriesActionTarget {
         data_contract: contract_fetch_info,
