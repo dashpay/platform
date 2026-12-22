@@ -1157,8 +1157,10 @@ pub enum PlatformWalletError {
     /// is refused before anything is funded or sent, so nothing was charged. A create whose
     /// asset lock was already funded (a resumed lock, or one whose wait for its proof crossed
     /// a protocol upgrade) is refused by the check made again before submitting, and is
-    /// reported with that lock's class: the lock stays held for a resume. A retry of the same
-    /// keys meets the same refusal: the host registers another set.
+    /// reported with that lock's class: `LockHeld` with the lock while it can still fund a
+    /// registration, which the host resumes with another set of keys, and `MaybeSent` with no
+    /// lock otherwise, where the host reconciles the payment it has. Neither is a reason to
+    /// fund a second lock. A retry of the same keys meets the same refusal.
     #[error("{0}")]
     NewIdentityKeysRefused(String),
 
