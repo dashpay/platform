@@ -187,12 +187,15 @@ test('should leave an empty alias out and remember nothing when the load refuses
     kind: 'refused',
     message: 'not a masternode',
     votingKeyRefusedFor: null,
+    checkRecorded: false,
   });
   await open('masternodeLoad');
   await type('masternodeLoad-proTxHash-input', PRO_TX);
   await type('masternodeLoad-votingKey-input', 'aa'.repeat(32));
   await press('loadAndStoreMasternodeIdentity-button');
-  expect(text('loadAndStoreMasternodeIdentity-row-0-title')).toBe('Refused');
+  expect(text('loadAndStoreMasternodeIdentity-row-0-title')).toBe(
+    'Refused (not recorded: the stored key could not be read; unlock and load again)',
+  );
   expect(inputValue('storeMasternodeKey-identityId-input')).toBe('');
 
   expect(nativeCalls()).toStrictEqual({

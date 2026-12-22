@@ -26,6 +26,7 @@ import org.dashfoundation.dashsdk.voting.YesNoMinimumVotingPower
 import org.dashfoundation.dashsdk.voting.YesNoVotePollPurpose
 import org.dashfoundation.dashsdk.voting.YesNoVotePollState
 import org.dashfoundation.dashsdk.voting.YesNoVotePollStatus
+import org.dashfoundation.dashsdk.wallet.MasternodeIdentityLoadStore
 import org.json.JSONArray
 
 /**
@@ -361,16 +362,29 @@ internal object VotingMarshal {
             "key" to keyStoreOutcome(stored.key),
             "checkRecorded" to stored.checkRecorded,
         )
+        // Android compares the stored key by its identifier, so it can
+        // always read it; a write that fails throws instead.
         is MasternodeLoadedIdentityStore.KeyRefused -> mapOf(
             "kind" to "keyRefused",
             "role" to loaded.role.raw,
             "identityId" to Marshal.hex(loaded.identityId),
             "message" to stored.message,
+            "checkRecorded" to true,
         )
     }
 
-    /** `NativeMasternodeIdentityStore` for a load that refused: nothing was stored. */
-    fun identityStoreRefused(load: MasternodeVotingLoad.Refused): Map<String, Any?> = refusedLoad(load)
+    /**
+     * `NativeMasternodeIdentityStore` for a load that refused: no row or key
+     * was stored. `checkRecorded` is always true on Android, as for `keyRefused`.
+     */
+    fun identityStoreRefused(load: MasternodeVotingLoad.Refused): Map<String, Any?> =
+        refusedLoad(load) + ("checkRecorded" to true)
+
+    /** `NativeMasternodeIdentityStore` of `loadAndStoreMasternodeIdentity`. */
+    fun identityLoadStore(result: MasternodeIdentityLoadStore): Map<String, Any?> = when (result) {
+        is MasternodeIdentityLoadStore.Loaded -> identityStore(result.identity, result.store)
+        is MasternodeIdentityLoadStore.Refused -> identityStoreRefused(result.refusal)
+    }
 
     /**
      * The identity types the voter pickers of both reference apps list, as

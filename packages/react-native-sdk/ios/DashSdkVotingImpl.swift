@@ -661,8 +661,11 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
     /// manager's container. A refused load stores no row and no key;
     /// `KeychainManager.recordRefusedLoad` records the refusal on a row this
     /// device already stores for the voter identity it names, holding the
-    /// same key. A manager closed during the load is refused and nothing is
-    /// written. The key is zeroed once the call ends.
+    /// same key. `checkRecorded` of a `keyRefused` or `refused` answer is
+    /// false when the stored key could not be read (a locked device), so the
+    /// refusal is not recorded: unlock and load again. A manager closed during
+    /// the load is refused and nothing is written. The key is zeroed once the
+    /// call ends.
     @objc(loadAndStoreMasternodeIdentity:args:resolve:reject:)
     public func loadAndStoreMasternodeIdentity(
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
@@ -694,13 +697,13 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
             case .refused(let message, let votingKeyRefusedFor):
                 // A failed record rejects the call, as a refusal's failed
                 // record in the store does.
-                _ = try KeychainManager.shared.recordRefusedLoad(
+                let record = try KeychainManager.shared.recordRefusedLoad(
                     message,
                     votingKeyRefusedFor: votingKeyRefusedFor,
                     votingPrivateKey: key,
                     network: entry.network,
                     in: ModelContext(entry.modelContainer))
-                return DashSdkVotingMarshal.votingLoad(load)
+                return DashSdkVotingMarshal.masternodeIdentityStoreRefused(load, record: record)
             case .loaded(let identity):
                 loaded = identity
             }

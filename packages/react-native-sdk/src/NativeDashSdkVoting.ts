@@ -253,8 +253,8 @@ export type NativeMasternodeKeyStoreOutcome = {
 /**
  * Plain shape of `MasternodeIdentityStore`: `kind` is `saved` (with `role`,
  * `identityId`, `votingKeyCheck`, `key` and `checkRecorded`), `keyRefused`
- * (with `role`, `identityId` and `message`) or `refused` (with `message` and
- * `votingKeyRefusedFor`).
+ * (with `role`, `identityId`, `message` and `checkRecorded`) or `refused`
+ * (with `message`, `votingKeyRefusedFor` and `checkRecorded`).
  */
 export type NativeMasternodeIdentityStore = {
   kind: string;

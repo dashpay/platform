@@ -426,46 +426,15 @@ extension KeychainManager {
     ///   negative or above `Int64.max`: an unreadable balance is never
     ///   stored as 0 or as a wrapped value.
     private static func balance(of identity: [String: Any]) throws -> Int64 {
-        guard let balance = exactBalance(identity["balance"]) else {
+        // The SDK's one reader of DPP's `u64` JSON (`UInt64(jsonValue:)`)
+        // refuses the rest; the row stores an `Int64`, so a balance above
+        // `Int64.max` is refused, not wrapped.
+        guard let balance = UInt64(jsonValue: identity["balance"]).flatMap({ Int64(exactly: $0) }) else {
             throw SDKError.serializationError(
                 "This identity's balance could not be read from the response, so nothing was saved. Load it again."
             )
         }
         return balance
-    }
-
-    private static func exactBalance(_ value: Any?) -> Int64? {
-        switch value {
-        case let text as String:
-            // Decimal digits with an optional sign; anything else is nil.
-            guard let balance = Int64(text), balance >= 0 else { return nil }
-            return balance
-        case let decimal as NSDecimalNumber:
-            // An integral decimal prints with no fraction and no exponent.
-            guard let balance = Int64(decimal.stringValue), balance >= 0 else { return nil }
-            return balance
-        case let number as NSNumber:
-            // JSON `true` and `false` parse as NSNumber too.
-            guard CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
-            switch UInt8(bitPattern: number.objCType.pointee) {
-            case UInt8(ascii: "c"), UInt8(ascii: "s"), UInt8(ascii: "i"), UInt8(ascii: "l"), UInt8(ascii: "q"):
-                let balance = number.int64Value
-                return balance >= 0 ? balance : nil
-            case UInt8(ascii: "C"), UInt8(ascii: "S"), UInt8(ascii: "I"), UInt8(ascii: "L"), UInt8(ascii: "Q"):
-                let balance = number.uint64Value
-                return balance <= UInt64(Int64.max) ? Int64(balance) : nil
-            case UInt8(ascii: "f"), UInt8(ascii: "d"):
-                let balance = number.doubleValue
-                // 2^63 is the least double above Int64.max.
-                guard balance >= 0, balance < 9_223_372_036_854_775_808.0,
-                      balance.rounded(.towardZero) == balance else { return nil }
-                return Int64(balance)
-            default:
-                return nil
-            }
-        default:
-            return nil
-        }
     }
 
     /// The reason a check carries; empty for a valid one.

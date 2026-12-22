@@ -10,14 +10,12 @@ import org.dashfoundation.dashsdk.voting.ContestedIndexValue
 import org.dashfoundation.dashsdk.voting.DecisionProposalEdit
 import org.dashfoundation.dashsdk.voting.DecisionProposalParams
 import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyAddress
-import org.dashfoundation.dashsdk.voting.MasternodeVotingLoad
 import org.dashfoundation.dashsdk.voting.MultipleChoiceProposalEdit
 import org.dashfoundation.dashsdk.voting.MultipleChoiceProposalParams
 import org.dashfoundation.dashsdk.voting.ProposalChoiceParams
-import org.dashfoundation.dashsdk.voting.recordRefusedLoad
-import org.dashfoundation.dashsdk.voting.storeLoadedIdentity
 import org.dashfoundation.dashsdk.wallet.castMasternodeContestedResourceVote
 import org.dashfoundation.dashsdk.wallet.fetchContestVoteState
+import org.dashfoundation.dashsdk.wallet.loadAndStoreMasternodeIdentity
 
 /**
  * The voting area's module, `DashSdkVoting`: the codegen spec of
@@ -532,12 +530,9 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
 
     /**
      * `MasternodeVotingKeyStore.privateKeyBytesFromText(text)`, then
-     * `votingAddress(privateKey)`, then
-     * `Sdk.voting.loadMasternodeForVoting(wireOrderProTxHash, votingAddress)`,
-     * and for a loaded identity
-     * `storeLoadedIdentity(database, loaded, proTxHash, identityType, network, key, alias)`,
-     * for a refused one `recordRefusedLoad(database, refused, network, key)`;
-     * the key is zeroed. A refused load stores no row and no key.
+     * `PlatformWalletManager.loadAndStoreMasternodeIdentity(proTxHash, identityType, key, alias)`:
+     * the load and the store (or, for a refused load, the refusal's record) as
+     * one operation the manager's close waits for. The key is zeroed.
      */
     override fun loadAndStoreMasternodeIdentity(managerId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
@@ -547,38 +542,13 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
             val text = given.string("votingPrivateKey")
             val alias = given.optString("alias")
             val entry = entry(managerId)
-            val store = MasternodeVotingKeyStore(entry.walletStorage)
-            val key = store.privateKeyBytesFromText(text)
+            val key = MasternodeVotingKeyStore(entry.walletStorage).privateKeyBytesFromText(text)
             try {
-                // Rust forms a 20-byte address, which `of` always takes.
-                val address = MasternodeVotingKeyAddress.of(store.votingAddress(key))
-                    ?: throw BridgeException("the voting address must be ${VotingMarshal.VOTING_ADDRESS_LENGTH} bytes")
-                val load = entry.sdk.voting.loadMasternodeForVoting(proTx, address)
-                // A manager closed during the load stores nothing: its id is
-                // unknown from the moment its close begins, so this throws.
-                if (entry(managerId) !== entry) {
-                    throw BridgeException("The manager was closed during the load, so nothing was stored")
-                }
-                when (load) {
-                    is MasternodeVotingLoad.Refused -> {
-                        store.recordRefusedLoad(entry.database, load, entry.network.ffiValue, key)
-                        map(VotingMarshal.identityStoreRefused(load))
-                    }
-                    is MasternodeVotingLoad.Loaded -> map(
-                        VotingMarshal.identityStore(
-                            load.identity,
-                            store.storeLoadedIdentity(
-                                database = entry.database,
-                                loaded = load.identity,
-                                proTxHash = proTx,
-                                identityType = identityType,
-                                networkRaw = entry.network.ffiValue,
-                                votingPrivateKey = key,
-                                alias = alias,
-                            ),
-                        ),
-                    )
-                }
+                map(
+                    VotingMarshal.identityLoadStore(
+                        entry.manager.loadAndStoreMasternodeIdentity(proTx, identityType, key, alias),
+                    ),
+                )
             } finally {
                 key.fill(0)
             }

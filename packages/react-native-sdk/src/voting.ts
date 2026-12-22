@@ -500,12 +500,15 @@ export interface LoadAndStoreMasternodeIdentityArgs {
  * - `keyRefused`: Rust's rules refused the voting key the load checked
  *   (`message` is the check's reason). Neither the key nor the row was
  *   stored; what Rust says to record for the same key already stored is
- *   recorded.
+ *   recorded. `checkRecorded` is false when that could not be done because
+ *   the stored key could not be read (on iOS, a locked device): unlock and
+ *   load again.
  * - `refused`: the load refused, as {@link loadMasternodeForVoting} does. No
  *   row or key was stored. When the key was refused for a voter identity
  *   (`votingKeyRefusedFor`) whose row on the manager's network holds this
  *   same key, what Rust says to record for the refusal is written on that
  *   row, so a key Platform no longer accepts is not left recorded as valid.
+ *   `checkRecorded` is false as for `keyRefused`.
  */
 export type MasternodeIdentityStore =
   | {
@@ -516,8 +519,14 @@ export type MasternodeIdentityStore =
       key: MasternodeKeyStoreOutcome;
       checkRecorded: boolean;
     }
-  | { kind: 'keyRefused'; role: 'owner' | 'voter'; identityId: IdentityId; message: string }
-  | { kind: 'refused'; message: string; votingKeyRefusedFor: IdentityId | null };
+  | {
+      kind: 'keyRefused';
+      role: 'owner' | 'voter';
+      identityId: IdentityId;
+      message: string;
+      checkRecorded: boolean;
+    }
+  | { kind: 'refused'; message: string; votingKeyRefusedFor: IdentityId | null; checkRecorded: boolean };
 
 /** Arguments of {@link contestedResources}. */
 export interface ContestedResourcesArgs {
@@ -1128,9 +1137,10 @@ export function checkMasternodeVotingKey(
  * slot only. After it the stored-key votes ({@link MasternodeVoter}) sign on
  * both platforms, with no row written by the host. A different key already
  * stored is kept and reported as `conflicting`. Rejects when nothing could be
- * proved, as {@link loadMasternodeForVoting} does, and when the manager was
- * closed during the load (nothing is stored then). `votingPrivateKey` is a
- * secret: never log it.
+ * proved, as {@link loadMasternodeForVoting} does. A {@link closeManager}
+ * while the call runs: on iOS the call rejects and stores nothing; on Android
+ * the close waits for the call to end. `votingPrivateKey` is a secret: never
+ * log it.
  *
  * Native reads the key text, forms its voting address, loads the masternode
  * with it and stores the loaded identity in the same call, so the check that
@@ -1144,11 +1154,11 @@ export function checkMasternodeVotingKey(
  * `KeychainManager.storeLoadedIdentity(_:proTxHash:identityType:network:votingPrivateKey:alias:in:)`
  * (or, for a refused load, `KeychainManager.recordRefusedLoad`) with a context
  * of the manager's `modelContainer`.
- * Android: `MasternodeVotingKeyStore.privateKeyBytesFromText(text)`,
- * `votingAddress(privateKey)`,
- * `Sdk.voting.loadMasternodeForVoting(wireOrderProTxHash, votingAddress)`,
- * then `MasternodeVotingKeyStore.storeLoadedIdentity(database, loaded, ...)`
- * (or, for a refused load, `recordRefusedLoad(database, refused, ...)`).
+ * Android: `MasternodeVotingKeyStore.privateKeyBytesFromText(text)`, then
+ * `PlatformWalletManager.loadAndStoreMasternodeIdentity(proTxHash, identityType, key, alias)`,
+ * which runs the load and `MasternodeVotingKeyStore.storeLoadedIdentity` (or,
+ * for a refused load, `recordRefusedLoad`) as one operation the manager's
+ * close waits for.
  * The key is zeroed on both.
  *
  * Owner and payout keys are not stored here; on iOS

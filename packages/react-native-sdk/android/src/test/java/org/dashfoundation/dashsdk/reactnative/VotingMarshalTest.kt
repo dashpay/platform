@@ -27,6 +27,7 @@ import org.dashfoundation.dashsdk.voting.YesNoVotePollPurpose
 import org.dashfoundation.dashsdk.voting.YesNoVotePollResult
 import org.dashfoundation.dashsdk.voting.YesNoVotePollState
 import org.dashfoundation.dashsdk.voting.YesNoVotePollStatus
+import org.dashfoundation.dashsdk.wallet.MasternodeIdentityLoadStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -427,13 +428,64 @@ class VotingMarshalTest {
             ),
         )
         assertEquals(
-            mapOf("kind" to "keyRefused", "role" to "owner", "identityId" to "bb".repeat(32), "message" to "not its key"),
+            mapOf(
+                "kind" to "keyRefused",
+                "role" to "owner",
+                "identityId" to "bb".repeat(32),
+                "message" to "not its key",
+                "checkRecorded" to true,
+            ),
             VotingMarshal.identityStore(loaded, MasternodeLoadedIdentityStore.KeyRefused("not its key")),
         )
         assertEquals(
-            mapOf("kind" to "refused", "message" to "not a masternode", "votingKeyRefusedFor" to "cc".repeat(32)),
+            mapOf(
+                "kind" to "refused",
+                "message" to "not a masternode",
+                "votingKeyRefusedFor" to "cc".repeat(32),
+                "checkRecorded" to true,
+            ),
             VotingMarshal.identityStoreRefused(
                 MasternodeVotingLoad.Refused("not a masternode", ByteArray(32) { 0xcc.toByte() }),
+            ),
+        )
+    }
+
+    @Test
+    fun shouldReportTheManagersLoadAndStoreAsTheSpecShape() {
+        val loaded = MasternodeVotingLoadedIdentity(
+            MasternodeVotingLoadedIdentity.Role.VOTER,
+            ByteArray(32) { 0xbb.toByte() },
+            "{}",
+            MasternodeVotingKeyCheck.Valid,
+        )
+        assertEquals(
+            mapOf(
+                "kind" to "saved",
+                "role" to "voter",
+                "identityId" to "bb".repeat(32),
+                "votingKeyCheck" to mapOf("kind" to "valid"),
+                "key" to mapOf("kind" to "alreadyStored", "identifier" to "mnvoting.a"),
+                "checkRecorded" to true,
+            ),
+            VotingMarshal.identityLoadStore(
+                MasternodeIdentityLoadStore.Loaded(
+                    loaded,
+                    MasternodeLoadedIdentityStore.Saved(MasternodeKeyStoreOutcome.AlreadyStored("mnvoting.a")),
+                ),
+            ),
+        )
+        assertEquals(
+            mapOf(
+                "kind" to "refused",
+                "message" to "rotated away",
+                "votingKeyRefusedFor" to "cc".repeat(32),
+                "checkRecorded" to true,
+            ),
+            VotingMarshal.identityLoadStore(
+                MasternodeIdentityLoadStore.Refused(
+                    MasternodeVotingLoad.Refused("rotated away", ByteArray(32) { 0xcc.toByte() }),
+                    recorded = true,
+                ),
             ),
         )
     }

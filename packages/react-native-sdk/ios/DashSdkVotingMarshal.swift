@@ -489,8 +489,10 @@ enum DashSdkVotingMarshal {
     }
 
     /// `MasternodeIdentityStore` of the identity `loaded` the store was made
-    /// for. `earlierCheckKept` and `storedKeyUnreadable` are the Swift SDK's
-    /// own and not in the spec.
+    /// for. `earlierCheckKept` is the Swift SDK's own and not in the spec; a
+    /// `keyRefused`'s `checkRecorded` is false when the stored key could not
+    /// be read (`storedKeyUnreadable`, a locked device), so nothing was
+    /// recorded for it.
     static func masternodeIdentityStore(
         _ store: MasternodeLoadedIdentityStore,
         of loaded: MasternodeVotingLoadedIdentity
@@ -506,14 +508,28 @@ enum DashSdkVotingMarshal {
                 "key": orNull(key.map(keyStoreOutcome)),
                 "checkRecorded": checkRecorded,
             ]
-        case .keyRefused(let message, _):
+        case .keyRefused(let message, let storedKeyUnreadable):
             return [
                 "kind": "keyRefused",
                 "role": loaded.role.rawValue,
                 "identityId": hex(loaded.identityId),
                 "message": message,
+                "checkRecorded": !storedKeyUnreadable,
             ]
         }
+    }
+
+    /// `MasternodeIdentityStore` of a load that refused: the load's fields
+    /// (``votingLoad(_:)``) and `checkRecorded`, false when the refusal could
+    /// not be recorded because the stored key could not be read
+    /// (``MasternodeRefusedLoadRecord/storedKeyUnreadable``, a locked device).
+    static func masternodeIdentityStoreRefused(
+        _ load: MasternodeVotingLoad,
+        record: MasternodeRefusedLoadRecord
+    ) -> [String: Any] {
+        var refused = votingLoad(load)
+        refused["checkRecorded"] = !record.storedKeyUnreadable
+        return refused
     }
 
     static func keyStoreOutcome(_ outcome: KeychainManager.SpecialKeyStoreOutcome) -> [String: Any] {

@@ -287,7 +287,7 @@ export const cases: ForwardCase[] = [
     [M, { proTxHash: PRO, identityType: 'masternode', votingPrivateKey: 'aa'.repeat(32) }],
     'loadAndStoreMasternodeIdentity',
     [M, { proTxHash: PRO, identityType: 'masternode', votingPrivateKey: 'aa'.repeat(32) }],
-    { kind: 'refused', message: 'not a masternode', votingKeyRefusedFor: null },
+    { kind: 'refused', message: 'not a masternode', votingKeyRefusedFor: null, checkRecorded: true },
     'no alias, a refused load',
   ),
   forward('storedMasternodeVoters', [M], 'storedMasternodeVoters', [M], []),

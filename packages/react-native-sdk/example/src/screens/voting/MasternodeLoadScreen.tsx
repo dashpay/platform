@@ -73,9 +73,17 @@ function storeRows(
         },
       ];
     case 'keyRefused':
-      return [{ title: 'Voting key refused', detail: result.message }];
     case 'refused':
-      return [{ title: 'Refused', detail: result.message }];
+      return [
+        {
+          title: `${result.kind === 'refused' ? 'Refused' : 'Voting key refused'}${
+            result.checkRecorded
+              ? ''
+              : ' (not recorded: the stored key could not be read; unlock and load again)'
+          }`,
+          detail: result.message,
+        },
+      ];
   }
 }
 
