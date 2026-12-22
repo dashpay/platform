@@ -1,6 +1,7 @@
 use crate::test_support::prelude::*;
 use std::collections::HashSet;
 
+use dash_async::ThreadRegistry;
 use dash_sdk::{Sdk, SdkBuilder};
 use drive_proof_verifier::types::{
     ShieldedEncryptedNote, ShieldedEncryptedNotes, ShieldedEncryptedNotesQuery,
@@ -15,7 +16,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::{serialize_note, sync_notes_across, StoreEpoch, MAX_CONCURRENT_CHUNK_FETCHES};
 use crate::changeset::ShieldedChangeSet;
-use crate::manager::shielded_sync::WalletShieldedOutcome;
+use crate::events::PlatformEventManager;
+use crate::manager::shielded_sync::{ShieldedSyncManager, WalletShieldedOutcome};
 use crate::test_support::test_platform_wallet_manager_on;
 use crate::wallet::shielded::cancelled_scan_tests::RecordingPersistence;
 use crate::wallet::shielded::keys::OrchardKeySet;
@@ -400,4 +402,50 @@ async fn should_attribute_a_failed_pass_to_the_wallets_it_snapshotted() {
         "the failure belongs to the wallets the pass ran for, got {:?}",
         summary.wallet_results
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn should_not_report_the_failed_pass_of_other_wallets_to_an_unregistered_wallet() {
+    let dir = tempfile::tempdir().unwrap();
+    let (coordinator, _) = inconsistent_coordinator(&dir.path().join("tree.sqlite")).await;
+    let leaving = SubwalletId::new([43; 32], 0);
+    let keys = OrchardKeySet::from_seed(&[43; 32], Network::Testnet, 0).unwrap();
+    coordinator
+        .register_wallet(
+            leaving.wallet_id,
+            BTreeMap::from([(0, keys.viewing_keys())]),
+            WalletPersister::new(leaving.wallet_id, Arc::new(NoPlatformPersistence)),
+        )
+        .await
+        .unwrap();
+    let sync_manager = Arc::new(ShieldedSyncManager::new(
+        Arc::new(PlatformEventManager::new(Vec::new())),
+        Arc::new(RwLock::new(Some(Arc::clone(&coordinator)))),
+        ThreadRegistry::new(),
+    ));
+    // The call waits for the store with the wallet still registered, and takes its account
+    // snapshot after the wallet left.
+    let store_guard = coordinator.store().write().await;
+    let call = tokio::spawn({
+        let sync_manager = Arc::clone(&sync_manager);
+        async move { sync_manager.sync_wallet(&leaving.wallet_id, true).await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let unregister = tokio::spawn({
+        let coordinator = Arc::clone(&coordinator);
+        async move { coordinator.unregister_wallet(leaving.wallet_id).await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while coordinator.registered_subwallets().await.contains(&leaving) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("unregister never dropped the wallet from the registry");
+    drop(store_guard);
+
+    let result = call.await.unwrap();
+    unregister.await.unwrap();
+
+    assert!(matches!(result, Ok(None)), "got {result:?}");
 }

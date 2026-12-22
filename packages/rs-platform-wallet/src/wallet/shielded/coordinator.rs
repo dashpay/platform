@@ -267,12 +267,6 @@ impl ShieldedInstall<'_> {
     }
 }
 
-/// A failed sync pass, with the subwallet snapshot it ran for.
-struct PassFailure {
-    subwallets: Vec<(SubwalletId, AccountViewingKeys)>,
-    error: PlatformWalletError,
-}
-
 impl NetworkShieldedCoordinator {
     /// Build a new coordinator. Called by `PlatformWalletManager::configure_shielded` (Phase 1) on
     /// the first shielded use on this network manager. The `db_path` is opened immediately;
@@ -1339,12 +1333,12 @@ impl NetworkShieldedCoordinator {
     /// Cancellation: `cancel` is checked before every network step and between note batches. A scan
     /// cut short keeps the commitments it appended to the local tree and publishes nothing else
     /// (see [`sync_notes_across`]): the pass then returns the empty summary, so the manager reports
-    /// no completion and the host sees no partial ledger. The exception is a consumed prefix that
-    /// proves the local tree inconsistent: that pass fails every wallet with `TreeInconsistent`
-    /// ([`Self::try_sync`] returns the error), as a completed pass would. A stop that lands after
-    /// the scan completed skips the remaining network work (spend re-drives, stranded releases,
-    /// identity-shield re-drives) but still runs the store-only steps and flushes the completed
-    /// scan to the host persisters. The caught-up cooldown is never stamped by a cancelled pass.
+    /// no completion and the host sees no partial ledger. The exception is a cut-short scan whose
+    /// prefix proves the local tree inconsistent: that pass fails every wallet with
+    /// `TreeInconsistent`. A stop that lands after the scan completed skips the remaining network
+    /// work (spend re-drives, stranded releases, identity-shield re-drives) but still runs the
+    /// store-only steps and flushes the completed scan to the host persisters. The caught-up
+    /// cooldown is never stamped by a cancelled pass.
     ///
     /// A scan that stops at a gap between two fetched ranges ends the pass the same way: its tree
     /// progress is kept, nothing else is published, the empty summary is returned and the caught-up
@@ -1366,42 +1360,15 @@ impl NetworkShieldedCoordinator {
     /// [`PlatformEventManager::on_shielded_sync_completed`]:
     ///     crate::events::PlatformEventManager::on_shielded_sync_completed
     pub async fn sync(&self, force: bool, cancel: &CancellationToken) -> ShieldedSyncPassSummary {
-        match self.run_pass(force, cancel).await {
-            Ok(summary) => summary,
-            // Attribute the failure to the wallets the pass ran for, not to
-            // whatever the registry holds after a concurrent (un)register.
-            Err(PassFailure { subwallets, error }) => self.fail_all_wallets(&subwallets, &error),
-        }
-    }
-
-    /// Run the same pass as [`Self::sync`], preserving typed failures for callers
-    /// that need to distinguish an inconsistent tree from a transient sync error.
-    pub async fn try_sync(
-        &self,
-        force: bool,
-        cancel: &CancellationToken,
-    ) -> Result<ShieldedSyncPassSummary, PlatformWalletError> {
-        self.run_pass(force, cancel)
-            .await
-            .map_err(|failure| failure.error)
-    }
-
-    /// Body of [`Self::sync`] / [`Self::try_sync`]; a failure carries the
-    /// pass's own subwallet snapshot.
-    async fn run_pass(
-        &self,
-        force: bool,
-        cancel: &CancellationToken,
-    ) -> Result<ShieldedSyncPassSummary, PassFailure> {
         if cancel.is_cancelled() {
             tracing::debug!("Coordinator sync cancelled before it started");
-            return Ok(ShieldedSyncPassSummary::default());
+            return ShieldedSyncPassSummary::default();
         }
 
         self.discharge_read_back_private_payments().await;
 
         if self.within_cooldown(force) {
-            return Ok(Self::cooldown_skip_summary(self).await);
+            return Self::cooldown_skip_summary(self).await;
         }
 
         let registered = self.subwallet_snapshot().await;
@@ -1409,25 +1376,20 @@ impl NetworkShieldedCoordinator {
             // Before the pass lock, which comes after `lifecycle`. Cancelled half way, it stays due.
             match cancel.run_until_cancelled(self.finish_due_restart()).await {
                 Some(Ok(())) => {}
-                Some(Err(error)) => {
-                    return Err(PassFailure {
-                        subwallets: registered,
-                        error,
-                    });
-                }
-                None => return Ok(self.cut_short_pass_summary("cancelled before a due restart")),
+                Some(Err(e)) => return self.fail_all_wallets(&registered, &e),
+                None => return self.cut_short_pass_summary("cancelled before a due restart"),
             }
         }
 
         let Some(_pass) = cancel.run_until_cancelled(self.sync_pass.lock()).await else {
             tracing::debug!("Coordinator sync cancelled while waiting for the pass in flight");
-            return Ok(ShieldedSyncPassSummary::default());
+            return ShieldedSyncPassSummary::default();
         };
         if cancel.is_cancelled() {
-            return Ok(ShieldedSyncPassSummary::default());
+            return ShieldedSyncPassSummary::default();
         }
         if self.within_cooldown(force) {
-            return Ok(Self::cooldown_skip_summary(self).await);
+            return Self::cooldown_skip_summary(self).await;
         }
 
         let mut epoch = self.store_epoch.watch();
@@ -1436,7 +1398,7 @@ impl NetworkShieldedCoordinator {
         let mut summary = ShieldedSyncPassSummary::default();
         if subwallets.is_empty() {
             summary.sync_unix_seconds = Self::now_unix();
-            return Ok(summary);
+            return summary;
         }
 
         let stranded_release = cancel
@@ -1461,16 +1423,14 @@ impl NetworkShieldedCoordinator {
             {
                 Ok(NoteSyncOutcome::Completed(r)) => break r,
                 Ok(NoteSyncOutcome::Cancelled) => {
-                    return Ok(self.cut_short_pass_summary("cancelled"));
+                    return self.cut_short_pass_summary("cancelled");
                 }
                 Ok(NoteSyncOutcome::StoppedAtGap) => {
                     self.sync_token_pools_after_incomplete_scan(cancel).await;
-                    return Ok(
-                        self.cut_short_pass_summary("stopped at a gap between fetched ranges")
-                    );
+                    return self.cut_short_pass_summary("stopped at a gap between fetched ranges");
                 }
                 Ok(NoteSyncOutcome::Superseded) if cancel.is_cancelled() => {
-                    return Ok(self.cut_short_pass_summary("cancelled after a supersession"));
+                    return self.cut_short_pass_summary("cancelled after a supersession");
                 }
                 Ok(NoteSyncOutcome::Superseded)
                     if superseded_retries < MAX_SUPERSEDED_SYNC_RETRIES =>
@@ -1480,21 +1440,21 @@ impl NetworkShieldedCoordinator {
                     subwallets = self.subwallet_snapshot().await;
                     if subwallets.is_empty() {
                         summary.sync_unix_seconds = Self::now_unix();
-                        return Ok(summary);
+                        return summary;
                     }
                 }
                 Ok(NoteSyncOutcome::Superseded) => {
-                    let error = PlatformWalletError::ShieldedSyncFailed(
+                    let e = PlatformWalletError::ShieldedSyncFailed(
                         "shielded sync was repeatedly superseded by concurrent wallet \
                          lifecycle changes; it will run again on the next pass"
                             .to_string(),
                     );
                     self.sync_token_pools_after_incomplete_scan(cancel).await;
-                    return Err(PassFailure { subwallets, error });
+                    return self.fail_all_wallets(&subwallets, &e);
                 }
-                Err(error) => {
+                Err(e) => {
                     self.sync_token_pools_after_incomplete_scan(cancel).await;
-                    return Err(PassFailure { subwallets, error });
+                    return self.fail_all_wallets(&subwallets, &e);
                 }
             }
         };
@@ -1541,7 +1501,7 @@ impl NetworkShieldedCoordinator {
 
         let balances_per_sub = match super::sync::balances_across(&self.store, &subwallets).await {
             Ok(r) => r,
-            Err(error) => return Err(PassFailure { subwallets, error }),
+            Err(e) => return self.fail_all_wallets(&subwallets, &e),
         };
 
         // Restore-path activity derivation: reconstruct per-operation
@@ -1607,7 +1567,7 @@ impl NetworkShieldedCoordinator {
         summary =
             build_per_wallet_summary(&subwallets, &notes, &newly_spent_per_sub, &balances_per_sub);
         summary.sync_unix_seconds = Self::now_unix();
-        Ok(summary)
+        summary
     }
 
     async fn queue_pass_changeset(&self, epoch: &EpochWatch<'_>, mut changeset: ShieldedChangeSet) {

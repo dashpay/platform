@@ -239,7 +239,7 @@ impl ShieldedSyncManager {
     /// hasn't been configured, or the wallet has never called `bind_shielded`), if another sync
     /// pass was already in flight, or if the pass's scan was cut short, by [`stop`](Self::stop) or
     /// at a gap between two fetched ranges (the coordinator then reports no wallets).
-    /// A cut-short scan whose prefix proved the tree inconsistent returns
+    /// A cut-short scan that read proof of an inconsistent tree returns
     /// `Err(ShieldedTreeInconsistent)` instead.
     pub async fn sync_wallet(
         &self,
@@ -258,15 +258,7 @@ impl ShieldedSyncManager {
             return Ok(None);
         };
 
-        if !coordinator
-            .registered_subwallets()
-            .await
-            .iter()
-            .any(|id| &id.wallet_id == wallet_id)
-        {
-            return Ok(None);
-        }
-        let pass = coordinator.try_sync(force, &pass_cancel).await?;
+        let pass = coordinator.sync(force, &pass_cancel).await;
 
         match pass
             .wallet_results
