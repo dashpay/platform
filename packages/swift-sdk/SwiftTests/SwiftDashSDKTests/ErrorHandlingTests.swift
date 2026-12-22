@@ -396,7 +396,7 @@ final class ErrorHandlingTests: XCTestCase {
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
         var known: Set<Int> = [29, 31, 89, 90, 91, 92, 93, 94, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107]
-        known.formUnion(110...116)
+        known.formUnion(109...116)
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
@@ -854,6 +854,33 @@ final class ErrorHandlingTests: XCTestCase {
             let error = PlatformWalletError(code: code, message: message, payment: payment)
             XCTAssertEqual(error.payment, payment, "\(code)")
             XCTAssertEqual(error.isRetryable, payment.isRetryable, "\(code)")
+        }
+    }
+
+    /// Platform's refusal of a voucher too small for the new identity keeps
+    /// its own code (109), both amounts, Rust's class and the refusal itself.
+    func testShouldReportAnInvitationTooSmallToClaimWithBothAmounts() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_INVITATION_VOUCHER_TOO_SMALL
+        )
+        XCTAssertEqual(code, .errorInvitationVoucherTooSmall)
+        XCTAssertEqual(code.rawValue, 109)
+        let refusal = PlatformConsensusError(code: 40210, kind: .state)
+        let maybeSent = PlatformPaymentClass(delivery: .maybeSent, isRetryable: false)
+        let error = PlatformWalletError(
+            code: code,
+            message: #"{"amountDuffs":300000,"requiredDuffs":465677}"#,
+            consensus: refusal,
+            payment: maybeSent
+        )
+        guard case .invitationVoucherTooSmall(300_000, 465_677, refusal, _) = error else {
+            return XCTFail("lost typed voucher-too-small error, got \(error)")
+        }
+        XCTAssertEqual(error.consensusError, refusal)
+        XCTAssertEqual(error.payment, maybeSent)
+        XCTAssertFalse(error.isRetryable)
+        guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
+            return XCTFail("a malformed detail must degrade to unknown")
         }
     }
 

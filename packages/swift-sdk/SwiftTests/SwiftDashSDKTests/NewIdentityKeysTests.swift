@@ -385,6 +385,21 @@ final class NewIdentityKeysTests: XCTestCase {
         }
     }
 
+    /// The invitation amount check goes to
+    /// `platform_wallet_invitation_amount_check` with the wallet's handle; a
+    /// handle Rust does not know comes back as `.notFound`.
+    func testTheInvitationAmountCheckOfAnUnknownWalletHandleIsNotFound() async {
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        do {
+            _ = try await wallet.invitationAmountCheck(amountDuffs: 300_000)
+            XCTFail("an unknown wallet handle checks no amount")
+        } catch PlatformWalletError.notFound(_, let payment) {
+            XCTAssertNil(payment)
+        } catch {
+            XCTFail("expected notFound, got \(error)")
+        }
+    }
+
     /// Whether a new identity takes the classical DashPay pair goes to
     /// `platform_wallet_new_identity_takes_classical_dashpay_keys` with the
     /// wallet's handle; a handle Rust does not know comes back as

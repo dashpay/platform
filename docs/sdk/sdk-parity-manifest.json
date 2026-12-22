@@ -124,6 +124,7 @@
     "platform_wallet_get_public_contact_request_unconfirmed": "packages/rs-platform-wallet-ffi/src/private_contact_request.rs",
     "platform_wallet_identity_withdrawals": "packages/rs-platform-wallet-ffi/src/identity_withdrawals.rs",
     "platform_wallet_identity_withdrawals_free": "packages/rs-platform-wallet-ffi/src/identity_withdrawals.rs",
+    "platform_wallet_invitation_amount_check": "packages/rs-platform-wallet-ffi/src/invitation.rs",
     "platform_wallet_invitation_claim_status_for_identity": "packages/rs-platform-wallet-ffi/src/invitation.rs",
     "platform_wallet_invitation_minimum_duffs": "packages/rs-platform-wallet-ffi/src/invitation.rs",
     "platform_wallet_manager_accept_contact_request_replying_in_kind": "packages/rs-platform-wallet-ffi/src/private_contact_request.rs",
@@ -862,27 +863,52 @@
     },
     {
       "id": "dashpay.invitation_claim_status_for_identity",
-      "title": "Invitation claim status tells whether this wallet made the claim",
+      "title": "Invitation claim status: what it holds, whether that may be too small, and whether this wallet made the claim",
       "area": "shared-policy",
       "shared_apis": [
+        "platform_wallet_invitation_amount_check",
         "platform_wallet_invitation_claim_status_for_identity"
       ],
       "required_persistence_capabilities": [],
       "hosts": {
         "swift": {
           "sdk": "supported",
-          "example_app": "not-applicable",
+          "example_app": "supported",
           "restart": "not_applicable",
           "reason": null
         },
         "kotlin": {
-          "sdk": "unsupported",
-          "example_app": "not-applicable",
+          "sdk": "supported",
+          "example_app": "supported",
           "restart": "not_applicable",
-          "reason": "The JNI exposes neither the invitation claim status nor its wallet-aware variant; Android can read the claim's typed outcomes (codes 63-66) but cannot ask before claiming. Bridge platform_wallet_invitation_claim_status_for_identity when an Android caller needs it."
+          "reason": null
         }
       },
       "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/InvitationAmountTests.swift",
+          "id": "testShouldWarnOnlyWhenRustSaysTheInvitationMayBeTooSmall",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftExampleAppTests/InvitationAmountTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/tokens/InvitationClaimStatusTest.kt",
+          "id": "shouldDecodeAClaimStatusWithWhoseClaimItWas",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*InvitationClaimStatusTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/dashpay/InvitationAmountTest.kt",
+          "id": "shouldWarnOnlyWhenRustSaysTheInvitationMayBeTooSmall",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*InvitationAmountTest*'",
+          "covers_restart": false
+        },
         {
           "host": "swift",
           "kind": "unit",

@@ -112,6 +112,7 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::InvitationClaimedByThisWallet { .. }
             | PlatformWalletError::InvitationAlreadyClaimed { .. }
             | PlatformWalletError::InvitationKeysAlreadyRegistered { .. }
+            | PlatformWalletError::InvitationVoucherTooSmall { .. }
             | PlatformWalletError::InvitationNotReady(..)
             | PlatformWalletError::Persistence(..)
             | PlatformWalletError::ContactRequestNotFound(..)
