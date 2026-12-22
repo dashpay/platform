@@ -307,8 +307,10 @@ re-evaluates every open pull request to that base, so a build that was green
 before the release was published is refused too. Other events on a pull request
 that changes nothing under `packages/swift-sdk/` do not run the guard, because
 it cannot change the stored shape. A refusal blocks merging through `PR Hygiene`,
-which fails on any failed status. Do not make the guard's status a required check
-itself: the pull requests that skip the guard may never get one.
+which does not pass while any status on the pull request is failed; one that had
+already passed is blocked when `PR Hygiene` next runs, at the latest in its hourly
+sweep. Do not make the guard's status a required check itself: the pull requests
+that skip the guard may never get one.
 
 Fixtures contain synthetic records created by the release code on an arm64
 simulator in Release configuration. They are not extracted from the device IPA
@@ -344,9 +346,10 @@ and never contain user wallet material.
   runs default to a dry run that only reports PRs that are behind.
 - A pull request refused by **Swift schema freeze guard** is released when the
   freeze PR merges or is closed; nothing needs to be pushed. If a status looks
-  stale (for example after the pull request moved to a base where it changes
-  nothing under `packages/swift-sdk/`), or the guard reports that it cannot
-  read the model shape, run the workflow manually on the base branch: with
+  stale (for example after the pull request or the freeze PR moved to a base
+  where it changes nothing under `packages/swift-sdk/`), or the guard reports
+  that it cannot read the model shape, run the workflow manually on the base
+  branch, and on the one a freeze PR left: with
   `dry_run` it only prints each open pull request's verdict, without it the
   statuses are set again. A freeze
   PR closed without merging lifts the guard while its release is still
