@@ -2,9 +2,12 @@ package org.dashfoundation.dashsdk.voting
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
 import org.dashfoundation.dashsdk.security.MasternodeKeyStoreOutcome
@@ -70,6 +73,8 @@ sealed interface MasternodeLoadedIdentityStore {
  *   the verdict is on another key, so nothing is written; load again with this key.
  * @throws IllegalStateException when the identity is stored for another network, or the row
  *   changed while it was written (load it again); cancellation propagates.
+ * @throws DashSdkError.SerializationError when [MasternodeVotingLoadedIdentity.identityJson]
+ *   or its balance cannot be read; it is read before anything is written, so nothing is.
  */
 suspend fun MasternodeVotingKeyStore.storeLoadedIdentity(
     database: DashDatabase,
@@ -83,6 +88,8 @@ suspend fun MasternodeVotingKeyStore.storeLoadedIdentity(
     nowMillis: Long = System.currentTimeMillis(),
 ): MasternodeLoadedIdentityStore {
     require(proTxHash.size == 32) { "proTxHash must be exactly 32 bytes, got ${proTxHash.size}" }
+    // Read first, so an identity that cannot be read writes nothing at all.
+    val balance = balanceOf(loaded.identityJson)
     val identityId = loaded.identityId
     val existing = database.identityDao().getByIdentityId(identityId)
     check(existing == null || existing.networkRaw == networkRaw) {
@@ -110,7 +117,7 @@ suspend fun MasternodeVotingKeyStore.storeLoadedIdentity(
         }
     }
 
-    writeLoadedRow(database, loaded, existing, proTxHash, identityType, networkRaw, alias, nowMillis)
+    writeLoadedRow(database, loaded, existing, balance, proTxHash, identityType, networkRaw, alias, nowMillis)
 
     val key = storeIfAbsent(database, identityId, networkRaw, votingPrivateKey, nowMillis)
     val identifier = when (key) {
@@ -131,11 +138,42 @@ suspend fun MasternodeVotingKeyStore.storeLoadedIdentity(
     return MasternodeLoadedIdentityStore.Saved(key, checkRecorded = recorded)
 }
 
+/**
+ * Record a voting key that `Voting.loadMasternodeForVoting` refused
+ * ([MasternodeVotingLoad.Refused.votingKeyRefusedFor] names the voter identity it was refused
+ * for) on the row this device stores for that identity on [networkRaw], when that row holds
+ * the same key: Rust's rules say what to record for the refusal
+ * ([MasternodeVotingKeyRecords.record] with [MasternodeVotingKeyCheck.Invalid] and the
+ * refusal's message), so a key Platform no longer accepts is not left recorded as valid. No
+ * row is created or replaced, and no key is stored. The Android counterpart of what Swift's
+ * `KeychainManager.recordRefusedLoad` and the reference apps' Load Identity do with a refused
+ * load. [votingPrivateKey] stays the caller's to zero.
+ *
+ * @return true when a record was written; false when the refusal names no voter identity, no
+ *   row of it is stored on [networkRaw], the row holds another key, or Rust records nothing.
+ * @throws Exception when the row cannot be read or written; cancellation propagates.
+ */
+suspend fun MasternodeVotingKeyStore.recordRefusedLoad(
+    database: DashDatabase,
+    refused: MasternodeVotingLoad.Refused,
+    networkRaw: Int,
+    votingPrivateKey: ByteArray,
+    rules: MasternodeVotingKeyRules = MasternodeVotingKeyRules.Native,
+): Boolean {
+    val identityId = refused.votingKeyRefusedFor ?: return false
+    val entered = identifierOfKey(identityId, votingPrivateKey)
+    val outcome = MasternodeVotingKeyRecords.record(
+        database, identityId, networkRaw, entered, MasternodeVotingKeyCheck.Invalid(refused.message), rules,
+    )
+    return outcome?.record != null
+}
+
 /** Insert the loaded identity's row, or update the fields a load owns on the current one. */
 private suspend fun writeLoadedRow(
     database: DashDatabase,
     loaded: MasternodeVotingLoadedIdentity,
     existing: IdentityEntity?,
+    balance: Long,
     proTxHash: ByteArray,
     identityType: MasternodeIdentityType,
     networkRaw: Int,
@@ -144,7 +182,6 @@ private suspend fun writeLoadedRow(
 ) {
     val dao = database.identityDao()
     val identityId = loaded.identityId
-    val balance = balanceOf(loaded.identityJson)
     val inserted = existing == null && dao.insertIfAbsent(
         IdentityEntity(
             identityId = identityId,
@@ -173,11 +210,25 @@ private suspend fun writeLoadedRow(
     check(changed != 0) { "The identity changed while it was stored. Load it again." }
 }
 
-/** The identity JSON's `balance`, 0 when it has none (the shape `Identities.fetch` returns). */
-private fun balanceOf(identityJson: String): Long = try {
-    Json.parseToJsonElement(identityJson).jsonObject["balance"]?.jsonPrimitive?.longOrNull ?: 0L
-} catch (_: IllegalArgumentException) {
-    0L
+/**
+ * The identity JSON's `balance` (the shape `Identities.fetch` returns): a whole number of
+ * credits from 0 to `Long.MAX_VALUE`, which is what the row stores.
+ *
+ * @throws DashSdkError.SerializationError when the JSON cannot be read or its balance is
+ *   missing, not a whole number, negative or too large: an unreadable balance is never
+ *   stored as 0.
+ */
+private fun balanceOf(identityJson: String): Long {
+    val balance = try {
+        val primitive = Json.parseToJsonElement(identityJson).jsonObject["balance"] as? JsonPrimitive
+        primitive?.takeUnless { it is JsonNull || it.booleanOrNull != null }?.longOrNull
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+    if (balance == null || balance < 0) {
+        throw DashSdkError.SerializationError("The loaded identity's balance could not be read, so nothing was stored.")
+    }
+    return balance
 }
 
 /** The reason a check carries; empty for a valid one. */

@@ -472,20 +472,17 @@ struct LoadIdentityView: View {
                     let loaded: MasternodeVotingLoadedIdentity
                     switch load {
                     case .refused(let message, let votingKeyRefusedFor):
-                        // A refused voting key is recorded on a row this
+                        // The SDK records a refused voting key on a row this
                         // device already stores for the voter identity it
                         // was refused for, holding the same key, as Rust's
                         // outcome says. Nothing is created or replaced.
-                        if let votingKeyRefusedFor, let votingKeyData, let votingKeyAddress,
-                           appState.sdk === sdk {
-                            _ = await MainActor.run {
-                                applyVotingKeyCheck(
-                                    .invalid(message: message),
-                                    of: votingKeyData,
-                                    votingAddress: votingKeyAddress,
-                                    identityId: votingKeyRefusedFor,
-                                    network: network,
-                                    refusal: message
+                        if let votingKeyRefusedFor, let votingKeyData, appState.sdk === sdk {
+                            await MainActor.run {
+                                recordRefusedLoad(
+                                    message,
+                                    votingKeyRefusedFor: votingKeyRefusedFor,
+                                    votingKey: votingKeyData,
+                                    network: network
                                 )
                             }
                         } else {
@@ -1034,58 +1031,35 @@ struct LoadIdentityView: View {
         loadStartTime = nil
     }
 
-    /// Applies Rust's outcome for a checked voting key
-    /// (`MasternodeVotingKeyCheck.outcome(votingAddress:slot:)`) to what this
-    /// device stores for `identityId`, and returns whether the entered key is
-    /// stored. When it is not, nothing entered is stored, what Rust says to
-    /// record is written on the identity's existing row (for the same stored
-    /// key only), and the load reports `refusal`.
+    /// Records a voting key the load refused on the row this device stores
+    /// for the voter identity it was refused for, when it holds the same key
+    /// (`KeychainManager.recordRefusedLoad`, which applies Rust's outcome),
+    /// and stops the load with the refusal. Nothing entered is stored.
     @MainActor
-    private func applyVotingKeyCheck(
-        _ check: MasternodeVotingKeyCheck,
-        of votingKeyData: Data,
-        votingAddress: MasternodeVotingKeyAddress,
-        identityId: Data,
-        network: Network,
-        refusal: String
-    ) -> Bool {
-        // One read of the row, for the slot decision and the update. A row
-        // that is absent changes nothing; one that cannot be read stops the
-        // load, since what is recorded for its key would be unknown.
-        let row: PersistentIdentity?
-        do {
-            row = try Self.storedIdentityRow(identityId, on: network, in: modelContext)
-        } catch {
-            var text = "The stored identity could not be read, so nothing was saved and what is recorded for its voting key was not updated: \(error.localizedDescription). Load the identity again."
-            if case .invalid = check { text = refusal + " " + text }
-            errorMessage = text
-            isLoading = false
-            loadStartTime = nil
-            return false
-        }
-        let read = KeychainManager.shared.votingKeySlot(
-            holding: votingKeyData,
-            identityId: identityId,
-            recorded: row?.recordedVotingKey
-        )
-        let outcome = check.outcome(votingAddress: votingAddress, slot: read.slot)
-        guard !outcome.storeKey else { return true }
+    private func recordRefusedLoad(
+        _ refusal: String,
+        votingKeyRefusedFor: Data,
+        votingKey: Data,
+        network: Network
+    ) {
         var text = refusal
-        if let record = outcome.record, let row {
-            row.recordedVotingKey = record
-            do {
-                try modelContext.save()
-            } catch {
-                text += " The verdict on the stored voting key could not be saved: \(error.localizedDescription). Load the identity again to retry."
+        do {
+            let record = try KeychainManager.shared.recordRefusedLoad(
+                refusal,
+                votingKeyRefusedFor: votingKeyRefusedFor,
+                votingPrivateKey: votingKey,
+                network: network,
+                in: modelContext
+            )
+            if record.storedKeyUnreadable {
+                text += " The stored voting key could not be read, so what is recorded for it was not updated. Unlock the device and load the identity again."
             }
+        } catch {
+            // The stored row could not be read, or the verdict on its key
+            // could not be saved: either way nothing was saved.
+            text += " The verdict on the stored voting key could not be saved: \(error.localizedDescription). Load the identity again to retry."
         }
-        if read.storedKeyUnreadable {
-            text += " The stored voting key could not be read, so what is recorded for it was not updated. Unlock the device and load the identity again."
-        }
-        errorMessage = text
-        isLoading = false
-        loadStartTime = nil
-        return false
+        stopLoad(text)
     }
 
     /// Replace the stored masternode keys in `keys` after the user confirmed

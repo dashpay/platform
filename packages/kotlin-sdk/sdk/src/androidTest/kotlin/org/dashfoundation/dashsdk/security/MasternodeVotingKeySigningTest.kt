@@ -146,6 +146,68 @@ class MasternodeVotingKeySigningTest {
         }
     }
 
+    /**
+     * The identity-id form signs with the key the identity's row on the manager's network
+     * names, through the same dedicated signer as the identifier form.
+     */
+    @Test
+    fun shouldSignByIdentityIdWithTheKeyTheRowNames() = runBlocking<Unit> {
+        val identifier = loadMasternodeWithKeyOne()
+        val votingAddress = keys.votingAddressOf(identifier)
+        sdk = Sdk.create(SdkConfig(network = Network.TESTNET))
+        val expected = SignerNative.signWithIdentityPrivateKey(
+            ecdsaHash160,
+            votingAddress,
+            keyOne,
+            Network.TESTNET.ffiValue,
+            payload,
+        )
+        assertNotNull(expected)
+        PlatformWalletManager(sdk, Network.TESTNET, database, storage).use { manager ->
+            manager.withStoredMasternodeVotingKey(identityId) { voter ->
+                assertArrayEquals(votingAddress, voter.votingAddress)
+                val completion =
+                    voter.signer.signWithStoredKeyForTesting(votingAddress, ecdsaHash160, payload)
+                assertEquals(completion.message, null, completion.message)
+                assertArrayEquals(expected, completion.signature)
+            }
+        }
+    }
+
+    /**
+     * The identity-id form refuses an identity with no row, a row on another network (the
+     * key is stored, but not for this manager's network) and a row that names no key.
+     */
+    @Test
+    fun shouldRefuseAVoteByIdentityIdWithNoRowNamingAKeyOnTheNetwork() = runBlocking<Unit> {
+        sdk = Sdk.create(SdkConfig(network = Network.TESTNET))
+        PlatformWalletManager(sdk, Network.TESTNET, database, storage).use { manager ->
+            assertThrows(MasternodeVotingKeyNotStoredException::class.java) {
+                runBlocking { manager.withStoredMasternodeVotingKey(identityId) { } }
+            }
+
+            database.identityDao().upsert(
+                IdentityEntity(
+                    identityId = identityId,
+                    identityType = "Masternode",
+                    networkRaw = Network.DEVNET.ffiValue,
+                ),
+            )
+            val onDevnet = keys.assignToIdentity(database, identityId, Network.DEVNET.ffiValue, keyOne, null)
+            assertTrue(onDevnet.toString(), onDevnet is VotingKeyAssignment.Assigned)
+            assertThrows(MasternodeVotingKeyNotStoredException::class.java) {
+                runBlocking { manager.withStoredMasternodeVotingKey(identityId) { } }
+            }
+
+            database.identityDao().upsert(
+                IdentityEntity(identityId = identityId, identityType = "Masternode", networkRaw = Network.TESTNET.ffiValue),
+            )
+            assertThrows(MasternodeVotingKeyNotStoredException::class.java) {
+                runBlocking { manager.withStoredMasternodeVotingKey(identityId) { } }
+            }
+        }
+    }
+
     /** A readable entry that no identity row names is not a voter. */
     @Test
     fun shouldRefuseAStoredKeyThatNoIdentityRowNames() = runBlocking<Unit> {

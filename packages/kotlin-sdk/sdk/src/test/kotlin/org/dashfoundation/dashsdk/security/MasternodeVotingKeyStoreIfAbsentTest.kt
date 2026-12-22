@@ -2,6 +2,7 @@ package org.dashfoundation.dashsdk.security
 
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
+import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
 import org.dashfoundation.dashsdk.voting.MasternodeIdentityType
@@ -13,8 +14,11 @@ import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyCheck
 import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyCheckOutcome
 import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyRules
 import org.dashfoundation.dashsdk.voting.MasternodeVotingKeySlot
+import org.dashfoundation.dashsdk.voting.MasternodeVotingLoad
 import org.dashfoundation.dashsdk.voting.MasternodeVotingLoadedIdentity
+import org.dashfoundation.dashsdk.voting.recordRefusedLoad
 import org.dashfoundation.dashsdk.voting.storeLoadedIdentity
+import org.dashfoundation.dashsdk.voting.votingKeyCheck
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -220,6 +224,77 @@ class MasternodeVotingKeyStoreIfAbsentTest {
             }
         }
         assertNull(db.identityDao().getByIdentityId(identityId))
+        assertFalse(storage.hasPrivateKey(identifierOf(2)))
+    }
+
+    /** Records every refusal of the same key, as Rust records an invalid check of a stored key. */
+    private val refusalRules = object : MasternodeVotingKeyRules by rules {
+        override fun outcome(
+            check: MasternodeVotingKeyCheck,
+            votingAddress: MasternodeVotingKeyAddress,
+            slot: MasternodeVotingKeySlot,
+        ) = MasternodeVotingKeyCheckOutcome(
+            storeKey = check !is MasternodeVotingKeyCheck.Invalid,
+            record = MasternodeRecordedVotingKey(check, votingAddress)
+                .takeIf { check is MasternodeVotingKeyCheck.Invalid && slot is MasternodeVotingKeySlot.SameKey },
+        )
+    }
+
+    @Test
+    fun shouldRecordARefusedLoadOnTheRowHoldingTheSameKey() = runBlocking<Unit> {
+        insertRow(votingIdentifier = identifierOf(2))
+
+        val recorded = keys.recordRefusedLoad(
+            db, MasternodeVotingLoad.Refused("rotated away", identityId), testnet, key(2), refusalRules,
+        )
+
+        assertTrue(recorded)
+        val row = db.identityDao().getByIdentityId(identityId)!!
+        assertEquals(MasternodeVotingKeyCheck.Invalid("rotated away"), row.votingKeyCheck)
+        assertArrayEquals(ByteArray(20) { 2 }, row.votingKeyCheckAddress)
+        assertEquals(identifierOf(2), row.votingPrivateKeyIdentifier)
+    }
+
+    @Test
+    fun shouldRecordNothingForARefusalOfAnotherKeyNetworkOrNoVoter() = runBlocking<Unit> {
+        assertFalse(
+            keys.recordRefusedLoad(db, MasternodeVotingLoad.Refused("no row", identityId), testnet, key(2), refusalRules),
+        )
+        assertNull(db.identityDao().getByIdentityId(identityId))
+
+        insertRow(votingIdentifier = identifierOf(1))
+        assertFalse(
+            keys.recordRefusedLoad(db, MasternodeVotingLoad.Refused("other key", identityId), testnet, key(2), refusalRules),
+        )
+        assertFalse(
+            keys.recordRefusedLoad(db, MasternodeVotingLoad.Refused("no voter"), testnet, key(1), refusalRules),
+        )
+        assertFalse(
+            keys.recordRefusedLoad(db, MasternodeVotingLoad.Refused("other net", identityId), devnet, key(1), refusalRules),
+        )
+        assertNull(db.identityDao().getByIdentityId(identityId)?.votingKeyCheckRaw)
+    }
+
+    @Test
+    fun shouldWriteNothingWhenTheLoadedIdentitysBalanceCannotBeRead() = runBlocking<Unit> {
+        insertRow(votingIdentifier = null)
+        db.identityDao().upsert(db.identityDao().getByIdentityId(identityId)!!.copy(balance = 77L))
+        for (json in listOf("""{"id":"x"}""", """{"balance":-5}""", """{"balance":1.5}""", """{"balance":true}""", "not json")) {
+            val load = MasternodeVotingLoadedIdentity(
+                MasternodeVotingLoadedIdentity.Role.OWNER, identityId, json, MasternodeVotingKeyCheck.Valid,
+                MasternodeVotingKeyAddress.of(ByteArray(20) { 2 }),
+            )
+            assertThrows(json, DashSdkError.SerializationError::class.java) {
+                runBlocking {
+                    keys.storeLoadedIdentity(
+                        db, load, proTxHash, MasternodeIdentityType.MASTERNODE, testnet, key(2), rules = rules,
+                    )
+                }
+            }
+        }
+        val row = db.identityDao().getByIdentityId(identityId)!!
+        assertEquals(77L, row.balance)
+        assertNull(row.votingPrivateKeyIdentifier)
         assertFalse(storage.hasPrivateKey(identifierOf(2)))
     }
 

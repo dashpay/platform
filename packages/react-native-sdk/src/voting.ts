@@ -501,8 +501,11 @@ export interface LoadAndStoreMasternodeIdentityArgs {
  *   (`message` is the check's reason). Neither the key nor the row was
  *   stored; what Rust says to record for the same key already stored is
  *   recorded.
- * - `refused`: the load refused, as {@link loadMasternodeForVoting} does;
- *   nothing was stored.
+ * - `refused`: the load refused, as {@link loadMasternodeForVoting} does. No
+ *   row or key was stored. When the key was refused for a voter identity
+ *   (`votingKeyRefusedFor`) whose row on the manager's network holds this
+ *   same key, what Rust says to record for the refusal is written on that
+ *   row, so a key Platform no longer accepts is not left recorded as valid.
  */
 export type MasternodeIdentityStore =
   | {
@@ -1125,7 +1128,8 @@ export function checkMasternodeVotingKey(
  * slot only. After it the stored-key votes ({@link MasternodeVoter}) sign on
  * both platforms, with no row written by the host. A different key already
  * stored is kept and reported as `conflicting`. Rejects when nothing could be
- * proved, as {@link loadMasternodeForVoting} does. `votingPrivateKey` is a
+ * proved, as {@link loadMasternodeForVoting} does, and when the manager was
+ * closed during the load (nothing is stored then). `votingPrivateKey` is a
  * secret: never log it.
  *
  * Native reads the key text, forms its voting address, loads the masternode
@@ -1138,11 +1142,13 @@ export function checkMasternodeVotingKey(
  * `SDK.masternodeVotingAddress(privateKey:)`,
  * `SDK.loadMasternodeForVoting(proTxHash:votingAddress:)`, then
  * `KeychainManager.storeLoadedIdentity(_:proTxHash:identityType:network:votingPrivateKey:alias:in:)`
- * with a context of the manager's `modelContainer`.
+ * (or, for a refused load, `KeychainManager.recordRefusedLoad`) with a context
+ * of the manager's `modelContainer`.
  * Android: `MasternodeVotingKeyStore.privateKeyBytesFromText(text)`,
  * `votingAddress(privateKey)`,
  * `Sdk.voting.loadMasternodeForVoting(wireOrderProTxHash, votingAddress)`,
- * then `MasternodeVotingKeyStore.storeLoadedIdentity(database, loaded, ...)`.
+ * then `MasternodeVotingKeyStore.storeLoadedIdentity(database, loaded, ...)`
+ * (or, for a refused load, `recordRefusedLoad(database, refused, ...)`).
  * The key is zeroed on both.
  *
  * Owner and payout keys are not stored here; on iOS

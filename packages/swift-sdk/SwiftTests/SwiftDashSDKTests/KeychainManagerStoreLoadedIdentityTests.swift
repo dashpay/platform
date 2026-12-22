@@ -416,6 +416,109 @@ final class KeychainManagerStoreLoadedIdentityTests: XCTestCase {
         XCTAssertNil(try keychain.readSpecialKey(identityId: ownerIdentityId, keyType: .voting).get())
     }
 
+    /// Balances that are not an exact integer from 0 to `Int64.max`.
+    private let unreadableBalances = [
+        #"{"publicKeys":[]}"#,
+        #"{"balance":null,"publicKeys":[]}"#,
+        #"{"balance":-1,"publicKeys":[]}"#,
+        #"{"balance":7.5,"publicKeys":[]}"#,
+        #"{"balance":true,"publicKeys":[]}"#,
+        #"{"balance":9223372036854775808,"publicKeys":[]}"#,
+        #"{"balance":1e19,"publicKeys":[]}"#,
+        #"{"balance":"seven","publicKeys":[]}"#,
+        #"{"balance":"-7","publicKeys":[]}"#,
+        #"{"balance":"7.5","publicKeys":[]}"#,
+        #"{"balance":"9223372036854775808","publicKeys":[]}"#,
+    ]
+
+    private func assertSerializationError(
+        _ body: @autoclosure () throws -> MasternodeLoadedIdentityStore,
+        _ json: String,
+        line: UInt = #line
+    ) {
+        XCTAssertThrowsError(try body(), "balance in \(json)", line: line) { error in
+            guard case SDKError.serializationError = error else {
+                return XCTFail("expected serializationError for \(json), got \(error)", line: line)
+            }
+        }
+    }
+
+    func testShouldThrowAndWriteNothingForAnUnreadableBalance() throws {
+        let container = try DashModelContainer.createInMemory()
+        let keychain = makeKeychain(clearing: [ownerIdentityId])
+
+        for json in unreadableBalances {
+            assertSerializationError(
+                try keychain.storeLoadedIdentity(
+                    try loaded(check: .valid, checkedKey: keyA, json: json),
+                    proTxHash: proTxHash, identityType: .masternode, network: .testnet,
+                    votingPrivateKey: keyA, in: container.mainContext
+                ),
+                json
+            )
+        }
+        XCTAssertTrue(try rows(container).isEmpty)
+        XCTAssertFalse(container.mainContext.hasChanges)
+        XCTAssertNil(try keychain.readSpecialKey(identityId: ownerIdentityId, keyType: .voting).get())
+    }
+
+    /// An unreadable balance stops the store before a refusal's record too:
+    /// the stored row keeps its balance and its earlier check.
+    func testShouldLeaveAStoredRowUnchangedForAnUnreadableBalance() throws {
+        let container = try DashModelContainer.createInMemory()
+        let keychain = makeKeychain(clearing: [ownerIdentityId])
+        _ = try keychain.storeLoadedIdentity(
+            try loaded(check: .valid, checkedKey: keyA),
+            proTxHash: proTxHash, identityType: .masternode, network: .testnet,
+            votingPrivateKey: keyA, alias: "Kept", in: container.mainContext
+        )
+        let valid = MasternodeRecordedVotingKey(check: .valid, votingAddress: try address(of: keyA))
+
+        for check in [MasternodeVotingKeyCheck.valid, .invalid(message: "rotated away")] {
+            for json in unreadableBalances {
+                assertSerializationError(
+                    try keychain.storeLoadedIdentity(
+                        try loaded(check: check, checkedKey: keyA, json: json),
+                        proTxHash: proTxHash, identityType: .evonode, network: .testnet,
+                        votingPrivateKey: keyA, alias: "Changed", in: container.mainContext
+                    ),
+                    json
+                )
+            }
+        }
+
+        XCTAssertFalse(container.mainContext.hasChanges)
+        let row = try XCTUnwrap(rows(container).first)
+        XCTAssertEqual(try rows(container).count, 1)
+        XCTAssertEqual(row.balance, 7)
+        XCTAssertEqual(row.alias, "Kept")
+        XCTAssertEqual(row.identityTypeEnum, .masternode)
+        XCTAssertEqual(row.recordedVotingKey, valid)
+        XCTAssertEqual(try keychain.readSpecialKey(identityId: ownerIdentityId, keyType: .voting).get(), keyA)
+    }
+
+    func testShouldStoreABalanceUpToInt64MaxGivenAsANumberOrADecimalString() throws {
+        let cases: [(json: String, balance: Int64)] = [
+            (#"{"balance":0,"publicKeys":[]}"#, 0),
+            (#"{"balance":9223372036854775807,"publicKeys":[]}"#, Int64.max),
+            (#"{"balance":"9223372036854775807","publicKeys":[]}"#, Int64.max),
+            (#"{"balance":"42","publicKeys":[]}"#, 42),
+            (#"{"balance":42.0,"publicKeys":[]}"#, 42),
+        ]
+        for (json, balance) in cases {
+            let container = try DashModelContainer.createInMemory()
+            let keychain = makeKeychain(clearing: [ownerIdentityId])
+
+            _ = try keychain.storeLoadedIdentity(
+                try loaded(check: nil, checkedKey: nil, json: json),
+                proTxHash: proTxHash, identityType: .masternode, network: .testnet,
+                votingPrivateKey: nil, in: container.mainContext
+            )
+
+            XCTAssertEqual(try rows(container).first?.balance, balance, "balance in \(json)")
+        }
+    }
+
     func testShouldRefuseAnIdentityTypeThatIsNotAMasternodes() throws {
         let container = try DashModelContainer.createInMemory()
         let keychain = makeKeychain(clearing: [ownerIdentityId])

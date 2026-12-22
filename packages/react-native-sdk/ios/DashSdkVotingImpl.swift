@@ -658,8 +658,11 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
     /// masternode's voting key, in one call: the key's voting address (formed
     /// in Rust), `SDK.loadMasternodeForVoting` with it, then, for a loaded
     /// identity, `KeychainManager.storeLoadedIdentity` in a context of the
-    /// manager's container. A refused load stores nothing. The key is zeroed
-    /// once the call ends.
+    /// manager's container. A refused load stores no row and no key;
+    /// `KeychainManager.recordRefusedLoad` records the refusal on a row this
+    /// device already stores for the voter identity it names, holding the
+    /// same key. A manager closed during the load is refused and nothing is
+    /// written. The key is zeroed once the call ends.
     @objc(loadAndStoreMasternodeIdentity:args:resolve:reject:)
     public func loadAndStoreMasternodeIdentity(
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
@@ -680,8 +683,26 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
             defer { key.resetBytes(in: 0..<key.count) }
             let address = try SDK.masternodeVotingAddress(privateKey: key)
             let load = try await entry.sdk.loadMasternodeForVoting(proTxHash: input.proTxHash, votingAddress: address)
-            guard case .loaded(let loaded) = load else {
+            // A close during the load has begun the manager's shutdown, so its
+            // store is not written; nothing below suspends, so no close starts
+            // before the writes end.
+            guard (try? DashSdkCalls.entry(input.manager)) === entry else {
+                throw DashSdkBridgeError("the manager was closed during the load, so nothing was stored")
+            }
+            let loaded: MasternodeVotingLoadedIdentity
+            switch load {
+            case .refused(let message, let votingKeyRefusedFor):
+                // A failed record rejects the call, as a refusal's failed
+                // record in the store does.
+                _ = try KeychainManager.shared.recordRefusedLoad(
+                    message,
+                    votingKeyRefusedFor: votingKeyRefusedFor,
+                    votingPrivateKey: key,
+                    network: entry.network,
+                    in: ModelContext(entry.modelContainer))
                 return DashSdkVotingMarshal.votingLoad(load)
+            case .loaded(let identity):
+                loaded = identity
             }
             let store = try KeychainManager.shared.storeLoadedIdentity(
                 loaded,
