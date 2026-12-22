@@ -31,7 +31,7 @@ mod sync_loop;
 pub mod txo_reconcile;
 mod wallet_lifecycle;
 
-pub(crate) use persistence_load::run_blocking_load;
+pub(crate) use persistence_load::{run_blocking_load, run_counted_load, PersisterReads};
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -118,6 +118,15 @@ pub enum WalletWorker {
     /// The shielded balance emitter task, which pushes each wallet's local
     /// shielded balance state to the event handlers whenever it changes.
     ShieldedBalanceEmitter,
+    /// The wallet snapshot reads (`load`) the manager runs on the blocking pool for a load or a
+    /// registration. They cannot be aborted, so [`shutdown`](PlatformWalletManager::shutdown)
+    /// refuses new ones and waits a bounded time for the running ones; `Timeout` means a snapshot
+    /// read may still call the host's store. `Ok` says nothing of the store calls a load or
+    /// another call makes inline, or of its other reads on the blocking pool: those run within
+    /// the caller's own call, which the host joins before it releases the store. Nor does it cover
+    /// a detached retry of an asset-lock resume, which no call joins: see
+    /// [`shutdown`](PlatformWalletManager::shutdown).
+    PersisterReads,
 }
 
 pub(crate) const COORDINATOR_DRAIN_BUDGET: Duration = Duration::from_secs(10);
@@ -290,6 +299,9 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     /// Ends the asset-lock finality waits of every wallet this manager serves. Cancelled once, for
     /// the rest of the manager's life: see [`Self::cancel_pending_asset_lock_waits`].
     pub(super) asset_lock_wait_cancel: CancellationToken,
+    /// The wallet snapshot reads this manager runs on the blocking pool, counted for
+    /// [`Self::shutdown`].
+    pub(super) persister_reads: Arc<PersisterReads>,
     pub(super) event_adapter_join: tokio::sync::Mutex<Option<JoinHandle<()>>>,
     pub(super) registry: Arc<ThreadRegistry<WalletWorker>>,
     /// Host-visible hard sync-fault latch. Set (and never cleared for this manager instance's
@@ -508,6 +520,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             tracked_masternodes: std::sync::Arc::new(Default::default()),
             event_adapter_cancel,
             asset_lock_wait_cancel: CancellationToken::new(),
+            persister_reads: Arc::default(),
             event_adapter_join: tokio::sync::Mutex::new(Some(event_adapter_join)),
             registry,
             sync_fault,
@@ -1036,6 +1049,13 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// 4. Join the shielded balance emitter when enabled. Drain the wallet-event adapter last,
     ///    after its producers stop.
     ///
+    /// From the start, a wallet load or registration that has not yet read the wallet snapshot
+    /// fails with [`PlatformWalletError::PersisterLoad`] before reading it; the snapshot reads
+    /// already running get the coordinators' drain budget ([`WalletWorker::PersisterReads`]). Only
+    /// those reads are counted: a load or registration past its snapshot read, and every other
+    /// call, can still call the store inline, so the host joins its own calls into the manager
+    /// before it releases the store. The detached retry above is neither counted nor joined.
+    ///
     /// SPV can wait without a bound for concurrent start/stop and outstanding query locks. Its
     /// teardown wait and the remaining phases are bounded. A timeout or cancellation leaves
     /// unfinished joins available for the next shutdown. Treat any non-clean report as potentially
@@ -1047,6 +1067,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// panics at step 3, with the steps before it already done and no report returned.
     pub async fn shutdown(&self) -> ShutdownReport<WalletWorker> {
         self.cancel_pending_asset_lock_waits();
+        self.persister_reads.close();
 
         // Stop serving SPV quorum keys before SPV stops, whether or not the
         // stop is clean: a stopping client must not answer proof lookups.
@@ -1091,7 +1112,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         // run a full pass — and fire persister / completion callbacks —
         // after `destroy` returned and the host freed those contexts.
         #[cfg(feature = "shielded")]
-        let (pa_drained, id_drained, dp_drained, dpns_drained, po_drained, sh_drained) = tokio::join!(
+        let (pa_drained, id_drained, dp_drained, dpns_drained, po_drained, sh_drained, reads_left) = tokio::join!(
             self.platform_address_sync_manager
                 .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET),
             self.identity_sync_manager
@@ -1104,9 +1125,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET),
             self.shielded_sync_manager
                 .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET),
+            self.persister_reads.drain_within(COORDINATOR_DRAIN_BUDGET),
         );
         #[cfg(not(feature = "shielded"))]
-        let (pa_drained, id_drained, dp_drained, dpns_drained, po_drained) = tokio::join!(
+        let (pa_drained, id_drained, dp_drained, dpns_drained, po_drained, reads_left) = tokio::join!(
             self.platform_address_sync_manager
                 .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET),
             self.identity_sync_manager
@@ -1117,6 +1139,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET),
             self.pending_operations_manager
                 .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET),
+            self.persister_reads.drain_within(COORDINATOR_DRAIN_BUDGET),
         );
 
         let mut report = self.registry.shutdown().await;
@@ -1147,6 +1170,19 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         }
 
         report.per_worker.insert(WalletWorker::Spv, spv_status);
+        let reads_status = if reads_left == 0 {
+            WorkerStatus::Ok
+        } else {
+            tracing::warn!(
+                reads_left,
+                "wallet snapshot reads still running after the shutdown drain budget; they may \
+                 still call the host's store, so keep it open until they return"
+            );
+            WorkerStatus::Timeout
+        };
+        report
+            .per_worker
+            .insert(WalletWorker::PersisterReads, reads_status);
 
         #[cfg(feature = "shielded")]
         {

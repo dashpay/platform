@@ -35,7 +35,7 @@ use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 
 use super::accessors::is_watch_only_contact;
-use super::{run_blocking_load, PlatformWalletManager};
+use super::{run_blocking_load, run_counted_load, PlatformWalletManager};
 
 const RESEND_TRANSPORT_READY_WAIT: Duration = Duration::from_secs(90);
 
@@ -63,10 +63,16 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// [`WalletCreation`](PlatformWalletError::WalletCreation).
     ///
     /// Persister errors surface after one attempt so the caller controls retry
-    /// policy. The synchronous read runs on the blocking pool.
+    /// policy. The wallet snapshot reads run on the blocking pool, counted for
+    /// [`shutdown`](Self::shutdown): once shutdown has begun, a load fails with
+    /// [`PersisterLoad`](PlatformWalletError::PersisterLoad) at its next snapshot read and
+    /// registers nothing. A load past its last snapshot read goes on, and its other store calls
+    /// (the tracked masternodes, inline, and the history-accounting backfill) are not counted.
     ///
-    /// Any `Err` rolls back partial inserts and leaves the manager usable: fix the store and call
-    /// again, or reconstruct. Reconstructing over the same path needs every strong persister
+    /// Any `Err` rolls back partial wallet inserts; tracked masternodes the load already read
+    /// stay. Before shutdown it leaves the manager usable: fix the store and call again, or
+    /// reconstruct. Once shutdown has begun the manager refuses every later load, so only
+    /// reconstructing helps. Reconstructing over the same path needs every strong persister
     /// reference released first. Dropping the manager releases its own references; wallet handles,
     /// workers and in-flight operations can retain others. [`shutdown`](Self::shutdown) takes
     /// `&self`, so it cannot release the manager's own `Arc<P>`.
@@ -74,13 +80,14 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// [`WalletManager`]: key_wallet_manager::WalletManager
     pub async fn load_from_persistor(&self) -> Result<(), PlatformWalletError> {
         let persister = Arc::clone(&self.persister);
-        let start_state = match run_blocking_load(move || persister.load()).await {
-            Ok(state) => state,
-            Err(e) => {
-                tracing::debug!(error = ?e, "persister load failed during rehydration");
-                return Err(PlatformWalletError::from_load_failure(e));
-            }
-        };
+        let start_state =
+            match run_counted_load(&self.persister_reads, move || persister.load()).await {
+                Ok(state) => state,
+                Err(e) => {
+                    tracing::debug!(error = ?e, "persister load failed during rehydration");
+                    return Err(PlatformWalletError::from_load_failure(e));
+                }
+            };
         let ClientStartState {
             mut platform_addresses,
             wallets,
@@ -291,13 +298,16 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 }
                 if !reread && durable_cursors.contains_key(&wallet_id) {
                     let persister = Arc::clone(&self.persister);
-                    let current = match run_blocking_load(move || persister.load()).await {
-                        Ok(mut state) => state.wallets.remove(&expected_wallet_id),
-                        Err(e) => {
-                            load_error = Some(PlatformWalletError::from_load_failure(e));
-                            break 'load;
-                        }
-                    };
+                    let current =
+                        match run_counted_load(&self.persister_reads, move || persister.load())
+                            .await
+                        {
+                            Ok(mut state) => state.wallets.remove(&expected_wallet_id),
+                            Err(e) => {
+                                load_error = Some(PlatformWalletError::from_load_failure(e));
+                                break 'load;
+                            }
+                        };
                     match current {
                         Some(state) => {
                             pending.push_front((expected_wallet_id, state, true));
