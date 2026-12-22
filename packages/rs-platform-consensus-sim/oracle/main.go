@@ -16,6 +16,7 @@ import (
 	"github.com/google/orderedcode"
 
 	abci "github.com/dashpay/tenderdash/abci/types"
+	"github.com/dashpay/tenderdash/internal/consensus"
 	"github.com/dashpay/tenderdash/internal/consensus/versioned/selectproposer"
 	sm "github.com/dashpay/tenderdash/internal/state"
 	"github.com/dashpay/tenderdash/internal/store"
@@ -217,6 +218,10 @@ func (d *dumper) dump(from, to int64, out string) {
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "judge" {
 		judge()
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "steps" {
+		must(consensus.RunSteps(os.Stdin, os.Stdout))
 		return
 	}
 	home := flag.String("home", "", "tenderdash home (a copy: LevelDB writes on open)")

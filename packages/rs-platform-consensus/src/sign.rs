@@ -1,35 +1,124 @@
 //! The hashes validators and quorums sign: DIP-7 sign hashes over Tenderdash's canonical messages.
 
 use crate::proto::types::{
-    CanonicalBlockId, CanonicalPartSetHeader, CanonicalVoteExtension, SignedMsgType, VoteExtension,
-    VoteExtensionType,
+    CanonicalBlockId, CanonicalPartSetHeader, CanonicalProposal, CanonicalProposerHeartbeat,
+    CanonicalRoundSkip, CanonicalVoteExtension, SignedMsgType, VoteExtension, VoteExtensionType,
 };
 use prost::Message;
 
 use crate::block::{BlockId, Commit};
 use crate::crypto::sha256;
-use crate::ConsensusError;
+use crate::{ConsensusError, Proposal, ProposerHeartbeat};
 
 /// The most vote extensions Tenderdash verifies in one vote or commit.
 pub const MAX_VOTE_EXTENSIONS: usize = 32;
 
 const VOTE_DOMAIN: &str = "dpbvote";
+const PROPOSAL_DOMAIN: &str = "dpproposal";
+const ROUND_SKIP_DOMAIN: &str = "dpskip";
+const HEARTBEAT_DOMAIN: &str = "dphb";
 const VOTE_EXTENSION_DOMAIN: &str = "dpevote";
 
 /// The hash a quorum signs to commit a block.
 pub fn commit_sign_hash(chain_id: &str, quorum_type: u8, commit: &Commit) -> [u8; 32] {
-    let sign_bytes = vote_sign_bytes(
+    vote_sign_hash(
         chain_id,
+        quorum_type,
+        &commit.quorum_hash,
         SignedMsgType::Precommit,
         commit.height,
         commit.round,
         &commit.block_id,
-    );
+    )
+}
+
+/// The hash a validator signs for a vote.
+pub(crate) fn vote_sign_hash(
+    chain_id: &str,
+    quorum_type: u8,
+    quorum_hash: &[u8; 32],
+    vote_type: SignedMsgType,
+    height: i64,
+    round: i32,
+    block_id: &BlockId,
+) -> [u8; 32] {
+    let sign_bytes = vote_sign_bytes(chain_id, vote_type, height, round, block_id);
     sign_hash(
         quorum_type,
-        &commit.quorum_hash,
-        &request_id(VOTE_DOMAIN, commit.height, commit.round),
+        quorum_hash,
+        &request_id(VOTE_DOMAIN, height, round),
         &sha256(&sign_bytes),
+    )
+}
+
+/// The hash a proposer signs for its proposal.
+pub fn proposal_sign_hash(
+    chain_id: &str,
+    quorum_type: u8,
+    quorum_hash: &[u8; 32],
+    proposal: &Proposal,
+) -> [u8; 32] {
+    let canonical = CanonicalProposal {
+        r#type: SignedMsgType::Proposal.into(),
+        height: proposal.height,
+        round: proposal.round.into(),
+        pol_round: proposal.pol_round.into(),
+        block_id: (!proposal.block_id.is_nil()).then(|| canonical_block_id(&proposal.block_id)),
+        timestamp: Some(proposal.timestamp.into()),
+        chain_id: chain_id.to_string(),
+    };
+    sign_hash(
+        quorum_type,
+        quorum_hash,
+        &request_id(PROPOSAL_DOMAIN, proposal.height, proposal.round),
+        &sha256(&canonical.encode_length_delimited_to_vec()),
+    )
+}
+
+/// The hash validators sign to give up on a round whose proposer is silent.
+pub fn round_skip_sign_hash(
+    chain_id: &str,
+    quorum_type: u8,
+    quorum_hash: &[u8; 32],
+    height: i64,
+    round: i32,
+) -> [u8; 32] {
+    let canonical = CanonicalRoundSkip {
+        r#type: SignedMsgType::RoundSkip.into(),
+        height,
+        round: round.into(),
+        chain_id: chain_id.to_string(),
+    };
+    sign_hash(
+        quorum_type,
+        quorum_hash,
+        &request_id(ROUND_SKIP_DOMAIN, height, round),
+        &sha256(&canonical.encode_length_delimited_to_vec()),
+    )
+}
+
+/// The hash a proposer signs to show that it is alive.
+pub fn heartbeat_sign_hash(
+    chain_id: &str,
+    quorum_type: u8,
+    quorum_hash: &[u8; 32],
+    heartbeat: &ProposerHeartbeat,
+) -> [u8; 32] {
+    let canonical = CanonicalProposerHeartbeat {
+        r#type: SignedMsgType::ProposerHeartbeat.into(),
+        height: heartbeat.height,
+        round: heartbeat.round.into(),
+        sequence: heartbeat.sequence,
+        timestamp: Some(heartbeat.timestamp.into()),
+        chain_id: chain_id.to_string(),
+    };
+    let mut request = request_bytes(HEARTBEAT_DOMAIN, heartbeat.height, heartbeat.round);
+    request.extend_from_slice(&heartbeat.sequence.to_le_bytes());
+    sign_hash(
+        quorum_type,
+        quorum_hash,
+        &sha256(&request),
+        &sha256(&canonical.encode_length_delimited_to_vec()),
     )
 }
 
@@ -103,15 +192,8 @@ fn vote_sign_bytes(
     let (block_hash, state_id) = if block_id.is_nil() {
         (sha256(&[]), sha256(&[]).to_vec())
     } else {
-        let canonical = CanonicalBlockId {
-            hash: block_id.hash.clone(),
-            part_set_header: Some(CanonicalPartSetHeader {
-                total: block_id.part_set_header.total,
-                hash: block_id.part_set_header.hash.clone(),
-            }),
-        };
         (
-            sha256(&canonical.encode_length_delimited_to_vec()),
+            sha256(&canonical_block_id(block_id).encode_length_delimited_to_vec()),
             block_id.state_id.clone(),
         )
     };
@@ -125,11 +207,25 @@ fn vote_sign_bytes(
     bytes
 }
 
+fn canonical_block_id(block_id: &BlockId) -> CanonicalBlockId {
+    CanonicalBlockId {
+        hash: block_id.hash.clone(),
+        part_set_header: Some(CanonicalPartSetHeader {
+            total: block_id.part_set_header.total,
+            hash: block_id.part_set_header.hash.clone(),
+        }),
+    }
+}
+
 fn request_id(domain: &str, height: i64, round: i32) -> [u8; 32] {
+    sha256(&request_bytes(domain, height, round))
+}
+
+fn request_bytes(domain: &str, height: i64, round: i32) -> Vec<u8> {
     let mut bytes = domain.as_bytes().to_vec();
     bytes.extend_from_slice(&height.to_le_bytes());
     bytes.extend_from_slice(&round.to_le_bytes());
-    sha256(&bytes)
+    bytes
 }
 
 /// DIP-7's sign hash. Tenderdash holds every input in the order Dash Core prints it, the reverse

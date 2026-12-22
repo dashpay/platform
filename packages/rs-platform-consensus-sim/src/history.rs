@@ -3,8 +3,8 @@
 use platform_consensus::proto::abci::ResponseProcessProposal;
 use platform_consensus::proto::types as pb;
 use platform_consensus::{
-    commit_sign_hash, digest, vote_extension_sign_hash, Block, BlockId, ChainState, Commit,
-    ConsensusError, ConsensusParams, ValidatorSet,
+    commit_sign_hash, digest, vote_extension_sign_hash, Block, BlockId, Bls, ChainState, Commit,
+    ConsensusError, ConsensusParams, ValidatorSet, VerifiedBlock,
 };
 use prost::Message;
 use prost_types::Timestamp;
@@ -28,8 +28,10 @@ pub enum Difference {
 pub fn genesis(first: &Record) -> Result<ChainState, Difference> {
     let block = pb::Block::decode(first.block.as_slice())?;
     let header = block.header.unwrap_or_default();
-    let validators =
-        ValidatorSet::from_proto(&pb::ValidatorSet::decode(first.validator_set.as_slice())?)?;
+    let validators = ValidatorSet::from_proto(
+        &Bls,
+        &pb::ValidatorSet::decode(first.validator_set.as_slice())?,
+    )?;
     let params =
         ConsensusParams::from_proto(&pb::ConsensusParams::decode(first.params.as_slice())?)?;
     Ok(ChainState {
@@ -47,34 +49,37 @@ pub fn genesis(first: &Record) -> Result<ChainState, Difference> {
         validators,
         params,
         last_app_hash: Vec::new(),
+        last_results_hash: Vec::new(),
         previous: None,
     })
 }
 
-/// The state before the first height of a later file, as far as its first record tells: the
-/// previous quorum is taken to be the same one, and the previous proposer is not known.
+/// The state after the first height of a later file, whose block is taken as committed: only from
+/// there on are the previous quorum, block time and proposer known.
 pub fn resume(first: &Record) -> Result<ChainState, Difference> {
     let mut state = genesis(first)?;
-    let block = Block::decode(&first.block)?;
+    let verified = VerifiedBlock {
+        block: Block::decode(&first.block)?,
+        commit: Commit::decode(&first.commit)?,
+    };
     state.initial_height = 1;
-    state.last_height = block.height() - 1;
-    state.last_block_id = block.last_commit.block_id;
-    state.last_block_time.seconds -= 1;
-    Ok(state)
+    state.last_height = verified.block.height() - 1;
+    let response = ResponseProcessProposal::decode(first.response.as_slice())?;
+    Ok(state.apply(&Bls, &verified, &response)?)
 }
 
 /// Verifies one height and applies it, without comparing digests.
 pub fn follow(state: &ChainState, record: &Record) -> Result<ChainState, Difference> {
     let response = ResponseProcessProposal::decode(record.response.as_slice())?;
-    let verified = state.verify(&record.block, &record.commit)?;
-    Ok(state.apply(&verified, &response)?)
+    let verified = state.verify(&Bls, &record.block, &record.commit)?;
+    Ok(state.apply(&Bls, &verified, &response)?)
 }
 
 /// Verifies one height and applies it, or says how the engine differs from Tenderdash.
 pub fn advance(state: &ChainState, record: &Record) -> Result<ChainState, Difference> {
     let response = ResponseProcessProposal::decode(record.response.as_slice())?;
-    let verified = state.verify(&record.block, &record.commit)?;
-    let next = state.apply(&verified, &response)?;
+    let verified = state.verify(&Bls, &record.block, &record.commit)?;
+    let next = state.apply(&Bls, &verified, &response)?;
     compare(
         state,
         &next,

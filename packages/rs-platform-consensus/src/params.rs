@@ -3,7 +3,7 @@ use prost::Message;
 use prost_types::Duration;
 
 use crate::crypto::sha256;
-use crate::ConsensusError;
+use crate::{ConsensusError, Time, MILLISECOND, SECOND};
 
 const MAX_BLOCK_SIZE: i64 = 104_857_600;
 const PUB_KEY_TYPES: [&str; 3] = ["bls12381", "ed25519", "secp256k1"];
@@ -208,6 +208,38 @@ impl ConsensusParams {
         }
     }
 
+    /// How long to wait for the proposal of a round.
+    pub fn propose_timeout(&self, round: i32) -> i64 {
+        or_default(self.propose, 3 * SECOND).wrapping_add(
+            or_default(self.propose_delta, 500 * MILLISECOND).wrapping_mul(round.into()),
+        )
+    }
+
+    /// How long to wait for more votes in a round.
+    pub fn vote_timeout(&self, round: i32) -> i64 {
+        or_default(self.vote, SECOND)
+            .wrapping_add(or_default(self.vote_delta, 500 * MILLISECOND).wrapping_mul(round.into()))
+    }
+
+    /// How long the proposer of a round may stay silent: one heartbeat longer with each round.
+    pub fn silence_timeout(&self, round: i32) -> i64 {
+        let (heartbeat, silence) = self.proposer_liveness_timeouts();
+        if round <= 0 || heartbeat <= 0 {
+            return silence;
+        }
+        silence.saturating_add(heartbeat.saturating_mul(round.into()))
+    }
+
+    /// Whether a proposal with this timestamp may arrive at this time. The time it may take
+    /// doubles every ten rounds.
+    pub fn is_timely(&self, timestamp: Time, received: Time, round: i32) -> bool {
+        let precision = or_default(self.precision, 505 * MILLISECOND);
+        let delay = or_default(self.message_delay, 12 * SECOND);
+        let doublings = (round.max(0) as u32 / 10).min(delay.leading_zeros().saturating_sub(1));
+        received >= timestamp.plus(-precision)
+            && received <= timestamp.plus(delay << doublings).plus(precision)
+    }
+
     fn validate(&self) -> Result<(), ConsensusError> {
         let (heartbeat, silence) = self.proposer_liveness_timeouts();
         let checks = [
@@ -252,6 +284,14 @@ impl ConsensusParams {
                 "invalid consensus parameter {name}"
             ))),
         }
+    }
+}
+
+fn or_default(nanos: i64, default: i64) -> i64 {
+    if nanos == 0 {
+        default
+    } else {
+        nanos
     }
 }
 

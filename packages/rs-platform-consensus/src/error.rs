@@ -31,6 +31,9 @@ pub enum ConsensusError {
     /// A threshold signature does not verify against the quorum's key.
     #[error("invalid {0} signature")]
     Signature(&'static str),
+    /// A message does not fit the state of its height and round.
+    #[error("refused {0}: {1}")]
+    Refused(&'static str, &'static str),
     /// The application does not accept the block.
     #[error("the application does not accept the block")]
     Rejected,

@@ -65,7 +65,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let before = match state.take() {
                 Some(state) => state,
                 None if arguments.file == 0 => history::genesis(&record)?,
-                None => history::resume(&record)?,
+                None => {
+                    state = Some(history::resume(&record)?);
+                    continue;
+                }
             };
             let height = before.last_height + 1;
             if before.last_height > 0 && (height as u64).is_multiple_of(arguments.every) {

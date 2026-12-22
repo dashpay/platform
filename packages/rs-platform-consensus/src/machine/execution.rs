@@ -1,0 +1,629 @@
+//! What the application is asked, and what its answers must be.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use prost::Message as _;
+
+use super::{halt, Act, Decided, Env, Halt, Machine, Stop, Uncommitted};
+use crate::block::{check_core_chain_lock, BLOCK_PROTOCOL};
+use crate::chain::check_response;
+use crate::crypto::sha256;
+use crate::evidence::evidence_list;
+use crate::proto::abci::response_process_proposal::ProposalStatus;
+use crate::proto::abci::response_verify_vote_extension::VerifyStatus;
+use crate::proto::abci::tx_record::TxAction;
+use crate::proto::abci::{
+    CommitInfo, ExtendVoteExtension, Misbehavior, MisbehaviorType, RequestExtendVote,
+    RequestFinalizeBlock, RequestPrepareProposal, RequestProcessProposal,
+    RequestVerifyVoteExtension, ResponsePrepareProposal, ResponseProcessProposal,
+    Validator as AbciValidator,
+};
+use crate::proto::types as pb;
+use crate::proto::types::VoteExtensionType;
+use crate::proto::version::Consensus;
+use crate::{digest, Block, BlockId, ChainState, Changes, Commit, ConsensusError, PartSet, Time};
+
+const REJECTED: ConsensusError =
+    ConsensusError::Refused("vote extensions", "the application rejects them");
+const REJECTED_COMMIT: ConsensusError =
+    ConsensusError::Refused("commit", "the application rejects its extensions");
+
+/// What the bytes around a block's transactions may take: the block's own framing, its header
+/// and its core chain lock.
+const BLOCK_OVERHEAD: i64 = 11 + 726 + 132;
+
+/// What the application's earlier answers of a height say about later messages.
+#[derive(Debug, Default)]
+pub(super) struct Execution {
+    /// The blocks of the height that passed the checks which need no application.
+    validated: BTreeSet<[u8; 32]>,
+    /// The height of the expectations.
+    height: i64,
+    /// The extensions the application wants in the commit of a block it ran in a round, learned
+    /// after it rejected others.
+    expectations: BTreeMap<(i32, BlockId), Expectation>,
+}
+
+#[derive(Debug)]
+struct Expectation {
+    extensions: Vec<pb::VoteExtension>,
+    /// Whether the application rejects even these.
+    rejected: bool,
+}
+
+impl Expectation {
+    fn matches(&self, commit: &Commit) -> bool {
+        let extensions = &commit.threshold_vote_extensions;
+        extensions.len() == self.extensions.len()
+            && extensions.iter().zip(&self.extensions).all(|(a, b)| {
+                a.r#type == b.r#type
+                    && a.extension == b.extension
+                    && a.sign_request_id.as_deref().unwrap_or_default()
+                        == b.sign_request_id.as_deref().unwrap_or_default()
+            })
+    }
+}
+
+impl Machine {
+    /// Whether the application ran the round's block in `round`, and accepted it.
+    pub(super) fn is_processed(&self, round: i32) -> bool {
+        let (Some(block), Some(uncommitted)) =
+            (&self.state.proposal_block, &self.state.uncommitted)
+        else {
+            return false;
+        };
+        uncommitted.processed
+            && uncommitted.height == block.height()
+            && uncommitted.round == round
+            && uncommitted.outcome.app_hash == block.header.app_hash
+            && uncommitted.outcome.results_hash.as_slice() == block.header.results_hash
+            && self.state.processed_block_id == block.id
+    }
+
+    /// Has the application run the round's block in `round`, unless that is the last thing it did.
+    pub(super) fn ensure_processed(&mut self, env: &mut dyn Env, round: i32) -> Act {
+        let Some(block) = self.state.proposal_block.clone() else {
+            return Err(Stop::Broken(ConsensusError::Refused(
+                "proposal",
+                "its block is not here",
+            )));
+        };
+        if self.is_processed(round) {
+            return Ok(());
+        }
+        match self.process(env, &block, round) {
+            Ok(uncommitted) => {
+                self.state.uncommitted = Some(uncommitted);
+                self.state.processed_block_id = block.id.clone();
+                Ok(())
+            }
+            Err(stop) => {
+                self.state.uncommitted = None;
+                self.state.processed_block_id = BlockId::default();
+                Err(stop)
+            }
+        }
+    }
+
+    /// Goes back to this round's proposal after a commit made the application run its block in
+    /// another round.
+    pub(super) fn ensure_own_round(&mut self, env: &mut dyn Env) -> Act {
+        let state = &self.state;
+        let (Some(uncommitted), Some(proposal), Some(block)) =
+            (&state.uncommitted, &state.proposal, &state.proposal_block)
+        else {
+            return Ok(());
+        };
+        if uncommitted.round == state.round
+            || !self.is_processed(uncommitted.round)
+            || block.id != proposal.block_id
+        {
+            return Ok(());
+        }
+        self.ensure_processed(env, state.round)
+    }
+
+    fn process(&mut self, env: &mut dyn Env, block: &Block, round: i32) -> Act<Uncommitted> {
+        self.validate_block(env, block)?;
+        let header = &block.header;
+        let response = env.process_proposal(RequestProcessProposal {
+            txs: block.transactions.clone(),
+            proposed_last_commit: Some(self.last_commit_info(block.height(), &block.last_commit)),
+            misbehavior: misbehavior(&block.evidence),
+            hash: block.id.hash.clone(),
+            height: header.height,
+            round,
+            time: header.time,
+            next_validators_hash: header.next_validators_hash.clone(),
+            core_chain_locked_height: header.core_chain_locked_height,
+            core_chain_lock_update: block.core_chain_lock.clone(),
+            proposer_pro_tx_hash: header.proposer_pro_tx_hash.clone(),
+            proposed_app_version: header.proposed_app_version,
+            version: header.version,
+            quorum_hash: self.chain.validators.quorum_hash.to_vec(),
+        })?;
+        if response.status == i32::from(ProposalStatus::Unknown) {
+            return Err(Stop::Broken(ConsensusError::Application(
+                "no verdict on a proposal".to_string(),
+            )));
+        }
+        if response.status != i32::from(ProposalStatus::Accept) {
+            return Err(ConsensusError::Rejected.into());
+        }
+        check_response(&response.app_hash, response.tx_results.len(), block)
+            .map_err(Stop::Broken)?;
+        let outcome = self
+            .chain
+            .outcome(self.bls.as_ref(), Changes::from(&response))
+            .map_err(Stop::Broken)?;
+        self.chain.validate_outcome(block, &outcome)?;
+        Ok(Uncommitted {
+            height: block.height(),
+            round,
+            processed: true,
+            outcome,
+            response,
+        })
+    }
+
+    /// Checks everything about a block that needs no application.
+    fn validate_block(&mut self, env: &mut dyn Env, block: &Block) -> Act {
+        let key = validation_key(block);
+        if self.execution.validated.contains(&key) {
+            return Ok(());
+        }
+        self.chain.validate_block(self.bls.as_ref(), block)?;
+        if !env.check_evidence(&block.evidence)? {
+            return Err(ConsensusError::Refused("block", "its evidence is not good").into());
+        }
+        self.execution.validated.insert(key);
+        Ok(())
+    }
+
+    /// Checks the round's block against what the application answered last.
+    pub(super) fn validate_processed(&mut self, env: &mut dyn Env) -> Act {
+        let missing = || ConsensusError::Refused("block", "the application did not run it");
+        let block = self.state.proposal_block.clone().ok_or_else(missing)?;
+        self.validate_block(env, &block)?;
+        let uncommitted = self.state.uncommitted.as_ref().ok_or_else(missing)?;
+        Ok(self.chain.validate_outcome(&block, &uncommitted.outcome)?)
+    }
+
+    /// Refuses a commit that is known to be bad before the application runs its block again.
+    pub(super) fn refuse_unprocessed_commit(&self, commit: &Commit) -> Act {
+        if self.is_processed(commit.round) {
+            return Ok(());
+        }
+        match self.expectation(commit) {
+            Some(expectation) if expectation.rejected || !expectation.matches(commit) => {
+                Err(REJECTED_COMMIT.into())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn expectation(&self, commit: &Commit) -> Option<&Expectation> {
+        if self.execution.height != commit.height {
+            return None;
+        }
+        self.execution
+            .expectations
+            .get(&(commit.round, commit.block_id.clone()))
+    }
+
+    /// Asks the application whether the extensions of a commit are good.
+    pub(super) fn verify_commit_extensions(&mut self, env: &mut dyn Env, commit: &Commit) -> Act {
+        if self
+            .expectation(commit)
+            .is_some_and(|expectation| expectation.rejected && expectation.matches(commit))
+        {
+            return Err(REJECTED_COMMIT.into());
+        }
+        let verified = self.verify_extensions(
+            env,
+            &commit.block_id,
+            commit.height,
+            commit.round,
+            None,
+            &commit.threshold_vote_extensions,
+        );
+        let Err(Stop::Refused(_)) = verified else {
+            return verified;
+        };
+        if self.expectation(commit).is_none() {
+            if !self.is_processed(commit.round) {
+                return Err(REJECTED_COMMIT.into());
+            }
+            let extensions =
+                self.extend_vote(env, &commit.block_id, commit.height, commit.round)?;
+            if self.execution.height != commit.height {
+                self.execution.height = commit.height;
+                self.execution.expectations.clear();
+            }
+            let expectation = Expectation {
+                extensions,
+                rejected: false,
+            };
+            self.execution
+                .expectations
+                .insert((commit.round, commit.block_id.clone()), expectation);
+        }
+        if let Some(expectation) = self
+            .execution
+            .expectations
+            .get_mut(&(commit.round, commit.block_id.clone()))
+        {
+            expectation.rejected |= expectation.matches(commit);
+        }
+        Err(REJECTED_COMMIT.into())
+    }
+
+    /// Asks the application whether the extensions of a vote or commit are good.
+    pub(super) fn verify_extensions(
+        &mut self,
+        env: &mut dyn Env,
+        block_id: &BlockId,
+        height: i64,
+        round: i32,
+        validator: Option<&[u8; 32]>,
+        extensions: &[pb::VoteExtension],
+    ) -> Act {
+        let response = env.verify_vote_extension(RequestVerifyVoteExtension {
+            hash: block_id.hash.clone(),
+            validator_pro_tx_hash: validator.map(|hash| hash.to_vec()).unwrap_or_default(),
+            height,
+            round,
+            vote_extensions: extensions
+                .iter()
+                .map(|extension| ExtendVoteExtension {
+                    r#type: extension.r#type,
+                    extension: extension.extension.clone(),
+                    sign_request_id: extension
+                        .sign_request_id
+                        .clone()
+                        .filter(|id| !id.is_empty()),
+                })
+                .collect(),
+        })?;
+        if response.status == i32::from(VerifyStatus::Accept) {
+            Ok(())
+        } else {
+            Err(REJECTED.into())
+        }
+    }
+
+    /// Asks the application for the extensions of this validator's precommit.
+    pub(super) fn extend_vote(
+        &mut self,
+        env: &mut dyn Env,
+        block_id: &BlockId,
+        height: i64,
+        round: i32,
+    ) -> Result<Vec<pb::VoteExtension>, Halt> {
+        let response = env.extend_vote(RequestExtendVote {
+            hash: block_id.hash.clone(),
+            height,
+            round,
+        })?;
+        response
+            .vote_extensions
+            .into_iter()
+            .map(|extension| {
+                match VoteExtensionType::try_from(extension.r#type) {
+                    Ok(VoteExtensionType::Default) | Err(_) => {
+                        return Err(halt("the application made an unknown vote extension"))
+                    }
+                    Ok(_) => {}
+                }
+                Ok(pb::VoteExtension {
+                    r#type: extension.r#type,
+                    extension: extension.extension,
+                    signature: Vec::new(),
+                    sign_request_id: extension.sign_request_id,
+                })
+            })
+            .collect()
+    }
+
+    /// Has the application fill a new block for this round.
+    pub(super) fn create_block(
+        &mut self,
+        env: &mut dyn Env,
+        proposer: [u8; 32],
+        round: i32,
+    ) -> Result<(Arc<Block>, Arc<PartSet>), Halt> {
+        let height = self.state.height;
+        let chain = self.chain.clone();
+        let last_commit = if height == chain.initial_height {
+            Commit::empty()
+        } else {
+            let commit = self.state.last_commit.as_deref();
+            commit
+                .cloned()
+                .ok_or_else(|| halt("the last block has no commit"))?
+        };
+        let time = if height == chain.initial_height {
+            chain.last_block_time.into()
+        } else {
+            env.now()?
+        };
+        let (evidence, evidence_size) = env.pending_evidence(chain.params.evidence_max_bytes)?;
+        let commit_size = last_commit.to_proto().encoded_len() as i64;
+        let max_bytes = chain.params.block_max_bytes - BLOCK_OVERHEAD - commit_size - evidence_size;
+        if max_bytes < 0 {
+            return Err(halt("the block size leaves no room for transactions"));
+        }
+        let offered = env.transactions(max_bytes, chain.params.block_max_gas)?;
+
+        let mut block = self.draft_block(proposer, time, last_commit, evidence);
+        let Some(header) = &mut block.header else {
+            return Err(halt("a block without a header"));
+        };
+        let mut response = env.prepare_proposal(RequestPrepareProposal {
+            max_tx_bytes: max_bytes,
+            txs: offered.clone(),
+            local_last_commit: block
+                .last_commit
+                .as_ref()
+                .map(|commit| commit_info(chain.initial_height, height, commit)),
+            misbehavior: block
+                .evidence
+                .as_ref()
+                .map(|list| misbehavior(&duplicate_votes(list)))
+                .unwrap_or_default(),
+            height,
+            time: header.time,
+            next_validators_hash: header.next_validators_hash.clone(),
+            round,
+            core_chain_locked_height: chain.last_core_chain_locked_height,
+            proposer_pro_tx_hash: header.proposer_pro_tx_hash.clone(),
+            proposed_app_version: header.proposed_app_version,
+            version: header.version,
+            quorum_hash: chain.validators.quorum_hash.to_vec(),
+        })?;
+        let (transactions, removed) = select_transactions(&response, &offered, max_bytes)
+            .map_err(|reason| halt(&format!("the application's proposal: {reason}")))?;
+        for transaction in &removed {
+            env.remove_transaction(transaction)?;
+        }
+
+        let broken = |error: ConsensusError| Halt(format!("the application's proposal: {error}"));
+        let changes = Changes {
+            app_hash: &response.app_hash,
+            tx_results: &response.tx_results,
+            params: response.consensus_param_updates.as_ref(),
+            validators: response.validator_set_update.as_ref(),
+        };
+        let outcome = chain.outcome(self.bls.as_ref(), changes).map_err(broken)?;
+        if let Some(lock) = &response.core_chain_lock_update {
+            check_core_chain_lock(lock).map_err(broken)?;
+        }
+        let core_chain_lock = response
+            .core_chain_lock_update
+            .take()
+            .filter(|lock| lock.core_block_height > chain.last_core_chain_locked_height);
+
+        header.version = Some(Consensus {
+            block: BLOCK_PROTOCOL,
+            app: response.app_version,
+        });
+        header.data_hash = digest::data_hash(&transactions).to_vec();
+        header.app_hash.clone_from(&outcome.app_hash);
+        header.results_hash = outcome.results_hash.to_vec();
+        header.next_validators_hash = outcome.validators.hash().to_vec();
+        header.next_consensus_hash = outcome.params.hash().to_vec();
+        header.core_chain_locked_height = core_chain_lock
+            .as_ref()
+            .map_or(chain.last_core_chain_locked_height, |lock| {
+                lock.core_block_height
+            });
+        block.data = Some(pb::Data { txs: transactions });
+        block.core_chain_lock = core_chain_lock;
+
+        let parts = PartSet::from_bytes(&block.encode_to_vec());
+        let block = Block::from_parts(&parts).map_err(broken)?;
+        self.state.uncommitted = Some(Uncommitted {
+            height,
+            round,
+            processed: false,
+            outcome,
+            response: ResponseProcessProposal {
+                status: ProposalStatus::Accept.into(),
+                app_hash: response.app_hash,
+                tx_results: response.tx_results,
+                consensus_param_updates: response.consensus_param_updates,
+                validator_set_update: response.validator_set_update,
+                ..Default::default()
+            },
+        });
+        self.state.processed_block_id = BlockId::default();
+        Ok((Arc::new(block), Arc::new(parts)))
+    }
+
+    /// A block with everything the application does not decide.
+    fn draft_block(
+        &self,
+        proposer: [u8; 32],
+        time: Time,
+        last_commit: Commit,
+        evidence: Vec<pb::DuplicateVoteEvidence>,
+    ) -> pb::Block {
+        let chain = &self.chain;
+        let encoded: Vec<_> = evidence.iter().map(prost::Message::encode_to_vec).collect();
+        let validators_hash = chain.validators.hash().to_vec();
+        let params_hash = chain.params.hash().to_vec();
+        pb::Block {
+            header: Some(pb::Header {
+                version: Some(Consensus {
+                    block: BLOCK_PROTOCOL,
+                    app: chain.params.app_version,
+                }),
+                chain_id: chain.chain_id.clone(),
+                height: self.state.height,
+                time: Some(time.into()),
+                last_block_id: Some(chain.last_block_id.to_proto()),
+                last_commit_hash: digest::commit_hash(&last_commit.threshold_block_signature)
+                    .to_vec(),
+                next_validators_hash: validators_hash.clone(),
+                validators_hash,
+                next_consensus_hash: params_hash.clone(),
+                consensus_hash: params_hash,
+                evidence_hash: digest::evidence_hash(&encoded).to_vec(),
+                proposer_pro_tx_hash: proposer.to_vec(),
+                proposed_app_version: self.config.proposed_app_version,
+                ..Default::default()
+            }),
+            data: None,
+            evidence: Some(evidence_list(&evidence)),
+            last_commit: Some(last_commit.to_proto()),
+            core_chain_lock: None,
+        }
+    }
+
+    fn last_commit_info(&self, height: i64, commit: &Commit) -> CommitInfo {
+        commit_info(self.chain.initial_height, height, &commit.to_proto())
+    }
+
+    /// Has the application commit the round's block, and gives the state from the next height.
+    pub(super) fn finalize(
+        &mut self,
+        env: &mut dyn Env,
+        block: &Block,
+        commit: &Commit,
+    ) -> Result<(Arc<ChainState>, bool), Halt> {
+        let uncommitted = self
+            .state
+            .uncommitted
+            .as_ref()
+            .ok_or_else(|| halt("a decided block the application did not run"))?;
+        env.end_height(block.height(), &uncommitted.response)?;
+        let response = env.finalize_block(RequestFinalizeBlock {
+            commit: Some(CommitInfo {
+                round: commit.round,
+                quorum_hash: commit.quorum_hash.to_vec(),
+                block_signature: commit.threshold_block_signature.clone(),
+                threshold_vote_extensions: commit.threshold_vote_extensions.clone(),
+            }),
+            misbehavior: misbehavior(&block.evidence),
+            hash: block.id.hash.clone(),
+            height: block.height(),
+            round: commit.round,
+            block: Some(block.to_proto()),
+            block_id: Some(commit.block_id.to_proto()),
+        })?;
+        let next = self
+            .chain
+            .next(block, commit.round, uncommitted.outcome.clone())
+            .map_err(|error| Halt(error.to_string()))?;
+        env.decided(Decided {
+            state: &next,
+            block,
+            response: &uncommitted.response,
+            retain_height: response.retain_height,
+        })?;
+        self.execution.validated.clear();
+        Ok((Arc::new(next), response.propose_next_block_immediately))
+    }
+}
+
+/// What a header's hash leaves out: the core chain locked height, the lock itself, and the
+/// commit's fields next to its signature.
+fn validation_key(block: &Block) -> [u8; 32] {
+    let block = pb::Block {
+        data: None,
+        evidence: None,
+        ..block.to_proto()
+    };
+    sha256(&block.encode_to_vec())
+}
+
+fn commit_info(initial_height: i64, height: i64, commit: &pb::Commit) -> CommitInfo {
+    if height == initial_height {
+        return CommitInfo::default();
+    }
+    CommitInfo {
+        round: commit.round,
+        quorum_hash: commit.quorum_hash.clone(),
+        block_signature: commit.threshold_block_signature.clone(),
+        threshold_vote_extensions: commit.threshold_vote_extensions.clone(),
+    }
+}
+
+fn duplicate_votes(list: &pb::EvidenceList) -> Vec<pb::DuplicateVoteEvidence> {
+    list.evidence
+        .iter()
+        .filter_map(|evidence| evidence.sum.clone())
+        .map(|pb::evidence::Sum::DuplicateVoteEvidence(evidence)| evidence)
+        .collect()
+}
+
+fn misbehavior(evidence: &[pb::DuplicateVoteEvidence]) -> Vec<Misbehavior> {
+    evidence
+        .iter()
+        .map(|evidence| {
+            let vote = evidence.vote_a.as_ref();
+            Misbehavior {
+                r#type: MisbehaviorType::DuplicateVote.into(),
+                validator: Some(AbciValidator {
+                    pro_tx_hash: vote
+                        .map(|vote| vote.validator_pro_tx_hash.clone())
+                        .unwrap_or_default(),
+                    power: evidence.validator_power,
+                }),
+                height: vote.map_or(0, |vote| vote.height),
+                time: evidence.timestamp,
+                total_voting_power: evidence.total_voting_power,
+            }
+        })
+        .collect()
+}
+
+type Transactions = Vec<Vec<u8>>;
+
+/// Checks what the application did with the offered transactions. Gives the block's
+/// transactions, and those to forget.
+fn select_transactions(
+    response: &ResponsePrepareProposal,
+    offered: &[Vec<u8>],
+    max_bytes: i64,
+) -> Result<(Transactions, Transactions), &'static str> {
+    if response.app_hash.len() != 32 {
+        return Err("the application hash is not 32 bytes");
+    }
+    if response.app_version == 0 {
+        return Err("no application version");
+    }
+    let offered: BTreeSet<&[u8]> = offered.iter().map(Vec::as_slice).collect();
+    let mut seen = BTreeSet::new();
+    let (mut included, mut removed) = (Vec::new(), Vec::new());
+    let mut size = 0;
+    for record in &response.tx_records {
+        let transaction = record.tx.as_slice();
+        if !seen.insert(transaction) {
+            return Err("the same transaction twice");
+        }
+        let known = offered.contains(transaction);
+        let action = TxAction::try_from(record.action).unwrap_or(TxAction::Unknown);
+        match action {
+            TxAction::Unknown => return Err("a transaction without an action"),
+            TxAction::Added if known => return Err("an offered transaction is called new"),
+            TxAction::Unmodified | TxAction::Removed | TxAction::Delayed if !known => {
+                return Err("a new transaction is called offered")
+            }
+            TxAction::Added | TxAction::Unmodified => {
+                size += transaction.len() as i64;
+                included.push(transaction.to_vec());
+            }
+            TxAction::Removed => removed.push(transaction.to_vec()),
+            TxAction::Delayed => {}
+        }
+    }
+    if size > max_bytes {
+        return Err("too many bytes of transactions");
+    }
+    if response.tx_results.len() != included.len() {
+        return Err("the number of transaction results differs");
+    }
+    Ok((included, removed))
+}

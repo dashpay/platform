@@ -40,7 +40,9 @@ pub fn proposer(
             };
             last + 1 - rounds_taken + round
         }
-        // Version 0 passes over the first member of a new quorum, and must go on doing so.
+        // Version 0 passes over the first member of a new quorum, and must go on doing so. It has
+        // no proposer in a new quorum of one.
+        Some(_) if by_height_only && members == 1 => return Err(ConsensusError::UnknownProposer),
         Some(_) if by_height_only => 1 + round,
         Some(_) => round,
     };

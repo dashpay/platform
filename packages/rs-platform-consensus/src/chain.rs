@@ -1,7 +1,10 @@
 use crate::proto::abci::response_process_proposal::ProposalStatus;
-use crate::proto::abci::ResponseProcessProposal;
+use crate::proto::abci::{ExecTxResult, ResponseProcessProposal, ValidatorSetUpdate};
+use crate::proto::types as pb;
 use prost_types::Timestamp;
 
+use crate::crypto::SignatureScheme;
+use crate::evidence::GO_ZERO_TIME;
 use crate::proposer::PreviousBlock;
 use crate::{
     digest, proposer, Block, BlockId, Commit, ConsensusError, ConsensusParams, ValidatorSet,
@@ -30,6 +33,8 @@ pub struct ChainState {
     pub params: ConsensusParams,
     /// The application hash of the last block, or of the genesis state.
     pub last_app_hash: Vec<u8>,
+    /// The hash of the last block's transaction results, or empty.
+    pub last_results_hash: Vec<u8>,
     /// What the choice of the next proposer needs from the last block.
     pub previous: Option<PreviousBlock>,
 }
@@ -43,44 +48,74 @@ pub struct VerifiedBlock {
     pub commit: Commit,
 }
 
+/// What the application says a proposal changes.
+#[derive(Debug, Clone, Copy)]
+pub struct Changes<'a> {
+    /// The hash of the application's state after the block.
+    pub app_hash: &'a [u8],
+    /// The result of each transaction.
+    pub tx_results: &'a [ExecTxResult],
+    /// New consensus parameters.
+    pub params: Option<&'a pb::ConsensusParams>,
+    /// New validators.
+    pub validators: Option<&'a ValidatorSetUpdate>,
+}
+
+impl<'a> From<&'a ResponseProcessProposal> for Changes<'a> {
+    fn from(response: &'a ResponseProcessProposal) -> Self {
+        Self {
+            app_hash: &response.app_hash,
+            tx_results: &response.tx_results,
+            params: response.consensus_param_updates.as_ref(),
+            validators: response.validator_set_update.as_ref(),
+        }
+    }
+}
+
+/// What a header must hold for a proposal's changes, and what holds from the next height.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outcome {
+    /// The hash of the application's state after the block.
+    pub app_hash: Vec<u8>,
+    /// The hash of the transactions' results.
+    pub results_hash: [u8; 32],
+    /// The next height's parameters.
+    pub params: ConsensusParams,
+    /// The next height's validators.
+    pub validators: ValidatorSet,
+}
+
 impl ChainState {
     /// Checks a block and the commit for it as a Tenderdash node that syncs blocks does.
     ///
     /// Evidence is checked for its form and size only.
-    pub fn verify(&self, block: &[u8], commit: &[u8]) -> Result<VerifiedBlock, ConsensusError> {
+    pub fn verify(
+        &self,
+        bls: &dyn SignatureScheme,
+        block: &[u8],
+        commit: &[u8],
+    ) -> Result<VerifiedBlock, ConsensusError> {
         let block = Block::decode(block)?;
         let commit = Commit::decode(commit)?;
         self.validators
-            .verify_commit(&self.chain_id, &block.id, block.height(), &commit)?;
-        self.validate_block(&block)?;
+            .verify_commit(bls, &self.chain_id, &block.id, block.height(), &commit)?;
+        self.validate_block(bls, &block)?;
         Ok(VerifiedBlock { block, commit })
     }
 
     /// Checks that a block continues the chain, without a commit for it.
-    pub fn validate_block(&self, block: &Block) -> Result<(), ConsensusError> {
+    pub fn validate_block(
+        &self,
+        bls: &dyn SignatureScheme,
+        block: &Block,
+    ) -> Result<(), ConsensusError> {
         let header = &block.header;
         let initial = header.height == self.initial_height;
         check(header.chain_id == self.chain_id, "chain ID")?;
-        let next_height = if self.last_height == 0 {
-            self.initial_height
-        } else {
-            self.last_height + 1
-        };
-        check(header.height == next_height, "height")?;
+        check(header.height == self.next_height(), "height")?;
         check(block.last_block_id == self.last_block_id, "last block ID")?;
 
-        match &block.core_chain_lock {
-            Some(lock) => check(
-                header.core_chain_locked_height == lock.core_block_height
-                    && lock.core_block_height > self.last_core_chain_locked_height,
-                "core chain locked height",
-            )?,
-            None => check(
-                header.core_chain_locked_height == self.last_core_chain_locked_height,
-                "core chain locked height",
-            )?,
-        }
-
+        self.validate_core_chain_lock(block)?;
         check(
             header.consensus_hash == self.params.hash(),
             "consensus hash",
@@ -96,6 +131,7 @@ impl ChainState {
             )?;
         } else {
             self.last_validators.verify_commit(
+                bls,
                 &self.chain_id,
                 &self.last_block_id,
                 header.height - 1,
@@ -110,7 +146,7 @@ impl ChainState {
             return Err(ConsensusError::UnknownProposer);
         }
 
-        let time = header.time.unwrap_or_default();
+        let time = header.time.unwrap_or(GO_ZERO_TIME);
         let (time, last) = (
             (time.seconds, time.nanos),
             (self.last_block_time.seconds, self.last_block_time.nanos),
@@ -127,61 +163,81 @@ impl ChainState {
         Ok(())
     }
 
-    /// Checks a verified block against what the application computed for it, and returns the
-    /// state the next block continues.
-    pub fn apply(
+    /// The height of the next block.
+    pub fn next_height(&self) -> i64 {
+        if self.last_height == 0 {
+            self.initial_height
+        } else {
+            self.last_height + 1
+        }
+    }
+
+    /// Checks that a block refers to the last core chain lock, or holds a newer one.
+    pub fn validate_core_chain_lock(&self, block: &Block) -> Result<(), ConsensusError> {
+        let height = block.header.core_chain_locked_height;
+        let valid = match &block.core_chain_lock {
+            Some(lock) => {
+                height == lock.core_block_height
+                    && lock.core_block_height > self.last_core_chain_locked_height
+            }
+            None => height == self.last_core_chain_locked_height,
+        };
+        check(valid, "core chain locked height")
+    }
+
+    /// Works out what an application's changes to this state amount to.
+    pub fn outcome(
         &self,
-        verified: &VerifiedBlock,
-        response: &ResponseProcessProposal,
-    ) -> Result<Self, ConsensusError> {
-        let VerifiedBlock { block, commit } = verified;
-        let header = &block.header;
-        if response.status() != ProposalStatus::Accept {
-            return Err(ConsensusError::Rejected);
-        }
-        if response.app_hash.len() != 32 {
-            return Err(ConsensusError::Application(
-                "the application hash is not 32 bytes".to_string(),
-            ));
-        }
-        if response.tx_results.len() != block.transactions.len() {
-            return Err(ConsensusError::Application(
-                "the number of transaction results differs".to_string(),
-            ));
-        }
-        let params = match &response.consensus_param_updates {
+        bls: &dyn SignatureScheme,
+        changes: Changes<'_>,
+    ) -> Result<Outcome, ConsensusError> {
+        let params = match changes.params {
             Some(update) => self.params.update(update)?,
             None => self.params.clone(),
         };
-        let validators = self
-            .validators
-            .update(response.validator_set_update.as_ref(), &params)?;
+        Ok(Outcome {
+            app_hash: changes.app_hash.to_vec(),
+            results_hash: digest::results_hash(changes.tx_results),
+            validators: self.validators.update(bls, changes.validators, &params)?,
+            params,
+        })
+    }
 
-        check(header.app_hash == response.app_hash, "application hash")?;
+    /// Checks that a block's header holds the hashes of an outcome.
+    pub fn validate_outcome(&self, block: &Block, outcome: &Outcome) -> Result<(), ConsensusError> {
+        let header = &block.header;
+        check(header.app_hash == outcome.app_hash, "application hash")?;
+        check(header.results_hash == outcome.results_hash, "results hash")?;
         check(
-            header.results_hash == digest::results_hash(&response.tx_results),
-            "results hash",
-        )?;
-        check(
-            header.next_validators_hash == validators.hash(),
+            header.next_validators_hash == outcome.validators.hash(),
             "next validators hash",
         )?;
         check(
-            header.next_consensus_hash == params.hash(),
+            header.next_consensus_hash == outcome.params.hash(),
             "next consensus hash",
-        )?;
+        )
+    }
 
+    /// The state after a block that was decided in `round`.
+    pub fn next(
+        &self,
+        block: &Block,
+        round: i32,
+        outcome: Outcome,
+    ) -> Result<Self, ConsensusError> {
+        let header = &block.header;
         Ok(Self {
             chain_id: self.chain_id.clone(),
             initial_height: self.initial_height,
             last_height: header.height,
             last_block_id: block.id.clone(),
-            last_block_time: header.time.unwrap_or_default(),
+            last_block_time: header.time.unwrap_or(GO_ZERO_TIME),
             last_core_chain_locked_height: header.core_chain_locked_height,
             last_validators: self.validators.clone(),
-            validators,
-            params,
-            last_app_hash: response.app_hash.clone(),
+            validators: outcome.validators,
+            params: outcome.params,
+            last_app_hash: outcome.app_hash,
+            last_results_hash: outcome.results_hash.to_vec(),
             previous: Some(PreviousBlock {
                 validators_hash: self.validators.hash(),
                 proposer: header
@@ -189,21 +245,62 @@ impl ChainState {
                     .as_slice()
                     .try_into()
                     .map_err(|_| ConsensusError::UnknownProposer)?,
-                round: commit.round,
+                round,
             }),
         })
     }
 
+    /// Checks a verified block against what the application computed for it, and returns the
+    /// state the next block continues.
+    pub fn apply(
+        &self,
+        bls: &dyn SignatureScheme,
+        verified: &VerifiedBlock,
+        response: &ResponseProcessProposal,
+    ) -> Result<Self, ConsensusError> {
+        let VerifiedBlock { block, commit } = verified;
+        if response.status() != ProposalStatus::Accept {
+            return Err(ConsensusError::Rejected);
+        }
+        check_response(&response.app_hash, response.tx_results.len(), block)?;
+        let outcome = self.outcome(bls, response.into())?;
+        self.validate_outcome(block, &outcome)?;
+        self.next(block, commit.round, outcome)
+    }
+
     /// The proTxHash of the validator that proposes in a round of the next height.
     pub fn proposer(&self, round: i32) -> Result<[u8; 32], ConsensusError> {
-        let index = proposer(
+        Ok(self.validators.validators[self.proposer_index(round)?].pro_tx_hash)
+    }
+
+    /// The position of the validator that proposes in a round of the next height.
+    pub fn proposer_index(&self, round: i32) -> Result<usize, ConsensusError> {
+        proposer(
             &self.validators,
             &self.params,
             self.previous.as_ref(),
             round,
-        )?;
-        Ok(self.validators.validators[index].pro_tx_hash)
+        )
     }
+}
+
+/// Checks the form of the application's answer to a proposal it accepts.
+pub(crate) fn check_response(
+    app_hash: &[u8],
+    tx_results: usize,
+    block: &Block,
+) -> Result<(), ConsensusError> {
+    if app_hash.len() != 32 {
+        return Err(ConsensusError::Application(
+            "the application hash is not 32 bytes".to_string(),
+        ));
+    }
+    if tx_results != block.transactions.len() {
+        return Err(ConsensusError::Application(
+            "the number of transaction results differs".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn check(matches: bool, what: &'static str) -> Result<(), ConsensusError> {

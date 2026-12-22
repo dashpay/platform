@@ -4,9 +4,9 @@ use prost_types::Timestamp;
 
 use crate::crypto::sha256;
 use crate::digest;
-use crate::evidence::decode_evidence;
+use crate::evidence::{decode_evidence, evidence_list, GO_ZERO_TIME};
 use crate::sign::vote_extension_type;
-use crate::ConsensusError;
+use crate::{ConsensusError, PartSet, Time};
 
 /// The bytes in each part of a block but the last.
 pub const BLOCK_PART_SIZE: usize = 65_536;
@@ -16,7 +16,7 @@ const MAX_CHAIN_ID_LEN: usize = 50;
 pub(crate) const BLOCK_PROTOCOL: u64 = 14;
 
 /// How a block's bytes were cut into parts, and the Merkle root of the parts.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PartSetHeader {
     /// The number of parts.
     pub total: u32,
@@ -25,7 +25,7 @@ pub struct PartSetHeader {
 }
 
 /// What a commit commits to: a block's header, its bytes and the state it leads to.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct BlockId {
     /// The header's hash, or empty.
     pub hash: Vec<u8>,
@@ -36,7 +36,8 @@ pub struct BlockId {
 }
 
 impl BlockId {
-    pub(crate) fn from_proto(block_id: Option<&pb::BlockId>) -> Result<Self, ConsensusError> {
+    /// Reads an ID, checking the sizes of its hashes.
+    pub fn from_proto(block_id: Option<&pb::BlockId>) -> Result<Self, ConsensusError> {
         let block_id = block_id.cloned().unwrap_or_default();
         let parts = block_id.part_set_header.unwrap_or_default();
         check_hash("block ID", &block_id.hash)?;
@@ -95,7 +96,8 @@ impl BlockId {
 }
 
 impl PartSetHeader {
-    fn to_proto(&self) -> pb::PartSetHeader {
+    /// The header as messages hold it.
+    pub fn to_proto(&self) -> pb::PartSetHeader {
         pb::PartSetHeader {
             total: self.total,
             hash: self.hash.clone(),
@@ -125,6 +127,34 @@ impl Commit {
     pub fn decode(bytes: &[u8]) -> Result<Self, ConsensusError> {
         let commit = pb::Commit::decode(bytes).map_err(|e| ConsensusError::decode("commit", e))?;
         Self::from_proto(&commit)
+    }
+
+    /// The commit the first block of a chain holds.
+    pub fn empty() -> Self {
+        Self {
+            height: 0,
+            round: 0,
+            block_id: BlockId::default(),
+            quorum_hash: [0; 32],
+            threshold_block_signature: Vec::new(),
+            threshold_vote_extensions: Vec::new(),
+        }
+    }
+
+    /// The commit as messages hold it.
+    pub fn to_proto(&self) -> pb::Commit {
+        pb::Commit {
+            height: self.height,
+            round: self.round,
+            block_id: Some(self.block_id.to_proto()),
+            quorum_hash: if self.threshold_block_signature.is_empty() {
+                Vec::new()
+            } else {
+                self.quorum_hash.to_vec()
+            },
+            threshold_block_signature: self.threshold_block_signature.clone(),
+            threshold_vote_extensions: self.threshold_vote_extensions.clone(),
+        }
     }
 
     /// Checks what needs no chain state in a decoded commit.
@@ -174,6 +204,8 @@ pub struct Block {
     pub core_chain_lock: Option<pb::CoreChainLock>,
     /// The commit of the previous block.
     pub last_commit: Commit,
+    /// The evidence against validators that voted twice.
+    pub evidence: Vec<pb::DuplicateVoteEvidence>,
     /// The encoded size of the evidence, which the consensus parameters limit.
     pub evidence_size: i64,
     /// The block's ID, computed from its bytes.
@@ -186,9 +218,10 @@ impl Block {
     /// commits to the transactions, the evidence and the previous commit.
     pub fn decode(bytes: &[u8]) -> Result<Self, ConsensusError> {
         let block = pb::Block::decode(bytes).map_err(|e| ConsensusError::decode("block", e))?;
-        let header = block
+        let mut header = block
             .header
             .ok_or_else(|| ConsensusError::malformed("block", "no header"))?;
+        header.time.get_or_insert(GO_ZERO_TIME);
         let last_block_id = check_header(&header)?;
         if let Some(chain_lock) = &block.core_chain_lock {
             check_core_chain_lock(chain_lock)?;
@@ -200,7 +233,7 @@ impl Block {
                 .ok_or_else(|| ConsensusError::malformed("block", "no last commit"))?,
         )?;
         let transactions = block.data.unwrap_or_default().txs;
-        let (evidence, evidence_size) = decode_evidence(block.evidence.as_ref())?;
+        let (evidence, encoded_evidence, evidence_size) = decode_evidence(block.evidence.as_ref())?;
 
         let commitments = [
             (
@@ -215,7 +248,7 @@ impl Block {
             ),
             (
                 "evidence hash",
-                digest::evidence_hash(&evidence),
+                digest::evidence_hash(&encoded_evidence),
                 &header.evidence_hash,
             ),
         ];
@@ -235,10 +268,39 @@ impl Block {
             transactions,
             core_chain_lock: block.core_chain_lock,
             last_commit,
+            evidence,
             evidence_size,
             id,
             last_block_id,
         })
+    }
+
+    /// Decodes a block from its complete parts, which need not be cut at the standard size.
+    pub fn from_parts(parts: &PartSet) -> Result<Self, ConsensusError> {
+        let bytes = parts
+            .bytes()
+            .ok_or(ConsensusError::Refused("block", "a part is missing"))?;
+        let mut block = Self::decode(&bytes)?;
+        block.id.part_set_header = parts.header().clone();
+        Ok(block)
+    }
+
+    /// The block as messages hold it.
+    pub fn to_proto(&self) -> pb::Block {
+        pb::Block {
+            header: Some(self.header.clone()),
+            data: Some(pb::Data {
+                txs: self.transactions.clone(),
+            }),
+            evidence: Some(evidence_list(&self.evidence)),
+            last_commit: Some(self.last_commit.to_proto()),
+            core_chain_lock: self.core_chain_lock.clone(),
+        }
+    }
+
+    /// The block's time.
+    pub fn time(&self) -> Time {
+        self.header.time.unwrap_or(GO_ZERO_TIME).into()
     }
 
     /// The block's height.
@@ -278,7 +340,7 @@ fn check_header(header: &pb::Header) -> Result<BlockId, ConsensusError> {
     BlockId::from_proto(header.last_block_id.as_ref())
 }
 
-fn check_core_chain_lock(chain_lock: &pb::CoreChainLock) -> Result<(), ConsensusError> {
+pub(crate) fn check_core_chain_lock(chain_lock: &pb::CoreChainLock) -> Result<(), ConsensusError> {
     if chain_lock.core_block_height == 0
         || chain_lock.core_block_hash.len() != 32
         || chain_lock.signature.len() != 96

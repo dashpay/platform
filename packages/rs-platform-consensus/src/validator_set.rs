@@ -4,7 +4,7 @@ use crate::proto::abci::ValidatorSetUpdate;
 use crate::proto::crypto::{public_key, PublicKey};
 use crate::proto::types as pb;
 
-use crate::crypto::{recover_threshold_public_key, verify_signature};
+use crate::crypto::SignatureScheme;
 use crate::sign::{commit_sign_hash, vote_extension_sign_hash, MAX_VOTE_EXTENSIONS};
 use crate::{BlockId, Commit, ConsensusError, ConsensusParams};
 
@@ -62,7 +62,10 @@ pub fn quorum_params(quorum_type: u8) -> Option<(usize, usize)> {
 
 impl ValidatorSet {
     /// Reads a stored validator set.
-    pub fn from_proto(set: &pb::ValidatorSet) -> Result<Self, ConsensusError> {
+    pub fn from_proto(
+        bls: &dyn SignatureScheme,
+        set: &pb::ValidatorSet,
+    ) -> Result<Self, ConsensusError> {
         let read = Self {
             validators: set
                 .validators
@@ -90,7 +93,7 @@ impl ValidatorSet {
             voting_power_threshold: set.voting_power_threshold,
             has_public_keys: set.has_public_keys,
         };
-        read.validate()?;
+        read.validate(bls)?;
         Ok(read)
     }
 
@@ -122,6 +125,7 @@ impl ValidatorSet {
     /// same quorum changes members; one for another quorum replaces the set.
     pub fn update(
         &self,
+        bls: &dyn SignatureScheme,
         update: Option<&ValidatorSetUpdate>,
         params: &ConsensusParams,
     ) -> Result<Self, ConsensusError> {
@@ -166,7 +170,7 @@ impl ValidatorSet {
         if let Some(threshold) = params.voting_power_threshold {
             next.voting_power_threshold = threshold;
         }
-        next.validate()?;
+        next.validate(bls)?;
         Ok(next)
     }
 
@@ -234,7 +238,7 @@ impl ValidatorSet {
         Ok(())
     }
 
-    fn validate(&self) -> Result<(), ConsensusError> {
+    fn validate(&self, bls: &dyn SignatureScheme) -> Result<(), ConsensusError> {
         if self.validators.is_empty() {
             return Err(malformed("no members"));
         }
@@ -245,12 +249,12 @@ impl ValidatorSet {
             return Err(malformed("the threshold public key is not a BLS key"));
         }
         if self.has_public_keys {
-            self.validate_public_keys()?;
+            self.validate_public_keys(bls)?;
         }
         self.validate_threshold()
     }
 
-    fn validate_public_keys(&self) -> Result<(), ConsensusError> {
+    fn validate_public_keys(&self, bls: &dyn SignatureScheme) -> Result<(), ConsensusError> {
         let shares = self
             .validators
             .iter()
@@ -263,7 +267,7 @@ impl ValidatorSet {
                 Ok((validator.pro_tx_hash, key))
             })
             .collect::<Result<Vec<_>, ConsensusError>>()?;
-        if recover_threshold_public_key(&shares)?.as_slice() != self.threshold_public_key {
+        if bls.recover_public_key(&shares)?.as_slice() != self.threshold_public_key {
             return Err(malformed("the members' keys do not make the quorum's key"));
         }
         Ok(())
@@ -315,6 +319,16 @@ impl ValidatorSet {
         members as i64 * VALIDATOR_POWER
     }
 
+    /// The voting power that skips a round: enough to decide and to recover a signature.
+    pub fn round_skip_power(&self) -> i64 {
+        self.threshold_power().max(self.recovery_power())
+    }
+
+    /// Whether every majority that decides can also prove that it skips a round.
+    pub fn round_skips_provable(&self) -> bool {
+        self.threshold_power() <= self.recovery_power()
+    }
+
     /// The hash a block's header holds. It covers the quorum and its key, not the members.
     pub fn hash(&self) -> [u8; 32] {
         merkle::root(&[self.threshold_public_key.as_slice(), &self.quorum_hash])
@@ -330,6 +344,7 @@ impl ValidatorSet {
     /// Checks that this quorum committed `block_id` at `height`.
     pub fn verify_commit(
         &self,
+        bls: &dyn SignatureScheme,
         chain_id: &str,
         block_id: &BlockId,
         height: i64,
@@ -360,7 +375,7 @@ impl ValidatorSet {
             return Err(ConsensusError::Mismatch("commit quorum hash"));
         }
         let sign_hash = commit_sign_hash(chain_id, self.quorum_type, commit);
-        if !verify_signature(
+        if !bls.verify(
             &self.threshold_public_key,
             &sign_hash,
             &commit.threshold_block_signature,
@@ -374,7 +389,7 @@ impl ValidatorSet {
             });
         }
         for (sign_hash, extension) in extension_hashes.iter().zip(extensions) {
-            if !verify_signature(&self.threshold_public_key, sign_hash, &extension.signature) {
+            if !bls.verify(&self.threshold_public_key, sign_hash, &extension.signature) {
                 return Err(ConsensusError::Signature("vote extension"));
             }
         }

@@ -12,7 +12,7 @@ use platform_consensus::proto::crypto::{public_key, PublicKey};
 use platform_consensus::proto::types as pb;
 use platform_consensus::proto::version::Consensus;
 use platform_consensus::{
-    commit_sign_hash, digest, vote_extension_sign_hash, ChainState, Commit, QuorumKey,
+    commit_sign_hash, digest, vote_extension_sign_hash, Bls, ChainState, Commit, QuorumKey,
 };
 use prost::Message;
 use prost_types::{Duration, Timestamp};
@@ -164,7 +164,7 @@ impl Case {
         };
         let validators = params.as_ref().and_then(|params| {
             let update = self.response.validator_set_update.as_ref();
-            state.validators.update(update, params).ok()
+            state.validators.update(&Bls, update, params).ok()
         });
         let results_hash = digest::results_hash(&self.response.tx_results);
         let app_hash = self.response.app_hash.clone();

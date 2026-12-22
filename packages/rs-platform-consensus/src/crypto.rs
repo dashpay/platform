@@ -9,6 +9,48 @@ pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     Sha256::digest(data).into()
 }
 
+/// The signatures validators and quorums make. Simulations replace [`Bls`] with something cheaper.
+pub trait SignatureScheme: Send + Sync {
+    /// Whether a signature over a sign hash is the key's.
+    fn verify(&self, public_key: &[u8], sign_hash: &[u8; 32], signature: &[u8]) -> bool;
+
+    /// Recovers a quorum's signature from its members' shares.
+    fn recover_signature(
+        &self,
+        shares: &[([u8; 32], [u8; 96])],
+    ) -> Result<[u8; 96], ConsensusError>;
+
+    /// Recovers a quorum's public key from all its members' shares.
+    fn recover_public_key(
+        &self,
+        shares: &[([u8; 32], [u8; 48])],
+    ) -> Result<[u8; 48], ConsensusError>;
+}
+
+/// The BLS signatures of Dash's quorums.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Bls;
+
+impl SignatureScheme for Bls {
+    fn verify(&self, public_key: &[u8], sign_hash: &[u8; 32], signature: &[u8]) -> bool {
+        verify_signature(public_key, sign_hash, signature)
+    }
+
+    fn recover_signature(
+        &self,
+        shares: &[([u8; 32], [u8; 96])],
+    ) -> Result<[u8; 96], ConsensusError> {
+        recover_threshold_signature(shares)
+    }
+
+    fn recover_public_key(
+        &self,
+        shares: &[([u8; 32], [u8; 48])],
+    ) -> Result<[u8; 48], ConsensusError> {
+        recover_threshold_public_key(shares)
+    }
+}
+
 /// Verifies a BLS signature over a 32-byte sign hash, as Tenderdash's `VerifySignatureDigest`:
 /// keys and signatures that do not decode, and the point at infinity, do not verify.
 pub fn verify_signature(public_key: &[u8], sign_hash: &[u8; 32], signature: &[u8]) -> bool {
@@ -53,7 +95,7 @@ pub fn recover_threshold_signature(
 
 /// Recovers a quorum's public key from all its members' shares, as
 /// [`recover_threshold_signature`] recovers a signature.
-pub(crate) fn recover_threshold_public_key(
+fn recover_threshold_public_key(
     shares: &[([u8; 32], [u8; 48])],
 ) -> Result<[u8; 48], ConsensusError> {
     if let [(_, key)] = shares {
@@ -82,7 +124,7 @@ fn share_id(pro_tx_hash: &[u8; 32]) -> BlsShareId {
     BlsShareId::from(id)
 }
 
-/// A quorum's whole secret key, which only tests and simulations have.
+/// A secret key: a quorum's whole one, which only tests and simulations have, or a member's share.
 #[derive(Clone)]
 pub struct QuorumKey(BlsSecretKey<BlsScIetf>);
 
@@ -92,6 +134,35 @@ impl QuorumKey {
         BlsSecretKey::from_ikm(seed)
             .map(Self)
             .map_err(|_| ConsensusError::malformed("key", "no key can be derived"))
+    }
+
+    /// Derives a quorum's key from a seed, and the shares of its members. Any `threshold` of the
+    /// shares make the quorum's signatures.
+    pub fn split(
+        seed: &[u8; 32],
+        threshold: usize,
+        members: &[[u8; 32]],
+    ) -> Result<(Self, Vec<Self>), ConsensusError> {
+        let coefficients = (0..threshold.max(1) as u64)
+            .map(|index| {
+                let mut input = seed.to_vec();
+                input.extend(index.to_le_bytes());
+                Self::from_seed(&sha256(&input))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let keys: Vec<_> = coefficients.iter().map(|key| &key.0).collect();
+        if let [key] = keys[..] {
+            return Ok((Self(key.clone()), vec![Self(key.clone()); members.len()]));
+        }
+        let shares = members
+            .iter()
+            .map(|member| {
+                BlsSecretKey::derive_share(&keys, &share_id(member))
+                    .map(Self)
+                    .map_err(|_| ConsensusError::malformed("key", "no share can be derived"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((Self(keys[0].clone()), shares))
     }
 
     /// The key that verifies the quorum's signatures.
