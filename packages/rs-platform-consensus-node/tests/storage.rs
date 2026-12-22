@@ -83,3 +83,34 @@ fn should_fill_a_block_with_the_first_transactions_that_fit() {
     pool.remove(&[2; 10]);
     assert!(pool.is_empty());
 }
+
+#[cfg(feature = "rocksdb")]
+#[test]
+fn should_keep_the_same_entries_on_disk_as_in_memory() {
+    use platform_consensus_node::RocksDatabase;
+
+    let directory = tempfile::tempdir().expect("a directory");
+    let open = || RocksDatabase::open(directory.path()).expect("the database opens");
+    let (disk, memory) = (open(), MemoryDatabase::default());
+    let put = |key: &str| Write::Put(key.into(), key.into());
+    for (batch, sync) in [
+        (vec![put("a"), put("b"), put("c"), put("d"), put("e")], true),
+        (vec![Write::Delete("a".into()), put("f")], false),
+        (vec![Write::DeleteRange("c".into(), "e".into())], false),
+    ] {
+        disk.write(batch.clone(), sync).expect("it writes");
+        memory.write(batch, sync).expect("it writes");
+    }
+    drop(disk);
+    let disk = open();
+    for (from, to, limit) in [("", "z", 9), ("b", "f", 9), ("", "z", 2), ("e", "e", 9)] {
+        let scan = |database: &dyn Database| {
+            database
+                .scan(from.as_bytes(), to.as_bytes(), limit)
+                .expect("it reads")
+        };
+        assert_eq!(scan(&disk), scan(&memory), "{from} to {to}");
+    }
+    assert_eq!(disk.get(b"b").expect("it reads"), Some(b"b".to_vec()));
+    assert_eq!(disk.get(b"c").expect("it reads"), None);
+}

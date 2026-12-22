@@ -121,7 +121,8 @@ impl NodeKey {
         }
     }
 
-    fn write(&self, path: &Path) -> io::Result<()> {
+    /// The key as Tenderdash's `node_key.json` holds it.
+    pub fn to_json(&self) -> io::Result<String> {
         let file = KeyFile {
             id: self.id().to_string(),
             priv_key: TaggedKey {
@@ -129,7 +130,11 @@ impl NodeKey {
                 value: BASE64_STANDARD.encode(self.0.to_keypair_bytes()),
             },
         };
-        let text = serde_json::to_string(&file).map_err(io::Error::other)?;
+        serde_json::to_string(&file).map_err(io::Error::other)
+    }
+
+    fn write(&self, path: &Path) -> io::Result<()> {
+        let text = self.to_json()?;
         OpenOptions::new()
             .write(true)
             .create_new(true)

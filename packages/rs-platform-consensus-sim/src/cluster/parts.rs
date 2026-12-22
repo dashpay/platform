@@ -1,6 +1,8 @@
 //! The parts of a simulated node: each can die at any call, and forgets what was not on disk.
 
+use std::collections::BTreeMap;
 use std::io;
+use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use platform_consensus::proto::abci::response_process_proposal::ProposalStatus;
@@ -11,6 +13,7 @@ use platform_consensus::proto::abci::{
     ResponseFinalizeBlock, ResponseInitChain, ResponsePrepareProposal, ResponseProcessProposal,
     ResponseVerifyVoteExtension,
 };
+use platform_consensus::{BlockId, Proposal, Time, Vote, VoteType};
 use platform_consensus_node::{
     AppInfo, Application, Batch, Database, LogStore, MemoryDatabase, MemoryLogs, MemoryPool,
     Transactions,
@@ -184,6 +187,59 @@ pub struct Given {
 /// Every signature the validators gave.
 pub type Signed = Arc<Mutex<Vec<Given>>>;
 
+/// Checks that no validator signed two votes of one type, or two proposals, in one round. What
+/// else they sign may differ: heartbeats have a time, and a vote can have several extensions.
+pub(super) fn check_signatures(
+    signed: &[Given],
+    heights: RangeInclusive<i64>,
+    last_round: i32,
+) -> Result<(), String> {
+    let mut requests = BTreeMap::new();
+    for height in heights {
+        for round in 0..=last_round {
+            let vote = Vote {
+                vote_type: VoteType::Prevote,
+                height,
+                round,
+                block_id: BlockId::default(),
+                pro_tx_hash: [0; 32],
+                index: 0,
+                signature: Vec::new(),
+                extensions: Vec::new(),
+            };
+            let item = vote.sign_item("");
+            requests.insert(item.request_id, (height, round));
+            let proposal = Proposal {
+                height,
+                round,
+                pol_round: -1,
+                block_id: BlockId::default(),
+                timestamp: Time::default(),
+                signature: Vec::new(),
+                core_chain_locked_height: 0,
+                core_chain_lock_update: None,
+            };
+            requests.insert(proposal.sign_item("").request_id, (height, round));
+        }
+    }
+    let mut messages = BTreeMap::new();
+    for given in signed {
+        let Some((height, round)) = requests.get(&given.request) else {
+            continue;
+        };
+        let first = messages
+            .entry((given.member, given.request, given.step))
+            .or_insert(given.message);
+        if *first != given.message {
+            let step = given.step;
+            return Err(format!(
+                "a validator signed twice at {height}/{round}/{step:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Signs whatever it is asked to, as Dash Core does.
 pub(super) struct Signer {
     pub(super) world: Arc<Mutex<World>>,
@@ -217,6 +273,9 @@ impl QuorumSigner for Signer {
     }
 }
 
+/// The height and hash of every block a node committed.
+pub type Committed = Arc<Mutex<Vec<(i64, Vec<u8>)>>>;
+
 /// The application of a node. Like Drive, it knows a proposal only while it runs, and needs that
 /// to extend, verify and commit.
 pub(super) struct SimulatedApp {
@@ -225,6 +284,8 @@ pub(super) struct SimulatedApp {
     pub(super) disk: Arc<Mutex<AppDisk>>,
     pub(super) fate: Fate,
     pub(super) life: u64,
+    /// The blocks that nodes committed, with their hashes.
+    pub(super) committed: Committed,
     pub(super) ran: Option<(i64, i32, Vec<u8>, Vec<u8>)>,
 }
 
@@ -320,6 +381,7 @@ impl Application for SimulatedApp {
             return Err("asked to commit another proposal than it ran".to_string());
         }
         self.fate.run(|| {
+            lock(&self.committed).push((height, hash));
             *lock(&self.disk) = AppDisk { height, app_hash };
             self.app.finalize(&request)
         })

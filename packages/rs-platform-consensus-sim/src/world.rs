@@ -126,6 +126,16 @@ pub struct World {
     quorums: BTreeMap<[u8; 32], Arc<Quorum>>,
 }
 
+impl Quorum {
+    /// A member's secret and public key share, when the keys are real.
+    pub fn share(&self, member: &[u8; 32]) -> Option<([u8; 32], [u8; 48])> {
+        match self.shares.get(member)? {
+            Key::Real(key) => Some((key.secret(), key.public_key())),
+            Key::Pretend(_) => None,
+        }
+    }
+}
+
 impl World {
     /// A world whose quorums have this type and size.
     pub fn new(seed: u64, quorum_type: u8, size: usize) -> Self {
@@ -204,6 +214,11 @@ impl World {
         });
         self.quorums.insert(quorum_hash, quorum.clone());
         Ok(quorum)
+    }
+
+    /// All quorums that were made.
+    pub fn quorums(&self) -> impl Iterator<Item = &Arc<Quorum>> {
+        self.quorums.values()
     }
 
     /// The quorum with this hash, if it was made.

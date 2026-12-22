@@ -1,0 +1,20 @@
+[package]
+name = "platform-consensus-drive"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+license = "MIT"
+description = "Runs Drive with an exploratory consensus engine in the same process"
+publish = false
+
+[dependencies]
+clap = { version = "4.4.10", features = ["derive"] }
+dotenvy = "0.15.7"
+drive-abci = { path = "../rs-drive-abci" }
+platform-consensus = { path = "../rs-platform-consensus" }
+platform-consensus-node = { path = "../rs-platform-consensus-node", features = ["rocksdb"] }
+platform-consensus-sim = { path = "../rs-platform-consensus-sim" }
+prost = { version = "0.14", default-features = false, features = ["std"] }
+tenderdash-abci = { git = "https://github.com/dashpay/rs-tenderdash-abci", rev = "45cb8e63512de21649bba219c174416af9be39a4" }
+tracing = "0.1.41"
+tracing-subscriber = { version = "0.3.22", features = ["env-filter"] }

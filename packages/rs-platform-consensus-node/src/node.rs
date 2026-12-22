@@ -2,12 +2,13 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use platform_consensus::machine::{Beginning, Config, Env, Halt, Input, Machine, Output, Step};
+use platform_consensus::proto::types::DuplicateVoteEvidence;
 use platform_consensus::{Commit, Message, Proposal, SignatureScheme, Time};
 use platform_consensus_safety::{Quorum, RecordStep};
 
 use crate::app::{Application, Genesis};
 use crate::database::Database;
-use crate::evidence::EvidencePool;
+use crate::evidence::{EvidencePool, Verdict};
 use crate::host::{Host, Validator};
 use crate::log::LogStore;
 use crate::pool::Transactions;
@@ -240,30 +241,23 @@ impl Node {
         else {
             return Ok(());
         };
-        let chain = &self.host.chain;
-        let Some(validator) = &mut self.host.validator else {
+        let quorum = self.host.quorum();
+        let Some((validator, quorum)) = self.host.validator.as_mut().zip(quorum) else {
             return Ok(());
         };
-        if vote.pro_tx_hash != validator.pro_tx_hash || vote.height != chain.next_height() {
+        let height = self.host.chain.next_height();
+        if vote.pro_tx_hash != validator.pro_tx_hash || vote.height != height {
             return Ok(());
         }
-        let validators = &chain.validators;
-        let public_key = validators
-            .index_of(&vote.pro_tx_hash)
-            .and_then(|index| validators.validators[index].public_key.clone());
-        let Some(public_key) = public_key else {
-            return Ok(());
-        };
-        let quorum = Quorum {
-            chain_id: chain.chain_id.clone(),
-            quorum_type: validators.quorum_type,
-            quorum_hash: validators.quorum_hash,
-            public_key,
-        };
         validator
             .guard
             .follow_own_vote(self.host.bls.as_ref(), &quorum, vote)
             .map_err(|error| Halt(error.to_string()))
+    }
+
+    /// This validator's share in the quorum of the current height, when it is a member.
+    pub fn quorum(&self) -> Option<Quorum> {
+        self.host.quorum()
     }
 
     /// The state machine.
@@ -274,6 +268,17 @@ impl Node {
     /// The blocks and the state.
     pub fn store(&self) -> &Store {
         &self.host.store
+    }
+
+    /// Takes in evidence from a peer.
+    pub(crate) fn judge_evidence(
+        &mut self,
+        evidence: &DuplicateVoteEvidence,
+    ) -> Result<Verdict, NodeError> {
+        self.host
+            .evidence
+            .judge(evidence)
+            .map_err(|error| NodeError(Halt(format!("the evidence: {error}"))))
     }
 
     /// The evidence.

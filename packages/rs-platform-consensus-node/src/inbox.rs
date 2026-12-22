@@ -1,0 +1,170 @@
+//! What waits for the state machine: each peer has a queue of its own, and they take turns, so
+//! that a busy peer does not hold up the others.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
+
+use platform_consensus::machine::{Input, Peer};
+use platform_consensus::proto::types::DuplicateVoteEvidence;
+
+/// The inputs that wait for a peer. Older ones go first when there are more.
+const PEER_CAPACITY: usize = 512;
+
+/// What the thread of the state machine works on.
+pub(crate) enum Item {
+    /// Something for the state machine.
+    Input(Box<Input>),
+    /// Evidence from a peer.
+    Evidence(Peer, Box<DuplicateVoteEvidence>),
+}
+
+#[derive(Default)]
+struct Queues {
+    /// What this node itself has to say, which goes first.
+    own: VecDeque<Item>,
+    peers: BTreeMap<u64, VecDeque<Item>>,
+    /// The peers with something in their queues, in the order of their turns.
+    turns: VecDeque<u64>,
+    is_closed: bool,
+}
+
+/// The node stops.
+pub(crate) struct Closed;
+
+#[derive(Default)]
+pub(crate) struct Inbox {
+    queues: Mutex<Queues>,
+    news: Condvar,
+}
+
+impl Inbox {
+    fn queues(&self) -> MutexGuard<'_, Queues> {
+        self.queues.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn push_own(&self, input: Input) {
+        self.queues().own.push_back(Item::Input(Box::new(input)));
+        self.news.notify_one();
+    }
+
+    pub(crate) fn push_transactions_available(&self) {
+        self.push_own(Input::TransactionsAvailable);
+    }
+
+    pub(crate) fn push(&self, peer: u64, item: Item) {
+        let mut queues = self.queues();
+        let queue = queues.peers.entry(peer).or_default();
+        if queue.len() >= PEER_CAPACITY {
+            queue.pop_front();
+        }
+        queue.push_back(item);
+        if queue.len() == 1 {
+            queues.turns.push_back(peer);
+        }
+        drop(queues);
+        self.news.notify_one();
+    }
+
+    /// Forgets what a peer that is gone had to say.
+    pub(crate) fn forget(&self, peer: u64) {
+        let mut queues = self.queues();
+        queues.peers.remove(&peer);
+        queues.turns.retain(|turn| *turn != peer);
+    }
+
+    pub(crate) fn close(&self) {
+        self.queues().is_closed = true;
+        self.news.notify_all();
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.queues().is_closed
+    }
+
+    /// Waits for the next input until a deadline.
+    pub(crate) fn next(&self, deadline: Option<Instant>) -> Result<Option<Item>, Closed> {
+        let mut queues = self.queues();
+        loop {
+            if queues.is_closed {
+                return Err(Closed);
+            }
+            if let Some(item) = take(&mut queues) {
+                return Ok(Some(item));
+            }
+            queues = match deadline {
+                None => self
+                    .news
+                    .wait(queues)
+                    .unwrap_or_else(PoisonError::into_inner),
+                Some(deadline) => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Ok(None);
+                    }
+                    let waited = self.news.wait_timeout(queues, deadline - now);
+                    waited.unwrap_or_else(PoisonError::into_inner).0
+                }
+            };
+        }
+    }
+}
+
+fn take(queues: &mut Queues) -> Option<Item> {
+    if let Some(item) = queues.own.pop_front() {
+        return Some(item);
+    }
+    let peer = queues.turns.pop_front()?;
+    let queue = queues.peers.get_mut(&peer)?;
+    let item = queue.pop_front();
+    if !queue.is_empty() {
+        queues.turns.push_back(peer);
+    }
+    item
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(peer: u64, number: i32) -> Input {
+        Input::PeerConnected(format!("{peer} {number}"))
+    }
+
+    fn all(inbox: &Inbox) -> Vec<String> {
+        std::iter::from_fn(|| match inbox.next(Some(Instant::now())) {
+            Ok(Some(Item::Input(input))) => match *input {
+                Input::PeerConnected(name) => Some(name),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+    }
+
+    #[test]
+    fn should_let_peers_take_turns_after_its_own() {
+        let inbox = Inbox::default();
+        for number in 0..3 {
+            inbox.push(7, Item::Input(Box::new(input(7, number))));
+        }
+        inbox.push(8, Item::Input(Box::new(input(8, 0))));
+        inbox.push(9, Item::Input(Box::new(input(9, 0))));
+        inbox.push_own(input(0, 0));
+        inbox.forget(9);
+        assert_eq!(all(&inbox), ["0 0", "7 0", "8 0", "7 1", "7 2"]);
+    }
+
+    #[test]
+    fn should_forget_the_oldest_of_too_many() {
+        let inbox = Inbox::default();
+        for number in 0..=PEER_CAPACITY as i32 {
+            inbox.push(1, Item::Input(Box::new(input(1, number))));
+        }
+        let names = all(&inbox);
+        assert_eq!(names.len(), PEER_CAPACITY);
+        assert_eq!(names[0], "1 1");
+        inbox.close();
+        assert!(inbox.next(None).is_err());
+    }
+}

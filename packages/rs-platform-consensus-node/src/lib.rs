@@ -7,16 +7,26 @@
 
 mod app;
 mod database;
+mod engine;
 mod evidence;
 mod files;
 mod follower;
+mod genesis;
 mod gossip;
 mod host;
+mod inbox;
 mod log;
+mod mempool;
+mod neighbours;
 mod node;
 mod pool;
 mod recovery;
+#[cfg(feature = "rocksdb")]
+mod rocks;
+mod runtime;
+mod services;
 mod store;
+mod sync;
 
 pub use app::{AppInfo, Application, Chain, Genesis};
 pub use database::{Batch, Database, MemoryDatabase, Write};
@@ -29,6 +39,12 @@ pub use gossip::{
 };
 pub use host::Validator;
 pub use log::{describe_log, LogStore, MemoryLogs};
+pub use mempool::{Admission, Checker, Mempool, MempoolSettings};
 pub use node::{Node, NodeError, Parts};
 pub use pool::{MemoryPool, Transactions};
+#[cfg(feature = "rocksdb")]
+pub use rocks::RocksDatabase;
+pub use runtime::{start, NodeHandle, RuntimeParts};
+pub use services::{TransactionGate, ADDRESS_CHANNEL, EVIDENCE_CHANNEL, TRANSACTION_CHANNEL};
 pub use store::{BlockMeta, Store};
+pub use sync::{BlockSync, FetchedBlock, SyncState, SyncWire, BLOCK_CHANNEL};

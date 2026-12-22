@@ -165,6 +165,11 @@ impl QuorumKey {
         Ok((Self(keys[0].clone()), shares))
     }
 
+    /// The secret itself, for test networks.
+    pub fn secret(&self) -> [u8; 32] {
+        *self.0.to_bytes()
+    }
+
     /// The key that verifies the quorum's signatures.
     pub fn public_key(&self) -> [u8; 48] {
         self.0.public_key().to_bytes()

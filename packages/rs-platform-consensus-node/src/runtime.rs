@@ -1,0 +1,588 @@
+//! Runs a node: connects it to its peers, catches up with the chain and takes part from there.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::io;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use platform_consensus::machine::{Config, Halt, Input, Output, Peer as MachinePeer};
+use platform_consensus::proto::consensus::message::Sum as ConsensusSum;
+use platform_consensus::proto::p2p::envelope::Sum;
+use platform_consensus::{SignatureScheme, Time};
+use platform_consensus_p2p::{
+    Channel, Event, Letter, NodeInfo, NodeKey, Peer, Router, RouterBuilder, RouterSettings, Sent,
+};
+use platform_consensus_safety::QuorumSigner;
+use tokio::net::TcpListener;
+use tokio::sync::{mpsc, oneshot, watch, Notify};
+use tokio::time::{interval, MissedTickBehavior};
+use tracing::{debug, info, warn};
+
+use crate::app::{Application, Genesis};
+use crate::database::Database;
+use crate::engine::{run_engine, run_liveness, StepDone};
+use crate::follower::{ApplyError, Follower};
+use crate::gossip::{
+    Fault, Gossip, GossipSettings, View, Wire, DATA_CHANNEL, STATE_CHANNEL, VOTE_CHANNEL,
+    VOTE_SET_CHANNEL,
+};
+use crate::host::Validator;
+use crate::inbox::{Inbox, Item};
+use crate::log::LogStore;
+use crate::mempool::{Checker, Mempool, MempoolSettings};
+use crate::neighbours::neighbours;
+use crate::node::{Node, NodeError, Parts};
+use crate::services::{
+    address_channel, evidence_channel, run_addresses, run_evidence, run_transactions,
+    transaction_channel, TransactionGate,
+};
+use crate::store::Store;
+use crate::sync::{BlockSync, FetchedBlock, SyncState, SyncWire, BLOCK_CHANNEL};
+
+/// The channels of the consensus, with Tenderdash's limits.
+fn consensus_channels() -> Vec<Channel> {
+    const MAX_MESSAGE: usize = 1_048_576;
+    [
+        (STATE_CHANNEL, 18, 64),
+        (DATA_CHANNEL, 22, 64),
+        (VOTE_CHANNEL, 20, 64),
+        (VOTE_SET_CHANNEL, 15, 8),
+    ]
+    .into_iter()
+    .map(|(id, priority, send_capacity)| Channel {
+        id,
+        priority,
+        send_capacity,
+        max_message: MAX_MESSAGE,
+    })
+    .collect()
+}
+
+fn block_channel() -> Channel {
+    Channel {
+        id: BLOCK_CHANNEL,
+        priority: 6,
+        send_capacity: 32,
+        max_message: 104_857_600 + 16,
+    }
+}
+
+/// What a running node is made of.
+pub struct RuntimeParts {
+    /// The settings of the state machine.
+    pub config: Config,
+    /// How often to gossip.
+    pub gossip: GossipSettings,
+    /// How to connect to peers.
+    pub router: RouterSettings,
+    /// The key that names the node.
+    pub key: NodeKey,
+    /// What the node tells peers about itself.
+    pub info: NodeInfo,
+    /// How the chain starts.
+    pub genesis: Genesis,
+    /// The application.
+    pub app: Box<dyn Application>,
+    /// The database of the blocks and the state.
+    pub database: Arc<dyn Database>,
+    /// The log.
+    pub logs: Box<dyn LogStore>,
+    /// The validator, for a node that is one, and a second way to its signer for what cannot
+    /// conflict.
+    pub validator: Option<(Validator, Box<dyn QuorumSigner + Send>)>,
+    /// How many transactions wait at most.
+    pub mempool: MempoolSettings,
+    /// Who checks transactions.
+    pub checker: Arc<dyn Checker>,
+    /// The signature scheme.
+    pub bls: Arc<dyn SignatureScheme>,
+}
+
+/// What a running node can tell about itself.
+#[derive(Clone)]
+pub struct NodeHandle {
+    router: Router,
+    store: Store,
+    view: watch::Receiver<Option<Arc<View>>>,
+    inbox: Arc<Inbox>,
+    transactions: TransactionGate,
+}
+
+impl NodeHandle {
+    /// The connections.
+    pub fn router(&self) -> &Router {
+        &self.router
+    }
+
+    /// The blocks and the state.
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    /// What the state machine has, once the node takes part.
+    pub fn view(&self) -> watch::Receiver<Option<Arc<View>>> {
+        self.view.clone()
+    }
+
+    /// The way in for transactions.
+    pub fn transactions(&self) -> &TransactionGate {
+        &self.transactions
+    }
+
+    /// Stops the node.
+    pub fn stop(&self) {
+        self.inbox.close();
+    }
+}
+
+fn clock() -> Time {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    Time(i128::try_from(since.as_nanos()).unwrap_or(i128::MAX)).canonical()
+}
+
+/// Milliseconds that only go forward.
+#[derive(Clone, Copy)]
+struct Stopwatch(Instant);
+
+impl Stopwatch {
+    fn now(self) -> i64 {
+        i64::try_from(self.0.elapsed().as_millis()).unwrap_or(i64::MAX)
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn failed(error: impl ToString) -> NodeError {
+    NodeError(Halt(error.to_string()))
+}
+
+fn ended_early(result: io::Result<()>) -> NodeError {
+    match result {
+        Ok(()) => failed("the router is gone"),
+        Err(error) => failed(error),
+    }
+}
+
+/// Closes the inbox when it goes, so that the threads end with the node.
+struct CloseOnDrop(Arc<Inbox>);
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+/// Starts a node. Gives a handle to it, and what has to be awaited for it to run. That ends when
+/// the node stops, and stops the node when it is dropped.
+pub fn start(
+    parts: RuntimeParts,
+    listener: Option<TcpListener>,
+) -> Result<(NodeHandle, impl Future<Output = Result<(), NodeError>>), NodeError> {
+    let RuntimeParts {
+        config,
+        gossip,
+        router,
+        key,
+        info,
+        genesis,
+        app,
+        database,
+        logs,
+        validator,
+        mempool,
+        checker,
+        bls,
+    } = parts;
+    let mut builder = RouterBuilder::new(key, info, router);
+    let consensus_events = builder.open(consensus_channels(), 1024);
+    let block_events = builder.open(vec![block_channel()], 256);
+    let transactions = transaction_channel(mempool.max_transaction);
+    let transaction_events = builder.open(vec![transactions], 1000);
+    let evidence_events = builder.open(vec![evidence_channel()], 32);
+    let address_events = builder.open(vec![address_channel()], 128);
+    let router = builder.build();
+
+    let follower = Follower::open(app, database.clone(), bls.clone(), &genesis)?;
+    let store = follower.store().clone();
+    let inbox = Arc::new(Inbox::default());
+    let mempool = Mempool::new(mempool, follower.chain().last_height);
+    let transactions = TransactionGate::new(mempool.clone(), checker, inbox.clone());
+    let (view_sender, view) = watch::channel(None);
+    let handle = NodeHandle {
+        router: router.clone(),
+        store: store.clone(),
+        view,
+        inbox: inbox.clone(),
+        transactions: transactions.clone(),
+    };
+    let stopwatch = Stopwatch(Instant::now());
+    let own = validator
+        .as_ref()
+        .map(|(validator, _)| validator.pro_tx_hash);
+
+    let next = Some(follower.chain().next_height());
+    let blocks = Arc::new(Mutex::new(BlockSync::new(
+        store.clone(),
+        next,
+        stopwatch.now(),
+    )));
+    let (steps, step_events) = mpsc::unbounded_channel();
+    let decided = Arc::new(Notify::new());
+    let transaction_task = run_transactions(transactions, transaction_events, decided.clone());
+    let evidence_task = run_evidence(store.clone(), inbox.clone(), evidence_events);
+    let address_task = run_addresses(router.clone(), address_events);
+    let gossip = ConsensusTask {
+        gossip: Gossip::new(gossip, own, store, rand::random()),
+        height: 0,
+        decided,
+        router: router.clone(),
+        inbox: inbox.clone(),
+        peers: BTreeMap::new(),
+        own,
+        quorum: None,
+        view: view_sender,
+        stopwatch,
+    };
+    let block_task = run_block_sync(blocks.clone(), block_events, stopwatch);
+    let gossip_task = gossip.run(consensus_events, step_events);
+
+    let running = async move {
+        let _closer = CloseOnDrop(inbox.clone());
+        let (done, ended) = oneshot::channel();
+        let engine = thread::Builder::new().name("consensus".to_string());
+        engine
+            .spawn(move || {
+                let result = catch_up(follower, &blocks, &inbox, stopwatch).and_then(|app| {
+                    let Some(app) = app else { return Ok(()) };
+                    let (validator, signer) = validator.unzip();
+                    let (node, outputs) = Node::open(Parts {
+                        config,
+                        genesis,
+                        app,
+                        database,
+                        logs,
+                        validator,
+                        transactions: Box::new(mempool),
+                        bls: bls.clone(),
+                        clock: Box::new(clock),
+                    })?;
+                    info!(height = node.machine().state().height, "taking part");
+                    let liveness = own.zip(signer).map(|(own, signer)| {
+                        let (tasks, receiver) = std::sync::mpsc::channel();
+                        let inbox = inbox.clone();
+                        thread::spawn(move || {
+                            run_liveness(&receiver, signer, bls.as_ref(), own, clock, &inbox);
+                        });
+                        tasks
+                    });
+                    run_engine(node, outputs, &inbox, &steps, liveness.as_ref())
+                });
+                let _ = done.send(result);
+            })
+            .map_err(failed)?;
+        tokio::select! {
+            result = ended => result.unwrap_or_else(|_| Err(failed("the engine is gone"))),
+            () = router.run(listener) => Err(failed("the router is gone")),
+            result = block_task => Err(ended_early(result)),
+            result = gossip_task => Err(ended_early(result)),
+            result = transaction_task => Err(ended_early(result)),
+            result = evidence_task => Err(ended_early(result)),
+            result = address_task => Err(ended_early(result)),
+        }
+    };
+    Ok((handle, running))
+}
+
+/// Applies the blocks that peers have until there are no more. Gives the application back, or
+/// nothing when the node is to stop.
+fn catch_up(
+    mut follower: Follower,
+    blocks: &Mutex<BlockSync>,
+    inbox: &Inbox,
+    stopwatch: Stopwatch,
+) -> Result<Option<Box<dyn Application>>, NodeError> {
+    loop {
+        if inbox.is_closed() {
+            return Ok(None);
+        }
+        let (block, state) = {
+            let mut blocks = lock(blocks);
+            (blocks.next_block(), blocks.state(stopwatch.now()))
+        };
+        let Some(FetchedBlock {
+            height,
+            block,
+            commit,
+            ..
+        }) = block
+        else {
+            match state {
+                SyncState::Behind => {
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+                SyncState::CaughtUp => info!("no peer has more blocks"),
+                SyncState::Stalled => warn!("nobody gives the next block"),
+            }
+            lock(blocks).stop();
+            return Ok(Some(follower.into_app()));
+        };
+        match follower.apply(&block, &commit) {
+            Ok(()) => {
+                if height % 1000 == 0 {
+                    info!(height, "catching up");
+                }
+                lock(blocks).applied(stopwatch.now());
+            }
+            Err(ApplyError::Refused(error)) => {
+                warn!(height, %error, "a peer gave a bad block");
+                lock(blocks).refused(&error.to_string());
+            }
+            Err(ApplyError::Stopped(error)) => return Err(error),
+        }
+    }
+}
+
+/// The peers of a task, by the numbers of their connections.
+#[derive(Default)]
+struct BlockPeers(BTreeMap<u64, Peer>);
+
+impl SyncWire for BlockPeers {
+    fn ask(&mut self, peer: u64, request_id: &str, message: Sum) -> bool {
+        let letter = Letter {
+            body: message,
+            request_id: Some(request_id.to_string()),
+            response_id: None,
+        };
+        self.0
+            .get(&peer)
+            .is_some_and(|peer| peer.try_send(BLOCK_CHANNEL, letter) == Sent::Queued)
+    }
+
+    fn answer(&mut self, peer: u64, request_id: &str, message: Sum) {
+        if let Some(peer) = self.0.get(&peer) {
+            // A peer that asks for more than its queue holds asks again later.
+            peer.try_send(BLOCK_CHANNEL, Letter::response(request_id, message));
+        }
+    }
+
+    fn condemn(&mut self, peer: u64, reason: &str) {
+        if let Some(peer) = self.0.get(&peer) {
+            peer.condemn(&reason);
+        }
+    }
+}
+
+async fn run_block_sync(
+    blocks: Arc<Mutex<BlockSync>>,
+    mut events: mpsc::Receiver<Event>,
+    stopwatch: Stopwatch,
+) -> io::Result<()> {
+    let mut peers = BlockPeers::default();
+    let mut ticks = interval(Duration::from_millis(20));
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            event = events.recv() => match event {
+                Some(Event::Up(peer)) => {
+                    let number = peer.number();
+                    peers.0.insert(number, peer);
+                    lock(&blocks).peer_up(number, &mut peers)?;
+                }
+                Some(Event::Down(peer)) => {
+                    peers.0.remove(&peer.number());
+                    lock(&blocks).peer_down(peer.number());
+                }
+                Some(Event::Message { from, message, .. }) => {
+                    let Letter { body, request_id, response_id } = *message;
+                    lock(&blocks).receive(
+                        from.number(),
+                        request_id.as_deref(),
+                        response_id.as_deref(),
+                        body,
+                        &mut peers,
+                    )?;
+                }
+                None => return Ok(()),
+            },
+            _ = ticks.tick() => lock(&blocks).tick(stopwatch.now(), &mut peers),
+        }
+    }
+}
+
+/// Gossips, and hands the state machine what peers say.
+struct ConsensusTask {
+    gossip: Gossip,
+    router: Router,
+    inbox: Arc<Inbox>,
+    peers: BTreeMap<String, Peer>,
+    own: Option<[u8; 32]>,
+    /// The quorum whose members this node looks for.
+    quorum: Option<[u8; 32]>,
+    view: watch::Sender<Option<Arc<View>>>,
+    /// The height the node is at, and who wants to hear of a new one.
+    height: i64,
+    decided: Arc<Notify>,
+    stopwatch: Stopwatch,
+}
+
+struct ConsensusPeers<'a>(&'a BTreeMap<String, Peer>);
+
+impl Wire for ConsensusPeers<'_> {
+    fn send(&mut self, peer: &str, channel: u8, message: ConsensusSum) -> bool {
+        self.0
+            .get(peer)
+            .is_some_and(|peer| peer.try_send(channel, to_envelope(message)) == Sent::Queued)
+    }
+}
+
+/// The messages of the consensus are the same on the wire, but each has a type of its own there.
+macro_rules! consensus_messages {
+    ($($name:ident,)*) => {
+        fn to_envelope(message: ConsensusSum) -> Sum {
+            match message {
+                $(ConsensusSum::$name(message) => Sum::$name(message),)*
+            }
+        }
+
+        fn from_envelope(message: Sum) -> Option<ConsensusSum> {
+            match message {
+                $(Sum::$name(message) => Some(ConsensusSum::$name(message)),)*
+                _ => None,
+            }
+        }
+    };
+}
+
+consensus_messages! {
+    NewRoundStep,
+    NewValidBlock,
+    Proposal,
+    ProposalPol,
+    BlockPart,
+    Vote,
+    HasVote,
+    VoteSetMaj23,
+    VoteSetBits,
+    Commit,
+    HasCommit,
+    ProposerHeartbeat,
+    RoundSkipVote,
+    RoundSkipCertificate,
+}
+
+impl ConsensusTask {
+    async fn run(
+        mut self,
+        mut events: mpsc::Receiver<Event>,
+        mut steps: mpsc::UnboundedReceiver<StepDone>,
+    ) -> io::Result<()> {
+        let mut ticks = interval(Duration::from_millis(10));
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                // What this node did goes first: peers should hear of it before it is old.
+                biased;
+                Some(step) = steps.recv() => self.follow(&step)?,
+                event = events.recv() => match event {
+                    Some(event) => self.handle(event),
+                    None => return Ok(()),
+                },
+                _ = ticks.tick() => self.tick()?,
+            }
+        }
+    }
+
+    fn tick(&mut self) -> io::Result<()> {
+        let now = self.stopwatch.now();
+        self.gossip
+            .tick(clock(), now, &mut ConsensusPeers(&self.peers))
+    }
+
+    fn follow(&mut self, step: &StepDone) -> io::Result<()> {
+        self.gossip.follow(step.view.clone());
+        for output in &step.outputs {
+            if let Output::PeerError(blamed) = output {
+                let peer = self.peers.get(&blamed.id);
+                if let Some(peer) = peer.filter(|peer| peer.number() == blamed.connection) {
+                    peer.blame(&"the state machine finds fault with it");
+                }
+            }
+            self.gossip
+                .announce(output, clock(), &mut ConsensusPeers(&self.peers));
+        }
+        self.look_for_validators(&step.view);
+        self.view.send_replace(Some(step.view.clone()));
+        if self.height != step.view.state.height {
+            self.height = step.view.state.height;
+            self.decided.notify_one();
+        }
+        Ok(())
+    }
+
+    fn look_for_validators(&mut self, view: &View) {
+        let validators = &view.chain.validators;
+        let Some(own) = self
+            .own
+            .filter(|_| self.quorum != Some(validators.quorum_hash))
+        else {
+            return;
+        };
+        self.quorum = Some(validators.quorum_hash);
+        let neighbours = neighbours(validators, &own);
+        debug!(
+            count = neighbours.len(),
+            "looking for the validators to connect to"
+        );
+        self.router.protect(&neighbours);
+    }
+
+    fn handle(&mut self, event: Event) {
+        let now = self.stopwatch.now();
+        match event {
+            Event::Up(peer) => {
+                let id = peer.id().to_string();
+                self.gossip
+                    .peer_up(id.clone(), peer.info().pro_tx_hash.clone(), now);
+                self.peers.insert(id.clone(), peer);
+                self.inbox.push_own(Input::PeerConnected(id));
+            }
+            Event::Down(peer) => {
+                let id = peer.id().to_string();
+                self.gossip.peer_down(&id);
+                self.peers.remove(&id);
+                self.inbox.forget(peer.number());
+                self.inbox.push_own(Input::PeerDisconnected(id));
+            }
+            Event::Message { from, message, .. } => {
+                let Some(message) = from_envelope(message.body) else {
+                    from.condemn(&"a message of another channel");
+                    return;
+                };
+                let peer = MachinePeer {
+                    id: from.id().to_string(),
+                    connection: from.number(),
+                };
+                let heard = self.gossip.receive(
+                    &peer,
+                    message,
+                    clock(),
+                    now,
+                    &mut ConsensusPeers(&self.peers),
+                );
+                match heard {
+                    Ok(Some(input)) => self.inbox.push(from.number(), Item::Input(Box::new(input))),
+                    Ok(None) => {}
+                    Err(fault @ Fault::Invalid(_)) => from.condemn(&fault),
+                    Err(fault @ Fault::Odd(_)) => from.blame(&fault),
+                }
+            }
+        }
+    }
+}

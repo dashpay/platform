@@ -137,7 +137,7 @@ strategy-tests: &strategy-tests
   - *simple-signer
   - *drive
 
-drive-abci:
+drive-abci: &drive_abci
   - .github/workflows/tests*
   - packages/rs-drive-abci/**
   - *drive
@@ -198,6 +198,11 @@ platform-consensus: &platform_consensus
   - .github/workflows/tests*
   - packages/rs-platform-consensus/**
 
+platform-consensus-p2p: &platform_consensus_p2p
+  - .github/workflows/tests*
+  - packages/rs-platform-consensus-p2p/**
+  - *platform_consensus
+
 platform-consensus-safety: &platform_consensus_safety
   - .github/workflows/tests*
   - packages/rs-platform-consensus-safety/**
@@ -207,19 +212,24 @@ platform-consensus-node: &platform_consensus_node
   - .github/workflows/tests*
   - packages/rs-platform-consensus-node/**
   - *platform_consensus
+  - *platform_consensus_p2p
   - *platform_consensus_safety
 
-platform-consensus-p2p: &platform_consensus_p2p
-  - .github/workflows/tests*
-  - packages/rs-platform-consensus-p2p/**
-  - *platform_consensus
-
-platform-consensus-sim:
+platform-consensus-sim: &platform_consensus_sim
   - .github/workflows/tests*
   - packages/rs-platform-consensus-sim/**
   - *platform_consensus
   - *platform_consensus_node
   - *platform_consensus_p2p
+  - *platform_consensus_safety
+
+platform-consensus-drive:
+  - .github/workflows/tests*
+  - packages/rs-platform-consensus-drive/**
+  - *drive_abci
+  - *platform_consensus
+  - *platform_consensus_node
+  - *platform_consensus_sim
 
 platform-encryption: &platform_encryption
   - .github/workflows/tests*

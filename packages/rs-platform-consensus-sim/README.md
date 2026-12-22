@@ -20,6 +20,10 @@ honest validator signs two things at one position, a node that comes back from a
 network goes on once the faults end. A run crashes nodes at any call or write, forgets what they had not synced, loses
 their logs, splits the network, silences proposers and has validators vote twice. This needs no Tenderdash.
 
+**Mixed networks:** a network of Tenderdash v2.0.0 and engine validators that talk over real connections finalizes the
+same blocks while each of them is killed and comes back. Tenderdash is the released program; both kinds of nodes run the
+same simulated application, Tenderdash over its socket protocol.
+
 ## Running it
 
 The oracle is a Go program, because it calls Tenderdash's own packages. Build it in a Tenderdash v2.0.0 checkout whose
@@ -43,6 +47,7 @@ cargo run --release -p platform-consensus-sim --bin score -- /tmp/corpus/testnet
 cargo run --release -p platform-consensus-sim --bin reject -- /tmp/corpus/testnet --oracle /tmp/rce-oracle
 cargo run --release -p platform-consensus-sim --bin steps -- --oracle /tmp/rce-oracle --runs 1000
 cargo run --release -p platform-consensus-sim --bin simulate -- --runs 1000
+cargo run --release -p platform-consensus-sim --bin mixed -- --tenderdash "$(which tenderdash)" --directory /tmp/mixed
 ```
 
 `oracle/build.sh` patches the checkout for `steps`: the clock, the timers and three goroutines of the consensus package

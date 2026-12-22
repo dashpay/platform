@@ -2,7 +2,10 @@
 //! die at any call and come back with what was on their disks, some lose their logs, and some
 //! validators vote twice. The same seed always gives the same run.
 
+pub mod live;
 mod parts;
+mod socket;
+mod tenderdash;
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
@@ -14,7 +17,7 @@ use platform_consensus::machine::{
 use platform_consensus::proto::consensus::message::Sum;
 use platform_consensus::{
     BlockId, Bls, Commit, Message, Proposal, ProposerHeartbeat, RoundSkipVote, SignatureScheme,
-    Time, Vote, VoteType, MILLISECOND, SECOND,
+    Time, VoteType, MILLISECOND, SECOND,
 };
 use platform_consensus_node::{
     describe_log, Chain, Genesis, Gossip, GossipSettings, LogStore, Node, NodeError, Parts,
@@ -25,7 +28,10 @@ use platform_consensus_safety::Guard;
 use crate::mutate::Random;
 use crate::steps::render_state;
 use crate::world::{genesis_params, App, Pretend, Quorum, World};
-use parts::{lock, Death, Disk, Disks, Fate, SharedPool, Signed, Signer, SimulatedApp, CRASH};
+use parts::{
+    check_signatures, lock, Committed, Death, Disk, Disks, Fate, SharedPool, Signed, Signer,
+    SimulatedApp, CRASH,
+};
 
 /// What a network goes through.
 #[derive(Debug, Clone)]
@@ -467,6 +473,7 @@ impl Cluster {
                 disk: disk.app.clone(),
                 fate: fate.clone(),
                 life: member.life,
+                committed: Committed::default(),
                 ran: None,
             }),
             database: Arc::new(disks()),
@@ -588,53 +595,10 @@ impl Cluster {
         }
     }
 
-    /// No validator may sign two things for one step.
     fn check_signatures(&self) -> Result<(), Failure> {
-        let mut requests = BTreeMap::new();
-        let highest = self.decided.keys().last().copied().unwrap_or(0) + 1;
-        for height in self.settings.initial_height..=highest {
-            for round in 0..=self.report.round {
-                let vote = Vote {
-                    vote_type: VoteType::Prevote,
-                    height,
-                    round,
-                    block_id: BlockId::default(),
-                    pro_tx_hash: [0; 32],
-                    index: 0,
-                    signature: Vec::new(),
-                    extensions: Vec::new(),
-                };
-                let item = vote.sign_item("");
-                requests.insert(item.request_id, (height, round));
-                let proposal = Proposal {
-                    height,
-                    round,
-                    pol_round: -1,
-                    block_id: BlockId::default(),
-                    timestamp: Time::default(),
-                    signature: Vec::new(),
-                    core_chain_locked_height: 0,
-                    core_chain_lock_update: None,
-                };
-                requests.insert(proposal.sign_item("").request_id, (height, round));
-            }
-        }
-        let mut messages = BTreeMap::new();
-        for given in lock(&self.signed).iter() {
-            let Some((height, round)) = requests.get(&given.request) else {
-                continue;
-            };
-            let first = messages
-                .entry((given.member, given.request, given.step))
-                .or_insert(given.message);
-            if *first != given.message {
-                let step = given.step;
-                return Err(format!(
-                    "a validator signed twice at {height}/{round}/{step:?}"
-                ));
-            }
-        }
-        Ok(())
+        let first = self.settings.initial_height;
+        let last = self.decided.keys().last().copied().unwrap_or(first) + 1;
+        check_signatures(&lock(&self.signed), first..=last, self.report.round)
     }
 
     fn follow(&mut self, index: usize, outputs: Vec<Output>) -> Result<(), Failure> {

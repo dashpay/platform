@@ -1,0 +1,406 @@
+//! The parts of a node that only pass things on: transactions, evidence and addresses.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::sync::Arc;
+use std::time::Duration;
+
+use platform_consensus::machine::Peer as MachinePeer;
+use platform_consensus::proto::mempool::Txs;
+use platform_consensus::proto::p2p::envelope::Sum;
+use platform_consensus::proto::p2p::{PexAddress, PexRequest, PexResponse};
+use platform_consensus::proto::types::evidence::Sum as EvidenceSum;
+use platform_consensus::proto::types::Evidence;
+use platform_consensus_p2p::{Channel, Event, Letter, NodeId, Peer, Router, Sent};
+use prost::Message;
+use sha2::{Digest, Sha256};
+use tokio::sync::{mpsc, Notify, Semaphore};
+use tokio::task::{spawn_blocking, JoinHandle};
+use tokio::time::{interval, sleep, Instant, MissedTickBehavior};
+use tracing::{debug, warn};
+
+use crate::evidence::pending_evidence;
+use crate::inbox::{Inbox, Item};
+use crate::mempool::{Admission, Checker, Mempool};
+use crate::store::Store;
+
+/// The channel of addresses.
+pub const ADDRESS_CHANNEL: u8 = 0x00;
+/// The channel of transactions.
+pub const TRANSACTION_CHANNEL: u8 = 0x30;
+/// The channel of evidence.
+pub const EVIDENCE_CHANNEL: u8 = 0x38;
+
+const MAX_ADDRESSES: usize = 100;
+/// No honest peer asks for addresses more often.
+const BETWEEN_ADDRESS_REQUESTS: Duration = Duration::from_millis(100);
+/// How often this node asks one of its peers.
+const ADDRESS_REQUEST_INTERVAL: Duration = Duration::from_secs(10);
+const MAX_EVIDENCE: usize = 100;
+
+pub(crate) fn address_channel() -> Channel {
+    Channel {
+        id: ADDRESS_CHANNEL,
+        priority: 1,
+        send_capacity: 10,
+        max_message: 256 * 250,
+    }
+}
+
+pub(crate) fn transaction_channel(max_transaction: usize) -> Channel {
+    let largest = Txs {
+        txs: vec![vec![0; max_transaction]],
+    };
+    Channel {
+        id: TRANSACTION_CHANNEL,
+        priority: 2,
+        send_capacity: 4,
+        // The attributes come on top.
+        max_message: Letter::request(Sum::MempoolTxs(largest)).encode().len() + 100,
+    }
+}
+
+pub(crate) fn evidence_channel() -> Channel {
+    Channel {
+        id: EVIDENCE_CHANNEL,
+        priority: 3,
+        send_capacity: 8,
+        max_message: 1 << 20,
+    }
+}
+
+/// A task that ends with the value.
+struct Task(JoinHandle<()>);
+
+impl Drop for Task {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Checks transactions and lets the good ones wait for a block.
+#[derive(Clone)]
+pub struct TransactionGate {
+    mempool: Mempool,
+    checker: Arc<dyn Checker>,
+    /// There are new transactions to pass on.
+    news: Arc<Notify>,
+    inbox: Arc<Inbox>,
+    /// How many are checked at a time.
+    room: Arc<Semaphore>,
+    start: Instant,
+}
+
+impl TransactionGate {
+    pub(crate) fn new(mempool: Mempool, checker: Arc<dyn Checker>, inbox: Arc<Inbox>) -> Self {
+        let threads = std::thread::available_parallelism().map_or(4, usize::from);
+        Self {
+            mempool,
+            checker,
+            news: Arc::new(Notify::new()),
+            inbox,
+            room: Arc::new(Semaphore::new(2 * threads)),
+            start: Instant::now(),
+        }
+    }
+
+    fn now(&self) -> i64 {
+        i64::try_from(self.start.elapsed().as_millis()).unwrap_or(i64::MAX)
+    }
+
+    /// The transactions.
+    pub fn mempool(&self) -> &Mempool {
+        &self.mempool
+    }
+
+    fn announce(&self) {
+        self.news.notify_waiters();
+        if self.mempool.announce() {
+            self.inbox.push_transactions_available();
+        }
+    }
+
+    /// Takes a transaction from a client. Gives the application's answer, or why there is none.
+    pub async fn submit(
+        &self,
+        transaction: Vec<u8>,
+    ) -> Result<platform_consensus::proto::abci::ResponseCheckTx, String> {
+        match self.mempool.admit(&transaction, None) {
+            Admission::Check => self.check(transaction, None).await,
+            Admission::Known => Err("tx already exists in cache".to_string()),
+            Admission::Refused(answer) => Ok(*answer),
+            Admission::TooLarge => Err("Tx too large".to_string()),
+        }
+    }
+
+    async fn check(
+        &self,
+        transaction: Vec<u8>,
+        peer: Option<u64>,
+    ) -> Result<platform_consensus::proto::abci::ResponseCheckTx, String> {
+        // The semaphore is never closed.
+        let _place = self
+            .room
+            .acquire()
+            .await
+            .map_err(|error| error.to_string())?;
+        let gate = self.clone();
+        let checked = spawn_blocking(move || {
+            let answer = gate.checker.check(&transaction, false);
+            let is_in = gate
+                .mempool
+                .insert(transaction, peer, answer.clone(), gate.now());
+            (answer, is_in)
+        });
+        let (answer, is_in) = checked.await.map_err(|error| error.to_string())?;
+        if is_in {
+            self.announce();
+        }
+        answer
+    }
+
+    /// Checks what waits again after a decision.
+    async fn check_again(&self) {
+        self.mempool.expire(self.now());
+        for transaction in self.mempool.all() {
+            let Ok(place) = self.room.clone().acquire_owned().await else {
+                return;
+            };
+            let gate = self.clone();
+            spawn_blocking(move || {
+                let _place = place;
+                match gate.checker.check(&transaction, true) {
+                    Ok(answer) => gate.mempool.checked_again(&transaction, answer),
+                    Err(error) => warn!(%error, "cannot check a transaction again"),
+                }
+            });
+        }
+        self.announce();
+    }
+}
+
+/// Passes transactions on. `decided` tells of each new height.
+pub(crate) async fn run_transactions(
+    gate: TransactionGate,
+    mut events: mpsc::Receiver<Event>,
+    decided: Arc<Notify>,
+) -> io::Result<()> {
+    let mut senders = BTreeMap::new();
+    let mut again: Option<Task> = None;
+    loop {
+        tokio::select! {
+            () = decided.notified() => {
+                // A check that still runs is out of date.
+                drop(again.take());
+                let gate = gate.clone();
+                again = Some(Task(tokio::spawn(async move { gate.check_again().await })));
+            }
+            event = events.recv() => match event {
+                Some(Event::Up(peer)) => {
+                    let sender = tokio::spawn(send_transactions(gate.clone(), peer.clone()));
+                    senders.insert(peer.number(), Task(sender));
+                }
+                Some(Event::Down(peer)) => {
+                    senders.remove(&peer.number());
+                }
+                Some(Event::Message { from, message, .. }) => {
+                    let Sum::MempoolTxs(Txs { txs }) = message.body else {
+                        from.condemn(&"a message of another channel");
+                        continue;
+                    };
+                    if txs.is_empty() {
+                        from.blame(&"a message without transactions");
+                    }
+                    for transaction in txs {
+                        let peer = from.number();
+                        match gate.mempool.admit(&transaction, Some(peer)) {
+                            Admission::Check => {}
+                            Admission::TooLarge => {
+                                from.blame(&"a transaction that is too large");
+                                continue;
+                            }
+                            _ => continue,
+                        }
+                        // This waits when too many are checked already, and holds the peers up.
+                        let Ok(place) = gate.room.clone().acquire_owned().await else {
+                            return Ok(());
+                        };
+                        drop(place);
+                        let gate = gate.clone();
+                        tokio::spawn(async move { gate.check(transaction, Some(peer)).await });
+                    }
+                }
+                None => return Ok(()),
+            },
+        }
+    }
+}
+
+async fn send_transactions(gate: TransactionGate, peer: Peer) {
+    let mut next = 0;
+    loop {
+        let news = gate.news.notified();
+        tokio::pin!(news);
+        // From here on nothing new is missed.
+        news.as_mut().enable();
+        while let Some((number, transaction)) = gate.mempool.next_for(peer.number(), next) {
+            next = number + 1;
+            let message = Letter::request(Sum::MempoolTxs(Txs {
+                txs: vec![transaction.to_vec()],
+            }));
+            if peer.send(TRANSACTION_CHANNEL, message).await == Sent::Nowhere {
+                return;
+            }
+        }
+        news.await;
+    }
+}
+
+/// Passes evidence on: a peer gets each piece once.
+pub(crate) async fn run_evidence(
+    store: Store,
+    inbox: Arc<Inbox>,
+    mut events: mpsc::Receiver<Event>,
+) -> io::Result<()> {
+    let mut peers: BTreeMap<u64, (Peer, BTreeSet<[u8; 32]>)> = BTreeMap::new();
+    let mut ticks = interval(Duration::from_secs(1));
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = ticks.tick() => {
+                let pending = pending_evidence(&store, MAX_EVIDENCE)?;
+                for piece in &pending {
+                    let hash: [u8; 32] = Sha256::digest(piece.encode_to_vec()).into();
+                    for (peer, sent) in peers.values_mut() {
+                        if sent.contains(&hash) {
+                            continue;
+                        }
+                        let message = Evidence {
+                            sum: Some(EvidenceSum::DuplicateVoteEvidence(piece.clone())),
+                        };
+                        if peer.try_send(EVIDENCE_CHANNEL, Sum::Evidence(message)) == Sent::Queued {
+                            sent.insert(hash);
+                        }
+                    }
+                }
+                if pending.is_empty() {
+                    peers.values_mut().for_each(|(_, sent)| sent.clear());
+                }
+            }
+            event = events.recv() => match event {
+                Some(Event::Up(peer)) => {
+                    peers.insert(peer.number(), (peer, BTreeSet::new()));
+                }
+                Some(Event::Down(peer)) => {
+                    peers.remove(&peer.number());
+                }
+                Some(Event::Message { from, message, .. }) => {
+                    let Sum::Evidence(Evidence {
+                        sum: Some(EvidenceSum::DuplicateVoteEvidence(piece)),
+                    }) = message.body
+                    else {
+                        from.condemn(&"a message of another channel");
+                        continue;
+                    };
+                    let hash: [u8; 32] = Sha256::digest(piece.encode_to_vec()).into();
+                    let is_new = peers
+                        .get_mut(&from.number())
+                        .is_some_and(|(_, sent)| sent.insert(hash));
+                    if is_new {
+                        let peer = MachinePeer {
+                            id: from.id().to_string(),
+                            connection: from.number(),
+                        };
+                        inbox.push(from.number(), Item::Evidence(peer, Box::new(piece)));
+                    }
+                }
+                None => return Ok(()),
+            },
+        }
+    }
+}
+
+/// Learns addresses from peers, and tells them this node's.
+pub(crate) async fn run_addresses(
+    router: Router,
+    mut events: mpsc::Receiver<Event>,
+) -> io::Result<()> {
+    /// When a peer last asked, and whether this node waits for its answer.
+    type AddressPeer = (Peer, Option<Instant>, bool);
+    let mut peers: BTreeMap<NodeId, AddressPeer> = BTreeMap::new();
+    let mut turn: Option<NodeId> = None;
+    let mut next = Box::pin(sleep(BETWEEN_ADDRESS_REQUESTS));
+    loop {
+        tokio::select! {
+            () = &mut next => {
+                // The peers take turns. A node that knows few asks often.
+                let after = peers.range_mut(turn.unwrap_or(NodeId([0; 20]))..);
+                let candidate = after
+                    .filter(|(id, (_, _, waits))| Some(**id) != turn && !waits)
+                    .map(|(id, state)| (*id, state))
+                    .next();
+                match candidate {
+                    Some((id, (peer, _, waits))) => {
+                        turn = Some(id);
+                        let request = Sum::PexRequest(PexRequest {});
+                        *waits = peer.try_send(ADDRESS_CHANNEL, request) == Sent::Queued;
+                    }
+                    None => turn = None,
+                }
+                let knows_few = router.fullness() < 0.05;
+                let pause = if knows_few { ADDRESS_REQUEST_INTERVAL / 2 } else { ADDRESS_REQUEST_INTERVAL };
+                next = Box::pin(sleep(pause));
+            }
+            event = events.recv() => match event {
+                Some(Event::Up(peer)) => {
+                    peers.insert(peer.id(), (peer, None, false));
+                }
+                Some(Event::Down(peer)) => {
+                    peers.remove(&peer.id());
+                }
+                Some(Event::Message { from, message, .. }) => {
+                    let Some((_, asked, waits)) = peers.get_mut(&from.id()) else {
+                        continue;
+                    };
+                    match message.body {
+                        Sum::PexRequest(_) => {
+                            let now = Instant::now();
+                            let is_early = asked
+                                .replace(now)
+                                .is_some_and(|last| now - last < BETWEEN_ADDRESS_REQUESTS);
+                            if is_early {
+                                from.blame(&"it asks for addresses too often");
+                                continue;
+                            }
+                            let addresses = router.advertise(from.id(), MAX_ADDRESSES);
+                            let addresses = addresses
+                                .iter()
+                                .map(|address| PexAddress { url: address.to_string() })
+                                .collect();
+                            from.try_send(
+                                ADDRESS_CHANNEL,
+                                Sum::PexResponse(PexResponse { addresses }),
+                            );
+                        }
+                        Sum::PexResponse(PexResponse { addresses }) => {
+                            if !std::mem::take(waits) || addresses.len() > MAX_ADDRESSES {
+                                from.blame(&"addresses nobody asked for, or too many");
+                                continue;
+                            }
+                            for address in addresses {
+                                match address.url.parse() {
+                                    Ok(address) => {
+                                        router.add(address);
+                                    }
+                                    Err(error) => debug!(%error, "an odd address from a peer"),
+                                }
+                            }
+                        }
+                        _ => from.condemn(&"a message of another channel"),
+                    }
+                }
+                None => return Ok(()),
+            },
+        }
+    }
+}

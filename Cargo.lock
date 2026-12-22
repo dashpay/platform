@@ -5648,17 +5648,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "platform-consensus-drive"
+version = "5.1.1"
+dependencies = [
+ "clap",
+ "dotenvy",
+ "drive-abci",
+ "platform-consensus",
+ "platform-consensus-node",
+ "platform-consensus-sim",
+ "prost",
+ "tenderdash-abci",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "platform-consensus-node"
 version = "5.1.1"
 dependencies = [
  "platform-consensus",
+ "platform-consensus-p2p",
  "platform-consensus-safety",
  "prost",
  "prost-types",
  "rand 0.8.8",
+ "rocksdb",
+ "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -5703,6 +5724,7 @@ dependencies = [
 name = "platform-consensus-sim"
 version = "5.1.1"
 dependencies = [
+ "base64 0.22.1",
  "clap",
  "hex",
  "platform-consensus",
@@ -5716,6 +5738,7 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
+ "tracing-subscriber",
 ]
 
 [[package]]

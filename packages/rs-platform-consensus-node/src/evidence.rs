@@ -58,6 +58,21 @@ fn end(prefix: &[u8]) -> Vec<u8> {
     end
 }
 
+/// Up to `limit` pieces of evidence that wait for a block.
+pub(crate) fn pending_evidence(
+    store: &Store,
+    limit: usize,
+) -> io::Result<Vec<DuplicateVoteEvidence>> {
+    store
+        .database()
+        .scan(PENDING, &end(PENDING), limit)?
+        .into_iter()
+        .map(|(_, evidence)| {
+            DuplicateVoteEvidence::decode(evidence.as_slice()).map_err(io::Error::other)
+        })
+        .collect()
+}
+
 impl EvidencePool {
     /// The pool of a node whose chain is in this state.
     pub fn new(store: Store, bls: Arc<dyn SignatureScheme>, chain: Arc<ChainState>) -> Self {
@@ -98,14 +113,7 @@ impl EvidencePool {
 
     /// Up to `limit` pieces of evidence that wait for a block.
     pub fn list(&self, limit: usize) -> io::Result<Vec<DuplicateVoteEvidence>> {
-        self.store
-            .database()
-            .scan(PENDING, &end(PENDING), limit)?
-            .into_iter()
-            .map(|(_, evidence)| {
-                DuplicateVoteEvidence::decode(evidence.as_slice()).map_err(io::Error::other)
-            })
-            .collect()
+        pending_evidence(&self.store, limit)
     }
 
     /// Whether the evidence of a proposed block is good. What is good and new waits here too, in

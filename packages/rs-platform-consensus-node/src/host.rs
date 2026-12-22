@@ -258,6 +258,18 @@ impl Host {
             .map_err(|error| Halt(format!("the log: {error}")))
     }
 
+    /// This validator's share in the quorum of the current height, when it is a member.
+    pub(crate) fn quorum(&self) -> Option<Quorum> {
+        let validators = &self.chain.validators;
+        let index = validators.index_of(&self.validator.as_ref()?.pro_tx_hash)?;
+        Some(Quorum {
+            chain_id: self.chain.chain_id.clone(),
+            quorum_type: validators.quorum_type,
+            quorum_hash: validators.quorum_hash,
+            public_key: validators.validators[index].public_key.clone()?,
+        })
+    }
+
     fn sign_live(
         &mut self,
         request: SignRequest<'_>,
@@ -265,21 +277,9 @@ impl Host {
     ) -> Result<Option<Signatures>, Halt> {
         // The extensions of a precommit are not on disk yet.
         self.sync()?;
-        let Some(validator) = &mut self.validator else {
+        let quorum = self.quorum();
+        let Some((validator, quorum)) = self.validator.as_mut().zip(quorum) else {
             return Ok(None);
-        };
-        let validators = &self.chain.validators;
-        let public_key = validators
-            .index_of(&validator.pro_tx_hash)
-            .and_then(|index| validators.validators[index].public_key.clone());
-        let Some(public_key) = public_key else {
-            return Ok(None);
-        };
-        let quorum = Quorum {
-            chain_id: self.chain.chain_id.clone(),
-            quorum_type: validators.quorum_type,
-            quorum_hash: validators.quorum_hash,
-            public_key,
         };
         validator
             .guard
