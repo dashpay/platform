@@ -60,6 +60,7 @@ pub struct NodeKey(SigningKey);
 
 #[derive(Serialize, Deserialize)]
 struct KeyFile {
+    #[serde(default)]
     id: String,
     priv_key: TaggedKey,
 }
@@ -103,7 +104,8 @@ impl NodeKey {
         let pair: [u8; 64] = bytes.try_into().map_err(|_| odd("it has another length"))?;
         let key = SigningKey::from_keypair_bytes(&pair).map_err(|error| odd(&error.to_string()))?;
         let key = Self(key);
-        if key.id().to_string() != file.id {
+        // Tenderdash writes no ID when it was not asked for one.
+        if !file.id.is_empty() && key.id().to_string() != file.id {
             return Err(odd("the ID belongs to another key"));
         }
         Ok(key)

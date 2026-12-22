@@ -168,7 +168,8 @@ pub fn serve(parts: RpcParts, listener: TcpListener) -> impl Future<Output = io:
     }
 }
 
-async fn accept(listener: TcpListener, routes: Router, most: usize) -> io::Result<()> {
+/// Serves up to `most` connections at a time.
+pub(crate) async fn accept(listener: TcpListener, routes: Router, most: usize) -> io::Result<()> {
     let room = Arc::new(Semaphore::new(most));
     loop {
         let permit = room.clone().acquire_owned().await;

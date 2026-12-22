@@ -7,9 +7,11 @@ mod calls;
 mod events;
 mod index;
 mod json;
+mod metrics;
 mod params;
 mod query;
 mod server;
 
 pub use calls::{AppVersion, Queries};
+pub use metrics::serve_metrics;
 pub use server::{serve, RpcParts, RpcSettings};

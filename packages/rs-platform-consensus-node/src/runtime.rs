@@ -316,8 +316,20 @@ pub fn start(
                     let next = follower.chain().next_height();
                     height_sender.send_replace(follower.chain().last_height);
                     lock(&blocks).begin(next, stopwatch.now());
-                    let app = catch_up(follower, &blocks, &inbox, &height_sender, stopwatch)?;
-                    let Some(app) = app else { return Ok(()) };
+                    let validators = &follower.chain().validators.validators;
+                    let app = match validators.as_slice() {
+                        // No block was decided without the only validator.
+                        [only] if Some(only.pro_tx_hash) == own => {
+                            lock(&blocks).stop();
+                            follower.into_app()
+                        }
+                        _ => {
+                            let app =
+                                catch_up(follower, &blocks, &inbox, &height_sender, stopwatch)?;
+                            let Some(app) = app else { return Ok(()) };
+                            app
+                        }
+                    };
                     let (validator, signer) = validator.unzip();
                     let (node, outputs) = Node::open(Parts {
                         config,

@@ -1,6 +1,6 @@
 //! Serves an application to Tenderdash over its socket protocol.
 
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufReader, BufWriter, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -10,13 +10,12 @@ use platform_consensus::proto::abci::{
     ResponseException, ResponseFlush, ResponseInfo, ResponseListSnapshots,
     ResponseLoadSnapshotChunk, ResponseQuery,
 };
+use platform_consensus_cli::read_frame;
 use platform_consensus_node::{Application, SnapshotSource};
 use prost::Message;
 
 use super::parts::lock;
 use super::snapshots::Snapshots;
-
-const MAX_MESSAGE: usize = 104_857_600;
 
 type SharedApp = Arc<Mutex<Box<dyn Application>>>;
 
@@ -41,7 +40,8 @@ fn answer_all(stream: &TcpStream, app: &SharedApp, snapshots: &Snapshots) -> io:
     let mut reader = BufReader::new(stream);
     let mut writer = BufWriter::new(stream);
     loop {
-        let request = read(&mut reader)?;
+        let request = Request::decode(read_frame(&mut reader)?.as_slice());
+        let request = request.map_err(io::Error::other)?;
         let is_flush = matches!(request.value, Some(request::Value::Flush(_)));
         let value = answer(request, app, snapshots).unwrap_or_else(|error| {
             eprintln!("the application fails: {error}");
@@ -53,27 +53,6 @@ fn answer_all(stream: &TcpStream, app: &SharedApp, snapshots: &Snapshots) -> io:
             writer.flush()?;
         }
     }
-}
-
-fn read(reader: &mut impl Read) -> io::Result<Request> {
-    let mut length = 0_usize;
-    for shift in (0..).step_by(7) {
-        let mut byte = [0];
-        reader.read_exact(&mut byte)?;
-        length |= usize::from(byte[0] & 0x7f) << shift;
-        if byte[0] < 0x80 {
-            break;
-        }
-        if shift > 28 {
-            return Err(io::Error::other("an odd length"));
-        }
-    }
-    if length > MAX_MESSAGE {
-        return Err(io::Error::other("a request is too long"));
-    }
-    let mut encoded = vec![0; length];
-    reader.read_exact(&mut encoded)?;
-    Request::decode(encoded.as_slice()).map_err(io::Error::other)
 }
 
 fn answer(

@@ -11,6 +11,7 @@ publish = false
 base64 = "0.22.1"
 clap = { version = "4.4.10", features = ["derive"] }
 platform-consensus = { path = "../rs-platform-consensus" }
+platform-consensus-cli = { path = "../rs-platform-consensus-cli" }
 platform-consensus-node = { path = "../rs-platform-consensus-node" }
 platform-consensus-p2p = { path = "../rs-platform-consensus-p2p" }
 platform-consensus-rpc = { path = "../rs-platform-consensus-rpc" }

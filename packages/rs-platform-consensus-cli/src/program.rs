@@ -1,6 +1,6 @@
 use std::error::Error;
 use std::fs;
-use std::future::pending;
+use std::future::{pending, Future};
 use std::io;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -11,7 +11,7 @@ use platform_consensus_node::{
     RocksDatabase, RuntimeParts, SnapshotSource, StateSyncSettings, Validator,
 };
 use platform_consensus_p2p::{NodeAddress, NodeInfo, NodeKey, RouterSettings, P2P_VERSION};
-use platform_consensus_rpc::{serve, AppVersion, Queries, RpcParts};
+use platform_consensus_rpc::{serve, serve_metrics, AppVersion, Queries, RpcParts};
 use platform_consensus_safety::{CoreRpc, CoreSigner, FileRecord, Guard, QuorumSigner};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{signal, SignalKind};
@@ -216,20 +216,30 @@ pub async fn run(
         }
         None => None,
     };
-    let server = async {
-        match server {
-            Some(server) => server.await,
-            None => pending().await,
+    let metrics = match &home.metrics {
+        Some((address, namespace)) => {
+            let listener = TcpListener::bind(address).await?;
+            Some(serve_metrics(handle.clone(), namespace.clone(), listener))
         }
+        None => None,
     };
     tokio::pin!(running);
     tokio::select! {
         result = &mut running => return Ok(result?),
-        result = server => return Ok(result?),
+        result = until_it_ends(server) => return Ok(result?),
+        result = until_it_ends(metrics) => return Ok(result?),
         result = told_to_stop() => result?,
     }
     handle.stop();
     Ok(running.await?)
+}
+
+/// Waits for a server, or for ever when there is none.
+async fn until_it_ends(server: Option<impl Future<Output = io::Result<()>>>) -> io::Result<()> {
+    match server {
+        Some(server) => server.await,
+        None => pending().await,
+    }
 }
 
 async fn told_to_stop() -> io::Result<()> {

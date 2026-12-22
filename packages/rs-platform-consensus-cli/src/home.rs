@@ -66,6 +66,8 @@ pub struct Home {
     pub longest_visit: Option<Duration>,
     /// Where to answer RPC calls, as `host:port`, and the limits there.
     pub rpc: Option<(String, RpcSettings)>,
+    /// Where to answer Prometheus, as `host:port`, and what the names begin with.
+    pub metrics: Option<(String, String)>,
     /// How many transactions wait at most.
     pub mempool: MempoolSettings,
     /// Whether to start from a snapshot, and how long to look for one.
@@ -276,6 +278,13 @@ impl Home {
             check_time: Some(check_time).filter(|time| !time.is_zero()),
         };
 
+        let telemetry = section("instrumentation");
+        let namespace = telemetry.text("namespace", "tendermint")?;
+        let metrics = match telemetry.flag("prometheus", false)? {
+            true => telemetry.address("prometheus-listen-addr", ":26660")?,
+            false => None,
+        };
+
         let sync = section("statesync");
         let discovery = sync.duration("discovery-time", Duration::from_secs(15))?;
         let blocks = section("consensus");
@@ -298,6 +307,7 @@ impl Home {
             rpc: rpc
                 .address("laddr", "tcp://127.0.0.1:26657")?
                 .map(|address| (address, rpc_settings)),
+            metrics: metrics.map(|address| (address, namespace)),
             mempool,
             state_sync: sync.flag("enable", false)?.then_some(discovery),
             create_empty_blocks: blocks.flag("create-empty-blocks", true)?,

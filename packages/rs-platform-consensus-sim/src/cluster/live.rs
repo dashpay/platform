@@ -9,9 +9,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use platform_consensus::machine::Config;
 use platform_consensus::proto::abci::ResponseCheckTx;
 use platform_consensus::{Bls, ConsensusParams, Time, SECOND};
+use platform_consensus_cli::{SharedApp, SocketApp};
 use platform_consensus_node::{
-    start, Chain, Checker, Genesis, GossipSettings, MemoryLogs, MempoolSettings, NodeHandle,
-    RuntimeParts, StateSyncSettings, Validator,
+    start, Application, Chain, Checker, Genesis, GossipSettings, MemoryLogs, MempoolSettings,
+    NodeHandle, RuntimeParts, SnapshotSource, StateSyncSettings, Validator,
 };
 use platform_consensus_p2p::{
     NodeAddress, NodeInfo, NodeKey, PeerSettings, RouterSettings, P2P_VERSION,
@@ -277,6 +278,28 @@ impl LiveNetwork {
                     ..StateSyncSettings::new(Arc::new(Quorums(self.world.clone())))
                 }
             });
+        let snapshots = Snapshots {
+            disk: disk.app.clone(),
+            lies: index == 0,
+        };
+        let (app, checker, snapshots) = if index.is_multiple_of(2) {
+            let app: Box<dyn Application> = Box::new(app);
+            let checker: Arc<dyn Checker> = Arc::new(AcceptAll);
+            let snapshots: Arc<dyn SnapshotSource> = Arc::new(snapshots);
+            (app, checker, snapshots)
+        } else {
+            // Some have their application behind a socket, as Tenderdash does.
+            let port = serve(Box::new(app), snapshots).map_err(|error| error.to_string())?;
+            let address = format!("tcp://127.0.0.1:{port}");
+            let failed = |error: io::Error| error.to_string();
+            let shared = Arc::new(SharedApp::open(&address).map_err(failed)?);
+            let app = SocketApp::open(&address).map_err(failed)?;
+            (
+                Box::new(app) as Box<_>,
+                shared.clone() as Arc<_>,
+                shared as Arc<_>,
+            )
+        };
         let listener = TcpListener::bind(("127.0.0.1", member.address.port))
             .await
             .map_err(|error| error.to_string())?;
@@ -315,16 +338,13 @@ impl LiveNetwork {
             },
             key: member.key.clone(),
             genesis: self.genesis.clone(),
-            app: Box::new(app),
+            app,
             database: Arc::new(disks()),
             logs: Box::new(disks()),
             validator,
             mempool: MempoolSettings::default(),
-            checker: Arc::new(AcceptAll),
-            snapshots: Arc::new(Snapshots {
-                disk: disk.app.clone(),
-                lies: index == 0,
-            }),
+            checker,
+            snapshots,
             state_sync,
             bls: Arc::new(Bls),
         };
