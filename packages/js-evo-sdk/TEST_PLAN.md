@@ -50,28 +50,33 @@ const { EvoSDK } = await import(process.env.EVO_SDK_BUNDLE
 const sdk = EvoSDK.testnetTrusted(); // the factory for the network, see step 3
 await sdk.connect();
 
-const id = process.env.QA_IDENTITY_ID;
+const id = process.env.QA_IDENTITY_ID; // base58, as the balances map's keys are
 const secondId = process.env.QA_SECOND_IDENTITY_ID;
 const randomId = new Uint8Array(32).map(() => Math.floor(Math.random() * 256));
+const ids = [id, secondId, randomId];
 
 const balance = await sdk.identities.balance(id);
 assert.equal(typeof balance, 'bigint');
 const { data, metadata, proof } = await sdk.identities.balanceWithProof(id);
 assert.equal(data, balance);
 assert.ok(BigInt(metadata.height) > 0n);
+assert.ok(metadata.protocolVersion > 0);
 assert.ok(proof.grovedbProof.length > 0);
 
 const both = await sdk.identities.balanceAndRevision(id);
-assert.equal(typeof both.balance, 'bigint');
+assert.equal(both.balance, balance);
 assert.equal(both.revision, (await sdk.identities.fetch(id)).revision); // as in JSID-01
 
-const balances = await sdk.identities.balances([id, secondId, randomId]);
+// One entry per id asked, keyed by base58 id; an identity that does not exist maps to null.
+const balances = await sdk.identities.balances(ids);
 assert.equal(balances.size, 3);
-const values = [...balances.values()];
-assert.equal(values.filter((b) => typeof b === 'bigint').length, 2);
-assert.equal(values.filter((b) => b === undefined).length, 1); // the random id
-const proved = await sdk.identities.balancesWithProof([id, secondId, randomId]);
-assert.equal(proved.data.size, 3);
+assert.equal(balances.get(id), balance);
+assert.equal(typeof balances.get(secondId), 'bigint');
+const [randomKey] = [...balances.keys()].filter((k) => k !== id && k !== secondId);
+assert.equal(balances.get(randomKey), null);
+const proved = await sdk.identities.balancesWithProof(ids);
+assert.deepEqual([...proved.data.entries()], [...balances.entries()]);
+assert.equal(proved.metadata.protocolVersion, metadata.protocolVersion);
 assert.ok(proved.proof.grovedbProof.length > 0);
 
 console.log(JSON.stringify({ testId: 'JSID-02', result: 'pass', height: String(metadata.height) }));
@@ -162,7 +167,7 @@ Identity reads, funding, keys and the post-quantum key set. Writes sign with the
 | ID | Action | Layer | Tier | Status | Tags | Entry point & test notes |
 |---|---|---|---|---|---|---|
 | JSID-01 | **Fetch an identity: proved, with its proof, and unproved** | Platform | Essential | ✅ | testnet, read-only, proof | `sdk.identities.fetch` (`src/identities/facade.ts`), then `fetchWithProof` and `fetchUnproved`. Steps: fetch the fixture identity all three ways, then a random 32-byte id. Pass: `fetch` returns an `Identity` whose `id` is the one asked, with the fixture's keys (`getPublicKeyById(0)` defined) and a `balance`; `fetchWithProof` passes the generic read check with `data` equal to that identity; `fetchUnproved` returns the same identity. For the random id, `fetch` resolves to `undefined`, `fetchWithProof` to `data` `null` with its metadata and a proof of absence, and `fetchUnproved` rejects with `Identity not found` (it has no proof to show absence). Wasm-level spec: `packages/wasm-sdk/tests/functional/identities.spec.ts`. |
-| JSID-02 | **Read an identity's balance, its balance and revision, and several balances** | Platform | Essential | ✅ | testnet, read-only, proof | `sdk.identities.balance`, with `balanceWithProof`, `balanceAndRevision`, `balances` and `balancesWithProof`. Steps: read the fixture identity's balance each way, then `balances([fixtureId, secondId, randomId])`. Pass: every balance is a `bigint`; `balanceAndRevision` gives `balance` and `revision`, the revision equal to the identity's in `JSID-01`; the `balances` map has one entry per id asked, `undefined` for the random one; the proof variants pass the generic read check. Section 1 shows this row as a script. |
+| JSID-02 | **Read an identity's balance, its balance and revision, and several balances** | Platform | Essential | ✅ | testnet, read-only, proof | `sdk.identities.balance`, with `balanceWithProof`, `balanceAndRevision`, `balances` and `balancesWithProof`. Steps: read the fixture identity's balance each way, then `balances([fixtureId, secondId, randomId])`. Pass: every balance is a `bigint`; `balanceAndRevision` gives `balance` and `revision`, the revision equal to the identity's in `JSID-01`; the `balances` map has one entry per id asked, keyed by base58 id, `null` for the random one (the declared type says `undefined`, the binding gives `null`); the proof variants pass the generic read check. Section 1 shows this row as a script. |
 | JSID-03 | **Read an identity's keys: all, chosen ids, or by purpose and security level** | Platform | Common | ✅ | testnet, read-only, proof | `sdk.identities.getKeys` with `{ identityId, request: { type: 'all' } }`, then `{ type: 'specific', specificKeyIds: [0, 1] }`, then `{ type: 'search', purposeMap: { 0: { 0: 'current' } } }` (AUTHENTICATION at MASTER), each also through `getKeysWithProof`; then the `all` request with `limit: 1, offset: 1`. Pass: `all` returns every key `JSID-01` shows, each with the same `keyType`, `purpose`, `securityLevel` and `data`; `specific` returns keys 0 and 1 only; `search` returns the MASTER authentication key; `limit` with `offset` returns one key, the second of `all`; a key `JSID-10` disabled is still listed, with `disabledAt` set. |
 | JSID-04 | **Read the identity nonce and an identity contract nonce** | Platform | Common | ✅ | testnet, read-only, proof | `sdk.identities.nonce`, with `nonceWithProof`, `contractNonce(identityId, contractId)` and `contractNonceWithProof`. Steps: read both nonces for the fixture identity and a QA contract; make one document create on that contract (`JSDOC-02`) and one credit transfer (`JSID-08`); read both again. Pass: each value is a `bigint`, or `undefined` for a contract the identity never wrote to; in the low 40 bits (`value & 0xFFFFFFFFFFn`; the bits above flag skipped nonces), the contract nonce rose by exactly 1 after the create and the identity nonce by exactly 1 after the transfer. |
 | JSID-05 | **Find an identity by a public key hash** | Platform | Thorough | ✅ | testnet, read-only, proof | `sdk.identities.byPublicKeyHash`, with `byPublicKeyHashWithProof`, `byNonUniquePublicKeyHash(hash, startAfter?)` and `byNonUniquePublicKeyHashWithProof`. Steps: look up the 20-byte hash of the fixture's MASTER key (`identity.getPublicKeyById(0).getPublicKeyHash()`; `ECDSA_SECP256K1` keys are unique); look up the hash an `ECDSA_HASH160` key of the identity holds (such keys are not unique, so they are found with the non-unique call); look up a random 20-byte hash with both calls. Pass: the unique lookup returns the fixture identity; the non-unique lookup returns an array that holds it; the random hash gives `undefined` and an empty array. |
@@ -424,7 +429,7 @@ The Essential smoke set: `JSID-01..02`, `JSID-08`, `JSDPNS-03..04`, `JSDC-01`, `
 Tags are cross-cutting; a row may appear under several.
 
 - **testnet** (121): `JSID-01..13`, `JSID-15`, `JSID-17..18`, `JSADDR-01..08`, `JSDPNS-01..10`, `JSVOTE-01..10`, `JSDC-01..10`, `JSDC-12..19`, `JSDOC-01..19`, `JSDOC-21..23`, `JSDOC-26`, `JSTOK-01..12`, `JSSH-01..03`, `JSDP-01..05`, `JSSYS-01`, `JSSYS-03..12`, `JSSYS-14..15`, `JSSYS-17..18`, `JSSYS-25`
-- **read-only** (53): `JSID-01..05`, `JSID-12`, `JSID-15`, `JSADDR-01`, `JSADDR-10`, `JSDPNS-02`, `JSDPNS-04..06`, `JSVOTE-01..04`, `JSVOTE-06`, `JSDC-01`, `JSDC-04..06`, `JSDC-09..11`, `JSDC-17`, `JSDC-19`, `JSDOC-01`, `JSDOC-08..14`, `JSDOC-22`, `JSTOK-01..02`, `JSTOK-12`, `JSSH-01..03`, `JSDP-03`, `JSDP-05`, `JSSYS-01`, `JSSYS-05`, `JSSYS-07..13`
+- **read-only** (52): `JSID-01..05`, `JSID-12`, `JSID-15`, `JSADDR-01`, `JSADDR-10`, `JSDPNS-02`, `JSDPNS-04..06`, `JSVOTE-01..04`, `JSVOTE-06`, `JSDC-01`, `JSDC-04..06`, `JSDC-09..11`, `JSDC-17`, `JSDC-19`, `JSDOC-01`, `JSDOC-08..13`, `JSDOC-22`, `JSTOK-01..02`, `JSTOK-12`, `JSSH-01..03`, `JSDP-03`, `JSDP-05`, `JSSYS-01`, `JSSYS-05`, `JSSYS-07..13`
 - **proof** (51): `JSID-01..05`, `JSID-12`, `JSID-15`, `JSADDR-01`, `JSADDR-10`, `JSDPNS-04..06`, `JSVOTE-01..04`, `JSVOTE-06`, `JSDC-01`, `JSDC-04..06`, `JSDC-19`, `JSDOC-01`, `JSDOC-08..14`, `JSDOC-22`, `JSDOC-24`, `JSTOK-01..02`, `JSTOK-12`, `JSSH-01..03`, `JSDP-03`, `JSDP-05`, `JSSYS-01`, `JSSYS-03`, `JSSYS-08..13`, `JSSYS-15..16`, `JSSYS-20`
 - **devnet** (23): `JSID-11`, `JSID-13..16`, `JSADDR-09..10`, `JSVOTE-11`, `JSDC-11`, `JSDOC-20`, `JSDOC-24..25`, `JSDP-06`, `JSSYS-02`, `JSSYS-09`, `JSSYS-13`, `JSSYS-16`, `JSSYS-19..24`
 - **negative** (20): `JSID-11`, `JSID-13`, `JSADDR-04`, `JSDPNS-10`, `JSDC-03`, `JSDC-08`, `JSDOC-03`, `JSDOC-18`, `JSDOC-21`, `JSDOC-26`, `JSSH-03..04`, `JSDP-02`, `JSSYS-02`, `JSSYS-04`, `JSSYS-06`, `JSSYS-25..28`
