@@ -326,6 +326,42 @@ final class BatchMarshallingTests: XCTestCase {
         XCTAssertEqual(power, .groupSignerPower(memberPower: 3, totalPower: nil))
     }
 
+    func testShouldReadIdentityRevisionAddressAndCreditPoolKeysAndTheirValues() throws {
+        func key(_ json: String) throws -> StateKey { try StateKey(json: BatchJSONValue(json: json), path: "k") }
+        func value(_ json: String) throws -> StateValue { try StateValue(json: BatchJSONValue(json: json), path: "v") }
+        let address = Data([0]) + Data(repeating: 9, count: 20)
+
+        XCTAssertEqual(try key(#"{"type": "identity_revision", "tag": 11, "identity_id": "\#(Self.owner)"}"#),
+                       .identityRevision(identityId: Self.id(1)))
+        XCTAssertEqual(try key(#"{"type": "address_balance", "tag": 12, "address": "\#(address.toHexString())"}"#),
+                       .addressBalance(address: address))
+        XCTAssertEqual(try key(#"{"type": "credit_pool_nullifier", "tag": 13, "nullifier": "\#(Self.hex(7))"}"#),
+                       .creditPoolNullifier(nullifier: Self.id(7)))
+        XCTAssertEqual(try value(#"{"type": "revision", "tag": 8, "revision": 2}"#), .revision(2))
+        XCTAssertEqual(try value(#"{"type": "address_funds", "tag": 9, "nonce": 4, "balance": 18446744073709551615}"#),
+                       .addressFunds(nonce: 4, balance: UInt64.max))
+
+        // Each in a batch outcome's own entries, read the same way.
+        let outcome = Self.outcomeJSON(receipt: "null").replacingOccurrences(
+            of: #"{"key": {"type": "identity_credit_balance", "tag": 10, "identity_id": "\#(Self.owner)"}"#,
+            with: #"{"key": {"type": "identity_revision", "tag": 11, "identity_id": "\#(Self.owner)"}"#)
+            .replacingOccurrences(
+                of: #"{"type": "credits", "tag": 1, "credits": 18446744073709551615}"#,
+                with: #"{"type": "revision", "tag": 8, "revision": 5}"#)
+        XCTAssertEqual(try BatchResult.decode(sdkJSON: outcome).batchEntries, [StateEntry(
+            key: .identityRevision(identityId: Self.id(1)), state: .value(.revision(5)))])
+
+        // Missing parts are refused; a nonce past 32 bits is not an address nonce.
+        XCTAssertThrowsError(try key(#"{"type": "address_balance", "tag": 12}"#))
+        XCTAssertThrowsError(try value(#"{"type": "revision", "tag": 8}"#))
+        XCTAssertThrowsError(try value(#"{"type": "address_funds", "tag": 9, "nonce": 4294967296, "balance": 1}"#))
+        // A known name under another tag is not that key or value.
+        XCTAssertEqual(try key(#"{"type": "identity_revision", "tag": 12}"#),
+                       .other(BatchOtherValue(type: "identity_revision", tag: 12, fields: [:])))
+        XCTAssertEqual(try value(#"{"type": "revision", "tag": 9}"#),
+                       .other(BatchOtherValue(type: "revision", tag: 9, fields: [:])))
+    }
+
     func testShouldRefuseADocumentValueWithoutItsDocument() throws {
         func outcome(_ value: String) -> String {
             """

@@ -295,8 +295,52 @@ enum DashSdkBatchMarshal {
                 "ownerBalance": DashSdkMarshal.orNull(state.ownerBalance.map(decimal)),
                 "metadata": metadata(state.metadata),
             ]
+        case let .verifiedBalanceTransfer(sender, recipient, ownerBalance, metadata):
+            return [
+                "type": "verifiedBalanceTransfer",
+                "sender": identityStateBeforeBlock(sender),
+                "recipient": identityStateBeforeBlock(recipient),
+                "ownerBalance": DashSdkMarshal.orNull(ownerBalance.map(decimal)),
+                "metadata": Self.metadata(metadata),
+            ]
+        case let .verifiedIdentity(identity, ownerBalance, metadata):
+            return [
+                "type": "verifiedIdentity",
+                "identity": identityStateBeforeBlock(identity),
+                "ownerBalance": DashSdkMarshal.orNull(ownerBalance.map(decimal)),
+                "metadata": Self.metadata(metadata),
+            ]
+        case let .verifiedEntries(entries, ownerBalance, metadata):
+            return [
+                "type": "verifiedEntries",
+                "entries": entries.map(entry),
+                "ownerBalance": DashSdkMarshal.orNull(ownerBalance.map(decimal)),
+                "metadata": Self.metadata(metadata),
+            ]
         case .other(let value): return other(value)
         }
+    }
+
+    /// `BatchIdentityStateBeforeBlock` of `src/tokens.ts`.
+    private static func identityStateBeforeBlock(_ identity: IdentityStateBeforeBlock) -> [String: Any] {
+        [
+            "identityId": hex(identity.identityId),
+            "balance": DashSdkMarshal.orNull(identity.balance.map(decimal)),
+            "revision": DashSdkMarshal.orNull(identity.revision.map(decimal)),
+        ]
+    }
+
+    /// `WaitEvidence` of `src/tokens.ts`: what Rust verified beside a typed
+    /// write's value.
+    static func waitEvidence(_ evidence: WaitEvidence) -> [String: Any] {
+        [
+            "guarantee": guarantee(evidence.guarantee),
+            "executionProved": evidence.executionProved,
+            "ownerBalance": DashSdkMarshal.orNull(evidence.ownerBalance.map(decimal)),
+            "metadata": metadata(evidence.metadata),
+            "receipt": DashSdkMarshal.orNull(evidence.receipt.map(receipt)),
+            "stateBeforeBlock": stateBeforeBlock(evidence.stateBeforeBlock),
+        ]
     }
 
     private static func item(_ item: BatchItemResult) -> [String: Any] {
@@ -376,6 +420,12 @@ enum DashSdkBatchMarshal {
             ]
         case let .identityCreditBalance(identityId):
             return ["type": "identityCreditBalance", "identityId": hex(identityId)]
+        case let .identityRevision(identityId):
+            return ["type": "identityRevision", "identityId": hex(identityId)]
+        case let .addressBalance(address):
+            return ["type": "addressBalance", "address": hex(address)]
+        case let .creditPoolNullifier(nullifier):
+            return ["type": "creditPoolNullifier", "nullifier": hex(nullifier)]
         case .other(let value):
             return other(value)
         }
@@ -421,6 +471,10 @@ enum DashSdkBatchMarshal {
             return ["type": "groupActionStatus", "status": groupStatus(status)]
         case .rawBytes(let bytes):
             return ["type": "rawBytes", "bytes": hex(bytes)]
+        case .revision(let revision):
+            return ["type": "revision", "revision": decimal(revision)]
+        case let .addressFunds(nonce, balance):
+            return ["type": "addressFunds", "nonce": NSNumber(value: nonce), "balance": decimal(balance)]
         case .other(let value):
             return other(value)
         }

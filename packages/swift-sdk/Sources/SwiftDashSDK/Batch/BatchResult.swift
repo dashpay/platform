@@ -62,10 +62,13 @@ public struct BatchResult: Sendable, Equatable {
     }
 }
 
-/// What the node's answer says of the state the batch's keys held at the
-/// block before the one `BatchResult.metadata` names. Rust verified it; this
-/// type only carries it. A missing or unread before side is an ordinary
+/// What the node's answer says of the state the transition's keys held at
+/// the block before the one the outcome's `metadata` names. Rust verified it;
+/// this type only carries it. A missing or unread before side is an ordinary
 /// result.
+///
+/// Each verified case is of the block before the outcome's (`metadata`) and
+/// carries the owner's balance there when the kind's proof holds it.
 public enum StateBeforeBlockVerification: Sendable, Equatable {
     /// The node did not prove it: the wait reached the node after the block
     /// was finalized, the node was at its limits, it was not asked for, or
@@ -74,22 +77,76 @@ public enum StateBeforeBlockVerification: Sendable, Equatable {
     /// The answer carried a proof this build has no reader for. Nothing of
     /// it was verified.
     case notReadable
-    /// Verified against its own block's quorum signature.
+    /// A batch of document and token items, in the shape of the batch
+    /// outcome's final state.
     case verified(BatchStateBeforeBlock)
+    /// A credit transfer between two identities: both balances.
+    case verifiedBalanceTransfer(
+        sender: IdentityStateBeforeBlock,
+        recipient: IdentityStateBeforeBlock,
+        ownerBalance: UInt64?,
+        metadata: BatchResponseMetadata
+    )
+    /// A top-up or a credit withdrawal of an identity.
+    case verifiedIdentity(IdentityStateBeforeBlock, ownerBalance: UInt64?, metadata: BatchResponseMetadata)
+    /// Every other kind read: one entry per key the proof names.
+    case verifiedEntries([StateEntry], ownerBalance: UInt64?, metadata: BatchResponseMetadata)
     /// A value this SDK version does not model. Rust's own `other` carries
     /// the verified state's debug form in `fields["debug"]`.
     case other(BatchOtherValue)
 
-    private static let names: [UInt16: String] = [0: "not_in_response", 1: "not_readable", 2: "verified"]
+    private static let names: [UInt16: String] = [
+        0: "not_in_response", 1: "not_readable", 2: "verified", 3: "verified_balance_transfer",
+        4: "verified_identity", 5: "verified_entries",
+    ]
 
     init(json value: BatchJSONValue, path: String) throws {
         self = try readTagged(value, path: path, known: Self.names, typed: { tag, o in
             switch tag {
             case 0: return .notInResponse
             case 1: return .notReadable
-            default: return .verified(try BatchStateBeforeBlock(o))
+            case 2: return .verified(try BatchStateBeforeBlock(o))
+            case 3:
+                return .verifiedBalanceTransfer(
+                    sender: try IdentityStateBeforeBlock(o.object("sender")),
+                    recipient: try IdentityStateBeforeBlock(o.object("recipient")),
+                    ownerBalance: try o.optionalUInt64("owner_balance"),
+                    metadata: try BatchResponseMetadata(o.object("metadata")))
+            case 4:
+                return .verifiedIdentity(
+                    try IdentityStateBeforeBlock(o.object("identity")),
+                    ownerBalance: try o.optionalUInt64("owner_balance"),
+                    metadata: try BatchResponseMetadata(o.object("metadata")))
+            default:
+                return .verifiedEntries(
+                    try o.objects("entries").map(StateEntry.init),
+                    ownerBalance: try o.optionalUInt64("owner_balance"),
+                    metadata: try BatchResponseMetadata(o.object("metadata")))
             }
         }, other: { .other($0) })
+    }
+}
+
+/// An identity's balance and revision at the block before, as the state
+/// before a credit transfer, a top-up or a credit withdrawal holds them.
+/// `nil` when the identity had no balance yet, or the kind does not read its
+/// revision.
+public struct IdentityStateBeforeBlock: Sendable, Equatable {
+    public let identityId: Identifier
+    public let balance: UInt64?
+    public let revision: UInt64?
+
+    public init(identityId: Identifier, balance: UInt64?, revision: UInt64?) {
+        self.identityId = identityId
+        self.balance = balance
+        self.revision = revision
+    }
+
+    init(_ o: BatchJSONObject) throws {
+        self.init(
+            identityId: try o.identifier("identity_id"),
+            balance: try o.optionalUInt64("balance"),
+            revision: try o.optionalUInt64("revision"))
     }
 }
 
@@ -326,6 +383,13 @@ public enum StateKey: Sendable, Equatable {
     )
     case groupActionStatus(contractId: Identifier, groupPosition: UInt16, actionId: Identifier)
     case identityCreditBalance(identityId: Identifier)
+    /// An identity's revision.
+    case identityRevision(identityId: Identifier)
+    /// The funds of a Platform address, in its storage form: the type byte,
+    /// then the hash (`PlatformAddress::to_bytes`).
+    case addressBalance(address: Data)
+    /// A nullifier of the shielded credit pool: present once its note is spent.
+    case creditPoolNullifier(nullifier: Data)
     /// A key this SDK version does not model. Rust's own `other` carries the
     /// raw path (`fields["path"]`, hex segments) and key (`fields["key"]`).
     case other(BatchOtherValue)
@@ -334,7 +398,8 @@ public enum StateKey: Sendable, Equatable {
         0: "document", 1: "index_only", 2: "token_balance", 3: "token_info",
         4: "token_history_document", 5: "token_direct_purchase_price",
         6: "token_pool_nullifier", 7: "token_pool_state", 8: "group_action_signer",
-        9: "group_action_status", 10: "identity_credit_balance",
+        9: "group_action_status", 10: "identity_credit_balance", 11: "identity_revision",
+        12: "address_balance", 13: "credit_pool_nullifier",
     ]
 
     init(json value: BatchJSONValue, path: String) throws {
@@ -385,8 +450,14 @@ public enum StateKey: Sendable, Equatable {
                     contractId: try o.identifier("contract_id"),
                     groupPosition: try o.uint16("group_position"),
                     actionId: try o.identifier("action_id"))
-            default:
+            case 10:
                 return .identityCreditBalance(identityId: try o.identifier("identity_id"))
+            case 11:
+                return .identityRevision(identityId: try o.identifier("identity_id"))
+            case 12:
+                return .addressBalance(address: try o.hex("address"))
+            default:
+                return .creditPoolNullifier(nullifier: try o.hex("nullifier"))
             }
         }, other: { .other($0) })
     }
@@ -431,6 +502,10 @@ public enum StateValue: Sendable, Equatable {
     case groupSignerPower(memberPower: UInt32, totalPower: UInt32?)
     case groupActionStatus(BatchGroupActionStatus)
     case rawBytes(Data)
+    /// An identity's revision.
+    case revision(UInt64)
+    /// What a Platform address holds: the nonce of its last spend and its credits.
+    case addressFunds(nonce: UInt32, balance: UInt64)
     /// A value this SDK version does not model. Rust's own `other` carries
     /// the value's wire tag and raw bytes (`fields["wire_tag"]`,
     /// `fields["bytes"]`).
@@ -457,7 +532,7 @@ public enum StateValue: Sendable, Equatable {
     private static let names: [UInt16: String] = [
         0: "document", 1: "credits", 2: "token_amount", 3: "token_info",
         4: "token_pricing_schedule", 5: "group_signer_power", 6: "group_action_status",
-        7: "raw_bytes",
+        7: "raw_bytes", 8: "revision", 9: "address_funds",
     ]
 
     init(json value: BatchJSONValue, path: String) throws {
@@ -478,7 +553,9 @@ public enum StateValue: Sendable, Equatable {
                     totalPower: try o.optionalUInt32("total_power"))
             case 6:
                 return .groupActionStatus(try BatchGroupActionStatus(json: o.value("status"), path: "\(path).status"))
-            default: return .rawBytes(try o.hex("bytes"))
+            case 7: return .rawBytes(try o.hex("bytes"))
+            case 8: return .revision(try o.uint64("revision"))
+            default: return .addressFunds(nonce: try o.uint32("nonce"), balance: try o.uint64("balance"))
             }
         }, other: { .other($0) })
     }
