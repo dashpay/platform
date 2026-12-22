@@ -1096,6 +1096,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use crate::platform_types::masternode::payout_address::MasternodePayout;
+
     use super::*;
     use crate::platform_types::masternode::payout_address::stored_payout_address;
     use crate::rpc::core::MockCoreRPCLike;
@@ -1383,7 +1385,7 @@ mod tests {
                     .expect("expected an identity");
             identity.add_public_keys([
                 Platform::<MockCoreRPCLike>::get_owner_identity_withdrawal_key(
-                    [0x44; 20],
+                    MasternodePayout::P2pkh([0x44; 20]),
                     0,
                     platform_version,
                 )

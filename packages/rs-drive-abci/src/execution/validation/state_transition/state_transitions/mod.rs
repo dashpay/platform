@@ -695,6 +695,21 @@ pub(in crate::execution) mod tests {
         credits: Credits,
         platform_version: &PlatformVersion,
     ) -> (Identity, SimpleSigner, IdentityPublicKey, IdentityPublicKey) {
+        setup_masternode_owner_identity_with_transfer_key(
+            platform,
+            seed,
+            credits,
+            None,
+            platform_version,
+        )
+    }
+    pub(in crate::execution) fn setup_masternode_owner_identity_with_transfer_key(
+        platform: &mut TempPlatform<MockCoreRPCLike>,
+        seed: u64,
+        credits: Credits,
+        supplied_key: Option<IdentityPublicKey>,
+        platform_version: &PlatformVersion,
+    ) -> (Identity, SimpleSigner, IdentityPublicKey, IdentityPublicKey) {
         let mut signer = SimpleSigner::default();
 
         platform
@@ -720,11 +735,15 @@ pub(in crate::execution) mod tests {
             .public_key_hash()
             .expect("expected a public key hash");
 
+        let transfer_key = if let Some(supplied) = supplied_key {
+            supplied
+        } else {
+            signer.add_identity_public_key(transfer_key.clone(), transfer_private_key);
+            transfer_key
+        };
         let payout_address = transfer_key
             .public_key_hash()
-            .expect("expected a public key hash");
-
-        signer.add_identity_public_key(transfer_key.clone(), transfer_private_key);
+            .expect("expected a payout hash");
         signer.add_identity_public_key(owner_key.clone(), owner_private_key);
 
         let pro_tx_hash_bytes: [u8; 32] = rng.gen();
