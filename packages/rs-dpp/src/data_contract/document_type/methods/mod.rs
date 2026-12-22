@@ -25,6 +25,7 @@ use crate::data_contract::document_type::accessors::{
     DocumentTypeV0Getters, DocumentTypeV2Getters,
 };
 use crate::data_contract::document_type::methods::versioned_methods::DocumentTypeV0MethodsVersioned;
+use crate::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use crate::data_contract::document_type::property_constraints::{
     DocumentSystemValues, SystemChange,
 };
@@ -1165,7 +1166,10 @@ pub trait DocumentTypeV0Methods: DocumentTypeV0Getters + DocumentTypeV0MethodsVe
         }
     }
 
-    fn max_size(&self, platform_version: &PlatformVersion) -> Result<u16, ProtocolError> {
+    fn max_size(&self, platform_version: &PlatformVersion) -> Result<u16, ProtocolError>
+    where
+        Self: DocumentTypePermissionsGetters,
+    {
         match platform_version
             .dpp
             .contract_versions
@@ -1183,7 +1187,10 @@ pub trait DocumentTypeV0Methods: DocumentTypeV0Getters + DocumentTypeV0MethodsVe
         }
     }
 
-    fn estimated_size(&self, platform_version: &PlatformVersion) -> Result<u16, ProtocolError> {
+    fn estimated_size(&self, platform_version: &PlatformVersion) -> Result<u16, ProtocolError>
+    where
+        Self: DocumentTypePermissionsGetters,
+    {
         match platform_version
             .dpp
             .contract_versions
@@ -1592,7 +1599,8 @@ mod tests {
     use super::*;
     use crate::data_contract::config::DataContractConfig;
     use crate::data_contract::document_type::{
-        DocumentType, CONTRACT_VERSION_STAMP_MAX_SIZE, MAX_BASE58_INDEX_KEY_LENGTH, MAX_INDEX_SIZE,
+        DocumentType, CONTRACT_VERSION_STAMP_MAX_SIZE, EDITOR_ID_SIZE, MAX_BASE58_INDEX_KEY_LENGTH,
+        MAX_INDEX_SIZE,
     };
     use crate::data_contract::errors::DataContractError;
     use platform_value::{platform_value, Identifier};
@@ -1933,6 +1941,54 @@ mod tests {
         );
         // The title alone is 400 bytes, and nothing comes near the cap
         assert!(size > 400 && size < 1024, "{size}");
+    }
+
+    /// A type with permissions records `$editorId` on a revision another identity wrote, so
+    /// both sizes count its bytes there, and on no other type. Protocol version 15 selects the
+    /// same generations and its parser reads no permissions, so every type is sized there as it
+    /// was before the bytes were counted.
+    #[test]
+    fn should_count_the_editor_id_only_on_a_type_with_permissions() {
+        let schema = |permissions: bool| {
+            let mut schema =
+                note_schema(platform_value!({"type": "string", "maxLength": 100, "position": 0}));
+            if permissions {
+                schema
+                    .insert(
+                        "permissions".to_string(),
+                        platform_value!({
+                            "anyoneEdits": {
+                                "roles": "$authenticated",
+                                "actions": ["replace"],
+                                "fields": ["*"],
+                            }
+                        }),
+                    )
+                    .expect("the schema is a map");
+            }
+            schema
+        };
+        let sizes = |permissions: bool, platform_version: &PlatformVersion| {
+            let note = build_doc_type_at("note", schema(permissions), platform_version);
+            (
+                note.permissions().is_some(),
+                note.max_size(platform_version).expect("sized"),
+                note.estimated_size(platform_version).expect("estimated"),
+            )
+        };
+        // 100 characters of up to 4 bytes; half of them, and the contract-version stamp
+        let (max, estimated) = (400, 200 + CONTRACT_VERSION_STAMP_MAX_SIZE);
+
+        let latest = PlatformVersion::latest();
+        assert_eq!(sizes(false, latest), (false, max, estimated));
+        assert_eq!(
+            sizes(true, latest),
+            (true, max + EDITOR_ID_SIZE, estimated + EDITOR_ID_SIZE)
+        );
+        let version_15 = PlatformVersion::get(15).expect("expected version 15");
+        for permissions in [false, true] {
+            assert_eq!(sizes(permissions, version_15), (false, max, estimated));
+        }
     }
 
     // --------------------------------------------------------------

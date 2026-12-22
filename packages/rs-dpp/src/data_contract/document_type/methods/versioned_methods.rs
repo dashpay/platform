@@ -6,7 +6,7 @@ use crate::data_contract::document_type::accessors::{
 use crate::data_contract::document_type::methods::{
     state_generated_paths_left_out, DocumentTypeBasicMethods,
 };
-use crate::data_contract::document_type::permissions::ACTOR_ID;
+use crate::data_contract::document_type::permissions::{DocumentTypePermissionsGetters, ACTOR_ID};
 use crate::data_contract::document_type::property_constraints::{
     data_with_referenced_documents, data_with_stored_properties, DocumentSystemValues,
     PropertyConstraint, SystemChange,
@@ -16,8 +16,8 @@ use crate::data_contract::document_type::v1::DocumentTypeV1;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::{
     typed_array_property, DocumentPropertyType, DocumentType, DocumentTypeRef, Index,
-    CONTRACT_VERSION_STAMP_MAX_SIZE, DEFAULT_HASH_SIZE, MAX_BASE58_INDEX_KEY_LENGTH,
-    MAX_INDEX_SIZE,
+    CONTRACT_VERSION_STAMP_MAX_SIZE, DEFAULT_HASH_SIZE, EDITOR_ID_SIZE,
+    MAX_BASE58_INDEX_KEY_LENGTH, MAX_INDEX_SIZE,
 };
 use crate::data_contract::errors::DataContractError;
 use crate::decision_proposal::{
@@ -669,7 +669,13 @@ pub trait DocumentTypeV0MethodsVersioned: DocumentTypeV0Getters + DocumentTypeBa
     /// `u16::MAX`, which generation 0 fails on with an overflow and this
     /// generation holds at `u16::MAX`. Every other type is sized as
     /// generation 0 sizes it, and the total saturates as generation 0's does.
-    fn estimated_size_v1(&self, platform_version: &PlatformVersion) -> Result<u16, ProtocolError> {
+    ///
+    /// A type with permissions also counts the `$editorId` of a revision an
+    /// identity other than the owner wrote ([`Self::editor_id_size`]).
+    fn estimated_size_v1(&self, platform_version: &PlatformVersion) -> Result<u16, ProtocolError>
+    where
+        Self: DocumentTypePermissionsGetters,
+    {
         let mut total_size = 0u16;
 
         for document_property in self.flattened_properties().values() {
@@ -681,7 +687,26 @@ pub trait DocumentTypeV0MethodsVersioned: DocumentTypeV0Getters + DocumentTypeBa
             }
         }
 
-        Ok(total_size.saturating_add(CONTRACT_VERSION_STAMP_MAX_SIZE))
+        Ok(total_size
+            .saturating_add(CONTRACT_VERSION_STAMP_MAX_SIZE)
+            .saturating_add(self.editor_id_size()))
+    }
+
+    /// The bytes `$editorId` may add to a document of this type, which only a type with
+    /// permissions records ([`EDITOR_ID_SIZE`]), zero for every other.
+    ///
+    /// Inert at protocol versions 14 and 15, which also select the generations 1 that add it:
+    /// the parsers they select give no document type permissions, so it is zero for every type
+    /// there.
+    fn editor_id_size(&self) -> u16
+    where
+        Self: DocumentTypePermissionsGetters,
+    {
+        if self.permissions().is_some() {
+            EDITOR_ID_SIZE
+        } else {
+            0
+        }
     }
 
     fn max_size_v0(&self, platform_version: &PlatformVersion) -> Result<u16, ProtocolError> {
@@ -711,7 +736,13 @@ pub trait DocumentTypeV0MethodsVersioned: DocumentTypeV0Getters + DocumentTypeBa
     /// which generation 0 fails on with an overflow and this generation holds
     /// at `u16::MAX`. Every other type is sized as generation 0 sizes it, and
     /// the total saturates as generation 0's does.
-    fn max_size_v1(&self, platform_version: &PlatformVersion) -> Result<u16, ProtocolError> {
+    ///
+    /// A type with permissions also counts the `$editorId` of a revision an
+    /// identity other than the owner wrote ([`Self::editor_id_size`]).
+    fn max_size_v1(&self, platform_version: &PlatformVersion) -> Result<u16, ProtocolError>
+    where
+        Self: DocumentTypePermissionsGetters,
+    {
         let mut total_size = 0u16;
 
         for document_property in self.flattened_properties().values() {
@@ -723,7 +754,7 @@ pub trait DocumentTypeV0MethodsVersioned: DocumentTypeV0Getters + DocumentTypeBa
             }
         }
 
-        Ok(total_size)
+        Ok(total_size.saturating_add(self.editor_id_size()))
     }
 
     /// Figures out the prefunded voting balance (v0) for a document in a document type

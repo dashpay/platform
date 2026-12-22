@@ -20,7 +20,9 @@ use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
-use dpp::state_transition::batch_transition::methods::DocumentWriteKind;
+use dpp::state_transition::batch_transition::methods::{
+    DocumentWriteKind, StateTransitionCreationOptions,
+};
 use dpp::state_transition::batch_transition::BatchTransition;
 use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::state_transition::StateTransition;
@@ -32,6 +34,9 @@ use dpp::tokens::token_payment_info::TokenPaymentInfo;
 /// A document whose revision is above the initial revision is sent as a replace, with
 /// its revision as given: it must be the revision the replace writes, the stored
 /// revision + 1. A fetched document carries the stored one.
+///
+/// Any other document is sent as a create, which only its owner signs: creation options
+/// naming another signer are refused before anything is read or a nonce is reserved.
 pub trait PutDocument<S: Signer<IdentityPublicKey>>: Waitable {
     /// Puts a document on platform
     /// setting settings to `None` sets default connection behavior
@@ -294,30 +299,33 @@ fn is_replacement(document: &Document) -> bool {
 
 /// Refuses a put of `document` its caller means as a replace, signed by `signer_identity_id`,
 /// that would be sent as a create: a document carrying no revision past the initial one is put as
-/// a create ([`is_replacement`]), and a create is signed by the document's owner, so a named
-/// signer other than the owner would be dropped. Absent or naming the owner, the signer changes
-/// nothing, and a create stays signed by its owner. Call it before putting a document meant to
-/// replace the stored one; [`PutDocument::put_to_platform`] does not, since a put of the initial
-/// revision is a genuine create.
+/// a create ([`is_replacement`]), which only the document's owner signs
+/// ([`StateTransitionCreationOptions::create_batch_owner_id`]). Absent or naming the owner, the
+/// signer changes nothing.
 ///
-/// Returns [`Error::InvalidRequest`] naming the revision when the put would drop the signer.
+/// Every put refuses such a create itself. A caller that knows it means a replace asks this
+/// first, before it fetches the contract a put needs, and gets [`Error::InvalidRequest`] naming
+/// the revision to correct.
 pub fn ensure_a_replace_keeps_its_signer(
     document: &Document,
     signer_identity_id: Option<Identifier>,
 ) -> Result<(), Error> {
-    match signer_identity_id {
-        Some(signer_identity_id)
-            if signer_identity_id != document.owner_id() && !is_replacement(document) =>
-        {
-            Err(Error::InvalidRequest(format!(
-                "a replace signed by {signer_identity_id}, which does not own the document, needs \
-                 the stored revision + 1; the document carries revision {:?}, which is put as a \
-                 create only its owner signs",
-                document.revision()
-            )))
-        }
-        _ => Ok(()),
+    if is_replacement(document) {
+        return Ok(());
     }
+    StateTransitionCreationOptions {
+        signer_identity_id,
+        ..Default::default()
+    }
+    .create_batch_owner_id(document.owner_id())
+    .map(|_| ())
+    .map_err(|refusal| {
+        Error::InvalidRequest(format!(
+            "a replace carries the stored revision + 1; the document carries revision {:?}, which \
+             is put as a create: {refusal}",
+            document.revision()
+        ))
+    })
 }
 
 fn prepare_document_for_transition(document: &Document, document_type: &DocumentType) -> Document {
@@ -382,16 +390,8 @@ pub(crate) async fn prepare_document_state_transition<S: Signer<IdentityPublicKe
 
     let document = prepare_document_for_transition(document, &document_type);
     let is_replacement = is_replacement(&document);
-    // A contested create states the most it pays to join its contest, read before the
-    // nonce is reserved
-    let creation_options = if is_replacement {
-        creation_options
-    } else {
-        with_contest_fund_to_join(sdk, document_type.as_ref(), &document, creation_options).await?
-    };
-
     // A replace may be signed by an identity other than the document's owner, and reserves
-    // that identity's nonce; a create is always signed by its owner
+    // that identity's nonce; a create naming one is refused
     let signer_id = creation_options.unwrap_or_default().write_signer_id(
         if is_replacement {
             DocumentWriteKind::StoredDocument
@@ -402,6 +402,13 @@ pub(crate) async fn prepare_document_state_transition<S: Signer<IdentityPublicKe
         document.owner_id(),
         sdk.version(),
     )?;
+    // A contested create states the most it pays to join its contest, read before the
+    // nonce is reserved
+    let creation_options = if is_replacement {
+        creation_options
+    } else {
+        with_contest_fund_to_join(sdk, document_type.as_ref(), &document, creation_options).await?
+    };
     let contract_id = document_type.data_contract_id();
     let put_settings = settings.unwrap_or_default();
     let (document_type, identity_public_key) = (&document_type, &identity_public_key);

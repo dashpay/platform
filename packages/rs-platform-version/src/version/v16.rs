@@ -966,7 +966,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       editor, behind presence bit 2048 of document serialization format 3; one by the owner
 ///       and a purchase record none, and a moderator's change of fields keeps the stored one.
 ///       Neither indexable nor read by a rule. Only such a type sets the bit, so every document
-///       written before is serialized as before.
+///       written before is serialized as before. The estimates count its 32 bytes on such a type
+///       (`estimated_size` 1 and `max_size` 1, unchanged for every type without permissions).
 ///     - `verify_state_transition_was_executed_with_proof` 2 (`DRIVE_VERIFY_METHOD_VERSIONS_V5`)
 ///       checks a replace on a document type with permissions against the owner and the price
 ///       of the proved document, refuses a document older than the revision a transfer, a price
