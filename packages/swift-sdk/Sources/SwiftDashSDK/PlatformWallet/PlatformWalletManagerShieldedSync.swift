@@ -367,11 +367,11 @@ extension PlatformWalletManager {
         guard !shutdownRequested, isCurrent || event.reportsInconsistentTree else { return }
         // The main actor is free while an async stop drains, so a completion
         // of the pass being stopped arrives with a current generation. Hold
-        // it for the stop to settle (`shieldedCompletionHeldByStop`): dropped
+        // it for the stop to settle (`shieldedCompletionsHeldByStop`): dropped
         // if the stop drains that pass (unless it reports an inconsistent
         // tree), published if the stop times out and the pass keeps running.
         if shieldedStopsInFlight > 0 {
-            shieldedCompletionHeldByStop = (event, generation)
+            shieldedCompletionsHeldByStop.append((event: event, generation: generation))
             return
         }
         lastShieldedSyncEvent = event
@@ -716,15 +716,15 @@ extension PlatformWalletManager {
     /// its events after this returns.
     ///
     /// Events: while the stop is in flight, progress events that reach the
-    /// main actor are dropped, and a completion is held
-    /// ([`shieldedCompletionHeldByStop`]). A stop that drains the pass bumps
+    /// main actor are dropped, and completions are held
+    /// ([`shieldedCompletionsHeldByStop`]). A stop that drains the pass bumps
     /// the generation and clears the progress mirrors, which drops the held
-    /// completion and the events that pass dispatched but the main actor only
+    /// completions and the events that pass dispatched but the main actor only
     /// delivers afterwards. A completion that reports an inconsistent tree is
     /// published even so: a stop does not repair the tree, and no later pass
     /// may report it. A stop that times out leaves the generation and
     /// the mirrors alone, like the blocking overload, and publishes the held
-    /// completion: the pass keeps running, and its events are real data. A
+    /// completions: the pass keeps running, and its events are real data. A
     /// stop that finishes while [`shutdown()`] is draining admitted
     /// operations also leaves the generation alone: the bump would cancel the
     /// local balance reads that drain waits for, and shutdown bumps the
@@ -783,13 +783,14 @@ extension PlatformWalletManager {
             shieldedSyncGeneration.bump()
             resetCurrentShieldedProgress()
         }
-        // The last stop in flight settles the held completion: stale after
-        // the bump above (and then published only if it reports an
+        // The last stop in flight settles the held completions: stale after
+        // the bump above (and then published only if they report an
         // inconsistent tree), still current after a timeout.
-        if shieldedStopsInFlight == 1, let held = shieldedCompletionHeldByStop {
-            shieldedCompletionHeldByStop = nil
-            if !shutdownRequested,
-               held.generation == shieldedSyncGeneration.current() || held.event.reportsInconsistentTree {
+        if shieldedStopsInFlight == 1 {
+            let heldCompletions = shieldedCompletionsHeldByStop
+            shieldedCompletionsHeldByStop = []
+            for held in heldCompletions where !shutdownRequested
+                && (held.generation == shieldedSyncGeneration.current() || held.event.reportsInconsistentTree) {
                 lastShieldedSyncEvent = held.event
                 resetCurrentShieldedProgress()
             }
