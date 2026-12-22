@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -387,6 +388,16 @@ def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def replace_signers(module, name, signers):
+    declaration = f'export const {name} = Object.freeze('
+    source, count = re.subn(re.escape(declaration) + r'\[.*?\]\);',
+                            lambda _: declaration + json.dumps(signers) + ');',
+                            module.read_text(), flags=re.DOTALL)
+    if count != 1:
+        raise ValueError(f'Expected one {name} declaration in {module}')
+    module.write_text(source)
+
+
 class ReleaseFixture(unittest.TestCase):
     """A published release with a GitHub fixture and independent ephemeral hybrid signers."""
 
@@ -401,7 +412,10 @@ class ReleaseFixture(unittest.TestCase):
         package = project / 'packages/dashmate'
         shutil.copytree(ROOT / 'packages/dashmate/src/update/release', package / 'src/update/release')
         shutil.copytree(ROOT / 'packages/dashmate/src/update/images', package / 'src/update/images')
-        shutil.copytree(ROOT / 'packages/dashmate/image-keys', package / 'image-keys')
+        # Keep the Core key and use only fixture signers for Platform.
+        (package / 'image-keys').mkdir()
+        for name in ('dashd.pub', 'dashd.pub.asc'):
+            shutil.copy(ROOT / 'packages/dashmate/image-keys' / name, package / 'image-keys')
         shutil.copy(ROOT / 'packages/dashmate/package.json', package)
         # This suite exercises the package signing transaction independently from the image key and
         # registry; the stub only records how it was called.
@@ -435,7 +449,7 @@ class ReleaseFixture(unittest.TestCase):
         (rings / ('first.' + cls.rotated + '.gpg')).write_bytes(subprocess.check_output([*gpg, '--export', cls.rotated]))
         first['openpgp'].append(cls.rotated)
         policy = package / 'src/update/release/policy.js'
-        policy.write_text(policy.read_text().replace('Object.freeze([])', 'Object.freeze(' + json.dumps(signers) + ')'))
+        replace_signers(policy, 'RELEASE_SIGNERS', signers)
         image_signers = []
         for signer in signers:
             primary = signer['openpgp'][0]
@@ -447,7 +461,7 @@ class ReleaseFixture(unittest.TestCase):
                             '--detach-sign', '--', keyfile], check=True, capture_output=True)
             image_signers.append(dict(id=signer['id'], keys=[dict(pem=pem, file=keyfile.name, primary=primary)]))
         scopes = package / 'src/update/images/scopes.js'
-        scopes.write_text(scopes.read_text().replace('Object.freeze([])', 'Object.freeze(' + json.dumps(image_signers) + ')'))
+        replace_signers(scopes, 'PLATFORM_COSIGN_SIGNERS', image_signers)
         subprocess.run(['node', cls.script.parent / 'lint_release_keys.mjs'], check=True)
         KEY, SECOND_KEY = [signer['openpgp'][0] for signer in signers]
 
@@ -615,10 +629,12 @@ class SignDashmateChecksumsTests(ReleaseFixture):
         result = self.sign(f'--tag={TAG}', f'--key={self.rotated}', COMMIT, '--upload')
         self.assertEqual(result.returncode, 0, result.stderr)
         verify = ['node', self.verifier, 'final', self.files, shutil.which('gpgv')]
-        self.assertIn('Insufficient hybrid', subprocess.run(verify, capture_output=True, text=True).stderr)
+        approvals = ['node', self.verifier, 'approvals', self.files, shutil.which('gpgv')]
+        self.assertEqual(subprocess.check_output(verify, text=True), 'first')
+        self.assertEqual(json.loads(subprocess.check_output(approvals, text=True))['approved'], ['first'])
         result = self.sign(f'--tag={TAG}', f'--key={SECOND_KEY}', COMMIT, '--upload')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(subprocess.check_output(verify, text=True), 'first')
+        self.assertEqual(json.loads(subprocess.check_output(approvals, text=True))['approved'], ['first', 'second'])
 
     def test_should_refuse_incomplete_or_oversized_signature_before_download(self):
         for state, size in [('starter', 15), ('uploaded', 16385), ('uploaded', 0)]:
@@ -634,9 +650,10 @@ class SignDashmateChecksumsTests(ReleaseFixture):
             result = self.sign(f'--tag={TAG}', f'--key={key}', COMMIT, '--upload')
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('workflow run release-finalize.yml', self.calls('gh')[-1])
-        upload(KEY)
         verify = ['node', self.verifier, 'final', self.files, shutil.which('gpgv')]
         self.assertIn('Insufficient hybrid', subprocess.run(verify, capture_output=True, text=True).stderr)
+        upload(KEY)
+        self.assertEqual(subprocess.check_output(verify, text=True), 'first')
         upload(SECOND_KEY)
         self.assertEqual(subprocess.check_output(verify, text=True), 'first')
         upload(KEY)

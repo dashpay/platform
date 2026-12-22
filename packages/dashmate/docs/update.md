@@ -8,7 +8,7 @@ For a dashnet-managed host, follow dashnet's update procedure.
 
 Run `dashmate update` in a terminal. Dashmate checks the installation channel and asks before installing a newer release and restarting the selected node. If the package is current but the node still runs older services, the offer is for a restart only. Press Enter to decline and check the gateway certificate and pull images as usual. A bare non-interactive invocation does the usual check and pull, with no package lookup or restart.
 
-Use `dashmate update --upgrade` to authorize a final release within the current major version. On a Debian installation, Dashmate checks the locally installed release keys. Two distinct maintainers out of three must each approve the same manifest with OpenPGP and SLH-DSA. Dashmate verifies the hash and control fields of the downloaded package before installing it. Dashmate installs the local file with archive sources disabled so apt cannot substitute another file at the same version. If dependencies are missing, Dashmate first downloads them using the host's apt policy. A plain `apt upgrade` trusts the online archive key alone.
+Use `dashmate update --upgrade` to authorize a final release within the current major version. On a Debian installation, Dashmate checks the locally installed release keys. An enrolled maintainer (`shumkov` or `QuantumExplorer`) must approve the release manifest with OpenPGP and SLH-DSA. Dashmate verifies the hash and control fields of the downloaded package before installing it. Dashmate installs the local file with archive sources disabled so apt cannot substitute another file at the same version. If dependencies are missing, Dashmate first downloads them using the host's apt policy. A plain `apt upgrade` trusts the online archive key alone.
 
 Use the terminal offer to approve a new major version. To request a particular beta or release candidate, enable the [testing suite](installation.md#prereleases) and run, for example, `dashmate update --upgrade --prerelease 5.3.0-rc.2`. Manual installs honor package holds and can proceed with the timer disabled, as soon as any active tick finishes. On npm, manual upgrades require a terminal and trust the configured npm registry.
 
@@ -40,6 +40,8 @@ For a host with multiple configs, run the command once per config using `--confi
 
 ## Automatic updates on Linux
 
+Before the stable v5.2.0 release, the automatic update modes will be simplified to `off | on-lock-in | patches | all`.
+
 Enroll a mainnet or testnet config during setup with `--auto-update=patch`, or enroll an existing config.
 
 ```bash
@@ -66,7 +68,7 @@ Automatic updates require the Debian package. Install it, run `npm uninstall -g 
 
 ### What a tick does
 
-The timer checks every six hours at a host-specific offset. Two-of-three hybrid signatures authorize an unattended install. The waiting period starts when this host first verifies the manifest and lasts six hours in patch mode or 72 hours in minor and major modes. The most restrictive enrolled config limits the package upgrade, and any running mainnet or testnet config set to `off` vetoes it. Local configs are ignored. Automatic upgrades and restarts target final releases.
+The timer checks every six hours at a host-specific offset. Hybrid release signatures from an enrolled maintainer (`shumkov` or `QuantumExplorer`, 1-of-2) authorize an unattended install. The waiting period starts when this host first verifies the manifest and lasts six hours in patch mode or 72 hours in minor and major modes. The most restrictive enrolled config limits the package upgrade, and any running mainnet or testnet config set to `off` vetoes it. Local configs are ignored. Automatic upgrades and restarts target final releases.
 
 Dashmate applies the installed version to running enrolled configs only when the step fits the config's policy. A DKG wait uses up to four hours and shares a five-hour window with the rest of the tick. When that window ends, Dashmate leaves Core running and resumes the remaining configs on the next tick. A restart already underway can finish after the pre-stop window. On Debian packages, systemd caps the entire tick at 5 hours 45 minutes. Check `dashmate status` for the last outcome and releases outside the policy. If status reports an interrupted restart, follow the config-specific `dashmate start` or `dashmate restart` command it prints.
 

@@ -57,8 +57,9 @@ describe('release verification', () => {
     manifest,
   ), false));
   for (const [name, ids, sufficient] of [
-    ['one valid signer only', ['alice'], false],
-    ['two signatures from one signer', ['alice', 'alice'], false],
+    ['no valid signers', [], false],
+    ['one valid hybrid signer', ['alice'], true],
+    ['two signatures from one signer counted once', ['alice', 'alice'], true],
     ['two distinct hybrid signers', ['alice', 'bob'], true],
   ]) {
     it(`should ${sufficient ? 'accept' : 'reject'} ${name}`, () => {
@@ -80,7 +81,7 @@ describe('release verification', () => {
           return { id, openpgp: [String(index).repeat(40)], slhDsaSha2128s: [hex] };
         });
         const run = () => verifyRelease(manifest, signatures, { directory, signers, openpgp: () => true });
-        if (sufficient) { assert.deepEqual(run().approved, ids); }
+        if (sufficient) { assert.deepEqual(run().approved, [...new Set(ids)]); }
         else { assert.throws(run, /Insufficient/); }
       } finally {
         fs.rmSync(directory, { recursive: true });

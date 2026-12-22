@@ -175,7 +175,7 @@ The Kotlin and Swift SDK jobs fill the release page in as they finish. The Maven
 - **Stable:** signing is required.
 - **Prerelease:** ask the maintainer whether to sign it.
 
-Two distinct enrolled signers each approve the same manifest with their OpenPGP and SLH-DSA keys. The signer policy is in `packages/dashmate/src/update/release/policy.js`. At least one signer must have a primary accepted by the apt publisher.
+An enrolled signer (`shumkov` or `QuantumExplorer`, 1-of-2) approves the manifest with their OpenPGP and SLH-DSA keys. The signer policy is in `packages/dashmate/src/update/release/policy.js`. The approving signer must have a primary accepted by the apt publisher (`legacyPublisher: true`).
 
 Check that the tag still points to the merge commit from step 2. Wait for the `Release Dashmate checksums` job and native KAT records for both Debian architectures. Keep the release assets and their build run fixed while signing. Each maintainer runs the following command on the machine holding their own keys. The script checks the build receipt, the published package hashes and any existing approvals before signing.
 
@@ -185,7 +185,7 @@ scripts/release/sign_dashmate_checksums.sh --tag=v<version> --key=<primary-finge
 
 The same run signs the three first-party image payloads with the signer's enrolled ECDSA P-384 image key over SHA-384, with no Rekor entry: an encrypted key on disk with `--image-key`, or a YubiKey holding it in PIV slot 9C with `--image-piv` instead (needs `yubikey-manager`).
 
-With the user's approval, each signer repeats the command with `--upload`. It attaches `SHA256SUMS.<signer>.asc` and `SHA256SUMS.<signer>.slhdsa`, verifies the uploaded bytes and dispatches `release-finalize.yml`. Check the finalizer run after the second signer uploads. It verifies both hybrid approvals against the bound release and attaches the accepted publisher's existing signature as `SHA256SUMS.asc`. If a conflicting asset is reported, inspect the named asset and build before proceeding.
+With the user's approval, the signer repeats the command with `--upload`. It attaches `SHA256SUMS.<signer>.asc` and `SHA256SUMS.<signer>.slhdsa`, verifies the uploaded bytes and dispatches `release-finalize.yml`. Check the finalizer run after the upload. It verifies the hybrid approval against the bound release and attaches the accepted publisher's existing signature as `SHA256SUMS.asc`. If a conflicting asset is reported, inspect the named asset and build before proceeding.
 
 **Stable:** a final that is already in `testing` (run the apt check from [step 4](#4-wait-for-releaseyml-and-check-the-assets) with `--suite=testing`) moves to `stable` once its `SHA256SUMS.asc` is attached and verifies against an accepted key. That happens on the publisher's next run, normally its daily run at 05:17 UTC, with nothing to trigger. A final that never reached `testing` does not move: re-run its apt job first, or, while the apt publish is off, ask infra to publish it as in step 4. Check `stable` the next day with the apt check from [step 4](#4-wait-for-releaseyml-and-check-the-assets), with `--suite=stable`.
 

@@ -1,8 +1,15 @@
 // Enroll each hardware-token primary alongside its dedicated SLH-DSA public key.
 // Each primary has its own binary public keyring, including during rotation.
-export const RELEASE_SIGNERS = Object.freeze([]);
+export const RELEASE_SIGNERS = Object.freeze([
+  Object.freeze({
+    id: 'shumkov',
+    openpgp: Object.freeze(['19E460D55429A91B40E9E7C5EDBC0AA6BC1AA13C']),
+    slhDsaSha2128s: Object.freeze(['9c7877d3798bd0ca2a53c90decd79cedd2e50bfb00e421cec36da2348f75a521']),
+    legacyPublisher: true,
+  }),
+]);
 export const RELEASE_POLICY = Object.freeze({
-  threshold: 2,
+  threshold: 1,
   requiredSchemes: Object.freeze(['openpgp', 'slh-dsa-sha2-128s']),
 });
 

@@ -27,7 +27,19 @@ export function imageKeyFingerprint(key) {
   return spki.toString('hex');
 }
 
-export const PLATFORM_COSIGN_SIGNERS = Object.freeze([]);
+export const PLATFORM_COSIGN_SIGNERS = Object.freeze([{
+  id: 'shumkov',
+  keys: [{
+    file: 'shumkov.pub',
+    primary: '19E460D55429A91B40E9E7C5EDBC0AA6BC1AA13C',
+    pem: `-----BEGIN PUBLIC KEY-----
+MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEyAGCY1GUzEYVQv7I9+BkxKgxHaIlx9hc
+La9ieUrVQPHPtum1NNA+qC9RJum71J5o5q8cW4RlBHu9BCwKOffwfZxYv/9xRNmH
+Az2dPbXTRP2rKA/3gFrDZ6/i6DXxCFdv
+-----END PUBLIC KEY-----
+`,
+  }],
+}]);
 export const CORE_COSIGN_SIGNERS = Object.freeze([{
   id: 'pasta',
   keys: [{
@@ -46,7 +58,7 @@ export const IMAGE_SCOPES = Object.freeze([
   {
     publisher: 'dashpay/platform',
     repositories: ['dashpay/drive', 'dashpay/rs-dapi', 'dashpay/dashmate-helper'],
-    threshold: 2,
+    threshold: 1,
     signers: PLATFORM_COSIGN_SIGNERS,
   },
   {

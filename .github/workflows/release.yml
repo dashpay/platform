@@ -941,7 +941,7 @@ jobs:
 
   # SHA256SUMS for the packages the release legs recorded. Maintainers sign it
   # with their enrolled OpenPGP and SLH-DSA keys. The finalizer publishes
-  # SHA256SUMS.asc after verifying two distinct approvals. Nothing is checked
+  # SHA256SUMS.asc after verifying the required maintainer approval. Nothing is checked
   # out or installed here and no action runs: everything is the runner's gh
   # and coreutils.
   release-dashmate-checksums:

@@ -19,6 +19,7 @@ const scope = {
   })),
 };
 const scopes = compileScopes([scope, IMAGE_SCOPES[1]]);
+const twoSignerScopes = compileScopes([{ ...scope, threshold: 2 }, IMAGE_SCOPES[1]]);
 function statement(ref = repository, hash = digest, optional = { version: '1.2.3' }) {
   return JSON.stringify({
     critical: {
@@ -35,7 +36,7 @@ function pair(raw, index, options = {}) {
   const der = sign(algorithm, payload, { key: keys[index].privateKey, dsaEncoding });
   return { payload, signature: mangle(der).toString('base64') };
 }
-const check = (pairs) => verifyImage(repository, digest, [pairs], scopes);
+const check = (pairs, activeScopes = scopes) => verifyImage(repository, digest, [pairs], activeScopes);
 const scopeWith = (publicKey) => ({
   ...scope,
   threshold: 1,
@@ -102,11 +103,14 @@ describe('image signatures', () => {
       assert.equal(result.errors.length, 1);
     });
   }
+  it('should accept a single enrolled Platform signer', () => {
+    assert.deepEqual(check([pair(statement(), 0)]).candidates[0].signers, ['signer0']);
+  });
   it('should accept distinct signers of identical bytes', () => {
     assert.deepEqual(check([pair(statement(), 0), pair(statement(), 1)]).candidates[0].signers, ['signer0', 'signer1']);
   });
-  it('should ignore nine layers from one signer', () => {
-    assert.equal(check(Array(9).fill(pair(statement(), 0))).candidates.length, 0);
+  it('should count repeated layers from one signer once against a threshold of two', () => {
+    assert.equal(check(Array(9).fill(pair(statement(), 0)), twoSignerScopes).candidates.length, 0);
   });
   it('should refuse a whole oversized source', () => {
     assert.equal(check([...Array(32).fill(pair(statement(), 0)), pair(statement(), 1)]).errors.length, 1);
@@ -117,10 +121,10 @@ describe('image signatures', () => {
     assert.equal(check([signed, pair(statement(), 0)]).errors.length, 1);
   });
   it('should keep votes for one-byte-different payloads separate', () => {
-    assert.equal(check([pair(statement(), 0), pair(`${statement()} `, 1)]).candidates.length, 0);
+    assert.equal(check([pair(statement(), 0), pair(`${statement()} `, 1)], twoSignerScopes).candidates.length, 0);
   });
-  it('should never parse a payload signed by only one Platform signer', () => {
-    assert.deepEqual(check([pair('{', 0)]), { candidates: [], errors: [] });
+  it('should never parse a payload below threshold', () => {
+    assert.deepEqual(check([pair('{', 0)], twoSignerScopes), { candidates: [], errors: [] });
   });
   it('should reject a key from another scope', () => {
     assert.equal(verifyImage('dashpay/dashd', digest, [[pair(statement('dashpay/dashd'), 0)]], scopes).candidates.length, 0);
@@ -160,7 +164,7 @@ describe('image signatures', () => {
     ['a raw r||s signature', { dsaEncoding: 'ieee-p1363' }],
   ]) {
     it(`should count no signer for ${name}`, () => {
-      assert.deepEqual(check([pair(statement(), 0), pair(statement(), 1, options)]), { candidates: [], errors: [] });
+      assert.deepEqual(check([pair(statement(), 1, options)]), { candidates: [], errors: [] });
     });
   }
   // Core signed these in 2024 and 2025 with a P-256 key that is no longer pinned.
