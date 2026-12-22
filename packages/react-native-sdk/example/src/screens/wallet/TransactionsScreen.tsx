@@ -67,6 +67,7 @@ export function TransactionsScreen({ params }: ScreenProps) {
         <Flow
           name="walletTransactions-load"
           title="Find the wallet's txids"
+          clearKey={clears}
           run={async () => {
             const epoch = clearEpoch.current;
             const ids = walletTxids(await walletTxos(managerId, walletId));

@@ -430,6 +430,9 @@ test("should read the transactions as the screen's wallet sees them, and show an
   );
 
   await press('walletTransactions-row-1');
+  expect(renderedStrings('walletTransactionDetail')).not.toContain(
+    'stored this transaction last',
+  );
   expect(text('walletTransactionDetail-direction')).toContain(
     'Direction unavailable',
   );
@@ -463,11 +466,20 @@ test("should drop the previous wallet's txids, rows and output, and a read still
   expect(allByTestId('walletTransactions-row-0')).not.toHaveLength(0);
   expect(text('storedTransactions-output')).not.toBe('');
 
+  nativeModule.walletTxos.mockResolvedValueOnce([
+    { txid: 't1', spendingTxid: null },
+  ]);
+  await press('walletTransactions-load-button');
+  expect(text('walletTransactions-load-status')).toBe('ok');
+  expect(allByTestId('walletTransactions-load-output')).not.toHaveLength(0);
+
   await type('walletTransactions-walletId-input', ORPHAN);
   expect(allByTestId('walletTransactions-row-0')).toHaveLength(0);
   expect(text('storedTransactions-output')).toBe('');
   expect(text('storedTransactions-status')).toBe('idle');
   expect(inputValue('storedTransactions-txids-input')).toBe('');
+  expect(text('walletTransactions-load-status')).toBe('idle');
+  expect(allByTestId('walletTransactions-load-output')).toHaveLength(0);
 
   let settleOld: (rows: unknown[]) => void = () => {};
   nativeModule.storedTransactions.mockReturnValueOnce(
@@ -497,20 +509,50 @@ test("should drop the previous wallet's txids, rows and output, and a read still
   await type('walletTransactions-walletId-input', ORPHAN);
   await settle(() => settleOutputs([{ txid: 't9', spendingTxid: null }]));
 
-  expect(nativeCalls().walletTxos).toStrictEqual([['m', WALLET]]);
+  expect(nativeCalls().walletTxos).toStrictEqual([
+    ['m', WALLET],
+    ['m', WALLET],
+  ]);
   expect(inputValue('storedTransactions-txids-input')).toBe('');
   expect(text('walletTransactions-load-status')).toBe('error');
 });
 
-test("should say on Android that a transaction's direction, amount and fee are the last storing wallet's", async () => {
+test("should say on Android, in the list and the detail, that a transaction's direction, amount and fee are the last storing wallet's", async () => {
   const os = jest.replaceProperty(Platform, 'OS', 'android');
   try {
+    nativeModule.storedTransactions.mockResolvedValue([
+      {
+        txid: 't1',
+        transactionData: '03',
+        context: 2,
+        blockHeight: 1,
+        blockHash: null,
+        blockTimestamp: 0,
+        blockPosition: null,
+        direction: 0,
+        transactionType: 'Standard',
+        transactionTypeKind: 0,
+        netAmount: '1000000',
+        fee: null,
+        label: '',
+        firstSeen: '1',
+        createdAtMs: '0',
+        lastUpdatedMs: '0',
+      },
+    ]);
     await open('walletTransactions');
     expect(renderedStrings('walletTransactions')).toContain(
       'those of the wallet that stored the row last',
     );
     expect(renderedStrings('walletTransactions')).not.toContain(
       'as the wallet above sees them',
+    );
+
+    await type('storedTransactions-txids-input', 't1');
+    await press('storedTransactions-button');
+    await press('walletTransactions-row-0');
+    expect(renderedStrings('walletTransactionDetail')).toContain(
+      'those of the wallet that stored this transaction last',
     );
   } finally {
     os.restore();
