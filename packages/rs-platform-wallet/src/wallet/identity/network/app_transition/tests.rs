@@ -677,26 +677,27 @@ async fn should_settle_a_first_refusal_without_a_lookup() {
 async fn should_look_up_a_refusal_when_a_copy_may_have_been_sent() {
     use AppTransitionOutcome::{Confirmed, Pending};
 
-    for refusal in [used_nonce, old_revision, no_credits, other_refusal] {
+    for broadcast in [
+        || refused_by_a_node(used_nonce()),
+        || refused_by_a_node(old_revision()),
+        || refused_by_a_node(no_credits()),
+        || refused_by_a_node(other_refusal()),
+        || grpc(Code::ResourceExhausted),
+        || dash_sdk::Error::DapiClientError(DapiClientError::NoAvailableAddresses),
+    ] {
         for (result, proved_code, settled_as) in [
             (Ok(true), None, (Confirmed, 1)),
             (Err(no_answer()), Some(0), (Confirmed, 2)),
             (Err(no_answer()), None, (Pending, 2)),
         ] {
-            let broadcast = Err(refused_by_a_node(refusal()));
             assert_eq!(
-                settled(broadcast, true, result, proved_code).await,
+                settled(Err(broadcast()), true, result, proved_code).await,
                 settled_as,
                 "{}",
-                refusal()
+                broadcast()
             );
         }
     }
-    let unreachable = dash_sdk::Error::DapiClientError(DapiClientError::NoAvailableAddresses);
-    assert_eq!(
-        settled(Err(unreachable), true, Ok(true), Some(0)).await,
-        (Pending, 0)
-    );
 }
 
 #[tokio::test]
