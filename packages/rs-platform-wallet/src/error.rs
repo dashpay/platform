@@ -1693,7 +1693,7 @@ pub enum PlatformWalletError {
     },
 
     /// A key exchange was not written: `identity`, the wallet's identity that
-    /// would write it, holds no `ML_DSA_65_ECDSA_P384` key that signs
+    /// would write it, holds no `ECDSA_P384` key that signs
     /// exchanges, as the network proves it (or is proved not to exist).
     /// Raised before anything is sealed or sent. Not retryable as it is: add
     /// the key with an identity update first

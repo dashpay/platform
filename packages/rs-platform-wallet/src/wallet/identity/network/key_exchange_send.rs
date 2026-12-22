@@ -13,8 +13,8 @@
 //!    reads another identity whole. Both proofs must be recent
 //!    ([`KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS`]).
 //! 3. **Sealing.** The SDK prepares the exchange in the row the signer gives, with the recovery
-//!    block the signer seals; the signer signs it; the SDK checks both halves of the signature
-//!    and seals the entry. The signer then opens the entry's recovery block again: an entry
+//!    block the signer seals; the signer signs it; the SDK checks the signature and seals
+//!    the entry. The signer then opens the entry's recovery block again: an entry
 //!    that does not give its secret back is never paid for.
 //!
 //! The sender recovery secret and the private keys stay in the signer
@@ -132,7 +132,7 @@ pub(crate) type Clock<'a> = &'a (dyn Fn() -> TimestampMillis + Send + Sync);
 /// What the signer gives for an exchange's signature
 /// ([`KeyExchangeWriterCryptoProvider::sign_key_exchange`]).
 pub enum KeyExchangeSignature {
-    /// The key's signature over the message: both halves, 3,405 bytes.
+    /// The key's signature over the message: 96 bytes.
     Signature(Vec<u8>),
     /// The seed does not derive the key the identity registered there: an identity whose key
     /// came from another source, or a key id no seed derives a key at. Nothing was signed. Not
@@ -156,8 +156,8 @@ impl std::fmt::Debug for KeyExchangeSignature {
 /// recovery block and a signature, both of which the entry carries.
 ///
 /// The glue crate implements it over the resolver-backed signer, which derives the sender
-/// recovery secret at the SDK's one path for it and the `ML_DSA_65_ECDSA_P384` key in the
-/// hardened tree, at the key's id.
+/// recovery secret at the SDK's one path for it and the `ECDSA_P384` key in the Dash P-384
+/// tree, at the key's id.
 #[async_trait::async_trait]
 pub trait KeyExchangeWriterCryptoProvider: KeyExchangeCryptoProvider {
     /// The recovery block of an exchange the identity at `identity_index` writes:
@@ -172,7 +172,7 @@ pub trait KeyExchangeWriterCryptoProvider: KeyExchangeCryptoProvider {
     ) -> Result<[u8; KEY_EXCHANGE_RECOVERY_LEN], PlatformWalletError>;
 
     /// `message`, the 32 bytes an exchange's initiator signs, signed with the private key of
-    /// `key`, the identity's `ML_DSA_65_ECDSA_P384` key, once the private key the seed derives
+    /// `key`, the identity's `ECDSA_P384` key, once the private key the seed derives
     /// at that key id is checked to be `key`'s. A key the seed does not derive, whatever the
     /// reason, is [`KeyExchangeSignature::KeyNotHeld`], never an error: an error ends the send.
     async fn sign_key_exchange(
@@ -295,7 +295,7 @@ impl KeyExchangeWriteSource for dash_sdk::Sdk {
 /// was wiped when the seal ended.
 #[cfg(feature = "shielded")]
 pub(crate) struct KeyExchangeToSend {
-    /// The entry, 5,120 bytes, to append to [`KeyExchangeSent::bucket`].
+    /// The entry, 1,371 bytes, to append to [`KeyExchangeSent::bucket`].
     pub(crate) entry: Vec<u8>,
     /// What the entry names.
     pub(crate) sent: KeyExchangeSent,
@@ -801,11 +801,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// [`KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS`] for what that leaves.
     ///
     /// **The keys.** The recipient's is the one `Sdk::fetch_key_exchange_recipient_key` gives.
-    /// The writer's is the first of the SDK's `key_exchange_initiator_keys` (HIGH before
-    /// CRITICAL, lowest id first) that the seed derives: a key the signer does not hold is
-    /// passed over for the next. The SDK judges both again when it prepares the exchange,
-    /// by the functions a reader judges them with, and checks both halves of the signature
-    /// against the proved key before it seals. So an exchange a reader would refuse for its
+    /// The writer's is the first of the SDK's `key_exchange_initiator_keys` (lowest id
+    /// first) that the seed derives: a key the signer does not hold is passed over for the
+    /// next. The SDK judges both again when it prepares the exchange, by the functions a
+    /// reader judges them with, and checks the signature against the proved key before it
+    /// seals. So an exchange a reader would refuse for its
     /// keys or its signature, as proved now, is not sealed.
     ///
     /// **Refusals**, each before anything is paid:

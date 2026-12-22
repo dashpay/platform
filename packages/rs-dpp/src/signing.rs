@@ -1,7 +1,5 @@
 #[cfg(feature = "bls-signatures")]
 use crate::bls::{self, Signature};
-#[cfg(feature = "message-signing")]
-use crate::identity::identity_public_key::ecdsa_p384_private_key;
 use crate::identity::KeyType;
 use crate::serialization::PlatformMessageSignable;
 #[cfg(feature = "message-signature-verification")]
@@ -254,6 +252,7 @@ impl PlatformMessageSignable for &[u8] {
             | KeyType::SLH_DSA_SHA2_128S
             | KeyType::ML_DSA_65_HASH256
             | KeyType::ML_DSA_44
+            | KeyType::ECDSA_P384
             | KeyType::ML_DSA_65_ECDSA_P384 => key_type.sign_with_private_key(private_key, self),
 
             // the default behavior from
@@ -266,11 +265,6 @@ impl PlatformMessageSignable for &[u8] {
             | KeyType::ML_KEM_768_ECDH_P384 => Err(ProtocolError::InvalidSigningKeyTypeError(
                 format!("key type {} can not sign", key_type),
             )),
-
-            // The 48 byte scalar. Not in `KeyType::sign_with_private_key`, whose answer wallet
-            // and mobile signers take, as they do not sign the key type yet.
-            KeyType::ECDSA_P384 => ecdsa_p384::sign(self, ecdsa_p384_private_key(private_key)?)
-                .map_err(|e| ProtocolError::Generic(e.to_string())),
         }
     }
 }

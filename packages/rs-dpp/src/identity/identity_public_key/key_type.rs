@@ -561,14 +561,15 @@ impl KeyType {
     /// The key types [`KeyType::signs_with_private_key`] accepts, in the order a client that
     /// picks a key itself takes them: smallest signature first, so an identity that holds an
     /// eligible ECDSA key keeps signing with it. `ECDSA_SECP256K1` and `ECDSA_HASH160` (65
-    /// bytes), `ML_DSA_44` (2,420), `ML_DSA_65` (3,309), `ML_DSA_65_ECDSA_P384` (3,405, both
-    /// halves), `ML_DSA_65_HASH256` (5,261, the public key with it), `SLH_DSA_SHA2_128S` (7,856,
-    /// and slow to make). So an identity that holds an eligible `ML_DSA_44` key and an eligible
+    /// bytes), `ECDSA_P384` (96), `ML_DSA_44` (2,420), `ML_DSA_65` (3,309),
+    /// `ML_DSA_65_ECDSA_P384` (3,405, both halves), `ML_DSA_65_HASH256` (5,261, the public key
+    /// with it), `SLH_DSA_SHA2_128S` (7,856, and slow to make). So an identity that holds an eligible `ML_DSA_44` key and an eligible
     /// `ML_DSA_65` key signs with the first. This is not the order of the fee for checking the
     /// signature, which is higher for `ML_DSA_65` than for `SLH_DSA_SHA2_128S`.
-    pub const PRIVATE_KEY_SIGNING_TYPES: [KeyType; 7] = [
+    pub const PRIVATE_KEY_SIGNING_TYPES: [KeyType; 8] = [
         KeyType::ECDSA_SECP256K1,
         KeyType::ECDSA_HASH160,
+        KeyType::ECDSA_P384,
         KeyType::ML_DSA_44,
         KeyType::ML_DSA_65,
         KeyType::ML_DSA_65_ECDSA_P384,
@@ -577,9 +578,10 @@ impl KeyType {
     ];
 
     /// Whether [`KeyType::sign_with_private_key`] signs for a key of this type: the two
-    /// secp256k1 ECDSA forms and the post-quantum signature types, each signed from its
-    /// private key alone ([`KeyType::private_key_size`]: 32 bytes, or the 80 byte seed and
-    /// scalar of an `ML_DSA_65_ECDSA_P384` key). A BLS key is signed through a `BlsModule`,
+    /// secp256k1 ECDSA forms, `ECDSA_P384` and the post-quantum signature types, each signed
+    /// from its private key alone ([`KeyType::private_key_size`]: 32 bytes, the 48 byte scalar
+    /// of an `ECDSA_P384` key, or the 80 byte seed and scalar of an `ML_DSA_65_ECDSA_P384`
+    /// key). A BLS key is signed through a `BlsModule`,
     /// which that function does not take; Platform checks no signature by an EdDSA or a script
     /// hash key, and an ML-KEM key signs nothing, by itself or in the composite with a P-384
     /// key exchange. A signer that holds the private key of a key answers whether it can sign
@@ -593,16 +595,13 @@ impl KeyType {
             | KeyType::SLH_DSA_SHA2_128S
             | KeyType::ML_DSA_65_HASH256
             | KeyType::ML_DSA_44
+            | KeyType::ECDSA_P384
             | KeyType::ML_DSA_65_ECDSA_P384 => true,
-            // An ECDSA_P384 key signs from its 48 byte scalar through
-            // `PlatformMessageSignable::sign_by_private_key`; wallet and mobile signers take
-            // their answer from here and do not sign it yet.
             KeyType::BLS12_381
             | KeyType::BIP13_SCRIPT_HASH
             | KeyType::EDDSA_25519_HASH160
             | KeyType::ML_KEM_768
             | KeyType::ML_KEM_1024
-            | KeyType::ECDSA_P384
             | KeyType::ML_KEM_768_ECDH_P384 => false,
         }
     }
@@ -621,13 +620,14 @@ impl KeyType {
     ///   32 byte seed.
     /// - `ML_DSA_65_ECDSA_P384`: the 3,405 byte composite signature, both halves, by the 80 byte
     ///   private key: the ML-DSA-65 seed, then the P-384 scalar.
+    /// - `ECDSA_P384`: the 96 byte ECDSA signature (`r || s`, lower `s`) of the SHA-384 of
+    ///   `data`, by the 48 byte P-384 scalar.
     ///
     /// Every key type [`KeyType::signs_with_private_key`] refuses is refused here with
     /// `InvalidSigningKeyTypeError`. A failed post-quantum signature keeps its scheme's error
     /// (`ProtocolError::Error`). This does not check that `private_key` belongs to any public
     /// key: `IdentityPublicKey::sign_with_private_key` does. Signing a message by private key
-    /// (`PlatformMessageSignable::sign_by_private_key`) signs every type but BLS and ECDSA_P384
-    /// through here.
+    /// (`PlatformMessageSignable::sign_by_private_key`) signs every type but BLS through here.
     #[cfg(feature = "message-signing")]
     pub fn sign_with_private_key(
         &self,
@@ -661,12 +661,13 @@ impl KeyType {
                 ml_dsa_65_ecdsa_p384::sign(data, ml_dsa_65_ecdsa_p384_private_key(private_key)?)
                     .map_err(|e| ProtocolError::Error(e.into()))
             }
+            KeyType::ECDSA_P384 => ecdsa_p384::sign(data, ecdsa_p384_private_key(private_key)?)
+                .map_err(|e| ProtocolError::Error(e.into())),
             KeyType::BLS12_381
             | KeyType::BIP13_SCRIPT_HASH
             | KeyType::EDDSA_25519_HASH160
             | KeyType::ML_KEM_768
             | KeyType::ML_KEM_1024
-            | KeyType::ECDSA_P384
             | KeyType::ML_KEM_768_ECDH_P384 => Err(ProtocolError::InvalidSigningKeyTypeError(
                 format!("key type {self} can not sign with a private key alone"),
             )),

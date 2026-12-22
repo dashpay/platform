@@ -2408,7 +2408,7 @@ mod key_exchange_tests {
     use crate::document::transfer::Transferable;
     use crate::nft::TradeMode;
     use crate::system_data_contracts::key_exchange_contract::v1::document_types::key_exchange;
-    use crate::util::{ml_dsa_65_ecdsa_p384, ml_kem_768_ecdh_p384};
+    use crate::util::{ecdsa_p384, ml_kem_768_ecdh_p384};
 
     /// The key exchange contract, registered as the chain registers it, under full validation.
     fn contract() -> DataContract {
@@ -2453,18 +2453,19 @@ mod key_exchange_tests {
         );
     }
 
+    /// An entry is the hybrid encapsulation, the initiator's P-384 signature and the 138 bytes
+    /// the SDK's layout puts around them, with no padding: the version (1), the sealed copy
+    /// of the secret (48), the body's authentication tag (16), and the two identities, the
+    /// two key ids and the bucket (73).
     #[test]
-    fn should_leave_room_for_the_envelope_after_both_hybrid_primitives() {
+    fn should_hold_the_encapsulation_the_signature_and_the_envelope_with_no_padding() {
         let contract = contract();
         let entry_size = document_type(&contract)
             .private_document()
             .expect("private exchange")
             .entry_size() as usize;
-        // The SDK also needs the version, identities, key ids, bucket, recovery
-        // data, authentication tags and padding inside the fixed slot.
-        let primitives =
-            ml_kem_768_ecdh_p384::CIPHERTEXT_SIZE + ml_dsa_65_ecdsa_p384::SIGNATURE_SIZE;
-        assert_eq!(entry_size, primitives + 578);
+        let primitives = ml_kem_768_ecdh_p384::CIPHERTEXT_SIZE + ecdsa_p384::SIGNATURE_SIZE;
+        assert_eq!(entry_size, primitives + 1 + 48 + 16 + 73);
     }
 
     /// The entry holds no document property (the exchange id is derived from the secret), but

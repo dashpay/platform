@@ -291,7 +291,9 @@ a proof of possession with `BasicECDSAP384Error` (20021).
 
 By itself an `ECDSA_P384` key is allowed in two places, both for `AUTHENTICATION`:
 
-- at the `MEDIUM` security level, with or without limits;
+- at the `MEDIUM` security level, with or without limits. The key that signs an identity's
+  [key exchanges](../dashpay/contacts.md) is one, bound to the key exchange contract's
+  `keyExchange` type;
 - as a temporary key above `MEDIUM`: a key with an expiry (`expires_at`), at `HIGH` or
   `CRITICAL`. A `MASTER` key may not have an expiry, so a P-384 master key is never allowed.
   A budget alone does not make a key temporary, as it does not bound how long the key can be

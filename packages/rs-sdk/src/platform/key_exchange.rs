@@ -2,15 +2,18 @@
 //! contract's documents between the two can be keyed with.
 //!
 //! A key exchange is an entry of the private `keyExchange` type of the key exchange system
-//! contract: 5,120 encrypted bytes in one of its 256 buckets, which the chain stores without
+//! contract: 1,371 encrypted bytes in one of its 256 buckets, which the chain stores without
 //! reading. One identity, the initiator, writes it to another, the recipient, and nothing about
 //! the two is public. The entry's bytes are `platform_encryption`'s key exchange format
 //! (version 1, its byte layout is in that module and in the key exchange guide):
 //!
 //! - the initiator encapsulates to the recipient's `ML_KEM_768_ECDH_P384` key (type 13), bound
 //!   to `keyExchange`, which gives both a 32-byte secret;
-//! - the initiator signs the exchange with its `ML_DSA_65_ECDSA_P384` key (type 11), an
-//!   AUTHENTICATION key at HIGH or CRITICAL; both halves of the signature are checked;
+//! - the initiator signs the exchange with an `ECDSA_P384` key (type 10), an AUTHENTICATION
+//!   key at MEDIUM. The secret is post-quantum; this signature, which says who wrote the
+//!   entry, is classical, and 96 bytes. It cannot be forged into the past: an entry carries
+//!   the time of the block that appended it ([`KeyExchangeEntry::block_time_ms`]), which its
+//!   writer does not choose, and a reader judges the key by that time;
 //! - the secret is sealed for the initiator too, under its seed-only recovery secret, so it
 //!   reads its own exchanges back without knowing the recipient.
 //!
@@ -96,7 +99,7 @@ use dpp::prelude::TimestampMillis;
 use dpp::system_data_contracts::key_exchange_contract;
 use dpp::system_data_contracts::key_exchange_contract::v1::document_types::key_exchange;
 use dpp::util::ml_kem_768_ecdh_p384::MlKem768EcdhP384Error;
-use dpp::util::{ml_dsa_65_ecdsa_p384, ml_kem_768_ecdh_p384};
+use dpp::util::{ecdsa_p384, ml_kem_768_ecdh_p384};
 use dpp::version::feature_initial_protocol_versions::KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION;
 use drive::drive::document::private_document_store::private_document_store_key;
 use drive::drive::RootTree;
@@ -152,7 +155,8 @@ pub fn key_exchange_recipient_public_key(key_id: KeyID, data: Vec<u8>) -> Identi
 }
 
 /// The key `key_id` that signs the exchanges an identity writes, with the public key `data`: an
-/// `ML_DSA_65_ECDSA_P384` AUTHENTICATION key of HIGH level, bound to the `keyExchange` type
+/// `ECDSA_P384` AUTHENTICATION key of MEDIUM level, the level at which Platform takes a
+/// lasting key of that type, bound to the `keyExchange` type
 /// ([`key_exchange_key_bounds`]). It meets [`key_exchange_initiator_keys`]'s rule. Bound so, it
 /// can sign no state transition: Platform refuses a contract-bound AUTHENTICATION key on any
 /// transition but a batch, and a batch naming `keyExchange`, a private type, at all. A client
@@ -162,9 +166,9 @@ pub fn key_exchange_signing_public_key(key_id: KeyID, data: Vec<u8>) -> Identity
     IdentityPublicKeyV0 {
         id: key_id,
         purpose: Purpose::AUTHENTICATION,
-        security_level: SecurityLevel::HIGH,
+        security_level: SecurityLevel::MEDIUM,
         contract_bounds: Some(key_exchange_key_bounds()),
-        key_type: KeyType::ML_DSA_65_ECDSA_P384,
+        key_type: KeyType::ECDSA_P384,
         read_only: false,
         data: data.into(),
         disabled_at: None,
@@ -447,7 +451,7 @@ pub struct KeyExchangeEntry {
     pub block_height: u64,
     /// The time in milliseconds of the block that appended the entry.
     pub block_time_ms: TimestampMillis,
-    /// The entry: `platform_encryption::KEY_EXCHANGE_ENTRY_LEN` (5,120) bytes when it is an
+    /// The entry: `platform_encryption::KEY_EXCHANGE_ENTRY_LEN` (1,371) bytes when it is an
     /// exchange of this format.
     pub data: Vec<u8>,
 }
@@ -557,15 +561,16 @@ fn why_not_recipient_key(key: &IdentityPublicKey) -> Option<String> {
         })
 }
 
-/// Why `key` is not a key that signs an exchange, `None` when it is: an
-/// `ML_DSA_65_ECDSA_P384` AUTHENTICATION key at HIGH or CRITICAL, unbound or bound so that it
-/// may be used for `keyExchange`. Whether it is in force is checked apart.
+/// Why `key` is not a key that signs an exchange, `None` when it is: an `ECDSA_P384`
+/// AUTHENTICATION key at MEDIUM, unbound or bound so that it may be used for `keyExchange`.
+/// Whether it is in force is checked apart.
+///
+/// MEDIUM is the level at which Platform takes a lasting `ECDSA_P384` key. Above it the type
+/// is a temporary key, one made to be handed out for a few days: an exchange outlasts the key
+/// that signed it, so such a key signs none.
 fn why_not_initiator_key(key: &IdentityPublicKey) -> Option<String> {
-    if key.key_type() != KeyType::ML_DSA_65_ECDSA_P384 {
-        return Some(format!(
-            "is an {} key, not ML_DSA_65_ECDSA_P384",
-            key.key_type()
-        ));
+    if key.key_type() != KeyType::ECDSA_P384 {
+        return Some(format!("is an {} key, not ECDSA_P384", key.key_type()));
     }
     if key.purpose() != Purpose::AUTHENTICATION {
         return Some(format!(
@@ -573,12 +578,9 @@ fn why_not_initiator_key(key: &IdentityPublicKey) -> Option<String> {
             key.purpose().wire_name()
         ));
     }
-    if !matches!(
-        key.security_level(),
-        SecurityLevel::HIGH | SecurityLevel::CRITICAL
-    ) {
+    if key.security_level() != SecurityLevel::MEDIUM {
         return Some(format!(
-            "has security level {}, not HIGH or CRITICAL",
+            "has security level {}, not MEDIUM",
             key.security_level()
         ));
     }
@@ -684,9 +686,9 @@ pub fn key_exchange_initiator_key(
     )
 }
 
-/// The keys of `identity` that can sign an exchange at the block time `at_ms`, HIGH before
-/// CRITICAL, then lowest key id first: `ML_DSA_65_ECDSA_P384` AUTHENTICATION keys, unbound or
-/// bound to the key exchange contract or its `keyExchange` type, in force. An identity without
+/// The keys of `identity` that can sign an exchange at the block time `at_ms`, lowest key id
+/// first: `ECDSA_P384` AUTHENTICATION keys at MEDIUM, unbound or bound to the key exchange
+/// contract or its `keyExchange` type, in force. An identity without
 /// one adds one before it starts an exchange; it answers over an exchange written to it without
 /// one.
 pub fn key_exchange_initiator_keys(
@@ -698,7 +700,7 @@ pub fn key_exchange_initiator_keys(
         .values()
         .filter(|key| why_not_initiator_key(key).is_none() && in_force_at(key, at_ms))
         .collect();
-    keys.sort_by_key(|key| (key.security_level() != SecurityLevel::HIGH, key.id()));
+    keys.sort_by_key(|key| key.id());
     keys
 }
 
@@ -767,7 +769,7 @@ impl fmt::Debug for PreparedKeyExchange {
 
 /// A sealed exchange: the entry to append, where, and what it establishes.
 pub struct SealedKeyExchange {
-    /// The entry, `platform_encryption::KEY_EXCHANGE_ENTRY_LEN` (5,120) bytes.
+    /// The entry, `platform_encryption::KEY_EXCHANGE_ENTRY_LEN` (1,371) bytes.
     pub entry: Vec<u8>,
     /// The bucket to append it to.
     pub bucket: u8,
@@ -862,16 +864,16 @@ impl PreparedKeyExchange {
     }
 
     /// The entry, with `signature` the initiator key's signature over
-    /// [`Self::signing_message`]: checked here, both halves, so a signer that signed with
+    /// [`Self::signing_message`]: checked here, so a signer that signed with
     /// another key or another message is caught before anything is paid for.
     pub fn seal(self, signature: &[u8]) -> Result<SealedKeyExchange, KeyExchangeError> {
         let signature: &[u8; KEY_EXCHANGE_SIGNATURE_LEN] = signature.try_into().map_err(|_| {
             KeyExchangeError::Signature(format!(
-                "{} bytes, where an ML_DSA_65_ECDSA_P384 signature is {KEY_EXCHANGE_SIGNATURE_LEN}",
+                "{} bytes, where an ECDSA_P384 signature is {KEY_EXCHANGE_SIGNATURE_LEN}",
                 signature.len()
             ))
         })?;
-        ml_dsa_65_ecdsa_p384::verify_data_signature(
+        ecdsa_p384::verify_data_signature(
             &self.signing_message,
             signature,
             self.initiator_key.data().as_slice(),
@@ -1239,7 +1241,7 @@ impl UnverifiedKeyExchange {
     ///   result is [`KeyExchangeCheck::NotYetProvable`], to check again with a newer proof.
     /// - The entry names the bucket it was read from, and the two identities given, which exist.
     /// - The recipient's key that opened it, when one did, is the one it names.
-    /// - The initiator's key it names signs exchanges, both halves of its signature verify, and
+    /// - The initiator's key it names signs exchanges, its signature verifies, and
     ///   the recipient's key it names takes exchanges.
     /// - Each of the two keys was in force at the append time: its `disabled_at` and
     ///   `expires_at`, as the identity holds them now, are after the entry's block time. A key
@@ -1330,7 +1332,7 @@ impl UnverifiedKeyExchange {
             &self.kem_ciphertext,
             &self.recovery,
         );
-        ml_dsa_65_ecdsa_p384::verify_data_signature(
+        ecdsa_p384::verify_data_signature(
             &message,
             self.signature.as_slice(),
             initiator_key.data().as_slice(),
@@ -2070,6 +2072,7 @@ mod tests {
     use dpp::identity::identity_public_key::v1::IdentityPublicKeyV1;
     use dpp::identity::v0::IdentityV0;
     use dpp::platform_value::BinaryData;
+    use dpp::util::ml_dsa_65_ecdsa_p384;
     use dpp::version::PlatformVersion;
     use dpp::ProtocolError;
     use platform_encryption::KEY_EXCHANGE_ENTRY_LEN;
@@ -2079,8 +2082,8 @@ mod tests {
     const RECIPIENT_ID: [u8; 32] = [0x33; 32];
     const RECIPIENT_PRIVATE_KEY: [u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE] =
         [0x44; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE];
-    const INITIATOR_PRIVATE_KEY: [u8; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE] =
-        [0x55; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
+    const INITIATOR_PRIVATE_KEY: [u8; ecdsa_p384::PRIVATE_KEY_SIZE] =
+        [0x55; ecdsa_p384::PRIVATE_KEY_SIZE];
     const RANDOMNESS: [u8; ml_kem_768_ecdh_p384::ENCAPSULATION_RANDOMNESS_SIZE] =
         [0x77; ml_kem_768_ecdh_p384::ENCAPSULATION_RANDOMNESS_SIZE];
     const INITIATOR_KEY_ID: KeyID = 2;
@@ -2200,19 +2203,18 @@ mod tests {
         }
     }
 
-    /// Signs with the one composite key it holds, as a wallet's signer signs with an identity
-    /// key.
+    /// Signs with the one P-384 key it holds, as a wallet's signer signs with an identity key.
     #[derive(Debug)]
-    struct CompositeSigner([u8; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE]);
+    struct P384Signer([u8; ecdsa_p384::PRIVATE_KEY_SIZE]);
 
     #[async_trait::async_trait]
-    impl Signer<IdentityPublicKey> for CompositeSigner {
+    impl Signer<IdentityPublicKey> for P384Signer {
         async fn sign(
             &self,
             _key: &IdentityPublicKey,
             data: &[u8],
         ) -> Result<BinaryData, ProtocolError> {
-            ml_dsa_65_ecdsa_p384::sign(data, &self.0)
+            ecdsa_p384::sign(data, &self.0)
                 .map(BinaryData::new)
                 .map_err(|e| ProtocolError::Generic(e.to_string()))
         }
@@ -2278,31 +2280,28 @@ mod tests {
     fn initiator_key(disabled_at: Option<TimestampMillis>) -> IdentityPublicKey {
         key_v0(
             INITIATOR_KEY_ID,
-            KeyType::ML_DSA_65_ECDSA_P384,
+            KeyType::ECDSA_P384,
             Purpose::AUTHENTICATION,
-            SecurityLevel::HIGH,
+            SecurityLevel::MEDIUM,
             None,
-            ml_dsa_65_ecdsa_p384::public_key_from_private_key(&INITIATOR_PRIVATE_KEY)
-                .expect("a public key"),
+            ecdsa_p384::public_key_from_private_key(&INITIATOR_PRIVATE_KEY).expect("a public key"),
             disabled_at,
         )
     }
 
     /// The keys a new identity registers for key exchanges, as the role functions define them,
     /// are the keys the rules take: key 4 is the one an exchange is written to, key 5 the one
-    /// that signs. A composite MASTER key of the same type as key 5 (the new identity's key 0)
-    /// never signs an exchange, though it is in force: the rule takes HIGH and CRITICAL only.
+    /// that signs. The composite MASTER key (the new identity's key 0) never signs an exchange,
+    /// though it is in force and holds a P-384 half: the rule takes an `ECDSA_P384` key only.
     #[test]
     fn should_take_the_defined_key_exchange_keys_and_never_the_composite_master_key() {
-        let composite = ml_dsa_65_ecdsa_p384::public_key_from_private_key(&INITIATOR_PRIVATE_KEY)
-            .expect("a public key");
         let master = key_v0(
             0,
             KeyType::ML_DSA_65_ECDSA_P384,
             Purpose::AUTHENTICATION,
             SecurityLevel::MASTER,
             None,
-            composite.clone(),
+            ml_dsa_65_ecdsa_p384::public_key_from_private_key(&[0x55; 80]).expect("a public key"),
             None,
         );
         let recipient = key_exchange_recipient_public_key(
@@ -2310,7 +2309,10 @@ mod tests {
             ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(&[7u8; 112])
                 .expect("an encapsulation key"),
         );
-        let signing = key_exchange_signing_public_key(5, composite);
+        let signing = key_exchange_signing_public_key(
+            5,
+            ecdsa_p384::public_key_from_private_key(&INITIATOR_PRIVATE_KEY).expect("a public key"),
+        );
         assert_eq!(
             recipient.contract_bounds(),
             Some(&key_exchange_key_bounds())
@@ -2381,8 +2383,7 @@ mod tests {
         )
         .expect("prepared");
         let signature =
-            ml_dsa_65_ecdsa_p384::sign(prepared.signing_message(), &INITIATOR_PRIVATE_KEY)
-                .expect("signed");
+            ecdsa_p384::sign(prepared.signing_message(), &INITIATOR_PRIVATE_KEY).expect("signed");
         prepared.seal(&signature).expect("sealed")
     }
 
@@ -2469,9 +2470,8 @@ mod tests {
                 &[randomness; ml_kem_768_ecdh_p384::ENCAPSULATION_RANDOMNESS_SIZE],
             )
             .expect("prepared");
-            let signature =
-                ml_dsa_65_ecdsa_p384::sign(prepared.signing_message(), &INITIATOR_PRIVATE_KEY)
-                    .expect("signed");
+            let signature = ecdsa_p384::sign(prepared.signing_message(), &INITIATOR_PRIVATE_KEY)
+                .expect("signed");
             prepared.seal(&signature).expect("sealed")
         };
         let first = sealed(0x77);
@@ -2489,7 +2489,7 @@ mod tests {
     }
 
     const GUIDE_ENTRY_SHA256: &str =
-        "36cd3a154bbc70219e4158c9efa7fada6f109b2c1517c68cfb16eff5757840b2";
+        "792868c7a8c42002db23fe127ffa5520b8376a22e2d8f96f726b6e2900f93c31";
     const GUIDE_SHARED_SECRET: &str =
         "df890bcc4bf27de883432d92c362298276f458ce4780a33321e1fc743237450f";
     const GUIDE_EXCHANGE_ID: &str =
@@ -2542,8 +2542,7 @@ mod tests {
         )
         .expect("prepared");
         let signature =
-            ml_dsa_65_ecdsa_p384::sign(to_second.signing_message(), &INITIATOR_PRIVATE_KEY)
-                .expect("signed");
+            ecdsa_p384::sign(to_second.signing_message(), &INITIATOR_PRIVATE_KEY).expect("signed");
         let sealed = to_second.seal(&signature).expect("sealed");
         let keys = |key: &IdentityPublicKey| {
             let of = |private_key: &[u8; 112]| {
@@ -2578,8 +2577,7 @@ mod tests {
         )
         .expect("prepared");
         let signature =
-            ml_dsa_65_ecdsa_p384::sign(to_first.signing_message(), &INITIATOR_PRIVATE_KEY)
-                .expect("signed");
+            ecdsa_p384::sign(to_first.signing_message(), &INITIATOR_PRIVATE_KEY).expect("signed");
         let sealed_to_first = to_first.seal(&signature).expect("sealed");
         let opened = open_as_recipient(&read(&sealed_to_first), &two_keys, keys)
             .expect("the older key opens it")
@@ -2779,15 +2777,15 @@ mod tests {
             Err(KeyExchangeError::OtherRecipientKey { .. })
         ));
 
-        // The same entry under another composite key of the initiator: the signature is
-        // checked against the key the entry names
+        // The same entry under another P-384 key of the initiator: the signature is checked
+        // against the key the entry names
         let other_key = key_v0(
             INITIATOR_KEY_ID,
-            KeyType::ML_DSA_65_ECDSA_P384,
+            KeyType::ECDSA_P384,
             Purpose::AUTHENTICATION,
-            SecurityLevel::HIGH,
+            SecurityLevel::MEDIUM,
             None,
-            ml_dsa_65_ecdsa_p384::public_key_from_private_key(&[0x56; 80]).expect("a key"),
+            ecdsa_p384::public_key_from_private_key(&[0x56; 48]).expect("a key"),
             None,
         );
         assert!(matches!(
@@ -2795,7 +2793,7 @@ mod tests {
             Err(KeyExchangeError::Signature(_))
         ));
 
-        for at in [0usize, 1, 1137, 1138, 1185, 1186, 5119] {
+        for at in [0usize, 1, 1137, 1138, 1185, 1186, 1370] {
             let mut tampered = sealed.entry.clone();
             tampered[at] ^= 1;
             let tampered = appended(&tampered, 108);
@@ -2836,8 +2834,9 @@ mod tests {
             .map(|_| ())
         };
         assert!(prepare(&initiator(), &recipient()).is_ok());
-        let composite = ml_dsa_65_ecdsa_p384::public_key_from_private_key(&INITIATOR_PRIVATE_KEY)
-            .expect("a key");
+        let p384 = ecdsa_p384::public_key_from_private_key(&INITIATOR_PRIVATE_KEY).expect("a key");
+        let composite =
+            ml_dsa_65_ecdsa_p384::public_key_from_private_key(&[0x55; 80]).expect("a key");
         let signer_with =
             |key_type, purpose, level, bounds: Option<ContractBounds>, data: Vec<u8>| {
                 identity(
@@ -2858,53 +2857,73 @@ mod tests {
                 signer_with(
                     KeyType::ECDSA_SECP256K1,
                     Purpose::AUTHENTICATION,
-                    SecurityLevel::HIGH,
+                    SecurityLevel::MEDIUM,
                     None,
                     vec![2; 33],
                 ),
-                "a classical key",
-            ),
-            (
-                signer_with(
-                    KeyType::ML_DSA_65_ECDSA_P384,
-                    Purpose::AUTHENTICATION,
-                    SecurityLevel::MASTER,
-                    None,
-                    composite.clone(),
-                ),
-                "a MASTER key",
-            ),
-            (
-                signer_with(
-                    KeyType::ML_DSA_65_ECDSA_P384,
-                    Purpose::AUTHENTICATION,
-                    SecurityLevel::MEDIUM,
-                    None,
-                    composite.clone(),
-                ),
-                "a MEDIUM key",
+                "a key on another curve",
             ),
             (
                 signer_with(
                     KeyType::ML_DSA_65_ECDSA_P384,
                     Purpose::AUTHENTICATION,
                     SecurityLevel::HIGH,
+                    None,
+                    composite,
+                ),
+                "a composite key, whose signature the entry has no room for",
+            ),
+            (
+                signer_with(
+                    KeyType::ECDSA_P384,
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::HIGH,
+                    None,
+                    p384.clone(),
+                ),
+                "a HIGH key, which Platform takes only as a temporary key",
+            ),
+            (
+                signer_with(
+                    KeyType::ECDSA_P384,
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::CRITICAL,
+                    None,
+                    p384.clone(),
+                ),
+                "a CRITICAL key, which Platform takes only as a temporary key",
+            ),
+            (
+                signer_with(
+                    KeyType::ECDSA_P384,
+                    Purpose::ENCRYPTION,
+                    SecurityLevel::MEDIUM,
+                    None,
+                    p384.clone(),
+                ),
+                "a key that is not an AUTHENTICATION key",
+            ),
+            (
+                signer_with(
+                    KeyType::ECDSA_P384,
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::MEDIUM,
                     Some(ContractBounds::SingleContract {
                         id: Identifier::new([9; 32]),
                     }),
-                    composite.clone(),
+                    p384.clone(),
                 ),
                 "a key bound to another contract",
             ),
             (
                 signer_with(
-                    KeyType::ML_DSA_65_ECDSA_P384,
+                    KeyType::ECDSA_P384,
                     Purpose::AUTHENTICATION,
-                    SecurityLevel::HIGH,
+                    SecurityLevel::MEDIUM,
                     Some(ContractBounds::ContractGroup {
                         id: Identifier::new([9; 32]),
                     }),
-                    composite.clone(),
+                    p384.clone(),
                 ),
                 "a key bound to a contract group",
             ),
@@ -2918,17 +2937,17 @@ mod tests {
             );
         }
         let bound_to_contract = signer_with(
-            KeyType::ML_DSA_65_ECDSA_P384,
+            KeyType::ECDSA_P384,
             Purpose::AUTHENTICATION,
-            SecurityLevel::CRITICAL,
+            SecurityLevel::MEDIUM,
             Some(ContractBounds::SingleContract {
                 id: key_exchange_contract::ID,
             }),
-            composite,
+            p384,
         );
         assert!(
             prepare(&bound_to_contract, &recipient()).is_ok(),
-            "CRITICAL, bound to the contract"
+            "bound to the contract"
         );
 
         let unbound_recipient = identity(
@@ -3010,12 +3029,12 @@ mod tests {
             .expect("prepared")
         };
         let sealed = prepare()
-            .sign_and_seal(&CompositeSigner(INITIATOR_PRIVATE_KEY))
+            .sign_and_seal(&P384Signer(INITIATOR_PRIVATE_KEY))
             .await
             .expect("sealed");
         assert_eq!(sealed.bucket, 108);
         assert!(matches!(
-            prepare().sign_and_seal(&CompositeSigner([0x56; 80])).await,
+            prepare().sign_and_seal(&P384Signer([0x56; 48])).await,
             Err(KeyExchangeError::Signature(_))
         ));
     }
@@ -3843,8 +3862,7 @@ mod tests {
         assert_eq!(sealed.get(), 1);
         assert_eq!(prepared.bucket(), 108);
         let signature =
-            ml_dsa_65_ecdsa_p384::sign(prepared.signing_message(), &INITIATOR_PRIVATE_KEY)
-                .expect("signed");
+            ecdsa_p384::sign(prepared.signing_message(), &INITIATOR_PRIVATE_KEY).expect("signed");
         let entry = prepared.seal(&signature).expect("sealed").entry;
         assert_eq!(
             hex::encode(sha256::Hash::hash(&entry).to_byte_array()),

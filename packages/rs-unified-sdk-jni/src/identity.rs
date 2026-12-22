@@ -594,8 +594,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_newIde
 /// lacks an enabled key of either role), picks the key ids after the identity's highest,
 /// recipient key first, and derives the keys there from the wallet's seed, resolved through
 /// `resolverHandle` and checked to be the wallet's: the `ML_KEM_768_ECDH_P384` key an exchange is
-/// written to (DECRYPTION, MEDIUM) and the `ML_DSA_65_ECDSA_P384` key that signs the exchanges
-/// the identity writes (AUTHENTICATION, HIGH), each bound to the key exchange contract's
+/// written to (DECRYPTION, MEDIUM) and the `ECDSA_P384` key that signs the exchanges
+/// the identity writes (AUTHENTICATION, MEDIUM), each bound to the key exchange contract's
 /// `keyExchange` type, whichever it lacks. Where none is needed the resolver is not called.
 ///
 /// Returns the blob of `newIdentityKeys`, in the same layout: `funding_minimum_credits` 0 and
@@ -2023,12 +2023,13 @@ mod tests {
     /// `newIdentityKeys` blob for the six keys a new identity registers there, as Rust encodes
     /// them, Kotlin's decoder reading the same file. It pins the byte after the funding minimum
     /// (0: no classical DashPay pair at 16), each row's type and roles, the private key sizes (80
-    /// bytes for the two `ML_DSA_65_ECDSA_P384` keys, 112 for the `ML_KEM_768_ECDH_P384` key, 32
-    /// for the ML-DSA keys) and the bounds at the end of each row. The funding minimum is a fixed
+    /// bytes for the `ML_DSA_65_ECDSA_P384` MASTER key, 112 for the `ML_KEM_768_ECDH_P384` key,
+    /// 48 for the `ECDSA_P384` key, 32 for the ML-DSA keys) and the bounds at the end of each
+    /// row. The funding minimum is a fixed
     /// figure, so a fee change does not move the fixture.
     #[test]
     fn should_encode_the_v16_keys_as_the_cross_language_golden_fixture() {
-        const FUNDING_MINIMUM: u64 = 514_610_140;
+        const FUNDING_MINIMUM: u64 = 601_350_070;
         let keys = golden_v16::keys();
         let mut public_keys: Vec<Vec<u8>> = keys
             .keys
@@ -2110,7 +2111,7 @@ mod tests {
                 (2, KeyType::ML_DSA_65 as u8, 32),
                 (3, KeyType::ML_DSA_65 as u8, 32),
                 (4, KeyType::ML_KEM_768_ECDH_P384 as u8, 112),
-                (5, KeyType::ML_DSA_65_ECDSA_P384 as u8, 80),
+                (5, KeyType::ECDSA_P384 as u8, 48),
             ]
         );
         let key_exchange = SystemDataContract::KeyExchange.id().to_buffer();

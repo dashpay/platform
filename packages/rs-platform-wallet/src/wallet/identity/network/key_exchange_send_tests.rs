@@ -217,14 +217,13 @@ impl KeyExchangeWriterCryptoProvider for WriterCrypto {
     ) -> Result<KeyExchangeSignature, PlatformWalletError> {
         let private_key = self.signing_keys.get(&identity_index).expect("a key");
         // The key-match check: the derived private key must be the registered key's.
-        let derived =
-            ml_dsa_65_ecdsa_p384::public_key_from_private_key(private_key).expect("a public key");
+        let derived = ecdsa_p384::public_key_from_private_key(private_key).expect("a public key");
         if derived.as_slice() != key.data().as_slice() {
             return Ok(KeyExchangeSignature::KeyNotHeld);
         }
         self.signatures.fetch_add(1, Ordering::SeqCst);
         Ok(KeyExchangeSignature::Signature(
-            ml_dsa_65_ecdsa_p384::sign(message, private_key).expect("signed"),
+            ecdsa_p384::sign(message, private_key).expect("signed"),
         ))
     }
 }
@@ -982,7 +981,7 @@ async fn should_refuse_before_paying_and_never_take_an_unsettled_read_for_a_verd
         );
         assert!(!refusal.is_retryable());
     }
-    let another_seed = WriterCrypto::of(&[&alice]).signing_with(0, [0x99; 80]);
+    let another_seed = WriterCrypto::of(&[&alice]).signing_with(0, [0x99; 48]);
     let refusal = refused(&wallet, &source(), &another_seed, &alice, &bob).await;
     assert!(
         matches!(refusal, PlatformWalletError::KeyExchangeSigningKeyNotHeld { identity } if identity == alice.id),
@@ -1738,7 +1737,7 @@ fn should_not_print_a_signature_or_an_exchange_id() {
         format!("NotYetProved({printed_sent})")
     );
     assert_eq!(
-        format!("{:?}", KeyExchangeSignature::Signature(vec![0xCD; 3_405])),
+        format!("{:?}", KeyExchangeSignature::Signature(vec![0xCD; 96])),
         "Signature(..)"
     );
     assert_eq!(
