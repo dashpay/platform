@@ -22,6 +22,11 @@ pub enum ShieldedDirection {
 }
 
 /// Confirmation status of a recorded activity entry.
+///
+/// Statuses are only ever appended, as kinds are ([`ShieldedActivityKind`]). A build that
+/// predates a status loads a row of it from the FFI's numeric tag as [`Self::Unknown`], never as
+/// `Pending`, so nothing fails it; the next time that build re-emits the row (a status or kind
+/// change) the host stores the tag of the status the build gave it over the original one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ShieldedActivityStatus {

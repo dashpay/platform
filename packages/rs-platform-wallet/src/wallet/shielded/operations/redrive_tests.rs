@@ -3546,6 +3546,20 @@ fn pending_rows_handed_over(
         .collect()
 }
 
+/// Where a spend is stopped before or after its record is saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordStop {
+    DroppedWaitingForTheStore,
+    RecordNotSaved,
+    DroppedWaitingForTheBroadcast,
+}
+
+const RECORD_STOPS: [RecordStop; 3] = [
+    RecordStop::DroppedWaitingForTheStore,
+    RecordStop::RecordNotSaved,
+    RecordStop::DroppedWaitingForTheBroadcast,
+];
+
 #[tokio::test]
 async fn should_hand_a_spend_s_pending_row_to_the_host_only_once_its_record_is_saved() {
     use std::task::{Context, Waker};
@@ -3554,22 +3568,18 @@ async fn should_hand_a_spend_s_pending_row_to_the_host_only_once_its_record_is_s
     let id = SubwalletId::new(wallet_id, 0);
     let activity_id = [0x7C; 32];
     let transition = SpendPath::Shared.transition();
-    for stop in [
-        "dropped while the record waits for the store",
-        "the record is not saved",
-        "dropped while the broadcast waits",
-    ] {
+    for stop in RECORD_STOPS {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tree.sqlite");
         let (host, persister) = host_for(id);
         let mut spend = ReservedSpend::at(&path, id, activity_id).await;
-        if stop == "the record is not saved" {
+        if stop == RecordStop::RecordNotSaved {
             refuse_record_saves(&path);
         }
         let store = Arc::clone(&spend.store);
         let held = match stop {
-            "dropped while the record waits for the store" => Some(store.write().await),
-            _ => None,
+            RecordStop::DroppedWaitingForTheStore => Some(store.write().await),
+            RecordStop::RecordNotSaved | RecordStop::DroppedWaitingForTheBroadcast => None,
         };
         let mut cx = Context::from_waker(Waker::noop());
         let mut attempt = Box::pin(save_spend_then_broadcast(
@@ -3599,17 +3609,17 @@ async fn should_hand_a_spend_s_pending_row_to_the_host_only_once_its_record_is_s
         drop(held);
         let handed_over = pending_rows_handed_over(&host, &path, id);
         match stop {
-            "dropped while the record waits for the store" => {
-                assert!(polled.is_pending(), "{stop}");
-                assert_eq!(handed_over, vec![], "{stop}");
+            RecordStop::DroppedWaitingForTheStore => {
+                assert!(polled.is_pending(), "{stop:?}");
+                assert_eq!(handed_over, vec![], "{stop:?}");
             }
-            "the record is not saved" => {
-                assert!(matches!(polled, Poll::Ready(Err(_))), "{stop}");
-                assert_eq!(handed_over, vec![], "{stop}");
+            RecordStop::RecordNotSaved => {
+                assert!(matches!(polled, Poll::Ready(Err(_))), "{stop:?}");
+                assert_eq!(handed_over, vec![], "{stop:?}");
             }
-            _ => {
-                assert!(polled.is_pending(), "{stop}");
-                assert_eq!(handed_over, vec![(activity_id, true)], "{stop}");
+            RecordStop::DroppedWaitingForTheBroadcast => {
+                assert!(polled.is_pending(), "{stop:?}");
+                assert_eq!(handed_over, vec![(activity_id, true)], "{stop:?}");
             }
         }
     }
@@ -3676,11 +3686,7 @@ async fn should_hand_a_private_payment_s_pending_row_to_the_host_only_once_its_r
         cv_net: [5; 32],
         spend_auth_sig: [6; 64],
     };
-    for stop in [
-        "dropped while the record waits for the store",
-        "the record is not saved",
-        "dropped while the broadcast waits",
-    ] {
+    for stop in RECORD_STOPS {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tree.sqlite");
         let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
@@ -3692,7 +3698,7 @@ async fn should_hand_a_private_payment_s_pending_row_to_the_host_only_once_its_r
                 .unwrap();
         let entry = pending_entry(activity_id);
         store.write().await.save_activity(id, &entry).unwrap();
-        if stop == "the record is not saved" {
+        if stop == RecordStop::RecordNotSaved {
             refuse_record_saves(&path);
         }
         let transition = PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
@@ -3710,8 +3716,8 @@ async fn should_hand_a_private_payment_s_pending_row_to_the_host_only_once_its_r
         let (host, persister) = host_for(id);
         let started = PaymentStarted::default();
         let held = match stop {
-            "dropped while the record waits for the store" => Some(store.write().await),
-            _ => None,
+            RecordStop::DroppedWaitingForTheStore => Some(store.write().await),
+            RecordStop::RecordNotSaved | RecordStop::DroppedWaitingForTheBroadcast => None,
         };
         let mut cx = Context::from_waker(Waker::noop());
         let mut submitted = Box::pin(submit_private_document_payment(
@@ -3751,17 +3757,17 @@ async fn should_hand_a_private_payment_s_pending_row_to_the_host_only_once_its_r
         drop(held);
         let handed_over = pending_rows_handed_over(&host, &path, id);
         match stop {
-            "dropped while the broadcast waits" => {
-                assert!(polled.is_pending(), "{stop}");
-                assert_eq!(handed_over, vec![(activity_id, true)], "{stop}");
+            RecordStop::DroppedWaitingForTheBroadcast => {
+                assert!(polled.is_pending(), "{stop:?}");
+                assert_eq!(handed_over, vec![(activity_id, true)], "{stop:?}");
             }
-            _ => {
-                assert_eq!(
-                    polled.is_pending(),
-                    stop == "dropped while the record waits for the store",
-                    "{stop}"
-                );
-                assert_eq!(handed_over, vec![], "{stop}");
+            RecordStop::DroppedWaitingForTheStore => {
+                assert!(polled.is_pending(), "{stop:?}");
+                assert_eq!(handed_over, vec![], "{stop:?}");
+            }
+            RecordStop::RecordNotSaved => {
+                assert!(!polled.is_pending(), "{stop:?}");
+                assert_eq!(handed_over, vec![], "{stop:?}");
             }
         }
     }

@@ -2416,7 +2416,10 @@ impl NetworkShieldedCoordinator {
     /// outputs, and its row stays Pending. Such a row was left by a spend stopped before its record was
     /// saved, by a build that handed its row to the host before the record, or by a stop between
     /// a record's retirement and its row's flip. Only the status changes, and it reaches the host
-    /// at once, not with the pass's changeset, which a superseded pass drops.
+    /// at once, not with the pass's changeset, which a superseded pass drops. It is handed to the host
+    /// while the store's write guard is still held: a live status write saves under that guard and
+    /// queues to the host after it, so the host takes a later status of the row after the Failed one,
+    /// as the store does.
     ///
     /// Skipped: a wallet with a damaged record not loaded (it may be that row's), a token pool
     /// spend (its token note sweep settles it), a row with no spent note (a shield or
@@ -2429,101 +2432,122 @@ impl NetworkShieldedCoordinator {
         let persisters = self.persisters.read().await;
         self.redeliver_failed_rows(&persisters).await;
         for (id, _) in subwallets {
-            let mut store = self.store.write().await;
-            if store.has_unloaded_note_spends(id.wallet_id) {
+            self.fail_unresolvable_rows(&persisters, *id, covered_height)
+                .await;
+        }
+    }
+
+    /// Fail, save and hand to the host each row of `id` [`Self::fail_unresolvable_pending_spends`]
+    /// fails. Reads the account's notes only when a row could qualify.
+    async fn fail_unresolvable_rows(
+        &self,
+        persisters: &BTreeMap<WalletId, WalletPersister>,
+        id: SubwalletId,
+        covered_height: Option<u64>,
+    ) {
+        let mut store = self.store.write().await;
+        if store.has_unloaded_note_spends(id.wallet_id) {
+            return;
+        }
+        let read = (|| {
+            let recorded: HashSet<[u8; 32]> = store
+                .pending_redrives_for_wallet(id.wallet_id)?
+                .into_iter()
+                .map(|(_, record)| record.activity_id)
+                .collect();
+            let candidates: Vec<_> = store
+                .get_activity(id, 0, usize::MAX)?
+                .into_iter()
+                .filter(|row| {
+                    row.status == ShieldedActivityStatus::Pending
+                        && row.created_at_ms != 0
+                        && !row.spent_nullifiers.is_empty()
+                        && !is_token_pool_spend(&row.kind)
+                        && !recorded.contains(&row.id)
+                })
+                .collect();
+            if candidates.is_empty() {
+                return Ok::<_, PlatformWalletError>(None);
+            }
+            let free: HashSet<[u8; 32]> = store
+                .get_unspent_notes(id)?
+                .into_iter()
+                .map(|note| note.nullifier)
+                .collect();
+            let notes = store.get_all_notes(id)?;
+            let spent: BTreeMap<[u8; 32], bool> = notes
+                .iter()
+                .map(|note| (note.nullifier, note.is_spent))
+                .collect();
+            let seen: HashSet<[u8; 32]> = notes
+                .iter()
+                .map(|note| note.cmx)
+                .chain(
+                    store
+                        .get_outgoing_notes(id)?
+                        .into_iter()
+                        .map(|note| note.cmx),
+                )
+                .collect();
+            Ok(Some((candidates, free, spent, seen)))
+        })();
+        let (candidates, free, spent, seen) = match read {
+            Ok(Some(read)) => read,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!(
+                    account = id.account_index,
+                    error = %e,
+                    "unresolvable pending spends: the store was not read; none is failed"
+                );
+                return;
+            }
+        };
+        let spends_read_whole = match store.spend_scan_height() {
+            Ok(spend_height) => {
+                spend_height > 0 && covered_height.is_some_and(|c| c >= spend_height)
+            }
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "unresolvable pending spends: the scan height of spent notes was not \
+                     read; no spent note counts"
+                );
+                false
+            }
+        };
+        // A note the store does not know, or one a spend holds, may still be this row's.
+        let settled = |nullifier: &[u8; 32]| match spent.get(nullifier) {
+            Some(true) => spends_read_whole,
+            Some(false) => free.contains(nullifier),
+            None => false,
+        };
+        for row in candidates {
+            if !row.spent_nullifiers.iter().all(settled)
+                || row.note_cmxs.iter().any(|cmx| seen.contains(cmx))
+            {
                 continue;
             }
-            let spends_read_whole = match store.spend_scan_height() {
-                Ok(spend_height) => {
-                    spend_height > 0 && covered_height.is_some_and(|c| c >= spend_height)
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        error = %e,
-                        "unresolvable pending spends: the scan height of spent notes was not \
-                         read; no spent note counts"
-                    );
-                    false
-                }
-            };
-            let read = (|| {
-                let rows = store.get_activity(*id, 0, usize::MAX)?;
-                let recorded: HashSet<[u8; 32]> = store
-                    .pending_redrives_for_wallet(id.wallet_id)?
-                    .into_iter()
-                    .map(|(_, record)| record.activity_id)
-                    .collect();
-                let free: HashSet<[u8; 32]> = store
-                    .get_unspent_notes(*id)?
-                    .into_iter()
-                    .map(|note| note.nullifier)
-                    .collect();
-                let notes = store.get_all_notes(*id)?;
-                let spent: BTreeMap<[u8; 32], bool> = notes
-                    .iter()
-                    .map(|note| (note.nullifier, note.is_spent))
-                    .collect();
-                let seen: HashSet<[u8; 32]> = notes
-                    .iter()
-                    .map(|note| note.cmx)
-                    .chain(
-                        store
-                            .get_outgoing_notes(*id)?
-                            .into_iter()
-                            .map(|note| note.cmx),
-                    )
-                    .collect();
-                Ok::<_, PlatformWalletError>((rows, recorded, free, spent, seen))
-            })();
-            let (rows, recorded, free, spent, seen) = match read {
-                Ok(read) => read,
-                Err(e) => {
-                    tracing::warn!(
-                        account = id.account_index,
-                        error = %e,
-                        "unresolvable pending spends: the store was not read; none is failed"
-                    );
-                    continue;
-                }
-            };
-            // A note the store does not know, or one a spend holds, may still be this row's.
-            let settled = |nullifier: &[u8; 32]| match spent.get(nullifier) {
-                Some(true) => spends_read_whole,
-                Some(false) => free.contains(nullifier),
-                None => false,
-            };
-            for row in rows {
-                let unresolvable = row.status == ShieldedActivityStatus::Pending
-                    && row.created_at_ms != 0
-                    && !row.spent_nullifiers.is_empty()
-                    && !is_token_pool_spend(&row.kind)
-                    && !recorded.contains(&row.id)
-                    && row.spent_nullifiers.iter().all(settled)
-                    && !row.note_cmxs.iter().any(|cmx| seen.contains(cmx));
-                if !unresolvable {
-                    continue;
-                }
-                let failed = with_status(&row, ShieldedActivityStatus::Failed, None);
-                if let Err(e) = store.save_activity(*id, &failed) {
-                    tracing::warn!(
-                        entry_id = %hex::encode(row.id),
-                        error = %e,
-                        "unresolvable pending spend: the failed row was not saved; it stays \
-                         pending and the next pass retries"
-                    );
-                    continue;
-                }
-                tracing::info!(
-                    account = id.account_index,
+            let failed = with_status(&row, ShieldedActivityStatus::Failed, None);
+            if let Err(e) = store.save_activity(id, &failed) {
+                tracing::warn!(
                     entry_id = %hex::encode(row.id),
-                    "a pending spend with no record, no held note and no output seen is failed"
+                    error = %e,
+                    "unresolvable pending spend: the failed row was not saved; it stays \
+                     pending and the next pass retries"
                 );
-                if !Self::deliver_failed_row(&persisters, *id, failed) {
-                    self.undelivered_failed_rows
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert((*id, row.id));
-                }
+                continue;
+            }
+            tracing::info!(
+                account = id.account_index,
+                entry_id = %hex::encode(row.id),
+                "a pending spend with no record, no held note and no output seen is failed"
+            );
+            if !Self::deliver_failed_row(persisters, id, failed) {
+                self.undelivered_failed_rows
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert((id, row.id));
             }
         }
     }

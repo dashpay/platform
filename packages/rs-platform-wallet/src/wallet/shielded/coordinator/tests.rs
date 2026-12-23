@@ -4179,14 +4179,34 @@ async fn should_fail_a_pending_spend_nothing_resolves_and_tell_the_host_without_
     }
 }
 
+/// Why a left Pending spend must not be failed.
+#[derive(Debug, Clone, Copy)]
+enum HeldSpend {
+    ChangeSeen,
+    NoteSpentAndChangeSeen,
+    NoteReserved,
+    RecordSaved,
+    NoteUnknown,
+}
+
+impl HeldSpend {
+    /// The spend executed: the scan saw its change, so the row is confirmed.
+    fn executed(self) -> bool {
+        match self {
+            Self::ChangeSeen | Self::NoteSpentAndChangeSeen => true,
+            Self::NoteReserved | Self::RecordSaved | Self::NoteUnknown => false,
+        }
+    }
+}
+
 #[tokio::test]
 async fn should_never_fail_a_pending_spend_that_executed_or_is_still_held() {
     for case in [
-        "its change was seen",
-        "its note was spent and its change seen",
-        "its note is reserved",
-        "its record is saved",
-        "the store does not know its note",
+        HeldSpend::ChangeSeen,
+        HeldSpend::NoteSpentAndChangeSeen,
+        HeldSpend::NoteReserved,
+        HeldSpend::RecordSaved,
+        HeldSpend::NoteUnknown,
     ] {
         let dir = temp_dir("held_pending_spend");
         let (coordinator, host, id, keys, row) =
@@ -4196,20 +4216,20 @@ async fn should_never_fail_a_pending_spend_that_executed_or_is_still_held() {
             let mut change = test_note([0xB4; 32], 1, false);
             change.cmx = LEFT_CHANGE_CMX;
             match case {
-                "its change was seen" => store.save_note(id, &change).unwrap(),
-                "its note was spent and its change seen" => {
+                HeldSpend::ChangeSeen => store.save_note(id, &change).unwrap(),
+                HeldSpend::NoteSpentAndChangeSeen => {
                     store.mark_spent(id, &LEFT_INPUT_NF).unwrap();
                     store.save_note(id, &change).unwrap();
                 }
-                "its note is reserved" => {
+                HeldSpend::NoteReserved => {
                     store.mark_pending(id, &LEFT_INPUT_NF).unwrap();
                 }
-                "its record is saved" => {
+                HeldSpend::RecordSaved => {
                     store
                         .arm_redrive(id, saved_transfer(vec![LEFT_INPUT_NF], row.id))
                         .unwrap();
                 }
-                _ => {
+                HeldSpend::NoteUnknown => {
                     let mut unknown = row.clone();
                     unknown.spent_nullifiers = vec![[0xBA; 32]];
                     store.save_activity(id, &unknown).unwrap();
@@ -4220,13 +4240,13 @@ async fn should_never_fail_a_pending_spend_that_executed_or_is_still_held() {
         end_completed_pass(&coordinator, id, keys).await;
 
         let status = row_status(&coordinator, id, &row.id).await;
-        assert_ne!(status, ShieldedActivityStatus::Failed, "{case}");
+        assert_ne!(status, ShieldedActivityStatus::Failed, "{case:?}");
         assert!(
             !host_statuses(&host, id, &row.id).contains(&ShieldedActivityStatus::Failed),
-            "{case}"
+            "{case:?}"
         );
-        if case.contains("change seen") || case == "its change was seen" {
-            assert_eq!(status, ShieldedActivityStatus::Confirmed, "{case}");
+        if case.executed() {
+            assert_eq!(status, ShieldedActivityStatus::Confirmed, "{case:?}");
             let rows = coordinator
                 .store()
                 .read()
@@ -4234,15 +4254,15 @@ async fn should_never_fail_a_pending_spend_that_executed_or_is_still_held() {
                 .get_activity(id, 0, usize::MAX)
                 .unwrap();
             let live: Vec<_> = rows.iter().filter(|r| r.created_at_ms != 0).collect();
-            assert_eq!(live.len(), 1, "{case}: {rows:?}");
+            assert_eq!(live.len(), 1, "{case:?}: {rows:?}");
             assert!(
                 rows.iter()
                     .filter(|r| r.note_cmxs.contains(&LEFT_CHANGE_CMX))
                     .count()
                     == 1,
-                "{case}: the scan derived a second row for the live row's outputs: {rows:?}"
+                "{case:?}: the scan derived a second row for the live row's outputs: {rows:?}"
             );
-            assert_eq!(live[0].kind, row.kind, "{case}");
+            assert_eq!(live[0].kind, row.kind, "{case:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
