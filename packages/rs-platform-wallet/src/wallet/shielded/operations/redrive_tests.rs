@@ -585,7 +585,15 @@ async fn should_abort_before_broadcast_when_pending_activity_is_missing() {
     )
     .await
     .unwrap_err();
-    assert_matches!(error, PlatformWalletError::ShieldedBuildError(_));
+    assert_matches!(
+        &error,
+        PlatformWalletError::RefusedBeforeDispatch { source }
+            if matches!(**source, PlatformWalletError::ShieldedBuildError(_))
+    );
+    assert_eq!(
+        error.payment_delivery(),
+        crate::error::PaymentDelivery::NotSent
+    );
     assert!(store.read().await.pending_redrives(id).unwrap().is_empty());
 }
 

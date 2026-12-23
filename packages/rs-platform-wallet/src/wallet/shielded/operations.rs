@@ -766,7 +766,8 @@ async fn arm_identity_shield_redrive<S: ShieldedStore>(
                 None,
             )
             .await;
-            Err(e)
+            // The row says nothing was sent, and so does the error.
+            Err(e.before_dispatch())
         }
     }
 }
