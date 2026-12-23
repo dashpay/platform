@@ -298,7 +298,7 @@ Masternode votes sign only with a stored voting key (this app takes no typed key
 
 ### 4.6 Data Contracts (`Domain=Contract`)
 
-Neither SDK stores a fetched contract: My contracts and the contract, document type and group screens show only the contracts fetched in this run, which the app keeps in memory.
+Only `saveDataContract` stores a contract on the device (`RNDC-09`). My contracts and the contract, document type and group screens show the contracts fetched in this run, which the app keeps in memory.
 
 | ID | Action | Layer | Tier | iOS | Android | Tags | Entry point & test notes |
 |---|---|---|---|---|---|---|---|
@@ -320,6 +320,7 @@ Neither SDK stores a fetched contract: My contracts and the contract, document t
 | RNDC-06 | **Restore a document a moderator deleted** | Platform | Uncommon | ✅ | ✅ |  | Swift plan `DC-11c`. On `contracts-moderation-actions` right after `RNDC-05`, with `restoreContractDocument-documentBytes-input` filled, press `restoreContractDocument`. Needs a type whose moderators' deletions keep records and a deletion less than a week old. The bytes live only on this screen: leaving it empties the field. Pass: the result's removal record is marked restored, `DC-08` shows the restore, and the document is live again (`DOC-01`). A restore past the week is refused with `consensusCode` 41120, one of a deletion the seated team approved together with 41209; both are a pass. |
 | RNDC-07 | **Propose a settled document's deletion and approve a team action** | Platform | Uncommon | ✅ | ✅ |  | Swift plan `DC-11d`. On `contracts-moderation-actions` with a document as in `RNDC-05` and a reason document the team lists in `contracts-moderation-actions-reasonDocument-input`: press `proposeSettledContractDocumentDeletion` (fills `approveContractTeamAction-actionId-input`); then put another seated member in `contracts-moderation-actions-moderator-input` and press `approveContractTeamAction`. Needs an elected contract whose seated team holds this wallet's identities (two for an approval rule above one), a type that sets `moderatorAbilities.deleteSettled`, and a document past its `deleteWithin` window. Pass: `status` `active` (more approvals needed) or `closed` (deleted); `DC-09` lists the signers. A second approval by one member is refused with `ContractTeamActionAlreadySignedError`, a document not settled with `DocumentNotSettledError`, an unlisted reason with `ModerationReasonNotListedError`; each is a pass. |
 | RNDC-08 | **Claim a contract fee pot (owner or moderators)** | Platform | Uncommon | ✅ | ✅ |  | Swift plan `DC-12`. On `contracts-moderation-actions`: press `contractFeeClaimEligibility` (which identities may claim each pot), put a listed claimant in `contracts-moderation-actions-moderator-input`, pick a `claimContractFees-pot-<option>` button (`owner`, `moderators`), press `claimContractFees`. Transition type 25, protocol version 14; needs a contract whose types charge `actionFees`, with a non-empty pot. Pass: the result shows the pot after the claim and the claimants' balances, and `contractFeePots` (`DC-05`) shows the pot reduced with its last claim set. A second claim of the pot in the same epoch is refused with `consensusCode` 41111, an empty pot with `ContractFeesNothingToClaimError`; both are a pass. |
+| RNDC-09 | **Save a contract with its tokens on the device** | Platform | Common | ✅ | ✅ |  | Load a contract (`contracts-load`): the id of a contract with a token (`DC-03`) in `fetchDataContract-contractId-input`, optional `saveDataContract-name-input` and `saveDataContract-minimumVersion-input`, press `saveDataContract`. Pass: `change` is `added`, `version` is the contract's, `name` is the one typed or `<singular> Token Contract`, and `storedTokens` (`TOK-01`) lists the token, also after the app is restarted. Press it again: `change` is `unchanged`, the name stays and `storedTokens` still lists the token once. After `DC-04` or `TOK-14` changes the contract, a save returns `updated` with the new version and the token row shows the change. A `minimumVersion` above the live version is refused and changes nothing; an unknown id is refused as not found. |
 | ACL-18 | **Register and view a contract with permissions (PV16)** | Platform | Common | ✅ | ✅ | testnet, permissions | `contracts-register` (`DC-03`) with `createDataContract-documents-input` = the shared `noticeboard` documents JSON fixture in [`qa-contract/plans/PLATFORM_PROTOCOL_TEST_PLAN.md`](../../../qa-contract/plans/PLATFORM_PROTOCOL_TEST_PLAN.md#shared-noticeboard-acl-fixture-json-for-acl-01-acl-03-acl-07-acl-08-and-mobile-acl-18acl-20) (`notice` with `anyonePosts`, `authorEdits`, `contractOwnerPins`, `authorDeletes`; `sealed` with `permissions: {}`; rehearse on PV16 devnet first), then `DC-01`/`DC-02` (`contract-detail-types`). Pass: registered cleanly, `notice` and `sealed` listed, no crash on `permissions`. Swift/Kotlin plan `ACL-18`. |
 | ACL-20 | **Update refusal for a changed permissions rule shows inline (PV16)** | Platform | Thorough | ✅ | ✅ | testnet, permissions, negative | `contracts-update` (`DC-04`) on the `ACL-18` contract owned by C (rehearse on PV16 devnet first): `splitDataContractUpdateSource`, edit `documents` to change `authorEdits.fields` to `["text","status"]`, preview and update. Pass: refused with `consensusCode` `10246`, stored contract unchanged. Restore the original `authorEdits.fields` (`["text"]`, or omit `notice` from `documents`) so the rejected rule change is not resubmitted, then add a new type `notice2` with its own `permissions`, preview and update -> accepted. Swift/Kotlin plan `ACL-20`. |
 
@@ -359,7 +360,7 @@ Every id these screens take is 32-byte hex (the queries answer with the SDK's JS
 
 | ID | Action | Layer | Tier | iOS | Android | Tags | Entry point & test notes |
 |---|---|---|---|---|---|---|---|
-| TOK-01 | **View token balances / details / search** | Platform | Common | ⚠️ | ⚠️ | | Settings > Tokens > Tokens (`tokens`). `storedTokenBalances` lists the session identity's stored balance rows (`storedTokenBalances-list-row-<n>`), which the identity token sync writes (`RNTOK-01`) and `persistProvenTokenBalances` adds (`TOK-02`). `storedTokens` lists the stored token rows, narrowed by `storedTokens-search-input` and `storedTokens-filter-<all\|mintable\|...\|paused>`; a row (`storedTokens-list-row-<n>`) pushes Token (`token-detail`): its fields, the actions its rules offer (`tokenDetail-actions-row-<n>`) and `storedTokenHistoryEvents` with the row id filled. Gap (#7250): the SDKs write token and token history rows only when a contract is saved, and no React Native call saves one, so `storedTokens` and `storedTokenHistoryEvents` return `[]` and Token cannot be opened. #7249: a rule that lets nobody act still counts as a capability. `rowId` is 40 bytes on iOS, 36 on Android. |
+| TOK-01 | **View token balances / details / search** | Platform | Common | ✅ | ✅ | | Settings > Tokens > Tokens (`tokens`). `storedTokenBalances` lists the session identity's stored balance rows (`storedTokenBalances-list-row-<n>`), which the identity token sync writes (`RNTOK-01`) and `persistProvenTokenBalances` adds (`TOK-02`). `storedTokens` lists the stored token rows, narrowed by `storedTokens-search-input` and `storedTokens-filter-<all\|mintable\|...\|paused>`; a row (`storedTokens-list-row-<n>`) pushes Token (`token-detail`): its fields, the actions its rules offer (`tokenDetail-actions-row-<n>`) and `storedTokenHistoryEvents` with the row id filled. Needs a contract with a token saved on the device first (`RNDC-09`). Pass: the token is listed under its singular name with the contract's supply, cap and decimals, and its row opens Token. `storedTokenHistoryEvents` returns `[]` on both platforms: neither SDK writes a history row yet (#7459). #7249: a rule that lets nobody act still counts as a capability. `rowId` is 40 bytes on iOS, 36 on Android. |
 | TOK-02 | **Transfer token** | Platform | Common | ✅ | ✅ | | Settings > Tokens > Token actions (`token-actions`). Fill `tokenAction-contractId-input` and `tokenAction-tokenPosition-input` (`tokenAction-identityId-input` starts as the session identity), `tokenTransfer-recipientId-input` and `tokenTransfer-amount-input` (raw units), then `tokenTransfer`. Fixtures: a registered identity holding the token, a second identity as recipient. Pass: the output holds the proved balances of sender and recipient (Android may resolve `null` where the Kotlin SDK returns none), and `getIdentityTokenBalances` on Token queries shows them. The map fills `persistProvenTokenBalances-balances-input`: fill `persistProvenTokenBalances-tokenRowId-input` (the token's `rowId`: contract id then position, 40 bytes on iOS, 36 on Android; it only links a stored token row) and press `persistProvenTokenBalances`; `storedTokenBalances` on Tokens then lists the new balance. A token that keeps transfer history proves a history document instead, so its output is `{}` on both platforms: read the balances with `getIdentityTokenBalances` only, and there is nothing to persist. |
 | TOK-03 | **Direct purchase token** | Platform | Common | ✅ | ✅ | | Settings > Tokens > Token actions (`token-actions`). Read the price first with `getTokenDirectPurchasePrices` on Settings > Platform queries > Token queries. Fill the target, `tokenPurchase-amount-input` (raw units) and `tokenPurchase-expectedTotalCost-input` (credits: the amount at the price of the highest tier at or below it), then `tokenPurchase`. The screen computes no cost. Fixtures: a token with a direct-purchase price (`TOK-11`), a buyer identity with credits. Pass: the buyer's token balance rises by the amount (`getIdentityTokenBalances`) and its credits drop by the total (`getIdentityBalance` on Identity queries). Platform refuses a total that is not its price, and an amount below the smallest tier is not purchasable. |
 | TOK-04 | **Token queries (statuses / prices / contract info / supply / distributions)** | Platform | Common | ✅ | ✅ | | Settings > Platform queries > Token queries (`token-queries`). Get the token id from `calculateTokenId` on Settings > Tokens > Tokens (`calculateTokenId-contractId-input`, `calculateTokenId-position-input`; Rust computes it, no network; Android may resolve `null`). Fill `tokenQueries-tokenId-input` and `tokenQueries-tokenIds-input` (comma-separated), then `getTokenStatuses`, `getTokenDirectPurchasePrices`, `getTokenTotalSupply` (a decimal string), `getTokenPreProgrammedDistributions` (empty start fields and `getTokenPreProgrammedDistributions-startRecipientIncluded-omitted` leave the SDKs' defaults) and `getTokenPerpetualDistributionLastClaim` (session identity). Answers are JSON text; iOS writes it with sorted keys. With no claim iOS answers `{}` and Android `null`; a token with no perpetual distribution at all is refused on both with `domain` `sdk`, `code` 1 ('token … has no perpetual distribution, so it has no last claim to read'). `getTokenPreProgrammedDistributions` on a token that has paid a pre-programmed claim fails proof verification below protocol version 16 (`sdk` code 99, 'time key in pre-programmed distributions is not 8 bytes'): on such a network that check is `blocked` for a claimed token, so run it on a token with no pre-programmed claim yet, where it still lists the schedule. #7335 fixes the read from protocol version 16 only; versions 14 and 15 keep the released verifier. The contract info query, `getTokenContractInfo`, is on Load a contract (`contracts-load`). The identity reads are `RNTOK-02`. |
@@ -525,14 +526,14 @@ Every row needs an open manager (`openManager`) whose id is in `session-managerI
 
 ## 5. Summary matrix
 
-The catalog has 311 rows. Counts below are of rows a platform can run (status `✅` or `⚠️` there); `🚫` rows are rejection checks and are counted apart. `Tier=Manual` rows are not automatable and are left out of the by-layer counts.
+The catalog has 312 rows. Counts below are of rows a platform can run (status `✅` or `⚠️` there); `🚫` rows are rejection checks and are counted apart. `Tier=Manual` rows are not automatable and are left out of the by-layer counts.
 
 **By platform:**
 
 | Status | iOS | Android |
 |---|---|---|
-| ✅ runs in full | 299 | 304 |
-| ⚠️ runs in part | 9 | 5 |
+| ✅ runs in full | 301 | 306 |
+| ⚠️ runs in part | 8 | 4 |
 | 🚫 rejection check only | 3 | 2 |
 
 Rows whose status differs between the platforms (9): `ID-17`, `RNID-03`, `ADDR-04`, `RNVOTE-03`, `RNSYS-01..05`.
@@ -542,7 +543,7 @@ Rows whose status differs between the platforms (9): `ID-17`, `RNID-03`, `ADDR-0
 | Tier | iOS | Android | Automatable? |
 |---|---|---|---|
 | Essential | 27 | 27 | yes |
-| Common | 65 | 65 | yes |
+| Common | 66 | 66 | yes |
 | Thorough | 102 | 101 | yes |
 | Uncommon | 112 | 114 | yes |
 | Manual | 2 | 2 | no, physical device (`ID-17`, `DP-10`) |
@@ -552,7 +553,7 @@ Rows whose status differs between the platforms (9): `ID-17`, `RNID-03`, `ADDR-0
 | Layer | iOS | Android |
 |---|---|---|
 | Core | 31 | 31 |
-| Platform | 201 | 202 |
+| Platform | 202 | 203 |
 | Cross | 28 | 28 |
 | Shielded | 46 | 46 |
 
@@ -567,7 +568,7 @@ The rows of each category, by section.
 - **Address**: `ADDR-01..04`, `ADDR-06..12`, `RNADDR-01..06`
 - **DPNS**: `DPNS-01..13`, `RNDPNS-01..08`
 - **Voting**: `VOTE-01..06`, `VOTE-08..20`, `VOTE-22..23`, `RNVOTE-01..09`
-- **Contract**: `DC-01..10`, `RNDC-01..08`, `ACL-18`, `ACL-20`
+- **Contract**: `DC-01..10`, `RNDC-01..09`, `ACL-18`, `ACL-20`
 - **Document**: `DOC-01..07`, `DOC-10..17`, `DOC-19`, `RNDOC-01..06`, `ACL-19`
 - **Token**: `TOK-01..19`, `RNTOK-01..14`
 - **Shielded**: `SH-01..28`, `RNSH-01..11`
@@ -690,7 +691,7 @@ Parts of native rows that are about the native app's own UI are also left out: c
 
 | Gap | Rows | Tracked in |
 |---|---|---|
-| No call saves a contract, so the stored token list is always empty and the Token detail screen cannot be opened. | `TOK-01` | #7250 |
+| Neither SDK writes a token history row, so `storedTokenHistoryEvents` always returns `[]`. | `TOK-01` | #7459 |
 | Android does not store a masternode's owner and payout keys. | `RNVOTE-03` | Decision D-48 |
 | The batch calls need the shielded binding first, and no protocol version accepts a batch of more than one item. | `RNTOK-12`, `RNTOK-13` | Decision D-47 |
 | Claiming an invitation prepares the new identity's keys in the app, not in one SDK call. | `DP-13` | Decision D-45 |
