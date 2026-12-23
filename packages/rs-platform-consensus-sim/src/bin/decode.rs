@@ -7,11 +7,16 @@ use std::path::PathBuf;
 use clap::Parser;
 use platform_consensus::decode;
 use platform_consensus::proto::consensus as pbc;
+use platform_consensus::proto::libs::bits::BitArray;
 use platform_consensus::proto::types as pb;
 use platform_consensus_sim::corpus;
 use platform_consensus_sim::mutate::Random;
 use prost::encoding::encode_varint;
 use prost::{Message, Name};
+use prost_types::Duration;
+
+/// How many kinds of messages it makes in turn. The last two are messages of consensus.
+const KINDS: usize = 7;
 
 #[derive(Parser)]
 struct Arguments {
@@ -187,6 +192,97 @@ fn print<M: Message + Name + Default>(out: &mut impl Write, bytes: &[u8]) -> io:
     writeln!(out, "{} {} {read}", M::NAME, hex::encode(bytes))
 }
 
+fn with_evidence(block: pb::Block, vote: pb::Vote, header: pb::Header) -> pb::Block {
+    let evidence = pb::DuplicateVoteEvidence {
+        vote_a: Some(vote.clone()),
+        vote_b: Some(vote),
+        total_voting_power: 100,
+        validator_power: 1,
+        timestamp: header.time,
+    };
+    let evidence = pb::Evidence {
+        sum: Some(pb::evidence::Sum::DuplicateVoteEvidence(evidence)),
+    };
+    pb::Block {
+        evidence: Some(pb::EvidenceList {
+            evidence: vec![evidence; 2],
+        }),
+        ..block
+    }
+}
+
+fn params(random: &mut Random) -> pb::ConsensusParams {
+    let mut duration = || {
+        Some(Duration {
+            seconds: random.below(100) as i64,
+            nanos: random.below(1_000_000_000) as i32,
+        })
+    };
+    pb::ConsensusParams {
+        synchrony: Some(pb::SynchronyParams {
+            message_delay: duration(),
+            precision: duration(),
+        }),
+        timeout: Some(pb::TimeoutParams {
+            propose: duration(),
+            propose_delta: duration(),
+            vote: duration(),
+            vote_delta: duration(),
+            ..Default::default()
+        }),
+        evidence: Some(pb::EvidenceParams {
+            max_age_num_blocks: 5,
+            max_age_duration: duration(),
+            max_bytes: 9,
+        }),
+        ..Default::default()
+    }
+}
+
+/// One of the messages of consensus, with a time or a list of numbers in most.
+fn gossiped(vote: pb::Vote, header: pb::Header, random: &mut Random) -> pbc::message::Sum {
+    let bits = BitArray {
+        bits: 150,
+        elems: vec![random.draw(), random.draw(), 7],
+    };
+    let parts = vote.block_id.clone().unwrap_or_default().part_set_header;
+    match random.below(5) {
+        0 => pbc::message::Sum::Vote(pbc::Vote { vote: Some(vote) }),
+        1 => pbc::message::Sum::Proposal(pbc::Proposal {
+            proposal: Some(pb::Proposal {
+                r#type: 32,
+                height: vote.height,
+                round: 2,
+                pol_round: -1,
+                block_id: vote.block_id,
+                timestamp: header.time,
+                signature: vote.block_signature,
+                ..Default::default()
+            }),
+        }),
+        2 => pbc::message::Sum::NewValidBlock(pbc::NewValidBlock {
+            height: vote.height,
+            round: 1,
+            block_part_set_header: parts,
+            block_parts: Some(bits),
+            is_commit: true,
+            ..Default::default()
+        }),
+        3 => pbc::message::Sum::ProposalPol(pbc::ProposalPol {
+            height: vote.height,
+            proposal_pol_round: 1,
+            proposal_pol: Some(bits),
+        }),
+        _ => pbc::message::Sum::VoteSetBits(pbc::VoteSetBits {
+            height: vote.height,
+            round: 1,
+            r#type: 1,
+            block_id: vote.block_id,
+            votes: Some(bits),
+        }),
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arguments = Arguments::parse();
     let mut random = Random::new(arguments.seed);
@@ -211,12 +307,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             block_signature: commit.threshold_block_signature.clone(),
             vote_extensions: commit.threshold_vote_extensions.clone(),
         };
-        let mut bytes = match number % 4 {
+        let block = pb::Block::decode(record.block.as_slice())?;
+        let header = block.header.clone().unwrap_or_default();
+        let mut bytes = match number % KINDS {
             0 => record.block.clone(),
             1 => record.commit.clone(),
             2 => vote.encode_to_vec(),
+            3 => with_evidence(block, vote, header).encode_to_vec(),
+            4 => params(&mut random).encode_to_vec(),
             _ => pbc::Message {
-                sum: Some(pbc::message::Sum::Vote(pbc::Vote { vote: Some(vote) })),
+                sum: Some(gossiped(vote, header, &mut random)),
             }
             .encode_to_vec(),
         };
@@ -226,10 +326,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if bytes.is_empty() {
             continue;
         }
-        match number % 4 {
-            0 => print::<pb::Block>(&mut out, &bytes)?,
+        match number % KINDS {
+            0 | 3 => print::<pb::Block>(&mut out, &bytes)?,
             1 => print::<pb::Commit>(&mut out, &bytes)?,
             2 => print::<pb::Vote>(&mut out, &bytes)?,
+            4 => print::<pb::ConsensusParams>(&mut out, &bytes)?,
             _ => print::<pbc::Message>(&mut out, &bytes)?,
         }
     }

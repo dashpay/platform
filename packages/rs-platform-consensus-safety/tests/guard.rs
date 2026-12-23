@@ -12,8 +12,8 @@ use platform_consensus::{
     BlockId, Bls, PartSetHeader, Proposal, QuorumKey, RoundSkipVote, Time, Vote, VoteType, SECOND,
 };
 use platform_consensus_safety::{
-    CoreSigner, FileRecord, Guard, GuardError, Quorum, QuorumSigner, Record, RecordStore, Refusal,
-    SignerError, SigningRequest,
+    CoreSigner, FileRecord, Guard, GuardError, Quorum, QuorumSigner, Record, RecordStep,
+    RecordStore, Refusal, SignerError, SigningRequest,
 };
 
 const VALIDATOR: [u8; 32] = [9; 32];
@@ -553,4 +553,30 @@ fn should_not_wait_longer_for_an_answer_that_trickles_in() {
         .sign_round_skip(&mut signer, &Bls, &vote, SECOND);
     assert!(matches!(answer, Err(SignerError::Failed(_))));
     assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn should_take_its_lock_back_from_a_vote_of_before_its_record_was_lost() {
+    let mut bench = Bench::new();
+    let mut vouched = bench.guard.record().unwrap().clone();
+    vouched.position.round = 3;
+    vouched.position.step = RecordStep::Precommit;
+    bench.store.save(&vouched).unwrap();
+    bench.restart();
+
+    bench.hear(vote(VoteType::Prevote, (1, 3), block(1)), true, 0);
+    bench.hear(vote(VoteType::Precommit, (1, 2), block(1)), true, 0);
+    bench.hear(vote(VoteType::Precommit, (1, 3), block(2)), false, 0);
+    bench.restart();
+    let lock = |bench: &Bench| bench.guard.record().unwrap().lock.clone().unwrap();
+    assert_eq!((lock(&bench).round, lock(&bench).block_id()), (2, block(1)));
+    bench.hear(vote(VoteType::Precommit, (1, 3), block(1)), true, 0);
+    bench.hear(vote(VoteType::Precommit, (1, 1), block(2)), true, 0);
+    assert_eq!((lock(&bench).round, lock(&bench).block_id()), (3, block(1)));
+
+    assert!(matches!(
+        bench.prevote((1, 4), block(2)),
+        Err(Refusal::Lock(_))
+    ));
+    bench.prevote((1, 4), block(1)).unwrap();
 }

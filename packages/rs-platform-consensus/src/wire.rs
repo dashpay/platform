@@ -160,6 +160,19 @@ impl<'a> Reader<'a> {
         Ok(taken)
     }
 
+    /// A list of numbers in one field. Its last number may reach beyond its end.
+    fn list(&mut self, mut each: impl FnMut(u64)) -> Result<(), &'static str> {
+        let length = self.length()?;
+        let end = self.at.checked_add(length).ok_or(CUT_SHORT)?;
+        if end > self.bytes.len() {
+            return Err(CUT_SHORT);
+        }
+        while self.at < end {
+            each(self.varint()?);
+        }
+        Ok(())
+    }
+
     fn length(&mut self) -> Result<usize, &'static str> {
         usize::try_from(self.varint()? as i64).map_err(|_| "a negative length")
     }
@@ -311,9 +324,10 @@ fn rewrite(bytes: &[u8], schema: &Schema, unknown: i32) -> Result<Vec<u8>, &'sta
         match contents[..] {
             [content] => rewrite_message(number, name, content, &mut written)?,
             _ => {
-                contents
-                    .iter()
-                    .try_for_each(|content| check_ends(content))?;
+                let schema = SCHEMAS.get(name).ok_or("an unknown message")?;
+                for content in &contents {
+                    check_ends(content, schema)?;
+                }
                 rewrite_message(number, name, &contents.concat(), &mut written)?;
             }
         }
@@ -327,11 +341,15 @@ fn is_time(name: &str) -> bool {
 }
 
 /// Checks that a message ends where its last field does.
-fn check_ends(bytes: &[u8]) -> Result<(), &'static str> {
+fn check_ends(bytes: &[u8], schema: &Schema) -> Result<(), &'static str> {
     let mut reader = Reader { bytes, at: 0 };
     while !reader.is_done() {
-        let wire_type = reader.varint()? & 7;
-        reader.skip(wire_type)?;
+        let tag = reader.varint()?;
+        let (number, wire_type) = ((tag >> 3) as i32, tag & 7);
+        match schema.get(&number).map(|field| &field.kind) {
+            Some(Kind::Varint { .. }) if wire_type == 2 => reader.list(|_| ())?,
+            _ => reader.skip(wire_type)?,
+        }
     }
     Ok(())
 }
@@ -395,17 +413,7 @@ fn rewrite_field(
             };
             match wire_type {
                 0 => write(reader.varint()?),
-                2 if field.is_repeated => {
-                    let length = reader.length()?;
-                    let end = reader.at.checked_add(length).ok_or(CUT_SHORT)?;
-                    if end > reader.bytes.len() {
-                        return Err(CUT_SHORT);
-                    }
-                    // The last number may reach beyond the end of the list.
-                    while reader.at < end {
-                        write(reader.varint()?);
-                    }
-                }
+                2 if field.is_repeated => reader.list(write)?,
                 _ => return Err(WRONG_TYPE),
             }
         }
@@ -509,6 +517,8 @@ mod tests {
         // One that is cut short does not go on in the next.
         let cut = [0x0a, 2, 0x22, 2, 0x0a, 2, 0x08, 5];
         assert!(decode::<pb::Block>(&cut).is_err());
+        let cut = [0x22, 3, 0x12, 1, 0x80, 0x22, 4, 0x08, 19, 0x08, 0];
+        assert!(decode::<pbc::NewValidBlock>(&cut).is_err());
     }
 
     #[test]

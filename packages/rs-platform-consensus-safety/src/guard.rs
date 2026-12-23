@@ -314,20 +314,38 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
         let position = position_of(vote);
         let foreign = match &self.permission {
             Permission::Recorded(record) => {
+                // Without a digest the record says itself that somebody signed there.
+                let is_known = record.digest != [0; 32];
                 position > record.position
-                    || (position == record.position && !is_recorded(record, quorum, vote))
+                    || (position == record.position
+                        && is_known
+                        && !is_recorded(record, quorum, vote))
             }
             // The heights after the first later block began when no other signer was to run.
             Permission::Waiting { seen, .. } => {
                 seen.is_some_and(|(last, later)| later > 0 && vote.height > last)
             }
         };
+        let lock = self.forgotten_lock(vote).filter(|_| !foreign);
         let sign_hash = quorum.request(vote.sign_item(&quorum.chain_id)).sign_hash();
         // Anybody can make up a vote, but not its signature.
-        if !foreign || !bls.verify(&quorum.public_key, &sign_hash, &vote.signature) {
+        if !(foreign || lock.is_some())
+            || !bls.verify(&quorum.public_key, &sign_hash, &vote.signature)
+        {
             return Ok(());
         }
         match &mut self.permission {
+            Permission::Recorded(record) if lock.is_some() => {
+                warn!(
+                    ?position,
+                    "a vote from before tells what this validator is locked on"
+                );
+                let record = Record {
+                    lock,
+                    ..Record::clone(record)
+                };
+                self.keep(record)
+            }
             Permission::Recorded(record) => {
                 let reason = format!("a vote at {position:?} is not from here");
                 let record = Record {
@@ -342,6 +360,20 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
                 Ok(())
             }
         }
+    }
+
+    /// The lock that a precommit of this validator shows, when the record has none as new. That is
+    /// so after the record was lost, and an operator vouched for a later round.
+    fn forgotten_lock(&self, vote: &Vote) -> Option<Lock> {
+        let record = self.record()?;
+        let is_older = position_of(vote) <= record.position;
+        let is_lock = vote.vote_type == VoteType::Precommit && !vote.block_id.is_nil();
+        let held = record.lock.as_ref().map(|lock| lock.round);
+        (is_lock
+            && is_older
+            && vote.height == record.position.height
+            && held.is_none_or(|held| held < vote.round))
+        .then(|| Lock::new(vote.round, &vote.block_id))
     }
 
     /// Signs what the state machine asks for, or says why not.

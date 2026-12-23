@@ -267,8 +267,14 @@ impl Node {
     }
 
     fn step(&mut self, input: Input) -> Result<Vec<Output>, Halt> {
-        self.follow_own_votes(&input)?;
-        let mut outputs = self.machine.step(input, &mut self.host)?;
+        let mut outputs = Vec::new();
+        if self.follow_own_votes(&input)? {
+            // The state machine has to keep the lock too.
+            if let Some(signed) = self.missing_signatures() {
+                outputs = self.machine.step(signed, &mut self.host)?;
+            }
+        }
+        outputs.extend(self.machine.step(input, &mut self.host)?);
         let is_certified = outputs
             .iter()
             .any(|output| matches!(output, Output::Broadcast(Message::RoundSkipCertificate(_))));
@@ -290,30 +296,33 @@ impl Node {
     }
 
     /// Shows the guard this validator's votes that come from peers: one it does not know was
-    /// signed by another process.
-    fn follow_own_votes(&mut self, input: &Input) -> Result<(), Halt> {
+    /// signed by another process, or before its record was lost. Says whether it learned of a lock.
+    fn follow_own_votes(&mut self, input: &Input) -> Result<bool, Halt> {
         let Input::Message {
             message: Message::Vote(vote),
             from: Some(_),
             ..
         } = input
         else {
-            return Ok(());
+            return Ok(false);
         };
         let quorum = self.host.quorum();
         let Some((validator, quorum)) = self.host.validator.as_mut().zip(quorum) else {
-            return Ok(());
+            return Ok(false);
         };
         let height = self.host.chain.next_height();
         // One for a later height counts too, when this node is behind and the quorum is the same.
         if vote.pro_tx_hash != validator.pro_tx_hash || vote.height < height {
-            return Ok(());
+            return Ok(false);
         }
         let now = (self.host.clock)();
+        let lock = |validator: &Validator| validator.guard.record()?.lock.clone();
+        let before = lock(validator);
         validator
             .guard
             .follow_own_vote(self.host.bls.as_ref(), &quorum, vote, now)
-            .map_err(|error| Halt(error.to_string()))
+            .map_err(|error| Halt(error.to_string()))?;
+        Ok(lock(validator) != before)
     }
 
     /// This validator's share in the quorum of the current height, when it signs for it.

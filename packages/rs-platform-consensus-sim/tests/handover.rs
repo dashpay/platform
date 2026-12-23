@@ -11,7 +11,7 @@ use platform_consensus::proto::abci::{
     ResponseFinalizeBlock, ResponseInitChain, ResponseOfferSnapshot, ResponsePrepareProposal,
     ResponseProcessProposal, ResponseVerifyVoteExtension,
 };
-use platform_consensus::{Message, Time, Vote, VoteType};
+use platform_consensus::{BlockId, Message, PartSetHeader, Time, Vote, VoteType};
 use platform_consensus_node::{
     read_log, write_log, AppInfo, Application, Chain, FileLogs, Genesis, Logged, MemoryDatabase,
     MemoryPool, Node, Parts, Store, Validator,
@@ -23,7 +23,7 @@ use platform_consensus_safety::{
 use platform_consensus_sim::world::{genesis_params, App, Pretend, World};
 use tempfile::TempDir;
 
-/// The application, and the only validator of its chain.
+/// The application, and a validator of its chain, mostly the only one.
 #[derive(Clone)]
 struct Shared {
     world: Arc<Mutex<World>>,
@@ -120,7 +120,11 @@ struct Home {
 
 impl Home {
     fn new() -> Self {
-        let mut world = World::new(1, 100, 1).pretending();
+        Self::with_validators(1)
+    }
+
+    fn with_validators(count: usize) -> Self {
+        let mut world = World::new(1, 100, count).pretending();
         let quorum = world.quorum(0).expect("a quorum");
         let me = world.masternode(0);
         Self {
@@ -314,4 +318,44 @@ fn should_notice_that_its_validator_votes_ahead_of_it() {
     assert!(!hear(&mut node, &vote));
     vote.signature[0] ^= 1;
     assert!(hear(&mut node, &vote));
+}
+
+#[test]
+fn should_keep_the_lock_that_an_old_vote_of_its_validator_shows() {
+    let home = Home::with_validators(4);
+    home.hand_over(&[], RecordStep::Precommit);
+    let mut node = home.open();
+    let id = BlockId {
+        hash: vec![4; 32],
+        part_set_header: PartSetHeader {
+            total: 1,
+            hash: vec![4; 32],
+        },
+        state_id: vec![4; 32],
+    };
+    let quorum = home.shared.with(|world| world.quorum(0));
+    let vote = quorum.expect("a quorum").vote(
+        &home.genesis.chain.chain_id,
+        &home.shared.me,
+        VoteType::Precommit,
+        (1, 0),
+        &id,
+        Vec::new(),
+    );
+    assert_eq!(node.machine().state().locked_round, -1);
+    node.handle(Input::Message {
+        message: Message::Vote(Arc::new(vote.expect("a vote"))),
+        from: Some(Peer {
+            id: "peer".to_string(),
+            connection: 1,
+        }),
+        received: NOW,
+    })
+    .expect("it goes on");
+    let state = node.machine().state();
+    let locked = state.locked.as_ref().map(|locked| &locked.id);
+    assert_eq!(
+        (state.height, state.locked_round, locked),
+        (1, 0, Some(&id))
+    );
 }

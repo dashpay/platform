@@ -27,6 +27,8 @@ var messages = map[string]func() message{
 	"Commit":  func() message { return &tmproto.Commit{} },
 	"Vote":    func() message { return &tmproto.Vote{} },
 	"Message": func() message { return &tmcons.Message{} },
+
+	"ConsensusParams": func() message { return &tmproto.ConsensusParams{} },
 }
 
 // fixText does to text what the engine does: it takes other bytes for the

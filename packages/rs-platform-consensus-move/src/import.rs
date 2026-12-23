@@ -379,6 +379,11 @@ fn take_signatures(
         replace(&handover, &write_log(&signed::inputs(inputs, next)))?;
     }
     let Some(voter) = node.voter else {
+        // What the engine signed before Tenderdash ran says nothing any more.
+        let is_over = store.load()?.and_then(|old| old.stopped);
+        if is_over.is_some_and(|reason| reason == MOVED) {
+            store.clear()?;
+        }
         return Ok(Signing::NoValidator);
     };
     let me = voter().map_err(|reason| {
