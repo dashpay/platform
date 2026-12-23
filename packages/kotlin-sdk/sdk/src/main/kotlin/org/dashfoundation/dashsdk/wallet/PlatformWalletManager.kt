@@ -3429,9 +3429,25 @@ class PlatformWalletManager(
      * protocol version of what reaches the Core address: the reserve's whole
      * duffs at versions 12 and 13, minus the Core fee as well from 14; a
      * withdrawal still queued when a later version pools it is paid at that
-     * version. The withdrawal must run with the same rate (another rate
-     * throws [DashSdkError.PlatformWallet.ShieldedPlanChanged]). A withdrawal
-     * sweep is capped at the protocol's largest withdrawal.
+     * version. The withdrawal must run with the same rate: another rate
+     * that passes Rust's withdrawal check throws
+     * [DashSdkError.PlatformWallet.ShieldedPlanChanged], and an invalid one
+     * (zero, or not a Fibonacci number) is refused by that check instead. A
+     * withdrawal sweep is capped at the protocol's largest withdrawal.
+     *
+     * A withdrawal planned here is priced for a P2PKH Core address. A
+     * destination with another script (P2SH) costs a different fee, so its
+     * plan would be refused with
+     * [DashSdkError.PlatformWallet.ShieldedPlanChanged] every time: plan a
+     * withdrawal with [shieldedPlanWithdrawal], which prices the destination
+     * itself.
+     *
+     * For an unshield, an identity top-up and a withdrawal the plan's
+     * [ShieldedSpendPlan.fee] and [ShieldedSpendPlan.recipientAmount] are
+     * quotes at the plan's protocol version: what the pool is debited is
+     * fixed when the spend is submitted, but the fee taken from it, and so
+     * what the recipient is credited, is the one of the block that executes
+     * it.
      *
      * Throws [DashSdkError.PlatformWallet.Generic] with native code 2
      * (`ErrorInvalidParameter`) for a kind or amount Rust refuses,
@@ -3443,8 +3459,9 @@ class PlatformWalletManager(
      * notes than one transition spends would cover the amount, and
      * [DashSdkError.PlatformWallet.NetworkProtocolVersionUnsupported] when the
      * network runs a protocol version this SDK has no tables for, as the
-     * spends do. A withdrawal without [coreFeePerByte] throws
-     * [IllegalArgumentException], as Swift throws `invalidParameter`.
+     * spends do. A withdrawal without [coreFeePerByte], or with a negative
+     * one, throws [IllegalArgumentException], as Swift throws
+     * `invalidParameter`; the other kinds ignore it (any value is sent as 0).
      *
      * @param walletId the 32-byte wallet id.
      * @param kind the spend to plan.
@@ -3460,21 +3477,18 @@ class PlatformWalletManager(
         coreFeePerByte: Int? = null,
     ): ShieldedSpendPlan = teardownGate.op {
         require(account >= 0) { "account must be non-negative, got $account" }
-        require(kind != ShieldedSpendKind.Withdrawal || coreFeePerByte != null) {
-            "a withdrawal plan needs coreFeePerByte"
-        }
-        require(coreFeePerByte == null || coreFeePerByte >= 0) {
-            "coreFeePerByte must be non-negative, got $coreFeePerByte"
-        }
-        val (credits, sweepAll) = when (amount) {
-            is ShieldedSpendAmount.Exact -> {
-                require(amount.credits >= 0) {
-                    "amount must be non-negative, got ${amount.credits}"
-                }
-                amount.credits to false
+        // The rate is a withdrawal's only: the other kinds ignore it, so it
+        // is sent as 0 for them whatever was passed.
+        val rate = if (kind == ShieldedSpendKind.Withdrawal) {
+            requireNotNull(coreFeePerByte) { "a withdrawal plan needs coreFeePerByte" }
+            require(coreFeePerByte >= 0) {
+                "coreFeePerByte must be non-negative, got $coreFeePerByte"
             }
-            ShieldedSpendAmount.SweepAll -> 0L to true
+            coreFeePerByte
+        } else {
+            0
         }
+        val (credits, sweepAll) = planAmount(amount)
         val data = mapNativeErrors {
             FundingNative.shieldedPlanSpend(
                 managerHandle,
@@ -3483,10 +3497,68 @@ class PlatformWalletManager(
                 kind.native,
                 credits,
                 sweepAll,
-                coreFeePerByte ?: 0,
+                rate,
             )
         }
         ShieldedSpendPlan.fromNative(data)
+    }
+
+    /**
+     * Plan a withdrawal to [toCoreAddress], priced for that address's Core
+     * script — port of Swift's
+     * `shieldedPlanWithdrawal(walletId:account:toCoreAddress:amount:coreFeePerByte:)`
+     * (`PlatformWalletManagerShieldedSync.swift`). It plans as
+     * [shieldedPlanSpend] does for a [ShieldedSpendKind.Withdrawal], but a
+     * P2SH destination is priced for its own script rather than for P2PKH.
+     * Pass the plan to [shieldedWithdraw]'s `plan` overload with the same
+     * [toCoreAddress] and [coreFeePerByte]. Rust parses the address and
+     * checks its network; nothing is reserved or broadcast.
+     *
+     * Throws as [shieldedPlanSpend] does for a withdrawal, and
+     * [DashSdkError.PlatformWallet.Generic] with native code 2
+     * (`ErrorInvalidParameter`) for an address Rust cannot use.
+     *
+     * @param walletId the 32-byte wallet id.
+     * @param toCoreAddress the L1 recipient as a Base58Check string.
+     * @param amount an exact credit amount, or [ShieldedSpendAmount.SweepAll].
+     * @param coreFeePerByte the withdrawal's Core fee rate in duffs/byte.
+     * @param account the ZIP-32 shielded account to spend from (usually 0).
+     */
+    suspend fun shieldedPlanWithdrawal(
+        walletId: ByteArray,
+        toCoreAddress: String,
+        amount: ShieldedSpendAmount,
+        coreFeePerByte: Int,
+        account: Int = 0,
+    ): ShieldedSpendPlan = teardownGate.op {
+        require(account >= 0) { "account must be non-negative, got $account" }
+        require(coreFeePerByte >= 0) {
+            "coreFeePerByte must be non-negative, got $coreFeePerByte"
+        }
+        val (credits, sweepAll) = planAmount(amount)
+        val data = mapNativeErrors {
+            FundingNative.shieldedPlanWithdrawal(
+                managerHandle,
+                walletId,
+                account,
+                toCoreAddress,
+                credits,
+                sweepAll,
+                coreFeePerByte,
+            )
+        }
+        ShieldedSpendPlan.fromNative(data)
+    }
+
+    /** The native (credits, sweepAll) pair of a plan's [amount]. */
+    private fun planAmount(amount: ShieldedSpendAmount): Pair<Long, Boolean> = when (amount) {
+        is ShieldedSpendAmount.Exact -> {
+            require(amount.credits >= 0) {
+                "amount must be non-negative, got ${amount.credits}"
+            }
+            amount.credits to false
+        }
+        ShieldedSpendAmount.SweepAll -> 0L to true
     }
 
     /**
@@ -3520,8 +3592,11 @@ class PlatformWalletManager(
      * exactly that plan or throws
      * [DashSdkError.PlatformWallet.ShieldedPlanChanged], with nothing
      * reserved or sent, when the wallet's notes no longer select it: plan
-     * again. Rust checks [amount] (and the rest of the spend) against the
-     * plan's digest, so pass the plan's [ShieldedSpendPlan.amount].
+     * again. The plan's digest covers the protocol version, the kind,
+     * [amount], the fee and the selected notes (and a withdrawal's Core fee
+     * rate), so pass the plan's [ShieldedSpendPlan.amount]. It does not cover
+     * the recipient or a memo: pass the ones the user confirmed. A zero
+     * [amount] is Rust's refusal here.
      */
     suspend fun shieldedTransfer(
         walletId: ByteArray,
@@ -3531,6 +3606,19 @@ class PlatformWalletManager(
         memo: String? = null,
         plan: ShieldedSpendPlan,
     ): Unit = spendShieldedTransfer(walletId, recipientRaw43, amount, account, memo, plan)
+
+    /**
+     * The sign check of a spend's [amount] before the native call. The plain
+     * spends also refuse zero, as they always have; a plan spend leaves zero
+     * to Rust, which refuses it with its own amount check.
+     */
+    private fun requireSpendAmount(amount: Long, planned: Boolean) {
+        if (planned) {
+            require(amount >= 0) { "amount must be non-negative, got $amount" }
+        } else {
+            require(amount > 0) { "amount must be positive, got $amount" }
+        }
+    }
 
     /**
      * Runs under [opReturningCompletedResult]: native code cannot see a
@@ -3547,7 +3635,7 @@ class PlatformWalletManager(
         memo: String?,
         plan: ShieldedSpendPlan?,
     ): Unit = teardownGate.opReturningCompletedResult {
-        require(amount > 0) { "amount must be positive, got $amount" }
+        requireSpendAmount(amount, planned = plan != null)
         require(account >= 0) { "account must be non-negative, got $account" }
         require(recipientRaw43.size == 43) {
             "recipientRaw43 must be exactly 43 bytes, got ${recipientRaw43.size}"
@@ -3605,8 +3693,11 @@ class PlatformWalletManager(
      * exactly that plan or throws
      * [DashSdkError.PlatformWallet.ShieldedPlanChanged], with nothing
      * reserved or sent, when the wallet's notes no longer select it: plan
-     * again. Rust checks [amount] (and the rest of the spend) against the
-     * plan's digest, so pass the plan's [ShieldedSpendPlan.amount].
+     * again. The plan's digest covers the protocol version, the kind,
+     * [amount], the fee and the selected notes (and a withdrawal's Core fee
+     * rate), so pass the plan's [ShieldedSpendPlan.amount]. It does not cover
+     * the recipient or a memo: pass the ones the user confirmed. A zero
+     * [amount] is Rust's refusal here.
      */
     suspend fun shieldedUnshield(
         walletId: ByteArray,
@@ -3630,7 +3721,7 @@ class PlatformWalletManager(
         account: Int,
         plan: ShieldedSpendPlan?,
     ): Unit = teardownGate.opReturningCompletedResult {
-        require(amount > 0) { "amount must be positive, got $amount" }
+        requireSpendAmount(amount, planned = plan != null)
         require(account >= 0) { "account must be non-negative, got $account" }
         require(toPlatformAddress.isNotBlank()) { "toPlatformAddress is empty" }
         mapNativeErrors {
@@ -3689,8 +3780,11 @@ class PlatformWalletManager(
      * exactly that plan or throws
      * [DashSdkError.PlatformWallet.ShieldedPlanChanged], with nothing
      * reserved or sent, when the wallet's notes no longer select it: plan
-     * again. Rust checks [amount] (and the rest of the spend) against the
-     * plan's digest, so pass the plan's [ShieldedSpendPlan.amount].
+     * again. The plan's digest covers the protocol version, the kind,
+     * [amount], the fee and the selected notes (and a withdrawal's Core fee
+     * rate), so pass the plan's [ShieldedSpendPlan.amount]. It does not cover
+     * the recipient or a memo: pass the ones the user confirmed. A zero
+     * [amount] is Rust's refusal here.
      */
     suspend fun shieldedIdentityTopUpFromPool(
         walletId: ByteArray,
@@ -3714,7 +3808,7 @@ class PlatformWalletManager(
         account: Int,
         plan: ShieldedSpendPlan?,
     ): Unit = teardownGate.opReturningCompletedResult {
-        require(amount > 0) { "amount must be positive, got $amount" }
+        requireSpendAmount(amount, planned = plan != null)
         require(account >= 0) { "account must be non-negative, got $account" }
         require(identityId.size == 32) {
             "identityId must be exactly 32 bytes, got ${identityId.size}"
@@ -4231,19 +4325,24 @@ class PlatformWalletManager(
     ): Unit = spendShieldedWithdraw(walletId, toCoreAddress, amount, coreFeePerByte, account, plan = null)
 
     /**
-     * [shieldedWithdraw] against a plan from [shieldedPlanSpend] — port of
-     * Swift's
+     * [shieldedWithdraw] against a plan from [shieldedPlanWithdrawal] (or,
+     * for a P2PKH address, [shieldedPlanSpend]) — port of Swift's
      * `shieldedWithdraw(walletId:resolver:account:toCoreAddress:amount:coreFeePerByte:plan:)`
      * (`PlatformWalletManagerShieldedSync.swift`). The spend runs
      * exactly that plan or throws
      * [DashSdkError.PlatformWallet.ShieldedPlanChanged], with nothing
      * reserved or sent, when the wallet's notes no longer select it: plan
-     * again. Rust checks [amount] (and the rest of the spend) against the
-     * plan's digest, so pass the plan's [ShieldedSpendPlan.amount].
+     * again. The plan's digest covers the protocol version, the kind,
+     * [amount], the fee and the selected notes (and a withdrawal's Core fee
+     * rate), so pass the plan's [ShieldedSpendPlan.amount]. It does not cover
+     * the recipient or a memo: pass the ones the user confirmed. A zero
+     * [amount] is Rust's refusal here.
      *
      * [coreFeePerByte] has no default here: pass the rate the plan was made
-     * at ([ShieldedSpendPlan.coreFeePerByte]); another rate also throws
-     * [DashSdkError.PlatformWallet.ShieldedPlanChanged].
+     * at ([ShieldedSpendPlan.coreFeePerByte]). Another rate that passes
+     * Rust's withdrawal check also throws
+     * [DashSdkError.PlatformWallet.ShieldedPlanChanged]; an invalid one
+     * (zero, or not a Fibonacci number) is refused by that check instead.
      */
     suspend fun shieldedWithdraw(
         walletId: ByteArray,
@@ -4269,10 +4368,15 @@ class PlatformWalletManager(
         account: Int,
         plan: ShieldedSpendPlan?,
     ): Unit = teardownGate.opReturningCompletedResult {
-        require(amount > 0) { "amount must be positive, got $amount" }
+        requireSpendAmount(amount, planned = plan != null)
         require(account >= 0) { "account must be non-negative, got $account" }
-        require(coreFeePerByte > 0) {
-            "coreFeePerByte must be positive, got $coreFeePerByte"
+        // Zero is Rust's to refuse on the plan call, as the amount is.
+        if (plan == null) {
+            require(coreFeePerByte > 0) { "coreFeePerByte must be positive, got $coreFeePerByte" }
+        } else {
+            require(coreFeePerByte >= 0) {
+                "coreFeePerByte must be non-negative, got $coreFeePerByte"
+            }
         }
         require(toCoreAddress.isNotBlank()) { "toCoreAddress is empty" }
         mapNativeErrors {

@@ -470,14 +470,31 @@ internal object FundingNative {
      * `platform_wallet_manager_shielded_plan_spend`). [kind] is the FFI's
      * kind byte (0 transfer, 1 unshield, 2 withdrawal, 4 identity top-up);
      * a sweep passes [amount] 0 and [sweepAll] true; [coreFeePerByte] is the
-     * withdrawal's rate, 0 for the other kinds. Reads the shielded store
-     * only: nothing is reserved or sent.
+     * withdrawal's rate, 0 for the other kinds; a withdrawal is priced for
+     * a P2PKH destination (see [shieldedPlanWithdrawal]). Reads the shielded
+     * store only: nothing is reserved or sent.
      */
     external fun shieldedPlanSpend(
         managerHandle: Long,
         walletId: ByteArray,
         account: Int,
         kind: Int,
+        amount: Long,
+        sweepAll: Boolean,
+        coreFeePerByte: Int,
+    ): ShieldedSpendPlanData
+
+    /**
+     * Plan a withdrawal priced for [toCoreAddress]'s Core script (bridges
+     * `platform_wallet_manager_shielded_plan_withdrawal`); Rust parses the
+     * address. A sweep passes [amount] 0 and [sweepAll] true. Reads the
+     * shielded store only: nothing is reserved or sent.
+     */
+    external fun shieldedPlanWithdrawal(
+        managerHandle: Long,
+        walletId: ByteArray,
+        account: Int,
+        toCoreAddress: String,
         amount: Long,
         sweepAll: Boolean,
         coreFeePerByte: Int,
@@ -523,7 +540,9 @@ internal object FundingNative {
     /**
      * [shieldedWithdraw] against a plan (bridges
      * `…_shielded_withdraw_with_plan`). [coreFeePerByte] must be the plan's
-     * rate, or Rust refuses with `ErrorShieldedPlanChanged`.
+     * rate: another valid rate is refused with `ErrorShieldedPlanChanged`, an
+     * invalid one by Rust's withdrawal preflight. Zero [amount] and
+     * [coreFeePerByte] are Rust's to refuse on the plan calls.
      */
     external fun shieldedWithdrawWithPlan(
         managerHandle: Long,

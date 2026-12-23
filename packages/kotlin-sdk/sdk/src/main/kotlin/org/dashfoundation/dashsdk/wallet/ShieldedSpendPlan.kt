@@ -53,7 +53,9 @@ class ShieldedSpendPlan(
     /**
      * The Core fee rate (duffs/byte) a withdrawal plan was made at, `0` for
      * the other kinds. Pass it as `coreFeePerByte` to the withdrawal's `plan`
-     * overload: another rate throws [DashSdkError.PlatformWallet.ShieldedPlanChanged].
+     * overload: another rate that passes Rust's withdrawal check throws
+     * [DashSdkError.PlatformWallet.ShieldedPlanChanged], and an invalid one
+     * (zero, or not a Fibonacci number) is refused by that check instead.
      */
     val coreFeePerByte: Int,
     /**
@@ -62,15 +64,24 @@ class ShieldedSpendPlan(
      */
     val amount: Long,
     /**
-     * What the recipient receives: [amount], except for a withdrawal, where
-     * it is a quote at the plan's protocol version of the output the protocol
-     * pays: [amount] truncated to whole duffs at versions 12 and 13, minus the
-     * Core fee as well from 14. The spend checks [amount] and [fee], not this:
-     * a withdrawal still queued when a later version pools it is paid at that
-     * version.
+     * What the recipient receives, a quote at the plan's protocol version:
+     * [amount] for a transfer; for an unshield and an identity top-up, what
+     * is credited after the fee of the block that executes the spend, which
+     * is [amount] unless that fee differs from [fee]; for a withdrawal, the
+     * output the protocol pays (from a reserve that moves the same way): [amount] truncated to whole duffs at versions
+     * 12 and 13, minus the Core fee as well from 14. The spend checks
+     * [amount] and [fee], not this: a withdrawal still queued when a later
+     * version pools it is paid at that version.
      */
     val recipientAmount: Long,
-    /** The exact fee for the selected notes. */
+    /**
+     * The exact fee for the selected notes at the plan's protocol version.
+     * For an unshield, an identity top-up and a withdrawal it is a quote: the
+     * spend signs [totalDebited], and the fee of the block that executes it
+     * is taken from that, so a fee schedule that changes while the spend is
+     * queued changes what the recipient is credited (or a withdrawal's
+     * reserve).
+     */
     val fee: Long,
     /** The sum of the selected notes. */
     val totalInput: Long,

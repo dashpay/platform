@@ -1256,6 +1256,24 @@ fn read_plan_digest(
     plan_digest.map(|arr| read_id32(env, arr, "planDigest"))
 }
 
+/// Sign check of a spend's `amount` before its unsigned cast: a negative
+/// value would bit-cast huge. The plain spends also refuse zero here, as
+/// they always have; a plan spend (`planned`) leaves zero to Rust, whose
+/// spend refuses it with its own amount check. Throws raw code 1 naming
+/// `amount` and returns `true` when refused.
+fn reject_spend_amount(env: &mut JNIEnv, amount: jlong, planned: bool) -> bool {
+    if amount < 0 || (amount == 0 && !planned) {
+        let message = if planned {
+            "amount must be non-negative"
+        } else {
+            "amount must be positive"
+        };
+        throw_sdk_exception(env, 1, message);
+        return true;
+    }
+    false
+}
+
 /// Plan a shielded spend before it is confirmed: bridges
 /// `platform_wallet_manager_shielded_plan_spend`.
 ///
@@ -1265,7 +1283,9 @@ fn read_plan_digest(
 /// refuses any other. A sweep passes `amount = 0` and `sweepAll = true`; a
 /// sweep with an amount is Rust's `ErrorInvalidParameter`.
 /// `coreFeePerByte` is the withdrawal's Core fee rate (0 for the other
-/// kinds). Only reads the shielded store: nothing is reserved or sent.
+/// kinds). A withdrawal planned here is priced for a P2PKH destination; a
+/// withdrawal to another script is planned with `shieldedPlanWithdrawal`.
+/// Only reads the shielded store: nothing is reserved or sent.
 ///
 /// Returns a `ShieldedSpendPlanData` built with descriptor `(IIJJJJJI[B)V`
 /// (kind, coreFeePerByte, amount, recipientAmount, fee, totalInput,
@@ -1313,6 +1333,71 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
                 wid.as_ptr(),
                 account as u32,
                 kind,
+                amount as u64,
+                sweep_all != JNI_FALSE,
+                core_fee_per_byte as u32,
+                &mut plan,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        shielded_spend_plan_to_java(env, &plan)
+    })
+}
+
+/// Plan a withdrawal priced for its destination's Core script: bridges
+/// `platform_wallet_manager_shielded_plan_withdrawal`.
+///
+/// Mirrors Swift's `PlatformWalletManager.shieldedPlanWithdrawal`
+/// (`PlatformWalletManagerShieldedSync.swift`). Rust parses `toCoreAddress`
+/// and prices the withdrawal with its script, the one
+/// `shieldedWithdrawWithPlan` to the same address uses. A sweep passes
+/// `amount = 0` and `sweepAll = true`. Only reads the shielded store:
+/// nothing is reserved or sent. Returns a `ShieldedSpendPlanData` as
+/// [`Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedPlanSpend`]
+/// does.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedPlanWithdrawal(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    account: jint,
+    to_core_address: JString,
+    amount: jlong,
+    sweep_all: jboolean,
+    core_fee_per_byte: jint,
+) -> jni::sys::jobject {
+    guard(&mut env, ptr::null_mut(), |env| {
+        // Sign checks at the boundary before the unsigned casts; the address,
+        // amount and rate rules are Rust's.
+        if amount < 0 {
+            throw_sdk_exception(env, 1, "amount must be non-negative");
+            return ptr::null_mut();
+        }
+        if account < 0 {
+            throw_sdk_exception(env, 1, "account must be non-negative");
+            return ptr::null_mut();
+        }
+        if core_fee_per_byte < 0 {
+            throw_sdk_exception(env, 1, "coreFeePerByte must be non-negative");
+            return ptr::null_mut();
+        }
+        let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
+            return ptr::null_mut();
+        };
+        let Some(to_addr) = read_cstring_required(env, &to_core_address, "toCoreAddress") else {
+            return ptr::null_mut();
+        };
+        let mut plan = platform_wallet_ffi::ShieldedSpendPlanFFI::default();
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_manager_shielded_plan_withdrawal(
+                manager_handle as Handle,
+                wid.as_ptr(),
+                account as u32,
+                to_addr.as_ptr(),
                 amount as u64,
                 sweep_all != JNI_FALSE,
                 core_fee_per_byte as u32,
@@ -1445,10 +1530,7 @@ fn shielded_transfer_bridge(
     memo_text: &JString,
     plan_digest: Option<&JByteArray>,
 ) {
-    // Reject sign errors at the boundary: negatives would otherwise
-    // bit-cast to huge unsigned values (never clamp).
-    if amount <= 0 {
-        throw_sdk_exception(env, 1, "amount must be positive");
+    if reject_spend_amount(env, amount, plan_digest.is_some()) {
         return;
     }
     if account < 0 {
@@ -1578,8 +1660,7 @@ fn shielded_unshield_bridge(
     amount: jlong,
     plan_digest: Option<&JByteArray>,
 ) {
-    if amount <= 0 {
-        throw_sdk_exception(env, 1, "amount must be positive");
+    if reject_spend_amount(env, amount, plan_digest.is_some()) {
         return;
     }
     if account < 0 {
@@ -1703,8 +1784,7 @@ fn shielded_identity_top_up_from_pool_bridge(
     amount: jlong,
     plan_digest: Option<&JByteArray>,
 ) {
-    if amount <= 0 {
-        throw_sdk_exception(env, 1, "amount must be positive");
+    if reject_spend_amount(env, amount, plan_digest.is_some()) {
         return;
     }
     if account < 0 {
@@ -1789,8 +1869,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 /// [`Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedWithdraw`]
 /// against a plan — bridges
 /// `platform_wallet_manager_shielded_withdraw_with_plan`; `planDigest` as for
-/// the transfer. `coreFeePerByte` must be the plan's rate, or Rust refuses
-/// with `ErrorShieldedPlanChanged`.
+/// the transfer. `coreFeePerByte` must be the plan's rate: another rate that
+/// passes Rust's withdrawal preflight is refused with
+/// `ErrorShieldedPlanChanged`, an invalid one (zero, or not a Fibonacci
+/// number) by that preflight. A zero amount or rate is Rust's refusal here,
+/// not this bridge's.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedWithdrawWithPlan(
@@ -1833,18 +1916,23 @@ fn shielded_withdraw_bridge(
     core_fee_per_byte: jint,
     plan_digest: Option<&JByteArray>,
 ) {
-    if amount <= 0 {
-        throw_sdk_exception(env, 1, "amount must be positive");
+    if reject_spend_amount(env, amount, plan_digest.is_some()) {
         return;
     }
     if account < 0 {
         throw_sdk_exception(env, 1, "account must be non-negative");
         return;
     }
-    // A zero fee rate would build an unrelayable L1 withdrawal and a
-    // negative one would bit-cast huge — reject both at the boundary.
-    if core_fee_per_byte <= 0 {
-        throw_sdk_exception(env, 1, "coreFeePerByte must be positive");
+    // A negative rate would bit-cast huge. The plain withdrawal also
+    // refuses zero here, as it always has (an unrelayable L1 withdrawal); a
+    // plan withdrawal leaves zero to Rust's withdrawal preflight.
+    if core_fee_per_byte < 0 || (core_fee_per_byte == 0 && plan_digest.is_none()) {
+        let message = if plan_digest.is_some() {
+            "coreFeePerByte must be non-negative"
+        } else {
+            "coreFeePerByte must be positive"
+        };
+        throw_sdk_exception(env, 1, message);
         return;
     }
     let Some(wid) = read_id32(env, wallet_id, "walletId") else {
