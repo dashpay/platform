@@ -608,6 +608,7 @@ struct CoSignProposalView: View {
         if let reason = ContractDownloader.storeConfigUpdateOutcome(
             outcome,
             contractId: contractId,
+            network: identity.network,
             modelContext: modelContext
         ) {
             return "The change is applied, but the updated contract could not be saved on this "

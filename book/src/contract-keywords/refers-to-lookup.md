@@ -57,9 +57,9 @@ WHERE submittedCharterId = :submittedCharterId  -- findBy, from the elected char
 
 ### Which index finds the document
 
-`findBy` does not name an index. The index is the unique index of the referenced document type whose properties are exactly the properties `findBy` names, in any order. It must not bucket its first property with `timeRange` or `integerRange`, and the referenced type must not be `indexOnly`. A type's indexes can never be added, removed or changed by a contract update, so the same `findBy` always resolves to the same index.
+`findBy` does not name an index. The index is the unique index of the referenced document type whose properties are exactly the properties `findBy` names, in any order. It must not bucket its first property with `timeRange` or `integerRange`, and the referenced type must not be `indexOnly`. From protocol version 16, an index that repeats one property and leaves out another `findBy` key no longer qualifies at registration. A type's indexes can never be added, removed or changed by a contract update, so the same `findBy` always resolves to the same index.
 
-Registration refuses a `findBy` that names no such index, listing the unique indexes the type has. Into the `joinRequest` type above, `{ "submittedCharterId": "submittedCharterId" }` leaves out `$ownerId`:
+Registration refuses a `findBy` that names no such index. If an index repeats a property and leaves out a key, the coverage error names that index unless an earlier check rejects the reference. Into the `joinRequest` type above, `{ "submittedCharterId": "submittedCharterId" }` leaves out `$ownerId`:
 
 ```text
 "joinRequest" has no unique index over exactly (submittedCharterId): findBy must name every

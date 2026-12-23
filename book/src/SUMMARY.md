@@ -19,6 +19,7 @@
 
 - [Coding Conventions](contributing/coding-conventions.md)
 - [AI Skills](contributing/ai-skills.md)
+- [CI Tiers](contributing/ci-tiers.md)
 
 # Versioning
 

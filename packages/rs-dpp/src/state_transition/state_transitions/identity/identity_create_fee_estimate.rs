@@ -78,6 +78,24 @@ pub(crate) const PROCESSING_CHARGES_PER_STORED_BYTE: u64 = 2;
 /// The margin, in percent, the estimate adds to the fee the model counts.
 pub(crate) const ESTIMATE_MARGIN_PERCENT: u64 = 10;
 
+/// The bytes an identity create's transaction carries for `key`: the key and, if required, its
+/// length-prefixed proof of possession.
+pub(crate) fn key_transaction_bytes(key: &IdentityPublicKey) -> Result<u64, ProtocolError> {
+    let serialized = key.serialize_to_bytes()?.len() as u64;
+    // Identity creation signs unique keys only. Historical verification
+    // charges also cover some hash keys that carry no signature.
+    if !key.key_type().is_unique_key_type() {
+        return Ok(serialized);
+    }
+    let scheme = SignatureScheme::for_key_type(key.key_type()).ok_or_else(|| {
+        ProtocolError::Generic(format!(
+            "No proof-of-possession signature scheme for {:?}",
+            key.key_type()
+        ))
+    })?;
+    Ok(serialized.saturating_add(scheme.signature_len() as u64 + 3))
+}
+
 /// The fee the model counts for an identity create that stores `fixed_bytes` besides `keys`
 /// and processes `fixed_processing` credits besides theirs, submitted with
 /// `user_fee_increase`, raised by [`ESTIMATE_MARGIN_PERCENT`].
@@ -103,19 +121,7 @@ pub(crate) fn estimated_identity_create_fee<'a>(
             .key_type()
             .proof_of_possession_verify_cost(platform_version)?;
         verification = verification.saturating_add(cost);
-        // The transaction carries each key and its length-prefixed proof, if required.
-        tx_bytes = tx_bytes.saturating_add(serialized);
-        // Identity creation signs unique keys only. Historical verification
-        // charges also cover some hash keys that carry no signature.
-        if key.key_type().is_unique_key_type() {
-            let scheme = SignatureScheme::for_key_type(key.key_type()).ok_or_else(|| {
-                ProtocolError::Generic(format!(
-                    "No proof-of-possession signature scheme for {:?}",
-                    key.key_type()
-                ))
-            })?;
-            tx_bytes = tx_bytes.saturating_add(scheme.signature_len() as u64 + 3);
-        }
+        tx_bytes = tx_bytes.saturating_add(key_transaction_bytes(key)?);
     }
     let storage = &platform_version.fee_version.storage;
     let storage_fee = stored_bytes.saturating_mul(storage.storage_disk_usage_credit_per_byte);

@@ -1324,6 +1324,16 @@ pub(crate) fn sync_test_platform_wallet() -> Arc<crate::wallet::platform_wallet:
     wallet
 }
 
+/// Encrypt a contact's 69-byte DIP-15 compact receiving xpub under
+/// `shared_key` into the 96-byte `encryptedPublicKey` wire form of a contact
+/// request (fixed IV), so tests in crates without a `platform-encryption`
+/// dependency can drive
+/// [`DashPayView::register_external_contact_account`](crate::wallet::identity::DashPayView::register_external_contact_account)
+/// offline. Test scaffolding only: the fixed IV is not fit for real use.
+pub fn encrypt_contact_xpub_for_test(shared_key: &[u8; 32], compact_xpub: &[u8]) -> Vec<u8> {
+    platform_encryption::encrypt_extended_public_key(shared_key, &[0x11u8; 16], compact_xpub)
+}
+
 #[cfg(test)]
 pub(crate) const MESSAGE_SIGNING_TEST_MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon \

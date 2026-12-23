@@ -31,8 +31,9 @@ use crate::error::PlatformWalletError;
 use crate::wallet::PlatformWallet;
 
 /// How long after it was recorded an operation whose inputs are consumed, and
-/// whose handler cannot tell by what, is asked about again before it is closed
-/// as [`OperationState::Unattributed`].
+/// whose handler cannot tell by what ([`Attribution::Unknown`] to consumed
+/// gates, or [`Attribution::InputConsumed`]), is asked about again before it
+/// is closed as [`OperationState::Unattributed`].
 ///
 /// Until then it keeps its intent key: it may have executed, and closing it
 /// would let the same payment be made twice and stop the reads that could
@@ -359,10 +360,24 @@ impl Outbox {
                 }
                 // The proof shows state, not that these inputs are consumed:
                 // the reads below decide.
-                Attribution::NotLanded | Attribution::Unknown => {}
+                Attribution::NotLanded
+                | Attribution::Unknown
+                | Attribution::InputConsumed { .. } => {}
             }
         }
 
+        // Every attempt is asked about: any of them may be the one in a
+        // block. One that executed decides the operation, whatever became
+        // of the others: a paid failure takes only part of what the attempts
+        // share (an asset lock after a failed identity create), so another
+        // attempt can still have executed after it. With none executed, a
+        // paid failure closes the operation: its attempts differ in their
+        // proof or their fee and not in what they ask for, so another would
+        // fail the same way and pay again, and closing stops the wallet
+        // from sending it. That holds whatever the lookups of the other
+        // attempts answered: an operation kept open for one that gave no
+        // answer would have that attempt sent again, to pay again.
+        let mut failed_paid = None;
         for attempt in &record.attempts {
             // A block may contain split transactions, including ones whose
             // witnesses have been pruned. Match the transaction leaf directly.
@@ -374,28 +389,32 @@ impl Outbox {
                 return Err(ResolveError::NotReplayable(record.id));
             }
             match source.receipt(&raw).await {
+                Ok(Some(receipt)) if receipt.proved_included_paid() => {
+                    failed_paid.get_or_insert(OperationState::FailedPaid {
+                        height: receipt.block_height,
+                        code: receipt.code,
+                    });
+                }
                 Ok(Some(receipt)) => {
-                    return Ok(Finding::Outcome(if receipt.proved_included_paid() {
-                        OperationState::FailedPaid {
-                            height: receipt.block_height,
-                            code: receipt.code,
-                        }
-                    } else {
-                        OperationState::Landed {
-                            height: receipt.block_height,
-                            by: LandedBy::Hash,
-                        }
+                    return Ok(Finding::Outcome(OperationState::Landed {
+                        height: receipt.block_height,
+                        by: LandedBy::Hash,
                     }))
                 }
                 Ok(None) => {}
                 // A network that does not serve the lookup yet, or a node
                 // that did not answer: the inputs still decide.
-                Err(error) => tracing::debug!(
-                    operation = %record.id,
-                    %error,
-                    "the status lookup by hash gave no answer"
-                ),
+                Err(error) => {
+                    tracing::debug!(
+                        operation = %record.id,
+                        %error,
+                        "the status lookup by hash gave no answer"
+                    );
+                }
             }
+        }
+        if let Some(outcome) = failed_paid {
+            return Ok(Finding::Outcome(outcome));
         }
 
         let (_, transition, _) = latest_transition(record)?;
@@ -416,11 +435,9 @@ impl Outbox {
                     Attribution::NotLanded => OperationState::CannotLand {
                         reason: CannotLandReason::EffectAbsent,
                     },
-                    Attribution::Unknown => {
-                        if now().saturating_sub(record.created_at) < ATTRIBUTION_WINDOW.as_secs() {
-                            return Ok(Finding::NotYetAttributed { consumed_by_height });
-                        }
-                        OperationState::Unattributed { consumed_by_height }
+                    // The engine's own read already gave the height.
+                    Attribution::Unknown | Attribution::InputConsumed { .. } => {
+                        return Ok(consumed_unattributed(record, consumed_by_height))
                     }
                 }
             }
@@ -436,11 +453,28 @@ impl Outbox {
                         reason: CannotLandReason::EffectAbsent,
                     },
                     Attribution::Unknown => return Ok(Finding::StillPossible),
+                    // The handler read the input itself and found it
+                    // consumed: as when the engine's own read finds it so
+                    // and the handler cannot tell by what.
+                    Attribution::InputConsumed { by_height } => {
+                        return Ok(consumed_unattributed(record, by_height))
+                    }
                 }
             }
             Err(error) => return Err(ResolveError::Source(error)),
         };
         Ok(Finding::Outcome(outcome))
+    }
+}
+
+/// What is found of an operation whose inputs are consumed with nothing to
+/// show by what: asked about again while [`ATTRIBUTION_WINDOW`] lasts, then
+/// closed as [`OperationState::Unattributed`].
+fn consumed_unattributed(record: &PendingOperation, consumed_by_height: u64) -> Finding {
+    if now().saturating_sub(record.created_at) < ATTRIBUTION_WINDOW.as_secs() {
+        Finding::NotYetAttributed { consumed_by_height }
+    } else {
+        Finding::Outcome(OperationState::Unattributed { consumed_by_height })
     }
 }
 

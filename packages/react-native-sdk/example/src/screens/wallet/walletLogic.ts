@@ -6,7 +6,9 @@
  * functions over the SDK's plain results, so tests can drive them.
  */
 import type {
+  AssetLockRow,
   Network,
+  PlatformAddressRow,
   StoredAccountKey,
   StoredCoreAddress,
   StoredTransaction,
@@ -106,6 +108,69 @@ export function nextReceiveAddress(
         !received.has(row.address),
     )
     .sort((a, b) => a.addressIndex - b.addressIndex)[0];
+}
+
+/**
+ * The Platform address to show for receiving: the stored one of the lowest
+ * index that is not marked used, over every Platform payment account, as
+ * both reference apps pick it (`nextPlatformReceiveAddress`). Of two
+ * accounts' addresses with the same index, the lower account's.
+ */
+export function nextPlatformReceiveAddress(
+  addresses: readonly PlatformAddressRow[],
+): PlatformAddressRow | undefined {
+  return addresses
+    .filter(row => !row.isUsed)
+    .sort(
+      (a, b) =>
+        a.addressIndex - b.addressIndex || a.accountIndex - b.accountIndex,
+    )[0];
+}
+
+/** `StoredTransaction.transactionTypeKind` of an asset lock. */
+const ASSET_LOCK_KIND = 6;
+
+/** Whether a stored transaction is an asset lock (Core funds turned into credits). */
+export function isAssetLock(
+  row: Pick<StoredTransaction, 'transactionTypeKind'>,
+): boolean {
+  return row.transactionTypeKind === ASSET_LOCK_KIND;
+}
+
+/**
+ * The duffs each transaction locked, by txid, from the wallet's stored asset
+ * locks, as both reference apps sum them: one transaction can hold several
+ * credit outputs, each stored as its own `<display-order txid>:<vout>` row.
+ */
+export function lockedDuffsByTxid(
+  locks: readonly AssetLockRow[],
+): Record<string, string> {
+  const amounts: Record<string, string> = {};
+  for (const lock of locks) {
+    const txid = lock.outPointHex.split(':')[0].toLowerCase();
+    amounts[txid] = (
+      BigInt(amounts[txid] ?? '0') + BigInt(lock.amountDuffs)
+    ).toString();
+  }
+  return amounts;
+}
+
+/**
+ * A transaction's line in the list. An asset lock shows what it locked, as
+ * both reference apps show it: its net amount is not that figure, as it can
+ * include the fee or leave the wallet's own credit output out. A lock with
+ * no stored asset-lock row says that its amount is not available.
+ */
+export function transactionTitle(
+  row: StoredTransaction,
+  lockedDuffs: string | undefined,
+): string {
+  if (!isAssetLock(row)) {
+    return `${directionName(row.direction)} ${netAmountText(row.netAmount)}`;
+  }
+  return lockedDuffs === undefined
+    ? 'Asset lock (amount unavailable)'
+    : `Asset lock -${duffsToDash(lockedDuffs)} DASH`;
 }
 
 /** The txids of a wallet's transactions: those that created or spent its outputs, each once, in output order. */

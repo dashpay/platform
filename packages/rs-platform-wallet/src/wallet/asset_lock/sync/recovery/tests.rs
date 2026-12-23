@@ -1,4 +1,5 @@
 use crate::changeset::SHIELDED_RECIPIENT_SIZE;
+use crate::error::payment_delivery_tests::table;
 use crate::wallet::core::WalletGeneration;
 use crate::{test_support::prelude::*, WalletResult};
 use dashcore::ephemerealdata::instant_lock::InstantLock;
@@ -301,6 +302,36 @@ fn should_rank_catch_up_failures_for_a_host_with_one_error_slot() {
         Report::NotReported
     );
     assert!(Report::AtOnce < Report::AfterPass && Report::AfterPass < Report::AfterPassLast);
+}
+
+/// Pins the report class of every variant: the four listed are shown, every other one is not.
+/// The class is that of the error a payment-class wrapper carries.
+#[test]
+fn should_report_exactly_the_listed_catch_up_failures() {
+    use super::AssetLockCatchUpReport as Report;
+    use PlatformWalletError as E;
+    let mut reported = 0;
+    for (error, _) in table() {
+        let source = error.dispatched_source();
+        let expected = if matches!(
+            source,
+            E::AssetLockInputConflict { .. } | E::AssetLockInputContested { .. }
+        ) {
+            Report::AtOnce
+        } else if matches!(source, E::AssetLockTooManyInputs { .. }) {
+            Report::AfterPass
+        } else if matches!(source, E::TransactionBroadcastUnconfirmed(_)) {
+            Report::AfterPassLast
+        } else {
+            Report::NotReported
+        };
+        assert_eq!(Report::of_failure(&error), expected, "{error:?}");
+        if expected != Report::NotReported {
+            reported += 1;
+        }
+    }
+    // The input-cap refusal has two rows (a new build and a resume).
+    assert_eq!(reported, 5);
 }
 
 #[tokio::test]

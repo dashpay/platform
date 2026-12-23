@@ -60,13 +60,25 @@ refuses inside a call's `run` only after an earlier result set it, so each
 call's own button still reaches the module once on a freshly opened screen,
 as `Coverage.test.tsx` checks.
 
+A screen that needs another area's call makes it the same way: from a flow
+button of its own (`Flow` in `src/screens/wallet/parts.tsx`; testIDs
+`<name>-button`, `<name>-status`, `<name>-output`) whose name is not a
+call's, while the call keeps its one `Action` on its own area's screen.
+Examples are the Start SPV shortcut (`src/screens/sync/StartSpv.tsx`) on the
+screens that spend Core funds, and the wallet masternode picker of the
+contest screen. What such a flow read for one manager, wallet or identity is
+not shown once the session names another (`useScoped`, `src/scoped.ts`).
+`__tests__/CrossArea.test.tsx` tests these flows.
+
 ## Layout
 
 - **Tabs.** The bottom bar's five tabs (`src/navigation/tabs.ts`). Each tab
   keeps its own stack of screens while another tab is shown.
 - **Home.** A tab shows a home list: its sections and, in each, one row per
   screen. A row pushes its screen. The Sync tab's home also shows the event
-  log, so a subscription lasts while the app is used elsewhere.
+  log, so a subscription lasts while the app is used elsewhere, and the
+  DashPay tab's home the session wallet's unlock banner and what the session
+  identity received from contacts.
 - **Screens.** A pushed screen shows a back control in the bar above it.
   Screens can push further screens (detail views) with parameters
   (`useNavigation().push(key, params)`). Every screen of a stack stays
@@ -127,6 +139,7 @@ fill in a handle or a field, which stays editable:
 | `loadWallets` | `walletId`, with the first id, when the list is not empty |
 | `walletIdentityIds`, `discoverIdentities` | `identityId`, with the first id, when the list is not empty |
 | `parseShieldedTipAmount` | `sendShieldedTip`'s `amount`, with the credits returned |
+| `prepareShieldedIdentityKeys` (this app's step, not a package call) | `shieldedIdentityCreateFromPool`'s `identityIndex` and `keys`. Changing `managerId` or `walletId` clears them, and so does a creation that succeeds |
 | `reviewShieldedTip` | `sendShieldedTip`'s `expectedRecipient`, with the JSON of the `recipient` returned |
 | `masternodeWithdrawalKeys` | `masternodeWithdraw`'s `signingKey`, with the result's `preferredSigningKey` (the Swift SDK's choice; `omitted` when it names none). Its `destinationAddress` stays empty, so the SDK pays the registered payout address unless one is typed. Changing `managerId`, `walletId`, `proTxHash` or `ownerKeyIndexHint` clears the keys, the key and the destination |
 
@@ -145,7 +158,8 @@ module refuses the call (`args.expectedRecipient is required`). A list of number
 `["a"]` reaches the module, and otherwise numbers separated by commas: `0, 1`
 is `[0, 1]`. `sendShieldedTip`'s `source` is `{ kind: 'account', account }`
 from its account field, or `{ kind: 'identity', identityId }` with the
-session's `identityId`.
+session's `identityId`; `reviewShieldedTip` passes the same `source`, so pick
+the payer before the review.
 
 **Mnemonics.** Use disposable test mnemonics only, never one that holds real
 funds: this is a development app, and the phrase crosses the JavaScript
@@ -242,7 +256,7 @@ Every element a test drives has a stable `testID`, the same on iOS
 | A call | `<call>-button`, `<call>-status` (`idle`, `running`, `ok`, `error`), `<call>-output`; `<call>-reveal-button` for a call whose result is a secret |
 | A call's field | `<call>-<field>-input`, for example `createWallet-mnemonic-input` |
 | A call's choice | `<call>-<field>-<option>`, for example `openManager-network-mainnet` or `sendShieldedTip-sourceKind-identity` |
-| Events | `events-subscribe-button`, `events-unsubscribe-button`, `events-clear-button`, `events-status` (`subscriptions: <n>`), `events-count` (`received: <n>`), `events-output` |
+| Events | `events-subscribe-button`, `events-unsubscribe-button`, `events-clear-button`, `events-status` (`subscriptions: <n>`), `events-count` (`received: <n>`), `events-types` (`types: <type> <n>, ...`), `events-output` |
 
 `<call>` is the package's function name, such as `openManager`. Each call on
 a screen is an `Action` (`src/components/Action.tsx`), which gives it these
@@ -287,8 +301,7 @@ The package's pod compiles the Swift SDK sources and links
 `DashSDKFFI.xcframework`. Neither is in git: they go in
 `packages/react-native-sdk/ios/vendor/`, from this checkout.
 
-1. Build the xcframework (`packages/swift-sdk/BUILD_GUIDE_FOR_AI.md` has the
-   details):
+1. Build the xcframework (`packages/swift-sdk/README.md` has the details):
 
    ```bash
    cd packages/swift-sdk
@@ -351,7 +364,7 @@ repository (`mavenLocal()`, for the `org.dashj` group only, in
 `android/gradle.properties`, `5.2.0-local`.
 
 1. Build the Kotlin SDK's native library and publish the SDK under that
-   version (`packages/kotlin-sdk/BUILD_GUIDE_FOR_AI.md` has the details):
+   version (`packages/kotlin-sdk/README.md` has the details):
 
    ```bash
    cd packages/kotlin-sdk
@@ -515,4 +528,6 @@ dispatch can ask for the release profile. The Android profiles keep
 `panic = unwind`, so a debug assertion that fires fails its call instead of
 ending the app. The iOS job runs on the self-hosted macOS runner and builds
 the xcframework in the release profile: `dev-ios` aborts the app on a debug
-assertion.
+assertion. On a runner without CocoaPods it installs the versions pinned in
+`e2e/cocoapods/` with `e2e/install-cocoapods.sh`, which needs neither
+Homebrew nor administrator rights.
