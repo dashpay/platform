@@ -52,7 +52,7 @@ tracing-subscriber = { version = "0.3.22", default-features = false, features = 
   "registry",
   "tracing-log",
 ], optional = false }
-tenderdash-abci = { git = "https://github.com/dashpay/rs-tenderdash-abci", rev = "45cb8e63512de21649bba219c174416af9be39a4", features = [
+tenderdash-abci = { git = "https://github.com/dashpay/rs-tenderdash-abci", rev = "3f35313ae2dec0a3b0ee2c45c77bfc35ccfd8596", features = [
   "grpc",
   "crypto",
 ] }

@@ -34,7 +34,7 @@ dash-context-provider = { path = "../rs-context-provider", features = [
 bincode = { workspace = true, features = ["serde"] }
 platform-serialization-derive = { path = "../rs-platform-serialization-derive", optional = true }
 platform-serialization = { path = "../rs-platform-serialization" }
-tenderdash-abci = { git = "https://github.com/dashpay/rs-tenderdash-abci", rev = "45cb8e63512de21649bba219c174416af9be39a4", features = [
+tenderdash-abci = { git = "https://github.com/dashpay/rs-tenderdash-abci", rev = "3f35313ae2dec0a3b0ee2c45c77bfc35ccfd8596", features = [
   "crypto",
 ], default-features = false }
 tracing = { version = "0.1.41" }

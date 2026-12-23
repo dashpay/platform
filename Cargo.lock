@@ -1417,7 +1417,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tinytemplate",
- "walkdir",
+ "walkdir 2.5.0",
 ]
 
 [[package]]
@@ -4355,7 +4355,7 @@ dependencies = [
  "jni-sys 0.3.1",
  "log",
  "thiserror 1.0.69",
- "walkdir",
+ "walkdir 2.5.0",
  "windows-sys 0.45.0",
 ]
 
@@ -4372,7 +4372,7 @@ dependencies = [
  "log",
  "simd_cesu8",
  "thiserror 2.0.21",
- "walkdir",
+ "walkdir 2.5.0",
  "windows-link 0.2.1",
 ]
 
@@ -4935,7 +4935,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3aa3aa12b448ac225b3102217d1ac5cc717908f02722926524b0599c933c7a0"
 dependencies = [
  "cc",
- "walkdir",
+ "walkdir 2.5.0",
 ]
 
 [[package]]
@@ -6508,7 +6508,7 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "url",
- "walkdir",
+ "walkdir 2.5.0",
 ]
 
 [[package]]
@@ -8034,8 +8034,8 @@ dependencies = [
 
 [[package]]
 name = "tenderdash-abci"
-version = "2.0.0"
-source = "git+https://github.com/dashpay/rs-tenderdash-abci?rev=45cb8e63512de21649bba219c174416af9be39a4#45cb8e63512de21649bba219c174416af9be39a4"
+version = "3.0.0-dev.1"
+source = "git+https://github.com/dashpay/rs-tenderdash-abci?rev=3f35313ae2dec0a3b0ee2c45c77bfc35ccfd8596#3f35313ae2dec0a3b0ee2c45c77bfc35ccfd8596"
 dependencies = [
  "bytes",
  "futures",
@@ -8055,8 +8055,8 @@ dependencies = [
 
 [[package]]
 name = "tenderdash-proto"
-version = "2.0.0"
-source = "git+https://github.com/dashpay/rs-tenderdash-abci?rev=45cb8e63512de21649bba219c174416af9be39a4#45cb8e63512de21649bba219c174416af9be39a4"
+version = "3.0.0-dev.1"
+source = "git+https://github.com/dashpay/rs-tenderdash-abci?rev=3f35313ae2dec0a3b0ee2c45c77bfc35ccfd8596#3f35313ae2dec0a3b0ee2c45c77bfc35ccfd8596"
 dependencies = [
  "bytes",
  "chrono",
@@ -8075,8 +8075,8 @@ dependencies = [
 
 [[package]]
 name = "tenderdash-proto-compiler"
-version = "2.0.0"
-source = "git+https://github.com/dashpay/rs-tenderdash-abci?rev=45cb8e63512de21649bba219c174416af9be39a4#45cb8e63512de21649bba219c174416af9be39a4"
+version = "3.0.0-dev.1"
+source = "git+https://github.com/dashpay/rs-tenderdash-abci?rev=3f35313ae2dec0a3b0ee2c45c77bfc35ccfd8596#3f35313ae2dec0a3b0ee2c45c77bfc35ccfd8596"
 dependencies = [
  "fs_extra",
  "prost-build",
@@ -8084,7 +8084,7 @@ dependencies = [
  "tempfile",
  "tonic-prost-build",
  "ureq",
- "walkdir",
+ "walkdir 3.1.1",
  "zip",
 ]
 
@@ -9046,6 +9046,18 @@ checksum = "29790946404f91d9c5d06f9874efddea1dc06c5efe94541a7d6863108e3a5e4b"
 dependencies = [
  "same-file",
  "winapi-util",
+]
+
+[[package]]
+name = "walkdir"
+version = "3.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d99cfc326f8bdfc7d9b8db9c2f02873a493eb56853f75a568893b4a9eaa843c2"
+dependencies = [
+ "cc",
+ "libc",
+ "same-file",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
