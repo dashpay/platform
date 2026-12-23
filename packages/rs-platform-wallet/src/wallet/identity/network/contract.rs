@@ -404,9 +404,9 @@ impl IdentityWallet {
     ///
     /// The sections take the same shapes as `create_data_contract_with_signer`. Document schemas,
     /// tokens and groups are merged by key, and omitted sections keep their on-chain values.
-    /// A supplied `config_json` replaces the config, carrying over the stored `$formatVersion`
-    /// and shared `roles` when their keys are omitted. Explicit shared roles must match the
-    /// stored declaration.
+    /// A supplied `config_json` replaces the config. The stored `$formatVersion` carries over
+    /// when omitted, and the stored shared roles carry over when `roles` is omitted or `null`.
+    /// Explicit shared roles must match the stored declaration.
     #[allow(clippy::too_many_arguments)]
     pub async fn update_data_contract_with_signer<S>(
         &self,
@@ -627,12 +627,16 @@ impl IdentityWallet {
         let tokens = parse_optional_json("tokens_schema_json", tokens_schema_json)?;
         let groups = parse_optional_json("groups_schema_json", groups_schema_json)?;
         let keywords = parse_optional_json("keywords_json", keywords_json)?;
-        let config = parse_optional_json("config_json", config_json)?;
+        let mut config = parse_optional_json("config_json", config_json)?;
         let stored_config = existing.config();
         let inherited_roles = config
-            .as_ref()
-            .filter(|config| config.get(config_property::ROLES).is_none())
-            .and(stored_config.roles());
+            .as_mut()
+            .and_then(serde_json::Value::as_object_mut)
+            .filter(|config| !config_declares_roles(config))
+            .and_then(|config| {
+                config.shift_remove(config_property::ROLES);
+                stored_config.roles()
+            });
 
         let merged_value = merge_contract_update_payload(
             base_value,

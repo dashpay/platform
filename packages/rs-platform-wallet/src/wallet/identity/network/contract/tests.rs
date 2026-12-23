@@ -403,6 +403,60 @@ async fn should_keep_shared_roles_when_an_update_config_omits_them() {
 }
 
 #[tokio::test]
+async fn should_keep_shared_roles_when_an_update_config_sets_them_to_null() {
+    let platform_version = PlatformVersion::latest();
+    let config = build_config_object(Some(CONFIG_DECLARING_ROLES), platform_version).unwrap();
+    let contract = contract_with_config(config, platform_version).unwrap();
+    let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+
+    let draft = wallet
+        .identity()
+        .draft_data_contract_update(
+            &contract.owner_id(),
+            &contract.id(),
+            "{}",
+            None,
+            None,
+            None,
+            Some("new description"),
+            Some(r#"{"roles":null}"#),
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(draft.updated.config().roles(), contract.config().roles());
+}
+
+#[tokio::test]
+async fn should_accept_shared_roles_resent_unchanged_in_an_update_config() {
+    let platform_version = PlatformVersion::latest();
+    let config = build_config_object(Some(CONFIG_DECLARING_ROLES), platform_version).unwrap();
+    let contract = contract_with_config(config, platform_version).unwrap();
+    let roles = contract.config().roles().unwrap();
+    let config_json = json!({ "roles": roles }).to_string();
+    let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+
+    let draft = wallet
+        .identity()
+        .draft_data_contract_update(
+            &contract.owner_id(),
+            &contract.id(),
+            "{}",
+            None,
+            None,
+            None,
+            Some("new description"),
+            Some(&config_json),
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(draft.updated.config().roles(), Some(roles));
+}
+
+#[tokio::test]
 async fn should_build_a_schema_update_with_an_inherited_permission_role() {
     let platform_version = PlatformVersion::latest();
     let config = build_config_object(Some(CONFIG_DECLARING_ROLES), platform_version).unwrap();
