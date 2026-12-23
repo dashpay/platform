@@ -249,19 +249,10 @@ pub fn role_source_error(leaf: RoleLeaf, source: DocumentTypeRef) -> Option<Stri
         .and_then(|declaration| declaration.lookup)?;
     // Judged for every declared role, not only with each type naming it: a role is fixed once
     // declared, so one no type names yet must be one a type could name
-    if let Err(reason) = lookup.resolve_index(source) {
-        return Some(format!("findBy: {reason}"));
-    }
     if let Some(reason) = lookup.index_coverage_error(source) {
         return Some(format!("findBy: {reason}"));
     }
     for (key, binding) in &lookup.keys {
-        if is_transient(source, key) {
-            return Some(format!(
-                "finds by \"{key}\" of \"{source_name}\", which is transient or inside a \
-                 transient object: its value is never stored, so no member could be found"
-            ));
-        }
         if *binding == LookupKeySource::ActorId && !holds_an_identity(source, key) {
             return Some(format!(
                 "finds by \"{key}\" from \"{ACTOR_ID}\", but \"{key}\" is no identifier property \

@@ -363,7 +363,7 @@ fn validate_roles_and_rules(
         }
     }
 
-    validate_local_lookups(document_types, &types, data_contract_id)?;
+    validate_consumes(document_types, &types, data_contract_id)?;
     validate_commitment_targets(&types)?;
     Ok(())
 }
@@ -1130,13 +1130,12 @@ fn owner_check_error(
     ))
 }
 
-/// Every local lookup needs an index covering all its keys, even on a type without permissions.
 /// Every reference of the contract `data_contract_id` consuming a document of a type of it that
 /// has permissions needs that type to grant `$owner` an unconditional delete. A reference
 /// naming the contract's own id is one within it. No create rule of the consuming type may total
 /// the consumed type: its decision reads the totals before the create deletes what it consumes,
 /// so it would count the document the create deletes.
-fn validate_local_lookups(
+fn validate_consumes(
     document_types: &BTreeMap<String, DocumentType>,
     types: &BTreeMap<&str, &DocumentTypeV2>,
     data_contract_id: Identifier,
@@ -1150,14 +1149,12 @@ fn validate_local_lookups(
                 let Some(declaration) = leaf.as_any_document_reference() else {
                     continue;
                 };
-                let Some(lookup) = declaration.lookup else {
-                    continue;
-                };
+                let consumes = declaration.lookup.is_some_and(|lookup| lookup.consume);
                 // A `contractId` naming this contract is a reference within it
                 let in_contract = declaration
                     .contract_id
                     .is_none_or(|contract_id| contract_id == data_contract_id);
-                if !in_contract {
+                if !consumes || !in_contract {
                     continue;
                 }
                 let at = if leaf_path.is_empty() {
@@ -1165,21 +1162,6 @@ fn validate_local_lookups(
                 } else {
                     format!(" {leaf_path}")
                 };
-                // The shared contract parser already resolved the index. As there, leave
-                // a missing type or a reference of the wrong kind to state validation.
-                if let Some(reason) = document_types
-                    .get(declaration.document_type_name)
-                    .filter(|source| source.document_reference_kind() == declaration.kind)
-                    .and_then(|source| lookup.index_coverage_error(source.as_ref()))
-                {
-                    return Err(DataContractError::InvalidContractStructure(format!(
-                        "document type \"{name}\" {}{at} findBy: {reason}",
-                        holder.describe()
-                    )));
-                }
-                if !lookup.consume {
-                    continue;
-                }
                 let totalling_rule = types
                     .get(name.as_str())
                     .and_then(|declaring| declaring.permissions.as_ref())
