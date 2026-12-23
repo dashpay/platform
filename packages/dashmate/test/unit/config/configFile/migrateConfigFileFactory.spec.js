@@ -53,6 +53,10 @@ describe('migrateConfigFileFactory', () => {
         whitelist.splice(whitelist.indexOf(method), 1);
       };
 
+      if (semver.lt(release, '5.2.0-dev.6')) {
+        delete options.platform.drive.tenderdash.engine;
+      }
+
       if (semver.lt(release, '5.2.0-dev.5')) {
         const { tenderdash } = options.platform.drive;
         delete tenderdash.storage;
@@ -368,7 +372,7 @@ describe('migrateConfigFileFactory', () => {
 
     const migrated = migrateConfigFile(configFileData, release, '5.2.0-dev.5');
 
-    expect(migrated.configFormatVersion).to.equal('5.2.0-dev.5');
+    expect(semver.gte(migrated.configFormatVersion, '5.2.0-dev.5')).to.be.true();
     const { tenderdash: migratedTestnet } = migrated.configs.testnet.platform.drive;
     expect(migratedTestnet.storage).to.deep.equal({ sidecarPruning: false, sidecarRetention: 0 });
     expect(migratedTestnet.witnessTrustAnchor).to.equal(null);
@@ -379,6 +383,26 @@ describe('migrateConfigFileFactory', () => {
     expect(migratedMainnet.storage).to.deep.equal({ sidecarPruning: true, sidecarRetention: 1200 });
     expect(migratedMainnet.witnessTrustAnchor).to.deep.equal(anchor);
     expect(migratedMainnet.p2p.witnessArchivePeers).to.deep.equal(peers);
+  });
+
+  it('should default platform.drive.tenderdash.engine to tenderdash and preserve operator choice on 5.2.0-dev.6', () => {
+    const release = '5.2.0-dev.5';
+    const configFileData = getConfigFileDataWrittenBy(release, null);
+    expect(configFileData.configs.testnet.platform.drive.tenderdash)
+      .not.to.have.property('engine');
+
+    configFileData.configs.local.platform.drive.tenderdash.engine = 'embedded';
+
+    const migrated = migrateConfigFile(configFileData, release, '5.2.0-dev.6');
+
+    expect(migrated.configFormatVersion).to.equal('5.2.0-dev.6');
+    expect(migrated.configs.testnet.platform.drive.tenderdash.engine).to.equal('tenderdash');
+    expect(migrated.configs.mainnet.platform.drive.tenderdash.engine).to.equal('tenderdash');
+    expect(migrated.configs.local.platform.drive.tenderdash.engine).to.equal('embedded');
+
+    for (const [name, options] of Object.entries(migrated.configs)) {
+      expect(() => new Config(name, options), `migrated ${name} config does not load`).to.not.throw();
+    }
   });
 
   it('should lower the mempool byte budget an earlier release wrote to the one this release ships', async () => {

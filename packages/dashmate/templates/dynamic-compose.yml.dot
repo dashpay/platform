@@ -14,8 +14,16 @@ services:
 
   {{ driveLogs = Object.entries(it.platform.drive.abci.logs).filter(([, settings]) => settings.destination !== 'stderr' && settings.destination !== 'stdout'); }}
   {{ driveBuildArgs = Object.entries((it.platform.drive.abci.docker.build && it.platform.drive.abci.docker.build.buildArgs) || {}); }}
-  {{? driveLogs.length > 0 || driveBuildArgs.length > 0 }}
+  {{ isEmbeddedNewChain = it.platform.drive.tenderdash.engine === 'embedded' && (it.network === 'local' || it.network === 'devnet') && it.platform.drive.tenderdash.mode === 'validator'; }}
+  {{? driveLogs.length > 0 || driveBuildArgs.length > 0 || isEmbeddedNewChain }}
   drive_abci:
+    {{? isEmbeddedNewChain }}
+    command:
+      - node
+      - --home
+      - /tenderdash
+      - --new-chain
+    {{?}}
     {{? driveLogs.length > 0 }}
     volumes:
       {{~ driveLogs :logger }}

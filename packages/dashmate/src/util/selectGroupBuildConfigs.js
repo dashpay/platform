@@ -1,4 +1,5 @@
 import lodash from 'lodash';
+import isEmbeddedConsensus from '../config/isEmbeddedConsensus.js';
 import isServiceBuildRequired from './isServiceBuildRequired.js';
 
 /**
@@ -23,7 +24,15 @@ const LOCAL_IMAGES = [
     name: 'drive',
     buildPath: 'platform.drive.abci.docker.build',
     isBuilt: (config) => config.get('platform.enable')
-      && config.get('platform.drive.abci.docker.build.enabled'),
+      && config.get('platform.drive.abci.docker.build.enabled')
+      && !isEmbeddedConsensus(config),
+  },
+  {
+    name: 'drive embedded',
+    buildPath: 'platform.drive.abci.docker.build',
+    isBuilt: (config) => config.get('platform.enable')
+      && config.get('platform.drive.abci.docker.build.enabled')
+      && isEmbeddedConsensus(config),
   },
   {
     name: 'rs-dapi',

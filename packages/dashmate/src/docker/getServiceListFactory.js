@@ -5,6 +5,23 @@ import lodash from 'lodash';
 import { DASHMATE_HELPER_DOCKER_IMAGE, PACKAGE_ROOT_DIR } from '../constants.js';
 
 /**
+ * Expand simple `${ENV_VAR:-default}` compose profile placeholders using envs.
+ *
+ * @param {string} profile
+ * @param {Object<string, string>} envs
+ * @return {string}
+ */
+function resolveProfileEnv(profile, envs) {
+  const match = profile.match(/^\$\{([A-Z0-9_]+)(?::-(.*))?\}$/);
+  if (!match) {
+    return profile;
+  }
+
+  const [, envName, defaultValue = ''] = match;
+  return envs[envName] || defaultValue;
+}
+
+/**
  * @param {generateEnvs} generateEnvs
  * @param {getConfigProfiles} getConfigProfiles
  * @return {getServiceList}
@@ -60,6 +77,10 @@ export default function getServiceListFactory(generateEnvs, getConfigProfiles) {
         const serviceImageEnv = serviceImage.match(/([A-Z_]+)/);
         const composeImage = serviceImageEnv ? envs[serviceImageEnv[0]] : serviceImage;
 
+        const resolvedProfiles = (serviceProfiles ?? [])
+          .map((profile) => resolveProfileEnv(profile, envs))
+          .filter(Boolean);
+
         return ({
           name: serviceName,
           title,
@@ -67,7 +88,7 @@ export default function getServiceListFactory(generateEnvs, getConfigProfiles) {
           image: serviceName === 'dashmate_helper' ? DASHMATE_HELPER_DOCKER_IMAGE : composeImage,
           isBuiltLocally,
           localBuildImage: isBuiltLocally ? composeImage : undefined,
-          profiles: serviceProfiles ?? [],
+          profiles: resolvedProfiles,
         });
       });
 

@@ -3,6 +3,7 @@ import { Listr } from 'listr2';
 import path from 'path';
 import { Observable } from 'rxjs';
 import { NETWORK_LOCAL } from '../../constants.js';
+import assertEmbeddedConsensusAllowed from '../../config/assertEmbeddedConsensusAllowed.js';
 import isServiceBuildRequired from '../../util/isServiceBuildRequired.js';
 
 /**
@@ -16,6 +17,7 @@ import isServiceBuildRequired from '../../util/isServiceBuildRequired.js';
  * @param {ensureFileMountExists} ensureFileMountExists
  * @param {HomeDir} homeDir
  * @param {getConfigProfiles} getConfigProfiles
+ * @param {syncConsensusEngineDataTask} [syncConsensusEngineDataTask]
  * @return {startNodeTask}
  */
 export default function startNodeTaskFactory(
@@ -28,6 +30,7 @@ export default function startNodeTaskFactory(
   ensureFileMountExists,
   homeDir,
   getConfigProfiles,
+  syncConsensusEngineDataTask = undefined,
 ) {
   function selectPlatformProfiles(config, options) {
     return getConfigProfiles(config, options)
@@ -45,6 +48,8 @@ export default function startNodeTaskFactory(
     if (isMinerEnabled === true && config.get('network') !== NETWORK_LOCAL) {
       throw new Error(`'core.miner.enable' option only works with local network. Your network is ${config.get('network')}.`);
     }
+
+    assertEmbeddedConsensusAllowed(config);
 
     const coreLogFilePath = config.get('core.log.filePath');
     if (coreLogFilePath !== null) {
@@ -137,6 +142,11 @@ export default function startNodeTaskFactory(
         enabled: (ctx) => !ctx.skipBuildServices
           && isServiceBuildRequired(config),
         task: () => buildServicesTask(config),
+      },
+      {
+        enabled: () => Boolean(syncConsensusEngineDataTask)
+          && syncConsensusEngineDataTask.isSyncNeeded(config),
+        task: () => syncConsensusEngineDataTask(config),
       },
       {
         title: 'Remove legacy DAPI stack',

@@ -875,3 +875,61 @@ describe('DockerCompose service selection', () => {
     });
   });
 });
+
+describe('DockerCompose embedded consensus Tenderdash cleanup', () => {
+  let sandbox;
+  let docker;
+  let tenderdashContainer;
+  let config;
+  let dockerCompose;
+
+  beforeEach(() => {
+    sandbox = sinon.createSandbox();
+    tenderdashContainer = {
+      stop: sandbox.stub().resolves(),
+      remove: sandbox.stub().resolves(),
+    };
+    docker = {
+      listContainers: sandbox.stub().resolves([{ Id: 'tenderdash-container' }]),
+      getContainer: sandbox.stub().withArgs('tenderdash-container').returns(tenderdashContainer),
+    };
+    config = {
+      get: sandbox.stub(),
+    };
+    config.get.withArgs('core.tor.enabled').returns(true);
+    config.get.withArgs('platform.drive.tenderdash.engine').returns('embedded');
+
+    dockerCompose = new DockerCompose(docker, null, null, () => ({
+      COMPOSE_PROJECT_NAME: 'dashmate_project_node',
+    }));
+    sandbox.stub(dockerCompose, 'throwErrorIfNotInstalled').resolves();
+    sandbox.stub(compose, 'upAll').resolves();
+    sandbox.stub(compose, 'stop').resolves();
+  });
+
+  afterEach(() => sandbox.restore());
+
+  ['up', 'stop'].forEach((operation) => {
+    it(`should remove a leftover drive_tenderdash container on ${operation} in embedded mode`, async () => {
+      await dockerCompose[operation](config);
+
+      expect(docker.listContainers).to.have.been.calledOnceWithExactly({
+        all: true,
+        filters: {
+          label: [
+            'com.docker.compose.project=dashmate_project_node',
+            'com.docker.compose.service=drive_tenderdash',
+          ],
+        },
+      });
+      expect(tenderdashContainer.stop).to.have.been.calledOnceWithExactly({ t: 40 });
+      expect(tenderdashContainer.remove).to.have.been.calledOnceWithExactly();
+    });
+
+    it(`should not remove drive_tenderdash during core-only ${operation}`, async () => {
+      await dockerCompose[operation](config, { profiles: ['core'] });
+
+      expect(docker.listContainers).to.not.have.been.called();
+    });
+  });
+});

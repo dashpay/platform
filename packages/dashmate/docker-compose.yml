@@ -134,7 +134,7 @@ services:
     # Longer than Tenderdash's 30s --shutdown-timeout, so cleanup can finish before SIGKILL.
     stop_grace_period: 40s
     profiles:
-      - platform
+      - ${PLATFORM_DRIVE_TENDERDASH_COMPOSE_PROFILE:-platform}
 
   # rs-dapi service
   rs_dapi:
@@ -150,7 +150,7 @@ services:
     deploy:
       replicas: ${PLATFORM_DAPI_RS_DAPI_DOCKER_DEPLOY_REPLICAS:-1}
     depends_on:
-      - drive_tenderdash
+      - ${PLATFORM_DAPI_RS_DAPI_DEPENDS_ON:-drive_tenderdash}
     environment:
       - DAPI_GRPC_SERVER_PORT=3010
       - DAPI_JSON_RPC_PORT=3009

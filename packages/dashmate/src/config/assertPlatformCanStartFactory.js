@@ -8,6 +8,7 @@ import getPlatformSetupState, {
 import { findCertificateFiles, inspectCertificateFiles } from './getPlatformArtefactsFactory.js';
 import parseTenderdashNodeKey from '../tenderdash/parseTenderdashNodeKey.js';
 import { PRESET_MAINNET, PRESET_TESTNET } from '../constants.js';
+import assertEmbeddedConsensusAllowed from './assertEmbeddedConsensusAllowed.js';
 
 const PLATFORM_PRESETS = [PRESET_MAINNET, PRESET_TESTNET];
 
@@ -126,6 +127,8 @@ export default function assertPlatformCanStartFactory(
     if (!config.get('platform.enable')) {
       return;
     }
+
+    assertEmbeddedConsensusAllowed(config);
 
     const name = config.getName();
     const flag = renderConfigFlag(name);

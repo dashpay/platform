@@ -4,6 +4,7 @@ import semver from 'semver';
 import fs from 'fs';
 import Config from '../../src/config/Config.js';
 import {
+  CONSENSUS_ENGINE_TENDERDASH,
   NETWORK_MAINNET,
   PACKAGE_ROOT_DIR,
   LETSENCRYPT_ACME_DIRECTORY_URL,
@@ -377,6 +378,7 @@ export default function getBaseConfigFactory() {
             epochTime: 788400,
           },
           tenderdash: {
+            engine: CONSENSUS_ENGINE_TENDERDASH,
             mode: 'full',
             docker: {
               image: 'dashpay/tenderdash:2.0',

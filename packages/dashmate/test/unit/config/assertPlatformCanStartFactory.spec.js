@@ -668,4 +668,59 @@ describe('assertPlatformCanStart', () => {
     expect((await refusalOf(config)).message)
       .to.not.include(config.get('platform.drive.tenderdash.node.key').slice(0, 16));
   });
+
+  describe('embedded consensus engine guard', () => {
+    ['mainnet', 'testnet'].forEach((preset) => {
+      it(`should refuse embedded consensus for a masternode on ${preset}`, async () => {
+        const config = setUp(preset, { masternode: true });
+        config.set('platform.drive.tenderdash.engine', 'embedded');
+        renderNodeKey(config);
+
+        const refusal = await refusalOf(config);
+
+        expect(refusal).to.be.an.instanceOf(Error);
+        expect(refusal.problem).to.include('exploratory').and.include(preset);
+        expect(refusal.remedy)
+          .to.include(`dashmate config set platform.drive.tenderdash.engine tenderdash --config ${preset}`);
+      });
+
+      it(`should refuse embedded consensus for a validator-mode node on ${preset} even without core.masternode.enable`, async () => {
+        const config = setUp(preset, { masternode: false });
+        config.set('platform.drive.tenderdash.mode', 'validator');
+        config.set('platform.drive.tenderdash.engine', 'embedded');
+
+        const refusal = await refusalOf(config);
+
+        expect(refusal).to.be.an.instanceOf(Error);
+        expect(refusal.problem).to.include('exploratory').and.include(preset);
+      });
+
+      it(`should allow embedded consensus for a full node on ${preset}`, async () => {
+        const config = setUp(preset, { masternode: false });
+        config.set('platform.drive.tenderdash.mode', 'full');
+        config.set('platform.drive.tenderdash.engine', 'embedded');
+
+        expect(await refusalOf(config)).to.be.null();
+      });
+    });
+
+    ['local', 'devnet'].forEach((network) => {
+      it(`should allow embedded consensus for a validator on ${network}`, async () => {
+        const options = defaultConfigs.get('local').getStoredOptions();
+        const config = new Config(`${network}_1`, options);
+        const key = generateTenderdashNodeKey();
+        config.set('network', network);
+        config.set('core.masternode.enable', true);
+        config.set('core.masternode.operator.privateKey', '1bbac8e471b80050ea44afb514c87cb1ef03db5c66e643c7d6e0f09b29bedbc0');
+        config.set('externalIp', '127.0.0.1');
+        config.set('platform.drive.tenderdash.mode', 'validator');
+        config.set('platform.drive.tenderdash.engine', 'embedded');
+        config.set('platform.drive.tenderdash.node.key', key);
+        config.set('platform.drive.tenderdash.node.id', deriveTenderdashNodeId(key));
+        renderNodeKey(config);
+
+        expect(await refusalOf(config)).to.be.null();
+      });
+    });
+  });
 });

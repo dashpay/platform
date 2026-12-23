@@ -14,6 +14,21 @@ Tenderdash can operate in different modes depending on the node's role in the ne
 - `full`: A node that verifies all blocks and transactions but doesn't participate in consensus
 - `seed`: A node that helps other nodes discover peers but doesn't store the full state
 
+## Consensus Engine (Exploratory)
+
+| Option | Description | Default | Example |
+|--------|-------------|---------|---------|
+| `platform.drive.tenderdash.engine` | Consensus engine (`tenderdash` or `embedded`) | `tenderdash` | `embedded` |
+
+- `tenderdash` (default): Runs the separate Go Tenderdash container (`drive_tenderdash`) alongside `drive_abci`.
+- `embedded`: **Exploratory.** Opt-in mode that runs the Rust consensus engine (`platform-consensus-drive`) inside the `drive_abci` container instead of starting `drive_tenderdash`. `drive_abci` takes the `drive_tenderdash` network alias and publishes the configured P2P, RPC, and metrics ports, so `rs_dapi`, `gateway`, `dashmate status`, and `dashmate doctor` reach it transparently.
+
+Because the embedded engine is exploratory, dashmate refuses to start a masternode or validator with `engine = "embedded"` on `mainnet` or `testnet`. Full nodes on `mainnet` and `testnet`, and validators on `local` and `devnet` networks, are allowed.
+
+The `platform-consensus-drive` image is not published by CI by default. Build it locally from the repository root (`docker build --target platform-consensus-drive -t platform-consensus-drive:local .`), enable source builds (`dashmate config set platform.drive.abci.docker.build.enabled true`), or point `platform.drive.abci.docker.image` at a custom image.
+
+All consensus data stays in the existing `drive_tenderdash` volume (the embedded engine keeps its files in `data/engine` inside that volume). Switching an existing node to `embedded` runs `platform-consensus-drive import --home /tenderdash` once before starting; switching back to `tenderdash` runs `platform-consensus-drive export --home /tenderdash` once before Tenderdash starts.
+
 ## Docker
 
 | Option | Description | Default | Example |

@@ -4,6 +4,7 @@ import lodash from 'lodash';
 import path from 'path';
 
 import {
+  CONSENSUS_ENGINE_TENDERDASH,
   NETWORK_DEVNET,
   NETWORK_LOCAL,
   NETWORK_MAINNET,
@@ -2082,6 +2083,18 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
           tenderdash.storage.sidecarRetention ??= 0;
           tenderdash.witnessTrustAnchor ??= null;
           tenderdash.p2p.witnessArchivePeers ??= [];
+        }
+
+        return configFile;
+      },
+      '5.2.0-dev.6': (configFile) => {
+        for (const options of Object.values(configFile.configs)) {
+          const tenderdash = options.platform?.drive?.tenderdash;
+          if (!tenderdash?.p2p) {
+            continue;
+          }
+
+          tenderdash.engine ??= CONSENSUS_ENGINE_TENDERDASH;
         }
 
         return configFile;

@@ -1131,6 +1131,11 @@ export default {
             tenderdash: {
               type: 'object',
               properties: {
+                engine: {
+                  type: 'string',
+                  enum: ['tenderdash', 'embedded'],
+                  description: 'Consensus engine: tenderdash (separate Tenderdash container, default) or embedded (exploratory Rust consensus engine inside Drive)',
+                },
                 mode: {
                   type: 'string',
                   enum: ['full', 'validator', 'seed'],

@@ -986,5 +986,68 @@ describe('getPlatformScopeFactory', () => {
         });
       });
     });
+
+    it('should query drive_abci and skip drive-abci exec commands when embedded consensus is enabled', async () => {
+      config.get.withArgs('platform.drive.tenderdash.engine').returns('embedded');
+      mockDetermineDockerStatus.withArgs(mockDockerCompose, config, 'drive_abci')
+        .returns(DockerStatusEnum.running);
+      mockDockerCompose.isServiceRunning.withArgs(config, 'drive_abci').resolves(true);
+      mockRpcClient.mnsync.withArgs('status').returns({ result: { IsSynced: true } });
+      mockRpcClient.getBlockchainInfo.returns({
+        result: {
+          softforks: {
+            mn_rr: { active: true, height: 1337 },
+          },
+        },
+      });
+      mockGetConnectionHost.withArgs(config, 'drive_abci', 'platform.drive.tenderdash.rpc.host')
+        .resolves('127.0.0.1');
+      mockMNOWatchProvider.returns(Promise.resolve('OPEN'));
+
+      const mockStatus = {
+        node_info: {
+          protocol_version: { p2p: '10', block: '14', app: '16' },
+          version: '2.0.0',
+          network: 'dashmate_local_1',
+          moniker: 'local_1',
+        },
+        sync_info: {
+          catching_up: false,
+          latest_app_version: '16',
+          latest_app_hash: 'AABB',
+          latest_block_height: '42',
+          latest_block_hash: 'CCDD',
+          latest_block_time: '2026-01-01T00:00:00Z',
+        },
+      };
+      const mockNetInfo = { n_peers: '2', listening: true };
+      const mockAbciInfo = {
+        response: {
+          version: '5.1.1',
+          app_version: 16,
+        },
+      };
+
+      mockFetch
+        .withArgs(`http://127.0.0.1:${rpcPort}/status`)
+        .resolves({ json: () => Promise.resolve(mockStatus) });
+      mockFetch
+        .withArgs(`http://127.0.0.1:${rpcPort}/net_info`)
+        .resolves({ json: () => Promise.resolve(mockNetInfo) });
+      mockFetch
+        .withArgs(`http://127.0.0.1:${rpcPort}/abci_info`)
+        .resolves({ json: () => Promise.resolve(mockAbciInfo) });
+
+      const scope = await getPlatformScope(config);
+
+      expect(mockDockerCompose.isServiceRunning).to.have.been.calledWithExactly(config, 'drive_abci');
+      expect(mockDockerCompose.isServiceRunning).to.not.have.been.calledWith(config, 'drive_tenderdash');
+      expect(mockDockerCompose.execCommand).to.not.have.been.called();
+      expect(scope.tenderdash.serviceStatus).to.equal(ServiceStatusEnum.up);
+      expect(scope.tenderdash.latestBlockHeight).to.equal('42');
+      expect(scope.drive.serviceStatus).to.equal(ServiceStatusEnum.up);
+      expect(scope.drive.version).to.equal('5.1.1');
+      expect(scope.emergencySwitches).to.be.null();
+    });
   });
 });
