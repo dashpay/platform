@@ -7,6 +7,7 @@ use dpp::fee::archive_fee::ArchiveBytes;
 use dpp::block::block_info::BlockInfo;
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::check_tx_reservation::CheckTxReservation;
+use crate::execution::validation::state_transition::check_tx_verification::sponsored_refusal::{signer_for_recheck, unreserved_reads};
 use crate::execution::validation::state_transition::check_tx_verification::CheckTxExecutionEvent;
 use crate::execution::validation::state_transition::transformer::StateTransitionSignerAwareActionTransformer;
 use crate::execution::validation::state_transition::shield_from_asset_lock::StateTransitionShieldFromAssetLockTransitionActionTransformer;
@@ -833,6 +834,7 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                 reserve_unvalidated_state_work(&action, platform, platform_version)?
             };
             let reserved_bounds = reservation.bounds.clone();
+            let unreserved_reads = reservation.unreserved_reads;
             state_transition_execution_context.add_operations(reservation.into_operations());
 
             let event = ExecutionEvent::create_from_state_transition_action(
@@ -847,6 +849,7 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                 CheckTxExecutionEvent {
                     event,
                     reserved_bounds,
+                    unreserved_reads,
                 },
             )))
         }
@@ -1074,13 +1077,17 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                     return Ok(ConsensusValidationResult::new_with_errors(result.errors));
                 }
 
+                let signer = relies_on_gas_sponsor_to_pay
+                    .then(|| signer_for_recheck(platform, state_transition, platform_version))
+                    .transpose()?;
                 let state_transition_action_result = transform_into_action_for_check_tx(
                     state_transition,
                     platform,
                     &remaining_address_balances,
                     // Advanced structure validation is the only consumer of what
-                    // this transformer resolves for the signer. Recheck skips it.
-                    None,
+                    // this transformer resolves for the signer. Recheck runs it only
+                    // for a batch whose failure nobody could be charged for.
+                    signer.as_ref(),
                     ValidationMode::RecheckTx,
                     relies_on_gas_sponsor_to_pay,
                     &mut state_transition_execution_context,
@@ -1127,6 +1134,22 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                 }
 
                 let action = if relies_on_gas_sponsor_to_pay {
+                    // A block judges the totals `propertyConstraints` read in its advanced
+                    // structure validation, and other writes move them while a batch waits.
+                    // What it meters is no part of the recheck's estimate
+                    let result = state_transition.validate_advanced_structure_from_state(
+                        &next_block_info(platform.state.last_block_info()),
+                        platform.config.network,
+                        &action,
+                        signer.as_ref(),
+                        &mut StateTransitionExecutionContext::default_for_platform_version(
+                            platform_version,
+                        )?,
+                        platform_version,
+                    )?;
+                    if !result.is_valid() {
+                        return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+                    }
                     // At the next block's height, as on the first check: judged at the last
                     // block's, a reveal exactly old enough for the next block would leave the
                     // mempool although that block accepts it
@@ -1165,6 +1188,7 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                     reserve_unvalidated_state_work(&action, platform, platform_version)?
                 };
                 let reserved_bounds = reservation.bounds.clone();
+                let unreserved_reads = reservation.unreserved_reads;
                 state_transition_execution_context.add_operations(reservation.into_operations());
 
                 let event = ExecutionEvent::create_from_state_transition_action(
@@ -1179,6 +1203,7 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                     CheckTxExecutionEvent {
                         event,
                         reserved_bounds,
+                        unreserved_reads,
                     },
                 )))
             }
@@ -1213,6 +1238,7 @@ pub(in crate::execution) fn reserve_unvalidated_state_work<C>(
     platform_version: &PlatformVersion,
 ) -> Result<CheckTxReservation, Error> {
     let mut reserved = choose_first_reservation(action, platform_version)?;
+    reserved.unreserved_reads = unreserved_reads(action, platform_version)?;
     if let StateTransitionAction::BatchAction(batch) = action {
         for transition in batch.transitions() {
             match transition {

@@ -111,6 +111,7 @@ pub(crate) mod gas_sponsorship_tests {
 
     mod archive_settlement;
     mod pv16;
+    mod refusal_cover;
 
     impl Sponsorship {
         /// A card game whose `card` creation and replacement offer `offered` for the gas, a contract owner
