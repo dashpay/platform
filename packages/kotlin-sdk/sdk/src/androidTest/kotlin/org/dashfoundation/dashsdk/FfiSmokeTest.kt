@@ -124,7 +124,7 @@ class FfiSmokeTest {
         NativeLoader.ensureLoaded()
         val error = arrayOfNulls<String>(1)
         val sdk = assertThrows(DashSDKException::class.java) {
-            BatchNative.executeSdk(0L, ByteArray(32), "[]", 0L, 0L, 0, error)
+            BatchNative.executeSdk(0L, ByteArray(32), "[]", 0L, 0L, 0, true, error)
         }
         assertEquals(1, sdk.code)
         val short = assertThrows(DashSDKException::class.java) {
@@ -922,6 +922,24 @@ class FfiSmokeTest {
             DashpayNative.invitationMinimumDuffs(Long.MAX_VALUE)
         }
         assertEquals(1000 + 98, thrown.code)
+    }
+
+    /**
+     * `DashpayNative.invitationAmountCheck` and `invitationClaimStatusForThisWallet` bind
+     * with their descriptors: an unknown wallet handle is `NotFound` (98), and
+     * a malformed link is refused before the wallet is looked up, so neither
+     * reaches the network.
+     */
+    @Test
+    fun invitationClaimChecksBindAndRejectBadArguments() {
+        NativeLoader.ensureLoaded()
+        val unknown = assertThrows(DashSDKException::class.java) {
+            DashpayNative.invitationAmountCheck(Long.MAX_VALUE, 300_000L)
+        }
+        assertEquals(1000 + 98, unknown.code)
+        assertThrows(DashSDKException::class.java) {
+            DashpayNative.invitationClaimStatusForThisWallet(Long.MAX_VALUE, "https://not-an-invite")
+        }
     }
 
     /**

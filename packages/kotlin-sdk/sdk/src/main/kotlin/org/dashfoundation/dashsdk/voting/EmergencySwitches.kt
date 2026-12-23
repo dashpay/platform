@@ -1,5 +1,7 @@
 package org.dashfoundation.dashsdk.voting
 
+import org.dashfoundation.dashsdk.batch.waitEvidenceOf
+import org.dashfoundation.dashsdk.batch.WaitEvidence
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
@@ -72,7 +74,29 @@ class EmergencySwitches internal constructor(private val sdk: Sdk) {
         flipped: Boolean,
         proTxHash: ByteArray,
         votingPrivateKey: ByteArray,
-    ) = sdk.queryGate.op {
+    ) {
+        sendVote(emergencySwitch, flipped, proTxHash, votingPrivateKey, wantWaitResult = false)
+    }
+
+    /**
+     * [vote], also returning what Rust verified of the vote's wait: the receipt, the
+     * proof's guarantee and the state before the vote's block.
+     */
+    suspend fun voteWithWaitResult(
+        emergencySwitch: String,
+        flipped: Boolean,
+        proTxHash: ByteArray,
+        votingPrivateKey: ByteArray,
+    ): WaitEvidence =
+        waitEvidenceOf(sendVote(emergencySwitch, flipped, proTxHash, votingPrivateKey, wantWaitResult = true))
+
+    private suspend fun sendVote(
+        emergencySwitch: String,
+        flipped: Boolean,
+        proTxHash: ByteArray,
+        votingPrivateKey: ByteArray,
+        wantWaitResult: Boolean,
+    ): String? = sdk.queryGate.op {
         mapNativeErrors {
             EmergencySwitchesNative.vote(
                 sdk.handle,
@@ -81,6 +105,7 @@ class EmergencySwitches internal constructor(private val sdk: Sdk) {
                 proTxHash,
                 votingPrivateKey,
                 sdk.network.ffiValue,
+                wantWaitResult,
             )
         }
     }
@@ -103,7 +128,29 @@ class EmergencySwitches internal constructor(private val sdk: Sdk) {
         flipped: Boolean,
         proTxHash: ByteArray,
         voter: MasternodeVotingSigner,
-    ): Unit = voter.withSignerHandle { signerHandle ->
+    ) {
+        sendVote(emergencySwitch, flipped, proTxHash, voter, wantWaitResult = false)
+    }
+
+    /**
+     * [vote], also returning what Rust verified of the vote's wait: the receipt, the
+     * proof's guarantee and the state before the vote's block.
+     */
+    suspend fun voteWithWaitResult(
+        emergencySwitch: String,
+        flipped: Boolean,
+        proTxHash: ByteArray,
+        voter: MasternodeVotingSigner,
+    ): WaitEvidence =
+        waitEvidenceOf(sendVote(emergencySwitch, flipped, proTxHash, voter, wantWaitResult = true))
+
+    private suspend fun sendVote(
+        emergencySwitch: String,
+        flipped: Boolean,
+        proTxHash: ByteArray,
+        voter: MasternodeVotingSigner,
+        wantWaitResult: Boolean,
+    ): String? = voter.withSignerHandle { signerHandle ->
         sdk.queryGate.op {
             mapNativeErrors {
                 EmergencySwitchesNative.voteWithSigner(
@@ -113,6 +160,7 @@ class EmergencySwitches internal constructor(private val sdk: Sdk) {
                     proTxHash,
                     voter.votingAddress,
                     signerHandle,
+                    wantWaitResult,
                 )
             }
         }

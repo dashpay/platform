@@ -106,13 +106,15 @@ impl PlatformWallet {
     /// `schedule` spaces the looks and `policy` the sends of the same bytes
     /// again; an operation past the send limit is still looked at. Failures
     /// are logged, and the operation is looked at again later. Returns the
-    /// operations that are still open.
+    /// operations that are still open, or `None` when the wallet's
+    /// operations could not be listed: nothing is known of them then, and
+    /// the caller must not take them for closed.
     pub(crate) async fn settle_due_operations(
         &self,
         policy: &ResumePolicy,
         schedule: &ResumeSchedule,
         now: u64,
-    ) -> Vec<OperationId> {
+    ) -> Option<Vec<OperationId>> {
         self.settle_due_operations_from(self.sdk(), policy, schedule, now)
             .await
     }
@@ -125,12 +127,12 @@ impl PlatformWallet {
         policy: &ResumePolicy,
         schedule: &ResumeSchedule,
         now: u64,
-    ) -> Vec<OperationId> {
+    ) -> Option<Vec<OperationId>> {
         let open = match self.outbox().open_operations(self.wallet_id()) {
             Ok(open) => open,
             Err(error) => {
                 tracing::warn!(%error, "the wallet's pending operations could not be listed");
-                return Vec::new();
+                return None;
             }
         };
         let mut still_open = Vec::with_capacity(open.len());
@@ -156,7 +158,7 @@ impl PlatformWallet {
                 }
             }
         }
-        still_open
+        Some(still_open)
     }
 
     /// Look for the outcome of every operation of this wallet that was sent
@@ -276,7 +278,7 @@ impl PlatformWallet {
     ) -> (Credits, Result<DurablyApplied, ApplyError>) {
         let (kept, balance_stored) = self
             .identity()
-            .record_top_up_balance(identity_id, new_balance, metadata, lifecycle)
+            .record_proved_balance(identity_id, new_balance, metadata, lifecycle)
             .await;
         let addresses_stored = self
             .platform()

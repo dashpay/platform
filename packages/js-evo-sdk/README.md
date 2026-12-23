@@ -202,13 +202,22 @@ and key. A single item keeps its ordinary proof under `result`.
 The `AffectedState` guarantee remains the same with or without a receipt.
 Only a verified receipt establishes inclusion and the execution code at its
 own block height. An absent receipt leaves merged execution unresolved.
-Strict `broadcastAndWait` and `waitForResponse` accept a merged snapshot only
-with a verified receipt carrying code zero. A verified nonzero code proves a
-paid refusal. A V1 error without a receipt leaves execution unresolved and
-raises `ExecutionNotProved`. Check the original transaction before resubmitting.
-Use `waitForAffectedState` or `broadcastAndWaitForAffectedState` to accept
-a verified snapshot alone. Ordinary single-item waits still use V0. A batch
-intent requests a receipt even for one item when the network supports V1.
+Strict `broadcastAndWait` and `waitForResponse` accept a result whose proof
+only authenticates the affected state (a merged snapshot, a balance transfer,
+an identity create or a document delete from protocol version 16, among others)
+only with a verified receipt carrying code zero. A verified nonzero code proves
+a paid refusal. A V1 transition refusal without a receipt leaves execution
+unresolved and raises
+`ExecutionNotProved`, except that `broadcastAndWait` still settles a batch's or
+a contract create's or update's refusal when a proved block shows it.
+`broadcastAndWait` returns a proved refusal as Platform's verdict only for those
+kinds and leaves any other kind's unconfirmed, as an asset-lock or
+address-funded flow cannot account for its charge. A node
+that reports it could not build the proof is a node failure: the wait asks
+another node. Check the original transaction before resubmitting. Use `waitForAffectedState` or
+`broadcastAndWaitForAffectedState` to accept a verified snapshot alone. From
+protocol version 16 every wait, a batch intent's included, uses V1 and asks for
+a receipt; below it, every wait uses V0.
 
 A `BatchError` with kind `InsufficientBalance` gives `required` and `found` in
 credits. The local check covers the fee floor. The node may require a higher
@@ -218,6 +227,38 @@ credits. Success charges actual costs and leaves unused credits available.
 For a refusal, `error.refusal` carries a `consensusError` or `missingDetail`,
 an optional `itemIndex` and an optional receipt. Treat node details and the
 index as hints. Only `provedIncludedPaid` indicates a proved paid refusal.
+
+## The state before the block
+
+From protocol version 16 a wait also asks the node for a proof of the same keys
+at the block before the one that executed the transition. Every
+`StateTransitionWaitResult` carries the answer as `stateBeforeBlock`:
+
+```ts
+const wait = await sdk.stateTransitions.broadcastAndWait(stateTransition);
+const before = wait.stateBeforeBlock.verified; // StateBeforeBlock | undefined
+if (before) {
+  // Block wait.metadata.height - 1, verified against its own quorum signature
+  console.log(before.metadata.height, before.metadata.timeMs);
+  console.log(before.result, before.ownerBalance); // the keys before the block, wait.result after it
+} else {
+  console.log(wait.stateBeforeBlock.type); // 'notInResponse' | 'notReadable'
+}
+```
+
+`before.result` uses the proof result classes of `wait.result` (a batch is read
+per item as a `VerifiedBatchFinalState`). `before.ownerBalance` is the owner's
+balance in that block for the kinds whose proof carries it. A missing state
+before the block (`notInResponse`) is normal: a node proves it only when the
+wait reached it before that block was finalized, and within its limits. It
+comes only beside the transition's receipt in that block, so `wait.receipt` is
+set whenever `stateBeforeBlock.type` is not `notInResponse`.
+`notReadable` means this SDK cannot read the one the node sent. One that the
+node sent and that does not verify fails the whole wait. Pass
+`{ proveStateBeforeBlock: false }` in the settings to not ask for it. The
+typed facade methods (`documents.create`, `tokens.mint` and the like) keep
+returning their values and do not expose it; use `sdk.batch`,
+`stateTransitions.signIdentityTransition` or the `stateTransitions` waits.
 
 ## Document queries that need protocol version 14
 
@@ -832,7 +873,7 @@ contract.config.roles;
 // { editor: { $formatVersion: '0', documentType: 'editor', findBy: { identityId: '$actorId' } } }
 ```
 
-Whether an identity holds a role, or a `when` reading a total holds, is read from state, so only the platform decides an action and refuses one with code 40156 (`DocumentPermissionErrorCode.DocumentActionNotPermitted`). An identity the rules grant a replace of a document it does not own signs it with its own key, naming itself as `signerIdentityId`; the document keeps its owner, and the revision records the writer as `$editorId` (`document.editorId`). Delete, transfer and set price take the same option, and a transfer makes the recipient the owner; an erase names its signer as `identityId`. A successful write on such a type proves the state it leaves, not that this submission executed:
+Whether an identity holds a role, or a `when` reading a total holds, is read from state, so only the platform decides an action and refuses one with code 40156 (`DocumentPermissionErrorCode.DocumentActionNotPermitted`). The error's `documentActionNotPermitted` says what was refused: `action`, `documentId`, `documentTypeName`, `actorId` (the identity that signed) and `reason`, which is `'FieldsNotGranted'` when rules grant the action but none covers every property written, whoever signs, and `'NotPermitted'` when no rule grants the action at all or none that covers what is written permits the signer. It is `undefined` while the result is unconfirmed, whatever a node reported. An identity the rules grant a replace of a document it does not own signs it with its own key, naming itself as `signerIdentityId`; the document keeps its owner, and the revision records the writer as `$editorId` (`document.editorId`). Delete, transfer and set price take the same option, and a transfer makes the recipient the owner; an erase names its signer as `identityId`. A successful write on such a type proves the state it leaves, not that this submission executed:
 
 ```ts
 await sdk.documents.replace({ document: edited, identityKey: editorKey, signer: editorSigner, signerIdentityId: editorIdentityId });

@@ -329,6 +329,11 @@ impl Outbox {
     /// Give up on a dispatched operation of the wallet. It is closed
     /// without an outcome and holds nothing from here on; its bytes may
     /// have executed or may still execute.
+    ///
+    /// An operation the record's own rule refuses is refused here, before
+    /// the store is asked. A sender claims its dispatch outside this lock,
+    /// so the store could otherwise accept, a moment later, what the copy
+    /// read here refused, and close the operation with nobody told.
     pub(crate) fn abandon(
         &self,
         wallet_id: WalletId,
@@ -342,9 +347,14 @@ impl Outbox {
         let closed = {
             let _changing = self.changing();
             let before = match self.store.get(id) {
-                Ok(record) => record
-                    .and_then(|mut record| record.abandon(at).ok().map(|()| record))
-                    .map(|record| OperationSummary::of(&record)),
+                Ok(Some(mut record)) if record.wallet_id == wallet_id => {
+                    record
+                        .abandon(at)
+                        .map_err(|refused| OutboxStoreError::not_allowed(id, refused))?;
+                    Some(OperationSummary::of(&record))
+                }
+                // None, or another wallet's: the store answers for both.
+                Ok(_) => None,
                 Err(OutboxStoreError::Unreadable(_)) => self
                     .store
                     .summaries(wallet_id)?
@@ -383,7 +393,15 @@ impl Outbox {
             // again: it was open, and it is announced.
             open.and_then(|mut record| match record.mark_applied(at) {
                 Ok(()) => Some(record),
-                Err(_) => self.store.get(id).ok().flatten(),
+                Err(_) => match self.store.get(id) {
+                    Ok(record) => record,
+                    Err(error) => {
+                        tracing::warn!(operation = %id, %error,
+                            "a pending operation was closed and could not be read again; \
+                             its handlers are not told");
+                        None
+                    }
+                },
             })
         };
         if let Some(record) = closed {

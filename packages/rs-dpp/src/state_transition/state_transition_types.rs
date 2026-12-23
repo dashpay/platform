@@ -67,7 +67,7 @@ pub enum StateTransitionType {
 impl StateTransitionType {
     /// The protocol versions in which every transition of this type is active, or `None` when
     /// that depends on the transition's contents (its contract, keys, vote poll or version: a
-    /// private document create of version 1, which names a bucket, exists from protocol version
+    /// private document create of version 1, which names its targets, exists from protocol version
     /// 16, one of version 0 from 15), for
     /// which only [`StateTransition::active_version_range`] can answer.
     ///
@@ -360,7 +360,7 @@ mod tests {
             T::IdentityCreateFromShieldedPool,
             T::MasternodeVote,
             T::ShieldFromAssetLock,
-            // Version 0 from protocol version 15, version 1, which names a bucket, from 16
+            // Version 0 from protocol version 15, version 1, which names its targets, from 16
             T::PrivateDocumentCreateFromShieldedPool,
         ];
         let fixed = [

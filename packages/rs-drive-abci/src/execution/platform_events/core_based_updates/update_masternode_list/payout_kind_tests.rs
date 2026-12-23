@@ -334,6 +334,7 @@ fn replayed(
     replay: &Replay,
     platform_version: &PlatformVersion,
     restart_after_each_block: bool,
+    saved_entries: &mut Vec<Vec<u8>>,
 ) -> String {
     let mut platform = TestPlatformBuilder::new()
         .with_initial_protocol_version(platform_version.protocol_version)
@@ -450,6 +451,7 @@ fn replayed(
             let entry = serialize_masternode_entry(masternode, platform_version)
                 .expect("expected to serialize the masternode entry");
             stored_list.extend_from_slice(&entry);
+
             if replay.in_full || listed_masternodes.contains(pro_tx_hash) {
                 writeln!(
                     snapshot,
@@ -458,6 +460,7 @@ fn replayed(
                 )
                 .expect("expected to write a line");
             }
+            saved_entries.push(entry);
         }
         if !replay.in_full {
             writeln!(
@@ -515,9 +518,20 @@ fn assert_writes_what_the_snapshot_holds(replay: &Replay, protocol_versions: &[u
             "latest protocol version".to_string(),
             PlatformVersion::latest(),
         )]);
+    let mut pv15_entries = Vec::new();
     for (label, platform_version) in platform_versions {
-        let running = replayed(replay, platform_version, false);
-        let restarted = replayed(replay, platform_version, true);
+        let mut entries = Vec::new();
+        let running = replayed(replay, platform_version, false, &mut entries);
+        let restarted = replayed(replay, platform_version, true, &mut Vec::new());
+        if label == "protocol version 15" {
+            pv15_entries = entries;
+        } else if label == "latest protocol version" {
+            assert!(
+                entries == pv15_entries,
+                "{}: serialized masternode entries differ from PV15",
+                replay.name
+            );
+        }
         assert!(
             running == restarted,
             "{}, {label}: a node that restarts after each block must write what a running node \
@@ -528,6 +542,15 @@ fn assert_writes_what_the_snapshot_holds(replay: &Replay, protocol_versions: &[u
         writeln!(snapshot, "{label}\n{running}").expect("expected to write a line");
     }
 
+    let (shipped, latest) = snapshot.split_once("latest protocol version").unwrap();
+    let (_, pv15) = shipped.split_once("protocol version 15").unwrap();
+    assert!(!stored_list_lines(pv15).is_empty());
+    assert_eq!(
+        stored_list_lines(pv15),
+        stored_list_lines(latest),
+        "{}",
+        replay.name
+    );
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/supporting_files/masternode_payout_snapshots")
         .join(format!("{}.txt", replay.name));
@@ -591,18 +614,107 @@ fn should_write_what_shipped_protocol_versions_wrote_for_payout_lists() {
 fn should_write_what_shipped_protocol_versions_wrote_for_the_mainnet_list() {
     let snapshot = assert_writes_what_the_snapshot_holds(&mainnet_recording(), &[13, 15]);
 
-    // Platform has always made the owner's withdrawal key from the 20 bytes of the payout
-    // address, as a key hash, also when the address is a script hash.
-    let key_of_script_payout =
-        format!("    key 0 TRANSFER CRITICAL ECDSA_HASH160 {MAINNET_SCRIPT_PAYOUT_HASH} enabled");
     let owner = format!("  owner of {MAINNET_SCRIPT_PAYOUT_MASTERNODE}");
-    let mut lines = snapshot.lines();
-    let mut owners_checked = 0;
-    while let Some(line) = lines.next() {
-        if line == owner {
-            assert_eq!(lines.next(), Some(key_of_script_payout.as_str()));
-            owners_checked += 1;
-        }
+    let mut lines = snapshot.lines().filter(|line| {
+        line.starts_with("    key 0 TRANSFER") && line.contains(MAINNET_SCRIPT_PAYOUT_HASH)
+    });
+    for kind in ["ECDSA_HASH160", "ECDSA_HASH160", "BIP13_SCRIPT_HASH"] {
+        let key =
+            format!("    key 0 TRANSFER CRITICAL {kind} {MAINNET_SCRIPT_PAYOUT_HASH} enabled");
+        assert!(snapshot.contains(&format!("{owner}\n{key}")));
+        assert_eq!(lines.next(), Some(key.as_str()));
     }
-    assert_eq!(owners_checked, 3, "one owner identity per protocol version");
+    assert_eq!(lines.next(), None);
+}
+
+fn stored_list_lines(section: &str) -> Vec<&str> {
+    section
+        .lines()
+        .filter(|line| line.contains(" stored entry ") || line.contains(" stored list digest "))
+        .collect()
+}
+
+#[test]
+fn should_write_typed_payout_keys_from_protocol_version_16_and_key_hash_keys_at_15() {
+    let mut list = fixture("core_operator_payout_protx_list_diffs/v23.1.8/listdiff_1_302.json");
+    let evo = fixture("core_v24_protx_list_diffs/before_v24/1-1000.json");
+    let nodes = list["addedMNs"].as_array_mut().unwrap();
+    nodes.push(evo["addedMNs"][0].clone());
+    let [a, b, c, d] = std::array::from_fn(|i| nodes[i]["proTxHash"].as_str().unwrap().to_owned());
+    nodes[0]["state"]["payoutAddress"] = json!(P2PKH_A1);
+    nodes[1]["state"]["operatorPayoutAddress"] = json!(P2PKH_A1);
+    let first_key = nodes[1]["state"]["pubKeyOperator"].clone();
+    let rotation = fixture("core_operator_payout_protx_list_diffs/v23.1.8/listdiff_304_305.json");
+    let second_key = rotation["updatedMNs"][0]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()["pubKeyOperator"]
+        .clone();
+    nodes[2]["state"]
+        .as_object_mut()
+        .unwrap()
+        .remove("payoutAddress");
+    let single_script = |address: &str, hash: &str| json!([{ "address": address, "script": format!("a914{hash}87"), "reward": 10000 }]);
+    let key_entry = |address: &str, hash: &str, reward: u32| json!({ "address": address, "script": format!("76a914{hash}88ac"), "reward": reward });
+    nodes[2]["state"]["payouts"] = single_script(P2SH_A3, &"a3".repeat(20));
+    let mut changed = nodes[1]["state"].clone();
+    changed["pubKeyOperator"] = second_key.clone();
+    changed["operatorPayoutAddress"] = json!(P2SH_A2);
+    let step = |height: u32, updated: Value| {
+        (
+            height,
+            json!({
+                "baseHeight": height - 1, "blockHeight": height,
+                "addedMNs": [], "removedMNs": [], "updatedMNs": updated,
+            }),
+        )
+    };
+    let replay = Replay {
+        name: "payout_kinds",
+        steps: vec![
+            (302, list),
+            step(
+                303,
+                json!([
+                    { &a: { "payoutAddress": P2SH_A1 } },
+                    { &b: { "operatorPayoutAddress": P2SH_A1 } },
+                    { &c: { "payouts": [
+                        key_entry(P2PKH_A1, HASH_A1, 5000),
+                        key_entry(P2PKH_A2, HASH_A2, 5000)
+                    ] } },
+                    { &d: { "payoutAddress": P2SH_A1, "operatorPayoutAddress": P2SH_A1 } }
+                ]),
+            ),
+            step(
+                304,
+                json!([
+                    { &a: { "payoutAddress": P2PKH_A1 } },
+                    { &b: { "pubKeyOperator": second_key } },
+                    { &c: { "payouts": [key_entry(P2PKH_A1, HASH_A1, 10000)] } }
+                ]),
+            ),
+            step(
+                305,
+                json!([
+                    { &a: { "payoutAddress": P2SH_A2 } },
+                    { &b: { "pubKeyOperator": first_key, "operatorPayoutAddress": P2SH_A1 } },
+                    { &c: { "payouts": single_script(P2SH_A1, HASH_A1) } }
+                ]),
+            ),
+        ],
+        core_states: BTreeMap::from([((b, 304), changed)]),
+        in_full: true,
+        listed_masternodes: vec![],
+    };
+    let snapshot = assert_writes_what_the_snapshot_holds(&replay, &[15]);
+    let (before, after) = snapshot.split_once("latest protocol version").unwrap();
+    assert!(!before.contains("BIP13_SCRIPT_HASH"));
+    assert!(after.contains(&format!(
+        "TRANSFER CRITICAL BIP13_SCRIPT_HASH {HASH_A1} enabled"
+    )));
+    assert!(after.contains(&format!(
+        "TRANSFER CRITICAL BIP13_SCRIPT_HASH {HASH_A2} enabled"
+    )));
 }

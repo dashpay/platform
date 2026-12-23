@@ -367,6 +367,10 @@ final class ShieldedSpendPlanTests: XCTestCase {
             shield: { _, _, _, _, _, _ in log.record("shield", nil); return ok() },
             shieldFromIdentity: { _, _, _, _, _, _, _ in log.record("shieldFromIdentity", nil); return ok() },
             shieldToRecipient: { _, _, _, _, _, _, _, _ in log.record("shieldToRecipient", nil); return ok() },
+            shieldWithP2pqkh: { _, _, _, _, _, _, _ in log.record("shieldWithP2pqkh", nil); return ok() },
+            shieldToRecipientWithP2pqkh: { _, _, _, _, _, _, _, _, _ in
+                log.record("shieldToRecipientWithP2pqkh", nil); return ok()
+            },
             unshield: { _, _, _, _, _, _ in log.record("unshield", nil); return ok() },
             unshieldWithPlan: { _, _, _, _, _, _, d in log.record("unshieldWithPlan", d); return ok() },
             identityTopUpFromPool: { _, _, _, _, _, _ in log.record("topUp", nil); return ok() },

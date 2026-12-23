@@ -29,6 +29,8 @@ use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use drive::grovedb::operations::proof::GroveDBProof;
 use drive_proof_verifier::FromProof;
+#[cfg(feature = "mocks")]
+use drive_proof_verifier::StateBeforeBlockVerification;
 pub use http::Uri;
 #[cfg(feature = "mocks")]
 use rs_dapi_client::mock::MockDapiClient;
@@ -811,8 +813,19 @@ impl Sdk {
         Ok(())
     }
 
+    /// The height of the latest block among the responses this SDK, or a clone of it, has
+    /// accepted as fresh: the mark a later response is held to, within the height tolerance.
+    /// 0 before the first response, or the trusted initial height the SDK was built with. An
+    /// SDK built without a height tolerance holds responses to no mark and does not move it.
+    ///
+    /// For a caller that must act on evidence no older than anything it has read: a read
+    /// proved at a block below this one is older than another answer this SDK already took.
+    pub fn last_seen_height(&self) -> u64 {
+        self.metadata_last_seen_height.load(Ordering::Acquire)
+    }
+
     /// The SDK's height and clock anchors now, for a response that has just arrived.
-    fn metadata_arrival(&self) -> MetadataArrival {
+    pub(crate) fn metadata_arrival(&self) -> MetadataArrival {
         MetadataArrival {
             height: self.metadata_last_seen_height.load(Ordering::Acquire),
             time_ms: chrono::Utc::now().timestamp_millis() as u64,
@@ -1047,7 +1060,11 @@ impl Sdk {
     pub(crate) async fn take_mock_batch_snapshot(
         &self,
         id: &[u8; 32],
-    ) -> Option<(StateTransitionProofOutcome, ResponseMetadata)> {
+    ) -> Option<(
+        StateTransitionProofOutcome,
+        ResponseMetadata,
+        StateBeforeBlockVerification,
+    )> {
         match &self.inner {
             SdkInstance::Mock { mock, .. } => lock_mock(mock).await.batch_snapshots.remove(id),
             SdkInstance::Dapi { .. } => None,

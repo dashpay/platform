@@ -70,7 +70,7 @@
     "proof_hashes": [
       "47fa9890e9878957b7007ea2ad0ec6fd9e1f27e88396aea7663be57a623c4b8c"
     ],
-    "split_sighashes": [
+    "group_sighashes": [
       "1181bcff354f4c945c1b317f5caf29f688a29924db09d5fc08f1fbb81cf6293c"
     ],
     "identity_key": "02552c630b64b54bf50210c9e253d38bd4949c72e22873500f6285c2bede312a84",

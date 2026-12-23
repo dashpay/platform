@@ -1,16 +1,30 @@
+use dpp::version::PlatformVersion;
 use tenderdash_abci::consensus_params::hashed_params_v2_hash;
 use tenderdash_abci::proto::types::ConsensusParams;
+
+/// Allow one maximum-size transition plus the witness entry tag and length prefix.
+fn min_max_witness_bytes(platform_version: &PlatformVersion) -> Result<i64, String> {
+    let limits = &platform_version.system_limits;
+    limits
+        .max_state_transition_size
+        .max(limits.max_contract_state_transition_size)
+        .checked_add(4)
+        .and_then(|bytes| i64::try_from(bytes).ok())
+        .ok_or_else(|| "minimum block.max_witness_bytes exceeds the consensus field range".into())
+}
 
 /// Both a full genesis and a version-raising response must be complete.
 /// The commitment alone does not distinguish omitted fields from their zero values.
 pub(crate) fn validate_activation_params(
     params: &ConsensusParams,
-    expected_consensus_version: i32,
+    platform_version: &PlatformVersion,
 ) -> Result<[u8; 32], String> {
     let version = params
         .version
         .ok_or("version must be stated")?
         .consensus_version;
+    let expected_consensus_version =
+        i32::from(platform_version.consensus.tenderdash_consensus_version);
     if version != expected_consensus_version {
         return Err(format!(
             "consensus version {version}, expected {expected_consensus_version} at activation"
@@ -24,6 +38,13 @@ pub(crate) fn validate_activation_params(
         if value <= 0 {
             return Err(format!("block.{name} must be positive (got {value})"));
         }
+    }
+    let minimum = min_max_witness_bytes(platform_version)?;
+    if block.max_witness_bytes < minimum {
+        return Err(format!(
+            "block.max_witness_bytes must be at least {minimum} (got {})",
+            block.max_witness_bytes
+        ));
     }
     validate_consensus_params_record(params)
 }
@@ -68,6 +89,7 @@ pub(crate) fn validate_consensus_params_record(
 mod tests {
     use super::*;
     use crate::test::fixture::abci::complete_consensus_params;
+    use dpp::version::mocks::v8_test::TEST_PLATFORM_V8;
     use tenderdash_abci::proto::google::protobuf::Duration;
 
     #[track_caller]
@@ -79,7 +101,7 @@ mod tests {
 
     #[track_caller]
     fn assert_invalid(params: &ConsensusParams) {
-        assert!(validate_activation_params(params, 3).is_err());
+        assert!(validate_activation_params(params, &TEST_PLATFORM_V8).is_err());
         assert!(validate_consensus_params_record(params).is_err());
     }
 
@@ -88,7 +110,10 @@ mod tests {
         for threshold in [0, u64::MAX] {
             let params = complete_consensus_params(threshold);
             let hash = hashed_params_v2_hash(&params).unwrap();
-            assert_eq!(validate_activation_params(&params, 3), Ok(hash));
+            assert_eq!(
+                validate_activation_params(&params, &TEST_PLATFORM_V8),
+                Ok(hash)
+            );
             assert_eq!(validate_consensus_params_record(&params), Ok(hash));
         }
     }
@@ -118,11 +143,11 @@ mod tests {
         for value in [-1, 0] {
             let mut params = complete_consensus_params(0);
             params.block.as_mut().unwrap().max_witness_bytes = value;
-            assert!(validate_activation_params(&params, 3).is_err());
+            assert!(validate_activation_params(&params, &TEST_PLATFORM_V8).is_err());
 
             let mut params = complete_consensus_params(0);
             params.block.as_mut().unwrap().witness_retention = value;
-            assert!(validate_activation_params(&params, 3).is_err());
+            assert!(validate_activation_params(&params, &TEST_PLATFORM_V8).is_err());
         }
     }
 
@@ -163,8 +188,21 @@ mod tests {
         let mut params = complete_consensus_params(0);
         for (actual, expected) in [(3, 4), (4, 3)] {
             params.version.as_mut().unwrap().consensus_version = actual;
-            let error = validate_activation_params(&params, expected).unwrap_err();
+            let mut version = TEST_PLATFORM_V8;
+            version.consensus.tenderdash_consensus_version = expected;
+            let error = validate_activation_params(&params, &version).unwrap_err();
             assert!(error.contains(&format!("consensus version {actual}, expected {expected}")));
+        }
+    }
+
+    #[test]
+    fn should_use_the_larger_limit_and_refuse_an_unrepresentable_minimum() {
+        let mut version = TEST_PLATFORM_V8;
+        version.system_limits.max_state_transition_size = 120_000;
+        assert_eq!(min_max_witness_bytes(&version), Ok(120_004));
+        for limit in [i64::MAX as u64, u64::MAX] {
+            version.system_limits.max_state_transition_size = limit;
+            assert!(min_max_witness_bytes(&version).is_err());
         }
     }
 
