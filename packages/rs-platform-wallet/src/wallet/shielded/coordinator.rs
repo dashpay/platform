@@ -908,8 +908,13 @@ impl NetworkShieldedCoordinator {
             .with_token_pool_conn(|conn| super::token_pool::balances(conn, wallet_id, &accounts))
     }
 
+    /// Holds `fan_out` from the read that judges the holds to the last Failed row it hands to the
+    /// host, and judges only accounts whose state `epoch` still holds, as
+    /// [`Self::fail_unresolvable_pending_spends`] does: a purged or re-keyed account's row never
+    /// reaches the replacement persister.
     async fn release_orphaned_token_reservations(
         &self,
+        epoch: &EpochWatch<'_>,
         subwallets: &[(SubwalletId, AccountViewingKeys)],
         scanned: &BTreeSet<Identifier>,
         scanned_from: Option<u64>,
@@ -935,12 +940,13 @@ impl NetworkShieldedCoordinator {
         if scanned.is_empty() {
             return;
         }
+        let _fan_out = self.fan_out.lock().await;
         let (orphaned, pending_rows) = {
             let store = self.store.read().await;
             let mut owners = BTreeSet::new();
             let mut live = BTreeSet::new();
             for (id, _) in subwallets {
-                if store.has_unloaded_note_spends(id.wallet_id) {
+                if !epoch.state_kept(id) || store.has_unloaded_note_spends(id.wallet_id) {
                     continue;
                 }
                 match store.pending_redrives(*id) {
@@ -1504,7 +1510,7 @@ impl NetworkShieldedCoordinator {
                     scan_covered_height: notes.covered_height,
                     heightless: heightless.as_ref(),
                 };
-                self.release_stranded_spends(stale, evidence).await;
+                self.release_stranded_spends(&epoch, stale, evidence).await;
                 self.discharge_expired_private_payments(&journal, evidence)
                     .await;
             }
@@ -1703,6 +1709,7 @@ impl NetworkShieldedCoordinator {
             .run_until_cancelled(settle_identity_signed_token_spends(&self.sdk, &self.store))
             .await;
         self.release_orphaned_token_reservations(
+            epoch,
             subwallets,
             &token_pools.completed,
             credit_covered_height,
@@ -1897,16 +1904,25 @@ impl NetworkShieldedCoordinator {
         }
     }
 
+    /// Holds `fan_out` across its releases and the Failed rows it hands to the host, and skips
+    /// accounts whose state `epoch` no longer holds, as
+    /// [`Self::fail_unresolvable_pending_spends`] does: a purged or re-keyed account's row never
+    /// reaches the replacement persister.
     async fn release_stranded_spends(
         &self,
+        epoch: &EpochWatch<'_>,
         snapshot: Vec<(SubwalletId, StalePendingSpend)>,
         evidence: PrunedAnchorEvidence<'_>,
     ) {
+        let _fan_out = self.fan_out.lock().await;
         let persisters = self.persisters.read().await;
         let mut flipped: HashSet<[u8; 32]> = HashSet::new();
         let mut seen_recorded: std::collections::BTreeSet<(SubwalletId, [u8; 32])> =
             std::collections::BTreeSet::new();
         for (id, (nullifier, anchor, activity_id, anchor_height)) in snapshot {
+            if !epoch.state_kept(&id) {
+                continue;
+            }
             if anchor_height.is_none() && evidence.recorded.contains(&anchor) {
                 seen_recorded.insert((id, anchor));
             }

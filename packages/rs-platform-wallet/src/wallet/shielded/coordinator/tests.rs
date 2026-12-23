@@ -1315,6 +1315,7 @@ async fn should_settle_a_token_pool_spend_from_how_it_was_signed_and_its_record_
         if record == Record::FeeAnchorPruned {
             coordinator
                 .release_stranded_spends(
+                    &coordinator.epoch_watch(),
                     vec![(id, (fee_nf, pruned_anchor, Some(row.id), Some(10)))],
                     PrunedAnchorEvidence {
                         recorded: &HashSet::new(),
@@ -1343,6 +1344,7 @@ async fn should_settle_a_token_pool_spend_from_how_it_was_signed_and_its_record_
 
         coordinator
             .release_orphaned_token_reservations(
+                &coordinator.epoch_watch(),
                 &subwallets,
                 &BTreeSet::from([token.token_id]),
                 Some(10),
@@ -1481,6 +1483,7 @@ async fn should_keep_the_height_a_fee_note_was_seen_spent_at_before_dropping_its
 
     coordinator
         .release_orphaned_token_reservations(
+            &coordinator.epoch_watch(),
             &subwallets,
             &BTreeSet::from([token.token_id]),
             Some(10),
@@ -1509,6 +1512,7 @@ async fn should_keep_the_height_a_fee_note_was_seen_spent_at_before_dropping_its
         .unwrap();
     coordinator
         .release_orphaned_token_reservations(
+            &coordinator.epoch_watch(),
             &subwallets,
             &BTreeSet::from([token.token_id]),
             Some(10),
@@ -1606,6 +1610,7 @@ async fn should_settle_a_transfer_whose_token_note_another_spend_used() {
 
     coordinator
         .release_orphaned_token_reservations(
+            &coordinator.epoch_watch(),
             &subwallets,
             &BTreeSet::from([token.token_id]),
             Some(10),
@@ -1618,6 +1623,7 @@ async fn should_settle_a_transfer_whose_token_note_another_spend_used() {
 
     coordinator
         .release_stranded_spends(
+            &coordinator.epoch_watch(),
             vec![(id, (fee_nf, pruned_anchor, Some(row.id), Some(10)))],
             PrunedAnchorEvidence {
                 recorded: &HashSet::new(),
@@ -1629,6 +1635,7 @@ async fn should_settle_a_transfer_whose_token_note_another_spend_used() {
         .await;
     coordinator
         .release_orphaned_token_reservations(
+            &coordinator.epoch_watch(),
             &subwallets,
             &BTreeSet::from([token.token_id]),
             Some(10),
@@ -1703,10 +1710,16 @@ async fn should_keep_the_credit_height_from_a_pass_with_no_token_pool_scanned() 
     };
 
     coordinator
-        .release_orphaned_token_reservations(&subwallets, &BTreeSet::new(), Some(101))
+        .release_orphaned_token_reservations(
+            &coordinator.epoch_watch(),
+            &subwallets,
+            &BTreeSet::new(),
+            Some(101),
+        )
         .await;
     coordinator
         .release_orphaned_token_reservations(
+            &coordinator.epoch_watch(),
             &subwallets,
             &BTreeSet::from([token.token_id]),
             Some(100),
@@ -1722,6 +1735,7 @@ async fn should_keep_the_credit_height_from_a_pass_with_no_token_pool_scanned() 
         .unwrap();
     coordinator
         .release_orphaned_token_reservations(
+            &coordinator.epoch_watch(),
             &subwallets,
             &BTreeSet::from([token.token_id]),
             Some(100),
@@ -3258,6 +3272,7 @@ async fn release_stranded_spends_releases_pruned_and_retains_recorded() {
 
     coordinator
         .release_stranded_spends(
+            &coordinator.epoch_watch(),
             snapshot,
             PrunedAnchorEvidence {
                 recorded: &recorded,
@@ -3277,6 +3292,56 @@ async fn release_stranded_spends_releases_pruned_and_retains_recorded() {
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].0, live_nf);
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A stranded reservation of an account purged or re-keyed since the pass took its epoch watch
+/// is neither released nor failed by that pass: what the store keeps of it may be the old
+/// key's, and its row must not reach the replacement persister.
+#[tokio::test]
+async fn should_not_release_a_stranded_spend_of_an_account_purged_since_the_pass_began() {
+    let dir = temp_dir("release_purged");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let id = SubwalletId::new([0x11; 32], 0);
+    let nf = [0xAAu8; 32];
+    let anchor = [0xABu8; 32];
+    let act = [0xACu8; 32];
+    {
+        let mut store = coordinator.store.write().await;
+        store.mark_pending(id, &nf).unwrap();
+        store
+            .set_pending_spend(id, &nf, anchor, act, Some(10))
+            .unwrap();
+    }
+    let epoch = coordinator.epoch_watch();
+    {
+        let mut store = coordinator.store.write().await;
+        coordinator.store_epoch.bump_purged(&mut store, [id]);
+    }
+
+    coordinator
+        .release_stranded_spends(
+            &epoch,
+            vec![(id, (nf, anchor, Some(act), Some(10)))],
+            PrunedAnchorEvidence {
+                recorded: &HashSet::new(),
+                height: 10,
+                scan_covered_height: Some(10),
+                heightless: None,
+            },
+        )
+        .await;
+
+    assert_eq!(
+        coordinator
+            .store
+            .read()
+            .await
+            .stale_pending_spends(id)
+            .unwrap()
+            .len(),
+        1
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3393,7 +3458,9 @@ async fn should_fail_an_expired_spend_s_row_before_a_waiting_result_can_confirm_
     let entry = Some(row.clone());
 
     let held = coordinator.store.read().await;
+    let epoch = coordinator.epoch_watch();
     let mut release = Box::pin(coordinator.release_stranded_spends(
+        &epoch,
         snapshot,
         PrunedAnchorEvidence {
             recorded: &recorded,
@@ -3621,6 +3688,7 @@ async fn should_release_a_heightless_reservation_only_after_a_set_held_its_ancho
                 .collect();
             coordinator
                 .release_stranded_spends(
+                    &coordinator.epoch_watch(),
                     snapshot,
                     PrunedAnchorEvidence {
                         recorded: &recorded,
@@ -3740,6 +3808,7 @@ async fn should_release_a_reopened_heightless_reservation_only_once_the_pool_rea
         };
         coordinator
             .release_stranded_spends(
+                &coordinator.epoch_watch(),
                 snapshot,
                 PrunedAnchorEvidence {
                     recorded: &recorded,
@@ -3885,6 +3954,7 @@ async fn should_populate_the_spend_cache_from_the_stranded_release_fetch() {
 
     coordinator
         .release_stranded_spends(
+            &coordinator.epoch_watch(),
             evidence.stale,
             PrunedAnchorEvidence {
                 recorded,
