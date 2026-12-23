@@ -22,6 +22,7 @@ use crate::manager::platform_address_sync::PlatformAddressSyncManager;
 use crate::manager::shielded_sync::ShieldedSyncManager;
 use crate::manager::state_transition_watch::StateTransitionWatch;
 use crate::spv::SpvRuntime;
+use crate::wallet::core::account_balance::own_account_balance;
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
 
@@ -652,15 +653,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .all_accounts()
             .iter()
             .map(|account| {
-                // Compute current balances only for funds-bearing accounts. Keep external
-                // contact account rows and key counts, but exclude their coins: they belong to
-                // the recipient, not this wallet (rust-dashcore#926).
+                // Keep the rows and key counts of accounts that hold none of this wallet's coins
+                // (keys-only accounts, a contact's watched account) at a zero balance.
                 let account_type = account.managed_account_type().to_account_type();
-                let balance = account
-                    .as_funds()
-                    .filter(|_| !account_type.is_contact_owned())
-                    .map(|a| computed_core_balance(a, last_processed_height))
-                    .unwrap_or_default();
+                let balance =
+                    own_account_balance(*account, last_processed_height).unwrap_or_default();
                 let (keys_used, keys_total) = account
                     .managed_account_type()
                     .address_pools()
@@ -778,15 +775,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             return true;
         }
         info.core_wallet.update_synced_height(from_height);
-        // Advances the engine emitted before this reset must not be stored
-        // after it.
-        info.rewind_barrier.arm();
-        // Not persisted here, so remember it as owed: the next DashPay
-        // backfill record round carries it as that round's cursor, and no
-        // coverage reaches disk beside a durable cursor this reset retracted
-        // in memory only (dashpay/platform#4302 review).
-        let epoch = info.rewind_barrier.epoch();
-        info.dashpay_backfill.owe_cursor(from_height, epoch);
+        info.note_in_memory_rewind(current_height);
         tracing::info!(
             wallet_id = %hex::encode(wallet_id),
             from_height,
@@ -1291,34 +1280,30 @@ fn tx_record_snapshot(rec: &TransactionRecord) -> AccountTransactionSnapshot {
 
 #[cfg(test)]
 mod spv_rescan_tests {
+    use crate::test_support::{NoopTestEventHandler as NoopEventHandler, NoopTestPersister};
     use std::sync::Arc;
 
     use key_wallet::mnemonic::Mnemonic;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::Network;
 
-    use crate::events::{EventHandler, PlatformEventHandler};
+    use crate::events::PlatformEventHandler;
 
-    use crate::test_support::NoopTestPersister;
     use crate::PlatformWalletManager;
 
     const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
          abandon abandon abandon abandon abandon about";
 
-    pub(super) struct NoopEventHandler;
-    impl EventHandler for NoopEventHandler {}
-    impl PlatformEventHandler for NoopEventHandler {}
-
     #[tokio::test]
     async fn spv_rescan_only_rewinds_known_wallets() {
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
         let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
         let manager = Arc::new(PlatformWalletManager::new(
             sdk,
             Arc::new(NoopTestPersister),
             event_handler,
         ));
-        let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid mnemonic");
+        let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
         let wallet = manager
             .create_wallet_from_seed_bytes(
                 Network::Testnet,
@@ -1327,13 +1312,13 @@ mod spv_rescan_tests {
                 Some(100),
             )
             .await
-            .expect("wallet registration");
+            .unwrap();
         let wallet_id = wallet.wallet_id();
 
         tokio::task::spawn_blocking(move || {
             let initial_height = manager
                 .core_wallet_state_blocking(&wallet_id)
-                .expect("known wallet")
+                .unwrap()
                 .synced_height;
             let rewound_height = initial_height - 20;
             assert!(manager.spv_rescan_filters_blocking(&wallet_id, rewound_height));
@@ -1358,31 +1343,8 @@ mod spv_rescan_tests {
             assert!(!manager.spv_rescan_filters_blocking(&[0xFF; 32], 40));
         })
         .await
-        .expect("blocking accessor task");
+        .unwrap();
     }
-}
-
-fn computed_core_balance(
-    account: &key_wallet::managed_account::ManagedCoreFundsAccount,
-    last_processed_height: u32,
-) -> key_wallet::wallet::balance::WalletCoreBalance {
-    let mut confirmed = 0u64;
-    let mut unconfirmed = 0u64;
-    let mut immature = 0u64;
-    let mut locked = 0u64;
-    for utxo in account.utxos.values() {
-        let value = utxo.txout.value;
-        if utxo.is_locked {
-            locked += value;
-        } else if !utxo.is_mature(last_processed_height) {
-            immature += value;
-        } else if utxo.is_confirmed || utxo.is_instantlocked || utxo.is_trusted {
-            confirmed += value;
-        } else {
-            unconfirmed += value;
-        }
-    }
-    key_wallet::wallet::balance::WalletCoreBalance::new(confirmed, unconfirmed, immature, locked)
 }
 
 #[cfg(test)]

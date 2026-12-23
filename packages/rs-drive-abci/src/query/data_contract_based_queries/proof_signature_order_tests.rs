@@ -507,6 +507,7 @@ impl ProvedState {
             .into_data()
             .expect("expected proof bytes");
         let request = BroadcastStateTransitionRequest {
+            witness: Vec::new(),
             state_transition: transition
                 .serialize_to_bytes()
                 .expect("expected to serialize the transition"),
@@ -521,6 +522,7 @@ impl ProvedState {
                     ),
                     metadata: Some(self.metadata()),
                     state_before_block: None,
+                    transaction_receipt: None,
                 },
             )),
         };

@@ -92,8 +92,6 @@ pub struct FeeVersion {
     pub archive: FeeArchiveVersion,
     /// Processing charge for one paid rewind in process_batch generation 0.
     pub batch_rewind_fee: u64,
-    /// Raw processing credits per declared split batch witness byte, independent of archive storage.
-    pub batch_witness_byte_fee: u64,
 }
 
 impl FeeVersion {
@@ -203,7 +201,6 @@ impl From<FeeVersionFieldsBeforeVersion4> for FeeVersion {
             private_document: FEE_PRIVATE_DOCUMENT_VERSION1,
             archive: FEE_ARCHIVE_VERSION1,
             batch_rewind_fee: 0,
-            batch_witness_byte_fee: 0,
         }
     }
 }
@@ -221,7 +218,6 @@ mod tests {
             let version = PlatformVersion::get(n).unwrap();
             assert_eq!(version.fee_version.archive, FeeArchiveVersion::default());
             assert_eq!(version.fee_version.batch_rewind_fee, 0);
-            assert_eq!(version.fee_version.batch_witness_byte_fee, 0);
             assert_eq!(version.dpp.methods.archive_fee, None);
         }
     }

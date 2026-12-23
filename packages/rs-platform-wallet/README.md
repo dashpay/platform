@@ -1,111 +1,60 @@
 # platform-wallet
 
-A Dash Platform wallet implementation that extends traditional wallet functionality with Platform identity management.
+`PlatformWalletManager` manages Dash Core and Platform state for wallets on one
+network. A registered `PlatformWallet` gives you the Core wallet, Platform
+addresses, identities and DashPay, asset locks, and (with the `shielded` feature)
+shielded accounts. `PlatformWalletInfo` is the state the manager stores, not a
+second wallet to construct alongside the handle.
 
-## Overview
-
-`platform-wallet` provides a `PlatformWalletInfo` struct that combines:
-- Traditional wallet management from `key-wallet` (UTXOs, addresses, transactions)
-- Dash Platform identity management (identities, credits, public keys)
-
-This allows applications to manage both Layer 1 (blockchain) and Layer 2 (Platform) assets in a unified interface.
-
-## Features
-
-- **Wallet Management**: Full support for HD wallets, UTXO tracking, and transaction building
-- **Identity Management**: Store and manage multiple Platform identities per wallet
-- **SPV Support**: Compatible with SPVWalletManager for light client functionality
-- **Identity Metadata**: Track per-identity metadata including credits, revision, and sync status
-
-## Usage
+## Using a registered wallet
 
 ```rust
-use platform_wallet::PlatformWalletInfo;
-use key_wallet_manager::wallet_manager::WalletManager;
-use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
-use dpp::prelude::Identifier;
+use platform_wallet::PlatformWallet;
 
-// Create a platform wallet
-let wallet_id = [1u8; 32];
-let mut wallet = PlatformWalletInfo::new(wallet_id, "My Wallet".to_string());
-
-// Use with WalletManager
-let mut manager = WalletManager::<PlatformWalletInfo>::new();
-
-// Add identities (would come from Platform in real usage)
-// let identity = load_identity_from_platform();
-// wallet.add_identity(identity)?;
-
-// Access wallet information
-let balance = wallet.get_balance();
-let addresses = wallet.monitored_addresses(Network::Mainnet);
-
-// Access identity information
-let identities = wallet.identities(); // Returns IndexMap<Identifier, Identity>
-let primary = wallet.primary_identity();
-
-// Access managed identities with metadata
-let managed = wallet.managed_identities(); // Returns &IndexMap<Identifier, ManagedIdentity>
-for (id, managed_identity) in managed {
-    println!("Identity {}: label={:?}, active={}", 
-             id, managed_identity.label, managed_identity.is_active);
-}
-
-// Manage identity metadata
-if let Some(identity) = primary {
-    let identity_id = identity.id();
-    wallet.identity_manager.set_label(&identity_id, "Primary Identity".to_string())?;
-    
-    // Credit balance and revision are accessed directly from the identity
-    let balance = identity.balance();
-    let revision = identity.revision();
+async fn wallet_summary(wallet: &PlatformWallet) -> (u64, usize) {
+    let balance = wallet.balance().total();
+    let state = wallet.state().await;
+    let identities = state.identity_manager.wallet_managed_identities(&wallet.wallet_id()).count();
+    (balance, identities)
 }
 ```
 
-## Architecture
+The Core balance is a lock-free snapshot. `state()` borrows the manager under a
+read lock; release the guard before awaiting other wallet operations. These two
+reads are not an atomic snapshot. Use `wallet.identity().dashpay()` for contact
+and payment operations and `wallet.platform()` for Platform payment addresses.
 
-The package is structured as follows:
+## Ownership and lifecycle
 
-### Core Components
-
-- **`PlatformWalletInfo`**: Main struct that wraps `ManagedWalletInfo` and adds identity support
-  - Implements `WalletInfoInterface` for compatibility with wallet managers
-  - Delegates wallet operations to the underlying `ManagedWalletInfo`
-  - Manages identities through the `IdentityManager`
-
-- **`IdentityManager`**: Handles storage and management of Platform identities
-  - Uses `Identifier` type from DPP for all identity IDs
-  - Maintains primary identity selection
-  - Stores `ManagedIdentity` instances
-
-- **`ManagedIdentity`**: Combines a Platform Identity with wallet-specific metadata
-  - Contains the Platform `Identity` object
-  - Last sync timestamp and height
-  - User-defined labels
-  - Active/inactive status
-  - Note: Credit balance and revision are accessed from the Identity itself
-
-## Key Features
-
-### Wallet Operations (via ManagedWalletInfo)
-- HD wallet support (BIP32/BIP44)
-- UTXO tracking and management
-- Transaction building and fee estimation
-- Address generation with gap limit
-- Multiple account types (standard, coinjoin, identity)
-
-### Identity Operations
-- Add/remove identities
-- Primary identity selection
-- Access identity balance and revision (from Identity object)
-- Custom labeling for identities
-- Active/inactive status tracking
-- Last sync timestamp/height tracking
-
-### Compatibility
-- Works with `WalletManager<PlatformWalletInfo>` for standard wallet management
-- Works with `SPVWalletManager<PlatformWalletInfo>` for SPV/light client functionality
-- Fully compatible with existing `key-wallet-manager` infrastructure
+- **One registration, one session.** Cloning `PlatformWallet` shares the session;
+  it does not duplicate balances, keys, reservations, or worker threads. The
+  identity, asset-lock, and Platform address handles use the same `CoreWallet`
+  that `wallet.core()` returns.
+  When a wallet is removed and registered again, the wallet ID can match but
+  the generation changes. Use `CoreWallet::is_same_generation` when comparing
+  handles across operations.
+- **Asset locks belong to the registration.** A new build or rebroadcast
+  refuses dispatch if teardown is queued. This lets a shielded rebind finish
+  even when it is waiting for funding to release its lock. Removal wakes
+  pending proof waits. If the transaction may have been sent, reconcile the
+  original outpoint through the current wallet before starting another payment.
+- **The manager owns event delivery.** SPV handlers hold weak references to
+  the live wallet directory. Before releasing callback state, await `shutdown()`
+  and check `all_clean()` on the report. If shutdown times out or is cancelled,
+  retry it on the same manager: it retains outstanding joins. Dropping the
+  manager requests cancellation but does not wait for callbacks to finish.
+- **One admission gate per sync worker.** The periodic loop and manual passes
+  use the same slot. `stop()` requests cancellation; `quiesce().await` also
+  waits for the in-flight pass. A timeout is not a successful drain. The
+  manager holds admission closed across resets and seals it on shutdown.
+- **Persistence follows the operation.** A `WalletPersister` binds writes to a
+  wallet ID. Clones share payment coordination, while the flush ledger follows
+  the backend and wallet ID across registrations. A network confirmation and a
+  successful local write are distinct outcomes.
+- **Claims follow the attempt.** Cancelling before dispatch releases the
+  request's own claim. Once delivery is possible, the wallet keeps the signed
+  public request for reconciliation. It also keeps reservations for uncertain
+  private payments and shielded payouts so their inputs cannot be spent twice.
 
 ## Core payments spend only final coins
 
@@ -162,7 +111,7 @@ Every shielded spend that consumes notes (shielded transfers, unshields, withdra
 A tip is an ordinary shielded transfer to the shielded address a DashPay profile publishes (`profile.shieldedAddress`: 43 raw bytes, the 11-byte diversifier followed by the 32-byte transmission key; text encoding belongs to the user interface). The profile does not prove its owner can spend from the address, and a payer is anonymous to the receiver unless the memo says otherwise. No contact request is involved. The wallet decides everything a payment screen would otherwise decide for itself (`wallet/shielded/tip_payment.rs`), and the FFI, Swift and Kotlin layers only pass values through:
 
 - **The amount.** `parse_shielded_tip_amount` turns the text the user typed in DASH into exact credits: ASCII digits with one optional `.` or `,` separator, refusing signs, grouping, exponents, zero and fractions finer than one credit. A host shows the parsed amount in its confirmation, not the typed text.
-- **The recipient.** `PlatformWallet::review_shielded_tip(coordinator, source, username, expected_identity)` (`source` is the payer the send will name; `None` for a name the user typed, `Some(&contact_id)` for a tip started from a saved contact, below) resolves the DPNS name and fetches the profile with proof, and returns the recipient (identity id and address), how it compares with the recipient this payer last confirmed for the name (`New`, `Unchanged`, `Changed` with the previous one, to warn about, or `MaybePaid` with the recipient of an earlier tip that may have been paid), and whether an earlier shielded payment to it is unresolved. Recipients are kept in the shielded store per wallet, paying account and the name's normalized label; an identity's own account is keyed as the identity however the source names it. Rows kept by v5.1 (one per wallet and name) are migrated as a baseline every payer of the wallet compares against until its own confirmation replaces it. A tip's recipient is staged in the same write as its transfer's saved record. It is confirmed only once the transfer's own transition is proven executed (the send saw it, a scan reads its own action spending its note, or the transfer is seen on chain); the transfer proven unable to execute (never delivered, its anchor pruned while its notes are unspent, its note spent by another transfer) drops it and leaves the confirmed one. Notes merely seen spent (a scan, a restored snapshot) prove neither: the record goes and the recipient stays undecided. A staged recipient whose record is gone undecided (a shielded Clear, a bind that dropped its account) is reported as `MaybePaid`: nothing is sent again unless the user confirms. A sent tip whose recipient cannot be written is reported as `ShieldedSpendUnconfirmed`, never as a success. A shielded Clear keeps the rows, and removing the wallet drops them.
+- **The recipient.** `PlatformWallet::review_shielded_tip(coordinator, source, username, expected_identity)` (`source` is the payer the send will name; `None` for a name the user typed, `Some(&contact_id)` for a tip started from a saved contact, below) resolves the DPNS name and fetches the profile with proof, and returns the recipient (identity id and address), how it compares with the recipient this payer last confirmed for the name (`New`, `Unchanged`, `Changed` with the previous one, to warn about, or `MaybePaid` with the recipient of an earlier tip that may have been paid), and whether an earlier shielded payment to it is unresolved. Recipients are kept in the shielded store per wallet, paying account and the name's normalized label; an identity's own account is keyed as the identity however the source names it. Rows kept by v5.1 (one per wallet and name) are migrated as a baseline every payer of the wallet compares against until its own confirmation replaces it. A tip's recipient is staged in the same write as its transfer's saved record. It is confirmed only once the transfer's own transition is proven executed (the send saw it, a scan reads its own action spending its note, or the transfer is seen on chain); the transfer proven unable to execute (never delivered, its anchor pruned while its notes are unspent, its note spent by another transfer) drops it and leaves the confirmed one. Notes merely seen spent (a scan, a restored snapshot) prove neither: the record goes and the recipient stays undecided. A staged recipient whose record is gone undecided (its notes seen spent before its own transition was read) is reported as `MaybePaid`: nothing is sent again unless the user confirms. A sent tip whose recipient cannot be written is reported as `ShieldedSpendUnconfirmed`, never as a success. A resync keeps the rows, and removing the wallet drops them.
 - **The send.** `PlatformWallet::send_shielded_tip` takes the reviewed recipient back, resolves the name and the profile again, and refuses the tip when either changed. It never falls back to a transparent address. It takes an admission from `PlatformWallet::admit_shielded_tip`, which never waits and admits one tip per wallet at a time: take it before resolving the seed (a host may prompt for it), so a second request cannot wait behind the first and pay again. `PlatformWalletManager::shielded_tip_sender` gives a `ShieldedTipSender` that sends the tip and requests a shielded sync when the tip may have left the wallet; the C export uses it. `PlatformWallet::send_shielded_tip_with_plan` (and `ShieldedTipSender::send_with_plan`) sends the same tip against the digest of a plan the user confirmed (`shielded_plan_spend`): it spends exactly that plan's notes, or is refused with `ShieldedPlanChanged` (FFI code 77) with nothing sent, after every other check of the tip, and the recipient on file stays as it was.
 - **The paying account.** `ShieldedTipSource::Identity(id)` pays from the identity's own shielded account, at the slot the seed proves the identity holds. The proof is made before the recipient is resolved and again once the transfer has claimed its notes, before anything is built or sent: claiming them can wait for a scan, and a tip whose source no longer stands by then releases its notes and is refused. `ShieldedTipSource::Account(n)` pays from an ordinary account, or from the identity account of a slot that holds no identity (the funds of an identity the wallet no longer holds); the account of a slot that holds an identity is refused there.
 - **Whether it may be sent.** A tip is refused with `ShieldedTipPending` (FFI code 85), before anything is selected or built, while another tip from the wallet is admitted, and while an earlier shielded transfer to the recipient may still execute: one to its current address, or to the address last confirmed or staged for the name by the payer, which the recipient may have replaced since, and while an earlier tip from the payer to the name still has its saved record. Beyond the saved record every shielded spend already has (above), only the recipient staged with a tip's record is kept for this: the address a saved transfer pays is read back from its signed transition with the paying account's outgoing viewing key. So the refusal survives a restart, and ends when a shielded sync sees the transfer executed or proves it can no longer execute (its anchor pruned).
@@ -170,12 +119,12 @@ A tip is an ordinary shielded transfer to the shielded address a DashPay profile
   - It counts shielded transfers paid from the wallet's notes. A shield funded by an identity or by Platform addresses to another wallet's address is not counted.
   - It counts transfers to the recipient's current address, to the address the payer last confirmed for the name and to the addresses staged for the name by the payer and not decided yet. A transfer sent to the raw address a profile published earlier, never confirmed for the name through a tip, is not counted once the profile replaces that address: nothing ties the old address to the name.
   - A tip to an address of the account it is paid from is refused (`InvalidParameter`): its payment could not be told from its change.
-  - A bind that would drop or re-key the account an unresolved note spend was paid from is refused with `ShieldedRecoveryKeysRequired`, as it already was for an unresolved identity-funded shield: dropping the account would drop the record. So is the first bind after a restart that leaves that account out: only its scan resolves the spend. While a damaged spend record is kept without being loaded, a bind that drops or re-keys any account is refused with `ShieldedRecoveryCorrupted`, since the account's purge could delete it. A shielded Clear still purges saved records, and this refusal with them.
-  - A review and an identity's balance are read on the coordinator the wallet is bound on, with no Clear since; another one is refused with `ShieldedNotBound`. A balance read answers `Unverified` before that check when the identity's account is not proved. A review on a wallet removed meanwhile is refused with `WalletNotFound`.
+  - A bind that would drop or re-key the account an unresolved note spend was paid from is refused with `ShieldedRecoveryKeysRequired`, as it already was for an unresolved identity-funded shield: dropping the account would drop the record. So is the first bind after a restart that leaves that account out: only its scan resolves the spend. While a damaged spend record is kept without being loaded, a bind that drops or re-keys any account is refused with `ShieldedRecoveryCorrupted`, since the account's purge could delete it.
+  - A review and an identity's balance are read on the coordinator the wallet is bound on; another one is refused with `ShieldedNotBound`. A balance read answers `Unverified` before that check when the identity's account is not proved. A review on a wallet removed meanwhile is refused with `WalletNotFound`.
 - **What a failure means.** `ShieldedSpendUnconfirmed` (FFI code 18) means the tip may have left the wallet and may still execute: it must not be sent again. A C host reads FFI code 20 (`ErrorTransactionBroadcastUnconfirmed`) the same way: the spend exports keep it for an outcome the SDK reports as unconfirmed. Every other error means that call sent nothing. `ShieldedTipPending` among them says nothing about the earlier payment that caused it, which may be the same tip requested twice and may pay the recipient. The refusal ends when a sync sees that payment executed and also when it proves it unable to execute, so its ending is not a reason to send again: send again only once the earlier payment's shielded activity entry reads failed. A send returns no id for that entry, so when the exact attempt cannot be identified its outcome is unknown and the tip is not sent again.
 - **A tip started from a contact.** A review and a send take an optional expected identity: the id of the saved contact the tip was started from. A name that resolves to another identity is refused with `ShieldedTipRecipientMismatch` (FFI code 86), so a name that moved since the contact was saved is not offered as a first tip to that contact. A host passes nothing when the user typed the name.
-- **What a review's change means.** A recipient is confirmed for the payer only once a tip's own transition to it is proven executed. A tip proven unable to execute leaves the confirmed recipient as it was, and a send whose result says nothing was sent does too, so the next review shows the same change. A tip whose outcome is not known confirms nothing: while its saved transfer is on file, the review reports it through `unresolved` (and the send is refused with `ShieldedTipPending`), with the change read against the confirmed recipient; once that record is gone undecided (a shielded Clear, a bind that dropped its account), the tip may have been paid, and the review reports `MaybePaid` when the name still pays that recipient, or `Changed` with that recipient as `previous` when it pays another one. `New` means no recipient was confirmed for the name from this payer before and no earlier tip to it may have been paid.
-- **An identity's balance.** `PlatformWallet::shielded_identity_balance(coordinator, identity_id)` is `Unverified` until the seed has proved in this session which account is the identity's (`prepare_shielded_identity_address` proves it; a recorded index alone may be a placeholder a host restored) and again after a shielded Clear, which ends the proof; `Unavailable` while the proved account's ledger is neither restored nor scanned (as right after it is bound again); and `Available` with its spendable credits. A host shows these states and does not add up stored notes, which cannot tell an empty account from a missing ledger. The read waits for the shielded store, which a scan can hold for minutes; it does not hold the coordinator's operation admission while it waits, so it never refuses a Clear. `shielded_identity_balance_now` is the same read bounded to `SHIELDED_IDENTITY_BALANCE_WAIT` (100 ms): a read that has not finished by then (the wallet's state or the store was held) is `ShieldedBalanceBusy` (FFI code 87), the only result that means keep the last state and read again. Either read returns it as well while a shielded Clear is admitted and has not finished: the ledger it read may be the one being wiped, and the Clear may still give up with the proof standing. The C export uses the bounded read.
+- **What a review's change means.** A recipient is confirmed for the payer only once a tip's own transition to it is proven executed. A tip proven unable to execute leaves the confirmed recipient as it was, and a send whose result says nothing was sent does too, so the next review shows the same change. A tip whose outcome is not known confirms nothing: while its saved transfer is on file, the review reports it through `unresolved` (and the send is refused with `ShieldedTipPending`), with the change read against the confirmed recipient; once that record is gone undecided (its notes seen spent before its own transition was read), the tip may have been paid, and the review reports `MaybePaid` when the name still pays that recipient, or `Changed` with that recipient as `previous` when it pays another one. `New` means no recipient was confirmed for the name from this payer before and no earlier tip to it may have been paid.
+- **An identity's balance.** `PlatformWallet::shielded_identity_balance(coordinator, identity_id)` is `Unverified` until the seed has proved in this session which account is the identity's (`prepare_shielded_identity_address` proves it; a recorded index alone may be a placeholder a host restored); `Unavailable` while the proved account's ledger is neither restored nor scanned (as right after it is bound again); and `Available` with its spendable credits. A host shows these states and does not add up stored notes, which cannot tell an empty account from a missing ledger. The read waits for the shielded store, which a scan can hold for minutes; `shielded_identity_balance_now` is the same read bounded to `SHIELDED_IDENTITY_BALANCE_WAIT` (100 ms): a read that has not finished by then (the wallet's state or the store was held) is `ShieldedBalanceBusy` (FFI code 87), the only result that means keep the last state and read again. The C export uses the bounded read.
 
 ### Public contact requests whose broadcast may have been delivered
 

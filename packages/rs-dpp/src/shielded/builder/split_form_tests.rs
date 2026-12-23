@@ -14,8 +14,9 @@ use crate::serialization::PlatformSerializable;
 use crate::serialization::Signable;
 use crate::shielded::{
     compute_minimum_shielded_fee, compute_private_document_create_from_shielded_pool_fee,
-    compute_shielded_identity_top_up_fee, compute_shielded_unshield_fee,
-    compute_shielded_withdrawal_fee, compute_token_purchase_from_shielded_pool_fee,
+    compute_private_document_create_targets_fee, compute_shielded_identity_top_up_fee,
+    compute_shielded_unshield_fee, compute_shielded_withdrawal_fee,
+    compute_token_purchase_from_shielded_pool_fee,
     compute_token_shielded_transfer_with_shielded_fee_fee,
     compute_token_unshield_with_shielded_fee_fee, max_shielded_actions_per_transition,
     shielded_transition_archive_fee,
@@ -27,6 +28,8 @@ use crate::shielded::{
     TOKEN_SHIELDED_TRANSFER_WITH_SHIELDED_FEE_TYPE,
 };
 use crate::state_transition::identity_top_up_from_shielded_pool_transition::IdentityTopUpFromShieldedPoolTransition;
+use crate::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0;
+use crate::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentEntriesTarget;
 use crate::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 use crate::state_transition::shielded_transfer_transition::v0::ShieldedTransferTransitionV0;
 use crate::state_transition::shielded_transfer_transition::ShieldedTransferTransition;
@@ -573,7 +576,46 @@ fn build_all(version: &PlatformVersion, count: usize) -> Vec<Built> {
         raw,
         fee,
     });
+
+    // Two stores under one bundle, of two contracts and two entry sizes
+    let (note, anchor) = input_notes(note_value, count);
+    let (raw, fee) = build_split_private_document_create_from_shielded_pool_transition_for_targets(
+        note,
+        two_targets(),
+        &address,
+        &fvk,
+        &ask,
+        anchor,
+        &TestProver,
+        version,
+    )
+    .expect("private document create for two targets");
+    built.push(Built {
+        label: "PrivateDocumentCreateFromShieldedPool V1, two targets",
+        kind: 29,
+        raw,
+        fee,
+    });
     built
+}
+
+/// A key exchange and the first contact request under it: two targets of two contracts whose
+/// entries differ in size.
+fn two_targets() -> Vec<PrivateDocumentEntriesTarget> {
+    vec![
+        PrivateDocumentEntriesTarget {
+            data_contract_id: Identifier::from(CONTRACT_ID),
+            document_type_name: "keyExchange".to_string(),
+            bucket: 201,
+            entries: vec![BinaryData::new(vec![6u8; 1371])],
+        },
+        PrivateDocumentEntriesTarget {
+            data_contract_id: Identifier::from([0x5A; 32]),
+            document_type_name: "privateContactRequestV2".to_string(),
+            bucket: 77,
+            entries: vec![BinaryData::new(vec![7u8; 784])],
+        },
+    ]
 }
 
 /// Every split-form transition, built once and shared by the tests of this module.
@@ -710,6 +752,7 @@ fn should_build_every_bundle_only_kind_in_the_split_form_and_verify_over_the_spl
             "TokenPurchaseFromShieldedPool",
             "PrivateDocumentCreateFromShieldedPool V0",
             "PrivateDocumentCreateFromShieldedPool V1",
+            "PrivateDocumentCreateFromShieldedPool V1, two targets",
         ]
     );
 }
@@ -719,6 +762,37 @@ fn should_carry_the_fee_and_value_balance_each_kind_states() {
     for built in built() {
         assert_amounts(built);
     }
+}
+
+/// The split form of a transition appending to two stores carries both targets, each with
+/// its own entries of its own size, through the transaction and its witness and back, and pays
+/// one bundle and the two entries, with the archive charge of its bytes.
+#[test]
+fn should_carry_every_target_through_the_split_form() {
+    let two = built()
+        .iter()
+        .find(|built| built.label == "PrivateDocumentCreateFromShieldedPool V1, two targets")
+        .expect("the two target build");
+    let decoded = decode(&two.raw);
+    let StateTransition::PrivateDocumentCreateFromShieldedPool(
+        PrivateDocumentCreateFromShieldedPoolTransition::V1(v1),
+    ) = &decoded.transition
+    else {
+        panic!("expected a private document create of version 1");
+    };
+    assert_eq!(v1.targets, two_targets());
+    assert_eq!(v1.value_balance, two.fee);
+    let flat = compute_private_document_create_targets_fee(
+        v1.actions.len(),
+        &[(1, 1371), (1, 784)],
+        platform_version(),
+    )
+    .expect("flat fee");
+    assert!(
+        two.fee > flat,
+        "{} is the flat fee {flat} and the archive charge",
+        two.fee
+    );
 }
 
 fn assert_amounts(built: &Built) {
@@ -811,12 +885,39 @@ fn should_price_the_largest_split_shielded_bundles() {
                 pv,
             ),
             28 => compute_token_purchase_from_shielded_pool_fee(2, n, pv),
-            29 => compute_private_document_create_from_shielded_pool_fee(n, 2, 585, pv),
+            // One bundle and each store's entries at their own size: two entries of 585 bytes
+            // for the builds of one store, which is what version 0's formula gives them
+            29 => {
+                let sizes = private_document_fee_inputs(&built.raw);
+                if sizes == [(2, 585)] {
+                    assert_eq!(
+                        compute_private_document_create_targets_fee(n, &sizes, pv).unwrap(),
+                        compute_private_document_create_from_shielded_pool_fee(n, 2, 585, pv)
+                            .unwrap(),
+                        "{}",
+                        built.label
+                    );
+                }
+                compute_private_document_create_targets_fee(n, &sizes, pv)
+            }
             _ => panic!(),
         }
         .unwrap();
         assert_eq!(built.fee, flat + archive, "{}", built.label);
     }
+}
+
+/// For each store a private document create appends to, how many entries and of what size.
+fn private_document_fee_inputs(raw: &RawStateTransition) -> Vec<(usize, u32)> {
+    let StateTransition::PrivateDocumentCreateFromShieldedPool(transition) = decode(raw).transition
+    else {
+        panic!("expected a private document create");
+    };
+    transition
+        .targets()
+        .iter()
+        .map(|target| (target.entries.len(), target.entries[0].len() as u32))
+        .collect()
 }
 
 pub(super) fn assert_archive_lengths(raw: &RawStateTransition, pv: &PlatformVersion) -> Credits {

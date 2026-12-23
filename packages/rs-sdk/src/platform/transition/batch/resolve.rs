@@ -59,18 +59,20 @@ pub struct TokenGroupRequest {
 }
 
 impl TokenGroupRequest {
-    fn status(self) -> GroupStateTransitionInfoStatus {
-        if self.proposer {
+    fn status(self) -> Result<GroupStateTransitionInfoStatus, &'static str> {
+        Ok(if self.proposer {
             GroupStateTransitionInfoStatus::GroupStateTransitionInfoProposer(self.position)
         } else {
             GroupStateTransitionInfoStatus::GroupStateTransitionInfoOtherSigner(
                 GroupStateTransitionInfo {
                     group_contract_position: self.position,
-                    action_id: self.action_id.unwrap_or_default(),
+                    action_id: self
+                        .action_id
+                        .ok_or("a group confirmation names the action it signs")?,
                     action_is_proposer: false,
                 },
             )
-        }
+        })
     }
 }
 
@@ -198,6 +200,21 @@ pub enum BatchItemRequest {
 }
 
 impl BatchItemRequest {
+    /// Resolve the group role before fetching contracts. A co-signer must name the proposal.
+    pub fn group_status(&self) -> Result<Option<GroupStateTransitionInfoStatus>, &'static str> {
+        let group = match self {
+            Self::TokenMint { group, .. }
+            | Self::TokenBurn { group, .. }
+            | Self::TokenFreeze { group, .. }
+            | Self::TokenUnfreeze { group, .. }
+            | Self::TokenDestroyFrozenFunds { group, .. }
+            | Self::TokenEmergencyAction { group, .. }
+            | Self::TokenSetPrice { group, .. } => *group,
+            _ => None,
+        };
+        group.map(TokenGroupRequest::status).transpose()
+    }
+
     fn contract_id(&self) -> Identifier {
         match self {
             Self::DocumentCreate { contract_id, .. }
@@ -243,34 +260,40 @@ impl BatchItemRequest {
 fn token_base(
     contract_id: Identifier,
     position: TokenContractPosition,
-    group: Option<TokenGroupRequest>,
+    group: Option<GroupStateTransitionInfoStatus>,
 ) -> TokenBaseTransition {
     TokenBaseTransitionV0 {
         identity_contract_nonce: 0,
         token_contract_position: position,
         data_contract_id: contract_id,
         token_id: calculate_token_id(contract_id.as_bytes(), position).into(),
-        using_group_info: group.map(|group| group.status().into()),
+        using_group_info: group.map(Into::into),
     }
     .into()
 }
 
 /// A note on a group co-sign is the proposer's alone: the token builders leave it off, and
 /// so does a batch.
-fn note(public_note: Option<String>, group: Option<TokenGroupRequest>) -> Option<String> {
-    public_note_for_signer(public_note, group.map(TokenGroupRequest::status).as_ref())
+fn note(
+    public_note: Option<String>,
+    group: Option<GroupStateTransitionInfoStatus>,
+) -> Option<String> {
+    public_note_for_signer(public_note, group.as_ref())
 }
 
 /// The token transition a token item describes, or `None` for a document item.
-pub(super) fn token_transition(item: BatchItemRequest) -> Option<TokenTransition> {
-    Some(match item {
+pub(super) fn token_transition(item: BatchItemRequest) -> Result<Option<TokenTransition>, Error> {
+    let group = item
+        .group_status()
+        .map_err(|message| Error::InvalidRequest(message.into()))?;
+    Ok(Some(match item {
         BatchItemRequest::TokenMint {
             contract_id,
             token_position,
             amount,
             recipient_id,
             public_note,
-            group,
+            ..
         } => TokenTransition::Mint(
             TokenMintTransitionV0 {
                 base: token_base(contract_id, token_position, group),
@@ -285,7 +308,7 @@ pub(super) fn token_transition(item: BatchItemRequest) -> Option<TokenTransition
             token_position,
             amount,
             public_note,
-            group,
+            ..
         } => TokenTransition::Burn(
             TokenBurnTransitionV0 {
                 base: token_base(contract_id, token_position, group),
@@ -316,7 +339,7 @@ pub(super) fn token_transition(item: BatchItemRequest) -> Option<TokenTransition
             token_position,
             identity_id,
             public_note,
-            group,
+            ..
         } => TokenTransition::Freeze(
             TokenFreezeTransitionV0 {
                 base: token_base(contract_id, token_position, group),
@@ -330,7 +353,7 @@ pub(super) fn token_transition(item: BatchItemRequest) -> Option<TokenTransition
             token_position,
             identity_id,
             public_note,
-            group,
+            ..
         } => TokenTransition::Unfreeze(
             TokenUnfreezeTransitionV0 {
                 base: token_base(contract_id, token_position, group),
@@ -344,7 +367,7 @@ pub(super) fn token_transition(item: BatchItemRequest) -> Option<TokenTransition
             token_position,
             identity_id,
             public_note,
-            group,
+            ..
         } => TokenTransition::DestroyFrozenFunds(
             TokenDestroyFrozenFundsTransitionV0 {
                 base: token_base(contract_id, token_position, group),
@@ -371,7 +394,7 @@ pub(super) fn token_transition(item: BatchItemRequest) -> Option<TokenTransition
             token_position,
             action,
             public_note,
-            group,
+            ..
         } => TokenTransition::EmergencyAction(
             TokenEmergencyActionTransitionV0 {
                 base: token_base(contract_id, token_position, group),
@@ -385,7 +408,7 @@ pub(super) fn token_transition(item: BatchItemRequest) -> Option<TokenTransition
             token_position,
             pricing,
             public_note,
-            group,
+            ..
         } => TokenTransition::SetPriceForDirectPurchase(
             TokenSetPriceForDirectPurchaseTransitionV0 {
                 base: token_base(contract_id, token_position, group),
@@ -412,8 +435,8 @@ pub(super) fn token_transition(item: BatchItemRequest) -> Option<TokenTransition
         | BatchItemRequest::DocumentDelete { .. }
         | BatchItemRequest::DocumentTransfer { .. }
         | BatchItemRequest::DocumentUpdatePrice { .. }
-        | BatchItemRequest::DocumentPurchase { .. } => return None,
-    })
+        | BatchItemRequest::DocumentPurchase { .. } => return Ok(None),
+    }))
 }
 
 fn random_entropy() -> Result<[u8; 32], Error> {
@@ -471,6 +494,11 @@ impl ResolvedBatch {
                 item_index: None,
                 receipt: None,
             })));
+        }
+        for (index, request) in requests.iter().enumerate() {
+            request.group_status().map_err(|message| {
+                Error::InvalidRequest(format!("batch item {index}: {message}"))
+            })?;
         }
         let contract_ids: BTreeSet<Identifier> = requests
             .iter()
@@ -654,7 +682,7 @@ impl ResolvedBatch {
                         Default::default(),
                     )
                 }
-                token => ResolvedItem::Token(token_transition(token).ok_or_else(|| {
+                token => ResolvedItem::Token(token_transition(token)?.ok_or_else(|| {
                     Error::Generic(format!("batch item {index} is not a token item"))
                 })?),
             });

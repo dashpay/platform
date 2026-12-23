@@ -260,7 +260,8 @@ internal object TransactionsNative {
         voterProTxHash: ByteArray,
         votingPrivateKey: ByteArray,
         networkOrd: Int,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * Cast a masternode contested-resource vote signed by [signerHandle] and
@@ -290,5 +291,6 @@ internal object TransactionsNative {
         voterProTxHash: ByteArray,
         votingAddress: ByteArray,
         signerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 }

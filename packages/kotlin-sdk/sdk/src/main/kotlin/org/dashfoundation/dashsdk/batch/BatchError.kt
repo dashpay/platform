@@ -1,8 +1,11 @@
 package org.dashfoundation.dashsdk.batch
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
+import org.dashfoundation.dashsdk.persistence.hexToByteArray
 
 /**
  * Signed attempts in signing order. An unresolved batch may still execute.
@@ -18,9 +21,24 @@ data class BatchIntent(
     val heldNonces: List<NonceRange>? = null,
     val consumedNonces: List<ConsumedNonce>? = null,
     val notesSpentElsewhere: List<String>? = null,
+    val firstContract: String? = null,
 ) {
+    /** Unknown states are not proof of settlement. */
+    val mayStillExecute: Boolean get() = state is State.Unresolved || state is State.Other
+
     @Serializable
-    data class Attempt(val id: String, val form: String)
+    data class Attempt @JvmOverloads constructor(
+        val id: String,
+        val form: String,
+        @SerialName("transaction") private val transactionHex: String? = null,
+        @SerialName("witness") private val witnessHex: String? = null,
+    ) {
+        /** Older records may have only id and form. */
+        val transaction: ByteArray? get() = transactionHex?.hexToByteArray()
+        val witness: ByteArray? get() = witnessHex?.hexToByteArray()
+
+        override fun toString(): String = "Attempt(id=$id, form=$form)"
+    }
 
     @Serializable
     data class NonceRange(val contractId: String, val first: ULong, val last: ULong)
@@ -52,6 +70,11 @@ data class BatchRefusal(
 }
 
 sealed class BatchError(open val intent: BatchIntent?) {
+    /** An incomplete report cannot establish that signing never happened. */
+    data class UnreadableOutcome(val message: String) : BatchError(null)
+
+    val mayStillExecute: Boolean get() = this is UnreadableOutcome || intent?.mayStillExecute == true
+
     data class InsufficientBalance(
         val required: ULong,
         val found: ULong,
@@ -88,4 +111,7 @@ class BatchException internal constructor(
     val error: BatchError,
     val underlying: DashSdkError,
     val errorJson: String?,
-) : Exception(underlying.message, underlying)
+) : Exception(underlying.message, underlying) {
+    val mayStillExecute: Boolean
+        get() = error.mayStillExecute || underlying.delivery == PaymentDelivery.MAYBE_SENT
+}

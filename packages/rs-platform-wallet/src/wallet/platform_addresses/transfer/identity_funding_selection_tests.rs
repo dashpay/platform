@@ -31,6 +31,8 @@ fn new_identitys_keys() -> Vec<IdentityPublicKey> {
     .collect()
 }
 
+/// Nine ML-DSA-65 inputs make a registration of the six keys larger than a state transition
+/// may be; eight still fit, since the key that signs exchanges is a 49 byte P-384 key.
 #[test]
 fn should_take_a_p2pkh_input_for_a_post_quantum_one_when_the_registration_would_not_fit() {
     let latest = LATEST_PLATFORM_VERSION;
@@ -38,7 +40,7 @@ fn should_take_a_p2pkh_input_for_a_post_quantum_one_when_the_registration_would_
     let fee_for_inputs =
         identity_funding_fee_for_inputs(&keys, false, 0, latest.protocol_version).unwrap();
     let create_size = identity_create_size_for_inputs(&keys, None, 0);
-    let ml_dsa: Vec<PlatformAddress> = (1..=8).map(p2pqkh).collect();
+    let ml_dsa: Vec<PlatformAddress> = (1..=9).map(p2pqkh).collect();
     let key_types: BTreeMap<PlatformAddress, KeyType> = ml_dsa
         .iter()
         .map(|address| (*address, KeyType::ML_DSA_65))
@@ -48,7 +50,7 @@ fn should_take_a_p2pkh_input_for_a_post_quantum_one_when_the_registration_would_
         .map(|address| (*address, 1_000_000_000))
         .collect();
     candidates.push((p2pkh(1), 990_000_000));
-    let amount = 7_250_000_000;
+    let amount = 8_250_000_000;
     let limit = latest.system_limits.max_state_transition_size as usize;
 
     let preferred = select_identity_funding_inputs(
@@ -58,7 +60,7 @@ fn should_take_a_p2pkh_input_for_a_post_quantum_one_when_the_registration_would_
         latest,
     )
     .unwrap();
-    assert_eq!(preferred.len(), 8);
+    assert_eq!(preferred.len(), 9);
     assert!(preferred.keys().all(PlatformAddress::is_p2pqkh));
     let too_large = create_size(&preferred, &key_types).unwrap();
     assert!(too_large > limit, "{too_large}");

@@ -4,7 +4,10 @@ use crate::test_support::fixtures;
 use crate::wallet::shielded::{
     viewing_key_bind_tests::CapturingPersistence, ShieldedNote, ShieldedStore, SubwalletId,
 };
-use crate::{events::EventHandler, test_support::prelude::*};
+use crate::{
+    events::EventHandler,
+    test_support::{payment_admitted, prelude::*, removal_waits},
+};
 use crate::{ContactInfoOpened, ContactInfoSealed};
 use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
 use grovedb_commitment_tree::ProvingKey;
@@ -103,26 +106,6 @@ async fn pay_from_pool(
     }
 }
 
-async fn admitted(coordinator: &NetworkShieldedCoordinator, what: impl std::fmt::Debug) {
-    let deadline = tokio::time::Instant::now() + REACHED;
-    while !coordinator.has_admitted_operation() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "{what:?}: never admitted"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-}
-
-async fn removal_waits(wallet: &PlatformWallet) -> bool {
-    tokio::time::timeout(
-        Duration::from_millis(100),
-        wallet.generation().teardown_guard(),
-    )
-    .await
-    .is_err()
-}
-
 async fn pay(
     wallet: &PlatformWallet,
     coordinator: &Arc<NetworkShieldedCoordinator>,
@@ -162,7 +145,6 @@ async fn should_refuse_a_private_payment_from_a_wallet_no_longer_current() {
     );
     let current = pay(&recreated, &coordinator).await;
     assert_matches!(current, Err(PlatformWalletError::ShieldedNotBound));
-    assert!(!coordinator.has_admitted_operation());
 }
 
 #[tokio::test]
@@ -233,7 +215,8 @@ async fn should_free_the_deferred_restore_queue_when_its_task_is_dropped() {
     let coordinator = coordinator_on(dir.path(), wallet.core().sdk.network);
     let queued = || {
         wallet
-            .private_payment_restores
+            .shielded()
+            .restores
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .queued
@@ -291,7 +274,8 @@ async fn should_coalesce_deferred_restorations_and_keep_a_restored_wallet_availa
     let coordinator = coordinator_on(dir.path(), wallet.core().sdk.network);
     let queued = || {
         wallet
-            .private_payment_restores
+            .shielded()
+            .restores
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .queued
@@ -365,7 +349,6 @@ async fn should_refuse_a_shielded_token_purchase_from_a_wallet_no_longer_current
     );
     let current = buy_token(&recreated, &coordinator).await;
     assert_matches!(current, Err(PlatformWalletError::ShieldedNotBound));
-    assert!(!coordinator.has_admitted_operation());
 }
 
 #[tokio::test]
@@ -374,7 +357,7 @@ async fn should_hold_a_wallets_removal_until_its_shielded_token_purchase_returns
     let (manager, wallet, coordinator) = manager_with_bound_wallet(dir.path()).await;
     let wallet_id = wallet.wallet_id();
 
-    let keys = wallet.shielded_keys.write().await;
+    let keys = wallet.shielded().keys.write().await;
     let purchase = {
         let wallet = Arc::clone(&wallet);
         let coordinator = Arc::clone(&coordinator);
@@ -404,42 +387,30 @@ async fn should_hold_a_wallets_removal_until_its_shielded_token_purchase_returns
     assert!(!wallet.core().is_current_generation().await);
 }
 
-async fn holds_removal_and_refuses_a_clear_until_it_returns(payment: PoolPayment) {
+async fn holds_removal_until_it_returns(payment: PoolPayment) {
     let dir = tempfile::tempdir().unwrap();
     let (_manager, wallet, coordinator) = manager_with_bound_wallet(dir.path()).await;
 
     let (store, keys) = match payment {
         PoolPayment::PrivateContactRequest => (Some(coordinator.store().write().await), None),
-        PoolPayment::TokenPurchase => (None, Some(wallet.shielded_keys.write().await)),
+        PoolPayment::TokenPurchase => (None, Some(wallet.shielded().keys.write().await)),
     };
     let running = {
         let wallet = Arc::clone(&wallet);
         let coordinator = Arc::clone(&coordinator);
         tokio::spawn(async move { pay_from_pool(payment, &wallet, &coordinator).await })
     };
-    admitted(&coordinator, payment).await;
-    assert!(
-        removal_waits(&wallet).await,
-        "{payment:?}: a removal waits for the payment in flight"
-    );
-    let refused = tokio::time::timeout(REACHED, coordinator.clear())
-        .await
-        .expect("a Clear does not wait for the payment");
-    assert_matches!(
-        refused,
-        Err(PlatformWalletError::ShieldedOperationInProgress),
-        "{payment:?}: {refused:?}"
-    );
+    payment_admitted(&wallet, payment).await;
     assert!(!running.is_finished(), "{payment:?}: held after admission");
     assert!(
-        wallet.shielded_config_lock.try_lock().is_ok(),
+        wallet.shielded().config.try_lock().is_ok(),
         "{payment:?}: the configuration lock is free while the payment runs"
     );
 
     drop((store, keys));
     let returned = tokio::time::timeout(REACHED, running)
         .await
-        .expect("the refused Clear does not hold the payment up")
+        .expect("the payment returns")
         .unwrap();
     assert!(
         !matches!(
@@ -447,35 +418,26 @@ async fn holds_removal_and_refuses_a_clear_until_it_returns(payment: PoolPayment
             Err(PlatformWalletError::WalletRemovedBeforeSend(_)
                 | PlatformWalletError::ShieldedNotBound)
         ),
-        "{payment:?}: the wallet was current and bound when it was checked, and the \
-         refused Clear changed nothing: {returned:?}"
-    );
-    assert!(
-        !coordinator.has_admitted_operation(),
-        "{payment:?}: the admission is released with the payment"
+        "{payment:?}: the wallet was current and bound when it was checked: {returned:?}"
     );
     assert!(
         !removal_waits(&wallet).await,
         "{payment:?}: the removal goes on once the payment returned"
     );
-    coordinator
-        .clear()
-        .await
-        .expect("a Clear goes through once the payment has returned");
 }
 
 #[tokio::test]
-async fn should_hold_removal_and_refuse_a_clear_until_a_private_contact_request_payment_returns() {
-    holds_removal_and_refuses_a_clear_until_it_returns(PoolPayment::PrivateContactRequest).await;
+async fn should_hold_removal_until_a_private_contact_request_payment_returns() {
+    holds_removal_until_it_returns(PoolPayment::PrivateContactRequest).await;
 }
 
 #[tokio::test]
-async fn should_hold_removal_and_refuse_a_clear_until_a_token_purchase_from_the_pool_returns() {
-    holds_removal_and_refuses_a_clear_until_it_returns(PoolPayment::TokenPurchase).await;
+async fn should_hold_removal_until_a_token_purchase_from_the_pool_returns() {
+    holds_removal_until_it_returns(PoolPayment::TokenPurchase).await;
 }
 
 #[tokio::test]
-async fn should_refuse_a_clear_while_a_private_contact_request_payment_holds_a_reserved_note() {
+async fn should_hold_removal_while_a_private_contact_request_payment_holds_a_reserved_note() {
     let dir = tempfile::tempdir().unwrap();
     let (_manager, wallet, coordinator) = manager_with_bound_wallet(dir.path()).await;
     let id = SubwalletId::new(wallet.wallet_id(), 0);
@@ -503,14 +465,6 @@ async fn should_refuse_a_clear_while_a_private_contact_request_payment_holds_a_r
         held = tokio::time::timeout(REACHED, next).await.unwrap();
     }
 
-    assert!(coordinator.has_admitted_operation());
-    let refused = tokio::time::timeout(REACHED, coordinator.clear())
-        .await
-        .unwrap();
-    assert_matches!(
-        refused,
-        Err(PlatformWalletError::ShieldedOperationInProgress)
-    );
     assert!(removal_waits(&wallet).await);
     assert!(held.get_unspent_notes(id).unwrap().is_empty());
 
@@ -529,85 +483,17 @@ async fn should_refuse_a_clear_while_a_private_contact_request_payment_holds_a_r
             .collect::<Vec<_>>(),
         vec![note.nullifier]
     );
-    assert!(!coordinator.has_admitted_operation());
-    coordinator.clear().await.unwrap();
 }
 
-async fn is_refused_after_a_clear_until_the_wallet_is_bound_again(payment: PoolPayment) {
-    let dir = tempfile::tempdir().unwrap();
-    let (_manager, wallet, coordinator) = manager_with_bound_wallet(dir.path()).await;
-
-    coordinator.clear().await.unwrap();
-    assert!(wallet.is_shielded_bound().await);
-    let refused = pay_from_pool(payment, &wallet, &coordinator).await;
-    assert_matches!(
-        refused,
-        Err(PlatformWalletError::ShieldedNotBound),
-        "{payment:?}: {refused:?}"
-    );
-    assert!(
-        !coordinator.has_admitted_operation(),
-        "{payment:?}: a refused payment holds no admission"
-    );
-
-    wallet
-        .bind_shielded(&SEED, &[0], &coordinator)
-        .await
-        .unwrap();
-    let admitted = pay_from_pool(payment, &wallet, &coordinator).await;
-    assert!(
-        !matches!(
-            admitted,
-            Err(PlatformWalletError::ShieldedNotBound
-                | PlatformWalletError::WalletRemovedBeforeSend(_))
-        ),
-        "{payment:?}: a wallet bound again is admitted: {admitted:?}"
-    );
-}
-
-#[tokio::test]
-async fn should_refuse_a_private_contact_request_payment_after_a_clear_until_bound_again() {
-    is_refused_after_a_clear_until_the_wallet_is_bound_again(PoolPayment::PrivateContactRequest)
-        .await;
-}
-
-#[tokio::test]
-async fn should_refuse_a_token_purchase_from_the_pool_after_a_clear_until_bound_again() {
-    is_refused_after_a_clear_until_the_wallet_is_bound_again(PoolPayment::TokenPurchase).await;
-}
-
-/// A payment from the pool does not wait for a bind of its wallet, nor
-/// for what that bind waits for. An asset-lock funding holds
-/// `shield_guard` across a ChainLock wait with no deadline, and a bind
-/// that arrives then waits for the guard with the gate, the admission and
-/// the configuration lock in hand. A payment from notes the wallet
-/// already has returns all the same, with the guard still held: it takes
-/// neither the configuration lock nor the guard.
-///
-/// A removal polled then queues on the gate behind the waiting bind, and
-/// both return once the funding's guard is released: the payment took the
-/// gate once and gave it back.
 async fn does_not_wait_for_a_bind_queued_behind_a_funding(payment: PoolPayment) {
-    let dir = tempfile::tempdir().expect("temporary shielded store");
+    let dir = tempfile::tempdir().unwrap();
     let (manager, wallet, coordinator) = manager_with_bound_wallet(dir.path()).await;
     let wallet_id = wallet.wallet_id();
 
-    // As an asset-lock funding waiting for its ChainLock.
-    let funding = wallet.shield_guard.lock().await;
-    let bind = {
-        let wallet = Arc::clone(&wallet);
-        let coordinator = Arc::clone(&coordinator);
-        tokio::spawn(async move { wallet.bind_shielded(&SEED, &[0], &coordinator).await })
-    };
-    // The bind has the configuration lock, and waits for the guard.
-    let deadline = tokio::time::Instant::now() + REACHED;
-    while wallet.shielded_config_lock.try_lock().is_ok() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "{payment:?}: the bind never took the configuration lock"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    let funding = wallet.shielded().funding.lock().await;
+    let mut bind = Box::pin(wallet.bind_shielded(&SEED, &[0], &coordinator));
+    assert!(futures::poll!(bind.as_mut()).is_pending());
+    assert!(wallet.shielded().config.try_lock().is_ok());
 
     let returned = tokio::time::timeout(REACHED, pay_from_pool(payment, &wallet, &coordinator))
         .await
@@ -620,33 +506,17 @@ async fn does_not_wait_for_a_bind_queued_behind_a_funding(payment: PoolPayment) 
         ),
         "{payment:?}: the wallet was current and bound: {returned:?}"
     );
-    assert!(!bind.is_finished(), "{payment:?}: the bind still waits");
-    assert!(
-        wallet.shielded_config_lock.try_lock().is_err(),
-        "{payment:?}: and still holds the configuration lock"
-    );
-
-    // Polled to its wait: on the gate, which the bind holds.
-    let mut removal = Box::pin(manager.remove_wallet(&wallet_id));
-    assert!(
-        futures::poll!(&mut removal).is_pending(),
-        "{payment:?}: the removal waits for the bind"
-    );
+    assert!(futures::poll!(bind.as_mut()).is_pending());
+    tokio::time::timeout(REACHED, manager.remove_wallet(&wallet_id))
+        .await
+        .expect("a queued bind holds no lifecycle guard")
+        .unwrap();
     drop(funding);
-    tokio::time::timeout(REACHED, bind)
-        .await
-        .expect("the bind returns")
-        .expect("bind task")
-        .expect("the wallet was current when the bind was admitted");
-    tokio::time::timeout(REACHED, removal)
-        .await
-        .expect("the removal returns")
-        .expect("the removal completes");
+    assert_matches!(bind.await, Err(PlatformWalletError::WalletNotFound(_)));
     assert!(
         !coordinator.registered_wallets().await.contains(&wallet_id),
         "{payment:?}: the removal unregistered the wallet"
     );
-    assert!(!coordinator.has_admitted_operation());
 }
 
 #[tokio::test]
@@ -856,7 +726,6 @@ async fn should_not_take_an_unknown_balance_for_an_unfunded_account() {
         "{refused:?}"
     );
     assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
-    assert!(!coordinator.has_admitted_operation());
 }
 
 /// A funded note in account 0 of `wallet`.
@@ -906,7 +775,6 @@ async fn should_refuse_a_funded_key_exchange_the_wallet_cannot_write_before_any_
     );
     assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
     assert!(!refused.is_retryable());
-    assert!(!coordinator.has_admitted_operation());
 }
 
 /// A wallet not bound to the coordinator is refused as not bound.

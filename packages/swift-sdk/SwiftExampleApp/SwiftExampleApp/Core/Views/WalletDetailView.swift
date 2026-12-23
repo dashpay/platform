@@ -100,6 +100,15 @@ struct WalletDetailView: View {
         return seen.count
     }
 
+    /// How many of the wallet's pending operations Rust lists as open;
+    /// `nil` when they could not be listed, which is not the same as none.
+    @State private var openPendingOperations: Int? = 0
+
+    private func readOpenPendingOperations() {
+        openPendingOperations = (try? walletManager.pendingOperations(walletId: wallet.walletId))?
+            .filter(\.isOpen).count
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             // Network indicator
@@ -266,6 +275,42 @@ struct WalletDetailView: View {
                 .padding(.horizontal)
                 .padding(.top, 8)
                 .accessibilityIdentifier("walletDetail.shieldedTokensLink")
+
+                // Pending Operations row: the operations Rust sent with an
+                // outcome it did not see, read from Rust (not SwiftData).
+                // The count is of the open ones.
+                NavigationLink(value: PendingOperationsRoute(walletId: wallet.walletId)) {
+                    HStack {
+                        Label("Pending Operations", systemImage: "clock.arrow.circlepath")
+                            .font(.subheadline)
+                        Spacer()
+                        if openPendingOperations != 0 {
+                            Text(openPendingOperations.map(String.init) ?? "?")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color(UIColor.secondarySystemBackground))
+                                .cornerRadius(8)
+                                .accessibilityIdentifier("walletDetail.pendingOperations.count")
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(.horizontal)
+                    .padding(.vertical, 12)
+                    .background(Color(UIColor.secondarySystemBackground))
+                    .cornerRadius(10)
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal)
+                .padding(.top, 8)
+                .accessibilityIdentifier("walletDetail.pendingOperations.link")
+                .onAppear { readOpenPendingOperations() }
+                .onChange(of: walletManager.lastResolvedPendingOperation) { _, _ in
+                    readOpenPendingOperations()
+                }
             }
 
             Divider()
@@ -391,6 +436,30 @@ struct WalletInfoView: View {
     @State private var errorMessage: String?
     @State private var showError = false
     @State private var showDeleteConfirmation = false
+    /// How many of the wallet's pending operations Rust listed as open when
+    /// the user asked to delete it; the confirmation says what deleting
+    /// means for them. `nil` when they could not be listed.
+    @State private var openPendingOperationsAtDelete: Int? = 0
+
+    /// The Delete Wallet confirmation. With open pending operations it also
+    /// says that deleting only removes their records.
+    static func deleteWalletMessage(openPendingOperations: Int?) -> String {
+        let base = "Are you sure you want to delete this wallet? This action cannot be undone and you will lose access to all funds unless you have backed up your recovery phrase."
+        if openPendingOperations == 0 { return base }
+        let subject: String
+        switch openPendingOperations {
+        case nil:
+            // Not listed is not none: the warning stays.
+            subject = "This wallet's pending operations could not be read. Any whose outcome is not known"
+        case 1:
+            subject = "This wallet has 1 pending operation whose outcome is not known. It"
+        case let count?:
+            subject = "This wallet has \(count) pending operations whose outcome is not known. They"
+        }
+        return base + "\n\n" + subject + " may already have executed or may still execute. "
+            + "Deleting the wallet does not cancel anything: it only removes the records, and the "
+            + "wallet stops looking for the outcome."
+    }
     @State private var isDeleting = false
     @State private var mainnetAccountCount: Int? = nil
     @State private var testnetAccountCount: Int? = nil
@@ -642,6 +711,9 @@ struct WalletInfoView: View {
                 // Delete Wallet Section
                 Section {
                     Button(action: {
+                        openPendingOperationsAtDelete =
+                            (try? walletManager.pendingOperations(walletId: wallet.walletId))?
+                            .filter(\.isOpen).count
                         showDeleteConfirmation = true
                     }) {
                         HStack {
@@ -691,7 +763,7 @@ struct WalletInfoView: View {
                     }
                 }
             } message: {
-                Text("Are you sure you want to delete this wallet? This action cannot be undone and you will lose access to all funds unless you have backed up your recovery phrase.")
+                Text(Self.deleteWalletMessage(openPendingOperations: openPendingOperationsAtDelete))
             }
             .sheet(
                 isPresented: Binding(
@@ -1101,12 +1173,11 @@ struct BalanceCardView: View {
         self.onPostQuantumAddresses = onPostQuantumAddresses
         self.onFundShielded = onFundShielded
         let walletId = wallet.walletId
-        let walletNetworkRaw = network.rawValue
         _addressBalances = Query(
             filter: #Predicate<PersistentPlatformAddress> { $0.walletId == walletId }
         )
         _syncStates = Query(
-            filter: #Predicate<PersistentPlatformAddressesSyncState> { $0.networkRaw == walletNetworkRaw }
+            filter: #Predicate<PersistentPlatformAddressesSyncState> { $0.walletId == walletId }
         )
         _shieldedNotes = Query(
             filter: PersistentShieldedNote.unspentPredicate(walletId: walletId)
@@ -1144,9 +1215,7 @@ struct BalanceCardView: View {
     /// `BackingData.swift:866: This model instance was invalidated…`.
     var platformBalance: UInt64 {
         let blastBalance = addressBalances.reduce(0) { $0 + $1.balance }
-        let hasSynced = syncStates.first.map { $0.syncHeight > 0 || $0.syncTimestamp > 0 }
-            ?? false
-        if blastBalance > 0 || hasSynced {
+        if blastBalance > 0 || !syncStates.isEmpty {
             return blastBalance
         }
         // Fall back to summing credits across the wallet's

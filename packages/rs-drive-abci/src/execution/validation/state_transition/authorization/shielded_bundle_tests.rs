@@ -28,7 +28,9 @@ use dpp::state_transition::identity_create_from_shielded_pool_transition::Identi
 use dpp::state_transition::identity_top_up_from_shielded_pool_transition::v0::IdentityTopUpFromShieldedPoolTransitionV0;
 use dpp::state_transition::identity_top_up_from_shielded_pool_transition::IdentityTopUpFromShieldedPoolTransition;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::v0::PrivateDocumentCreateFromShieldedPoolTransitionV0;
-use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentCreateFromShieldedPoolTransitionV1;
+use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::{
+    PrivateDocumentCreateFromShieldedPoolTransitionV1, PrivateDocumentEntriesTarget,
+};
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 use dpp::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
@@ -257,10 +259,12 @@ pub(super) fn transitions_with_a_bundle() -> Vec<StateTransition> {
         .into(),
         PrivateDocumentCreateFromShieldedPoolTransition::V1(
             PrivateDocumentCreateFromShieldedPoolTransitionV1 {
-                data_contract_id: Identifier::from([1; 32]),
-                document_type_name: "note".to_string(),
-                bucket: 1,
-                entries: vec![BinaryData::new(vec![1; 10])],
+                targets: vec![PrivateDocumentEntriesTarget {
+                    data_contract_id: Identifier::from([1; 32]),
+                    document_type_name: "note".to_string(),
+                    bucket: 1,
+                    entries: vec![BinaryData::new(vec![1; 10])],
+                }],
                 actions: actions(130, 2),
                 value_balance: 5,
                 anchor: [2; 32],

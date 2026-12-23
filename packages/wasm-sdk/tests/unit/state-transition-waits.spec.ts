@@ -61,9 +61,21 @@ async function withFixture(
     counts: { broadcasts: number; waits: number },
   ) => Promise<void>,
   batch?: sdk.StateTransition,
-  reply?: 'paid' | 'unverified' | 'legacy' | 'success' | 'execution',
+  reply?: 'paid' | 'unverified' | 'legacy' | 'success' | 'execution' | 'pair' | 'tampered-pair',
+  hangWait = false,
 ): Promise<void> {
-  const vector = reply === 'execution' ? vectors.execution : vectors.snapshot;
+  const pair = reply === 'pair' || reply === 'tampered-pair';
+  let vector = vectors.snapshot;
+  if (reply === 'execution') {
+    vector = vectors.execution;
+  } else if (pair) {
+    vector = vectors.pair;
+  }
+  // The pair answers the document create with the state before its block; the tampered one
+  // signs that state over a root its proof does not have.
+  const responseBytes = reply === 'tampered-pair'
+    ? vectors.pair.tampered_response_bytes
+    : vector.response_bytes;
   const originalFetch = globalThis.fetch;
   const OriginalDate = globalThis.Date;
   const counts = { broadcasts: 0, waits: 0 };
@@ -123,9 +135,13 @@ async function withFixture(
       }
       if (request.url === `${DAPI_URL}${RPC_PATH}/waitForStateTransitionResult`) {
         if (batch) {
-          // The versioned request contains the original transaction hash and prove = true.
+          // The request carries the original transaction hash and prove = true. From protocol
+          // version 16 it is version 1 and asks for the state before the block
+          // (prove_state_before_block = true); on 15 it is version 0 and asks for neither.
           const hash = await crypto.subtle.digest('SHA-256', Uint8Array.from(batch.toBytes()));
-          await checkRequest(request, [reply === 'legacy' ? 10 : 18, 36, 10, 32, ...new Uint8Array(hash), 16, 1]);
+          await checkRequest(request, reply === 'legacy'
+            ? [10, 36, 10, 32, ...new Uint8Array(hash), 16, 1]
+            : [18, 38, 10, 32, ...new Uint8Array(hash), 16, 1, 32, 1]);
           counts.waits += 1;
           // Both refusal versions report code 10431 without consensus detail.
           // The signed vector uses block_proof::fixtures::owner_answer for
@@ -137,7 +153,10 @@ async function withFixture(
         }
         await checkRequest(request, vector.wait_request_bytes);
         counts.waits += 1;
-        return respond(grpcResponse(vector.response_bytes));
+        if (hangWait) {
+          return new Promise<Response>(() => {});
+        }
+        return respond(grpcResponse(responseBytes));
       }
       throw new Error(`Unexpected fixture request: ${request.method} ${request.url}`);
     };
@@ -154,7 +173,7 @@ async function withFixture(
         .withSettings(1000, 1000, 0, true)
         .build();
     }
-    if (reply === 'execution') {
+    if (reply === 'execution' || pair) {
       const contract = sdk.DataContract.fromBytes(
         Uint8Array.from(vectors.contract_bytes),
         false,
@@ -177,6 +196,95 @@ describe('Verified state transition waits', () => {
   before(async () => {
     await init();
   });
+
+  it('should reject witness limits outside the bigint u64 range', async () => {
+    await withFixture(async (client) => {
+      const privateKey = sdk.PrivateKey.fromHex('01'.repeat(32), 'testnet');
+      const publicKey = privateKey.getPublicKey();
+      const key = new sdk.IdentityPublicKey({
+        keyId: 1,
+        purpose: 'transfer',
+        securityLevel: 'critical',
+        keyType: 'ecdsa_secp256k1',
+        data: publicKey.toBytes(),
+      });
+      const signer = new sdk.IdentitySigner();
+      signer.addKey(privateKey);
+      const transfer = new sdk.IdentityCreditTransfer({
+        senderId: new Uint8Array(32).fill(1),
+        recipientId: new Uint8Array(32).fill(2),
+        amount: 1000000n,
+        nonce: 1n,
+      });
+      const transition = transfer.toStateTransition();
+      try {
+        for (const limit of [-1n, 1n << 64n, 0.5 as unknown as bigint]) {
+          const error = await client.signIdentityTransition(transition, key, signer, limit)
+            .catch((cause: unknown) => cause);
+          if (!(error instanceof sdk.WasmSdkError)) {
+            throw new Error('Expected a typed invalid witness limit');
+          }
+          expect(error.kind).to.equal(sdk.WasmSdkErrorKind.InvalidArgument);
+          expect(error.message).to.include('verifiedMaxWitnessBytes');
+          error.free();
+        }
+        for (const limit of [0n, 1024n]) {
+          const intent = await client.signIdentityTransition(transition, key, signer, limit);
+          const { firstAttempt } = intent;
+          expect(firstAttempt.transaction.length).to.be.greaterThan(0);
+          firstAttempt.free();
+          intent.free();
+        }
+      } finally {
+        transition.free();
+        transfer.free();
+        signer.free();
+        key.free();
+        publicKey.free();
+        privateKey.free();
+      }
+    });
+  });
+
+  it('should return a verified raw outcome with a nonzero waitTimeoutMs', async () => {
+    await withFixture(async (client, transition, counts) => {
+      const raw = new sdk.RawStateTransition(transition.toBytes());
+      try {
+        const wait = await client.waitForRawStateTransition(raw, 'AffectedState', { waitTimeoutMs: 500 });
+        expect(wait.guarantee).to.equal('AffectedState');
+        expect(counts).to.deep.equal({ broadcasts: 0, waits: 1 });
+        wait.free();
+      } finally {
+        raw.free();
+      }
+    });
+  });
+
+  for (const method of ['waitForRawStateTransition', 'broadcastRawStateTransitionAndWait'] as const) {
+    it(`should return a typed timeout from ${method} on the JS executor`, async () => {
+      await withFixture(async (client, transition, counts) => {
+        const raw = new sdk.RawStateTransition(transition.toBytes());
+        try {
+          const error = await client[method](raw, 'AffectedState', { waitTimeoutMs: 100 })
+            .catch((cause: unknown) => cause);
+          if (!(error instanceof sdk.WasmSdkError)) {
+            throw new Error('Expected a typed timeout');
+          }
+          expect(error.kind).to.equal(sdk.WasmSdkErrorKind.TimeoutReached);
+          expect(error.message).to.include('Timeout waiting for result');
+          const combined = method === 'broadcastRawStateTransitionAndWait';
+          if (combined) {
+            expect(error.message).to.include('broadcast accepted or possibly delivered');
+            expect(error.isRetriable).to.equal(false);
+          }
+          expect(counts).to.deep.equal({ broadcasts: Number(combined), waits: 1 });
+          error.free();
+        } finally {
+          raw.free();
+        }
+      }, undefined, undefined, true);
+    });
+  }
 
   it('should authenticate and return an affected-state result through the public JS API', async () => {
     await withFixture(async (client, transition, counts) => {
@@ -202,6 +310,54 @@ describe('Verified state transition waits', () => {
       }
     });
   });
+
+  for (const method of ['waitForRawStateTransition', 'broadcastRawStateTransitionAndWait'] as const) {
+    const broadcasts = Number(method === 'broadcastRawStateTransitionAndWait');
+
+    it(`should verify an affected-state snapshot through ${method}`, async () => {
+      await withFixture(async (client, transition, counts) => {
+        const raw = new sdk.RawStateTransition(transition.toBytes());
+        try {
+          const wait = await client[method](raw, 'AffectedState');
+          const { result, metadata } = wait;
+          try {
+            expect(result).to.be.instanceOf(sdk.VerifiedContractModerationListStatuses);
+            expect(wait.guarantee).to.equal('AffectedState');
+            expect(wait.executionProved).to.equal(false);
+            expect(metadata.height).to.equal(100n);
+            expect(counts).to.deep.equal({ broadcasts, waits: 1 });
+          } finally {
+            result.free();
+            metadata.free();
+            wait.free();
+          }
+        } finally {
+          raw.free();
+        }
+      });
+    });
+
+    it(`should require execution proof by default through ${method}`, async () => {
+      await withFixture(async (client, transition, counts) => {
+        const raw = new sdk.RawStateTransition(transition.toBytes());
+        try {
+          const error = await client[method](raw).catch((e: unknown) => e);
+          if (!(error instanceof sdk.WasmSdkError)) {
+            throw new Error('Expected the raw wait to require execution evidence');
+          }
+          try {
+            expect(error.kind).to.equal(sdk.WasmSdkErrorKind.ExecutionNotProved);
+            expect(error.isRetriable).to.equal(false);
+            expect(counts).to.deep.equal({ broadcasts, waits: 1 });
+          } finally {
+            error.free();
+          }
+        } finally {
+          raw.free();
+        }
+      });
+    });
+  }
 
   for (const method of [
     'broadcastAndWait', 'waitForResponse', 'broadcastAndWaitForAffectedState', 'waitForAffectedState',
@@ -247,6 +403,52 @@ describe('Verified state transition waits', () => {
           wait.free();
         }
       }, undefined, 'execution');
+    });
+
+    it(`should verify an answer carrying the state before the block through ${method}`, async () => {
+      await withFixture(async (client, transition, counts) => {
+        const wait = await client[method](transition);
+        const { result, metadata, receipt } = wait;
+        try {
+          // The state before the block is verified against its own block's signature, beside
+          // the receipt of the create in the block between the two; the result is the state
+          // after it, as without one.
+          expect(result).to.be.instanceOf(sdk.VerifiedDocuments);
+          expect(wait.executionProved).to.equal(true);
+          expect(wait.guarantee).to.equal('ExecutionProved');
+          expect(wait.ownerBalance).to.equal(1000000n);
+          expect(metadata.height).to.equal(100n);
+          expect(receipt?.blockHeight).to.equal(100n);
+          expect(receipt?.code).to.equal(0);
+          expect(counts).to.deep.equal({ broadcasts: Number(method === 'broadcastAndWait'), waits: 1 });
+        } finally {
+          result.free();
+          metadata.free();
+          receipt?.free();
+          wait.free();
+        }
+      }, undefined, 'pair');
+    });
+
+    it(`should fail the whole wait when the state before the block does not verify through ${method}`, async () => {
+      await withFixture(async (client, transition, counts) => {
+        const error = await client[method](transition).catch((e: unknown) => e);
+        if (!(error instanceof sdk.WasmSdkError)) {
+          throw new Error('Expected a proof error');
+        }
+        try {
+          // Not the state after the block on its own, and not a refusal of the transition: the
+          // receipt is there, and the signature of the state before the block fails
+          expect(error.kind).to.equal(sdk.WasmSdkErrorKind.Proof);
+          expect(error.message).to.include('signature');
+          expect(error.message).to.not.include('without the receipt');
+          expect(error.message.startsWith('Failed to wait for state transition result:'))
+            .to.equal(method === 'broadcastAndWait');
+          expect(counts).to.deep.equal({ broadcasts: Number(method === 'broadcastAndWait'), waits: 1 });
+        } finally {
+          error.free();
+        }
+      }, undefined, 'tampered-pair');
     });
 
     it(`should return a merged snapshot with a verified success receipt through ${method}`, async () => {
@@ -307,7 +509,7 @@ describe('Verified state transition waits', () => {
     }
   }
 
-  it('should return the same envelope from a signed single-item intent', async () => {
+  it('should expose retained bytes and the verified result from a signed single-item intent', async () => {
     await withFixture(async () => {
       const context = await sdk.WasmTrustedContext.prefetchLocalWithUrl(QUORUM_URL, false);
       const contract = sdk.DataContract.fromBytes(
@@ -333,13 +535,31 @@ describe('Verified state transition waits', () => {
         properties: { a: 'alpha' },
         entropy: new Uint8Array(32).fill(0x43),
       });
-      // The proof and metadata have the same field numbers in both response versions.
+      // The recorded answer is a version 1 answer, as the intent's wait is.
       const response = Uint8Array.from(vectors.execution.response_bytes);
-      response[0] = 18;
       const intent = await sdk.WasmSdk.mockDocumentIntent(context, contract, {
         ownerId, balance: 1000000000000n, identityKey, signer, items: [{ type: 'documentCreate', document }],
       }, response);
       try {
+        const attempts = await intent.attempts();
+        const { transition } = intent;
+        try {
+          expect(attempts).to.have.lengthOf(1);
+          const [attempt] = attempts;
+          const bytes = transition.toBytes();
+          expect(attempt).to.be.instanceOf(sdk.RawStateTransition);
+          expect(attempt.transaction).to.deep.equal(bytes);
+          expect(attempt.witness).to.equal(undefined);
+          expect(attempt.id()).to.deep.equal(
+            new Uint8Array(await crypto.subtle.digest('SHA-256', Uint8Array.from(bytes))),
+          );
+        } finally {
+          attempts.forEach((attempt) => attempt.free());
+          transition.free();
+        }
+        await intent.submitWithBeforeFallbackSend(() => {
+          throw new Error('A legacy first attempt has no fallback to persist');
+        });
         const wait = await intent.wait();
         const { result, metadata } = wait;
         expect(wait).to.be.instanceOf(sdk.StateTransitionWaitResult);

@@ -2,6 +2,9 @@
 //! the checks of a type's rules and the judgments of a role leaf.
 
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use crate::data_contract::document_type::property::reference_lookup::{
+    clearable_once_its_document_is_deleted, schema_property_is_fixed_once_written,
+};
 use crate::data_contract::document_type::property::{
     names_the_writer, DocumentPropertyReferenceTarget, LookupKeySource,
 };
@@ -26,14 +29,25 @@ pub(in crate::data_contract::document_type::class_methods::validate_permissions)
     matches!(name, ID | CREATOR_ID) || name.starts_with(CREATED_AT)
 }
 
-/// Whether the top-level property of `path` is frozen once written on `document_type`: the
-/// type's documents are never replaced, or `immutable` lists it without a condition.
+/// [`source_is_frozen`] of a type of the third structure.
 pub(in crate::data_contract::document_type::class_methods::validate_permissions) fn is_frozen(
     document_type: &DocumentTypeV2,
     path: &str,
 ) -> bool {
-    let top_level = path.split('.').next().unwrap_or(path);
-    !document_type.documents_mutable || document_type.immutable_fields.contains(top_level)
+    source_is_frozen(DocumentTypeRef::V2(document_type), path)
+}
+
+/// Whether the top-level property of `path` is frozen once written on `source`: the type's
+/// documents are never replaced, or `immutable` lists it without a condition, and no replace may
+/// clear it, as one may an optional `deletableDocument` reference. A property one may clear is
+/// read as any other that changes: who may replace it decides whether a role reading it is
+/// closed. A field the type's moderators change is never frozen.
+pub(in crate::data_contract::document_type::class_methods::validate_permissions) fn source_is_frozen(
+    source: DocumentTypeRef,
+    path: &str,
+) -> bool {
+    schema_property_is_fixed_once_written(source, path)
+        && !clearable_once_its_document_is_deleted(source, path)
 }
 
 /// Why `leaf`, a leaf of an `ownerRefersTo` or `creatorRefersTo` of a type of the contract

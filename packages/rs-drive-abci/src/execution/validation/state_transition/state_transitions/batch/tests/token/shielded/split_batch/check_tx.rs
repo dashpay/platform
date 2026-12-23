@@ -1,4 +1,7 @@
 use super::*;
+use crate::execution::validation::state_transition::processor::traits::identity_balance::StateTransitionIdentityBalanceValidationV0;
+use crate::execution::validation::state_transition::authorization::TransitionForm;
+use crate::execution::validation::state_transition::processor::traits::shielded_proof::check_batch_anchors;
 use crate::execution::check_tx::CheckTxLevel::{FirstTimeCheck, Recheck};
 use crate::execution::platform_events::state_transition_processing::process_batch::v0::tests::check_tx::{check, OMIT_POOL_READ_COST};
 use dpp::state_transition::batch_transition::{
@@ -8,6 +11,33 @@ use dpp::state_transition::split_form::split_bundle_sighashes;
 use dpp::tokens::token_payment_info::TokenPaymentInfo;
 
 use drive::drive::Drive;
+
+#[test]
+fn should_refuse_an_unrepresentable_bundle_amount_before_anchor_reads() {
+    let platform = platform_with_latest_version();
+    let batch = BatchTransition::V1(BatchTransitionV1 {
+        transitions: vec![BatchedTransition::Token(TokenTransition::MintToPool(
+            TokenMintToPoolTransition::V0(TokenMintToPoolTransitionV0 {
+                amount: i64::MAX as u64 + 1,
+                ..Default::default()
+            }),
+        ))],
+        ..Default::default()
+    });
+    for form in [TransitionForm::Split, TransitionForm::Legacy] {
+        let mut reads = vec![];
+        let result =
+            check_batch_anchors(&batch, form, &platform.drive, &mut reads, &batch_version())
+                .unwrap();
+        assert!(matches!(
+            result.errors.as_slice(),
+            [ConsensusError::StateError(
+                StateError::InvalidShieldedProofError(_)
+            )]
+        ));
+        assert!(reads.is_empty());
+    }
+}
 
 async fn pair(st: StateTransition, wallet: &Wallet) -> RawStateTransition {
     let signed = sign(st, &wallet.signer, &wallet.key).await;
@@ -193,6 +223,33 @@ async fn should_release_a_reservation_when_a_recheck_refuses_the_pair() {
     ));
     fail_recheck(&replacement);
     assert!(submit(&original, FirstTimeCheck).unwrap().is_valid());
+
+    // A smaller block budget evicts the pair without caching a permanent rejection.
+    let mut limited = v.clone();
+    limited.drive_abci.methods.engine.check_tx = 0;
+    limited.consensus.max_witness_bytes = 1;
+    for level in [FirstTimeCheck, Recheck] {
+        let result = check(
+            &platform,
+            &original.transaction,
+            original.witness.as_deref().unwrap(),
+            level,
+            &limited,
+        )
+        .unwrap();
+        assert_eq!(
+            result.errors.first().map(|e| e.code()),
+            Some(10602),
+            "{result:?}"
+        );
+        let data = result.data.unwrap();
+        assert_eq!(data.gas_wanted, 0);
+        assert_eq!(data.item_index, None);
+        assert!(verifier
+            .rejected_split(original.id(), v.protocol_version)
+            .is_none());
+    }
+    assert!(submit(&replacement, FirstTimeCheck).unwrap().is_valid());
 }
 
 #[tokio::test]
@@ -586,8 +643,7 @@ async fn should_hold_a_sponsored_batch_with_a_bundle_to_the_unsponsored_floor() 
     .await
     .unwrap();
     let raw = pair(append_member(decode(&first).transition, next), &buyer).await;
-    let mut v = batch_version();
-    v.fee_version.batch_witness_byte_fee = 37;
+    let v = batch_version();
     let minimum = floor(&raw, &v);
     assert!(minimum > compute_shielded_verification_fee(2, &v).unwrap());
     set_balance(&platforms[0], &buyer, minimum - 1);
@@ -606,5 +662,70 @@ async fn should_hold_a_sponsored_batch_with_a_bundle_to_the_unsponsored_floor() 
             "{result:?}"
         );
         assert_eq!(BUNDLE_CHECKS.get(), 0);
+    }
+}
+
+/// A signer who holds the floor of a batch with a bundle and its archive fee, and no more, could
+/// not pay for a refusal of it, so its state is validated once its fee is estimated: the pool's
+/// side against the state, the bundle where check tx verifies every bundle
+#[tokio::test]
+async fn should_admit_a_sponsored_bundle_whose_signer_could_not_pay_for_a_refusal() {
+    let mut platforms = [
+        platform_with_latest_version(),
+        platform_with_latest_version(),
+    ];
+    let [(buyer, contract, id), _] = platforms.each_mut().map(|p| {
+        let owner = Wallet::new(p, 251);
+        let buyer = Wallet::new(p, 252);
+        let (contract, id) = sponsoring_card_game_contract(p, owner.id, VERSION);
+        add_tokens_to_identity(p, id, buyer.id, SHIELDED);
+        (buyer, contract, id)
+    });
+    let split = split_card_payment(
+        &platforms,
+        &buyer,
+        &contract,
+        id,
+        GasFeesPaidBy::ContractOwner,
+        CARD_COST,
+    )
+    .await;
+    let v = batch_version();
+    let archive = archive_fee(
+        ArchiveBytes {
+            tx_bytes: split.transaction.len() as u64,
+            declared_witness_bytes: split.witness.as_ref().unwrap().len() as u64,
+        },
+        &v,
+    )
+    .unwrap();
+    let floor = compute_shielded_verification_fee(2, &v).unwrap()
+        + v.fee_version
+            .state_transition_min_fees
+            .document_batch_sub_transition
+        + archive;
+    set_balance(&platforms[0], &buyer, floor);
+    let signer = platforms[0]
+        .drive
+        .fetch_identity_with_balance(buyer.id.to_buffer(), None, &v)
+        .unwrap()
+        .unwrap();
+    assert!(
+        !decode(&split)
+            .transition
+            .relies_on_gas_sponsor_to_pay(&signer, archive, &v)
+            .unwrap(),
+        "the check on the floor leaves this signer to the one on the estimate"
+    );
+    for level in [FirstTimeCheck, Recheck] {
+        let result = check(
+            &platforms[0],
+            &split.transaction,
+            split.witness.as_ref().unwrap(),
+            level,
+            &v,
+        )
+        .unwrap();
+        assert!(result.is_valid(), "{level:?}: {result:?}");
     }
 }

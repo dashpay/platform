@@ -1,6 +1,6 @@
 //! A shared role as a document type naming it reads it ([`parse_role`]).
 
-use super::{is_frozen, may_be_absent};
+use super::{may_be_absent, required_property_is_frozen};
 use crate::data_contract::document_type::class_methods::compile_role::{
     located, role_target_refusal,
 };
@@ -148,7 +148,7 @@ pub(in crate::data_contract::document_type::class_methods::try_from_schema) fn p
                      around it: the role reads it of every document it judges"
                 )));
             }
-            if !is_frozen(declaring, path) {
+            if !required_property_is_frozen(declaring, path) {
                 return Err(refuse(format!(
                     "reads \"{path}\", which the type's documents may change: a value a role \
                      reads of the document must be frozen once written (immutable without a \

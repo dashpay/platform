@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::ops::Deref;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dashcore::{OutPoint, Transaction};
@@ -46,6 +47,7 @@ pub struct WalletGeneration {
     /// written under exchanges: no two interleave on one wallet. Nothing a host calls on its UI
     /// path takes it (a secret's use, a find, an identity's removal or load).
     key_exchange_reads: tokio::sync::Mutex<()>,
+    retired: AtomicBool,
     #[cfg(test)]
     settle_boundary_hook: SettleBoundaryHook,
 }
@@ -165,6 +167,7 @@ impl WalletGeneration {
             in_broadcast: fences,
             key_exchange_wrapping_key: KeyExchangeWrappingKeySlot::default(),
             key_exchange_reads: tokio::sync::Mutex::new(()),
+            retired: AtomicBool::new(false),
             #[cfg(test)]
             settle_boundary_hook: SettleBoundaryHook::default(),
         }
@@ -237,6 +240,19 @@ impl WalletGeneration {
         held.epoch = held.epoch.wrapping_add(1);
     }
 
+    /// Mark this generation as no longer registered. The manager calls it under the wallet
+    /// manager's write lock as it takes the wallet out, so whoever holds that lock for this
+    /// generation's state sees it either registered and not retired, or gone.
+    pub(crate) fn retire(&self) {
+        self.retired.store(true, Ordering::Release);
+    }
+
+    /// Whether the wallet this generation was registered for has been removed. Never reset: a
+    /// wallet added back under the same id is a new generation.
+    pub(crate) fn is_retired(&self) -> bool {
+        self.retired.load(Ordering::Acquire)
+    }
+
     /// This generation's lock-free balance.
     pub fn balance(&self) -> &WalletBalance {
         &self.balance
@@ -264,20 +280,17 @@ impl WalletGeneration {
         self.lifecycle.read().await
     }
 
+    pub(super) fn try_payment_guard(&self) -> Option<RwLockReadGuard<'_, ()>> {
+        self.lifecycle.try_read().ok()
+    }
+
     pub(crate) async fn payment_guard_owned(&self) -> OwnedRwLockReadGuard<()> {
         Arc::clone(&self.lifecycle).read_owned().await
     }
 
     /// [`Self::payment_guard_owned`] without waiting: `None` when a teardown
-    /// holds the gate or is queued for it (the lock is write-preferring, so a
-    /// queued teardown takes the permits a reader would need).
-    ///
-    /// For a payment that reaches the gate already holding a lock that ranks
-    /// after it, such as an asset-lock funding holding `shield_guard`:
-    /// waiting there behind a queued teardown inverts the order, since the
-    /// teardown can wait on an operation that waits on that lock. A `None`
-    /// means the generation is being removed, which such a caller handles as
-    /// it handles a removed one.
+    /// holds the gate or is queued for it.
+    #[cfg(test)]
     pub(crate) fn try_payment_guard_owned(&self) -> Option<OwnedRwLockReadGuard<()>> {
         Arc::clone(&self.lifecycle).try_read_owned().ok()
     }
@@ -451,13 +464,6 @@ pub(crate) struct InBroadcastPin {
 impl InBroadcastPin {
     pub(crate) fn is_on(&self, generation: &Arc<WalletGeneration>) -> bool {
         Arc::ptr_eq(&self.generation, generation)
-    }
-
-    /// The generation this pin was taken on. A dispatch takes its
-    /// [`payment_guard`](WalletGeneration::payment_guard) and checks it is
-    /// still current before sending.
-    pub(crate) fn generation(&self) -> &Arc<WalletGeneration> {
-        &self.generation
     }
 
     pub(crate) fn settle_pending_spend(self) {

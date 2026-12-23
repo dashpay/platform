@@ -6,52 +6,172 @@ import Foundation
 /// folded into one:
 ///
 /// - the final state the merged proof shows at `metadata.height`: one
-///   `BatchItemResult` per item in wire order, the batch's own cells, the
+///   `BatchItemResult` per item in wire order, the batch's own entries, the
 ///   proof's `guarantee` and the signer's balance. The proof shows what the
 ///   keys hold at that height, which later blocks may already have moved; by
 ///   itself it does not show that this batch executed;
 /// - the execution: the `receipt` that proves the block holding the batch and
 ///   its result code, or `nil` when the node's answer carried none.
 ///
-/// Rust verifies both parts; this type only carries them.
+/// Beside them, `stateBeforeBlock` holds what the same keys held at the block
+/// before, when the node proved it.
+///
+/// Rust verifies the proofs and the receipt; the metadata's `epoch` is
+/// reported by the node and is not covered by the quorum signature. This type
+/// only carries them.
 public struct BatchResult: Sendable, Equatable {
     /// One result per item, in wire order. Each names its kind, so a new kind
     /// of item adds results here and never a new field.
     public let items: [BatchItemResult]
     /// Keys of the batch as a whole rather than of one item (the signer's
     /// credit balance).
-    public let batchCells: [StateCell]
+    public let batchEntries: [StateEntry]
     /// What the state proof establishes.
     public let guarantee: ProofGuarantee
     /// The signer's credit balance the proof shows.
     public let ownerBalance: UInt64?
-    /// The response metadata the quorum signature binds; `height` is the
-    /// height the final state speaks for.
+    /// The response metadata of the proof; `height` is the height the final
+    /// state speaks for. The quorum signature binds every field but `epoch`.
     public let metadata: BatchResponseMetadata
     /// The proof of execution: the block that holds the batch and its result
     /// code. `nil` when the answer carried no receipt, which is never a
     /// refusal.
     public let receipt: VerifiedTransactionReceipt?
-    /// The wallet's record of the batch; `nil` for `SDK.executeBatch`, which
-    /// keeps no record.
+    /// Signed attempts when supplied by the SDK, with wallet fields on wallet calls.
     public let intent: BatchIntent?
+    /// What the batch's keys held at the block before the one `metadata`
+    /// names, when the node proved it.
+    public let stateBeforeBlock: StateBeforeBlockVerification
 
     public init(
         items: [BatchItemResult],
-        batchCells: [StateCell],
+        batchEntries: [StateEntry],
         guarantee: ProofGuarantee,
         ownerBalance: UInt64?,
         metadata: BatchResponseMetadata,
         receipt: VerifiedTransactionReceipt?,
-        intent: BatchIntent? = nil
+        intent: BatchIntent? = nil,
+        stateBeforeBlock: StateBeforeBlockVerification = .notInResponse
     ) {
         self.items = items
-        self.batchCells = batchCells
+        self.batchEntries = batchEntries
         self.guarantee = guarantee
         self.ownerBalance = ownerBalance
         self.metadata = metadata
         self.receipt = receipt
         self.intent = intent
+        self.stateBeforeBlock = stateBeforeBlock
+    }
+}
+
+/// What the node's answer says of the state the transition's keys held at
+/// the block before the one the outcome's `metadata` names. Rust verified it;
+/// this type only carries it. A missing or unread before side is an ordinary
+/// result.
+///
+/// Each verified case is of the block before the outcome's (`metadata`) and
+/// carries the owner's balance there when the kind's proof holds it.
+public enum StateBeforeBlockVerification: Sendable, Equatable {
+    /// The node did not prove it: the wait reached the node after the block
+    /// was finalized, the node was at its limits, it was not asked for, or
+    /// the protocol version is before 16.
+    case notInResponse
+    /// The answer carried a proof this build has no reader for. Nothing of
+    /// it was verified.
+    case notReadable
+    /// A batch of document and token items, in the shape of the batch
+    /// outcome's final state.
+    case verified(BatchStateBeforeBlock)
+    /// A credit transfer between two identities: both balances.
+    case verifiedBalanceTransfer(
+        sender: IdentityStateBeforeBlock,
+        recipient: IdentityStateBeforeBlock,
+        ownerBalance: UInt64?,
+        metadata: BatchResponseMetadata
+    )
+    /// A top-up or a credit withdrawal of an identity.
+    case verifiedIdentity(IdentityStateBeforeBlock, ownerBalance: UInt64?, metadata: BatchResponseMetadata)
+    /// Every other kind read: one entry per key the proof names.
+    case verifiedEntries([StateEntry], ownerBalance: UInt64?, metadata: BatchResponseMetadata)
+    /// A value this SDK version does not model. Rust's own `other` carries
+    /// the verified state's debug form in `fields["debug"]`.
+    case other(BatchOtherValue)
+
+    private static let names: [UInt16: String] = [
+        0: "not_in_response", 1: "not_readable", 2: "verified", 3: "verified_balance_transfer",
+        4: "verified_identity", 5: "verified_entries",
+    ]
+
+    init(json value: BatchJSONValue, path: String) throws {
+        self = try readTagged(value, path: path, known: Self.names, typed: { tag, o in
+            switch tag {
+            case 0: return .notInResponse
+            case 1: return .notReadable
+            case 2: return .verified(try BatchStateBeforeBlock(o))
+            case 3:
+                return .verifiedBalanceTransfer(
+                    sender: try IdentityStateBeforeBlock(o.object("sender")),
+                    recipient: try IdentityStateBeforeBlock(o.object("recipient")),
+                    ownerBalance: try o.optionalUInt64("owner_balance"),
+                    metadata: try BatchResponseMetadata(o.object("metadata")))
+            case 4:
+                return .verifiedIdentity(
+                    try IdentityStateBeforeBlock(o.object("identity")),
+                    ownerBalance: try o.optionalUInt64("owner_balance"),
+                    metadata: try BatchResponseMetadata(o.object("metadata")))
+            default:
+                return .verifiedEntries(
+                    try o.objects("entries").map(StateEntry.init),
+                    ownerBalance: try o.optionalUInt64("owner_balance"),
+                    metadata: try BatchResponseMetadata(o.object("metadata")))
+            }
+        }, other: { .other($0) })
+    }
+}
+
+/// An identity's balance and revision at the block before, as the state
+/// before a credit transfer, a top-up or a credit withdrawal holds them.
+/// `nil` when the identity had no balance yet, or the kind does not read its
+/// revision.
+public struct IdentityStateBeforeBlock: Sendable, Equatable {
+    public let identityId: Identifier
+    public let balance: UInt64?
+    public let revision: UInt64?
+
+    public init(identityId: Identifier, balance: UInt64?, revision: UInt64?) {
+        self.identityId = identityId
+        self.balance = balance
+        self.revision = revision
+    }
+
+    init(_ o: BatchJSONObject) throws {
+        self.init(
+            identityId: try o.identifier("identity_id"),
+            balance: try o.optionalUInt64("balance"),
+            revision: try o.optionalUInt64("revision"))
+    }
+}
+
+/// The keys of a batch at the block before the one that executed it, in the
+/// shape of `BatchResult`'s final state: one result per item in wire order,
+/// the batch's own entries and the signer's balance. `metadata` is of that
+/// block: its height is one below `BatchResult.metadata.height`.
+public struct BatchStateBeforeBlock: Sendable, Equatable {
+    public let items: [BatchItemResult]
+    public let batchEntries: [StateEntry]
+    public let ownerBalance: UInt64?
+    public let metadata: BatchResponseMetadata
+
+    public init(
+        items: [BatchItemResult],
+        batchEntries: [StateEntry],
+        ownerBalance: UInt64?,
+        metadata: BatchResponseMetadata
+    ) {
+        self.items = items
+        self.batchEntries = batchEntries
+        self.ownerBalance = ownerBalance
+        self.metadata = metadata
     }
 }
 
@@ -60,22 +180,22 @@ public struct BatchItemResult: Sendable, Equatable {
     /// The item's position in the batch as signed.
     public let itemIndex: UInt16
     public let kind: BatchItemKind
-    /// One cell per key the item's proof query names.
-    public let cells: [StateCell]
+    /// One entry per key the item's proof query names.
+    public let entries: [StateEntry]
 
-    public init(itemIndex: UInt16, kind: BatchItemKind, cells: [StateCell]) {
+    public init(itemIndex: UInt16, kind: BatchItemKind, entries: [StateEntry]) {
         self.itemIndex = itemIndex
         self.kind = kind
-        self.cells = cells
+        self.entries = entries
     }
 }
 
 /// One key the merged proof names, and what the proof shows there.
-public struct StateCell: Sendable, Equatable {
+public struct StateEntry: Sendable, Equatable {
     public let key: StateKey
-    public let state: CellState
+    public let state: EntryState
 
-    public init(key: StateKey, state: CellState) {
+    public init(key: StateKey, state: EntryState) {
         self.key = key
         self.state = state
     }
@@ -96,7 +216,9 @@ public struct VerifiedTransactionReceipt: Sendable, Equatable {
     }
 }
 
-/// The response metadata the quorum signature binds.
+/// The response metadata of a proof. The quorum signature binds its height,
+/// time, protocol version, Core chain locked height and chain id; `epoch` is
+/// reported by the node and is not covered by it.
 public struct BatchResponseMetadata: Sendable, Equatable {
     public let height: UInt64
     public let coreChainLockedHeight: UInt32
@@ -245,7 +367,7 @@ public enum BatchItemKind: Sendable, Equatable {
     }
 }
 
-/// What a cell's key is, in domain terms.
+/// What an entry's key is, in domain terms.
 public enum StateKey: Sendable, Equatable {
     case document(contractId: Identifier, documentType: String, documentId: Identifier, contested: Bool)
     /// An `indexOnly` document's index entry.
@@ -265,6 +387,13 @@ public enum StateKey: Sendable, Equatable {
     )
     case groupActionStatus(contractId: Identifier, groupPosition: UInt16, actionId: Identifier)
     case identityCreditBalance(identityId: Identifier)
+    /// An identity's revision.
+    case identityRevision(identityId: Identifier)
+    /// The funds of a Platform address, in its storage form: the type byte,
+    /// then the hash (`PlatformAddress::to_bytes`).
+    case addressBalance(address: Data)
+    /// A nullifier of the shielded credit pool: present once its note is spent.
+    case creditPoolNullifier(nullifier: Data)
     /// A key this SDK version does not model. Rust's own `other` carries the
     /// raw path (`fields["path"]`, hex segments) and key (`fields["key"]`).
     case other(BatchOtherValue)
@@ -273,7 +402,8 @@ public enum StateKey: Sendable, Equatable {
         0: "document", 1: "index_only", 2: "token_balance", 3: "token_info",
         4: "token_history_document", 5: "token_direct_purchase_price",
         6: "token_pool_nullifier", 7: "token_pool_state", 8: "group_action_signer",
-        9: "group_action_status", 10: "identity_credit_balance",
+        9: "group_action_status", 10: "identity_credit_balance", 11: "identity_revision",
+        12: "address_balance", 13: "credit_pool_nullifier",
     ]
 
     init(json value: BatchJSONValue, path: String) throws {
@@ -324,15 +454,21 @@ public enum StateKey: Sendable, Equatable {
                     contractId: try o.identifier("contract_id"),
                     groupPosition: try o.uint16("group_position"),
                     actionId: try o.identifier("action_id"))
-            default:
+            case 10:
                 return .identityCreditBalance(identityId: try o.identifier("identity_id"))
+            case 11:
+                return .identityRevision(identityId: try o.identifier("identity_id"))
+            case 12:
+                return .addressBalance(address: try o.hex("address"))
+            default:
+                return .creditPoolNullifier(nullifier: try o.hex("nullifier"))
             }
         }, other: { .other($0) })
     }
 }
 
-/// What the proof shows at a cell's key.
-public enum CellState: Sendable, Equatable {
+/// What the proof shows at an entry's key.
+public enum EntryState: Sendable, Equatable {
     /// The value read from the proof.
     case value(StateValue)
     /// The proof shows the key holds nothing.
@@ -370,6 +506,10 @@ public enum StateValue: Sendable, Equatable {
     case groupSignerPower(memberPower: UInt32, totalPower: UInt32?)
     case groupActionStatus(BatchGroupActionStatus)
     case rawBytes(Data)
+    /// An identity's revision.
+    case revision(UInt64)
+    /// What a Platform address holds: the nonce of its last spend and its credits.
+    case addressFunds(nonce: UInt32, balance: UInt64)
     /// A value this SDK version does not model. Rust's own `other` carries
     /// the value's wire tag and raw bytes (`fields["wire_tag"]`,
     /// `fields["bytes"]`).
@@ -396,7 +536,7 @@ public enum StateValue: Sendable, Equatable {
     private static let names: [UInt16: String] = [
         0: "document", 1: "credits", 2: "token_amount", 3: "token_info",
         4: "token_pricing_schedule", 5: "group_signer_power", 6: "group_action_status",
-        7: "raw_bytes",
+        7: "raw_bytes", 8: "revision", 9: "address_funds",
     ]
 
     init(json value: BatchJSONValue, path: String) throws {
@@ -417,7 +557,9 @@ public enum StateValue: Sendable, Equatable {
                     totalPower: try o.optionalUInt32("total_power"))
             case 6:
                 return .groupActionStatus(try BatchGroupActionStatus(json: o.value("status"), path: "\(path).status"))
-            default: return .rawBytes(try o.hex("bytes"))
+            case 7: return .rawBytes(try o.hex("bytes"))
+            case 8: return .revision(try o.uint64("revision"))
+            default: return .addressFunds(nonce: try o.uint32("nonce"), balance: try o.uint64("balance"))
             }
         }, other: { .other($0) })
     }
@@ -477,11 +619,30 @@ extension BatchResponseMetadata {
     }
 }
 
-extension StateCell {
+extension StateEntry {
     init(_ o: BatchJSONObject) throws {
         self.init(
             key: try StateKey(json: o.value("key"), path: "\(o.path).key"),
-            state: try CellState(json: o.value("state"), path: "\(o.path).state"))
+            state: try EntryState(json: o.value("state"), path: "\(o.path).state"))
+    }
+}
+
+extension BatchItemResult {
+    init(_ item: BatchJSONObject) throws {
+        self.init(
+            itemIndex: try item.uint16("item_index"),
+            kind: try BatchItemKind(json: item.value("kind"), path: "\(item.path).kind"),
+            entries: try item.objects("entries").map(StateEntry.init))
+    }
+}
+
+extension BatchStateBeforeBlock {
+    init(_ o: BatchJSONObject) throws {
+        self.init(
+            items: try o.objects("items").map(BatchItemResult.init),
+            batchEntries: try o.objects("batch_entries").map(StateEntry.init),
+            ownerBalance: try o.optionalUInt64("owner_balance"),
+            metadata: try BatchResponseMetadata(o.object("metadata")))
     }
 }
 
@@ -490,23 +651,22 @@ extension BatchResult {
     /// when the wallet's call returned one beside it.
     init(_ o: BatchJSONObject, intent: BatchIntent?) throws {
         self.init(
-            items: try o.objects("items").map { item in
-                BatchItemResult(
-                    itemIndex: try item.uint16("item_index"),
-                    kind: try BatchItemKind(json: item.value("kind"), path: "\(item.path).kind"),
-                    cells: try item.objects("cells").map(StateCell.init))
-            },
-            batchCells: try o.objects("batch_cells").map(StateCell.init),
+            items: try o.objects("items").map(BatchItemResult.init),
+            batchEntries: try o.objects("batch_entries").map(StateEntry.init),
             guarantee: try ProofGuarantee(json: o.value("guarantee"), path: "\(o.path).guarantee"),
             ownerBalance: try o.optionalUInt64("owner_balance"),
             metadata: try BatchResponseMetadata(o.object("metadata")),
             receipt: try o.optionalObject("receipt").map(VerifiedTransactionReceipt.init),
-            intent: intent)
+            intent: intent,
+            stateBeforeBlock: try StateBeforeBlockVerification(
+                json: o.value("state_before_block"), path: "\(o.path).state_before_block"))
     }
 
-    /// The success JSON of `dash_sdk_batch_execute`: the outcome alone.
+    /// The success JSON of `dash_sdk_batch_execute`: the outcome and any signed attempts.
     static func decode(sdkJSON json: String) throws -> BatchResult {
-        try BatchResult(BatchJSONObject(BatchJSONValue(json: json), path: "result"), intent: nil)
+        let result = try BatchJSONObject(BatchJSONValue(json: json), path: "result")
+        let intent = try result.optionalObject("intent").map { try BatchIntent($0) }
+        return try BatchResult(result, intent: intent)
     }
 
     /// The success JSON of `platform_wallet_batch_execute`:

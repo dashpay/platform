@@ -14,6 +14,65 @@ use crate::manager::{
     LATCHED_RETRY_INTERVAL,
 };
 
+macro_rules! sync_controls {
+    () => {
+        /// Set the polling interval. Clamped to a minimum of 1s.
+        ///
+        /// The running loop picks this up on its next sleep.
+        pub fn set_interval(&self, interval: Duration) {
+            self.sync.set_interval(interval);
+        }
+
+        /// Current polling interval.
+        pub fn interval(&self) -> Duration {
+            self.sync.interval()
+        }
+
+        /// Whether the background loop is currently running.
+        pub fn is_running(&self) -> bool {
+            self.sync.is_running()
+        }
+
+        /// Whether a sync pass is in flight right now.
+        pub fn is_syncing(&self) -> bool {
+            self.sync.is_syncing()
+        }
+
+        /// Unix seconds of the last completed pass, or `None` if no pass
+        /// has ever completed.
+        pub fn last_sync_unix_seconds(&self) -> Option<u64> {
+            self.sync.last_sync_unix_seconds()
+        }
+
+        /// Cancel the background loop **and wait for any in-flight sync pass to fully drain** before
+        /// returning — a real quiescence barrier, unlike cancel-only [`stop`](Self::stop).
+        #[must_use = "a false return means the pass did NOT drain; the caller must fail closed"]
+        pub async fn quiesce(&self) -> bool {
+            self.quiesce_within(COORDINATOR_DRAIN_BUDGET).await
+        }
+
+        pub(crate) async fn quiesce_within(&self, budget: Duration) -> bool {
+            self.quiesce_held_within(budget).await.is_some()
+        }
+
+        #[cfg(test)]
+        pub(crate) fn wedge_sync_slot_for_test(&self) -> bool {
+            self.sync.wedge_slot_for_test()
+        }
+
+        #[cfg(test)]
+        pub(crate) fn release_sync_slot_for_test(&self) {
+            self.sync.release_slot_for_test();
+        }
+
+        #[cfg(test)]
+        pub(crate) fn sync_admission_closed(&self) -> bool {
+            self.sync.admission_closed()
+        }
+    };
+}
+pub(super) use sync_controls;
+
 pub(crate) const STREAMED_SYNC_INTERVAL: Duration = Duration::from_secs(120);
 
 pub(crate) const STREAM_FOLLOW_UP_DELAY: Duration = Duration::from_secs(5);
@@ -125,6 +184,11 @@ impl SyncLoop {
         Duration::from_secs(self.interval_secs.load(Ordering::Acquire))
     }
 
+    /// Whether `worker`, another worker of the same registry, is running.
+    pub(crate) fn worker_is_running(&self, worker: WalletWorker) -> bool {
+        self.registry.is_running(worker)
+    }
+
     pub(crate) fn is_running(&self) -> bool {
         self.registry.is_running(self.worker)
     }
@@ -145,13 +209,7 @@ impl SyncLoop {
     }
 
     pub(crate) fn admit(&self) -> Admission<'_> {
-        // A drained timeout latch is cleared here as well as in
-        // `start_sync_loop`: with no loop running, a one-shot pass after a
-        // timed-out drain would otherwise bail on the stale latch until
-        // something restarted the loop. Safe before the CAS — a false
-        // `is_syncing` means no pass is in flight — and the gate check
-        // after the CAS still honors a live hold or the seal.
-        self.gate.reopen_if_drained(&self.is_syncing);
+        let mut gate = self.gate.lock();
         if self
             .is_syncing
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -161,10 +219,8 @@ impl SyncLoop {
         }
         let slot = SyncSlotGuard(&self.is_syncing);
 
-        // A drain may have closed the gate between our CAS and here; if
-        // so, release the slot and bail without running a pass so the
-        // drain can complete and its caller gets a true barrier.
-        if self.gate.is_closed() {
+        gate.latched = false;
+        if gate.should_close() {
             return Admission::Closed;
         }
         Admission::Admitted(PassPermit { _slot: slot })
@@ -212,11 +268,16 @@ impl SyncLoop {
     /// [`drain`](Self::drain) that **seals** the gate: admission never reopens on this coordinator
     /// instance. Returns whether the pass drained.
     pub(crate) async fn drain_sealed(&self, stop: impl FnOnce(), budget: Duration) -> bool {
-        let guard = self.drain(stop, budget).await;
-        let drained = guard.is_some();
         self.seal_admission();
-        drop(guard);
-        drained
+        self.drain(stop, budget).await.is_some()
+    }
+
+    /// Test-only: stop the loop and join its thread, leaving admission open. A drain alone waits
+    /// for a pass in flight, not for a thread that is about to start one.
+    #[cfg(test)]
+    pub(crate) async fn join_loop_for_test(&self) {
+        self.registry.quiesce(self.worker).await;
+        assert!(!self.is_syncing(), "no pass outlives the loop thread");
     }
 
     #[cfg(test)]
@@ -258,9 +319,7 @@ pub(crate) fn start_sync_loop<C: SyncCoordinator>(
         stack_size,
         ..coordinator_worker_config()
     };
-    // A timed-out drain latched the gate; reopen it once the wedged pass
-    // has drained (now, or after each pass below).
-    if !sync.gate.reopen_if_drained(&sync.is_syncing) {
+    if !sync.gate.clear_latch_if_drained(&sync.is_syncing) {
         tracing::debug!(
             "{label} sync loop started behind a wedged pass; passes resume once it drains"
         );
@@ -280,14 +339,8 @@ pub(crate) fn start_sync_loop<C: SyncCoordinator>(
                     owed = owed.saturating_sub(1);
                 }
 
-                // The pass clears a drained latch itself before its slot CAS.
-                // Sample the latch AFTER the pass, so a latch raised or cleared
-                // while it ran is what picks the cadence: behind a still-wedged
-                // pass the call above bailed, so poll the slot briskly instead of
-                // sleeping a full interval and passes resume promptly once that
-                // pass drains.
-                let gate_open = sync.gate.reopen_if_drained(&sync.is_syncing);
-                let interval = if !gate_open {
+                let latch_clear = sync.gate.clear_latch_if_drained(&sync.is_syncing);
+                let interval = if !latch_clear {
                     sync.interval().min(LATCHED_RETRY_INTERVAL)
                 } else if owed > 0 {
                     sync.interval().min(STREAM_FOLLOW_UP_DELAY)

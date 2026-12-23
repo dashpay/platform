@@ -2,6 +2,7 @@
 //! prepared and sealed by the SDK, signed by a seed-free signer that holds the test's keys,
 //! then read back by the wallet's own reader from the canned buckets.
 
+use dash_sdk::platform::emergency_switches::EmergencySwitchStatus;
 use dash_sdk::platform::key_exchange::{KeyExchangeProvedAt, KeyExchangeRecipientKeyRead};
 use platform_encryption::{key_exchange_bucket, key_exchange_recovery, KEY_EXCHANGE_RECOVERY_LEN};
 
@@ -217,14 +218,13 @@ impl KeyExchangeWriterCryptoProvider for WriterCrypto {
     ) -> Result<KeyExchangeSignature, PlatformWalletError> {
         let private_key = self.signing_keys.get(&identity_index).expect("a key");
         // The key-match check: the derived private key must be the registered key's.
-        let derived =
-            ml_dsa_65_ecdsa_p384::public_key_from_private_key(private_key).expect("a public key");
+        let derived = ecdsa_p384::public_key_from_private_key(private_key).expect("a public key");
         if derived.as_slice() != key.data().as_slice() {
             return Ok(KeyExchangeSignature::KeyNotHeld);
         }
         self.signatures.fetch_add(1, Ordering::SeqCst);
         Ok(KeyExchangeSignature::Signature(
-            ml_dsa_65_ecdsa_p384::sign(message, private_key).expect("signed"),
+            ecdsa_p384::sign(message, private_key).expect("signed"),
         ))
     }
 }
@@ -243,6 +243,16 @@ struct WriteSource {
     first_counted_at: Mutex<Option<KeyExchangeProvedAt>>,
     /// Every read fails, as a node that does not answer fails it.
     failing: bool,
+    /// The status of the `KeyTypeEcdsaP384` switch: not off unless a test turns it off.
+    ecdsa_p384_switch: EmergencySwitchStatus,
+    /// The heights the reads of the switch are proved at, the first read first: the last one
+    /// answers every read after it. Past every identity's proof unless a test lowers it.
+    cut_off_proved_at: Mutex<Vec<u64>>,
+    /// How many times the switch was read.
+    cut_off_reads: AtomicUsize,
+    /// The latest block any read through the source was proved at, the reads of a scan before
+    /// the send included: no later than the identities' proofs unless a test raises it.
+    latest_proved_height: u64,
 }
 
 impl WriteSource {
@@ -260,6 +270,10 @@ impl WriteSource {
             counted_at: PROVED_AT,
             first_counted_at: Mutex::new(None),
             failing: false,
+            ecdsa_p384_switch: EmergencySwitchStatus::default(),
+            cut_off_proved_at: Mutex::new(vec![1_000_000]),
+            cut_off_reads: AtomicUsize::new(0),
+            latest_proved_height: 0,
         }
     }
 
@@ -330,6 +344,29 @@ impl KeyExchangeWriteSource for WriteSource {
             return Err(not_answered());
         }
         Ok(self.recipient.clone())
+    }
+
+    async fn signing_cut_off(&self) -> Result<KeyExchangeSigningCutOff, PlatformWalletError> {
+        if self.failing {
+            return Err(not_answered());
+        }
+        self.cut_off_reads.fetch_add(1, Ordering::SeqCst);
+        let proved_at = {
+            let mut heights = self.cut_off_proved_at.lock().unwrap();
+            if heights.len() > 1 {
+                heights.remove(0)
+            } else {
+                heights[0]
+            }
+        };
+        Ok(signing_cut_off_of(
+            self.ecdsa_p384_switch.clone(),
+            proved_at,
+        ))
+    }
+
+    fn latest_proved_height(&self) -> u64 {
+        self.latest_proved_height
     }
 }
 
@@ -602,12 +639,15 @@ async fn should_report_a_paid_exchange_proved_when_the_read_back_failed_after_ke
         .is_some());
 }
 
-/// A key expires at a time its proof already names, and a signer may take minutes. Both keys
-/// are judged again once the entry is sealed, at the clock as it is then: an entry whose
-/// signing key or recipient key expired while it was signed is not handed over to be paid for,
+/// A key expires at a time its proof already names, and a signer may take minutes. The
+/// recipient's key is judged again once the entry is sealed, at the clock as it is then: an
+/// entry whose recipient key expired while it was signed is not handed over to be paid for,
 /// though both proofs are still recent. The refusal names the key and is to be retried: the
 /// next send reads the keys again. A key that expires after the entry is handed over is not
 /// seen here: the entry lands in a later block still.
+///
+/// The writer's own signing key cannot expire this way. A key with an expiry signs no
+/// exchange, so the writer is told it holds no signing key before anything is signed.
 #[tokio::test]
 async fn should_not_hand_over_an_entry_whose_key_expired_while_it_was_signed() {
     let alice = Party::new(0xA0, &[(5, 0x45)]);
@@ -665,11 +705,22 @@ async fn should_not_hand_over_an_entry_whose_key_expired_while_it_was_signed() {
         "the entry was signed before the key expired"
     );
 
-    // The writer's own signing key does
-    signed.store(
-        crypto.signatures() as u64,
-        std::sync::atomic::Ordering::SeqCst,
-    );
+    // With the clock still, the same read seals: the recipient's key has not expired yet
+    signed.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+    seal_with(
+        &wallet,
+        &to_expiring,
+        &crypto,
+        &alice,
+        &bob,
+        &expires_while_signing,
+    )
+    .await
+    .map(|_| ())
+    .expect("the recipient's key is in force until the entry is handed over");
+
+    // The writer's own signing key with an expiry signs nothing, expired or not
+    let signatures = crypto.signatures();
     let mut from_expiring = WriteSource::new(&alice, &bob, 5);
     from_expiring.initiator = Some(identity_with_keys_of(
         alice.id,
@@ -691,24 +742,20 @@ async fn should_not_hand_over_an_entry_whose_key_expired_while_it_was_signed() {
     )
     .await
     .map(|_| ())
-    .expect_err("alice's signing key expired while she signed");
-    assert_refused(refusal, alice.id, 1);
-
-    // With the clock still, the same two reads seal: neither key has expired yet
-    signed.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
-    for source in [&to_expiring, &from_expiring] {
-        seal_with(
-            &wallet,
-            source,
-            &crypto,
-            &alice,
-            &bob,
-            &expires_while_signing,
-        )
-        .await
-        .map(|_| ())
-        .expect("both keys are in force until the entry is handed over");
-    }
+    .expect_err("alice's only signing key has an expiry");
+    assert!(
+        matches!(
+            refusal,
+            PlatformWalletError::KeyExchangeSigningKeyMissing { identity } if identity == alice.id
+        ),
+        "{refusal:?}"
+    );
+    assert!(!refusal.is_retryable());
+    assert_eq!(
+        crypto.signatures(),
+        signatures,
+        "nothing was signed with a key that has an expiry"
+    );
 }
 
 /// The identity `id` holding `keys`, as a proved read gives one.
@@ -822,6 +869,108 @@ async fn should_refuse_a_send_while_an_exchange_for_the_pair_is_paid_and_unconfi
         .await
         .expect("nothing to carol is pending");
     assert_eq!(crypto.signatures(), 0);
+}
+
+/// Once the network turns ECDSA P-384 off, a send is refused before anything is signed or
+/// paid, whatever the recipient's keys show: every reader refuses an exchange appended from
+/// then on. It is final. A pause of the switch stops no send.
+#[tokio::test]
+async fn should_refuse_a_send_once_ecdsa_p384_is_off_and_not_during_a_pause() {
+    let alice = Party::new(0xA0, &[(5, 0x45)]);
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let (wallet, _) = wallet_of(&[&alice]).await;
+    let crypto = WriterCrypto::of(&[&alice]);
+    let off_since_ms = PROVED_AT.time_ms - 1;
+
+    let mut off = WriteSource::new(&alice, &bob, 5);
+    off.ecdsa_p384_switch = ecdsa_p384_off_since(off_since_ms);
+    let refusal = refused(&wallet, &off, &crypto, &alice, &bob).await;
+    assert!(
+        matches!(
+            refusal,
+            PlatformWalletError::KeyExchangeSigningTurnedOff { off_since_ms: since }
+                if since == off_since_ms
+        ),
+        "{refusal:?}"
+    );
+    assert!(!refusal.is_retryable());
+    assert_eq!(crypto.signatures(), 0, "nothing was signed");
+
+    let mut paused = WriteSource::new(&alice, &bob, 5);
+    paused.ecdsa_p384_switch = EmergencySwitchStatus::default()
+        .advance(1, 4, off_since_ms, dpp::version::PlatformVersion::latest())
+        .expect("advances");
+    assert!(paused.ecdsa_p384_switch.is_paused_at(PROVED_AT.time_ms));
+    seal(&wallet, &paused, &crypto, &alice, &bob)
+        .await
+        .expect("a pause stops no send");
+}
+
+/// A switch proved not off at a block before the identities' proofs says nothing of the blocks
+/// since, and a node may serve it from the block before the latest. The send reads it once
+/// more: caught up, the send goes on; still behind, it is refused, retryably, with nothing
+/// signed. A switch that the second read proves off refuses the send for good.
+#[tokio::test]
+async fn should_not_send_on_a_switch_proved_before_the_identities() {
+    let alice = Party::new(0xA0, &[(5, 0x45)]);
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let (wallet, _) = wallet_of(&[&alice]).await;
+    let crypto = WriterCrypto::of(&[&alice]);
+    let behind = PROVED_AT.height - 1;
+
+    // Behind once, then caught up
+    let caught_up = WriteSource::new(&alice, &bob, 5);
+    *caught_up.cut_off_proved_at.lock().unwrap() = vec![behind, PROVED_AT.height];
+    seal(&wallet, &caught_up, &crypto, &alice, &bob)
+        .await
+        .expect("the second read is at the identities' block");
+    assert_eq!(caught_up.cut_off_reads.load(Ordering::SeqCst), 2);
+
+    // Behind both times
+    let signed_before = crypto.signatures();
+    let stale = WriteSource::new(&alice, &bob, 5);
+    *stale.cut_off_proved_at.lock().unwrap() = vec![behind];
+    let refusal = refused(&wallet, &stale, &crypto, &alice, &bob).await;
+    assert!(
+        matches!(
+            refusal,
+            PlatformWalletError::KeyExchangeSigningCutOffStale {
+                proved_at_height,
+                needed_height,
+            } if proved_at_height == behind && needed_height == PROVED_AT.height
+        ),
+        "{refusal:?}"
+    );
+    assert!(refusal.is_retryable());
+    assert_eq!(stale.cut_off_reads.load(Ordering::SeqCst), 2);
+    assert_eq!(crypto.signatures(), signed_before, "nothing was signed");
+
+    // The send's scan read its bucket counts at a later block than both identities and the
+    // switch: the switch, at the identities' block, is behind what the send has seen
+    let scanned_at = PROVED_AT.height + 1;
+    let mut behind_the_scan = WriteSource::new(&alice, &bob, 5);
+    behind_the_scan.latest_proved_height = scanned_at;
+    *behind_the_scan.cut_off_proved_at.lock().unwrap() = vec![PROVED_AT.height];
+    let refusal = refused(&wallet, &behind_the_scan, &crypto, &alice, &bob).await;
+    assert!(
+        matches!(
+            refusal,
+            PlatformWalletError::KeyExchangeSigningCutOffStale {
+                proved_at_height,
+                needed_height,
+            } if proved_at_height == PROVED_AT.height && needed_height == scanned_at
+        ),
+        "{refusal:?}"
+    );
+    assert_eq!(crypto.signatures(), signed_before, "nothing was signed");
+
+    // Proved at the scan's block on the second read, the send goes on
+    let mut level_with_the_scan = WriteSource::new(&alice, &bob, 5);
+    level_with_the_scan.latest_proved_height = scanned_at;
+    *level_with_the_scan.cut_off_proved_at.lock().unwrap() = vec![PROVED_AT.height, scanned_at];
+    seal(&wallet, &level_with_the_scan, &crypto, &alice, &bob)
+        .await
+        .expect("the second read is at the scan's block");
 }
 
 /// What stops a send before anything is paid, each with its class. Only a proof of the
@@ -982,7 +1131,7 @@ async fn should_refuse_before_paying_and_never_take_an_unsettled_read_for_a_verd
         );
         assert!(!refusal.is_retryable());
     }
-    let another_seed = WriterCrypto::of(&[&alice]).signing_with(0, [0x99; 80]);
+    let another_seed = WriterCrypto::of(&[&alice]).signing_with(0, [0x99; 48]);
     let refusal = refused(&wallet, &source(), &another_seed, &alice, &bob).await;
     assert!(
         matches!(refusal, PlatformWalletError::KeyExchangeSigningKeyNotHeld { identity } if identity == alice.id),
@@ -1382,6 +1531,10 @@ impl KeyExchangeSource for WhileKeysAreRead<'_> {
         }
         self.inner.identity_keys(id, key_ids).await
     }
+
+    async fn signing_cut_off(&self) -> Result<KeyExchangeSigningCutOff, PlatformWalletError> {
+        self.inner.signing_cut_off().await
+    }
 }
 
 /// The whole decision is made on one book. A writer removed and loaded again has another
@@ -1738,7 +1891,7 @@ fn should_not_print_a_signature_or_an_exchange_id() {
         format!("NotYetProved({printed_sent})")
     );
     assert_eq!(
-        format!("{:?}", KeyExchangeSignature::Signature(vec![0xCD; 3_405])),
+        format!("{:?}", KeyExchangeSignature::Signature(vec![0xCD; 96])),
         "Signature(..)"
     );
     assert_eq!(
@@ -1781,6 +1934,7 @@ mod whole_send {
     use dpp::platform_value::BinaryData;
     use dpp::serialization::PlatformSerializable;
     use dpp::shielded::SerializedAction;
+    use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentEntriesTarget;
     use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
     use dpp::system_data_contracts::key_exchange_contract;
     use dpp::version::PlatformVersion;
@@ -1822,6 +1976,10 @@ mod whole_send {
             key_ids: &BTreeSet<KeyID>,
         ) -> Result<ProvedKeys, PlatformWalletError> {
             self.0.lock().await.identity_keys(id, key_ids).await
+        }
+
+        async fn signing_cut_off(&self) -> Result<KeyExchangeSigningCutOff, PlatformWalletError> {
+            self.0.lock().await.signing_cut_off().await
         }
     }
 
@@ -1945,11 +2103,13 @@ mod whole_send {
             cv_net: [5; 32],
             spend_auth_sig: [6; 64],
         };
-        PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle_in_bucket(
-            key_exchange_contract::ID,
-            KEY_EXCHANGE_DOCUMENT_TYPE_NAME.to_string(),
-            u16::from(bucket),
-            vec![BinaryData::new(entry)],
+        PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle_with_targets(
+            vec![PrivateDocumentEntriesTarget {
+                data_contract_id: key_exchange_contract::ID,
+                document_type_name: KEY_EXCHANGE_DOCUMENT_TYPE_NAME.to_string(),
+                bucket: u16::from(bucket),
+                entries: vec![BinaryData::new(entry)],
+            }],
             vec![action.clone(), action],
             0,
             [7; 32],
@@ -2017,6 +2177,14 @@ mod whole_send {
                     time_ms: crate::util::now_ms(),
                 },
             ))
+        }
+
+        async fn signing_cut_off(&self) -> Result<KeyExchangeSigningCutOff, PlatformWalletError> {
+            self.reads.signing_cut_off().await
+        }
+
+        fn latest_proved_height(&self) -> u64 {
+            self.reads.latest_proved_height()
         }
     }
 
@@ -2104,6 +2272,7 @@ mod whole_send {
 
         // To carol, with a payment that appends the entry: read back, proved
         let to_carol = LiveWrites::new(&alice, &carol, &source);
+        let other_handle = wallet.as_ref().clone();
         let outcome = wallet
             .send_key_exchange_through(
                 &coordinator,
@@ -2151,7 +2320,7 @@ mod whole_send {
         // wallet reads counts of that block or a later one, no send goes through on its
         // reading of the buckets: an entry the payment appended may not be in them
         let to_dave = LiveWrites::new(&alice, &dave, &source);
-        let behind = wallet
+        let behind = other_handle
             .send_key_exchange_through(
                 &coordinator,
                 0,

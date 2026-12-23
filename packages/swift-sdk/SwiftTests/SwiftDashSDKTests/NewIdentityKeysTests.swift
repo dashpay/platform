@@ -12,8 +12,8 @@ import XCTest
 /// gives for its type, so `KeychainSigner` signs it by its key type, during
 /// registration and afterwards. The network decides the set, so no test here
 /// asks Rust for it; they feed the marshalling the rows Rust returns for each
-/// set, and the persister the arguments Rust passes for an ML-DSA-65 and an
-/// ML-DSA-65 ECDSA P-384 key.
+/// set, and the persister the arguments Rust passes for an ML-DSA-65, an
+/// ML-DSA-65 ECDSA P-384 and an ECDSA P-384 key.
 @MainActor
 final class NewIdentityKeysTests: XCTestCase {
 
@@ -115,6 +115,7 @@ final class NewIdentityKeysTests: XCTestCase {
     private func mlDsa44Key(_ fill: UInt8) -> Data { Data(repeating: fill, count: 1312) }
     private func mlDsa65EcdsaP384Key(_ fill: UInt8) -> Data { Data(repeating: fill, count: 2001) }
     private func mlKem768EcdhP384Key(_ fill: UInt8) -> Data { Data(repeating: fill, count: 1233) }
+    private func ecdsaP384Key(_ fill: UInt8) -> Data { Data([0x02] + [UInt8](repeating: fill, count: 48)) }
     private func secp256k1Key(_ fill: UInt8) -> Data { Data([0x02] + [UInt8](repeating: fill, count: 32)) }
 
     /// The ML-DSA-65 set: 0 AUTHENTICATION MASTER, 1 AUTHENTICATION HIGH,
@@ -148,8 +149,8 @@ final class NewIdentityKeysTests: XCTestCase {
     /// network: 0 AUTHENTICATION MASTER ML-DSA-65 ECDSA P-384, 1
     /// AUTHENTICATION HIGH ML-DSA-44, 2 AUTHENTICATION CRITICAL and 3
     /// TRANSFER CRITICAL ML-DSA-65, then the two it holds for key exchanges,
-    /// 4 DECRYPTION MEDIUM ML-KEM-768 ECDH P-384 and 5 AUTHENTICATION HIGH
-    /// ML-DSA-65 ECDSA P-384, each bound to the key exchange contract's
+    /// 4 DECRYPTION MEDIUM ML-KEM-768 ECDH P-384 and 5 AUTHENTICATION MEDIUM
+    /// ECDSA P-384, each bound to the key exchange contract's
     /// `keyExchange` type. Every row comes back in order with its role, its
     /// full key data and its bounds, so keys 4 and 5 are registered bound.
     func testRowsOfTheProtocolVersion16SetKeepTheirRolesAndBounds() throws {
@@ -163,7 +164,7 @@ final class NewIdentityKeysTests: XCTestCase {
                 boundsKind: 2, boundsId: keyExchangeContractId, boundsDocumentType: "keyExchange"
             ),
             RowSpec(
-                keyId: 5, keyType: 11, purpose: 0, securityLevel: 2, publicKey: mlDsa65EcdsaP384Key(0xE5),
+                keyId: 5, keyType: 10, purpose: 0, securityLevel: 3, publicKey: ecdsaP384Key(0xE5),
                 boundsKind: 2, boundsId: keyExchangeContractId, boundsDocumentType: "keyExchange"
             ),
         ]
@@ -182,10 +183,10 @@ final class NewIdentityKeysTests: XCTestCase {
                    pubkeyBytes: mlDsa65Key(0xE3)),
             Pubkey(keyId: 4, keyType: .mlKem768EcdhP384, purpose: .decryption, securityLevel: .medium,
                    pubkeyBytes: mlKem768EcdhP384Key(0xE4), contractBounds: keyExchange),
-            Pubkey(keyId: 5, keyType: .mlDsa65EcdsaP384, purpose: .authentication, securityLevel: .high,
-                   pubkeyBytes: mlDsa65EcdsaP384Key(0xE5), contractBounds: keyExchange),
+            Pubkey(keyId: 5, keyType: .ecdsaP384, purpose: .authentication, securityLevel: .medium,
+                   pubkeyBytes: ecdsaP384Key(0xE5), contractBounds: keyExchange),
         ])
-        XCTAssertEqual(pubkeys.map(\.pubkeyBytes.count), [2001, 1312, 1952, 1952, 1233, 2001])
+        XCTAssertEqual(pubkeys.map(\.pubkeyBytes.count), [2001, 1312, 1952, 1952, 1233, 49])
     }
 
     /// Bounds of a whole contract (kind 1) and of a contract group (kind 3)
@@ -287,7 +288,7 @@ final class NewIdentityKeysTests: XCTestCase {
                 boundsKind: 2, boundsId: keyExchangeContractId, boundsDocumentType: "keyExchange"
             ),
             RowSpec(
-                keyId: 5, keyType: 11, purpose: 0, securityLevel: 2, publicKey: mlDsa65EcdsaP384Key(0xE5),
+                keyId: 5, keyType: 10, purpose: 0, securityLevel: 3, publicKey: ecdsaP384Key(0xE5),
                 boundsKind: 2, boundsId: keyExchangeContractId, boundsDocumentType: "keyExchange"
             ),
         ]
@@ -377,6 +378,21 @@ final class NewIdentityKeysTests: XCTestCase {
         do {
             _ = try await wallet.invitationMinimumDuffs()
             XCTFail("an unknown wallet handle has no invitation minimum")
+        } catch PlatformWalletError.notFound(_, let payment) {
+            XCTAssertNil(payment)
+        } catch {
+            XCTFail("expected notFound, got \(error)")
+        }
+    }
+
+    /// The invitation amount check goes to
+    /// `platform_wallet_invitation_amount_check` with the wallet's handle; a
+    /// handle Rust does not know comes back as `.notFound`.
+    func testTheInvitationAmountCheckOfAnUnknownWalletHandleIsNotFound() async {
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        do {
+            _ = try await wallet.invitationAmountCheck(amountDuffs: 300_000)
+            XCTFail("an unknown wallet handle checks no amount")
         } catch PlatformWalletError.notFound(_, let payment) {
             XCTAssertNil(payment)
         } catch {
@@ -551,7 +567,7 @@ final class NewIdentityKeysTests: XCTestCase {
     /// identity's highest), their roles, their full key data and their bounds
     /// to the key exchange contract's `keyExchange` type: the ML-KEM-768 ECDH
     /// P-384 DECRYPTION MEDIUM key an exchange is written to, then the
-    /// ML-DSA-65 ECDSA P-384 AUTHENTICATION HIGH key that signs exchanges.
+    /// ECDSA P-384 AUTHENTICATION MEDIUM key that signs exchanges.
     func testKeyExchangeRowsKeepTheKeyIdsRolesAndBoundsRustGave() throws {
         let specs = [
             RowSpec(
@@ -559,7 +575,7 @@ final class NewIdentityKeysTests: XCTestCase {
                 boundsKind: 2, boundsId: keyExchangeContractId, boundsDocumentType: "keyExchange"
             ),
             RowSpec(
-                keyId: 8, keyType: 11, purpose: 0, securityLevel: 2, publicKey: mlDsa65EcdsaP384Key(0x98),
+                keyId: 8, keyType: 10, purpose: 0, securityLevel: 3, publicKey: ecdsaP384Key(0x98),
                 boundsKind: 2, boundsId: keyExchangeContractId, boundsDocumentType: "keyExchange"
             ),
         ]
@@ -570,8 +586,8 @@ final class NewIdentityKeysTests: XCTestCase {
         XCTAssertEqual(pubkeys, [
             Pubkey(keyId: 7, keyType: .mlKem768EcdhP384, purpose: .decryption, securityLevel: .medium,
                    pubkeyBytes: mlKem768EcdhP384Key(0x97), contractBounds: keyExchange),
-            Pubkey(keyId: 8, keyType: .mlDsa65EcdsaP384, purpose: .authentication, securityLevel: .high,
-                   pubkeyBytes: mlDsa65EcdsaP384Key(0x98), contractBounds: keyExchange),
+            Pubkey(keyId: 8, keyType: .ecdsaP384, purpose: .authentication, securityLevel: .medium,
+                   pubkeyBytes: ecdsaP384Key(0x98), contractBounds: keyExchange),
         ])
     }
 
@@ -752,11 +768,13 @@ final class NewIdentityKeysTests: XCTestCase {
     /// The persister reads `private_key_len` bytes of private key, the size
     /// Rust gives for the key's type: the 80-byte ML-DSA-65 seed and P-384
     /// scalar of an ML-DSA-65 ECDSA P-384 key, the 32-byte seed of an
-    /// ML-DSA-65 key, and the 112-byte ML-KEM seed and P-384 scalar of the
-    /// ML-KEM-768 ECDH P-384 key a new identity holds for key exchanges. Each
+    /// ML-DSA-65 key, the 112-byte ML-KEM seed and P-384 scalar of the
+    /// ML-KEM-768 ECDH P-384 key a new identity holds for key exchanges, and
+    /// the 48-byte scalar of the ECDSA P-384 key that signs them. Each
     /// is stored whole under its key's type, and the signer signs the
     /// ML-DSA-65 ECDSA P-384 key with its stored private key during
-    /// registration (no SwiftData row yet): a 3,405-byte signature. The
+    /// registration (no SwiftData row yet), a 3,405-byte signature, and the
+    /// ECDSA P-384 key with its stored scalar, a 96-byte signature. The
     /// ML-KEM-768 ECDH P-384 key signs nothing, so it is only stored.
     func testThePersisterStoresEachPrivateKeyWholeAtTheLengthRustGives() throws {
         let compositePrivateKey = Data([UInt8](repeating: 0x5E, count: 32) + [UInt8](repeating: 0x5F, count: 48))
@@ -768,12 +786,16 @@ final class NewIdentityKeysTests: XCTestCase {
         let kemCompositePrivateKey = Data([UInt8](repeating: 0x61, count: 64) + [UInt8](repeating: 0x62, count: 48))
         let kemCompositePublicKey = try identityKeyData(privateKey: kemCompositePrivateKey, keyType: .mlKem768EcdhP384)
         XCTAssertEqual(kemCompositePublicKey.count, 1233)
+        let p384PrivateKey = Data(repeating: 0x63, count: 48)
+        let p384PublicKey = try identityKeyData(privateKey: p384PrivateKey, keyType: .ecdsaP384)
+        XCTAssertEqual(p384PublicKey.count, 49)
         let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
         let persister = IdentityKeyPersister(keychain: keychain)
         let compositePath = "m/9'/1'/5'/0'/11'/0'/0'"
         let mlDsa65Path = "m/9'/1'/5'/0'/5'/0'/2'"
         let kemCompositePath = "m/9'/1'/5'/0'/13'/0'/4'"
-        let accounts = [compositePath, mlDsa65Path, kemCompositePath].map { identityKeyAccount($0) }
+        let p384Path = "m/9'/1'/5'/0'/10'/0'/5'"
+        let accounts = [compositePath, mlDsa65Path, kemCompositePath, p384Path].map { identityKeyAccount($0) }
         addTeardownBlock { accounts.forEach { keychain.deleteKeyData(identifier: $0) } }
 
         XCTAssertEqual(
@@ -798,13 +820,30 @@ final class NewIdentityKeysTests: XCTestCase {
             ),
             UInt8(PERSIST_KEY_SUCCESS)
         )
+        XCTAssertEqual(
+            try persistKey(
+                persister, keyId: 5, keyType: .ecdsaP384, privateKey: p384PrivateKey,
+                publicKey: p384PublicKey, path: p384Path,
+                purpose: .authentication, securityLevel: .medium
+            ),
+            UInt8(PERSIST_KEY_SUCCESS)
+        )
 
         XCTAssertEqual(
             persister.persistedKeys.map(\.keyType),
-            [KeyType.mlDsa65EcdsaP384.rawValue, KeyType.mlDsa65.rawValue, KeyType.mlKem768EcdhP384.rawValue]
+            [
+                KeyType.mlDsa65EcdsaP384.rawValue, KeyType.mlDsa65.rawValue, KeyType.mlKem768EcdhP384.rawValue,
+                KeyType.ecdsaP384.rawValue,
+            ]
         )
         let stored = keychain.allIdentityPrivateKeyMetadata()
-        XCTAssertEqual(stored.count, 3)
+        XCTAssertEqual(stored.count, 4)
+        let storedP384Metadata = stored.first { $0.derivationPath == p384Path }
+        XCTAssertEqual(storedP384Metadata?.keyType, KeyType.ecdsaP384.rawValue)
+        XCTAssertEqual(storedP384Metadata?.securityLevel, SecurityLevel.medium.rawValue)
+        let storedP384 = keychain.retrieveIdentityPrivateKey(publicKeyHex: p384PublicKey.toHexString())
+        XCTAssertEqual(storedP384?.count, 48)
+        XCTAssertEqual(storedP384, p384PrivateKey)
         let storedKemMetadata = stored.first { $0.derivationPath == kemCompositePath }
         XCTAssertEqual(storedKemMetadata?.keyType, KeyType.mlKem768EcdhP384.rawValue)
         XCTAssertEqual(storedKemMetadata?.purpose, KeyPurpose.decryption.rawValue)
@@ -834,6 +873,13 @@ final class NewIdentityKeysTests: XCTestCase {
                 publicKey: compositePublicKey, keyType: KeyType.mlDsa65EcdsaP384.rawValue, data: payload
             ).get().count,
             3405
+        )
+        XCTAssertTrue(signer.canSign(publicKey: p384PublicKey, keyType: KeyType.ecdsaP384.rawValue))
+        XCTAssertEqual(
+            try signer.signOnDemand(
+                publicKey: p384PublicKey, keyType: KeyType.ecdsaP384.rawValue, data: payload
+            ).get().count,
+            96
         )
     }
 

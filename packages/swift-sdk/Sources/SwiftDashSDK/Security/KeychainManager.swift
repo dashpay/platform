@@ -1206,8 +1206,8 @@ extension KeychainManager {
     /// caller can distinguish "nothing to do" from "tried + failed".
     ///
     /// Shared by both `deleteIdentityPrivateKey` (per-key delete)
-    /// and `WalletKeyHealthSheet.cleanupLegacyKeychainEntry`
-    /// (post-rederive cleanup) so both call sites apply the same
+    /// and `PlatformWalletManager.repairIdentityKey`
+    /// (post-repair cleanup) so both call sites apply the same
     /// safety guard.
     public nonisolated func deleteLegacyKeychainEntryIfOwnedByWallet(
         walletIdHex: String,

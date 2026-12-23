@@ -663,13 +663,14 @@ fn by_id_as_reference(by_id: &RoleDocumentById) -> DocumentPropertyReferenceTarg
 ///   against the referring type's values, so that, across kinds, a `notEqual` does not always
 ///   hold;
 /// * a role no type names yet, in another contract, without a referring type: the found type
-///   exists, a `findBy` names a unique index of it, an `inList` list qualifies, its `where`
-///   entries can hold on that side ([`role_where_referenced_side_error`], which the contract
-///   parse applies to a leaf in the contract);
-/// * then by the rules of a role ([`role_source_error`]): the found type permanent or
-///   deletable by its own kind (a leaf names none) and neither indexOnly nor private, its
-///   `findBy` keys frozen once written, nothing read under a field its moderators change, the
-///   actor equal only to an identifier.
+///   exists, an `inList` list qualifies, its `where` entries can hold on that side
+///   ([`role_where_referenced_side_error`], which the contract parse applies to a leaf in the
+///   contract);
+/// * then by the rules of a role ([`role_source_error`]), named by a type or not: the found type
+///   permanent or deletable by its own kind (a leaf names none) and neither indexOnly nor
+///   private, a `findBy` over exactly the properties of a unique index of it, each stored and
+///   frozen once written, nothing read under a field its moderators change, the actor equal only
+///   to an identifier.
 ///
 /// The rest of a leaf in the contract was judged by the contract parse, and it is never fetched.
 /// Every check runs on a create (`is_create`). An update, which may add a type naming a role,
@@ -804,18 +805,6 @@ fn validate_role_leaves_v1(
                 .map(|lookup| lookup.find_by_names())
                 .unwrap_or_else(|| ID.to_string());
             if naming_types.is_empty() {
-                if let Some(lookup) = lookup {
-                    if let Err(reason) = lookup.resolve_index(found_type) {
-                        return Ok(SimpleConsensusValidationResult::new_with_error(
-                            ReferencedDocumentLookupInvalidError::new(
-                                declaration_path,
-                                find_by,
-                                reason,
-                            )
-                            .into(),
-                        ));
-                    }
-                }
                 if let Some(list) = as_reference.as_list_element_reference() {
                     if let Some(reason) = list.referenced_side_error(found_type) {
                         return Ok(SimpleConsensusValidationResult::new_with_error(

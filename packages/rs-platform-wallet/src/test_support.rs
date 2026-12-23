@@ -70,7 +70,6 @@ use crate::spv::SpvRuntime;
 #[cfg(test)]
 use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::core::WalletGeneration;
-use crate::wallet::identity::IdentityManager;
 #[cfg(test)]
 use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
 #[cfg(test)]
@@ -80,35 +79,6 @@ use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use crate::wallet::PlatformAddressWallet;
 #[cfg(test)]
 use crate::PlatformWalletManager;
-
-/// Constructors the tests are written against; they take the place of the ones the wallet state
-/// does not offer itself.
-pub(crate) trait PlatformWalletInfoFixture: Sized {
-    fn from_core(core_wallet: ManagedWalletInfo, generation: Arc<WalletGeneration>) -> Self;
-
-    #[cfg(test)]
-    fn fixture(core_wallet: ManagedWalletInfo) -> Self {
-        Self::from_core(core_wallet, Arc::new(WalletGeneration::new()))
-    }
-}
-
-impl PlatformWalletInfoFixture for PlatformWalletInfo {
-    fn from_core(core_wallet: ManagedWalletInfo, generation: Arc<WalletGeneration>) -> Self {
-        Self {
-            core_wallet,
-            generation,
-            identity_manager: IdentityManager::new(),
-            tracked_asset_locks: Default::default(),
-            observed_input_conflicts: Default::default(),
-            finalized_spends: Default::default(),
-            dpns_name_states: Default::default(),
-            dashpay_backfill: Default::default(),
-            rewind_barrier: Default::default(),
-            tracked_collaterals: Default::default(),
-            funding_issuance_floors: Default::default(),
-        }
-    }
-}
 
 #[cfg(test)]
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
@@ -955,10 +925,7 @@ where
         .expect("wallet present in manager");
     let target = stamped + crate::wallet::reservations::RESERVATION_MAX_AGE_BLOCKS + 2;
     {
-        let mut wm = core.wallet_manager.write().await;
-        let (_, info) = wm
-            .get_wallet_and_info_mut(&core.wallet_id())
-            .expect("wallet present in manager");
+        let mut info = core.write_info().await.expect("wallet present in manager");
         info.core_wallet.update_last_processed_height(target);
     }
     target
@@ -1672,7 +1639,6 @@ pub(crate) mod block_rescan {
     use tokio::sync::mpsc::UnboundedReceiver;
     use tokio::sync::RwLock;
 
-    use crate::test_support::PlatformWalletInfoFixture;
     use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 
     pub(crate) fn new_wallet() -> Wallet {
@@ -1821,5 +1787,28 @@ pub(crate) mod block_rescan {
             .await
             .process_mempool_transaction(transaction, None::<InstantLock>)
             .await;
+    }
+}
+
+/// Whether removing `wallet` has to wait now, for a payment holding its lifecycle gate.
+#[cfg(all(test, feature = "shielded"))]
+pub(crate) async fn removal_waits(wallet: &crate::PlatformWallet) -> bool {
+    tokio::time::timeout(
+        std::time::Duration::from_millis(100),
+        wallet.generation().teardown_guard(),
+    )
+    .await
+    .is_err()
+}
+
+/// Wait until the payment `what` holds the lifecycle gate of `wallet`.
+#[cfg(all(test, feature = "shielded"))]
+pub(crate) async fn payment_admitted(wallet: &crate::PlatformWallet, what: impl std::fmt::Debug) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !removal_waits(wallet).await {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{what:?}: never admitted"
+        );
     }
 }

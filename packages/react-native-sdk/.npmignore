@@ -1,0 +1,16 @@
+# With this file present npm does not read .gitignore, so the vendored iOS
+# content in ios/vendor/ (ignored by git) is packed. The "files" list in
+# package.json picks what goes in; this file removes what must not.
+node_modules/
+tests/
+scripts/
+.codegen/
+android/build/
+android/src/test/
+android/.gradle/
+android/.cxx/
+*.tgz
+*.test.*
+tsconfig*.json
+jest.config.cjs
+eslint.config.mjs

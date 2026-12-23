@@ -71,9 +71,12 @@ internal object FundingNative {
      * [recipientRaw43] is the 43-byte raw Orchard address; [surplusOutput]
      * is the optional remainder platform address as its storage bytes (21 or
      * 33, decoded by Rust; null = none);
-     * [coreSignerHandle] is the manager's `MnemonicResolverHandle`. Blocks
-     * for the ~30s Halo 2 proof; the note arrives on the next shielded sync.
+     * [coreSignerHandle] is the manager's `MnemonicResolverHandle`;
+     * [onAssetLockBuilt] (or null) receives the new lock's outpoint once, as
+     * [AssetLockBuiltBridge] describes. Blocks for the ~30s Halo 2 proof;
+     * the note arrives on the next shielded sync.
      */
+    @Suppress("LongParameterList")
     external fun shieldedFundFromAssetLock(
         managerHandle: Long,
         walletId: ByteArray,
@@ -82,6 +85,7 @@ internal object FundingNative {
         recipientRaw43: ByteArray,
         surplusOutput: ByteArray?,
         coreSignerHandle: Long,
+        onAssetLockBuilt: AssetLockBuiltBridge?,
     )
 
     /**
@@ -268,6 +272,17 @@ internal object FundingNative {
         identityId: ByteArray,
     ): ByteArray
 
+    // ── Shielded activity ─────────────────────────────────────────────
+
+    /**
+     * The text a shielded note memo carries, for display (bridges
+     * `platform_wallet_shielded_memo_text`, the rule in Rust). A pure read:
+     * no handle and no wallet. [memo] is the memo a shielded activity row
+     * stores, passed as stored. Returns null when Rust finds no text to show
+     * in it. Throws code 1 for a [memo] the JNI layer cannot read.
+     */
+    external fun shieldedMemoText(memo: ByteArray): String?
+
     // ── Shielded tips to a DashPay username ───────────────────────────
     //
     // Each is one call into `platform-wallet-ffi`'s `shielded_tip.rs`. Rust
@@ -365,7 +380,7 @@ internal object FundingNative {
      *
      * Code 1087 (`ErrorShieldedBalanceBusy`) means the read did not finish
      * within its wait budget (the wallet's state or its shielded store was
-     * held), or a shielded Clear was running: the only code of this read
+     * held): the only code of this read
      * that means read again later.
      */
     external fun shieldedIdentityBalance(

@@ -1,10 +1,34 @@
 use super::*;
+use crate::runtime::runtime;
 use crate::test_fixtures::{mock_manager_over, noop_persister, refusing_signer};
 use crate::types::platform_wallet_string_free;
-use dash_sdk::platform::transition::batch::BatchError;
-use dash_sdk::platform::transition::batch::{BatchRefusal, VerifiedTransactionReceipt};
-use dash_sdk::platform::transition::broadcast::StateTransitionWaitResult;
-use dash_sdk::query_types::IdentityBalance;
+use dash_context_provider::MockContextProvider;
+use dash_sdk::dapi_client::transport::TransportRequest;
+use dash_sdk::dapi_client::{DumpData, ExecutionResponse};
+use dash_sdk::dapi_grpc::platform::v0::get_blocks_request::{self, GetBlocksRequestV0};
+use dash_sdk::dapi_grpc::platform::v0::get_blocks_response::{
+    self, get_blocks_response_v0::Block, GetBlocksResponseV0,
+};
+use dash_sdk::dapi_grpc::platform::v0::get_recent_state_transition_status_request::{
+    GetRecentStateTransitionStatusRequestV0, Version as StatusRequestVersion,
+};
+use dash_sdk::dapi_grpc::platform::v0::get_recent_state_transition_status_response::get_recent_state_transition_status_response_v0::{
+    Committed, Status,
+};
+use dash_sdk::dapi_grpc::platform::v0::get_recent_state_transition_status_response::{
+    GetRecentStateTransitionStatusResponseV0, Version as StatusResponseVersion,
+};
+use dash_sdk::dapi_grpc::platform::v0::{
+    GetBlocksRequest, GetBlocksResponse, GetRecentStateTransitionStatusRequest,
+    GetRecentStateTransitionStatusResponse,
+};
+use dash_sdk::dapi_grpc::Message;
+use dash_sdk::platform::transition::batch::{BatchError, BatchRefusal, VerifiedTransactionReceipt};
+use dash_sdk::platform::transition::broadcast::{
+    StateBeforeBlockVerification, StateTransitionWaitResult,
+};
+use dash_sdk::query_types::{IdentityBalance, IdentityContractNonceFetcher};
+use dash_sdk::{Sdk, SdkBuilder};
 use dpp::consensus::basic::document::BatchDocumentEraseError;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::ConsensusError;
@@ -17,36 +41,42 @@ use dpp::platform_value::{platform_value, BinaryData};
 use dpp::state_transition::proof_result::{
     StateTransitionProofOutcome, StateTransitionProofResult,
 };
+use dpp::state_transition::split_form::RawStateTransition;
 use dpp::version::PlatformVersion;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
 use platform_wallet::wallet::identity::network::{
     InMemoryPendingBatchStore, PendingBatch, PendingBatchAttempt, PendingBatchStore, ReservedNonces,
 };
-use platform_wallet::PlatformWalletError;
 use rs_sdk_ffi::batch_failure_to_json;
 use std::ffi::c_void;
+use std::fs;
+use std::path::Path;
 use std::sync::Arc;
 
 const OWNER: [u8; 32] = [0xB2; 32];
 const CONTRACT: Identifier = Identifier::new([3; 32]);
 
+fn attempt(transaction: Vec<u8>, witness: Option<Vec<u8>>) -> PendingBatchAttempt {
+    let raw = RawStateTransition {
+        transaction,
+        witness,
+    };
+    PendingBatchAttempt {
+        id: raw.id(),
+        transaction: raw.transaction,
+        witness: raw.witness,
+    }
+}
+
 fn record(state: PendingBatchState) -> PendingBatch {
+    let first = attempt(vec![0xff, 1], Some(vec![2]));
     PendingBatch {
-        intent_id: [1; 32],
+        protocol_version: None,
+        intent_id: first.id,
         wallet_id: [0; 32],
         identity_id: Identifier::new(OWNER),
-        attempts: vec![
-            PendingBatchAttempt {
-                id: [1; 32],
-                transaction: vec![0xff, 1],
-                witness: Some(vec![2]),
-            },
-            PendingBatchAttempt {
-                id: [2; 32],
-                transaction: vec![0, 1],
-                witness: None,
-            },
-        ],
+        attempts: vec![first, attempt(vec![0, 1], None)],
         first_contract: CONTRACT,
         nonces: vec![ReservedNonces {
             contract_id: CONTRACT,
@@ -67,14 +97,17 @@ const PAID: VerifiedTransactionReceipt = VerifiedTransactionReceipt {
 #[test]
 fn should_write_the_wallets_record_of_a_batch() {
     let contract = CONTRACT.to_string(Encoding::Base58);
-    let unresolved = pending_batch_to_json(&record(PendingBatchState::Unresolved));
-    assert_eq!(unresolved["intent_id"], hex::encode([1u8; 32]));
+    let batch = record(PendingBatchState::Unresolved);
+    let first = batch.attempts[0].raw().id();
+    let second = batch.attempts[1].raw().id();
+    let unresolved = pending_batch_to_json(&batch);
+    assert_eq!(unresolved["intent_id"], hex::encode(first));
     assert_eq!(unresolved["state"], json!({"type": "unresolved", "tag": 0}));
     assert_eq!(
         unresolved["attempts"],
         json!([
-            {"id": hex::encode([1u8; 32]), "form": "split"},
-            {"id": hex::encode([2u8; 32]), "form": "legacy"},
+            {"id": hex::encode(first), "form": "split", "transaction": "ff01", "witness": "02"},
+            {"id": hex::encode(second), "form": "legacy", "transaction": "0001", "witness": null},
         ])
     );
     assert_eq!(
@@ -88,12 +121,12 @@ fn should_write_the_wallets_record_of_a_batch() {
     );
 
     let paid = pending_batch_to_json(&record(PendingBatchState::Included {
-        attempt_id: [2; 32],
+        attempt_id: second,
         receipt: PAID,
     }));
     assert_eq!(
         paid["state"],
-        json!({"type": "included", "tag": 1, "attempt_id": hex::encode([2u8; 32]),
+        json!({"type": "included", "tag": 1, "attempt_id": hex::encode(second),
                "receipt": {"block_height": 42, "code": 10431, "gas_used": 7}})
     );
     assert_eq!(paid["held_nonces"], json!([]));
@@ -146,6 +179,7 @@ fn should_keep_the_signed_intent_when_the_wait_has_no_merged_state() {
             ),
             metadata: Default::default(),
             receipt: None,
+            state_before_block: StateBeforeBlockVerification::NotInResponse,
         },
         intent: pending,
     })
@@ -197,6 +231,10 @@ fn should_classify_a_batch_failure_by_whether_it_was_signed() {
         strict.code,
         PlatformWalletFFIResultCode::ErrorInvalidParameter
     );
+    assert_eq!(
+        unsafe { message(&strict) },
+        "state transition execution was not proved: batch"
+    );
 }
 
 /// A host signer that holds every key and signs with a fixed signature.
@@ -233,7 +271,15 @@ fn signing_signer() -> *mut SignerHandle {
 
 /// Memory standing in for a database that outlives the process.
 #[derive(Default)]
-struct DurableStore(InMemoryPendingBatchStore);
+struct DurableStore {
+    records: InMemoryPendingBatchStore,
+    lookup_failure: Option<LookupFailure>,
+}
+
+enum LookupFailure {
+    Read,
+    Panic,
+}
 
 #[async_trait::async_trait]
 impl PendingBatchStore for DurableStore {
@@ -246,11 +292,11 @@ impl PendingBatchStore for DurableStore {
     }
 
     async fn unresolved_batches(&self) -> Result<Vec<PendingBatch>, PlatformWalletError> {
-        self.0.unresolved_batches().await
+        self.records.unresolved_batches().await
     }
 
     async fn store_pending_batch(&self, batch: &PendingBatch) -> Result<(), PlatformWalletError> {
-        self.0.store_pending_batch(batch).await
+        self.records.store_pending_batch(batch).await
     }
 
     async fn pending_batches(
@@ -258,7 +304,13 @@ impl PendingBatchStore for DurableStore {
         wallet_id: [u8; 32],
         identity_id: Identifier,
     ) -> Result<Vec<PendingBatch>, PlatformWalletError> {
-        self.0.pending_batches(wallet_id, identity_id).await
+        match self.lookup_failure {
+            Some(LookupFailure::Read) => Err(PlatformWalletError::ShieldedStoreError(
+                "read failed".into(),
+            )),
+            Some(LookupFailure::Panic) => panic!("store panicked"),
+            None => self.records.pending_batches(wallet_id, identity_id).await,
+        }
     }
 
     async fn store_signed_batch(
@@ -266,7 +318,7 @@ impl PendingBatchStore for DurableStore {
         batch: &PendingBatch,
         transitions: &[&dpp::state_transition::StateTransition],
     ) -> Result<(), PlatformWalletError> {
-        self.0.store_signed_batch(batch, transitions).await
+        self.records.store_signed_batch(batch, transitions).await
     }
 }
 
@@ -547,7 +599,10 @@ fn should_carry_a_signed_batch_whose_record_could_not_be_kept() {
     let (json, result) = unkept(1);
     let json = json.expect("a signed batch is reported");
     assert_eq!(json["error"], Value::Null);
-    assert_eq!(json["intent"]["intent_id"], hex::encode([1u8; 32]));
+    assert_eq!(
+        json["intent"]["intent_id"],
+        hex::encode(record(PendingBatchState::Unresolved).intent_id)
+    );
     assert_eq!(json["intent"]["state"]["type"], "unresolved");
     assert_eq!(
         json["intent"]["first_contract"],
@@ -626,6 +681,10 @@ fn should_sign_nothing_for_a_wallet_without_a_durable_store() {
             &mut error_json,
         )
     };
+    assert_eq!(
+        result.code,
+        PlatformWalletFFIResultCode::ErrorPendingBatchStoreUnavailable
+    );
     assert!(
         unsafe { message(&result) }.contains("durable pending-batch store"),
         "{}",
@@ -639,5 +698,514 @@ fn should_sign_nothing_for_a_wallet_without_a_durable_store() {
     assert!(result_json.is_null());
     assert!(error_json.is_null(), "nothing was signed: no envelope");
     unsafe { rs_sdk_ffi::dash_sdk_signer_destroy(signer) };
+    PLATFORM_WALLET_STORAGE.remove(handle);
+}
+
+fn restart_with(store: Arc<DurableStore>, nonce: u64) -> Handle {
+    restart_at(store, nonce, PlatformVersion::latest())
+}
+
+fn restart_at(store: Arc<DurableStore>, nonce: u64, version: &'static PlatformVersion) -> Handle {
+    let mut sdk = SdkBuilder::new_mock()
+        .with_network(dashcore::Network::Testnet)
+        .with_version(version)
+        .build()
+        .unwrap();
+    runtime()
+        .block_on(sdk.mock().expect_fetch(
+            (Identifier::new(OWNER), CONTRACT),
+            Some(IdentityContractNonceFetcher(nonce)),
+        ))
+        .unwrap();
+    sdk.mock().set_response_height(42);
+    let handle = wallet_handle(sdk);
+    PLATFORM_WALLET_STORAGE
+        .with_item(handle, |wallet| {
+            runtime()
+                .block_on(wallet.set_pending_batch_store(store))
+                .unwrap();
+        })
+        .unwrap();
+    handle
+}
+
+fn take_json(output: *mut c_char) -> Value {
+    assert!(!output.is_null());
+    unsafe {
+        let value = serde_json::from_slice(CStr::from_ptr(output).to_bytes()).unwrap();
+        platform_wallet_string_free(output);
+        value
+    }
+}
+
+fn list_pending(handle: Handle, owner: &[u8; 32]) -> Value {
+    let mut output = ptr::null_mut();
+    let result = unsafe { platform_wallet_batch_list_pending(handle, owner.as_ptr(), &mut output) };
+    assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+    take_json(output)
+}
+
+fn resolve(handle: Handle, intent: [u8; 32]) -> (PlatformWalletFFIResult, Value, Value) {
+    let mut output = ptr::null_mut();
+    let mut error = ptr::null_mut();
+    let result = unsafe {
+        platform_wallet_batch_resolve_pending(
+            handle,
+            OWNER.as_ptr(),
+            intent.as_ptr(),
+            &mut output,
+            &mut error,
+        )
+    };
+    let read = |p: *mut c_char| {
+        if p.is_null() {
+            Value::Null
+        } else {
+            take_json(p)
+        }
+    };
+    (result, read(output), read(error))
+}
+
+#[test]
+fn should_list_only_the_wallet_and_identity_after_restart_and_settle_by_nonce_proof() {
+    let store = Arc::new(DurableStore::default());
+    let handle = restart_with(store.clone(), 0);
+    let mut batch = record(PendingBatchState::Unresolved);
+    batch.wallet_id = PLATFORM_WALLET_STORAGE
+        .with_item(handle, |wallet| wallet.wallet_id())
+        .unwrap();
+    let mut other = batch.clone();
+    other.wallet_id = [8; 32];
+    other.intent_id = [8; 32];
+    runtime().block_on(async {
+        store.store_pending_batch(&batch).await.unwrap();
+        store.store_pending_batch(&other).await.unwrap();
+    });
+    PLATFORM_WALLET_STORAGE.remove(handle);
+
+    let restarted = restart_with(store.clone(), 0);
+    let expected = pending_batch_to_json(&batch);
+    assert_eq!(list_pending(restarted, &OWNER), json!([expected]));
+    assert_eq!(list_pending(restarted, &[7; 32]), json!([]));
+    let (missing, result, error) = resolve(restarted, other.intent_id);
+    assert_eq!(
+        missing.code,
+        PlatformWalletFFIResultCode::ErrorPendingBatchNotFound
+    );
+    assert_recovery_failure(&missing);
+    assert!(result.is_null() && error.is_null());
+
+    // No status response, and the nonce still usable. The host gets the signed
+    // record back even on a failed lookup and the store keeps it for another try.
+    let (failure, result, error) = resolve(restarted, batch.intent_id);
+    assert_eq!(
+        failure.code,
+        PlatformWalletFFIResultCode::ErrorPendingBatchResolution
+    );
+    assert_recovery_failure(&failure);
+    assert!(result.is_null());
+    assert_eq!(error, json!({"error":null,"intent":expected}));
+    assert_eq!(list_pending(restarted, &OWNER), json!([expected]));
+    PLATFORM_WALLET_STORAGE.remove(restarted);
+
+    let restarted = restart_with(store.clone(), 1);
+    let (settled, result, error) = resolve(restarted, batch.intent_id);
+    assert_eq!(
+        settled.code,
+        PlatformWalletFFIResultCode::Success,
+        "{}",
+        unsafe { message(&settled) }
+    );
+    assert!(error.is_null());
+    assert_eq!(
+        settled.payment_delivery,
+        PlatformWalletFFIPaymentDelivery::None
+    );
+    batch.record_first_nonce_consumed();
+    assert_eq!(result, pending_batch_to_json(&batch));
+    assert_eq!(result["held_nonces"], json!([]));
+    assert_eq!(list_pending(restarted, &OWNER), json!([]));
+    assert_eq!(
+        runtime().block_on(store.unresolved_batches()).unwrap(),
+        vec![other]
+    );
+    PLATFORM_WALLET_STORAGE.remove(restarted);
+}
+
+fn mock_answer<R: TransportRequest>(path: &Path, request: R, inner: R::Response) {
+    let dump = DumpData::new(
+        &request,
+        &Ok(ExecutionResponse {
+            inner,
+            retries: 0,
+            address: "http://127.0.0.1:9000".parse().unwrap(),
+        }),
+    );
+    dump.save(&path.join(dump.filename().unwrap())).unwrap();
+}
+
+fn mock_status(path: &Path, id: [u8; 32], status: Status) {
+    mock_answer(
+        path,
+        GetRecentStateTransitionStatusRequest {
+            version: Some(StatusRequestVersion::V0(
+                GetRecentStateTransitionStatusRequestV0 {
+                    state_transition_hash: id.to_vec(),
+                },
+            )),
+        },
+        GetRecentStateTransitionStatusResponse {
+            version: Some(StatusResponseVersion::V0(
+                GetRecentStateTransitionStatusResponseV0 {
+                    status: Some(status),
+                    metadata: None,
+                },
+            )),
+        },
+    );
+}
+
+#[test]
+fn should_resolve_an_included_batch_only_after_a_proved_block() {
+    // Synthetic protobuf from drive_proof_verifier::block_proof::fixtures::block_answer
+    // at height 42, with one legacy BatchTransitionV1 (OWNER, otherwise default),
+    // code 10431, empty result data and gas 7. Only its test quorum verifies it.
+    let bytes = hex::decode(include_str!("included_block.hex").trim()).unwrap();
+    let block = Block::decode(bytes.as_slice()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    fs::write(
+        path.join(format!("quorum_pubkey-106-{}.json", hex::encode([2u8; 32]))),
+        "a355519968b7db86b1ceb2261e179f6cde1a6010b8588e4a1a59eae804c9eed5f3e3d433a69dabb1eb7403c9c2721116",
+    )
+    .unwrap();
+    let mut provider = MockContextProvider::new();
+    provider.quorum_keys_dir(Some(path.to_owned()));
+    let store = Arc::new(DurableStore::default());
+    let handle = restart_with(store.clone(), 1);
+    let wallet = PLATFORM_WALLET_STORAGE
+        .with_item(handle, Clone::clone)
+        .unwrap();
+    wallet.sdk().set_context_provider(provider).unwrap();
+    let mut batch = record(PendingBatchState::Unresolved);
+    batch.wallet_id = wallet.wallet_id();
+    let tx = &block.transactions[0];
+    let id = tx.hash.as_slice().try_into().unwrap();
+    batch.intent_id = id;
+    batch.attempts = vec![PendingBatchAttempt {
+        id,
+        transaction: tx.state_transition.clone(),
+        witness: None,
+    }];
+    runtime()
+        .block_on(store.store_pending_batch(&batch))
+        .unwrap();
+    mock_status(
+        path,
+        id,
+        Status::Committed(Committed {
+            height: 42,
+            error: None,
+        }),
+    );
+    mock_answer(
+        path,
+        GetBlocksRequest {
+            version: Some(get_blocks_request::Version::V0(GetBlocksRequestV0 {
+                start_height: 42,
+                count: 1,
+                prove: true,
+            })),
+        },
+        GetBlocksResponse {
+            version: Some(get_blocks_response::Version::V0(GetBlocksResponseV0 {
+                blocks: vec![block],
+            })),
+        },
+    );
+    wallet
+        .sdk()
+        .clone()
+        .mock()
+        .load_expectations_sync(path)
+        .unwrap();
+    let (settled, result, error) = resolve(handle, id);
+    assert_eq!(
+        settled.code,
+        PlatformWalletFFIResultCode::Success,
+        "{}",
+        unsafe { message(&settled) }
+    );
+    assert!(error.is_null());
+    batch.record_inclusion(id, PAID);
+    assert_eq!(result, pending_batch_to_json(&batch));
+    assert_eq!(result["held_nonces"], json!([]));
+    assert_eq!(list_pending(handle, &OWNER), json!([]));
+    PLATFORM_WALLET_STORAGE.remove(handle);
+}
+
+#[test]
+fn should_keep_an_unresolved_batch_on_a_node_report_alone() {
+    let store = Arc::new(DurableStore::default());
+    let handle = restart_with(store.clone(), 0);
+    let wallet = PLATFORM_WALLET_STORAGE
+        .with_item(handle, Clone::clone)
+        .unwrap();
+    let mut batch = record(PendingBatchState::Unresolved);
+    batch.wallet_id = wallet.wallet_id();
+    // Use real transaction IDs so settlement reaches each mocked node report.
+    for attempt in &mut batch.attempts {
+        attempt.id = attempt.raw().id();
+    }
+    batch.intent_id = batch.attempts[0].id;
+    runtime()
+        .block_on(store.store_pending_batch(&batch))
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for attempt in &batch.attempts {
+        mock_status(dir.path(), attempt.id, Status::Pending(Default::default()));
+    }
+    wallet
+        .sdk()
+        .clone()
+        .mock()
+        .load_expectations_sync(dir.path())
+        .unwrap();
+    let (status, result, error) = resolve(handle, batch.intent_id);
+    assert_eq!(
+        status.code,
+        PlatformWalletFFIResultCode::Success,
+        "{}",
+        unsafe { message(&status) }
+    );
+    assert!(error.is_null());
+    assert_eq!(result, pending_batch_to_json(&batch));
+    assert_eq!(list_pending(handle, &OWNER), json!([result]));
+    PLATFORM_WALLET_STORAGE.remove(handle);
+}
+
+#[test]
+fn should_guard_pending_batch_inputs_and_report_a_missing_store() {
+    let handle = wallet_handle(Sdk::new_mock());
+    let mut output = ptr::null_mut();
+    let mut error = ptr::null_mut();
+    let id = OWNER.as_ptr();
+    unsafe {
+        let list = platform_wallet_batch_list_pending;
+        let settle = platform_wallet_batch_resolve_pending;
+        for result in [
+            list(handle, ptr::null(), &mut output),
+            list(handle, id, ptr::null_mut()),
+        ] {
+            assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+        }
+        output = ptr::dangling_mut();
+        let no_slot = settle(handle, id, id, &mut output, ptr::null_mut());
+        assert!(output.is_null());
+        for result in [
+            no_slot,
+            settle(handle, ptr::null(), id, &mut output, &mut error),
+            settle(handle, id, ptr::null(), &mut output, &mut error),
+            settle(handle, id, id, ptr::null_mut(), &mut error),
+        ] {
+            assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+            assert_recovery_failure(&result);
+        }
+        let unknown = settle(u64::MAX, id, id, &mut output, &mut error);
+        assert_eq!(unknown.code, PlatformWalletFFIResultCode::NotFound);
+        assert_recovery_failure(&unknown);
+        assert_eq!(
+            list(handle, id, &mut output).code,
+            PlatformWalletFFIResultCode::ErrorPendingBatchStoreUnavailable
+        );
+        let missing = settle(handle, id, id, &mut output, &mut error);
+        assert_eq!(
+            missing.code,
+            PlatformWalletFFIResultCode::ErrorPendingBatchStoreUnavailable
+        );
+        assert_recovery_failure(&missing);
+        runtime().block_on(async {
+            assert_eq!(
+                list(handle, id, &mut output).code,
+                PlatformWalletFFIResultCode::ErrorWalletOperation
+            );
+            let rejected = settle(handle, id, id, &mut output, &mut error);
+            assert_eq!(
+                rejected.code,
+                PlatformWalletFFIResultCode::ErrorWalletOperation
+            );
+            assert_recovery_failure(&rejected);
+        });
+    }
+    assert!(output.is_null() && error.is_null());
+    PLATFORM_WALLET_STORAGE.remove(handle);
+}
+
+#[test]
+fn should_pin_pending_batch_codes() {
+    use PlatformWalletFFIResultCode::*;
+    assert_eq!(ErrorPendingBatchStoreUnavailable as i32, 110);
+    assert_eq!(ErrorPendingBatchNotFound as i32, 111);
+    assert_eq!(ErrorPendingBatchLookup as i32, 112);
+    assert_eq!(ErrorPendingBatchResolution as i32, 113);
+}
+
+#[track_caller]
+fn assert_recovery_failure(result: &PlatformWalletFFIResult) {
+    assert_eq!(
+        result.payment_delivery,
+        PlatformWalletFFIPaymentDelivery::MaybeSent
+    );
+    assert!(!result.retryable);
+}
+
+#[test]
+fn should_preserve_the_record_and_classify_only_resolution_when_lookup_fails() {
+    let store = Arc::new(DurableStore {
+        lookup_failure: Some(LookupFailure::Read),
+        ..Default::default()
+    });
+    let handle = restart_with(store.clone(), 0);
+    let mut batch = record(PendingBatchState::Unresolved);
+    batch.wallet_id = PLATFORM_WALLET_STORAGE
+        .with_item(handle, |wallet| wallet.wallet_id())
+        .unwrap();
+    runtime()
+        .block_on(store.store_pending_batch(&batch))
+        .unwrap();
+    let mut output = ptr::dangling_mut();
+    let mut error = ptr::dangling_mut();
+    let list = unsafe { platform_wallet_batch_list_pending(handle, OWNER.as_ptr(), &mut output) };
+    assert_eq!(
+        list.code,
+        PlatformWalletFFIResultCode::ErrorPendingBatchLookup
+    );
+    assert_eq!(
+        list.payment_delivery,
+        PlatformWalletFFIPaymentDelivery::Unknown
+    );
+    assert!(output.is_null());
+    output = ptr::dangling_mut();
+    let result = unsafe {
+        platform_wallet_batch_resolve_pending(
+            handle,
+            OWNER.as_ptr(),
+            batch.intent_id.as_ptr(),
+            &mut output,
+            &mut error,
+        )
+    };
+    assert_eq!(
+        result.code,
+        PlatformWalletFFIResultCode::ErrorPendingBatchLookup
+    );
+    assert_recovery_failure(&result);
+    assert!(output.is_null() && error.is_null());
+    assert_eq!(
+        runtime().block_on(store.unresolved_batches()).unwrap(),
+        vec![batch]
+    );
+    PLATFORM_WALLET_STORAGE.remove(handle);
+}
+
+#[test]
+fn should_preserve_the_recovery_disposition_on_panic() {
+    let store = Arc::new(DurableStore {
+        lookup_failure: Some(LookupFailure::Panic),
+        ..Default::default()
+    });
+    let handle = restart_with(store, 0);
+    let (result, output, error) = resolve(handle, [1; 32]);
+    assert_eq!(
+        result.code,
+        PlatformWalletFFIResultCode::ErrorPendingBatchResolution
+    );
+    assert_recovery_failure(&result);
+    assert!(output.is_null() && error.is_null());
+    PLATFORM_WALLET_STORAGE.remove(handle);
+}
+
+#[test]
+fn should_retry_the_stored_pair_after_restart() {
+    use dash_sdk::dapi_grpc::platform::v0::{
+        BroadcastStateTransitionRequest, BroadcastStateTransitionResponse,
+    };
+    use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
+    use dpp::state_transition::StateTransition;
+
+    let store = Arc::new(DurableStore::default());
+    let original = restart_at(store.clone(), 0, &TEST_PLATFORM_V8);
+    let mut batch = record(PendingBatchState::Unresolved);
+    batch.wallet_id = PLATFORM_WALLET_STORAGE
+        .with_item(original, |w| w.wallet_id())
+        .unwrap();
+    let transition = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+        owner_id: batch.identity_id,
+        transitions: vec![],
+        user_fee_increase: 0,
+        signature_public_key_id: 1,
+        signature: BinaryData::new(vec![7; 65]),
+    }));
+    let raw = RawStateTransition::split(
+        &transition,
+        Some(KeyType::ECDSA_SECP256K1),
+        &TEST_PLATFORM_V8,
+    )
+    .unwrap();
+    batch.intent_id = raw.id();
+    batch.attempts = vec![PendingBatchAttempt {
+        id: raw.id(),
+        transaction: raw.transaction.clone(),
+        witness: raw.witness.clone(),
+    }];
+    runtime()
+        .block_on(store.store_pending_batch(&batch))
+        .unwrap();
+    PLATFORM_WALLET_STORAGE.remove(original);
+
+    let handle = restart_at(store, 0, &TEST_PLATFORM_V8);
+    let wallet = PLATFORM_WALLET_STORAGE
+        .with_item(handle, Clone::clone)
+        .unwrap();
+    let request = BroadcastStateTransitionRequest {
+        state_transition: raw.transaction,
+        witness: raw.witness.unwrap(),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    mock_answer(
+        dir.path(),
+        request.clone(),
+        BroadcastStateTransitionResponse {},
+    );
+    let mut sdk = wallet.sdk().clone();
+    sdk.mock().load_expectations_sync(dir.path()).unwrap();
+    let mut output = ptr::null_mut();
+    let status = unsafe {
+        platform_wallet_batch_retry_pending(
+            handle,
+            OWNER.as_ptr(),
+            batch.intent_id.as_ptr(),
+            &mut output,
+        )
+    };
+    assert_eq!(
+        status.code,
+        PlatformWalletFFIResultCode::Success,
+        "{}",
+        unsafe { message(&status) }
+    );
+    let retried = take_json(output);
+    assert_eq!(
+        retried["attempts"][0]["witness"],
+        hex::encode(&request.witness)
+    );
+    assert_eq!(
+        retried["attempts"][0]["transaction"],
+        hex::encode(&request.state_transition)
+    );
+    assert_eq!(retried["intent_id"], hex::encode(batch.intent_id));
+    assert_eq!(list_pending(handle, &OWNER), json!([retried]));
+    assert_eq!(runtime().block_on(sdk.mock().request_count(&request)), 1);
     PLATFORM_WALLET_STORAGE.remove(handle);
 }

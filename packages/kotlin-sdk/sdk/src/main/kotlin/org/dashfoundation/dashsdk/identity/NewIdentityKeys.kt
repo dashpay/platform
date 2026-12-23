@@ -24,7 +24,7 @@ import org.dashfoundation.dashsdk.ffi.BlobReader
  *   type's tree).
  * @property contractBounds the contract bounds Rust gave the key, or null for
  *   an unbound key. From protocol version 16 the two keys for key exchanges
- *   (an `ML_KEM_768_ECDH_P384` DECRYPTION key and an `ML_DSA_65_ECDSA_P384`
+ *   (an `ML_KEM_768_ECDH_P384` DECRYPTION key and an `ECDSA_P384`
  *   AUTHENTICATION key) are bound to the key exchange contract's
  *   `keyExchange` document type.
  */
@@ -46,8 +46,9 @@ class NewIdentityKey @JvmOverloads constructor(
 
     /**
      * The private key in the form dpp takes it for [keyType] (a secp256k1
-     * scalar, the seed of an ML-DSA key pair, or for `ML_DSA_65_ECDSA_P384`
-     * 80 bytes: the ML-DSA-65 seed, then the P-384 scalar). Not a copy: the
+     * scalar, the seed of an ML-DSA key pair, the 48-byte scalar of an
+     * `ECDSA_P384` key, or for `ML_DSA_65_ECDSA_P384` 80 bytes: the
+     * ML-DSA-65 seed, then the P-384 scalar). Not a copy: the
      * [NewIdentityKeySet] this key belongs to owns it and zeroes it when it
      * closes. Read it to store it and keep no reference to it.
      */

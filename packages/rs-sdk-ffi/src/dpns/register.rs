@@ -1,5 +1,6 @@
 //! DPNS name registration operations
 
+use crate::wait_result::{with_wait_result, WaitEvidence};
 use crate::{
     signer::{VTableSigner, VTableSignerRef},
     utils, DashSDKError, DashSDKErrorCode, DashSDKResult, FFIError, SDKHandle, SDKWrapper,
@@ -7,6 +8,7 @@ use crate::{
 use dash_sdk::dpp::identity::{Identity, IdentityPublicKey};
 use dash_sdk::platform::dpns_usernames::RegisterDpnsNameInput;
 use std::ffi::CStr;
+use std::os::raw::c_char;
 use std::sync::Arc;
 
 /// Result structure for DPNS registration
@@ -39,6 +41,52 @@ pub unsafe extern "C" fn dash_sdk_dpns_register_name(
     identity: *const std::os::raw::c_void,
     identity_public_key: *const std::os::raw::c_void,
     signer: *const std::os::raw::c_void,
+) -> DashSDKResult {
+    dpns_register_name(
+        handle,
+        label,
+        identity,
+        identity_public_key,
+        signer,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// The same as [`dash_sdk_dpns_register_name`], and on success it also writes the evidence of the wait
+/// (`crate::wait_result`) to `wait_result_json_out`, to be freed with
+/// `dash_sdk_string_free`. On failure `wait_result_json_out` is left null.
+///
+/// # Safety
+/// - As for [`dash_sdk_dpns_register_name`].
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_dpns_register_name_with_wait_result(
+    handle: *const SDKHandle,
+    label: *const std::os::raw::c_char,
+    identity: *const std::os::raw::c_void,
+    identity_public_key: *const std::os::raw::c_void,
+    signer: *const std::os::raw::c_void,
+    wait_result_json_out: *mut *mut c_char,
+) -> DashSDKResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        dpns_register_name(
+            handle,
+            label,
+            identity,
+            identity_public_key,
+            signer,
+            evidence,
+        )
+    })
+}
+
+unsafe fn dpns_register_name(
+    handle: *const SDKHandle,
+    label: *const std::os::raw::c_char,
+    identity: *const std::os::raw::c_void,
+    identity_public_key: *const std::os::raw::c_void,
+    signer: *const std::os::raw::c_void,
+    evidence: &mut WaitEvidence,
 ) -> DashSDKResult {
     if handle.is_null() {
         return DashSDKResult::error(DashSDKError::new(
@@ -110,12 +158,15 @@ pub unsafe extern "C" fn dash_sdk_dpns_register_name(
     };
 
     // Register the name
-    let result = wrapper
-        .runtime
-        .block_on(async { sdk.register_dpns_name(input).await.map_err(FFIError::from) });
+    let result = wrapper.runtime.block_on(async {
+        sdk.register_dpns_name_with_wait_result(input)
+            .await
+            .map_err(FFIError::from)
+    });
 
     match result {
-        Ok(registration_result) => {
+        Ok(waited) => {
+            let registration_result = evidence.keep(waited);
             // Serialize documents to JSON
             let preorder_json = match serde_json::to_string(&registration_result.preorder_document)
             {

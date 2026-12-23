@@ -21,8 +21,8 @@ it needs more than the lookup:
   address.
 - **The Orchard prover.** The Rust, Swift and Kotlin SDKs include it. The JavaScript SDK
   does not: it reads the pool and cannot build a shielded transition. A JavaScript wallet
-  makes shielded payments through a native module on the Swift and Kotlin SDKs, or through
-  the C interface.
+  makes shielded payments through a native module on the Swift and Kotlin SDKs (in React
+  Native, [`@dashevo/react-native-sdk`](react-native.md)), or through the C interface.
 - **A synced shielded wallet**, when it spends from the pool: the wallet scans the pool's
   notes with its viewing key to know what it holds.
 
@@ -55,7 +55,7 @@ the user, so a wallet built on them shows what they return and decides nothing i
      there is none, `unchanged`, `changed(previous)` when the name now points at another
      identity or publishes another address, or `maybePaid(recipient)` when an earlier tip
      to the name may have been paid and the wallet can no longer tell whether it was (its
-     saved transfer is gone, as after a shielded Clear). The SDK confirms a recipient once
+     saved transfer is gone without its outcome being known). The SDK confirms a recipient once
      the tip to it executed, whether the send saw it or a later shielded sync did, also
      after the app was stopped; a tip that could not execute leaves the recipient on file
      as it was. For `maybePaid`, show that the earlier tip may have gone and send again
