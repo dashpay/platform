@@ -1,7 +1,7 @@
 //! Derived shielded-activity log: a user-facing history of shielded
 //! operations.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dpp::shielded::{ShieldedMemo, MEMO_SIZE};
 
@@ -183,7 +183,7 @@ pub struct ShieldedActivityEntry {
     /// self-change outputs and zero-value fillers.
     pub amount: u64,
     /// Exact fee in credits when derivable (live entries: `spent − outputs − change`); `None` when
-    /// underivable (restored `ShieldedSpend`).
+    /// underivable (restored `Sent` or `ShieldedSpend`).
     pub fee: Option<u64>,
     /// Counterparty bytes, kind-dependent:
     /// - `Sent`: 43-byte raw Orchard address.
@@ -287,11 +287,18 @@ pub struct DerivedActivity {
     pub confirmations: Vec<([u8; 32], u64)>,
 }
 
-/// One height-keyed cluster of a subwallet's shielded events.
+/// A batch height, with the note commitment when the cluster is a single receipt. The height is the
+/// batch's proof anchor, so it cannot tie a receipt to anything else in the batch.
+type ClusterKey = (u64, Option<[u8; 32]>);
+
+/// Shielded events that read as one activity entry.
 #[derive(Debug, Clone, Default)]
-struct HeightCluster {
+struct Cluster {
     received: Vec<ShieldedNote>,
     outgoing: Vec<ShieldedOutgoingNote>,
+    /// Nullifiers and total value of the own notes `received` proves spent (see [`note_rho`]).
+    spent_nullifiers: Vec<[u8; 32]>,
+    spent_total: u64,
 }
 
 fn is_own_recipient(recipient: &[u8], own_addresses: &[Vec<u8>]) -> bool {
@@ -307,18 +314,27 @@ fn note_rho(note_data: &[u8]) -> Option<[u8; 32]> {
     Some(rho)
 }
 
-fn cluster_events(input: &ScanDeriveInput) -> BTreeMap<u64, HeightCluster> {
-    let mut clusters: BTreeMap<u64, HeightCluster> = BTreeMap::new();
+/// Give each independent receipt its own cluster. The rest of a batch, what we paid out and what came
+/// back to us, forms one: a note is ours if our OVK recovers it or its rho links it to our own spend.
+fn cluster_events(input: &ScanDeriveInput) -> BTreeMap<ClusterKey, Cluster> {
+    let own_nullifiers: BTreeMap<_, _> = input.notes.iter().map(|n| (n.nullifier, n)).collect();
+    let recovered: BTreeSet<_> = input.outgoing.iter().map(|o| o.cmx).collect();
+    let mut clusters: BTreeMap<ClusterKey, Cluster> = BTreeMap::new();
     for note in &input.notes {
-        clusters
-            .entry(note.block_height)
-            .or_default()
-            .received
-            .push(note.clone());
+        let spent = note_rho(&note.note_data)
+            .and_then(|rho| own_nullifiers.get(&rho))
+            .filter(|spent| spent.cmx != note.cmx);
+        let receipt = (spent.is_none() && !recovered.contains(&note.cmx)).then_some(note.cmx);
+        let cluster = clusters.entry((note.block_height, receipt)).or_default();
+        if let Some(spent) = spent {
+            cluster.spent_nullifiers.push(spent.nullifier);
+            cluster.spent_total = cluster.spent_total.saturating_add(spent.value);
+        }
+        cluster.received.push(note.clone());
     }
     for out in &input.outgoing {
         clusters
-            .entry(out.block_height)
+            .entry((out.block_height, None))
             .or_default()
             .outgoing
             .push(out.clone());
@@ -332,9 +348,9 @@ fn cluster_events(input: &ScanDeriveInput) -> BTreeMap<u64, HeightCluster> {
 /// Classification (client-side only — Option B), in priority order:
 /// - cluster has OVK outgoing note(s) to a NON-own address → [`Sent`]
 ///   (counterparty / value / memo from the outgoing notes; own receipts
-///   are the change and excluded from the amount). When the rho linkage
-///   (see [`note_rho`]) identifies the consumed note(s), the exact fee
-///   (spent − sent − change) is recovered too.
+///   are the change and excluded from the amount). The fee stays unknown:
+///   the batch can also hold an unshield, whose value the residual
+///   (spent − sent − change) would count as fee.
 /// - rho-linked cluster with no external recipient → [`ShieldedSpend`]
 ///   with direction `Out` and the exact amount that left the pool
 ///   (spent − change). This is provably our own spend (unshield /
@@ -369,9 +385,9 @@ fn cluster_events(input: &ScanDeriveInput) -> BTreeMap<u64, HeightCluster> {
 ///
 /// Overlap subsumes the exact-id case AND handles the same-block merge hazard: when one cluster
 /// merges two live ops (cmx sets A and B) its computed id `H(A∪B)` matches neither live id, but the
-/// overlap catches both and forgoes synthesizing a spurious aggregate row. The conservative trade:
-/// a same-block mix of an owned-op and an unrelated receive forgoes the receive's own row (it folds
-/// into the confirmation for the owned op) — acceptable to avoid both clobber and aggregates.
+/// overlap catches both and forgoes synthesizing a spurious aggregate row. An independent receipt is
+/// its own cluster, so an owned op at the same height does not hide it. A receipt that an older
+/// version folded into a stored aggregate row overlaps that row and stays folded.
 ///
 /// [`Sent`]: ShieldedActivityKind::Sent
 /// [`Received`]: ShieldedActivityKind::Received
@@ -383,15 +399,9 @@ pub fn derive_activity_from_scan_data(
     let clusters = cluster_events(input);
     let mut out = DerivedActivity::default();
 
-    let own_nullifiers: BTreeMap<[u8; 32], (u64, [u8; 32])> = input
-        .notes
-        .iter()
-        .map(|n| (n.nullifier, (n.value, n.cmx)))
-        .collect();
-
     let wallet_has_any_spend = input.notes.iter().any(|n| n.is_spent);
 
-    for (height, cluster) in clusters {
+    for ((height, receipt), cluster) in clusters {
         let mut visible_cmxs: Vec<[u8; 32]> = Vec::new();
         for n in &cluster.received {
             visible_cmxs.push(n.cmx);
@@ -421,19 +431,10 @@ pub fn derive_activity_from_scan_data(
             .iter()
             .filter(|note| !is_own_recipient(&note.recipient, &input.own_addresses));
 
-        let mut linked_spent_total: u64 = 0;
-        let mut linked_nullifiers: Vec<[u8; 32]> = Vec::new();
-        for n in &cluster.received {
-            if let Some(rho) = note_rho(&n.note_data) {
-                if let Some((spent_value, spent_cmx)) = own_nullifiers.get(&rho) {
-                    if *spent_cmx != n.cmx {
-                        linked_spent_total = linked_spent_total.saturating_add(*spent_value);
-                        linked_nullifiers.push(rho);
-                    }
-                }
-            }
-        }
         let change_total: u64 = cluster.received.iter().map(|n| n.value).sum();
+        if receipt.is_some() && change_total == 0 {
+            continue;
+        }
 
         let mut entry = ShieldedActivityEntry {
             id,
@@ -448,7 +449,7 @@ pub fn derive_activity_from_scan_data(
             created_at_ms: 0,
             min_note_position,
             note_cmxs: visible_cmxs,
-            spent_nullifiers: linked_nullifiers,
+            spent_nullifiers: cluster.spent_nullifiers,
         };
         if let Some(send) = external.next() {
             entry.kind = ShieldedActivityKind::Sent;
@@ -456,15 +457,10 @@ pub fn derive_activity_from_scan_data(
             entry.amount = external.fold(send.value, |total, note| total + note.value);
             entry.counterparty = Some(send.recipient.clone());
             entry.memo = non_zero_memo(&send.memo);
-            if !entry.spent_nullifiers.is_empty() {
-                entry.fee = linked_spent_total
-                    .checked_sub(entry.amount)
-                    .and_then(|remaining| remaining.checked_sub(change_total));
-            }
         } else if !entry.spent_nullifiers.is_empty() {
             entry.kind = ShieldedActivityKind::ShieldedSpend;
             entry.direction = ShieldedDirection::Out;
-            entry.amount = linked_spent_total.saturating_sub(change_total);
+            entry.amount = cluster.spent_total.saturating_sub(change_total);
         } else if wallet_has_any_spend && !cluster.outgoing.is_empty() {
             entry.kind = ShieldedActivityKind::ShieldedSpend;
             entry.direction = ShieldedDirection::SelfTransfer;

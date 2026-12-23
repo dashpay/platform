@@ -188,6 +188,8 @@ impl PlatformWalletError {
             | Self::NewIdentityKeysRefused(_)
             // The contract closes the type: the same create meets the same refusal.
             | Self::DocumentTypeClosedToNewDocuments { .. }
+            // The same keys or limits meet the same refusal.
+            | Self::IdentityKeysUpdateRefused(_)
             | Self::NewIdentityClassicalDashPayKeys { .. }
             | Self::IdentityFundingBelowMinimum { .. }
             // The same keys meet the same refusal.

@@ -396,7 +396,7 @@ final class ErrorHandlingTests: XCTestCase {
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
         var known: Set<Int> = [29, 31, 83, 89, 90, 91, 92, 93, 94, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107]
-        known.formUnion(109...118)
+        known.formUnion(109...119)
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
@@ -1091,6 +1091,24 @@ final class ErrorHandlingTests: XCTestCase {
         }
         XCTAssertEqual(message, detail)
         XCTAssertEqual(error.resultCode, .errorDocumentTypeClosedToNewDocuments)
+    }
+
+    /// Added keys or key limits that Platform's rules refuse have their own
+    /// code and typed case, apart from the general identity-data error they
+    /// came under before.
+    func testShouldReportARefusedIdentityKeysUpdateByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_KEYS_UPDATE_REFUSED
+        )
+        XCTAssertEqual(code, .errorIdentityKeysUpdateRefused)
+        XCTAssertEqual(code.rawValue, 119)
+        let detail = "key 4 is a temporary key, whose total budget may be at most 1000000000000 credits"
+        let error = PlatformWalletError(code: code, message: detail)
+        guard case .identityKeysUpdateRefused(let message, _) = error else {
+            return XCTFail("lost typed refused-keys-update error")
+        }
+        XCTAssertEqual(message, detail)
+        XCTAssertEqual(error.resultCode, .errorIdentityKeysUpdateRefused)
     }
 
     /// A public contact request whose outcome is unconfirmed holds the pair by

@@ -81,10 +81,9 @@ mismatch and sends nothing.
 A memo is optional: up to 32 bytes of UTF-8 text, readable only by the two parties.
 
 The full call signatures, the balance states to show and every error are in the
-[Swift](https://github.com/dashpay/platform/blob/v5.2-dev/packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/README.md#shielded-tips)
-and
-[Kotlin](https://github.com/dashpay/platform/blob/v5.2-dev/packages/kotlin-sdk/README.md#shielded-tips)
-guides. In Rust the same three steps are `PlatformWallet::review_shielded_tip` and
+[Swift doc comments](https://github.com/dashpay/platform/blob/v5.2-dev/packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/PlatformWalletManagerShieldedTips.swift)
+and the
+[Kotlin guide](https://github.com/dashpay/platform/blob/v5.2-dev/packages/kotlin-sdk/README.md#shielded-tips). In Rust the same three steps are `PlatformWallet::review_shielded_tip` and
 `PlatformWallet::send_shielded_tip` in the `platform-wallet` crate, with
 `resolve_shielded_tip` for the lookup alone.
 

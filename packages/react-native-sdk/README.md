@@ -229,7 +229,7 @@ repository (`~/.m2`) under a version of your own:
 
 ```bash
 cd packages/kotlin-sdk
-./build_android.sh   # libdash_sdk_jni.so for arm64-v8a and x86_64, see BUILD_GUIDE_FOR_AI.md
+./build_android.sh   # libdash_sdk_jni.so for arm64-v8a and x86_64
 ./gradlew :sdk:publishToMavenLocal -PsdkVersion=5.2.0-local
 ```
 
