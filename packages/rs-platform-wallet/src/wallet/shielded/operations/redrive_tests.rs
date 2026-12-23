@@ -431,8 +431,11 @@ async fn should_refuse_a_zero_pool_top_up_before_the_activation_check() {
     .await;
 
     match result {
-        Err(PlatformWalletError::ShieldedBuildError(reason)) => {
-            assert!(reason.contains("amount must be > 0"), "{reason}")
+        Err(PlatformWalletError::RefusedBeforeDispatch { source }) => {
+            assert!(
+                source.to_string().contains("amount must be > 0"),
+                "{source}"
+            )
         }
         other => panic!("expected the zero-amount refusal, got {other:?}"),
     }
