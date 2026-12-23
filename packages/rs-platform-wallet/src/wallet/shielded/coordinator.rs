@@ -86,6 +86,8 @@ pub struct NetworkShieldedCoordinator {
 
     accounts: Arc<RwLock<BTreeMap<SubwalletId, AccountViewingKeys>>>,
 
+    /// A sync pass reaches a persister only through [`Self::pass_delivery`] (and the fan-out of
+    /// its own changeset, [`Self::queue_pass_changeset`]).
     persisters: Arc<RwLock<BTreeMap<WalletId, WalletPersister>>>,
 
     last_caught_up_at: std::sync::Mutex<Option<Instant>>,
@@ -403,7 +405,7 @@ impl NetworkShieldedCoordinator {
 
     /// A watch of the store's purge and rewind generations, as a sync pass takes one.
     #[cfg(test)]
-    pub(in crate::wallet::shielded) fn epoch_watch(&self) -> EpochWatch<'_> {
+    pub(crate) fn epoch_watch(&self) -> EpochWatch<'_> {
         self.store_epoch.watch()
     }
 
@@ -908,10 +910,8 @@ impl NetworkShieldedCoordinator {
             .with_token_pool_conn(|conn| super::token_pool::balances(conn, wallet_id, &accounts))
     }
 
-    /// Holds `fan_out` from the read that judges the holds to the last Failed row it hands to the
-    /// host, and judges only accounts whose state `epoch` still holds, as
-    /// [`Self::fail_unresolvable_pending_spends`] does: a purged or re-keyed account's row never
-    /// reaches the replacement persister.
+    /// Judges and delivers under one [`Self::pass_delivery`], for the accounts whose state `epoch`
+    /// (the watch `subwallets` was read under) still holds.
     async fn release_orphaned_token_reservations(
         &self,
         epoch: &EpochWatch<'_>,
@@ -940,13 +940,13 @@ impl NetworkShieldedCoordinator {
         if scanned.is_empty() {
             return;
         }
-        let _fan_out = self.fan_out.lock().await;
+        let delivery = self.pass_delivery(epoch).await;
         let (orphaned, pending_rows) = {
             let store = self.store.read().await;
             let mut owners = BTreeSet::new();
             let mut live = BTreeSet::new();
             for (id, _) in subwallets {
-                if !epoch.state_kept(id) || store.has_unloaded_note_spends(id.wallet_id) {
+                if !delivery.holds(id) || store.has_unloaded_note_spends(id.wallet_id) {
                     continue;
                 }
                 match store.pending_redrives(*id) {
@@ -991,11 +991,10 @@ impl NetworkShieldedCoordinator {
             return;
         }
         if !pending_rows.is_empty() {
-            let persisters = self.persisters.read().await;
             for (id, entry_id) in &pending_rows {
                 super::operations::record_activity_status_by_id(
                     &self.store,
-                    persisters.get(&id.wallet_id),
+                    delivery.persister(id),
                     id.wallet_id,
                     *id,
                     entry_id,
@@ -1483,6 +1482,7 @@ impl NetworkShieldedCoordinator {
         let newly_spent_per_sub = notes.per_subwallet_newly_spent.clone();
 
         if let Some(PreScanEvidence {
+            judged,
             stale,
             journal,
             recorded,
@@ -1510,8 +1510,8 @@ impl NetworkShieldedCoordinator {
                     scan_covered_height: notes.covered_height,
                     heightless: heightless.as_ref(),
                 };
-                self.release_stranded_spends(&epoch, stale, evidence).await;
-                self.discharge_expired_private_payments(&journal, evidence)
+                self.release_stranded_spends(&judged, stale, evidence).await;
+                self.discharge_expired_private_payments(&judged, &journal, evidence)
                     .await;
             }
         }
@@ -1819,7 +1819,8 @@ impl NetworkShieldedCoordinator {
     async fn prefetch_stranded_release(
         &self,
         subwallets: &[(SubwalletId, AccountViewingKeys)],
-    ) -> Option<PreScanEvidence> {
+    ) -> Option<PreScanEvidence<'_>> {
+        let judged = self.store_epoch.watch();
         let (stale, journal, tree_bounds, tree_size) = {
             let store = self.store.read().await;
             let mut stale: Vec<(SubwalletId, StalePendingSpend)> = Vec::new();
@@ -1886,6 +1887,7 @@ impl NetworkShieldedCoordinator {
                     );
                 }
                 Some(PreScanEvidence {
+                    judged,
                     stale,
                     journal,
                     recorded,
@@ -1904,23 +1906,20 @@ impl NetworkShieldedCoordinator {
         }
     }
 
-    /// Holds `fan_out` across its releases and the Failed rows it hands to the host, and skips
-    /// accounts whose state `epoch` no longer holds, as
-    /// [`Self::fail_unresolvable_pending_spends`] does: a purged or re-keyed account's row never
-    /// reaches the replacement persister.
+    /// Releases and delivers under one [`Self::pass_delivery`], for the accounts whose state
+    /// `judged` (the watch `snapshot` was read under) still holds.
     async fn release_stranded_spends(
         &self,
-        epoch: &EpochWatch<'_>,
+        judged: &EpochWatch<'_>,
         snapshot: Vec<(SubwalletId, StalePendingSpend)>,
         evidence: PrunedAnchorEvidence<'_>,
     ) {
-        let _fan_out = self.fan_out.lock().await;
-        let persisters = self.persisters.read().await;
+        let delivery = self.pass_delivery(judged).await;
         let mut flipped: HashSet<[u8; 32]> = HashSet::new();
         let mut seen_recorded: std::collections::BTreeSet<(SubwalletId, [u8; 32])> =
             std::collections::BTreeSet::new();
         for (id, (nullifier, anchor, activity_id, anchor_height)) in snapshot {
-            if !epoch.state_kept(&id) {
+            if !delivery.holds(&id) {
                 continue;
             }
             if anchor_height.is_none() && evidence.recorded.contains(&anchor) {
@@ -2007,7 +2006,7 @@ impl NetworkShieldedCoordinator {
             );
             if let Some(failed) = failed_row {
                 super::operations::queue_shielded_changeset(
-                    persisters.get(&id.wallet_id),
+                    delivery.persister(&id),
                     id.wallet_id,
                     changeset_for_entry(id, failed),
                 );
@@ -2029,8 +2028,12 @@ impl NetworkShieldedCoordinator {
         }
     }
 
+    /// Discharges and tells the host under one [`Self::pass_delivery`], taken after the network
+    /// read, for the accounts whose state `judged` (the watch `journal` was read under) still
+    /// holds.
     pub(crate) async fn discharge_expired_private_payments(
         &self,
+        judged: &EpochWatch<'_>,
         journal: &[(WalletId, PrivatePaymentRecord)],
         evidence: PrunedAnchorEvidence<'_>,
     ) {
@@ -2098,10 +2101,14 @@ impl NetworkShieldedCoordinator {
                     .filter(|(_, record)| held.contains(&record.commitment))
                     .map(|(wallet_id, record)| (*wallet_id, record.commitment)),
             );
-        let persisters = self.persisters.read().await;
+        let delivery = self.pass_delivery(judged).await;
         let mut store = self.store.write().await;
         for (wallet_id, record) in candidates {
-            if held.contains(&record.commitment) || !unchanged(&*store, wallet_id, &record) {
+            let owner = SubwalletId::new(wallet_id, record.account_index);
+            if !delivery.holds(&owner)
+                || held.contains(&record.commitment)
+                || !unchanged(&*store, wallet_id, &record)
+            {
                 continue;
             }
             match store.discharge_private_payment(wallet_id, &record.commitment) {
@@ -2112,7 +2119,7 @@ impl NetworkShieldedCoordinator {
                         "a private payment's anchor was pruned and its entry is absent from the \
                          store: it never executed and never can, its pair is freed"
                     );
-                    if let Some(persister) = persisters.get(&wallet_id) {
+                    if let Some(persister) = delivery.persister(&owner) {
                         persister.note_discharged_private_entries([record.commitment]);
                     }
                 }
@@ -2461,14 +2468,13 @@ impl NetworkShieldedCoordinator {
         subwallets: &[(SubwalletId, AccountViewingKeys)],
         covered_height: Option<u64>,
     ) {
-        let _fan_out = self.fan_out.lock().await;
-        let persisters = self.persisters.read().await;
-        self.redeliver_failed_rows(&persisters).await;
+        let delivery = self.pass_delivery(epoch).await;
+        self.redeliver_failed_rows(&delivery).await;
         for (id, _) in subwallets {
-            if !epoch.state_kept(id) {
+            if !delivery.holds(id) {
                 continue;
             }
-            self.fail_unresolvable_rows(&persisters, *id, covered_height)
+            self.fail_unresolvable_rows(&delivery, *id, covered_height)
                 .await;
         }
     }
@@ -2477,7 +2483,7 @@ impl NetworkShieldedCoordinator {
     /// fails. Reads the account's notes only when a row could qualify.
     async fn fail_unresolvable_rows(
         &self,
-        persisters: &BTreeMap<WalletId, WalletPersister>,
+        delivery: &PassDelivery<'_, '_>,
         id: SubwalletId,
         covered_height: Option<u64>,
     ) {
@@ -2579,12 +2585,26 @@ impl NetworkShieldedCoordinator {
                 entry_id = %hex::encode(row.id),
                 "a pending spend with no record, no held note and no output seen is failed"
             );
-            if !Self::deliver_failed_row(persisters, id, failed) {
+            if !Self::deliver_failed_row(delivery, id, failed) {
                 self.undelivered_failed_rows
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .insert((id, row.id));
             }
+        }
+    }
+
+    /// The one way a sync pass step hands what it judged to a host persister: holds `fan_out`, so
+    /// no purge, re-key or rewind lands until the step's last delivery, and gives a persister
+    /// only for an account whose state `judged` (the watch the step's data was read under)
+    /// still holds.
+    async fn pass_delivery<'a, 'e>(&'a self, judged: &'a EpochWatch<'e>) -> PassDelivery<'a, 'e> {
+        let fan_out = self.fan_out.lock().await;
+        let persisters = self.persisters.read().await;
+        PassDelivery {
+            _fan_out: fan_out,
+            persisters,
+            judged,
         }
     }
 
@@ -2600,7 +2620,7 @@ impl NetworkShieldedCoordinator {
 
     /// Send again each failed row whose Failed status the host refused, while the store still
     /// holds it Failed.
-    async fn redeliver_failed_rows(&self, persisters: &BTreeMap<WalletId, WalletPersister>) {
+    async fn redeliver_failed_rows(&self, delivery: &PassDelivery<'_, '_>) {
         let undelivered = std::mem::take(
             &mut *self
                 .undelivered_failed_rows
@@ -2612,6 +2632,15 @@ impl NetworkShieldedCoordinator {
         }
         let store = self.store.read().await;
         for (id, entry_id) in undelivered {
+            // A rewound scan (a purge drops the entry) is not this pass's to deliver: kept for
+            // the next pass's watch.
+            if !delivery.holds(&id) {
+                self.undelivered_failed_rows
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert((id, entry_id));
+                continue;
+            }
             let row = match store.get_activity_by_entry_id(id, &entry_id) {
                 Ok(Some(row)) if row.status == ShieldedActivityStatus::Failed => row,
                 Ok(_) => continue,
@@ -2628,7 +2657,7 @@ impl NetworkShieldedCoordinator {
                     continue;
                 }
             };
-            if !Self::deliver_failed_row(persisters, id, row) {
+            if !Self::deliver_failed_row(delivery, id, row) {
                 self.undelivered_failed_rows
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2640,11 +2669,11 @@ impl NetworkShieldedCoordinator {
     /// Hand a failed row to its wallet's persister. False when the persister refused it; a
     /// wallet with no persister has no host left to tell.
     fn deliver_failed_row(
-        persisters: &BTreeMap<WalletId, WalletPersister>,
+        delivery: &PassDelivery<'_, '_>,
         id: SubwalletId,
         row: super::activity::ShieldedActivityEntry,
     ) -> bool {
-        let Some(persister) = persisters.get(&id.wallet_id) else {
+        let Some(persister) = delivery.persister(&id) else {
             return true;
         };
         let entry_id = row.id;
@@ -2880,7 +2909,32 @@ fn heightless_anchor_floors<S: ShieldedStore>(
 
 /// What a sync pass reads before its note scan, for the steps after it that may act only on
 /// evidence from before the scan ([`NetworkShieldedCoordinator::prefetch_stranded_release`]).
-struct PreScanEvidence {
+/// What [`NetworkShieldedCoordinator::pass_delivery`] hands a sync pass step: `fan_out` held,
+/// the persisters, and the watch the step judged under.
+struct PassDelivery<'a, 'e> {
+    _fan_out: tokio::sync::MutexGuard<'a, ()>,
+    persisters: tokio::sync::RwLockReadGuard<'a, BTreeMap<WalletId, WalletPersister>>,
+    judged: &'a EpochWatch<'e>,
+}
+
+impl PassDelivery<'_, '_> {
+    /// Whether the account's state is still the one the step judged.
+    fn holds(&self, id: &SubwalletId) -> bool {
+        self.judged.state_kept(id)
+    }
+
+    /// The account's persister, only while [`Self::holds`].
+    fn persister(&self, id: &SubwalletId) -> Option<&WalletPersister> {
+        self.holds(id)
+            .then(|| self.persisters.get(&id.wallet_id))
+            .flatten()
+    }
+}
+
+struct PreScanEvidence<'e> {
+    /// The watch `stale` and `journal` were read under: what they judge is delivered only for
+    /// accounts it still holds, even after the pass retakes its own watch.
+    judged: EpochWatch<'e>,
     stale: Vec<(SubwalletId, StalePendingSpend)>,
     journal: Vec<(WalletId, PrivatePaymentRecord)>,
     recorded: HashSet<[u8; 32]>,
