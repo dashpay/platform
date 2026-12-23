@@ -94,11 +94,14 @@ export function ShieldedScreen() {
   const payer = JSON.stringify(tipSource);
   const reviewPayer = useRef(payer);
   const [reviewClears, setReviewClears] = useState(0);
+  const reviewEpoch = useRef(0);
   useEffect(() => {
     if (reviewPayer.current === payer) {
       return;
     }
     reviewPayer.current = payer;
+    // At once: a review that settles before `clearKey` renders is dropped too.
+    reviewEpoch.current += 1;
     setReviewClears(clears => clears + 1);
     setTipExpectedRecipient('');
   }, [payer]);
@@ -237,6 +240,7 @@ export function ShieldedScreen() {
         call="reviewShieldedTip"
         note="Uses managerId and walletId, and sendShieldedTip's source (the payer whose history is read). Moves no funds. Fills sendShieldedTip's expectedRecipient with the recipient returned. Changing the source clears both."
         clearKey={reviewClears}
+        clearEpoch={reviewEpoch}
         run={() =>
           reviewShieldedTip(
             managerId,

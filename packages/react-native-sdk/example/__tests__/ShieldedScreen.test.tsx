@@ -7,7 +7,9 @@
  */
 
 import { NATIVE_ERROR_CODE } from '@dashevo/react-native-sdk';
+import { Action } from '../src/components/Action';
 import {
+  appRoot,
   inputValue,
   open,
   output,
@@ -246,7 +248,15 @@ test('another payer drops the review, the recipient it filled and a review still
   await press('reviewShieldedTip-button');
   expect(inputValue('sendShieldedTip-expectedRecipient-input')).not.toBe('');
 
+  // The epoch moves with the payer, not with the next render: `Action.test`
+  // shows a call that settles in between is dropped.
+  const epoch = () =>
+    appRoot().find(
+      node => node.type === Action && node.props.call === 'reviewShieldedTip',
+    ).props.clearEpoch.current;
+  const before = epoch();
   await type('sendShieldedTip-sourceAccount-input', '1');
+  expect(epoch()).toBe(before + 1);
   expect(text('reviewShieldedTip-status')).toBe('idle');
   expect(text('reviewShieldedTip-output')).toBe('');
   expect(inputValue('sendShieldedTip-expectedRecipient-input')).toBe('');
