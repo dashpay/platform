@@ -693,6 +693,21 @@ fn should_finish_an_export_before_it_takes_over_again() {
 }
 
 #[test]
+fn should_stay_stopped_while_another_process_may_vote() {
+    let home = Home::new(TWO);
+    let stopped = Record {
+        stopped: Some("another process votes".to_string()),
+        ..signed::nothing_signed("moves", home.me, 1)
+    };
+    fs::create_dir_all(&home.places.engine).expect("it is made");
+    home.save(&stopped);
+    home.import().expect("it is imported");
+    let record = home.record().expect("a record");
+    assert!(record.position.height > 1);
+    assert_eq!(record.stopped, stopped.stopped);
+}
+
+#[test]
 fn should_refuse_a_bad_commit_however_often_it_is_asked() {
     let home = Home::new(TWO);
     change(&home, BLOCKS, |level| {

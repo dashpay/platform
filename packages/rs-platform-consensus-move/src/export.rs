@@ -38,7 +38,7 @@ const NO_PARAMS: [u8; 2] = [0x0a, 0];
 /// The first consensus version that Tenderdash 2 does not know.
 const WITNESS_VERSION: i32 = 3;
 /// Why the engine signs nothing any more.
-const MOVED: &str = "this validator went back to Tenderdash";
+pub(crate) const MOVED: &str = "this validator went back to Tenderdash";
 
 /// What an export did, in words.
 #[derive(Debug, Clone, PartialEq, Eq)]

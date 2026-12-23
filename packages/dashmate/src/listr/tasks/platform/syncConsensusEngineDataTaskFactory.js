@@ -45,7 +45,8 @@ export function buildShareScript() {
 
 /**
  * Shell script that gives the embedded engine's data back to Tenderdash. It can run again after it
- * was interrupted, and does nothing when Tenderdash has everything.
+ * was interrupted, and does nothing when Tenderdash has everything. Unlike the import, it does not
+ * ask Core for anything.
  *
  * @return {string}
  */

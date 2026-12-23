@@ -11,7 +11,7 @@ use platform_consensus_safety::{Record, RecordStore};
 use tracing::{info, warn};
 
 use crate::error::{at, MoveError};
-use crate::export::export;
+use crate::export::{export, MOVED};
 use crate::place::{replace, Owner, Places};
 use crate::signed;
 use crate::source::{self, Kept, Locks, Tenderdash};
@@ -444,6 +444,8 @@ fn newest(found: Record, old: Option<Record>) -> Record {
         return found;
     };
     let is_same_height = old.position.height == found.position.height;
+    // Another process that votes with this key may still do so.
+    let stopped = old.stopped.clone().filter(|reason| reason != MOVED);
     let locks = [found.lock.clone(), old.lock.clone()];
     let mut newest = match old.position > found.position {
         true => old,
@@ -452,7 +454,7 @@ fn newest(found: Record, old: Option<Record>) -> Record {
     if is_same_height {
         newest.lock = locks.into_iter().flatten().max_by_key(|lock| lock.round);
     }
-    newest.stopped = None;
+    newest.stopped = stopped;
     newest
 }
 
