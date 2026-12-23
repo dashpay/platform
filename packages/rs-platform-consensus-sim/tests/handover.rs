@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use platform_consensus::machine::{Config, Input};
+use platform_consensus::machine::{Config, Input, Peer};
 use platform_consensus::proto::abci::{
     RequestApplySnapshotChunk, RequestExtendVote, RequestFinalizeBlock, RequestInitChain,
     RequestOfferSnapshot, RequestPrepareProposal, RequestProcessProposal,
@@ -11,7 +11,7 @@ use platform_consensus::proto::abci::{
     ResponseFinalizeBlock, ResponseInitChain, ResponseOfferSnapshot, ResponsePrepareProposal,
     ResponseProcessProposal, ResponseVerifyVoteExtension,
 };
-use platform_consensus::{Message, Time, VoteType};
+use platform_consensus::{Message, Time, Vote, VoteType};
 use platform_consensus_node::{
     read_log, write_log, AppInfo, Application, Chain, FileLogs, Genesis, Logged, MemoryDatabase,
     MemoryPool, Node, Parts, Store, Validator,
@@ -278,4 +278,40 @@ fn should_leave_a_round_when_its_own_vote_there_may_be_lost() {
         // After its prevote it is locked on the block.
         assert!(vote_type == VoteType::Prevote || decided == hash);
     }
+}
+
+#[test]
+fn should_notice_that_its_validator_votes_ahead_of_it() {
+    let home = Home::new();
+    let quorum = home.shared.with(|world| world.quorum(0));
+    let quorum = quorum.expect("a quorum");
+    let vote = quorum.vote(
+        &home.genesis.chain.chain_id,
+        &home.shared.me,
+        VoteType::Prevote,
+        (4, 0),
+        &Default::default(),
+        Vec::new(),
+    );
+    let mut vote = vote.expect("a vote");
+    let mut node = home.open();
+    let hear = |node: &mut Node, vote: &Vote| {
+        let peer = Peer {
+            id: "peer".to_string(),
+            connection: 1,
+        };
+        node.handle(Input::Message {
+            message: Message::Vote(Arc::new(vote.clone())),
+            from: Some(peer),
+            received: NOW,
+        })
+        .expect("it goes on");
+        // The node has the file for itself.
+        let record = std::fs::read_to_string(home.directory.path().join("record.json"));
+        record.expect("it reads").contains("is not from here")
+    };
+    vote.signature[0] ^= 1;
+    assert!(!hear(&mut node, &vote));
+    vote.signature[0] ^= 1;
+    assert!(hear(&mut node, &vote));
 }

@@ -305,7 +305,8 @@ impl Node {
             return Ok(());
         };
         let height = self.host.chain.next_height();
-        if vote.pro_tx_hash != validator.pro_tx_hash || vote.height != height {
+        // One for a later height counts too, when this node is behind and the quorum is the same.
+        if vote.pro_tx_hash != validator.pro_tx_hash || vote.height < height {
             return Ok(());
         }
         let now = (self.host.clock)();
