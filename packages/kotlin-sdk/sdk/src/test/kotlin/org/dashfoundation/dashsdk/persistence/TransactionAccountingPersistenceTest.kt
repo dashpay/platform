@@ -97,7 +97,9 @@ class TransactionAccountingPersistenceTest {
 
     /**
      * One round recording [txid] for [walletId] with its shared last-writer
-     * values, paying the wallet [outputs] outputs and spending [inputs].
+     * values, paying the wallet [outputs] outputs and spending [inputs]. Rust
+     * opens the account's slice first; without it ([accountSlice] false) no
+     * involvement is stored, which leaves the coin rows as the only trace.
      */
     @Suppress("LongParameterList")
     private fun record(
@@ -111,19 +113,30 @@ class TransactionAccountingPersistenceTest {
         firstSeen: Long = 100,
         inputs: List<ByteArray> = emptyList(),
         outputs: Int = 1,
+        kind: Int = 0,
+        accountType: Byte = 0,
+        accountSlice: Boolean = true,
     ) {
         assertEquals(0, handler.onChangesetBegin(walletId))
+        if (accountSlice) {
+            assertEquals(
+                0,
+                handler.onWalletChangesetAccountBegin(
+                    walletId, 0, accountType, 0, 0, 0, ByteArray(32), ByteArray(32), 0, false, 0, false,
+                ),
+            )
+        }
         assertEquals(
             0,
             handler.onWalletChangesetTransaction(
                 walletId = walletId, txid = txid, txData = body, context = context,
                 blockHeight = 7, blockHash = ByteArray(32) { 4 }, blockTimestamp = 0,
-                direction = direction, transactionType = "Standard", transactionTypeKind = 0,
+                direction = direction, transactionType = "Standard", transactionTypeKind = kind,
                 netAmount = net, fee = fee ?: 0, hasFee = fee != null, label = "",
                 firstSeen = firstSeen,
                 inputOutpoints = inputs.fold(ByteArray(0)) { packed, outpoint -> packed + outpoint },
                 inputOutpointCount = inputs.size,
-                accountTypeTag = 0, accountStandardTag = 0, accountIndex = 0,
+                accountTypeTag = accountType, accountStandardTag = 0, accountIndex = 0,
                 accountRegistrationIndex = 0, accountKeyClass = 0,
                 accountUserIdentityId = ByteArray(32), accountFriendIdentityId = ByteArray(32),
                 blockPosition = 0, hasBlockPosition = false,
@@ -226,24 +239,57 @@ class TransactionAccountingPersistenceTest {
 
     /** Each way of having a part in a transaction, on its own. */
     @Test
-    fun shouldListATransactionSeenOnlyThroughAnInputAPendingInputOrItsAccounting() = runTest {
+    fun shouldListATransactionSeenOnlyThroughAnOutputAnInputAPendingInputOrAnAccount() = runTest {
         val funding = id(60)
         val spend = id(61)
         val pending = id(62)
-        val accountedOnly = id(63)
-        record(walletA, funding, firstSeen = 10)
+        val involved = id(63)
+        record(walletA, funding, firstSeen = 10, accountSlice = false)
         val coin = makeOutpoint(funding, walletA[0] * 10)
-        record(walletA, spend, firstSeen = 20, inputs = listOf(coin), outputs = 0)
-        record(walletA, pending, firstSeen = 30, inputs = listOf(makeOutpoint(id(64), 0)), outputs = 0)
-        record(walletA, accountedOnly, firstSeen = 40, outputs = 0)
-        assertEquals(0, account(walletA, Row(accountedOnly, net = -7, direction = 2)))
+        record(walletA, spend, firstSeen = 20, inputs = listOf(coin), outputs = 0, accountSlice = false)
+        val unknownCoin = listOf(makeOutpoint(id(64), 0))
+        record(walletA, pending, firstSeen = 30, inputs = unknownCoin, outputs = 0, accountSlice = false)
+        record(walletA, involved, firstSeen = 40, outputs = 0)
 
-        assertEquals(
-            listOf(accountedOnly, pending, spend, funding).map { it.toHex() },
-            history(walletA).map { it.record.txid.toHex() },
-        )
+        val all = listOf(involved, pending, spend, funding)
+        assertEquals(all.map { it.toHex() }, history(walletA).map { it.record.txid.toHex() })
         assertEquals(4, db.transactionDao().countWalletTransactions(walletA).first())
+        for (txid in all) assertNotNull(one(walletA, txid))
+        assertEquals(4, db.transactionDao().getWalletTransactions(walletA, all).size)
+        assertEquals(4, handler.onLoadCoreHistoryForAccounting(walletA)?.size)
         assertTrue(history(walletB).isEmpty())
+        assertTrue(db.transactionDao().getWalletTransactions(walletB, all).isEmpty())
+    }
+
+    /**
+     * A funds an asset lock for B's identity registration key. B holds no coin
+     * in it, Rust sends B no accounting, and the coin it spends is already
+     * stored as A's: the account Rust attributed it to is B's only trace.
+     */
+    @Test
+    fun shouldListAnAssetLockAnotherWalletFundedForOneOfThisWalletsKeys() = runTest {
+        val funding = id(65)
+        val lock = id(66)
+        record(walletA, funding, firstSeen = 10)
+        val coin = listOf(makeOutpoint(funding, walletA[0] * 10))
+        record(walletA, lock, firstSeen = 20, inputs = coin, outputs = 0, kind = 6)
+        assertEquals(0, account(walletA, Row(lock, net = -100_200, direction = 2, fee = 200)))
+        record(
+            walletB, lock, firstSeen = 20, inputs = coin, outputs = 0, kind = 6,
+            accountType = IDENTITY_REGISTRATION,
+        )
+
+        val entry = history(walletB).single()
+        assertArrayEquals(lock, entry.record.txid)
+        assertNull("nothing of B's moved, so Rust sends no amount", entry.netAmount)
+        assertNull(entry.fee)
+        assertNotNull(one(walletB, lock))
+        assertEquals(1, db.transactionDao().getWalletTransactions(walletB, listOf(lock)).size)
+        assertEquals(1, db.transactionDao().countWalletTransactions(walletB).first())
+        assertEquals(-100_200L, one(walletA, lock)?.netAmount)
+
+        handler.deleteWalletData(walletA)
+        assertEquals("the lock stays for B", 1, history(walletB).size)
     }
 
     @Test
@@ -255,6 +301,10 @@ class TransactionAccountingPersistenceTest {
 
         val order = listOf(4, 2, 3, 1).map { id(it).toHex() }
         assertEquals(order, history(walletA).map { it.record.txid.toHex() })
+        // The same order when the ids span several batches.
+        val asked = (1..2).map(::id) + (2_000 until 3_000).map(::id) + (3..4).map(::id)
+        val read = db.transactionDao().getWalletTransactions(walletA, asked)
+        assertEquals(order, read.map { it.record.txid.toHex() })
     }
 
     // ── Writes ────────────────────────────────────────────────────────
@@ -323,6 +373,13 @@ class TransactionAccountingPersistenceTest {
         assertEquals(0, account(walletA, *rows, markBackfilled = true))
         assertEquals(count.toLong(), db.storageCountsDao().countTransactionAccounting().first())
         assertEquals(1_199L, one(walletA, id(1_000 + 1_199))?.netAmount)
+
+        // One list read takes them all, repeats included, each once.
+        val txids = rows.map { it.txid }
+        val read = db.transactionDao().getWalletTransactions(walletA, txids + txids.take(3))
+        assertEquals(count, read.size)
+        assertEquals((0L until count).toSet(), read.mapTo(HashSet()) { it.netAmount })
+        assertTrue(db.transactionDao().getWalletTransactions(walletA, emptyList()).isEmpty())
     }
 
     // ── Backfill ──────────────────────────────────────────────────────
@@ -411,11 +468,12 @@ class TransactionAccountingPersistenceTest {
     @Test
     fun shouldDeleteOnlyTheDepartingWalletsRows() = runTest {
         val onlyA = id(90)
-        val accountedByB = id(91)
+        val coinOfA = id(91)
         record(walletA, txid)
         record(walletB, txid)
         record(walletA, onlyA)
-        record(walletA, accountedByB)
+        record(walletA, coinOfA)
+        record(walletB, coinOfA, outputs = 0)
         assertEquals(
             0,
             account(walletA, Row(txid, net = -100, direction = 1), Row(onlyA, net = 3, direction = 0)),
@@ -425,7 +483,7 @@ class TransactionAccountingPersistenceTest {
             account(
                 walletB,
                 Row(txid, net = 90, direction = 0),
-                Row(accountedByB, net = 4, direction = 0),
+                Row(coinOfA, net = 4, direction = 0),
             ),
         )
 
@@ -522,5 +580,10 @@ class TransactionAccountingPersistenceTest {
                 )
             }
         }
+    }
+
+    private companion object {
+        /** `AccountTypeTagFFI::IdentityRegistration`. */
+        const val IDENTITY_REGISTRATION: Byte = 2
     }
 }

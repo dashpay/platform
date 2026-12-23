@@ -96,7 +96,7 @@ database.transactionDao().observeWalletTransactions(walletId).collect { history 
 ```
 
 `observeWalletTransaction(walletId, txid)` reads one transaction and
-`getWalletTransactions(walletId, txids)` a list of them; both leave out a
+`getWalletTransactions(walletId, txids)` a list of any length; both leave out a
 transaction the wallet has no part in.
 
 `netAmount` and `direction` are null while Rust has not worked out this

@@ -85,17 +85,18 @@ data class WalletEntity(
     val dashPayBackfillRewoundFrom: Int? = null,
     val dashPayBackfillCovered: ByteArray? = null,
     val isImported: Boolean = false,
+    val createdAt: Date = Date(),
+    val lastUpdated: Date = Date(),
     /**
      * Port of Swift `PersistentWallet.transactionAccountingBackfilled`: set
      * once Rust's load-time accounting backfill has covered this wallet's
      * stored transactions (`onPersistCoreHistoryAccounted`). Opaque here: it
      * only stops the history from being offered again. False for every
-     * pre-migration row, so each is backfilled once.
+     * pre-migration row, so each is backfilled once. Last, so that
+     * positional arguments and destructuring before it keep their meaning.
      */
     @ColumnInfo(defaultValue = "0")
     val transactionAccountingBackfilled: Boolean = false,
-    val createdAt: Date = Date(),
-    val lastUpdated: Date = Date(),
 ) {
     override fun equals(other: Any?): Boolean =
         other is WalletEntity && walletId.contentEquals(other.walletId)

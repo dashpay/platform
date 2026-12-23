@@ -10,9 +10,10 @@ import java.util.Date
  *
  * Deliberately NOT scoped to a wallet or account (per the Swift doc): the
  * same on-chain tx can pay into several accounts/wallets. Funds membership
- * is recoverable through TXOs; payload-only provider membership is recorded
- * explicitly by [TransactionAccountInvolvementEntity]. A wallet's own amount,
- * direction and fee are in [TransactionAccountingEntity]; read them through
+ * is recoverable through TXOs; every account Rust attributed it to,
+ * payload-only ones included, is recorded by
+ * [TransactionAccountInvolvementEntity]. A wallet's own amount, direction and
+ * fee are in [TransactionAccountingEntity]; read them through
  * [org.dashfoundation.dashsdk.persistence.WalletTransaction].
  *
  * Swift `@Attribute(.unique)` on `txid` → primary key.

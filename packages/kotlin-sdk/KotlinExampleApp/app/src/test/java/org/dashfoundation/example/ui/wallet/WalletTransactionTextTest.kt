@@ -82,7 +82,7 @@ class WalletTransactionTextTest {
 
     @Test
     fun `should show an asset lock's funding amount, not the wallet's debit`() {
-        val lock = entry(net = -200, direction = 2, fee = 200, kind = assetLock)
+        val lock = entry(net = -100_200, direction = 2, fee = 200, kind = assetLock)
         assertEquals("-0.00100000 DASH", displayAmount(lock, 100_000))
         assertEquals("Asset Lock (amount unavailable)", displayAmount(lock, null))
         assertEquals("Asset Lock", typeDescription(lock))

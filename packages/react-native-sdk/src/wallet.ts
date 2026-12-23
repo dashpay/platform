@@ -152,8 +152,9 @@ export interface StoredTxo {
  * One stored transaction as one wallet sees it: the `WalletTransaction` of
  * either SDK, the row every wallet shares (`PersistentTransaction` on iOS,
  * `TransactionEntity` on Android) with that wallet's own accounting
- * (`PersistentTransactionAccounting`, `TransactionAccountingEntity`). `txid` and `blockHash` are in display order (see {@link Txid}), as block
- * explorers show them; the SDKs store them reversed.
+ * (`PersistentTransactionAccounting`, `TransactionAccountingEntity`). `txid`
+ * and `blockHash` are in display order (see {@link Txid}), as block explorers
+ * show them; the SDKs store them reversed.
  *
  * A payment between two wallets of one manager is Outgoing for the payer and
  * Incoming for the payee.

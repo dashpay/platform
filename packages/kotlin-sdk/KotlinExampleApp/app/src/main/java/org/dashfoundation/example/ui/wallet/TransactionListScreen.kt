@@ -60,8 +60,8 @@ import kotlin.math.absoluteValue
  * newest, each with this wallet's own amount and direction. One Rust has not
  * accounted for yet stays listed as "unavailable", never with another
  * wallet's values. Asset-lock rows show the linked `asset_locks.amountDuffs`
- * (the amount turned into Platform credits) instead of the wallet's Core
- * debit, which is only the fee.
+ * (the amount turned into Platform credits) rather than the wallet's net
+ * Core debit, which also includes the network fee.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalStdlibApi::class)
 @Composable
@@ -328,8 +328,8 @@ internal fun transactionTypeLabel(tx: TransactionEntity): String? = when {
 /**
  * Amount label (← `TransactionRowView.displayAmount`): asset locks show
  * the linked `asset_locks.amountDuffs`, the DASH turned into Platform
- * credits, because the wallet's own net amount for one is only its Core
- * debit. When the row is a known asset lock but its tracking row is gone
+ * credits, because the wallet's own net amount for one is its Core debit,
+ * which also includes the network fee. When the row is a known asset lock but its tracking row is gone
  * (e.g. consumed by identity registration before retention shipped), say so
  * instead of showing the debit as the amount. A masternode transaction that
  * moved none of the wallet's coins shows its name, not a zero.
