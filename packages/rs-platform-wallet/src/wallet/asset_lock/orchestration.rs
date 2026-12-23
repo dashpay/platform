@@ -505,6 +505,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::IdentityKeysNeedNewerSdkVersion { .. }
         | E::NewIdentityClassicalDashPayKeys { .. }
         | E::NewIdentityKeysRefused(_)
+        | E::DocumentTypeClosedToNewDocuments { .. }
         | E::IdentityFundingBelowMinimum { .. }
         | E::IdentityKeysNotDerivedAtSlot { .. }
         | E::PreparedPaymentAddressTaken(..)

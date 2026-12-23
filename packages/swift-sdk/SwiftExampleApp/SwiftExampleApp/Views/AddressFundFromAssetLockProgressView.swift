@@ -355,7 +355,7 @@ struct AddressFundFromAssetLockProgressView: View {
                         Text("New balance")
                             .foregroundColor(.secondary)
                         Spacer()
-                        Text(formatCredits(newBalance))
+                        Text(newBalance.map(formatCredits) ?? "Unavailable")
                             .font(.system(.body, design: .monospaced))
                     }
                     Button {
