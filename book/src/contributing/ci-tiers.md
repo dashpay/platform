@@ -7,7 +7,7 @@ run tests everything.
 | | Pull request | After a merge | Nightly, or by hand |
 | --- | --- | --- | --- |
 | Rust: format, clippy, dependency checks | whole workspace | whole workspace | whole workspace |
-| Rust tests and chain simulations | crates the change can affect; all for a dependency change | crates changed since the last green run, and what is built on them | all, with coverage |
+| Rust tests and chain simulations | crates the change can affect; all for a dependency change | crates changed since the last green run, and what is built on them | all; coverage on the default branch, or by hand if asked for |
 | Rust shielded tests | if an affected crate has them and the change is about shielded code | if an affected crate has them | all |
 | Rust on wasm32 | wasm crates and the browser transport; for other crates with wasm32 code, only that it compiles | – | all |
 | Swift SDK | Swift sources and the FFI crates | the same | all |
@@ -44,7 +44,7 @@ It is posted to the CI channel in Slack. Look at what merged since the last gree
 nightly run before rerunning it.
 
 A schedule runs on the default branch only. `tests-nightly-branches.yml` starts
-the same run on `master` and every other `vX.Y-dev` branch that changed that day.
+the same tests on `master` and every other `vX.Y-dev` branch that changed that day.
 
 ## Moving a job between tiers
 

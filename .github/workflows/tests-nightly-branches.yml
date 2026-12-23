@@ -1,7 +1,8 @@
 name: "Nightly: other development branches"
 
-# GitHub runs a schedule on the default branch only. This starts the same nightly
-# runs on master and every other vX.Y-dev branch that got a commit in the last day.
+# GitHub runs a schedule on the default branch only. This starts the nightly
+# runs, without coverage, on master and every other vX.Y-dev branch that got a commit
+# in the last day.
 on:
   workflow_dispatch:
   schedule:

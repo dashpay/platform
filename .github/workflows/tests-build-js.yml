@@ -90,9 +90,13 @@ jobs:
           echo "db/*" >> .gitignore
         if: ${{ steps.check-artifact.outputs.exists != 'true' }}
 
+      # The archive's root is the deepest directory that holds every file, and it
+      # is unpacked into packages/. This file keeps the root there when only one
+      # package has build output.
       - name: Get modified files
         id: diff
         run: |
+          touch packages/.js-build
           echo "files<<EOF" >> $GITHUB_OUTPUT
           git ls-files --others --exclude-standard >> $GITHUB_OUTPUT
           echo "EOF" >> $GITHUB_OUTPUT

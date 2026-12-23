@@ -47,6 +47,14 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(tier.plan("pr", "", ["legacy-js-sdk"], [])["test-suites"], [tier.SUITE])
         self.assertEqual(len(tier.plan("pr", "", ["test-suite"], [])["test-suites"]), 3)
 
+    def test_should_build_dashmate_whenever_its_end_to_end_test_runs(self):
+        """That test uses a partial JS build unless a test suite runs beside it."""
+        for name in FILTER_NAMES - {"dashmate-network"}:
+            outputs = tier.plan("pr", "", [name], [])
+            self.assertTrue(outputs["test-suites"] or not outputs["dashmate-e2e"], name)
+        paths = re.findall(r"^  - (\S+)$", FILTERS.split("dashmate-network:\n", 1)[1].split("\n\n", 1)[0], re.MULTILINE)
+        self.assertTrue(all(path.startswith("packages/dashmate/") for path in paths))
+
     def test_should_run_every_end_to_end_test_for_a_new_version(self):
         outputs = tier.plan("pr", "", ["version"], [])
         self.assertEqual((len(outputs["test-suites"]), len(outputs["dashmate-e2e"]), outputs["functional"]), (3, 3, True))

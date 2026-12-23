@@ -623,7 +623,9 @@ jobs:
       - dashmate-e2e-tests
       - test-suite
       - test-functional
-    if: ${{ failure() && github.event_name == 'schedule' }}
+    # tests-nightly-branches.yml starts the other branches' nightly runs with the
+    # workflow token, so as this bot.
+    if: ${{ failure() && (github.event_name == 'schedule' || github.actor == 'github-actions[bot]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
