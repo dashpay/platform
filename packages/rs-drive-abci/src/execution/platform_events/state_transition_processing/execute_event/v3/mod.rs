@@ -1,5 +1,7 @@
 pub(in crate::execution::platform_events::state_transition_processing) mod batch;
+mod refunds;
 
+use self::refunds::filter_storage_refunds;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::platform_events::state_transition_processing::record_added_balance_outputs::AddedBalanceOutputsOrigin;
@@ -68,6 +70,17 @@ where
                 platform_version,
             )
             .map_err(Error::Drive)?;
+
+        filter_storage_refunds(
+            &mut fee,
+            |id| {
+                Ok(self
+                    .drive
+                    .fetch_identity_balance(id, Some(transaction), platform_version)?
+                    .is_some())
+            },
+            platform_version,
+        )?;
 
         *block_credit_mints = block_credit_mints
             .checked_add(credit_mints)

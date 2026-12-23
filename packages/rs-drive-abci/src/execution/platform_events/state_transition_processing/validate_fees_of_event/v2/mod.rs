@@ -1,3 +1,6 @@
+mod refunds;
+
+use self::refunds::refund_read_reservation;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::execution_event::ExecutionEvent;
@@ -204,16 +207,12 @@ where
         let estimate_paid_by = |payer_id: Identifier| -> Result<(FeeResult, Credits), Error> {
             let mut operations = operations.clone();
             operations.extend(action_fee_operations(payer_id, action_fees)?);
-            let mut estimated_fee_result = self
-                .drive
-                .apply_drive_operations(
-                    operations,
-                    false,
-                    block_info,
-                    transaction,
-                    platform_version,
-                )
-                .map_err(Error::Drive)?;
+            let mut estimated_fee_result = self.estimate_drive_writes_v2(
+                operations,
+                block_info,
+                transaction,
+                platform_version,
+            )?;
             ValidationOperation::add_many_to_fee_result(
                 execution_operations,
                 &mut estimated_fee_result,
@@ -353,6 +352,36 @@ where
         ))
     }
 
+    fn estimate_drive_writes_v2(
+        &self,
+        operations: Vec<DriveOperation>,
+        block_info: &BlockInfo,
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<FeeResult, Error> {
+        let reservation = refund_read_reservation(
+            &self.drive,
+            &operations,
+            block_info,
+            transaction,
+            platform_version,
+        )?;
+        let mut fee = self.drive.apply_drive_operations(
+            operations,
+            false,
+            block_info,
+            transaction,
+            platform_version,
+        )?;
+        fee.processing_fee =
+            fee.processing_fee
+                .checked_add(reservation)
+                .ok_or(ProtocolError::Overflow(
+                    "processing fee with storage refund reads",
+                ))?;
+        Ok(fee)
+    }
+
     fn validate_other_fees_v2(
         &self,
         event: &ExecutionEvent,
@@ -366,9 +395,8 @@ where
                         fixed,
                         archive_fee|
          -> Result<FeeResult, Error> {
-            let mut fee = self.drive.apply_drive_operations(
+            let mut fee = self.estimate_drive_writes_v2(
                 operations.to_vec(),
-                false,
                 block_info,
                 transaction,
                 platform_version,

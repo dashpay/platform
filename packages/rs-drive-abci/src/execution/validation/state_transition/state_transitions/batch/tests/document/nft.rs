@@ -425,7 +425,8 @@ mod nft_tests {
             2491440, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
             // From protocol version 16 an identity signature also pays for hashing the
             // transition's signable bytes (+5_100 in fees).
-            4098200, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            // One storage refund recipient balance read (+10_000).
+            4108200, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
         )
         .await;
     }
@@ -863,7 +864,8 @@ mod nft_tests {
             2744960, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
             // The second set-price and the purchase are one block each (+5_100 each).
             2739000, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
-            4363280, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            // One storage refund recipient balance read (+10_000).
+            4373280, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
         )
         .await;
     }
@@ -1461,7 +1463,8 @@ mod nft_tests {
             2491440, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
             // From protocol version 16 an identity signature also pays for hashing the
             // transition's signable bytes (+5_100 in fees).
-            4098200, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            // One storage refund recipient balance read (+10_000).
+            4108200, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
         )
         .await;
     }
