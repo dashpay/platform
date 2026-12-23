@@ -126,12 +126,21 @@ impl PlatformWalletPersistence for BalancePersister {
 }
 
 async fn fixture(balance: Option<u64>) -> (IdentityWallet, Identifier, Arc<BalancePersister>) {
+    let (_manager, iw, id, backend) = fixture_with_manager(balance).await;
+    (iw, id, backend)
+}
+
+type Manager = PlatformWalletManager<BalancePersister>;
+
+async fn fixture_with_manager(
+    balance: Option<u64>,
+) -> (Manager, IdentityWallet, Identifier, Arc<BalancePersister>) {
     let mut sdk = dash_sdk::Sdk::new_mock();
     sdk.mock()
         .expect_fetch::<IdentityBalance, Identifier>(Identifier::from([0xAA; 32]), balance)
         .await
         .unwrap();
-    fixture_on(sdk).await
+    fixture_on_with_manager(sdk).await
 }
 
 async fn fixture_on(sdk: dash_sdk::Sdk) -> (IdentityWallet, Identifier, Arc<BalancePersister>) {
@@ -150,6 +159,13 @@ async fn fixture_on_with_manager(
     let id = Identifier::from([0xAA; 32]);
     let backend = Arc::new(BalancePersister::default());
     let manager = PlatformWalletManager::new(Arc::new(sdk), backend.clone(), Arc::new(NoopEvents));
+    let iw = register_with_identity(&manager, id).await;
+    backend.queued.lock().unwrap().clear();
+    backend.committed.lock().unwrap().clear();
+    (manager, iw, id, backend)
+}
+
+async fn register_with_identity(manager: &Manager, id: Identifier) -> IdentityWallet {
     let wallet = manager
         .create_wallet_from_seed_bytes(
             Network::Testnet,
@@ -177,9 +193,7 @@ async fn fixture_on_with_manager(
             )
             .unwrap();
     }
-    backend.queued.lock().unwrap().clear();
-    backend.committed.lock().unwrap().clear();
-    (manager, iw, id, backend)
+    iw
 }
 
 async fn local_balance(iw: &IdentityWallet, id: &Identifier) -> u64 {
@@ -820,6 +834,42 @@ async fn should_return_the_retained_credit_balance_without_recreating_missing_id
     assert_eq!(confirmed, 500);
     assert_matches!(wallet.identity_snapshot(&missing).await,
         Err(PlatformWalletError::IdentityNotFound(found)) if found == missing);
+}
+
+#[tokio::test]
+async fn should_leave_a_replacement_wallets_balance_alone_through_an_old_handle() {
+    let (manager, replaced, id, backend) = fixture_with_manager(Some(AFTER_DPNS)).await;
+    manager
+        .remove_wallet(&replaced.core.wallet_id)
+        .await
+        .unwrap();
+    let replacement = register_with_identity(&manager, id).await;
+    assert_eq!(replacement.core.wallet_id, replaced.core.wallet_id);
+    backend.queued.lock().unwrap().clear();
+    backend.committed.lock().unwrap().clear();
+
+    assert_matches!(
+        replaced.refresh_identity_balance(&id).await,
+        Err(PlatformWalletError::WalletNotFound(_))
+    );
+    assert_matches!(
+        replaced
+            .record_credit_balance(&id, 300, document_proof_metadata(12))
+            .await,
+        Err(PlatformWalletError::WalletNotFound(_))
+    );
+    assert_matches!(
+        replaced.identity_snapshot(&id).await,
+        Err(PlatformWalletError::WalletNotFound(_))
+    );
+    assert_eq!(local_balance(&replacement, &id).await, OLD_BALANCE);
+    assert!(backend.queued.lock().unwrap().is_empty());
+    assert!(backend.committed.lock().unwrap().is_empty());
+
+    assert_eq!(
+        replacement.refresh_identity_balance(&id).await.unwrap(),
+        AFTER_DPNS
+    );
 }
 
 #[tokio::test]

@@ -90,8 +90,11 @@ extension SDK {
     ///     passed by id, type, purpose, security level and bytes.
     ///   - signer: Holds the key's private material; kept alive for the call.
     ///   - putSettings: Optional request settings; its `user_fee_increase`
-    ///     applies to the whole batch.
-    /// - Returns: The outcome in its two parts.
+    ///     applies to the whole batch, and `skip_state_before_block` set to
+    ///     true asks the node for no state before the batch's block (the
+    ///     result's `stateBeforeBlock` is then `.notInResponse`). A zeroed
+    ///     `DashSDKPutSettings()` asks for it, as `nil` does.
+    /// - Returns: The outcome in its two parts, with the state before its block.
     /// - Throws: `BatchError`.
     public func executeBatch(
         _ items: [BatchItem],

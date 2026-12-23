@@ -49,6 +49,10 @@ mod fetch_all_identity_keys;
 mod fetch_identities_all_keys;
 #[cfg(feature = "server")]
 mod fetch_identity_keys;
+#[cfg(feature = "server")]
+mod fetch_withdrawal_destination_key;
+#[cfg(feature = "server")]
+pub use fetch_withdrawal_destination_key::WithdrawalDestinationKey;
 
 #[cfg(any(feature = "server", feature = "verify"))]
 /// The kind of keys you are requesting

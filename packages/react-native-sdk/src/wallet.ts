@@ -11,7 +11,7 @@
  */
 import NativeDashSdkWallet from './NativeDashSdkWallet';
 import { call } from './internal/call';
-import type { Hex, IdentityId, ManagerId, Network, PaymentDelivery, UInt64String, WalletId } from './types';
+import type { Hex, IdentityId, ManagerId, Network, PaymentDelivery, Txid, UInt64String, WalletId } from './types';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -83,7 +83,14 @@ export interface StoredAccountKey {
 /** One stored account row: `PersistentAccount` on iOS, `AccountEntity` on Android. */
 export interface StoredAccount extends StoredAccountKey {
   accountTypeName: string;
+  /**
+   * This wallet's confirmed balance in the account, in duffs, as the SDK
+   * stored it after the wallet's last round that brought a transaction or a
+   * block. `"0"` for an account that holds none of the wallet's own coins.
+   * The live value is `accountBalances`.
+   */
   balanceConfirmed: UInt64String;
+  /** This wallet's unconfirmed balance in the account, stored with `balanceConfirmed`. */
   balanceUnconfirmed: UInt64String;
   /** Highest used external (receive) address index; -1 when none. */
   externalHighestUsed: number;
@@ -118,14 +125,14 @@ export interface StoredCoreAddress {
 
 /**
  * One stored transaction output: `PersistentTxo` on iOS, `TxoEntity` on
- * Android. Transaction ids are the stored bytes, in wire order: a block
- * explorer shows them reversed.
+ * Android. Its txids are in display order (see {@link Txid}), as block
+ * explorers show them; the SDKs store them reversed.
  */
 export interface StoredTxo {
-  /** The 36-byte outpoint as stored: txid (wire order) then the output index. */
-  outpoint: Hex;
+  /** `<txid>:<vout>`, the txid in display order: the row's stored 36-byte outpoint. */
+  outPointHex: string;
   /** The txid of the transaction that created the output; `null` on Android when the row has none. */
-  txid: Hex | null;
+  txid: Txid | null;
   vout: number;
   amount: UInt64String;
   address: string;
@@ -136,17 +143,26 @@ export interface StoredTxo {
   isLocked: boolean;
   isSpent: boolean;
   /** The txid of the transaction that spent the output; `null` while unspent or unknown. */
-  spendingTxid: Hex | null;
+  spendingTxid: Txid | null;
   createdAtMs: UInt64String;
   lastUpdatedMs: UInt64String;
 }
 
 /**
- * One stored transaction: `PersistentTransaction` on iOS,
- * `TransactionEntity` on Android. `txid` is in wire order, as stored.
+ * One stored transaction as one wallet sees it: on iOS a `WalletTransaction`
+ * (the shared `PersistentTransaction` row with that wallet's
+ * `PersistentTransactionAccounting`), on Android a `TransactionEntity`.
+ * `txid` and `blockHash` are in display order (see {@link Txid}), as block
+ * explorers show them; the SDKs store them reversed.
+ *
+ * A payment between two wallets of one manager is Outgoing for the payer and
+ * Incoming for the payee. On Android the Kotlin SDK keeps only one row per
+ * txid, so `direction`, `netAmount` and `fee` are those of the wallet whose
+ * update was stored last, whichever wallet asked
+ * (https://github.com/dashpay/platform/issues/7352).
  */
 export interface StoredTransaction {
-  txid: Hex;
+  txid: Txid;
   /** The consensus-serialized transaction. */
   transactionData: Hex;
   /** 0 mempool, 1 InstantSend, 2 in block, 3 chain locked. */
@@ -156,13 +172,26 @@ export interface StoredTransaction {
   blockTimestamp: number;
   /** The position in its block; `null` when the row has none. */
   blockPosition: number | null;
-  /** 0 incoming, 1 outgoing, 2 internal, 3 CoinJoin. */
-  direction: number;
+  /**
+   * For this wallet: 0 incoming, 1 outgoing, 2 internal, 3 CoinJoin. `null`
+   * while the SDK has not yet worked out this wallet's side of the
+   * transaction (iOS only; it is filled in later, never guessed).
+   */
+  direction: number | null;
   transactionType: string;
   /** The special transaction kind tag; 255 when not yet known. */
   transactionTypeKind: number;
-  /** The wallet's net change in duffs: a signed decimal string, negative for an outgoing payment. */
-  netAmount: string;
+  /**
+   * This wallet's net change in duffs: a signed decimal string, negative for
+   * an outgoing payment. `null` when not yet known, as for `direction`; a
+   * known zero is `"0"`.
+   */
+  netAmount: string | null;
+  /**
+   * The fee in duffs, known only to a wallet that funded every input; `null`
+   * for a payment received, one another wallet co-funded, or one not yet
+   * worked out.
+   */
   fee: UInt64String | null;
   label: string;
   firstSeen: UInt64String;
@@ -289,10 +318,10 @@ export interface SendCoreTransactionArgs {
  * broadcast instead.
  */
 export type CoreSendOutcome =
-  | { kind: 'accepted'; txid: string }
+  | { kind: 'accepted'; txid: Txid }
   | {
       kind: 'rejected' | 'unknown';
-      txid: string;
+      txid: Txid;
       reason: string;
       /** Rust's payment class of the result; `null` when it gave none. */
       delivery: PaymentDelivery | null;
@@ -302,7 +331,7 @@ export type CoreSendOutcome =
 
 /** The outcome of a testnet faucet request (`TestnetFaucetOutcome` in Swift). */
 export type TestnetFaucetOutcome =
-  | { kind: 'sent'; txid: string; amount: number }
+  | { kind: 'sent'; txid: Txid; amount: number }
   | { kind: 'rateLimited'; message: string }
   | { kind: 'failed'; reason: string };
 
@@ -505,16 +534,27 @@ export function walletTxos(managerId: ManagerId, walletId: WalletId): Promise<St
 }
 
 /**
- * The stored transaction rows of the given txids (wire order, as
- * {@link StoredTxo} carries them). A txid without a row is left out. The
- * reference apps list a wallet's transactions this way: the txids that
- * created or spent its outputs.
+ * The stored transactions of the given txids as wallet `walletId` sees them
+ * (see {@link StoredTransaction}), each txid in display order (see
+ * {@link Txid}), as {@link StoredTxo} and {@link sendCoreTransaction} give
+ * them. Each txid is read once, in no set order. A txid without a row is
+ * left out; a value that is not 32 bytes of hex is refused as a `bridge`
+ * error. The reference apps list a wallet's transactions this way: the txids
+ * that created or spent its outputs.
  *
- * iOS: the `PersistentTransaction` row of each txid. Android:
- * `transactionDao().getByTxids(txids)`.
+ * iOS: `WalletTransaction.history(for: walletId, from:)` of the
+ * `PersistentTransaction` row of each txid, so a txid the wallet has no part
+ * in is left out too. Android: `transactionDao().getByTxids(txids)`; it
+ * checks `walletId` but cannot use it yet
+ * (https://github.com/dashpay/platform/issues/7352). Both look the txids up
+ * in the wire order the rows are keyed by.
  */
-export function storedTransactions(managerId: ManagerId, txids: Hex[]): Promise<StoredTransaction[]> {
-  return call(() => NativeDashSdkWallet.storedTransactions(managerId, txids));
+export function storedTransactions(
+  managerId: ManagerId,
+  walletId: WalletId,
+  txids: Txid[],
+): Promise<StoredTransaction[]> {
+  return call(() => NativeDashSdkWallet.storedTransactions(managerId, walletId, txids));
 }
 
 /**
@@ -722,8 +762,10 @@ export function deriveIdentityKeyAtSlot(
  * the Keychain item the signer reads for this data, checked by Rust as the
  * key's private key (without `keyType`, as the type its metadata records);
  * a Keychain that cannot be read (a locked device) rejects. Android:
- * `WalletStorage.probeIdentityKeyRecoverability(pubkeyHex[, keyType])`
- * (a real decrypt, no prompt).
+ * `WalletStorage.probeIdentityKeyRecoverability(pubkeyHex[, keyType])`,
+ * no prompt: a decrypt, or, while the authentication window is closed, a
+ * match of the stored key fingerprint, so `true` there means recoverable and
+ * signing can still need an authentication.
  */
 export function probeIdentityKeyRecoverability(
   managerId: ManagerId,

@@ -24,8 +24,8 @@ impl StateTransitionLike for PrivateDocumentCreateFromShieldedPoolTransitionV1 {
         StateTransitionType::PrivateDocumentCreateFromShieldedPool
     }
 
-    /// No identity or document is modified: the entries are appended to a bucket of the type,
-    /// which takes any number of them.
+    /// No identity or document is modified: the entries are appended to the stores the targets
+    /// name, each of which takes any number of them.
     fn modified_data_ids(&self) -> Vec<Identifier> {
         vec![]
     }

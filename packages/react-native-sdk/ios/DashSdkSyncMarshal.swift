@@ -168,7 +168,9 @@ enum DashSdkSyncMarshal {
         }
     }
 
-    /// `NativeMasternode`.
+    /// `NativeMasternode`. `proTxHash` keeps the wire order the voting and
+    /// withdrawal calls take; `collateralTxid` is a Core txid, written in
+    /// display order (`DashSdkMarshal.displayHex`).
     static func masternode(_ node: PlatformMasternode) -> [String: Any] {
         [
             "proTxHash": DashSdkMarshal.hex(node.proTxHash),
@@ -181,7 +183,7 @@ enum DashSdkSyncMarshal {
             "revocationReason": NSNumber(value: node.revocationReason),
             "status": NSNumber(value: node.status),
             "txCount": NSNumber(value: node.txCount),
-            "collateralTxid": DashSdkMarshal.orNull(node.collateralTxid.map(DashSdkMarshal.hex)),
+            "collateralTxid": DashSdkMarshal.orNull(node.collateralTxid.map(DashSdkMarshal.displayHex)),
             "collateralVout": NSNumber(value: node.collateralVout),
             "ownerKeyHash": DashSdkMarshal.orNull(node.ownerKeyHash.map(DashSdkMarshal.hex)),
             "votingKeyHash": DashSdkMarshal.orNull(node.votingKeyHash.map(DashSdkMarshal.hex)),

@@ -15,6 +15,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Button } from '../../components/fields';
 import { useNavigation } from '../../navigation/Navigator';
 import { monospace, usePalette } from '../../theme';
+import { IdText } from '../../components/identified';
 
 export function Rows<Row>({
   list,
@@ -36,9 +37,9 @@ export function Rows<Row>({
   const navigation = useNavigation();
   return (
     <View testID={`${list}-rows`} style={styles.list}>
-      <Text testID={`${list}-count`} style={[styles.count, { color: palette.muted }]}>
+      <IdText testID={`${list}-count`} style={[styles.count, { color: palette.muted }]}>
         {`rows: ${rows.length}`}
-      </Text>
+      </IdText>
       {rows.map((row, index) => (
         <View
           key={index}

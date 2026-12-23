@@ -46,6 +46,7 @@ use crate::support::{
     guard, net_from_ord, paid_byte_array, paid_jstring, read_jcstring, take_pwffi_error,
     throw_handback_failure, throw_sdk_exception, JCStringError,
 };
+use crate::wait_result::WaitResultOut;
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::prelude::Identifier;
 use jni::objects::{JByteArray, JClass, JString};
@@ -1030,29 +1031,30 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_ca
     voter_pro_tx_hash: JByteArray,
     voting_private_key: JByteArray,
     network_ord: jint,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(contract) = read_cstring(env, &contract_id, "contractId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(doc_type) = read_cstring(env, &document_type, "documentType") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(idx_name) = read_cstring(env, &index_name, "indexName") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(idx_values) = read_cstring(env, &index_values_json, "indexValuesJson") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(pro_tx_hash) = read_id32(env, &voter_pro_tx_hash, "voterProTxHash") else {
-            return;
+            return ptr::null_mut();
         };
         // The voting key is a masternode private key: read it through the
         // zeroizing variant so neither the returned buffer nor the JNI
         // intermediate copy outlives this call unscrubbed.
         let Some(voting_key) = read_key32_zeroizing(env, &voting_private_key, "votingPrivateKey")
         else {
-            return;
+            return ptr::null_mut();
         };
 
         // `contender_identity_id` is only consulted when vote_choice == 0;
@@ -1064,12 +1066,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_ca
                 Ok(c) => (!c.is_empty()).then_some(c),
                 Err(JCStringError::InteriorNul) => {
                     throw_sdk_exception(env, 1, "contenderIdentityId contained an interior NUL");
-                    return;
+                    return ptr::null_mut();
                 }
                 Err(e) => {
                     let _ = env.exception_clear();
                     throw_sdk_exception(env, 1, &format!("contenderIdentityId {e}"));
-                    return;
+                    return ptr::null_mut();
                 }
             }
         };
@@ -1078,8 +1080,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_ca
         // anything outside 0..=2 itself).
         let choice = vote_choice.clamp(0, u8::MAX as jint) as u8;
 
+        let mut evidence = WaitResultOut::new();
         let result = unsafe {
-            rs_sdk_ffi::dash_sdk_contested_resource_cast_vote(
+            rs_sdk_ffi::dash_sdk_contested_resource_cast_vote_with_wait_result(
                 sdk_handle as *const rs_sdk_ffi::SDKHandle,
                 contract.as_ptr(),
                 doc_type.as_ptr(),
@@ -1090,10 +1093,15 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_ca
                 pro_tx_hash.as_ptr(),
                 voting_key.as_ptr(),
                 net_from_ord(network_ord),
+                evidence.slot(want_wait_result),
             )
         };
         // Success carries no payload; take_error throws + frees on error.
-        unsafe { crate::results::take_error(env, &result) };
+        // take_error throws and frees on error.
+        if unsafe { crate::results::take_error(env, &result) } {
+            return ptr::null_mut();
+        }
+        evidence.to_jstring(env)
         // On success there is no data pointer to free (the FFI returns
         // `success(null)`), so nothing else to release here.
     })
@@ -1135,37 +1143,39 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_ca
     voter_pro_tx_hash: JByteArray,
     voting_address: JByteArray,
     signer_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(contract) = read_cstring(env, &contract_id, "contractId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(doc_type) = read_cstring(env, &document_type, "documentType") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(idx_name) = read_cstring(env, &index_name, "indexName") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(idx_values) = read_cstring(env, &index_values_json, "indexValuesJson") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(choice) = to_unsigned::<u8>(env, vote_choice.into(), "voteChoice") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(contender) =
             read_optional_cstring(env, &contender_identity_id, "contenderIdentityId")
         else {
-            return;
+            return ptr::null_mut();
         };
         let Some(pro_tx_hash) = read_id32(env, &voter_pro_tx_hash, "voterProTxHash") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(address) = read_fixed_bytes::<20>(env, &voting_address, "votingAddress") else {
-            return;
+            return ptr::null_mut();
         };
 
+        let mut evidence = WaitResultOut::new();
         let result = unsafe {
-            rs_sdk_ffi::dash_sdk_contested_resource_cast_vote_with_signer(
+            rs_sdk_ffi::dash_sdk_contested_resource_cast_vote_with_signer_with_wait_result(
                 sdk_handle as *const rs_sdk_ffi::SDKHandle,
                 contract.as_ptr(),
                 doc_type.as_ptr(),
@@ -1176,10 +1186,14 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_ca
                 pro_tx_hash.as_ptr(),
                 address.as_ptr(),
                 signer_handle as *const SignerHandle,
+                evidence.slot(want_wait_result),
             )
         };
-        // Success carries no payload; take_error throws and frees on error.
-        unsafe { crate::results::take_error(env, &result) };
+        // take_error throws and frees on error.
+        if unsafe { crate::results::take_error(env, &result) } {
+            return ptr::null_mut();
+        }
+        evidence.to_jstring(env)
     })
 }
 
@@ -1213,10 +1227,11 @@ mod signer_vote_signature_tests {
                     "ByteArray", // voter_pro_tx_hash
                     "ByteArray", // voting_address
                     "Long",      // signer_handle
+                    "Boolean",   // want_wait_result
                 ]
                 .map(String::from)
                 .to_vec(),
-                "Unit".to_string()
+                "String?".to_string()
             )
         );
     }

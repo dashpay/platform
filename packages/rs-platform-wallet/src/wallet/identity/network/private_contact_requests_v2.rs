@@ -234,8 +234,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let contract = dashpay_contract()?;
         let mut report = PrivateContactRequestV2SyncReport::default();
         let owners = {
-            let wm = self.core.wallet_manager.read().await;
-            let info = self.current_wallet_info(&wm)?;
+            let info = self.core.ledger().read().await?;
             let mut owners = Vec::new();
             for managed in info
                 .identity_manager
@@ -641,8 +640,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         &self,
         read_by: &[(Identifier, BookIncarnation)],
     ) -> Result<BTreeSet<Identifier>, PlatformWalletError> {
-        let wm = self.core.wallet_manager.read().await;
-        let info = self.current_wallet_info(&wm)?;
+        let info = self.core.ledger().read().await?;
         Ok(read_by
             .iter()
             .filter(|(id, book)| {

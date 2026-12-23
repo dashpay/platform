@@ -7,7 +7,7 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
  * 16), with their private keys, as [IdentityRegistration.keyExchangeKeys]
  * returns them: Rust decides whether a key is needed, which (the
  * `ML_KEM_768_ECDH_P384` DECRYPTION MEDIUM key an exchange is written to, the
- * `ML_DSA_65_ECDSA_P384` AUTHENTICATION HIGH key that signs the exchanges the
+ * `ECDSA_P384` AUTHENTICATION MEDIUM key that signs the exchanges the
  * identity writes, whichever it lacks), their key ids (ids the wallet can
  * derive a key at: normally after the identity's highest, otherwise a lower
  * free one) and their bounds (the key exchange contract's `keyExchange`
@@ -16,8 +16,8 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
  * one identity update; it decides nothing. Empty when the identity needs no
  * key.
  *
- * Owns every key's private key (112 bytes for the ML-KEM hybrid key, 80 for
- * the composite key): [close] zeroes them. Use it in a `use` block and store
+ * Owns every key's private key (112 bytes for the ML-KEM hybrid key, 48 for
+ * the ECDSA P-384 key): [close] zeroes them. Use it in a `use` block and store
  * the private keys inside it, under [NewIdentityKey.publicKeyHex], before the
  * update is signed: the signer makes the signing key's proof of possession
  * from its stored private key.

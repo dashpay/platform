@@ -116,6 +116,14 @@ RCT_EXPORT_MODULE(DashSdkSync)
   [_impl rescanSpvFilters:managerId walletId:walletId fromHeight:fromHeight resolve:resolve reject:reject];
 }
 
+- (void)resyncWallet:(NSString *)managerId
+            walletId:(NSString *)walletId
+             resolve:(RCTPromiseResolveBlock)resolve
+              reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl resyncWallet:managerId walletId:walletId resolve:resolve reject:reject];
+}
+
 - (void)addressBanInfo:(NSString *)managerId
                resolve:(RCTPromiseResolveBlock)resolve
                 reject:(RCTPromiseRejectBlock)reject
@@ -181,6 +189,37 @@ RCT_EXPORT_MODULE(DashSdkSync)
   [_impl lastPlatformAddressSyncEvent:managerId resolve:resolve reject:reject];
 }
 
+// MARK: - State transition watch
+
+- (void)isStateTransitionWatchRunning:(NSString *)managerId
+                              resolve:(RCTPromiseResolveBlock)resolve
+                               reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl isStateTransitionWatchRunning:managerId resolve:resolve reject:reject];
+}
+
+- (void)isStateTransitionWatchStreaming:(NSString *)managerId
+                                resolve:(RCTPromiseResolveBlock)resolve
+                                 reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl isStateTransitionWatchStreaming:managerId resolve:resolve reject:reject];
+}
+
+- (void)setStreamPlatformAddresses:(NSString *)managerId
+                           enabled:(NSNumber *)enabled
+                           resolve:(RCTPromiseResolveBlock)resolve
+                            reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl setStreamPlatformAddresses:managerId enabled:enabled resolve:resolve reject:reject];
+}
+
+- (void)streamsPlatformAddresses:(NSString *)managerId
+                         resolve:(RCTPromiseResolveBlock)resolve
+                          reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl streamsPlatformAddresses:managerId resolve:resolve reject:reject];
+}
+
 // MARK: - DashPay sync status
 
 - (void)isDashPaySyncRunning:(NSString *)managerId
@@ -225,11 +264,6 @@ RCT_EXPORT_MODULE(DashSdkSync)
                              reject:(RCTPromiseRejectBlock)reject
 {
   [_impl lastShieldedSyncUnixSeconds:managerId resolve:resolve reject:reject];
-}
-
-- (void)clearShielded:(NSString *)managerId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
-{
-  [_impl clearShielded:managerId resolve:resolve reject:reject];
 }
 
 // MARK: - Masternodes

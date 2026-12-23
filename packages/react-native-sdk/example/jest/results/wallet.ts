@@ -66,7 +66,7 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
   ],
   walletTxos: [
     {
-      outpoint: `${txid}00000000`,
+      outPointHex: `${txid}:0`,
       txid,
       vout: 0,
       amount: '150000000',

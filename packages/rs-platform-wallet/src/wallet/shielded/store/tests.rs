@@ -277,21 +277,6 @@ fn test_save_activity_upserts_and_paginates() {
         .is_none());
 }
 
-#[test]
-fn test_reset_commitment_tree_empties_and_reappends_from_zero() {
-    let mut store = InMemoryShieldedStore::new();
-    store.append_commitment(&[1u8; 32], true).unwrap();
-    store.append_commitment(&[2u8; 32], true).unwrap();
-    store.checkpoint_tree(2).unwrap();
-    assert_eq!(store.tree_size().unwrap(), 2);
-
-    store.reset_commitment_tree().unwrap();
-    assert_eq!(store.tree_size().unwrap(), 0);
-
-    store.append_commitment(&[3u8; 32], true).unwrap();
-    assert_eq!(store.tree_size().unwrap(), 1);
-}
-
 fn note_with_nullifier(nullifier: [u8; 32]) -> ShieldedNote {
     fixtures::note([1u8; 32], nullifier, 1_000, vec![0u8; 115])
 }

@@ -778,6 +778,32 @@ async fn should_not_need_the_seed_on_a_network_below_the_address_type() {
     }
 }
 
+/// Funding an identity with the wallet choosing the inputs needs the seed when the account
+/// holds a `P2pqkh` address and the network has the address type, and not below it.
+#[tokio::test]
+async fn should_say_whether_funding_an_identity_needs_the_seed() {
+    let (wallet, _persister) = registered_wallet().await;
+    for (account_index, needed) in [(0, true), (1, false)] {
+        assert_eq!(
+            wallet
+                .platform()
+                .identity_funding_needs_p2pqkh_seed(account_index)
+                .await
+                .unwrap(),
+            needed
+        );
+    }
+
+    let since = PlatformAddress::P2pqkh([0; 32]).initial_protocol_version();
+    let sdk = pinned_mock_sdk_on_network_at(since - 1);
+    let (wallet, _persister) = registered_wallet_with(sdk, RecordingPersister::default()).await;
+    let needed = wallet
+        .platform()
+        .identity_funding_needs_p2pqkh_seed(0)
+        .await;
+    assert!(matches!(needed, Ok(false)), "{needed:?}");
+}
+
 #[tokio::test]
 async fn should_take_stored_states_into_the_addresses_it_holds() {
     let (wallet, _persister) = registered_wallet().await;
@@ -988,6 +1014,25 @@ async fn should_reset_in_memory_alone_on_a_backend_that_keeps_the_default() {
     assert_eq!(platform.p2pqkh_balance().proven, 0);
     assert_eq!(platform.total_credits().await, 0);
     assert_eq!(platform.sync_watermark().await, None);
+}
+
+#[tokio::test]
+async fn should_scan_every_address_again_and_keep_the_balances_on_a_restarted_scan() {
+    let (wallet, persister) = funded_wallet_on(RecordingPersister::default()).await;
+    let platform = wallet.platform();
+
+    persister.refuse_stores(true);
+    assert_matches!(
+        platform.restart_scan().await,
+        Err(PlatformWalletError::PersisterStore(_))
+    );
+    assert_eq!(platform.sync_watermark().await, Some(490));
+
+    persister.refuse_stores(false);
+    platform.restart_scan().await.unwrap();
+    assert_eq!(platform.sync_watermark().await, None);
+    assert_eq!(platform.p2pqkh_balance().proven, 10);
+    assert_eq!(platform.total_credits().await, 10);
 }
 
 #[tokio::test]

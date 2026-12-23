@@ -4,11 +4,12 @@
  * mode, and a list of tappable rows for results that are lists.
  */
 import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text } from 'react-native';
 import type { TokenGroupActionMode } from '@dashevo/react-native-sdk';
 import { ChoiceField, Section, TextField } from '../../components/fields';
 import { requiredNumberArg } from '../../inputs';
 import { monospace, usePalette } from '../../theme';
+import { IdText, IdView } from '../../components/identified';
 
 /** A JSON screen param, or `undefined` when it is missing or not JSON. */
 export function jsonParam<T>(text: string | undefined): T | undefined {
@@ -198,30 +199,30 @@ export function Rows({
       {rows.map((row, index) => {
         const content = (
           <>
-            <Text
+            <IdText
               testID={`${testID}-row-${index}-title`}
               style={[styles.rowTitle, { color: palette.text }]}
             >
               {row.title}
-            </Text>
+            </IdText>
             {row.subtitle === undefined ? null : (
-              <Text
+              <IdText
                 testID={`${testID}-row-${index}-subtitle`}
                 style={[styles.rowSubtitle, { color: palette.muted }]}
               >
                 {row.subtitle}
-              </Text>
+              </IdText>
             )}
           </>
         );
         return row.onPress === undefined ? (
-          <View
+          <IdView
             key={row.key}
             testID={`${testID}-row-${index}`}
             style={[styles.row, { borderColor: palette.border }]}
           >
             {content}
-          </View>
+          </IdView>
         ) : (
           <Pressable
             key={row.key}

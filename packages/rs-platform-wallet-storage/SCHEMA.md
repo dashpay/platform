@@ -540,8 +540,8 @@ finalized. Rows are removed when the transaction becomes confirmed.
 
 ### `core_sync_state`
 
-One row per wallet, holding monotonically-advancing SPV sync watermarks and
-the last applied ChainLock. `last_processed_height` and `synced_height` are
+One row per wallet, holding SPV sync watermarks, which only advance except when
+`synced_height` is rewound to scan again, and the last applied ChainLock. `last_processed_height` and `synced_height` are
 NULL until the first block is processed. `last_applied_chain_lock` is NULL
 until a ChainLock has been applied and flushed.
 
@@ -780,8 +780,9 @@ that guarantee.
 
 ### `platform_address_sync`
 
-Per-wallet watermark for platform address sync. All three height/timestamp
-fields advance monotonically (new values are `max(current, incoming)`).
+Per-wallet watermark for platform address sync. Each of the three
+height/timestamp fields is stored as given, also when it is lower or zero:
+a resync rewinds all three to zero.
 
 - PK: `wallet_id` (single-row-per-wallet).
 - FK: `wallet_id → wallets(wallet_id) ON DELETE CASCADE`.

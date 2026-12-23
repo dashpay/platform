@@ -7,6 +7,7 @@ pub mod dpns_sync;
 mod identity_removal;
 pub mod identity_sync;
 mod load;
+pub mod pending_operations;
 #[cfg(test)]
 pub(crate) use load::pool_validations_on_this_thread;
 pub use load::{restore_account_address_pools, AddressPoolRestoreStats};
@@ -58,12 +59,14 @@ use crate::events::{PlatformEventHandler, PlatformEventManager};
 use crate::manager::dashpay_sync::DashPaySyncManager;
 use crate::manager::dpns_sync::DpnsSyncManager;
 use crate::manager::identity_sync::IdentitySyncManager;
+use crate::manager::pending_operations::PendingOperationsManager;
 use crate::manager::platform_address_sync::PlatformAddressSyncManager;
 #[cfg(feature = "shielded")]
 use crate::manager::shielded_sync::ShieldedSyncManager;
 use crate::manager::state_transition_watch::StateTransitionWatch;
 use crate::manager::txo_reconcile::TxoReconcileSchedule;
 use crate::outbox::store::{InMemoryOutboxStore, OutboxStore};
+use crate::outbox::view::PendingOperationInfo;
 use crate::outbox::Outbox;
 use crate::spv::SpvRuntime;
 use crate::wallet::asset_lock::LockNotifyHandler;
@@ -96,6 +99,10 @@ pub enum WalletWorker {
     /// The state transition stream that wakes the platform address and
     /// DashPay coordinators, started with the first of them.
     StateTransitionWatch,
+    /// The resume loop, which finds the outcome of operations that were sent
+    /// with an unknown outcome. Started by the manager once it holds a
+    /// wallet.
+    PendingOperations,
     /// SPV runtime — the network event source feeding every persister- visible wallet event. Not a
     /// registry worker: `SpvRuntime::stop` owns its teardown task and bounds only the wait for it,
     /// and [`shutdown`](PlatformWalletManager::shutdown) folds the stop outcome into the report so
@@ -252,6 +259,8 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     pub(super) dashpay_sync_manager: Arc<DashPaySyncManager>,
     pub(super) state_transition_watch: Arc<StateTransitionWatch>,
     pub(super) dpns_sync_manager: Arc<DpnsSyncManager>,
+    /// The resume loop over the pending operations of every wallet.
+    pub(super) pending_operations_manager: Arc<PendingOperationsManager>,
     pub(super) dashpay_payment_handler: Arc<DashPayPaymentHandler>,
     #[cfg(feature = "shielded")]
     pub(super) shielded_sync_manager: Arc<ShieldedSyncManager>,
@@ -444,6 +453,17 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             Arc::clone(&registry),
             Arc::clone(&event_manager),
         ));
+        let pending_operations_manager = Arc::new(PendingOperationsManager::new(
+            Arc::clone(&wallets),
+            Arc::clone(&registry),
+        ));
+        // The engine tells the handlers of each operation it closes.
+        let closed_events = Arc::clone(&event_manager);
+        let outbox = Outbox::new(pending_operations).observed_by(Arc::new(
+            move |operation: &PendingOperationInfo| {
+                closed_events.on_pending_operation_resolved(operation);
+            },
+        ));
         #[cfg(feature = "shielded")]
         let shielded_coordinator: Arc<
             RwLock<Option<Arc<crate::wallet::shielded::NetworkShieldedCoordinator>>>,
@@ -465,6 +485,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             dashpay_sync_manager: dashpay_sync,
             state_transition_watch,
             dpns_sync_manager: dpns_sync,
+            pending_operations_manager,
             dashpay_payment_handler,
             #[cfg(feature = "shielded")]
             shielded_sync_manager: shielded_sync,
@@ -479,7 +500,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             #[cfg(any(test, feature = "shielded"))]
             event_manager,
             persister,
-            outbox: Arc::new(Outbox::new(pending_operations)),
+            outbox: Arc::new(outbox),
             tracked_masternodes: std::sync::Arc::new(Default::default()),
             event_adapter_cancel,
             event_adapter_join: tokio::sync::Mutex::new(Some(event_adapter_join)),
@@ -505,6 +526,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ) -> Result<(), key_wallet_manager::WalletError> {
         use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
         let (_, info) = wm.remove_wallet(wallet_id)?;
+        info.generation.retire();
         self.lock_notify.notify_waiters();
         let retiring = info
             .rewind_barrier
@@ -789,58 +811,61 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .map(Arc::clone)
     }
 
-    /// Drain shielded sync, clear the coordinator's registries and verify the on-disk commitment
-    /// tree is empty. The SQLite file remains; the next bind starts scanning at index zero.
+    /// Restart sync for a wallet: its Core filters from the wallet's birth height, its Platform
+    /// address balances with a full scan, and the shielded pools from their first note.
     ///
-    /// **Only wipe host rows after success.** A missing coordinator, drain timeout or store reset
-    /// failure is an error. An admitted operation returns
-    /// [`PlatformWalletError::ShieldedOperationInProgress`] before stopping sync or resetting
-    /// anything; retry after the operation finishes.
+    /// The recovery for a wallet whose synced data is wrong or stuck. Nothing is deleted: saved
+    /// positions are rewound and the data held is corrected as the scans read it again, so
+    /// history, keys, contacts and unresolved payments stay, and the host removes nothing from its
+    /// own store. The shielded pools are scanned once for the whole network, so that scan restarts
+    /// for its other wallets too; a shielded note can be spent again once the scan reaches it.
     ///
-    /// New operations wait while clear drains the active sync pass, including its persistence
-    /// callbacks. A completion handler must not wait for its own shielded operation: that would
-    /// wait on the clear that is waiting on the handler, until the drain times out with
-    /// `ShutdownIncomplete`.
+    /// Identity and DashPay data is not part of this: each session reads it in full.
+    ///
+    /// Starts no sync loop. A running one carries on from the rewound position on its next pass.
+    /// `Ok` means the rewound positions are on disk, also for a shielded account that is not bound.
+    /// The shielded commitment tree is rebuilt only when shielded support is configured.
+    ///
+    /// # Errors
+    ///
+    /// [`PlatformWalletError::WalletNotFound`] for a wallet that is not registered. Otherwise the
+    /// first part that failed; the others are still restarted, and calling again is safe. The next
+    /// shielded pass finishes a shielded restart that failed, for the accounts bound by then; only
+    /// calling again rewinds one that was not.
+    pub async fn resync_wallet(&self, wallet_id: &WalletId) -> WalletResult<()> {
+        let not_found = || PlatformWalletError::WalletNotFound(hex::encode(wallet_id));
+        let wallet = self.get_wallet(wallet_id).await.ok_or_else(not_found)?;
+        // A removal waits, so nothing is stored for a wallet the host is deleting.
+        let _lifecycle = wallet.core().generation_payment_guard().await;
+        if !wallet.core().is_current_generation().await {
+            return Err(not_found());
+        }
+        let core = wallet.restart_core_scan().await;
+        let addresses = wallet.platform().restart_scan().await;
+        #[cfg(feature = "shielded")]
+        let shielded = self.restart_shielded_scan(&wallet).await;
+        #[cfg(not(feature = "shielded"))]
+        let shielded = Ok(());
+        core.and(addresses).and(shielded)
+    }
+
     #[cfg(feature = "shielded")]
-    pub async fn clear_shielded(&self) -> WalletResult<()> {
-        let coordinator = self.shielded_coordinator().await;
-        let admission = coordinator
-            .as_deref()
-            .map(NetworkShieldedCoordinator::try_admit_clear)
-            .transpose()?;
-        let _clearing = self.registry.hold_clearing(WalletWorker::ShieldedSync);
-        let Some(_quiesced) = self.shielded_sync_manager.quiesce_held().await else {
-            // Fail closed: a pass is still holding `is_syncing` after the
-            // drain budget, so wiping the store now would race its
-            // persister fan-out. The host must NOT commit its own wipe.
-            return Err(PlatformWalletError::ShutdownIncomplete(
-                "shielded sync pass did not drain within the quiesce budget; \
-                 clear aborted — retry once sync is idle"
-                    .to_string(),
-            ));
+    async fn restart_shielded_scan(&self, wallet: &PlatformWallet) -> WalletResult<()> {
+        let Some(coordinator) = self.shielded_coordinator().await else {
+            return wallet.store_first_shielded_positions();
         };
-        let Some(admission) = admission else {
-            tracing::error!(
-                "clear_shielded: no shielded coordinator installed on this manager — the \
-                 on-disk commitment tree cannot be reset. configure_shielded never ran on \
-                 THIS manager instance (or ran on a different one)."
-            );
-            return Err(PlatformWalletError::ShieldedStoreError(
-                "shielded clear requested but no coordinator is configured on this manager — \
-                 on-disk tree not reset"
-                    .to_string(),
-            ));
-        };
-        admission.clear().await
+        coordinator.mark_restart_due().await?;
+        wallet.store_first_shielded_positions()?;
+        coordinator.restart_scan().await
     }
 
     /// Reset the platform-address (BLAST/DIP-17) incremental-sync watermark and drop every cached
     /// balance across **all** registered wallets, forcing a full rescan on the next sync.
     ///
-    /// Backs the SwiftExampleApp "Clear" button. Manager-level (not per-wallet) to match
-    /// [`clear_shielded`](Self::clear_shielded): the host's persistence delete is global, so a
-    /// per-wallet reset would leave sibling wallets' in-memory watermarks to re-populate the
-    /// deleted rows on the next sync.
+    /// To recover a wallet use [`resync_wallet`](Self::resync_wallet), which deletes nothing. This
+    /// is for a host that deletes its own platform address rows. It is manager-level (not
+    /// per-wallet) because that delete is global: a per-wallet reset would leave sibling wallets'
+    /// in-memory watermarks to re-populate the deleted rows on the next sync.
     ///
     /// Each wallet's store is reset first, whole or not at all
     /// ([`PlatformWalletPersistence::reset_platform_address_state`](crate::changeset::PlatformWalletPersistence::reset_platform_address_state)),
@@ -849,7 +874,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ///
     /// A store that keeps the default does nothing there. The FFI callbacks carry no reset, so for
     /// a host that stores through them this resets what Rust holds and nothing in the host's store:
-    /// the host clears its own platform address rows after this returns, as the example apps do,
+    /// the host clears its own platform address rows after this returns,
     /// and a process that ends between the two steps reloads those rows at its next start. Carrying
     /// the reset to such a host is a new persistence callback and a host change.
     ///
@@ -893,6 +918,16 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             return Err(PlatformWalletError::ShutdownIncomplete(
                 "platform-address sync pass did not drain within the quiesce budget; \
                  reset aborted — retry once sync is idle"
+                    .to_string(),
+            ));
+        };
+        // A pass of the resume loop writes proved address balances as it
+        // closes a top-up: one in flight would write them back after the
+        // reset.
+        let Some(_resume_quiesced) = self.pending_operations_manager.quiesce_held().await else {
+            return Err(PlatformWalletError::ShutdownIncomplete(
+                "a pass over pending operations did not drain within the quiesce budget; \
+                 reset aborted — retry once it is idle"
                     .to_string(),
             ));
         };
@@ -1009,7 +1044,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         // run a full pass — and fire persister / completion callbacks —
         // after `destroy` returned and the host freed those contexts.
         #[cfg(feature = "shielded")]
-        let (pa_drained, id_drained, dp_drained, dpns_drained, sh_drained) = tokio::join!(
+        let (pa_drained, id_drained, dp_drained, dpns_drained, po_drained, sh_drained) = tokio::join!(
             self.platform_address_sync_manager
                 .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET),
             self.identity_sync_manager
@@ -1017,12 +1052,14 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             self.dashpay_sync_manager
                 .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET),
             self.dpns_sync_manager
+                .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET),
+            self.pending_operations_manager
                 .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET),
             self.shielded_sync_manager
                 .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET),
         );
         #[cfg(not(feature = "shielded"))]
-        let (pa_drained, id_drained, dp_drained, dpns_drained) = tokio::join!(
+        let (pa_drained, id_drained, dp_drained, dpns_drained, po_drained) = tokio::join!(
             self.platform_address_sync_manager
                 .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET),
             self.identity_sync_manager
@@ -1030,6 +1067,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             self.dashpay_sync_manager
                 .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET),
             self.dpns_sync_manager
+                .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET),
+            self.pending_operations_manager
                 .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET),
         );
 
@@ -1044,6 +1083,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             (WalletWorker::IdentitySync, id_drained),
             (WalletWorker::DashPaySync, dp_drained),
             (WalletWorker::DpnsSync, dpns_drained),
+            (WalletWorker::PendingOperations, po_drained),
             #[cfg(feature = "shielded")]
             (WalletWorker::ShieldedSync, sh_drained),
         ];
@@ -1138,6 +1178,7 @@ impl<P: PlatformWalletPersistence + 'static> Drop for PlatformWalletManager<P> {
         self.identity_sync_manager.stop();
         self.dashpay_sync_manager.stop();
         self.dpns_sync_manager.stop();
+        self.pending_operations_manager.stop();
         #[cfg(feature = "shielded")]
         self.shielded_sync_manager.stop();
         #[cfg(feature = "spv-context")]

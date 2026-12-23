@@ -9,6 +9,7 @@ use crate::{unwrap_option_or_return, unwrap_result_or_return};
 use dash_sdk::dapi_client::CanRetry;
 use dashcore::address::NetworkUnchecked;
 use dpp::address_funds::AddressFundsFeeStrategy;
+use dpp::fee::Credits;
 use dpp::identity::core_script::CoreScript;
 use platform_wallet::panicked_payment_class;
 use platform_wallet::wallet::platform_addresses::{InputSelection, WithdrawalPlan};
@@ -169,6 +170,7 @@ pub unsafe extern "C" fn platform_address_wallet_withdraw_to_address(
         fee,
         signer_address_handle,
         None,
+        None,
         out_changeset,
     )
 }
@@ -221,6 +223,7 @@ pub unsafe extern "C" fn platform_address_wallet_withdraw_amount_to_address(
         // The planner owns the fee strategy for a wallet-chosen input set.
         parse_fee_strategy(std::ptr::null(), 0),
         signer_address_handle,
+        None,
         None,
         out_changeset,
     )
@@ -321,6 +324,7 @@ pub unsafe extern "C" fn platform_address_wallet_withdraw_to_address_with_mnemon
         fee_strategy_count,
         signer_address_handle,
         mnemonic_resolver_handle,
+        None,
         out_changeset,
     )
 }
@@ -363,6 +367,7 @@ pub unsafe extern "C" fn platform_address_wallet_withdraw_amount_to_address_with
         0,
         signer_address_handle,
         mnemonic_resolver_handle,
+        None,
         out_changeset,
     )
 }
@@ -379,7 +384,7 @@ const WITHDRAWAL_PANIC_GUIDANCE: &str = "The withdrawal may have been sent. Do n
 /// # Safety
 /// As [`platform_address_wallet_withdraw_to_address_with_mnemonic_resolver`].
 #[allow(clippy::too_many_arguments)]
-unsafe fn withdraw_with_mnemonic_resolver(
+pub(super) unsafe fn withdraw_with_mnemonic_resolver(
     handle: Handle,
     account_index: u32,
     decode_inputs: impl FnOnce() -> Result<InputSelection, PlatformWalletFFIResult>,
@@ -389,6 +394,7 @@ unsafe fn withdraw_with_mnemonic_resolver(
     fee_strategy_count: usize,
     signer_address_handle: *mut SignerHandle,
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    max_fee_credits: Option<Credits>,
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
     check_ptr!(core_address);
@@ -417,6 +423,7 @@ unsafe fn withdraw_with_mnemonic_resolver(
                 parse_fee_strategy(fee_strategy, fee_strategy_count),
                 signer_address_handle,
                 Some(mnemonic_resolver_handle),
+                max_fee_credits,
                 out_changeset,
             )
         },
@@ -443,6 +450,7 @@ unsafe fn withdraw_to_checked_address(
     fee: AddressFundsFeeStrategy,
     signer_address_handle: *mut SignerHandle,
     mnemonic_resolver_handle: Option<*mut MnemonicResolverHandle>,
+    max_fee_credits: Option<Credits>,
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
     if let Err(result) = ensure_not_on_runtime("platform address withdrawal") {
@@ -513,24 +521,26 @@ unsafe fn withdraw_to_checked_address(
         let address_signer: &VTableSigner = unsafe { &*(signer_addr as *const VTableSigner) };
         if signs_for_p2pqkh {
             return wallet
-                .withdraw_with_p2pqkh_seed(
+                .withdraw_with_p2pqkh_seed_within_fee_limit(
                     account_index,
                     input_selection,
                     core_script,
                     core_fee_per_byte,
                     fee,
+                    max_fee_credits,
                     seed,
                     address_signer,
                 )
                 .await;
         }
         wallet
-            .withdraw(
+            .withdraw_within_fee_limit(
                 account_index,
                 input_selection,
                 core_script,
                 core_fee_per_byte,
                 fee,
+                max_fee_credits,
                 None,
                 address_signer,
             )
@@ -549,7 +559,7 @@ unsafe fn withdraw_to_checked_address(
 /// the part that carries the retryability policy; see
 /// [`classify_preflight_error`]).
 #[derive(Debug, PartialEq, Eq)]
-enum PreflightOutcome {
+pub(super) enum PreflightOutcome {
     /// Not an FFI error: write `can_withdraw = false` (zeroed figures) and
     /// return a Success-coded result whose message is the error's `Display`.
     /// Covers both the permanent "can't fund" states and transient, RETRYABLE
@@ -580,9 +590,10 @@ enum PreflightOutcome {
 ///   violation, protocol/consensus error, …) → [`PreflightOutcome::Structural`].
 ///   A non-retryable SDK fault must NOT masquerade as a retryable "can't fund";
 ///   it is a real error a caller should see.
-fn classify_preflight_error(err: &PlatformWalletError) -> PreflightOutcome {
+pub(super) fn classify_preflight_error(err: &PlatformWalletError) -> PreflightOutcome {
     match err {
         PlatformWalletError::OnlyDustInputs { .. }
+        | PlatformWalletError::OnlyOutputAddressesFunded { .. }
         | PlatformWalletError::AddressOperation(_)
         | PlatformWalletError::WithdrawalAmountOutOfRange { .. }
         | PlatformWalletError::PendingOperationInProgress { .. } => {
@@ -600,7 +611,8 @@ fn classify_preflight_error(err: &PlatformWalletError) -> PreflightOutcome {
 /// (`PlatformAddressWallet::preflight_withdrawal` →
 /// `plan_withdrawal`/`reserve_withdrawal_fee_on_largest_input`): it reads the
 /// account's authoritative on-chain balances (one `AddressInfo::fetch_many`
-/// proof query — the SAME balances the spend re-fetches and hard-checks), drops
+/// proof query — the same query the spend makes again, plans from, and signs
+/// with no further read), drops
 /// sub-`min_input_amount` dust, estimates the transition fee from the selected
 /// input count (NOT from any destination script — no Core address is needed or
 /// touched), reserves that fee on the largest-balance input, and verifies the
@@ -1022,6 +1034,22 @@ mod tests {
             matches!(&err, PlatformWalletError::Sdk(e) if e.can_retry()),
             "test premise: TimeoutReached must be retryable"
         );
+        assert_eq!(
+            classify_preflight_error(&err),
+            PreflightOutcome::DisabledWithReason
+        );
+    }
+
+    /// A transfer preflight of an account whose only funded addresses are the
+    /// destinations cannot fund the transfer: an answer with a reason.
+    #[test]
+    fn only_output_addresses_funded_is_disabled_with_reason() {
+        let err = PlatformWalletError::OnlyOutputAddressesFunded {
+            funded_outputs: vec![],
+            sub_min_count: 0,
+            sub_min_aggregate: 0,
+            min_input_amount: 0,
+        };
         assert_eq!(
             classify_preflight_error(&err),
             PreflightOutcome::DisabledWithReason

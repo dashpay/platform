@@ -32,6 +32,7 @@ import { failureText, successText } from '../format';
 import { useInFlightTracker } from '../inflight';
 import { monospace, usePalette } from '../theme';
 import { Button, Section } from './fields';
+import { IdText } from './identified';
 
 export type ActionStatus = 'idle' | 'running' | 'ok' | 'error';
 
@@ -141,12 +142,12 @@ export function Action<T>({
       <View style={styles.row}>
         <Button testID={`${call}-button`} title={call} onPress={press} />
         <View style={[styles.dot, { backgroundColor: statusColor }]} />
-        <Text
+        <IdText
           testID={`${call}-status`}
           style={[styles.status, { color: statusColor }]}
         >
           {status}
-        </Text>
+        </IdText>
         {secret && last?.outcome === 'ok' ? (
           <Pressable
             testID={`${call}-reveal-button`}
@@ -160,7 +161,7 @@ export function Action<T>({
           </Pressable>
         ) : null}
       </View>
-      <Text
+      <IdText
         testID={`${call}-output`}
         selectable
         style={[
@@ -170,7 +171,7 @@ export function Action<T>({
         ]}
       >
         {masked ? '(secret: press reveal to show)' : last?.text ?? ''}
-      </Text>
+      </IdText>
     </Section>
   );
 }

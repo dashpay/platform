@@ -10,7 +10,6 @@
  * longer among the session's open managers) says so and offers no removal.
  */
 import React, { useState } from 'react';
-import { Text } from 'react-native';
 import {
   refreshIdentity,
   removeIdentityFromDevice,
@@ -22,6 +21,7 @@ import { useSession } from '../../session';
 import { monospace, usePalette } from '../../theme';
 import { Link } from './rows';
 import { identitiesStore, isOpenManager, useIdentitiesState } from './state';
+import { IdText } from '../../components/identified';
 
 export function IdentityDetailScreen({ params }: ScreenProps) {
   const palette = usePalette();
@@ -41,15 +41,15 @@ export function IdentityDetailScreen({ params }: ScreenProps) {
   return (
     <>
       <Section title="Identity" note="The row the SDK stored, as last read by storedIdentities.">
-        <Text testID="identity-detail-id" selectable style={{ color: palette.text, fontFamily: monospace }}>
+        <IdText testID="identity-detail-id" selectable style={{ color: palette.text, fontFamily: monospace }}>
           {identityId}
-        </Text>
-        <Text testID="identity-detail-manager" selectable style={{ color: palette.muted, fontFamily: monospace }}>
+        </IdText>
+        <IdText testID="identity-detail-manager" selectable style={{ color: palette.muted, fontFamily: monospace }}>
           {managerClosed ? `manager ${managerId} (closed)` : `manager ${managerId}`}
-        </Text>
-        <Text testID="identity-detail-row" selectable style={{ color: palette.muted, fontFamily: monospace }}>
+        </IdText>
+        <IdText testID="identity-detail-row" selectable style={{ color: palette.muted, fontFamily: monospace }}>
           {row === undefined ? 'No stored row read for it.' : JSON.stringify(row, null, 2)}
-        </Text>
+        </IdText>
       </Section>
 
       <Section title="Alias" note="Kept by this app only, in memory, as SwiftExampleApp's alias is kept by the app.">
@@ -95,9 +95,9 @@ export function IdentityDetailScreen({ params }: ScreenProps) {
 
       {managerClosed ? (
         <Section title="removeIdentityFromDevice">
-          <Text testID="identity-detail-manager-closed" style={{ color: palette.muted }}>
+          <IdText testID="identity-detail-manager-closed" style={{ color: palette.muted }}>
             {`The manager this identity was listed under (${managerId}) has been closed, so it is not removed through another one. Open its wallet again and read the identities to remove it.`}
-          </Text>
+          </IdText>
         </Section>
       ) : (
         <Action

@@ -103,7 +103,7 @@ cryptography. For a DashPay integration it changes this:
 | `shieldedAddress` in a profile | 43 bytes | Unchanged |
 | Platform address in a profile | `platformPaymentAddress`, 21 bytes | `postQuantumPlatformPaymentAddress`, 33 bytes. An older `platformPaymentAddress` can stay in a profile and can no longer be paid |
 | Keys of a new identity | Classical (secp256k1) | Post-quantum, with two keys for key exchanges |
-| Contact requests | `contactRequest`, encrypted with a secp256k1 key exchange | A key exchange between the two identities, then `privateContactRequestV2`. The earlier types still exist |
+| Contact requests | `contactRequest`, encrypted with a secp256k1 key exchange | A key exchange between the two identities, then `privateContactRequestV2`. The earlier types stay readable and take no new request |
 | SDK that reads the network | 5.1 or later | 5.2 or later |
 
 Three consequences for planning:

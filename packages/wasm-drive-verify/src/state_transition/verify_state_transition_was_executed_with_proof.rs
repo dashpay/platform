@@ -1,10 +1,13 @@
 use super::batch::snapshot;
 use crate::native;
 use crate::utils::getters::VecU8ToUint8Array;
+use dpp::address_funds::PlatformAddress;
 use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::DataContract;
+use dpp::fee::Credits;
 use dpp::identifier::Identifier;
+use dpp::prelude::AddressNonce;
 use dpp::state_transition::proof_result::{
     StateTransitionProofGuarantee, StateTransitionProofResult,
 };
@@ -14,7 +17,7 @@ use drive::query::ContractLookupFn;
 use js_sys::{Object, Reflect, Uint8Array};
 use serde::Serialize;
 use serde_wasm_bindgen::{from_value, to_value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 
@@ -77,7 +80,8 @@ impl VerifyStateTransitionWasExecutedWithProofResult {
     /// transition affects at the proof's block (transition families whose
     /// proofs cannot be bound to execution: balance top-ups, credit
     /// transfers/withdrawals, address funds movements, shields, no-history
-    /// token operations) — NOT evidence that the transition executed.
+    /// token operations, document deletes from protocol version 16), NOT
+    /// evidence that the transition executed.
     #[wasm_bindgen(getter)]
     pub fn execution_proved(&self) -> bool {
         self.guarantee == StateTransitionProofGuarantee::ExecutionProved
@@ -311,6 +315,60 @@ fn convert_proof_result_to_js(
             )
             .map_err(|_| JsValue::from_str("Failed to set partialIdentity"))?;
         }
+        // An identity create from a producer whose proof names the keys it creates: those
+        // keys, the balance and the revision, not the identity's whole key set
+        StateTransitionProofResult::VerifiedCreatedIdentity(created_identity) => {
+            Reflect::set(
+                &obj,
+                &JsValue::from_str("type"),
+                &JsValue::from_str("VerifiedCreatedIdentity"),
+            )
+            .map_err(|_| JsValue::from_str("Failed to set type"))?;
+
+            let partial_identity_js = partial_identity_to_js(created_identity)?;
+            Reflect::set(
+                &obj,
+                &JsValue::from_str("partialIdentity"),
+                &partial_identity_js,
+            )
+            .map_err(|_| JsValue::from_str("Failed to set partialIdentity"))?;
+        }
+        // An identity create from addresses, as `VerifiedCreatedIdentity`, with what its
+        // addresses hold
+        StateTransitionProofResult::VerifiedCreatedIdentityWithAddressInfos(
+            created_identity,
+            address_infos,
+        ) => {
+            set_property(
+                &obj,
+                "type",
+                &JsValue::from_str("VerifiedCreatedIdentityWithAddressInfos"),
+            )?;
+            set_property(
+                &obj,
+                "partialIdentity",
+                &partial_identity_to_js(created_identity)?,
+            )?;
+            set_property(&obj, "addressInfos", &address_infos_to_js(address_infos)?)?;
+        }
+        // An identity create from the shielded pool, as `VerifiedCreatedIdentity`, with whether
+        // each funding nullifier is spent
+        StateTransitionProofResult::VerifiedCreatedIdentityWithShieldedNullifiers(
+            created_identity,
+            nullifiers,
+        ) => {
+            set_property(
+                &obj,
+                "type",
+                &JsValue::from_str("VerifiedCreatedIdentityWithShieldedNullifiers"),
+            )?;
+            set_property(
+                &obj,
+                "partialIdentity",
+                &partial_identity_to_js(created_identity)?,
+            )?;
+            set_property(&obj, "nullifiers", &nullifiers_to_js(nullifiers)?)?;
+        }
         _ => {
             Reflect::set(
                 &obj,
@@ -328,6 +386,46 @@ fn convert_proof_result_to_js(
         }
     }
 
+    Ok(obj.into())
+}
+
+fn set_property(obj: &Object, name: &str, value: &JsValue) -> Result<(), JsValue> {
+    Reflect::set(obj, &JsValue::from_str(name), value)
+        .map(|_| ())
+        .map_err(|_| JsValue::from_str(&format!("Failed to set {name}")))
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// What each address holds, keyed by the address's bytes in hex: its nonce and its credits as
+/// a decimal string, or `null` for an address that holds nothing.
+fn address_infos_to_js(
+    address_infos: &BTreeMap<PlatformAddress, Option<(AddressNonce, Credits)>>,
+) -> Result<JsValue, JsValue> {
+    let obj = Object::new();
+    for (address, info) in address_infos {
+        let value = match info {
+            Some((nonce, credits)) => {
+                let entry = Object::new();
+                set_property(&entry, "nonce", &JsValue::from(*nonce))?;
+                set_property(&entry, "credits", &JsValue::from_str(&credits.to_string()))?;
+                entry.into()
+            }
+            None => JsValue::NULL,
+        };
+        set_property(&obj, &to_hex(&address.to_bytes()), &value)?;
+    }
+    Ok(obj.into())
+}
+
+/// Whether each nullifier is spent, keyed by the nullifier in hex.
+fn nullifiers_to_js(nullifiers: &[(Vec<u8>, bool)]) -> Result<JsValue, JsValue> {
+    let obj = Object::new();
+    for (nullifier, spent) in nullifiers {
+        set_property(&obj, &to_hex(nullifier), &JsValue::from_bool(*spent))?;
+    }
     Ok(obj.into())
 }
 
@@ -465,6 +563,7 @@ mod merged_tests {
 #[cfg(all(test, target_arch = "wasm32"))]
 mod wasm_tests {
     use super::*;
+    use dpp::identity::PartialIdentity;
     use dpp::state_transition::proof_result::{
         BatchItemKind, BatchItemResult, EntryState, StateEntry, StateKey, StateValue,
         VerifiedBatchFinalState,
@@ -508,6 +607,100 @@ mod wasm_tests {
         assert_eq!(
             result["batchEntries"][0]["state"]["value"]["value"],
             u64::MAX.to_string()
+        );
+    }
+
+    /// The keys a protocol 16 identity create names, with its balance and revision.
+    fn created_identity() -> PartialIdentity {
+        PartialIdentity {
+            id: Identifier::new([3; 32]),
+            loaded_public_keys: Default::default(),
+            balance: Some(u64::MAX),
+            revision: Some(0),
+            not_found_public_keys: Default::default(),
+        }
+    }
+
+    /// The property at `path` of `value`.
+    fn at(value: &JsValue, path: &[&str]) -> JsValue {
+        path.iter().fold(value.clone(), |value, name| {
+            Reflect::get(&value, &JsValue::from_str(name)).unwrap()
+        })
+    }
+
+    /// Each of the three identity creates a protocol 16 producer proves as the keys it names
+    /// keeps its data, rather than becoming `Unknown`.
+    #[wasm_bindgen_test]
+    fn should_deliver_every_created_identity_with_its_data() {
+        let created = convert_proof_result_to_js(
+            &StateTransitionProofResult::VerifiedCreatedIdentity(created_identity()),
+        )
+        .unwrap();
+        assert_eq!(
+            at(&created, &["type"]).as_string().as_deref(),
+            Some("VerifiedCreatedIdentity")
+        );
+        assert_eq!(
+            at(&created, &["partialIdentity", "balance"]).as_string(),
+            Some(u64::MAX.to_string())
+        );
+
+        let address = PlatformAddress::P2pkh([0x11; 20]);
+        let empty = PlatformAddress::P2sh([0x22; 20]);
+        let with_addresses = convert_proof_result_to_js(
+            &StateTransitionProofResult::VerifiedCreatedIdentityWithAddressInfos(
+                created_identity(),
+                BTreeMap::from([(address, Some((7, u64::MAX))), (empty, None)]),
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            at(&with_addresses, &["type"]).as_string().as_deref(),
+            Some("VerifiedCreatedIdentityWithAddressInfos")
+        );
+        assert_eq!(
+            at(&with_addresses, &["partialIdentity", "revision"])
+                .as_string()
+                .as_deref(),
+            Some("0")
+        );
+        let held = to_hex(&address.to_bytes());
+        assert_eq!(
+            at(&with_addresses, &["addressInfos", &held, "nonce"]).as_f64(),
+            Some(7.0)
+        );
+        assert_eq!(
+            at(&with_addresses, &["addressInfos", &held, "credits"]).as_string(),
+            Some(u64::MAX.to_string())
+        );
+        assert!(at(
+            &with_addresses,
+            &["addressInfos", &to_hex(&empty.to_bytes())]
+        )
+        .is_null());
+
+        let with_nullifiers = convert_proof_result_to_js(
+            &StateTransitionProofResult::VerifiedCreatedIdentityWithShieldedNullifiers(
+                created_identity(),
+                vec![(vec![0xab; 32], true), (vec![0xcd; 32], false)],
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            at(&with_nullifiers, &["type"]).as_string().as_deref(),
+            Some("VerifiedCreatedIdentityWithShieldedNullifiers")
+        );
+        assert_eq!(
+            at(&with_nullifiers, &["partialIdentity", "balance"]).as_string(),
+            Some(u64::MAX.to_string())
+        );
+        assert_eq!(
+            at(&with_nullifiers, &["nullifiers", &"ab".repeat(32)]).as_bool(),
+            Some(true)
+        );
+        assert_eq!(
+            at(&with_nullifiers, &["nullifiers", &"cd".repeat(32)]).as_bool(),
+            Some(false)
         );
     }
 }

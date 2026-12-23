@@ -115,7 +115,7 @@ pub async fn build_token_shielded_transfer_transition<
 /// witness. The bundle, the outputs and the checks are those of
 /// [`build_token_shielded_transfer_transition`]. The bundle signs the split sighash of its
 /// slot, which binds through the signed part the token, the owner and the nonce; the identity
-/// key signs the signed part. The split form must be available at `platform_version`; that is
+/// key signs its slot message. The split form must be available at `platform_version`; that is
 /// checked before proving.
 #[allow(clippy::too_many_arguments)]
 pub async fn build_split_token_shielded_transfer_transition<

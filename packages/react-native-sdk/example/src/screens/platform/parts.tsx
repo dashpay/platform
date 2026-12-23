@@ -6,6 +6,7 @@ import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { monospace, usePalette } from '../../theme';
 import { Section } from '../../components/fields';
+import { IdText } from '../../components/identified';
 
 /** One tappable row: a title, an optional subtitle, and `onPress`. */
 export interface RowItem {
@@ -43,19 +44,19 @@ export function Rows({
             onPress={row.onPress}
             style={[styles.row, { borderColor: palette.border }]}
           >
-            <Text
+            <IdText
               testID={`${row.testID}-title`}
               style={[styles.rowTitle, { color: palette.text }]}
             >
               {row.title}
-            </Text>
+            </IdText>
             {row.subtitle === undefined ? null : (
-              <Text
+              <IdText
                 testID={`${row.testID}-subtitle`}
                 style={[styles.rowSubtitle, { color: palette.muted }]}
               >
                 {row.subtitle}
-              </Text>
+              </IdText>
             )}
           </Pressable>
         ))
@@ -80,13 +81,13 @@ export function Fields({
       {values.map(([label, value]) => (
         <View key={label} style={styles.field}>
           <Text style={[styles.label, { color: palette.muted }]}>{label}</Text>
-          <Text
+          <IdText
             testID={`${testID}-${label}`}
             selectable
             style={[styles.value, { color: palette.text }]}
           >
             {value === null || value === undefined ? 'none' : String(value)}
-          </Text>
+          </IdText>
         </View>
       ))}
     </Section>

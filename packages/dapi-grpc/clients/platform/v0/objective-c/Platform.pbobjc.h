@@ -8603,13 +8603,18 @@ GPB_FINAL @interface WaitForStateTransitionResultRequest_WaitForStateTransitionR
  * block before the one that executed it (`state_before_block` in the
  * response). The node can only make it when it is asked before that block
  * is finalized, from protocol version 16 on, for every kind of state
- * transition but a batch of several items. When the node has it, the
+ * transition. A batch of several items has it on a version 1 wait, the
+ * only one that answers such a batch. When the node has it, the
  * response's `proof` and `metadata` are of the block that executed the
  * transition, which can be behind the node's latest block; without this
  * flag they stay of the node's latest block. While the node keeps the pair,
  * any caller who knows the transition's hash gets it: its presence shows
  * that this node was asked for it before the block was finalized, though
  * not by whom.
+ *
+ * With this flag and `prove`, the response also carries
+ * `transaction_receipt`: the proof that the transition is in the block
+ * that executed it, with its result code.
  **/
 @property(nonatomic, readwrite) BOOL proveStateBeforeBlock;
 
@@ -8641,8 +8646,10 @@ GPB_FINAL @interface WaitForStateTransitionResultRequest_WaitForStateTransitionR
 @property(nonatomic, readwrite) BOOL requestUserBalance;
 
 /**
- * Same semantics as V0 for single-item transitions; ignored for multi-item
- * batches, which never carry `state_before_block`.
+ * Same semantics as V0, for a multi-item batch too: its
+ * `state_before_block` is a merged proof of the keys its items name, as
+ * its `proof` is, of the block before. A version 1 response carries
+ * `transaction_receipt` whether or not this flag is set.
  **/
 @property(nonatomic, readwrite) BOOL proveStateBeforeBlock;
 
@@ -8703,6 +8710,7 @@ typedef GPB_ENUM(WaitForStateTransitionResultResponse_WaitForStateTransitionResu
   WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0_FieldNumber_Metadata = 3,
   WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0_FieldNumber_SuccessWithOwnerBalance = 4,
   WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0_FieldNumber_StateBeforeBlock = 5,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0_FieldNumber_TransactionReceipt = 6,
 };
 
 typedef GPB_ENUM(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0_Result_OneOfCase) {
@@ -8734,17 +8742,53 @@ GPB_FINAL @interface WaitForStateTransitionResultResponse_WaitForStateTransition
 @property(nonatomic, readwrite) BOOL hasMetadata;
 
 /**
- * The state of the proof's keys at the block before the one the node
- * reports executed the state transition. Present only when the request set
- * `prove_state_before_block` and the node made the proof: `proof` and
- * `metadata` are then of the block that executed the transition, so the two
- * proofs show what that block changed. Neither proof covers the
- * transition's inclusion in that block. Absent otherwise, and `proof` is
- * then of whatever block the node had reached when it answered.
+ * The state of the proof's keys at the block before the one that executed
+ * the state transition. Present only when the request set
+ * `prove_state_before_block`, the node made the proof and it could build
+ * `transaction_receipt`: `proof` and `metadata` are then of the block that
+ * executed the transition, so the two proofs show what that block changed.
+ * Absent otherwise, and `proof` is then of a block the node had reached
+ * when it answered, at or after the one that executed the transition.
+ *
+ * Neither state proof covers the transition's inclusion in that block:
+ * `transaction_receipt` does, and a node does not send this field without
+ * it. A client that receives it without a receipt has only the node's word
+ * for which block executed the transition, and should refuse the answer.
  **/
 @property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_StateBeforeBlock *stateBeforeBlock;
 /** Test to see if @c stateBeforeBlock has been set. */
 @property(nonatomic, readwrite) BOOL hasStateBeforeBlock;
+
+/**
+ * The proof that the transition is in a block, with its result code: the
+ * block's header and block id, and the Merkle paths of the transaction to
+ * the header's `data_hash` and of its execution result to `results_hash`.
+ * Being in a block does not mean the transition executed, so the result
+ * path matters as much as the transaction path: code 0 is an execution,
+ * any other code a refusal the signer paid for.
+ *
+ * Present only when the request set `prove` and `prove_state_before_block`
+ * and the node could build it, on success and on a paid refusal. It can be
+ * missing for the reasons a version 1 receipt can, and the answer then has
+ * no `state_before_block` either.
+ *
+ * Beside `state_before_block` it ties the two state proofs to the
+ * transition's block. The precommit vote a quorum signs covers the block
+ * id (Tenderdash's CanonicalVote.block_id), and `Proof.block_id_hash` is
+ * that value: the SHA-256 of the length-prefixed protobuf encoding of the
+ * block hash with the part set total and hash (Tenderdash's
+ * CanonicalBlockID). So a client checks that
+ *  - `block_proof.block_id` hashes to `proof.block_id_hash`: the receipt's
+ *    block is the block `proof` is of;
+ *  - `block_proof.header.last_block_id` hashes to
+ *    `state_before_block.proof.block_id_hash`: the block before it is the
+ *    block `state_before_block` is of.
+ * The header, the block id and the two paths are about 1 kB. The block's
+ * other transactions (a block holds up to 2 MiB) stay with getBlocks.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt *transactionReceipt;
+/** Test to see if @c transactionReceipt has been set. */
+@property(nonatomic, readwrite) BOOL hasTransactionReceipt;
 
 @end
 
@@ -8797,8 +8841,10 @@ GPB_FINAL @interface WaitForStateTransitionResultResponse_WaitForStateTransition
 @property(nonatomic, readwrite) BOOL hasMetadata;
 
 /**
- * Same semantics as V0 for single-item transitions. Always absent for
- * multi-item batches.
+ * Same semantics as V0. For a multi-item batch it is a merged proof of
+ * the same keys as `proof`, each present or absent at the block before the
+ * one that executed the batch: a key several items name is there once, with
+ * the state it held before any of them.
  **/
 @property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_StateBeforeBlock *stateBeforeBlock;
 /** Test to see if @c stateBeforeBlock has been set. */
@@ -8810,6 +8856,10 @@ GPB_FINAL @interface WaitForStateTransitionResultResponse_WaitForStateTransition
  * missing on older nodes, without a block, when local state-proof generation
  * fails, when block data is unavailable or when the receipt budget expires.
  * Callers needing only execution evidence can wait with prove = false.
+ *
+ * Beside `state_before_block` it ties the two state proofs to the
+ * transition's block, by the two block id checks the V0 field describes,
+ * and an answer without a receipt has no `state_before_block`.
  **/
 @property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt *transactionReceipt;
 /** Test to see if @c transactionReceipt has been set. */
@@ -8865,7 +8915,9 @@ typedef GPB_ENUM(WaitForStateTransitionResultResponse_WaitForStateTransitionResu
 
 /**
  * The signed block and the paths proving inclusion and the ABCI result.
- * The error details and item_index remain unproved hints.
+ * The error details and item_index remain unproved hints. A version 0
+ * response carries the same message when it was asked for the state
+ * before the block.
  **/
 GPB_FINAL @interface WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt : GPBMessage
 
@@ -8899,7 +8951,8 @@ typedef GPB_ENUM(WaitForStateTransitionResultResponse_StateBeforeBlock_FieldNumb
 
 /**
  * A proof of a state transition's keys at the block before the one that
- * executed it, with that block's metadata
+ * executed it, with that block's metadata. That the transition is in the
+ * block after this one is what the response's `transaction_receipt` proves.
  **/
 GPB_FINAL @interface WaitForStateTransitionResultResponse_StateBeforeBlock : GPBMessage
 

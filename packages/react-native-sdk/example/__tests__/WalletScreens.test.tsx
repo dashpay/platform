@@ -7,6 +7,7 @@
  * @format
  */
 
+import { Platform } from 'react-native';
 import {
   inputValue,
   isShown,
@@ -377,7 +378,185 @@ test('should list the transactions of the txids that created or spent the output
   expect(inputValue('storedTransactions-txids-input')).toBe('t1,t2');
   await press('storedTransactions-button');
 
-  expect(nativeCalls().storedTransactions).toStrictEqual([['m', ['t1', 't2']]]);
+  expect(nativeCalls().walletTxos).toStrictEqual([['m', WALLET]]);
+  expect(nativeCalls().storedTransactions).toStrictEqual([
+    ['m', WALLET, ['t1', 't2']],
+  ]);
+});
+
+test("should read the transactions as the screen's wallet sees them, and show an unknown side as unavailable", async () => {
+  const row = {
+    txid: 't1',
+    transactionData: '03',
+    context: 1,
+    blockHeight: 0,
+    blockHash: null,
+    blockTimestamp: 0,
+    blockPosition: null,
+    direction: 1,
+    transactionType: 'Standard',
+    transactionTypeKind: 0,
+    netAmount: '-1022600',
+    fee: '22600',
+    label: '',
+    firstSeen: '2',
+    createdAtMs: '0',
+    lastUpdatedMs: '0',
+  };
+  nativeModule.storedTransactions.mockResolvedValue([
+    row,
+    {
+      ...row,
+      txid: 't2',
+      firstSeen: '1',
+      direction: null,
+      netAmount: null,
+      fee: null,
+    },
+  ]);
+  await open('walletTransactions');
+  await type('walletTransactions-walletId-input', ORPHAN);
+  await type('storedTransactions-txids-input', 't1,t2');
+  await press('storedTransactions-button');
+
+  expect(nativeCalls().storedTransactions).toStrictEqual([
+    ['m', ORPHAN, ['t1', 't2']],
+  ]);
+  expect(text('walletTransactions-row-0')).toBe(
+    'Outgoing -0.01022600 DASHInstantSend, t1',
+  );
+  expect(text('walletTransactions-row-1')).toBe(
+    'Direction unavailable Amount unavailableInstantSend, t2',
+  );
+
+  await press('walletTransactions-row-1');
+  expect(renderedStrings('walletTransactionDetail')).not.toContain(
+    'stored this transaction last',
+  );
+  expect(text('walletTransactionDetail-direction')).toContain(
+    'Direction unavailable',
+  );
+  expect(text('walletTransactionDetail-amount')).toContain('unavailable');
+  expect(text('walletTransactionDetail-fee')).toContain('unknown');
+});
+
+test("should drop the previous wallet's txids, rows and output, and a read still running for it, when the wallet changes", async () => {
+  const row = {
+    txid: 't1',
+    transactionData: '03',
+    context: 1,
+    blockHeight: 0,
+    blockHash: null,
+    blockTimestamp: 0,
+    blockPosition: null,
+    direction: 1,
+    transactionType: 'Standard',
+    transactionTypeKind: 0,
+    netAmount: '-1022600',
+    fee: '22600',
+    label: '',
+    firstSeen: '1',
+    createdAtMs: '0',
+    lastUpdatedMs: '0',
+  };
+  nativeModule.storedTransactions.mockResolvedValueOnce([row]);
+  await open('walletTransactions');
+  await type('storedTransactions-txids-input', 't1');
+  await press('storedTransactions-button');
+  expect(allByTestId('walletTransactions-row-0')).not.toHaveLength(0);
+  expect(text('storedTransactions-output')).not.toBe('');
+
+  nativeModule.walletTxos.mockResolvedValueOnce([
+    { txid: 't1', spendingTxid: null },
+  ]);
+  await press('walletTransactions-load-button');
+  expect(text('walletTransactions-load-status')).toBe('ok');
+  expect(allByTestId('walletTransactions-load-output')).not.toHaveLength(0);
+
+  await type('walletTransactions-walletId-input', ORPHAN);
+  expect(allByTestId('walletTransactions-row-0')).toHaveLength(0);
+  expect(text('storedTransactions-output')).toBe('');
+  expect(text('storedTransactions-status')).toBe('idle');
+  expect(inputValue('storedTransactions-txids-input')).toBe('');
+  expect(text('walletTransactions-load-status')).toBe('idle');
+  expect(allByTestId('walletTransactions-load-output')).toHaveLength(0);
+
+  let settleOld: (rows: unknown[]) => void = () => {};
+  nativeModule.storedTransactions.mockReturnValueOnce(
+    new Promise(resolve => {
+      settleOld = resolve;
+    }),
+  );
+  await type('storedTransactions-txids-input', 't1');
+  await press('storedTransactions-button');
+  await type('walletTransactions-walletId-input', WALLET);
+  await settle(() => settleOld([row]));
+
+  expect(nativeCalls().storedTransactions).toStrictEqual([
+    ['m', WALLET, ['t1']],
+    ['m', ORPHAN, ['t1']],
+  ]);
+  expect(allByTestId('walletTransactions-row-0')).toHaveLength(0);
+  expect(text('storedTransactions-output')).toBe('');
+
+  let settleOutputs: (txos: unknown[]) => void = () => {};
+  nativeModule.walletTxos.mockReturnValueOnce(
+    new Promise(resolve => {
+      settleOutputs = resolve;
+    }),
+  );
+  await press('walletTransactions-load-button');
+  await type('walletTransactions-walletId-input', ORPHAN);
+  await settle(() => settleOutputs([{ txid: 't9', spendingTxid: null }]));
+
+  expect(nativeCalls().walletTxos).toStrictEqual([
+    ['m', WALLET],
+    ['m', WALLET],
+  ]);
+  expect(inputValue('storedTransactions-txids-input')).toBe('');
+  expect(text('walletTransactions-load-status')).toBe('error');
+});
+
+test("should say on Android, in the list and the detail, that a transaction's direction, amount and fee are the last storing wallet's", async () => {
+  const os = jest.replaceProperty(Platform, 'OS', 'android');
+  try {
+    nativeModule.storedTransactions.mockResolvedValue([
+      {
+        txid: 't1',
+        transactionData: '03',
+        context: 2,
+        blockHeight: 1,
+        blockHash: null,
+        blockTimestamp: 0,
+        blockPosition: null,
+        direction: 0,
+        transactionType: 'Standard',
+        transactionTypeKind: 0,
+        netAmount: '1000000',
+        fee: null,
+        label: '',
+        firstSeen: '1',
+        createdAtMs: '0',
+        lastUpdatedMs: '0',
+      },
+    ]);
+    await open('walletTransactions');
+    expect(renderedStrings('walletTransactions')).toContain(
+      'those of the wallet that stored the row last',
+    );
+    expect(renderedStrings('walletTransactions')).not.toContain(
+      'as the wallet above sees them',
+    );
+
+    await type('storedTransactions-txids-input', 't1');
+    await press('storedTransactions-button');
+    await press('walletTransactions-row-0');
+    expect(renderedStrings('walletTransactionDetail')).toContain(
+      'those of the wallet that stored this transaction last',
+    );
+  } finally {
+    os.restore();
+  }
 });
 
 test('should check each key with the SDK probe, and repair one that is not usable', async () => {

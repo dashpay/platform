@@ -104,6 +104,7 @@ export const cases: ForwardCase[] = [
   forward('clearSpvStorage', [M], 'clearSpvStorage', [M], undefined),
   forward('rescanSpvFilters', [M, W, 1_249_000], 'rescanSpvFilters', [M, W, 1_249_000], undefined),
   forward('rescanSpvFilters', [M, W, 0], 'rescanSpvFilters', [M, W, 0], undefined, 'from genesis'),
+  forward('resyncWallet', [M, W], 'resyncWallet', [M, W], undefined),
   forward('addressBanInfo', [M], 'addressBanInfo', [M], banInfo),
 
   // Platform address sync
@@ -118,6 +119,13 @@ export const cases: ForwardCase[] = [
   forward('lastPlatformAddressSyncEvent', [M], 'lastPlatformAddressSyncEvent', [M], platformEvent),
   forward('lastPlatformAddressSyncEvent', [M], 'lastPlatformAddressSyncEvent', [M], null, 'before the first pass'),
 
+  // State transition watch
+  forward('isStateTransitionWatchRunning', [M], 'isStateTransitionWatchRunning', [M], true),
+  forward('isStateTransitionWatchStreaming', [M], 'isStateTransitionWatchStreaming', [M], false),
+  forward('setStreamPlatformAddresses', [M, true], 'setStreamPlatformAddresses', [M, true], undefined, 'on'),
+  forward('setStreamPlatformAddresses', [M, false], 'setStreamPlatformAddresses', [M, false], undefined, 'off'),
+  forward('streamsPlatformAddresses', [M], 'streamsPlatformAddresses', [M], false),
+
   // DashPay sync status
   forward('isDashPaySyncRunning', [M], 'isDashPaySyncRunning', [M], true),
   forward('isDashPaySyncing', [M], 'isDashPaySyncing', [M], false),
@@ -127,7 +135,6 @@ export const cases: ForwardCase[] = [
   forward('isShieldedSyncRunning', [M], 'isShieldedSyncRunning', [M], true),
   forward('isShieldedSyncing', [M], 'isShieldedSyncing', [M], false),
   forward('lastShieldedSyncUnixSeconds', [M], 'lastShieldedSyncUnixSeconds', [M], '1766000000'),
-  forward('clearShielded', [M], 'clearShielded', [M], undefined),
 
   // Masternodes
   forward('masternodes', [M, W], 'masternodes', [M, W], [masternode]),

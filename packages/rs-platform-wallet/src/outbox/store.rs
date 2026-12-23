@@ -16,8 +16,9 @@ use dpp::util::hash::hash_single;
 
 use super::record::{
     Attempt, DispatchState, Gate, NewOperation, NotAllowed, OperationId, OperationState,
-    PendingOperation,
+    OperationSummary, PendingOperation,
 };
+use super::view::PendingOperationStoreStatus;
 use crate::wallet::platform_wallet::WalletId;
 
 /// How long a closed operation is kept before a store drops it.
@@ -119,7 +120,7 @@ pub enum InsertOutcome {
 ///   made by reading the record, applying the function of
 ///   [`PendingOperation`] that has the call's name (`record_attempt`,
 ///   `claim_dispatch`, `note_delivery`, `set_outcome`, `mark_applied`,
-///   `note_rebroadcast`; `check_withdraw` for
+///   `note_rebroadcast`, `abandon`; `check_withdraw` for
 ///   [`withdraw`](Self::withdraw)) and writing the result. What that
 ///   function refuses is answered as [`OutboxStoreError::NotAllowed`]
 ///   ([`OutboxStoreError::not_allowed`]), with the record left as it was.
@@ -146,6 +147,9 @@ pub enum InsertOutcome {
 /// the tests every store passes; an implementation runs them against itself
 /// with `outbox_store_contract_tests!`.
 pub trait OutboxStore: Send + Sync + 'static {
+    /// Where the store keeps its records, for a host to show.
+    fn status(&self) -> PendingOperationStoreStatus;
+
     /// Record `new` as [`PendingOperation::recorded`] under an id no
     /// operation of this store has had, unless an open operation of its
     /// wallet holds its intent key or one of its gates. The check and the
@@ -182,6 +186,26 @@ pub trait OutboxStore: Send + Sync + 'static {
 
     /// Count one more send of the same bytes.
     fn note_rebroadcast(&self, id: OperationId, at: u64) -> Result<(), OutboxStoreError>;
+
+    /// Close a dispatched operation of `wallet_id` without an outcome
+    /// ([`PendingOperation::abandon`]), releasing its intent key and its
+    /// gates; its bytes are kept. An operation of another wallet is answered
+    /// as [`OutboxStoreError::NotFound`]. An open record this build cannot
+    /// read is closed the same way on its plain values: another build wrote
+    /// it, so no send of this process holds it. One that is already closed
+    /// is answered as [`OutboxStoreError::Unreadable`].
+    fn abandon(
+        &self,
+        wallet_id: WalletId,
+        id: OperationId,
+        at: u64,
+    ) -> Result<(), OutboxStoreError>;
+
+    /// Every operation of the wallet the store holds, open or closed, oldest
+    /// first (by `created_at`, then by id), including those this build
+    /// cannot read: those are listed by their plain values, with
+    /// [`OperationSummary::readable`] false.
+    fn summaries(&self, wallet_id: WalletId) -> Result<Vec<OperationSummary>, OutboxStoreError>;
 
     /// The operation with this id, open or closed.
     fn get(&self, id: OperationId) -> Result<Option<PendingOperation>, OutboxStoreError>;
@@ -256,6 +280,10 @@ impl InMemoryOutboxStore {
 }
 
 impl OutboxStore for InMemoryOutboxStore {
+    fn status(&self) -> PendingOperationStoreStatus {
+        PendingOperationStoreStatus::InMemory
+    }
+
     fn insert(&self, new: NewOperation) -> Result<InsertOutcome, OutboxStoreError> {
         let mut operations = locked(&self.operations);
         let horizon = new.created_at.saturating_sub(CLOSED_RETENTION.as_secs());
@@ -326,6 +354,31 @@ impl OutboxStore for InMemoryOutboxStore {
 
     fn note_rebroadcast(&self, id: OperationId, at: u64) -> Result<(), OutboxStoreError> {
         self.change(id, |operation| operation.note_rebroadcast(at))
+    }
+
+    fn abandon(
+        &self,
+        wallet_id: WalletId,
+        id: OperationId,
+        at: u64,
+    ) -> Result<(), OutboxStoreError> {
+        if locked(&self.operations)
+            .get(&id)
+            .is_none_or(|operation| operation.wallet_id != wallet_id)
+        {
+            return Err(OutboxStoreError::NotFound(id));
+        }
+        self.change(id, |operation| operation.abandon(at))
+    }
+
+    fn summaries(&self, wallet_id: WalletId) -> Result<Vec<OperationSummary>, OutboxStoreError> {
+        let mut all: Vec<OperationSummary> = locked(&self.operations)
+            .values()
+            .filter(|operation| operation.wallet_id == wallet_id)
+            .map(OperationSummary::of)
+            .collect();
+        all.sort_by_key(|operation| (operation.created_at, operation.id));
+        Ok(all)
     }
 
     fn get(&self, id: OperationId) -> Result<Option<PendingOperation>, OutboxStoreError> {

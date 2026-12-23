@@ -2075,17 +2075,8 @@ fn verify_state_transition_proof_outcome_for_query_version<'r>(
 ) -> Result<(StateTransitionProofOutcome, &'r ResponseMetadata, &'r Proof), Error> {
     let (proof, mtd) = extract_wait_response_proof(response)?;
 
-    let has_state_before_block = match &response.version {
-        Some(WaitResponseVersion::V0(v0)) => v0.state_before_block.is_some(),
-        Some(WaitResponseVersion::V1(v1)) => v1.state_before_block.is_some(),
-        None => false,
-    };
-    if Drive::state_transition_may_have_merged_proof(state_transition) && has_state_before_block {
-        return Err(Error::ResponseDecodeError {
-            error: "multi-item batch proof must not include state_before_block".to_owned(),
-        });
-    }
-
+    // A `state_before_block` beside the proof is not read here, for a batch of several items
+    // as for any other kind: `verify_state_transition_result_around_block` reads the pair.
     let is_v0_response = matches!(response.version, Some(WaitResponseVersion::V0(_)));
     let expected_merged = Drive::state_transition_expects_merged_proof(
         state_transition,
@@ -5041,6 +5032,7 @@ mod tests {
                 result: Some(V0Result::Proof(Proof::default())),
                 metadata: Some(ResponseMetadata::default()),
                 state_before_block: None,
+                transaction_receipt: None,
             })),
         };
         let provider = unreachable_provider();
@@ -7353,6 +7345,7 @@ mod tests {
                 result: Some(V0Result::Proof(Proof::default())),
                 metadata: None, // missing — would trigger EmptyResponseMetadata if reached,
                 state_before_block: None,
+                transaction_receipt: None,
             })),
         };
         let provider = unreachable_provider();
