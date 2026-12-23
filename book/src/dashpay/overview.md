@@ -82,7 +82,7 @@ Where to start with each:
 - JavaScript: [Evo SDK Getting Started](../evo-sdk/getting-started.md).
 - React Native: [React Native](react-native.md).
 - Swift: the
-  [platform wallet guide](https://github.com/dashpay/platform/blob/v5.2-dev/packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/README.md).
+  [Swift SDK README](https://github.com/dashpay/platform/blob/v5.2-dev/packages/swift-sdk/README.md).
 - Kotlin: the
   [Kotlin SDK README](https://github.com/dashpay/platform/blob/v5.2-dev/packages/kotlin-sdk/README.md)
   and its

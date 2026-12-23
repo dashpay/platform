@@ -194,6 +194,34 @@ test('should give every scroll of the smoke flow time for slow screen reads', ()
   }
 });
 
+test('should follow every scroll down of the smoke flow with a scroll up to the same element', () => {
+  // A scroll down can carry its element behind the session bar, where a tap
+  // misses it; the scroll up brings it back. Both only do so with
+  // `centerElement`. See the flow's header.
+  const directionOf = (block?: string) =>
+    /\n\s+direction: (\w+)/.exec(block ?? '')?.[1];
+  const isCentered = (block?: string) =>
+    /\n\s+centerElement: true\b/.test(block ?? '');
+  const steps = flowSteps(SMOKE);
+  const down = steps.flatMap(({ command, block }, index) =>
+    command === 'scrollUntilVisible' && directionOf(block) === 'DOWN'
+      ? [index]
+      : [],
+  );
+  expect(down.length).toBeGreaterThan(10);
+  for (const index of down) {
+    const id = selectorIds(steps[index].block)[0];
+    const next = steps[index + 1];
+    expect([
+      next?.command,
+      selectorIds(next?.block ?? '')[0],
+      directionOf(next?.block),
+      isCentered(steps[index].block),
+      isCentered(next?.block),
+    ]).toStrictEqual(['scrollUntilVisible', id, 'UP', true, true]);
+  }
+});
+
 test('should take the mnemonic from DASH_SMOKE_MNEMONIC, not from the flow', () => {
   expect(SMOKE).toMatch(/\n\s+text: (["'])\$\{DASH_SMOKE_MNEMONIC\}\1\n/);
   expect(SMOKE).not.toMatch(/\babandon\b/);
