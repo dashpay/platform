@@ -447,8 +447,10 @@ jobs:
     # blocks on a Rust job that actually ran and failed.
     # Untrusted fork PRs must not reach the self-hosted Swift runner — same
     # trusted-fork policy as the callee guard in swift-sdk-build.yml.
+    # `!cancelled()`, not `always()`: a job with `always()` starts even in a
+    # cancelled run, and the new commit's run waits for it to finish.
     if: >-
-      ${{ always()
+      ${{ !cancelled()
       && (github.event_name != 'pull_request'
           || github.event.pull_request.head.repo.full_name == github.repository
           || github.event.pull_request.head.repo.owner.login == 'thepastaclaw')
@@ -554,7 +556,7 @@ jobs:
       test-pattern: ${{ matrix.test-pattern }}
       restore_local_network_data: ${{ matrix.restore_local_network_data }}
     if: >-
-      always() &&
+      !cancelled() &&
       needs.check-secrets.outputs.can_build_images == 'true' &&
       needs.build-js.result == 'success' &&
       needs.build-images.result == 'success' &&
@@ -569,7 +571,7 @@ jobs:
       - check-secrets
     secrets: inherit
     if: >-
-      always() &&
+      !cancelled() &&
       needs.check-secrets.outputs.can_build_images == 'true' &&
       needs.build-js.result == 'success' &&
       needs.build-images.result == 'success' &&
@@ -594,7 +596,7 @@ jobs:
       - check-secrets
     secrets: inherit
     if: >-
-      always() &&
+      !cancelled() &&
       needs.check-secrets.outputs.can_build_images == 'true' &&
       needs.build-js.result == 'success' &&
       needs.build-images.result == 'success' &&
