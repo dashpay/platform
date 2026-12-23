@@ -1,6 +1,7 @@
 //! Mempool admission prices isolated item views against committed state.
 //! Only block execution judges the effects of earlier items.
 use super::{committed_nonce, gas_wanted_without_reservations};
+use crate::execution::validation::state_transition::batch::reference_lookup_index::check_reference_lookup_indexes;
 use crate::execution::validation::state_transition::batch::charge_drive_operations;
 #[cfg(test)]
 use crate::execution::platform_events::state_transition_processing::process_batch::v0::tests::check_tx::OMIT_POOL_READ_COST;
@@ -176,6 +177,11 @@ impl<C: CoreRPCLike> Platform<C> {
                 platform_version,
             )?;
             let action = prepared.into_data()?;
+            if let Some(error) =
+                check_reference_lookup_indexes(&action, platform.drive, platform_version)?
+            {
+                return Ok(vec![error]);
+            }
             let reservation = reserve_unvalidated_state_work(&action, platform, platform_version)?;
             bounds.extend(reservation.bounds.iter().cloned());
             context.add_operations(reservation.into_operations());

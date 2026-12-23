@@ -15,6 +15,7 @@ use crate::execution::validation::state_transition::shielded_common::validate_nu
 use crate::execution::validation::state_transition::authorization::{
     AssetLockTransitionRef, ExecutionInput, StateTransitionAuthorization,
 };
+use crate::execution::validation::state_transition::batch::reference_lookup_index::check_reference_lookup_indexes;
 use crate::execution::validation::state_transition::batch::{
     prepare_batch_action, validate_batch_state, BatchTransitionCheckTxStateValidatingTransformer,
 };
@@ -319,6 +320,11 @@ pub(in crate::execution) fn split_check_tx_event<'a, C: CoreRPCLike>(
         if !result.is_valid() {
             return Ok(ConsensusValidationResult::new_with_errors(result.errors));
         }
+    }
+
+    if let Some(error) = check_reference_lookup_indexes(&action, platform.drive, platform_version)?
+    {
+        return Ok(ConsensusValidationResult::new_with_errors(vec![error]));
     }
 
     // A shield from an asset lock already passed through the bundle authorizer

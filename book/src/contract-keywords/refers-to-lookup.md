@@ -84,6 +84,8 @@ When the referring document is created or replaced, a key is assembled for each 
 
 The index is queried for at most one document, billed as a document fetch. If it finds one, the reference holds, and any [`where`](refers-to.md#where) entries beside `findBy` are checked against that document (`ReferencedDocumentPropertyMismatchError`, 40127). If it finds none, the write is refused with `ReferencedEntityNotFoundError` (40120) naming the property, or the element by its list path (`members[1]`); the error's target reads "found by" and the properties `findBy` names.
 
+From protocol version 16, a `findBy` query that no index of the referenced type can serve also finds no document, so the reference fails with `ReferencedEntityNotFoundError` (40120) and an `anyOf` can try its next operand.
+
 ### Permanent and deletable references
 
 A `permanentDocument` found by `findBy` never dangles. Its referenced documents are never deleted, and registration makes sure the key of every one of them is fixed once written (see [below](#rules-at-registration)), so the document a key found stays there. A replace checks it again only:

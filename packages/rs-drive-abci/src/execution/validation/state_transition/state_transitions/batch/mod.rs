@@ -6,6 +6,7 @@ pub(in crate::execution::validation::state_transition) use action_validation::to
 };
 pub(in crate::execution) use action_validation::token::token_shielded_pool_common::charge_drive_operations;
 mod member;
+pub(in crate::execution) mod reference_lookup_index;
 pub(in crate::execution) use member::{attach_group_digest, prepare_batch_action};
 mod advanced_structure;
 mod data_triggers;

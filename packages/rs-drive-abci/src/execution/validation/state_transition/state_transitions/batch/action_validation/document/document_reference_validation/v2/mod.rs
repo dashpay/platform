@@ -71,6 +71,7 @@ use dpp::fee::fee_result::FeeResult;
 use crate::error::execution::ExecutionError;
 use dpp::data_contract::document_type::permissions::ACTOR_ID;
 use crate::error::Error;
+use crate::execution::validation::state_transition::batch::reference_lookup_index::no_matching_index;
 use crate::execution::validation::state_transition::common::document_reference_kind::document_reference_kind_mismatch;
 use dpp::data_contract::document_type::methods::{read_data_at_path, RepeatedKey};
 use crate::execution::types::execution_operation::{RetrieveIdentityInfo, ValidationOperation};
@@ -1535,7 +1536,7 @@ fn validate_reference_target_v2(
                             &id_value
                         }
                     };
-                    looked_up_document = fetch_document_through_lookup(
+                    looked_up_document = match fetch_document_through_lookup(
                         platform.drive,
                         referenced_contract,
                         referenced_document_type,
@@ -1550,7 +1551,11 @@ fn validate_reference_target_v2(
                         execution_context,
                         transaction,
                         platform_version,
-                    )?;
+                    ) {
+                        // An index miss fails this operand. An anyOf can still hold.
+                        Err(Error::Drive(error)) if no_matching_index(&error) => None,
+                        result => result?,
+                    };
                     looked_up_document.as_ref()
                 }
                 (None, Some(document_id)) => fetched_documents.document(
