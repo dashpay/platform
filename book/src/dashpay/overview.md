@@ -62,22 +62,25 @@ second step, and it is the one that needs an identity
 All SDKs are thin layers over the same Rust code, so behaviour is the same where a call
 exists. They do not all expose the same calls yet.
 
-| | JavaScript (`@dashevo/evo-sdk`) | Swift (`SwiftDashSDK`) | Kotlin (`dash-sdk-android`) | Rust (`dash-sdk`, `platform-wallet`) |
-|---|---|---|---|---|
-| Resolve and search names | Yes | Yes | Yes | Yes |
-| Read a profile | Yes, as a document query | Yes | Yes | Yes |
-| Render the published addresses | Yes | Yes | Yes | Yes |
-| Send a shielded payment | No: it has no Orchard prover. It can read the pool | Yes | Yes | Yes |
-| Contact requests (protocol version 15) | Building blocks: key derivation, field encryption, document writes | Yes | Yes | Yes |
-| Create an identity, register a name, publish a profile | Yes | Yes | Yes | Yes |
+| | JavaScript (`@dashevo/evo-sdk`) | Swift (`SwiftDashSDK`) | Kotlin (`dash-sdk-android`) | Rust (`dash-sdk`, `platform-wallet`) | React Native (`@dashevo/react-native-sdk`) |
+|---|---|---|---|---|---|
+| Resolve and search names | Yes | Yes | Yes | Yes | Yes |
+| Read a profile | Yes, as a document query | Yes | Yes | Yes | Yes |
+| Render the published addresses | Yes | Yes | Yes | Yes | Yes |
+| Send a shielded payment | No: it has no Orchard prover. It can read the pool | Yes | Yes | Yes | Yes, through the Swift and Kotlin SDKs |
+| Contact requests (protocol version 15) | Building blocks: key derivation, field encryption, document writes | Yes | Yes | Yes | Yes. The wallet pays a contact's Core address with its own Core code |
+| Create an identity, register a name, publish a profile | Yes | Yes | Yes | Yes | No |
 
 A wallet in another language can bind the C interface the Swift SDK is built on
 (`rs-sdk-ffi` and `platform-wallet-ffi`, whose headers `cbindgen` writes at build time). The
-Kotlin SDK reaches the same Rust code through JNI (`rs-unified-sdk-jni`).
+Kotlin SDK reaches the same Rust code through JNI (`rs-unified-sdk-jni`). A React Native
+wallet uses `@dashevo/react-native-sdk`, a module over the Swift SDK on iOS and the Kotlin SDK
+on Android.
 
 Where to start with each:
 
 - JavaScript: [Evo SDK Getting Started](../evo-sdk/getting-started.md).
+- React Native: [React Native](react-native.md).
 - Swift: the
   [platform wallet guide](https://github.com/dashpay/platform/blob/v5.2-dev/packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/README.md).
 - Kotlin: the
@@ -100,7 +103,7 @@ cryptography. For a DashPay integration it changes this:
 | `shieldedAddress` in a profile | 43 bytes | Unchanged |
 | Platform address in a profile | `platformPaymentAddress`, 21 bytes | `postQuantumPlatformPaymentAddress`, 33 bytes. An older `platformPaymentAddress` can stay in a profile and can no longer be paid |
 | Keys of a new identity | Classical (secp256k1) | Post-quantum, with two keys for key exchanges |
-| Contact requests | `contactRequest`, encrypted with a secp256k1 key exchange | A key exchange between the two identities, then `privateContactRequestV2`. The earlier types still exist |
+| Contact requests | `contactRequest`, encrypted with a secp256k1 key exchange | A key exchange between the two identities, then `privateContactRequestV2`. The earlier types stay readable and take no new request |
 | SDK that reads the network | 5.1 or later | 5.2 or later |
 
 Three consequences for planning:

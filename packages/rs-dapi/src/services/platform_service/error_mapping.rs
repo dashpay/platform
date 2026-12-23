@@ -3,8 +3,9 @@ use dapi_grpc::platform::v0::wait_for_state_transition_result_response::wait_for
 use dapi_grpc::platform::v0::{
     StateTransitionBroadcastError, WaitForStateTransitionResultResponse,
 };
+use dapi_grpc::platform::{COMMITTED_HEIGHT_HEADER, TenderdashErrorCode};
 use dpp::{consensus::ConsensusError, serialization::PlatformDeserializableUntrusted};
-use std::{fmt::Debug, str::FromStr};
+use std::{borrow::Cow, fmt::Debug, str::FromStr};
 use tonic::{Code, metadata::MetadataValue};
 
 use crate::DapiError;
@@ -37,6 +38,16 @@ pub struct TenderdashStatus {
     /// Zero-based index of the refused item in a multi-item batch, if present.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub item_index: Option<u32>,
+    /// Original JSON-RPC error data, separate from the ABCI consensus error.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<Box<serde_json::Value>>,
+    /// Unverified height reported by Tenderdash for a committed duplicate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub committed_height: Option<u64>,
+}
+
+fn application_code(code: i64) -> Option<TenderdashErrorCode> {
+    TenderdashErrorCode::try_from(i32::try_from(code).ok()?).ok()
 }
 
 impl TenderdashStatus {
@@ -66,6 +77,8 @@ impl TenderdashStatus {
             message,
             consensus_error,
             item_index,
+            data: None,
+            committed_height: None,
         }
     }
 
@@ -78,8 +91,20 @@ impl TenderdashStatus {
 
     /// Convert the Tenderdash status into a gRPC `tonic::Status` with enriched metadata.
     pub fn to_status(&self) -> tonic::Status {
-        let status_code = self.grpc_code();
         let status_message = self.grpc_message();
+        // Application codes are authoritative, even if the message happens to
+        // match a legacy error. Keep admission backoff for a full mempool.
+        if let Some(kind) = application_code(self.code) {
+            if kind == TenderdashErrorCode::MempoolIsFull {
+                // Legacy JS clients replace ResourceExhausted with the metadata
+                // code and treat an unknown application code as non-retriable.
+                return resource_exhausted_with_reset("mempool is full", 5).to_status();
+            }
+            let mut status = tonic::Status::new(kind.grpc_code(), status_message);
+            self.write_grpc_metadata(status.metadata_mut());
+            return status;
+        }
+        let status_code = self.grpc_code();
 
         // check if we can map to a DapiError first
         if let Some(dapi_error) = map_tenderdash_message(&status_message) {
@@ -98,9 +123,15 @@ impl TenderdashStatus {
 
     /// Populate metadata fields expected by clients consuming Drive/Tenderdash errors.
     fn write_grpc_metadata(&self, metadata: &mut tonic::metadata::MetadataMap) {
-        // drive-error-data-bin contains serialized DriveErrorDataBin structure
+        // Keep the CBOR and header consistent even for manually built statuses.
+        let mut status = Cow::Borrowed(self);
+        if self.committed_height.is_some()
+            && application_code(self.code) != Some(TenderdashErrorCode::TxAlreadyCommitted)
+        {
+            status.to_mut().committed_height = None;
+        }
         let mut serialized_drive_error_data = Vec::new();
-        ciborium::ser::into_writer(&self, &mut serialized_drive_error_data)
+        ciborium::ser::into_writer(status.as_ref(), &mut serialized_drive_error_data)
             .inspect_err(|e| {
                 tracing::debug!("Failed to serialize drive error data bin: {}", e);
             })
@@ -111,7 +142,10 @@ impl TenderdashStatus {
             MetadataValue::from_bytes(&serialized_drive_error_data),
         );
 
-        // expose the consensus error code directly for clients
+        if let Some(height) = status.committed_height {
+            metadata.insert(COMMITTED_HEIGHT_HEADER, MetadataValue::from(height));
+        }
+        // Expose the signed JSON-RPC or consensus code directly for clients.
         metadata.insert(
             "code",
             MetadataValue::from_str(&self.code.to_string())
@@ -189,6 +223,7 @@ impl TenderdashStatus {
                     st_error,
                 )),
                 state_before_block: None,
+                transaction_receipt: None,
             })),
         };
 
@@ -267,6 +302,8 @@ impl Debug for TenderdashStatus {
                     .unwrap_or_else(|| "None".to_string()),
             )
             .field("item_index", &self.item_index)
+            .field("data", &self.data)
+            .field("committed_height", &self.committed_height)
             .finish()
     }
 }
@@ -464,12 +501,26 @@ impl From<serde_json::Value> for TenderdashStatus {
                     tracing::debug!("Tenderdash error missing 'code' field, defaulting to 0");
                     0
                 });
-            let raw_message = object
-                .get("message")
-                .and_then(|m| m.as_str())
-                .map(|m| m.trim());
-            // empty message or "Internal error" is not very informative, so we try to check `data` field
-            let message = if raw_message
+            let kind = application_code(code);
+            let data = object
+                .get("data")
+                .filter(|_| kind.is_some())
+                .cloned()
+                .map(Box::new);
+            let committed_height = if kind == Some(TenderdashErrorCode::TxAlreadyCommitted) {
+                data.as_ref()
+                    .and_then(|v| v.as_str())
+                    .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+                    .and_then(|s| s.parse().ok())
+            } else {
+                None
+            };
+            let raw_message = object.get("message").and_then(|m| m.as_str());
+            // Legacy internal errors carry their useful text in data.
+            let message = if kind.is_some() {
+                raw_message.map(str::to_owned)
+            } else if raw_message
+                .map(str::trim)
                 .is_none_or(|m| m.is_empty() || m.eq_ignore_ascii_case("Internal error"))
             {
                 object
@@ -477,7 +528,7 @@ impl From<serde_json::Value> for TenderdashStatus {
                     .and_then(|d| d.as_str())
                     .map(|s| decode_data_message(s).unwrap_or_else(|| s.to_string()))
             } else {
-                raw_message.map(|s| s.to_string())
+                raw_message.map(|s| s.trim().to_string())
             };
 
             // info contains additional error details, possibly including consensus error and batch item index
@@ -492,6 +543,8 @@ impl From<serde_json::Value> for TenderdashStatus {
                 message,
                 consensus_error: abci_info.consensus_error,
                 item_index: abci_info.item_index,
+                data,
+                committed_height,
             }
         } else {
             tracing::debug!("Tenderdash error is not an object: {:?}", value);
@@ -500,6 +553,8 @@ impl From<serde_json::Value> for TenderdashStatus {
                 message: Some("Invalid error object from Tenderdash".to_string()),
                 consensus_error: None,
                 item_index: None,
+                data: None,
+                committed_height: None,
             }
         }
     }
@@ -1048,6 +1103,23 @@ mod tests {
     }
 
     #[test]
+    fn should_send_legacy_internal_error_detail_only_once() {
+        let status = TenderdashStatus::from(serde_json::json!({
+            "code": -32603, "message": "Internal error", "data": "real detail"
+        }))
+        .to_status();
+        let bytes = status
+            .metadata()
+            .get_bin("drive-error-data-bin")
+            .unwrap()
+            .to_bytes()
+            .unwrap();
+        let details: serde_json::Value = ciborium::from_reader(bytes.as_ref()).unwrap();
+        assert_eq!(details["message"], "real detail");
+        assert!(details.get("data").is_none());
+    }
+
+    #[test]
     fn from_json_value_non_object() {
         let value = serde_json::json!("not an object");
         let status = TenderdashStatus::from(value);
@@ -1340,5 +1412,50 @@ mod tests {
 
         let status = TenderdashStatus::from(value);
         assert_eq!(status.message.as_deref(), Some(b64.as_str()));
+    }
+
+    #[test]
+    fn should_suppress_commit_height_for_non_committed_codes() {
+        let mut error = TenderdashStatus::new(-32000, None, None);
+        error.committed_height = Some(12345);
+        let status = error.to_status();
+        assert!(status.metadata().get(COMMITTED_HEIGHT_HEADER).is_none());
+        let bytes = status
+            .metadata()
+            .get_bin("drive-error-data-bin")
+            .unwrap()
+            .to_bytes()
+            .unwrap();
+        let details: serde_json::Value = ciborium::from_reader(bytes.as_ref()).unwrap();
+        assert!(details.get("committed_height").is_none());
+    }
+
+    #[test]
+    fn should_only_expose_decimal_commit_heights_in_range() {
+        for data in ["", "abc", "-1", "+1", "18446744073709551616"] {
+            let error = TenderdashStatus::from(serde_json::json!({"code": -32006, "data":data}));
+            assert_eq!(error.committed_height, None);
+            assert!(
+                error
+                    .to_status()
+                    .metadata()
+                    .get(COMMITTED_HEIGHT_HEADER)
+                    .is_none()
+            );
+        }
+        let error = TenderdashStatus::from(
+            serde_json::json!({"code": -32006, "data":u64::MAX.to_string()}),
+        );
+        assert_eq!(error.committed_height, Some(u64::MAX));
+        assert_eq!(
+            error
+                .to_status()
+                .metadata()
+                .get(COMMITTED_HEIGHT_HEADER)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            u64::MAX.to_string()
+        );
     }
 }

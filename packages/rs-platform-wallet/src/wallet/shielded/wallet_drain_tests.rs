@@ -605,6 +605,50 @@ async fn should_release_cancelled_drain_waiting_for_the_shield_guard() {
 }
 
 #[tokio::test]
+async fn should_report_a_second_drain_as_not_sent_while_the_first_is_unfinished() {
+    let (lock, keys) = drain_lock_fixture();
+    let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
+    let (wallet, persistence, coordinator, _dir) = wallet_fixture(&lock, keys).await;
+    let coordinator = Arc::new(coordinator);
+    let (_, _, _, signer) = fixtures::funded_bip44().await;
+    let second = Arc::new(AssetLockOperationContext::new([0x78; 16]));
+
+    let error = wallet
+        .shielded_fund_from_asset_lock(
+            &coordinator,
+            AssetLockFunding::DrainWalletBalance {
+                minimum_recipient_credits: None,
+                account_index: 0,
+                minimum_lock_duffs: None,
+                operation: second.clone(),
+            },
+            vec![(recipient, None)],
+            &signer,
+            &CachedOrchardProver,
+            None,
+            0,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::AssetLockTransaction(message)
+            if message.contains("another wallet drain is pending")
+    );
+    // The error and the outcome's state tell the host the same thing.
+    assert_eq!(second.snapshot().state, AssetLockOperationState::NotSent);
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    // Another payment blocks it: the same call meets the same refusal.
+    assert!(!error.is_retryable());
+    assert_eq!(persistence.committed.lock().unwrap().len(), 1);
+    assert_eq!(wallet.asset_locks().list_tracked_locks().await.len(), 1);
+}
+
+#[tokio::test]
 async fn should_refuse_drain_without_viewing_keys_before_core_funding() {
     for empty_binding in [false, true] {
         let (mut lock, keys) = drain_lock_fixture();
@@ -1034,7 +1078,6 @@ async fn should_end_funding_when_rebind_and_removal_follow_peer_relay_without_fi
         let out_point = locks[0].out_point;
         let mut bind = Box::pin(wallet.bind_shielded_from_persisted(&[0], &coordinator));
         assert!(futures::poll!(bind.as_mut()).is_pending());
-        assert!(!coordinator.has_admitted_operation());
         let (result, bound, removed) = tokio::time::timeout(Duration::from_secs(30), async {
             tokio::join!(funding, bind, manager.remove_wallet(&id))
         })

@@ -51,7 +51,7 @@ describe('BatchFacade', () => {
       const result = {
         guarantee: 'AffectedState',
         executionProved: true,
-        result: { items: [{ itemIndex: 0 }, { itemIndex: 1 }], batchCells: [] },
+        result: { items: [{ itemIndex: 0 }, { itemIndex: 1 }], batchEntries: [] },
         ownerBalance: 100n,
         metadata: { height: 42n },
         receipt: { blockHeight: 41n, code: 0, gasUsed: 500n },
@@ -110,9 +110,9 @@ describe('BatchFacade', () => {
         executionProved: receipt !== undefined,
         result: {
           items: ['tokenMint', 'tokenMint'].map((type, itemIndex) => ({
-            itemIndex, kind: { type }, cells: [{ state: { type: 'absent' } }],
+            itemIndex, kind: { type }, entries: [{ state: { type: 'absent' } }],
           })),
-          batchCells: [],
+          batchEntries: [],
         },
         ownerBalance: 100n,
         metadata: { height: 42n },
@@ -128,7 +128,7 @@ describe('BatchFacade', () => {
   it('should_deliver_a_kind_the_sdk_does_not_model_as_other', async function test() {
     const item = {
       kind: { type: 'other', tag: 201 },
-      cells: [{
+      entries: [{
         key: { type: 'other', path: [new Uint8Array([3])], key: new Uint8Array([4]) },
         state: { type: 'present', value: { type: 'other', tag: 202, bytes: new Uint8Array([5]) } },
       }],
@@ -138,7 +138,7 @@ describe('BatchFacade', () => {
     const outcome = await sdk.stateTransitions.waitForAffectedState(batch(1n, 2n));
     const payload = outcome.result as wasm.VerifiedBatchFinalState;
     expect(payload.items[0].kind.tag).to.equal(201);
-    expect(payload.items[0].cells[0].key.type).to.equal('other');
-    expect(payload.items[0].cells[0].state.value?.tag).to.equal(202);
+    expect(payload.items[0].entries[0].key.type).to.equal('other');
+    expect(payload.items[0].entries[0].state.value?.tag).to.equal(202);
   });
 });

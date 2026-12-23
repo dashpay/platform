@@ -9,11 +9,13 @@ pub use dpp::prelude::AddressNonce;
 #[cfg(doc)]
 use crate::PlatformWalletError;
 
+pub mod admission_reserve;
 mod archive_reserve;
 mod balance_history;
 #[cfg(test)]
 mod cursor_tests;
 mod fund_from_asset_lock;
+pub use fund_from_asset_lock::address_funding_fee_reserve;
 pub(crate) use fund_from_asset_lock::minimum_address_funding_asset_lock_duffs;
 #[cfg(test)]
 mod lock_order_tests;
@@ -59,6 +61,7 @@ pub use p2pqkh::{
 pub use provider::{
     PerAccountPlatformAddressState, PerWalletPlatformAddressState, PlatformAddressTag,
 };
+pub use transfer::{TransferPlan, TransferPreflight};
 #[cfg(feature = "shielded")]
 pub(crate) use wallet::merge_platform_payment_candidate_addresses;
 pub(crate) use wallet::platform_payment_account_candidate_addresses;

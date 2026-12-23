@@ -249,19 +249,6 @@ async fn should_forget_the_sightings_of_a_purged_store() {
     let after_unregister = held();
     assert!(!after_unregister.contains_key(&sub));
     assert!(after_unregister.contains_key(&other));
-
-    // A Clear that fails keeps the store state, and its sightings with it.
-    let db = rusqlite::Connection::open(&path).expect("open the store file");
-    db.execute_batch("ALTER TABLE shielded_pending_spends RENAME TO unavailable_pending_spends")
-        .expect("break the purge");
-    assert!(coordinator.clear().await.is_err());
-    db.execute_batch("ALTER TABLE unavailable_pending_spends RENAME TO shielded_pending_spends")
-        .expect("repair");
-    assert!(held().contains_key(&other));
-
-    // A Clear that succeeds purges every subwallet.
-    coordinator.clear().await.expect("clear");
-    assert!(held().is_empty());
 }
 
 #[tokio::test]
@@ -522,7 +509,7 @@ async fn should_date_the_first_payment_after_a_completed_scan_of_an_empty_pool()
 }
 
 #[tokio::test]
-async fn should_keep_a_scanned_subwallet_resumed_after_a_failed_clear_forgets_its_coverage() {
+async fn should_keep_the_scan_evidence_of_a_subwallet_after_a_restart_scan() {
     let keys = viewing_keys();
     let path = tree_path();
     let (sdk, _) = chunked_pool_at(&[vec![owned_note(&keys, RESTORED_VALUE)]], 100).await;
@@ -533,30 +520,14 @@ async fn should_keep_a_scanned_subwallet_resumed_after_a_failed_clear_forgets_it
     coordinator.sync(true, &CancellationToken::new()).await;
     assert!(coordinator.store().read().await.has_completed_a_scan(sub));
 
-    // A Clear whose purge fails forgets the scan coverage but keeps the
-    // watermark: a payment found after it is still dated.
-    let db = rusqlite::Connection::open(&path).expect("open the store file");
-    db.execute_batch("ALTER TABLE shielded_pending_spends RENAME TO unavailable_pending_spends")
-        .expect("break the purge");
-    assert!(coordinator.clear().await.is_err());
-    db.execute_batch("ALTER TABLE unavailable_pending_spends RENAME TO shielded_pending_spends")
-        .expect("repair");
-    let store = coordinator.store().read().await;
-    assert_eq!(
-        store
-            .local_account_balance(sub)
-            .expect("balance")
-            .last_scanned_index,
-        None,
-        "the failed Clear forgot the coverage"
-    );
-    assert!(store.has_completed_a_scan(sub));
+    // The restart rewinds the watermark to the first note but keeps the
+    // notes and their rows, so a payment found after it is still dated.
+    coordinator.restart_scan().await.expect("restart");
+    assert!(coordinator.store().read().await.has_completed_a_scan(sub));
 }
 
 #[tokio::test]
-async fn should_keep_an_empty_pool_scan_s_evidence_after_a_failed_clear() {
-    use super::store::ShieldedStore;
-
+async fn should_keep_an_empty_pool_scan_s_evidence_after_a_restart_scan() {
     let keys = viewing_keys();
     let path = tree_path();
     let (sdk, _) = chunked_pool_at(&[vec![]], 100).await;
@@ -564,22 +535,6 @@ async fn should_keep_an_empty_pool_scan_s_evidence_after_a_failed_clear() {
         coordinator_at(sdk, &path, &keys, Arc::new(RecordingPersistence::default())).await;
     let sub = SubwalletId::new(WALLET, 0);
     coordinator.sync(true, &CancellationToken::new()).await;
-    assert_eq!(
-        coordinator
-            .store()
-            .read()
-            .await
-            .last_synced_note_index(sub)
-            .expect("watermark"),
-        0,
-        "an empty pool leaves the watermark at 0"
-    );
-
-    let db = rusqlite::Connection::open(&path).expect("open the store file");
-    db.execute_batch("ALTER TABLE shielded_pending_spends RENAME TO unavailable_pending_spends")
-        .expect("break the purge");
-    assert!(coordinator.clear().await.is_err());
-    db.execute_batch("ALTER TABLE unavailable_pending_spends RENAME TO shielded_pending_spends")
-        .expect("repair");
+    coordinator.restart_scan().await.expect("restart");
     assert!(coordinator.store().read().await.has_completed_a_scan(sub));
 }

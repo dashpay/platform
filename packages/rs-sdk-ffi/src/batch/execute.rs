@@ -19,7 +19,7 @@ use tracing::warn;
 use super::error_json::batch_error_to_dash_sdk_error;
 use super::intent_json::{batch_failure_to_json, signed_batch_to_json, SignedBatch};
 use super::item::{batch_items_from_json, MIN_BATCH_ITEMS};
-use super::result_json::{batch_result_to_json, merged_batch_state};
+use super::result_json::{merged_batch_state, signed_batch_result_to_json};
 use crate::sdk::SDKWrapper;
 use crate::signer::{VTableSigner, VTableSignerRef};
 use crate::types::{DashSDKPutSettings, IdentityPublicKeyHandle, SDKHandle, SignerHandle};
@@ -59,6 +59,19 @@ pub async fn execute_batch(
     signer: &VTableSigner,
     settings: Option<PutSettings>,
 ) -> Result<StateTransitionWaitResult, BatchFailure> {
+    execute_signed_batch(sdk, owner_id, items, key, signer, settings)
+        .await
+        .map(|(wait, _)| wait)
+}
+
+async fn execute_signed_batch(
+    sdk: &Sdk,
+    owner_id: Identifier,
+    items: Vec<BatchItemRequest>,
+    key: &IdentityPublicKey,
+    signer: &VTableSigner,
+    settings: Option<PutSettings>,
+) -> Result<(StateTransitionWaitResult, SignedBatch), BatchFailure> {
     if items.len() < MIN_BATCH_ITEMS {
         return Err(FFIError::InvalidParameter(format!(
             "a batch takes at least {MIN_BATCH_ITEMS} items; send one item with its own call"
@@ -102,7 +115,7 @@ pub async fn execute_batch(
     outcome
         .and_then(|wait| {
             merged_batch_state(&wait)?;
-            Ok(wait)
+            Ok((wait, SignedBatch::of(&intent)))
         })
         .map_err(|error| BatchFailure::Batch {
             error,
@@ -134,18 +147,24 @@ unsafe fn write_error_json(out_error_json: *mut *mut c_char, json: Option<serde_
 /// - `identity_public_key_handle`: the `AUTHENTICATION` key that signs, at the highest
 ///   level any item demands (`CRITICAL` with a token item)
 /// - `signer_handle`: the signer of that key
-/// - `put_settings`: optional; its `user_fee_increase` applies to the whole batch
+/// - `put_settings`: optional; its `user_fee_increase` applies to the whole batch, and its
+///   `skip_state_before_block` set to true asks the node for no state before the block
 /// - `out_error_json`: optional; on failure, set to `{"error": <typed refusal | null>,
 ///   "intent": <signed batch | null>}` whenever there is a typed refusal or a signed batch,
 ///   otherwise null (free it with `dash_sdk_string_free`)
 ///
 /// # Returns
-/// On success a string result: the JSON of the outcome, `{"items": [...], "batch_cells":
-/// [...], "guarantee": {...}, "owner_balance": ..., "metadata": {...}, "receipt": ... }`, with
-/// one item per batch item in wire order and `receipt` null when the node sent none. On
+/// On success a string result: the JSON of the outcome, `{"items": [...], "batch_entries":
+/// [...], "guarantee": {...}, "owner_balance": ..., "metadata": {...}, "receipt": ...,
+/// "state_before_block": {...} }`, with
+/// an additional signed `intent`, one item per batch item in wire order and `receipt` null when the node sent none.
+/// `state_before_block` is `{"type": "not_in_response", "tag": 0}`, `{"type": "not_readable",
+/// "tag": 1}` or `{"type": "verified", "tag": 2, "items": [...], "batch_entries": [...],
+/// "owner_balance": ..., "metadata": {...}}`: what the batch's keys held at the block before
+/// the outcome's, verified, in the shape of the outcome's final state. On
 /// failure an error, and in `out_error_json` the typed refusal (`insufficient_balance`,
 /// `refused`, `missing_detail`, `execution_not_proved`) or null, and the signed batch
-/// (`{"intent_id", "attempts": [{"id", "form"}], "state"}`) or null. A non-null `intent`
+/// (`{"intent_id", "attempts": [{"id", "form", "transaction", "witness"}], "state"}`) or null. A non-null `intent`
 /// whose state is `unresolved` means the batch was signed and may still execute, after a
 /// timeout or a lost connection as much as after a refusal: its nonces stay reserved, and
 /// the items must not be signed again, together or one by one.
@@ -203,7 +222,7 @@ pub unsafe extern "C" fn dash_sdk_batch_execute(
 
     // The worker thread the runtime drives the batch on is outside any Tokio runtime, so a
     // host calling from inside one gets an answer, not a panic.
-    let outcome = match wrapper.runtime.try_block_on(execute_batch(
+    let outcome = match wrapper.runtime.try_block_on(execute_signed_batch(
         &wrapper.sdk,
         owner_id,
         items,
@@ -215,8 +234,8 @@ pub unsafe extern "C" fn dash_sdk_batch_execute(
         Err(e) => return DashSDKResult::error(e.into()),
     };
     match outcome {
-        Ok(result) => {
-            let json = match batch_result_to_json(&result) {
+        Ok((result, intent)) => {
+            let json = match signed_batch_result_to_json(&result, &intent) {
                 Ok(json) => json,
                 Err(error) => return DashSDKResult::error(error.into()),
             };

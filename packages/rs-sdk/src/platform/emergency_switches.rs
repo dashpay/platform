@@ -241,6 +241,12 @@ impl LastSwitchesRead {
         }
     }
 
+    /// The snapshot held: the one of the latest block read so far.
+    fn latest(&self) -> Option<EmergencySwitchSnapshot> {
+        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.as_ref().map(|(snapshot, _)| snapshot.clone())
+    }
+
     /// The key types stopped now, by the snapshot held. The chain's time now is taken as the
     /// block time of the snapshot plus the time passed since it was read, on a monotonic
     /// clock, so a pause ends here without another read, whatever the wall clock says.
@@ -370,6 +376,23 @@ impl Sdk {
         Ok(snapshot)
     }
 
+    /// Where every emergency switch stands, by the latest block this SDK has read them at:
+    /// reads them now ([`Self::emergency_switch_snapshot`]) and answers with the snapshot of
+    /// the latest block among this read and every earlier one, by this SDK or a clone of it.
+    /// A node may serve a read from a block before one this SDK has already seen, and what a
+    /// switch latched in the later block (off, or a pause tier fired) still stands: a caller
+    /// that must not act on older evidence than it has reads the switches this way.
+    pub(crate) async fn latest_emergency_switch_snapshot(
+        &self,
+    ) -> Result<EmergencySwitchSnapshot, Error> {
+        let read = self.emergency_switch_snapshot().await?;
+        Ok(self
+            .last_switches_read
+            .latest()
+            .filter(|kept| kept.block_height() > read.block_height())
+            .unwrap_or(read))
+    }
+
     /// The identity key types an emergency switch stops now, as far as this SDK knows, for
     /// the rules that pick a signing key (as
     /// [`update_signing_key`](crate::platform::transition::update_identity::update_signing_key)
@@ -469,18 +492,14 @@ impl Sdk {
 #[cfg(all(test, feature = "mocks"))]
 mod tests {
     use super::*;
-    use crate::platform::transition::broadcast::BroadcastStateTransition;
+    use crate::platform::transition::broadcast::{default_wait_request, BroadcastStateTransition};
     use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
-    use crate::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
     use crate::platform::transition::put_settings::PutSettings;
     use crate::SdkBuilder;
     use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
-        self, wait_for_state_transition_result_response_v0, WaitForStateTransitionResultResponseV0,
+        self, wait_for_state_transition_result_response_v1, WaitForStateTransitionResultResponseV1,
     };
-    use dapi_grpc::platform::v0::{
-        StateTransitionBroadcastError as StateTransitionBroadcastErrorProto,
-        WaitForStateTransitionResultResponse,
-    };
+    use dapi_grpc::platform::v0::WaitForStateTransitionResultResponse;
     use dpp::consensus::state::emergency_switch::state_transition_refused_by_emergency_switch_error::StateTransitionRefusedByEmergencySwitchError;
     use dpp::serialization::PlatformSerializableWithPlatformVersion;
     use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
@@ -728,16 +747,18 @@ mod tests {
             EmergencySwitch::KeyTypeEcdsaSecp256k1,
             Some(1_800_003_600_000),
         ));
+        // From protocol version 16 the wait is version 1
         let result = WaitForStateTransitionResultResponse {
-            version: Some(wait_for_state_transition_result_response::Version::V0(
-                WaitForStateTransitionResultResponseV0 {
-                    result: Some(wait_for_state_transition_result_response_v0::Result::Error(
-                        StateTransitionBroadcastErrorProto {
+            version: Some(wait_for_state_transition_result_response::Version::V1(
+                WaitForStateTransitionResultResponseV1 {
+                    result: Some(wait_for_state_transition_result_response_v1::Result::Error(
+                        wait_for_state_transition_result_response_v1::Error {
                             code: 41400,
                             message: "refused by an emergency switch".to_string(),
                             data: refusal
                                 .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
                                 .expect("expected the refusal to serialize"),
+                            item_index: None,
                         },
                     )),
                     metadata: Some(ResponseMetadata::default()),
@@ -749,9 +770,12 @@ mod tests {
             .lock()
             .await
             .expect(
-                &transition
-                    .wait_for_state_transition_result_request()
-                    .expect("expected a wait request"),
+                &default_wait_request(
+                    transition
+                        .transaction_id()
+                        .expect("expected a transaction id"),
+                    sdk.version(),
+                ),
                 &Ok(ExecutionResponse {
                     inner: result,
                     address: "http://127.0.0.1:9000".parse().expect("an address"),

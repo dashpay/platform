@@ -108,7 +108,6 @@ use dpp::identity::identities_contract_keys::IdentitiesContractKeys;
 use dpp::identity::Purpose;
 use dpp::platform_value::{self};
 use dpp::prelude::{AddressNonce, DataContract, Identifier, Identity};
-use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use dpp::state_transition::StateTransition;
 use dpp::version::{PlatformVersion, LATEST_VERSION};
@@ -1996,8 +1995,9 @@ impl FromProof<platform::BroadcastStateTransitionRequest> for StateTransitionPro
         // A response without a proof is refused before the transition is decoded
         response.proof().or(Err(Error::NoProofInResult))?;
 
-        let state_transition = StateTransition::deserialize_from_bytes_untrusted(
+        let state_transition = StateTransition::deserialize_committed_for_proof(
             &request.state_transition,
+            platform_version,
         )
         .map_err(|e| Error::ProtocolError {
             error: e.to_string(),
@@ -2050,6 +2050,21 @@ fn verify_state_transition_proof_outcome<'r>(
     )
 }
 
+/// The block a wait's proof is of, as the readers of a state transition's proof are given it:
+/// the reader of the response's own proof, and the reader of the state before the block,
+/// which is given the block that executed the transition.
+fn proof_block_info(metadata: &ResponseMetadata) -> BlockInfo {
+    BlockInfo {
+        time_ms: metadata.time_ms,
+        height: metadata.height,
+        core_height: metadata.core_chain_locked_height,
+        // Response metadata is not part of the authenticated state ID.
+        // Current proof consumers do not require an epoch, so do not
+        // propagate an unsigned selector into the verification context.
+        epoch: Default::default(),
+    }
+}
+
 /// Verifies a wait response proof against an already-resolved producer version.
 fn verify_state_transition_proof_outcome_for_query_version<'r>(
     state_transition: &StateTransition,
@@ -2060,17 +2075,8 @@ fn verify_state_transition_proof_outcome_for_query_version<'r>(
 ) -> Result<(StateTransitionProofOutcome, &'r ResponseMetadata, &'r Proof), Error> {
     let (proof, mtd) = extract_wait_response_proof(response)?;
 
-    let has_state_before_block = match &response.version {
-        Some(WaitResponseVersion::V0(v0)) => v0.state_before_block.is_some(),
-        Some(WaitResponseVersion::V1(v1)) => v1.state_before_block.is_some(),
-        None => false,
-    };
-    if Drive::state_transition_may_have_merged_proof(state_transition) && has_state_before_block {
-        return Err(Error::ResponseDecodeError {
-            error: "multi-item batch proof must not include state_before_block".to_owned(),
-        });
-    }
-
+    // A `state_before_block` beside the proof is not read here, for a batch of several items
+    // as for any other kind: `verify_state_transition_result_around_block` reads the pair.
     let is_v0_response = matches!(response.version, Some(WaitResponseVersion::V0(_)));
     let expected_merged = Drive::state_transition_expects_merged_proof(
         state_transition,
@@ -2084,15 +2090,7 @@ fn verify_state_transition_proof_outcome_for_query_version<'r>(
         });
     }
 
-    let block_info = BlockInfo {
-        time_ms: mtd.time_ms,
-        height: mtd.height,
-        core_height: mtd.core_chain_locked_height,
-        // Response metadata is not part of the authenticated state ID.
-        // Current proof consumers do not require an epoch, so do not
-        // propagate an unsigned selector into the verification context.
-        epoch: Default::default(),
-    };
+    let block_info = proof_block_info(mtd);
 
     // The proof of a contract create, update, or merged multi-item batch carries
     // state that full verification parses before returning. Its preliminary root
@@ -5020,6 +5018,7 @@ mod tests {
         // Cannot deserialize random bytes into a StateTransition, so we hit
         // the ProtocolError branch before any proof work happens.
         let request = platform::BroadcastStateTransitionRequest {
+            witness: Vec::new(),
             state_transition: vec![0xFFu8; 16], // nonsense bytes
         };
         // Response structure only needs to have a valid proof field since
@@ -5033,6 +5032,7 @@ mod tests {
                 result: Some(V0Result::Proof(Proof::default())),
                 metadata: Some(ResponseMetadata::default()),
                 state_before_block: None,
+                transaction_receipt: None,
             })),
         };
         let provider = unreachable_provider();
@@ -7300,6 +7300,7 @@ mod tests {
     #[test]
     fn broadcast_state_transition_no_proof_when_response_empty() {
         let request = platform::BroadcastStateTransitionRequest {
+            witness: Vec::new(),
             state_transition: vec![],
         };
         let response = platform::WaitForStateTransitionResultResponse::default();
@@ -7336,6 +7337,7 @@ mod tests {
             WaitForStateTransitionResultResponseV0,
         };
         let request = platform::BroadcastStateTransitionRequest {
+            witness: Vec::new(),
             state_transition: vec![0xFFu8; 4],
         };
         let response = platform::WaitForStateTransitionResultResponse {
@@ -7343,6 +7345,7 @@ mod tests {
                 result: Some(V0Result::Proof(Proof::default())),
                 metadata: None, // missing — would trigger EmptyResponseMetadata if reached,
                 state_before_block: None,
+                transaction_receipt: None,
             })),
         };
         let provider = unreachable_provider();

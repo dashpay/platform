@@ -35,11 +35,15 @@ private val Context.secretsStore: DataStore<Preferences> by preferencesDataStore
  * Values are ciphertext under [KeystoreManager]'s non-exportable Keystore
  * keys, stored base64 in a dedicated Preferences DataStore.
  * Key layout mirrors the iOS account naming:
- * - `mnemonic.<walletIdHex>` — wallet mnemonics (master alias, AES-GCM;
+ * - `mnemonic.<walletIdHex>` — wallet mnemonics, unless the host holds the
+ *   wallet's mnemonic itself (see [holdsMnemonic]: then nothing is stored
+ *   and the phrase lives in this object's memory) (master alias, AES-GCM;
  *   the producing alias is recorded per blob in
  *   `mnemonicalias.<walletIdHex>` once the false-locked degradation has
  *   moved writes to [KeystoreManager.MASTER_ALIAS_UNBOUND] — see
  *   [storeMnemonic])
+ * - `metadata.<walletIdHex>` — the wallet's [WalletMetadata] (name,
+ *   description, networks, birth height) as JSON, not encrypted ([setMetadata])
  * - `privkey.<pubkeyHex>` — identity private keys (the [keystore]'s
  *   [KeystoreManager.keysAlias]: RSA public-key encrypt / private-key
  *   decrypt that is auth-gated or not per the keystore's
@@ -692,6 +696,10 @@ class WalletStorage(
      * ladder therefore never runs.
      */
     suspend fun retrieveMnemonicUtf8(walletId: ByteArray): ByteArray? {
+        // A mnemonic the host holds is read from memory: no DataStore read, no
+        // Keystore, so no device-lock state can deny it. It comes first, so a
+        // wallet that has both reads the held one.
+        heldMnemonicUtf8(walletId)?.let { return it }
         val prefs = store.data.first()
         val encoded = prefs[mnemonicKey(walletId)] ?: return null
         val alias = prefs[mnemonicAliasKey(walletId)] ?: KeystoreManager.MASTER_ALIAS
@@ -833,25 +841,121 @@ class WalletStorage(
     }
 
     /**
-     * Whether a mnemonic is stored for [walletId]. Existence-only — never
-     * decrypts, never materializes plaintext (Swift `hasMnemonic(for:)`).
+     * Whether a mnemonic can be read for [walletId]: one is stored, or the
+     * host holds one ([holdsMnemonic]). Existence-only — never decrypts, never
+     * materializes plaintext (Swift `hasMnemonic(for:)`).
      */
     suspend fun hasMnemonic(walletId: ByteArray): Boolean =
-        store.data.first().contains(mnemonicKey(walletId))
+        holdsMnemonic(walletId) || store.data.first().contains(mnemonicKey(walletId))
 
+    // ── Host-held mnemonics ───────────────────────────────────────────
+    //
+    // A host wallet that keeps the mnemonic in its own encrypted store can
+    // leave it out of this one: the phrase is then held here in memory, for
+    // this process only, and handed over again after each start
+    // (`PlatformWalletManager.unlockWalletWithMnemonic`). Nothing in this
+    // section touches the DataStore or the Keystore. Port of the held
+    // mnemonics of `WalletStorage.swift`.
+
+    /** UTF-8 bytes of the held mnemonics, by wallet id hex. Guarded by [heldMnemonicsLock]. */
+    private val heldMnemonics = HashMap<String, ByteArray>()
+    private val heldMnemonicsLock = Any()
+
+    /**
+     * Hold [mnemonic] in memory as the mnemonic of [walletId], replacing one
+     * already held. Not public: a mnemonic is held only once Rust has shown it
+     * is this wallet's, which `PlatformWalletManager.createWallet` (the id was
+     * derived from it) and `unlockWalletWithMnemonic` (the binding check) do.
+     */
+    internal fun holdMnemonic(walletId: ByteArray, mnemonic: String) {
+        holdMnemonicUtf8(walletId, mnemonic.encodeToByteArray())
+    }
+
+    /** [holdMnemonic] for UTF-8 bytes. Takes ownership of [mnemonicUtf8]: it is wiped when replaced or forgotten. */
+    internal fun holdMnemonicUtf8(walletId: ByteArray, mnemonicUtf8: ByteArray) {
+        require(walletId.size == 32) { "walletId must be 32 bytes, got ${walletId.size}" }
+        require(mnemonicUtf8.isNotEmpty()) { "mnemonic is empty" }
+        synchronized(heldMnemonicsLock) {
+            heldMnemonics.put(walletId.toHex(), mnemonicUtf8)?.fill(0)
+        }
+    }
+
+    /**
+     * Wipe and drop the mnemonic held for [walletId]. A stored mnemonic is
+     * untouched. Returns whether one was held.
+     */
+    fun forgetHeldMnemonic(walletId: ByteArray): Boolean =
+        synchronized(heldMnemonicsLock) {
+            val held = heldMnemonics.remove(walletId.toHex())
+            held?.fill(0)
+            held != null
+        }
+
+    /** Whether the host holds the mnemonic of [walletId] in memory. */
+    fun holdsMnemonic(walletId: ByteArray): Boolean =
+        synchronized(heldMnemonicsLock) { heldMnemonics.containsKey(walletId.toHex()) }
+
+    /**
+     * A copy of the held mnemonic of [walletId], which the caller owns and
+     * wipes, or `null`. Copied under the lock, so a concurrent
+     * [forgetHeldMnemonic] never hands out a half-wiped phrase.
+     */
+    private fun heldMnemonicUtf8(walletId: ByteArray): ByteArray? =
+        synchronized(heldMnemonicsLock) { heldMnemonics[walletId.toHex()]?.copyOf() }
+
+    private fun forgetAllHeldMnemonics() {
+        synchronized(heldMnemonicsLock) {
+            heldMnemonics.values.forEach { it.fill(0) }
+            heldMnemonics.clear()
+        }
+    }
+
+    /** Remove every copy of the mnemonic of [walletId]: the stored one and a held one. */
     suspend fun deleteMnemonic(walletId: ByteArray) {
+        forgetHeldMnemonic(walletId)
         store.edit {
             it.remove(mnemonicKey(walletId))
             it.remove(mnemonicAliasKey(walletId))
         }
     }
 
-    /** Wallet ids (hex) that have a stored mnemonic — drives orphan detection. */
+    /**
+     * Wallet ids (hex) that have a stored mnemonic — drives orphan detection.
+     * A mnemonic the host only holds is not listed: it is not in this store.
+     */
     suspend fun listWalletIdsWithMnemonic(): List<String> =
         store.data.first().asMap().keys
             .map { it.name }
             .filter { it.startsWith(MNEMONIC_PREFIX) }
             .map { it.removePrefix(MNEMONIC_PREFIX) }
+
+    // ── Wallet metadata ───────────────────────────────────────────────
+
+    /**
+     * Write (or replace) the metadata of [walletId] (`metadata.<walletIdHex>`):
+     * port of Swift `WalletStorage.setMetadata(_:for:)`. Kept beside the
+     * mnemonic so orphan-mnemonic recovery can restore the wallet's name,
+     * networks and birth height after the database is gone. Stored as JSON,
+     * not encrypted: it holds only what the user typed and a block height,
+     * and a recovery must read it without a device unlock.
+     */
+    suspend fun setMetadata(metadata: WalletMetadata, walletId: ByteArray) {
+        val text = WalletMetadata.encode(metadata)
+        store.edit { it[metadataKey(walletId)] = text }
+    }
+
+    /**
+     * The metadata of [walletId], or null when none is stored or the stored
+     * blob does not decode (read as "no metadata", as the Swift SDK does):
+     * port of Swift `WalletStorage.metadata(for:)`.
+     */
+    suspend fun metadata(walletId: ByteArray): WalletMetadata? =
+        store.data.first()[metadataKey(walletId)]?.let(WalletMetadata::decodeOrNull)
+
+    /** Delete the metadata of [walletId]. Idempotent. Port of Swift `WalletStorage.deleteMetadata(for:)`. */
+    suspend fun deleteMetadata(walletId: ByteArray) {
+        store.edit { it.remove(metadataKey(walletId)) }
+    }
 
     // ── Identity private keys ─────────────────────────────────────────
 
@@ -882,15 +986,27 @@ class WalletStorage(
         privateKey: ByteArray,
         ownerWalletId: ByteArray? = null,
     ) {
-        privateKeyMutex.withLock {
-            // No tombstone check when ownerWalletId is null: a null owner
-            // was never recorded in any owner index either, so it can't be
-            // resurrecting a deleted wallet's discoverable state the way a
-            // durable-owner write could. No caller on the derive/register
-            // path passes null today.
-            if (ownerWalletId != null) rejectIfTombstonedLocked(ownerWalletId)
-            storePrivateKeyEntryLocked(pubkeyHex, privateKey, ownerWalletId)
-        }
+        storePrivateKeyReturningBlob(pubkeyHex, privateKey, ownerWalletId)
+    }
+
+    /**
+     * [storePrivateKey], returning the encoded blob this write committed, so
+     * a caller that recorded Rust's verdict on [privateKey] can later ask
+     * [holdsStoredBlob] whether the entry still holds exactly that blob (no
+     * other write replaced it in between), as the signer does.
+     */
+    internal suspend fun storePrivateKeyReturningBlob(
+        pubkeyHex: String,
+        privateKey: ByteArray,
+        ownerWalletId: ByteArray? = null,
+    ): String = privateKeyMutex.withLock {
+        // No tombstone check when ownerWalletId is null: a null owner
+        // was never recorded in any owner index either, so it can't be
+        // resurrecting a deleted wallet's discoverable state the way a
+        // durable-owner write could. No caller on the derive/register
+        // path passes null today.
+        if (ownerWalletId != null) rejectIfTombstonedLocked(ownerWalletId)
+        storePrivateKeyEntryLocked(pubkeyHex, privateKey, ownerWalletId)
     }
 
     /**
@@ -1350,13 +1466,14 @@ class WalletStorage(
         pubkeyHex: String,
         privateKey: ByteArray,
         ownerWalletId: ByteArray?,
-    ) {
+    ): String {
         val encrypted = encryptIdentityKeyOffDefectiveGate(privateKey)
         val blob = encrypted.blob
         val fingerprint = encrypted.keyFingerprint
         val alias = encrypted.alias
+        val encoded = encode(blob)
         store.edit {
-            it[privateKeyKey(pubkeyHex)] = encode(blob)
+            it[privateKeyKey(pubkeyHex)] = encoded
             it[privateKeyFingerprintKey(pubkeyHex)] = fingerprint
             it[privateKeyAliasKey(pubkeyHex)] = alias
             it.removeVerdictMarkers(pubkeyHex)
@@ -1365,6 +1482,7 @@ class WalletStorage(
                 it[indexKey] = (it[indexKey] ?: emptySet()) + pubkeyHex.lowercase()
             }
         }
+        return encoded
     }
 
     /**
@@ -2099,10 +2217,14 @@ class WalletStorage(
         privateKeyMutex.withLock {
             store.edit { it.clear() }
         }
+        forgetAllHeldMnemonics()
     }
 
     private fun mnemonicKey(walletId: ByteArray) =
         stringPreferencesKey(MNEMONIC_PREFIX + walletId.toHex())
+
+    private fun metadataKey(walletId: ByteArray) =
+        stringPreferencesKey(METADATA_PREFIX + walletId.toHex())
 
     private fun mnemonicAliasKey(walletId: ByteArray) =
         stringPreferencesKey(MNEMONIC_ALIAS_PREFIX + walletId.toHex())
@@ -2152,6 +2274,9 @@ class WalletStorage(
          * to mnemonics.
          */
         const val MNEMONIC_ALIAS_PREFIX = "mnemonicalias."
+
+        /** Per-wallet [WalletMetadata] JSON (`metadata.<walletIdHex>`), the Swift `wallet.metadata.` item. */
+        const val METADATA_PREFIX = "metadata."
         const val PRIVKEY_PREFIX = "privkey."
 
         /** Per-alias [KeystoreManager.keysAliasFingerprint] snapshot, taken at write time. */

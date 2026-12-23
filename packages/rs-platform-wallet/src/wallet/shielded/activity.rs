@@ -1,7 +1,9 @@
 //! Derived shielded-activity log: a user-facing history of shielded
 //! operations.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+use dpp::shielded::{ShieldedMemo, MEMO_SIZE};
 
 use crate::wallet::shielded::store::{ShieldedNote, ShieldedOutgoingNote};
 
@@ -63,7 +65,9 @@ pub enum ShieldedActivityKind {
     ShieldFromAssetLock,
     /// Inbound shielded note(s) with no own spend in the cluster.
     Received,
-    /// Type 16: shielded pool → another Orchard address (a private send).
+    /// Type 16: shielded pool → another Orchard address (a private send). Also a shield the
+    /// wallet paid to another party's address from outside the pool (types 15, 18 and 21), which
+    /// the wallet sees only through its outgoing viewing key, as a restore's scan does.
     Sent,
     /// Type 17: shielded pool → transparent platform address.
     Unshield,
@@ -179,7 +183,7 @@ pub struct ShieldedActivityEntry {
     /// self-change outputs and zero-value fillers.
     pub amount: u64,
     /// Exact fee in credits when derivable (live entries: `spent − outputs − change`); `None` when
-    /// underivable (restored `ShieldedSpend`).
+    /// underivable (restored `Sent` or `ShieldedSpend`).
     pub fee: Option<u64>,
     /// Counterparty bytes, kind-dependent:
     /// - `Sent`: 43-byte raw Orchard address.
@@ -261,6 +265,11 @@ pub struct ScanDeriveInput {
     /// The wallet's own Orchard addresses (43-byte raw bytes), used to
     /// tell "sent to someone else" from "sent to self / change".
     pub own_addresses: Vec<Vec<u8>>,
+    /// Memos of received notes, by note commitment, for the notes whose
+    /// memo is known (the store keeps none, so a scan passes the ones it
+    /// just decrypted). A [`ShieldedActivityKind::Received`] entry takes the
+    /// memo of its first note, in tree order, that has one.
+    pub received_memos: BTreeMap<[u8; 32], Vec<u8>>,
 }
 
 /// The notes a sync pass found that an earlier completed pass had not:
@@ -304,11 +313,18 @@ pub struct DerivedActivity {
     pub confirmations: Vec<([u8; 32], u64)>,
 }
 
-/// One height-keyed cluster of a subwallet's shielded events.
+/// A batch height, with the note commitment when the cluster is a single receipt. The height is the
+/// batch's proof anchor, so it cannot tie a receipt to anything else in the batch.
+type ClusterKey = (u64, Option<[u8; 32]>);
+
+/// Shielded events that read as one activity entry.
 #[derive(Debug, Clone, Default)]
-struct HeightCluster {
+struct Cluster {
     received: Vec<ShieldedNote>,
     outgoing: Vec<ShieldedOutgoingNote>,
+    /// Nullifiers and total value of the own notes `received` proves spent (see [`note_rho`]).
+    spent_nullifiers: Vec<[u8; 32]>,
+    spent_total: u64,
 }
 
 fn is_own_recipient(recipient: &[u8], own_addresses: &[Vec<u8>]) -> bool {
@@ -324,56 +340,27 @@ fn note_rho(note_data: &[u8]) -> Option<[u8; 32]> {
     Some(rho)
 }
 
-/// The rho linkage of one received note: `(rho, spent value)` when its
-/// rho is the nullifier of another note of ours, which proves the note is
-/// the change of our own spend (a note can't be linked to itself).
-fn own_spend_of_change(
-    note: &ShieldedNote,
-    own_nullifiers: &BTreeMap<[u8; 32], (u64, [u8; 32])>,
-) -> Option<([u8; 32], u64)> {
-    let rho = note_rho(&note.note_data)?;
-    let (spent_value, spent_cmx) = own_nullifiers.get(&rho)?;
-    (*spent_cmx != note.cmx).then_some((rho, *spent_value))
-}
-
-fn is_change_of_own_spend(
-    note: &ShieldedNote,
-    own_nullifiers: &BTreeMap<[u8; 32], (u64, [u8; 32])>,
-) -> bool {
-    own_spend_of_change(note, own_nullifiers).is_some()
-}
-
-/// The row of one payment received after a completed scan.
-fn received_note_entry(note: &ShieldedNote, at_ms: u64) -> ShieldedActivityEntry {
-    ShieldedActivityEntry {
-        id: compute_activity_id(&[note.cmx]),
-        kind: ShieldedActivityKind::Received,
-        direction: ShieldedDirection::In,
-        amount: note.value,
-        fee: None,
-        counterparty: None,
-        memo: None,
-        block_height: None,
-        status: ShieldedActivityStatus::Confirmed,
-        created_at_ms: at_ms,
-        min_note_position: Some(note.position),
-        note_cmxs: vec![note.cmx],
-        spent_nullifiers: Vec::new(),
-    }
-}
-
-fn cluster_events(input: &ScanDeriveInput) -> BTreeMap<u64, HeightCluster> {
-    let mut clusters: BTreeMap<u64, HeightCluster> = BTreeMap::new();
+/// Give each independent receipt its own cluster. The rest of a batch, what we paid out and what came
+/// back to us, forms one: a note is ours if our OVK recovers it or its rho links it to our own spend.
+fn cluster_events(input: &ScanDeriveInput) -> BTreeMap<ClusterKey, Cluster> {
+    let own_nullifiers: BTreeMap<_, _> = input.notes.iter().map(|n| (n.nullifier, n)).collect();
+    let recovered: BTreeSet<_> = input.outgoing.iter().map(|o| o.cmx).collect();
+    let mut clusters: BTreeMap<ClusterKey, Cluster> = BTreeMap::new();
     for note in &input.notes {
-        clusters
-            .entry(note.block_height)
-            .or_default()
-            .received
-            .push(note.clone());
+        let spent = note_rho(&note.note_data)
+            .and_then(|rho| own_nullifiers.get(&rho))
+            .filter(|spent| spent.cmx != note.cmx);
+        let receipt = (spent.is_none() && !recovered.contains(&note.cmx)).then_some(note.cmx);
+        let cluster = clusters.entry((note.block_height, receipt)).or_default();
+        if let Some(spent) = spent {
+            cluster.spent_nullifiers.push(spent.nullifier);
+            cluster.spent_total = cluster.spent_total.saturating_add(spent.value);
+        }
+        cluster.received.push(note.clone());
     }
     for out in &input.outgoing {
         clusters
-            .entry(out.block_height)
+            .entry((out.block_height, None))
             .or_default()
             .outgoing
             .push(out.clone());
@@ -387,9 +374,9 @@ fn cluster_events(input: &ScanDeriveInput) -> BTreeMap<u64, HeightCluster> {
 /// Classification (client-side only — Option B), in priority order:
 /// - cluster has OVK outgoing note(s) to a NON-own address → [`Sent`]
 ///   (counterparty / value / memo from the outgoing notes; own receipts
-///   are the change and excluded from the amount). When the rho linkage
-///   (see [`note_rho`]) identifies the consumed note(s), the exact fee
-///   (spent − sent − change) is recovered too.
+///   are the change and excluded from the amount). The fee stays unknown:
+///   the batch can also hold an unshield, whose value the residual
+///   (spent − sent − change) would count as fee.
 /// - rho-linked cluster with no external recipient → [`ShieldedSpend`]
 ///   with direction `Out` and the exact amount that left the pool
 ///   (spent − change). This is provably our own spend (unshield /
@@ -397,7 +384,8 @@ fn cluster_events(input: &ScanDeriveInput) -> BTreeMap<u64, HeightCluster> {
 ///   client-side).
 /// - own new note(s) with NO OVK pairing at all → [`Received`]. A true
 ///   third-party receive has exactly this shape (we never hold the
-///   sender's OVK), so this arm is reliable.
+///   sender's OVK), so this arm is reliable. Its memo is the first one
+///   [`ScanDeriveInput::received_memos`] holds for its notes.
 /// - self-pay cluster without a rho link → [`ShieldedSpend`] with
 ///   direction `SelfTransfer`: a shield-to-self and an unlinked change
 ///   (the ~50% shuffle miss) are indistinguishable, and labeling either
@@ -423,9 +411,9 @@ fn cluster_events(input: &ScanDeriveInput) -> BTreeMap<u64, HeightCluster> {
 ///
 /// Overlap subsumes the exact-id case AND handles the same-block merge hazard: when one cluster
 /// merges two live ops (cmx sets A and B) its computed id `H(A∪B)` matches neither live id, but the
-/// overlap catches both and forgoes synthesizing a spurious aggregate row. The conservative trade:
-/// a same-block mix of an owned-op and an unrelated receive forgoes the receive's own row (it folds
-/// into the confirmation for the owned op) — acceptable to avoid both clobber and aggregates.
+/// overlap catches both and forgoes synthesizing a spurious aggregate row. An independent receipt is
+/// its own cluster, so an owned op at the same height does not hide it. A receipt that an older
+/// version folded into a stored aggregate row overlaps that row and stays folded.
 ///
 /// Every entry it derives is undated; [`derive_activity_with_sightings`] is the coordinator's
 /// variant that dates what a sync found after a completed scan.
@@ -443,10 +431,8 @@ pub fn derive_activity_from_scan_data(
 /// [`derive_activity_from_scan_data`] that dates a cluster found after a completed scan by
 /// `first_seen`: the sightings of the passes that resumed a completed scan and whose notes have no
 /// derived rows yet, ascending by `from_position` (empty on a first scan, whose history stays
-/// undated). Such a plain receive gets one row per note. In a cluster that overlaps a stored row,
-/// the notes no row owns get their own dated rows, as long as nothing else in the cluster is unowned
-/// (an outgoing note, the change of our own spend) that would make them indistinguishable from
-/// change.
+/// undated). A cluster whose received notes all have a sighting is dated by the sighting of its
+/// earliest note; an independent receipt is already its own cluster (see [`cluster_events`]).
 pub(crate) fn derive_activity_with_sightings(
     input: &ScanDeriveInput,
     existing_cmxs: &std::collections::BTreeMap<[u8; 32], [u8; 32]>,
@@ -456,18 +442,11 @@ pub(crate) fn derive_activity_with_sightings(
     let mut out = DerivedActivity::default();
     // Scan-derived entries carry no height and no timestamp, except a cluster a pass found after a
     // completed scan (`first_seen`): it landed since that scan, so it is dated by when the
-    // pass saw it ("always when seen"), and a plain receive gets one row per note, since the batch
-    // key would otherwise merge every payment that arrived between two passes.
-
-    let own_nullifiers: BTreeMap<[u8; 32], (u64, [u8; 32])> = input
-        .notes
-        .iter()
-        .map(|n| (n.nullifier, (n.value, n.cmx)))
-        .collect();
+    // pass saw it ("always when seen").
 
     let wallet_has_any_spend = input.notes.iter().any(|n| n.is_spent);
 
-    for (height, cluster) in clusters {
+    for ((height, receipt), cluster) in clusters {
         let mut visible_cmxs: Vec<[u8; 32]> = Vec::new();
         for n in &cluster.received {
             visible_cmxs.push(n.cmx);
@@ -501,33 +480,6 @@ pub(crate) fn derive_activity_with_sightings(
             for entry_id in overlapping {
                 out.confirmations.push((entry_id, height));
             }
-            // A cluster seen after a completed scan: its notes no row owns
-            // are payments received in the same batch as the owned
-            // operation, when nothing else of the batch is unowned (no
-            // outgoing note, no change of our own spend). Each gets its
-            // own dated row.
-            if seen_at_ms.is_some() {
-                let unowned_outgoing = cluster
-                    .outgoing
-                    .iter()
-                    .any(|o| !existing_cmxs.contains_key(&o.cmx));
-                let unowned: Vec<&ShieldedNote> = cluster
-                    .received
-                    .iter()
-                    .filter(|n| !existing_cmxs.contains_key(&n.cmx))
-                    .collect();
-                if !unowned_outgoing
-                    && unowned
-                        .iter()
-                        .all(|n| !is_change_of_own_spend(n, &own_nullifiers))
-                {
-                    for n in unowned {
-                        if let Some(at_ms) = seen_at(first_seen, n.position) {
-                            out.new_entries.push(received_note_entry(n, at_ms));
-                        }
-                    }
-                }
-            }
             continue;
         }
 
@@ -536,24 +488,8 @@ pub(crate) fn derive_activity_with_sightings(
             .iter()
             .filter(|note| !is_own_recipient(&note.recipient, &input.own_addresses));
 
-        let mut linked_spent_total: u64 = 0;
-        let mut linked_nullifiers: Vec<[u8; 32]> = Vec::new();
-        for n in &cluster.received {
-            if let Some((rho, spent_value)) = own_spend_of_change(n, &own_nullifiers) {
-                linked_spent_total = linked_spent_total.saturating_add(spent_value);
-                linked_nullifiers.push(rho);
-            }
-        }
         let change_total: u64 = cluster.received.iter().map(|n| n.value).sum();
-
-        // A plain receive seen live: one row per note, each its own payment,
-        // dated by its own sighting.
-        if seen_at_ms.is_some() && cluster.outgoing.is_empty() && linked_nullifiers.is_empty() {
-            for n in &cluster.received {
-                if let Some(at_ms) = seen_at(first_seen, n.position) {
-                    out.new_entries.push(received_note_entry(n, at_ms));
-                }
-            }
+        if receipt.is_some() && change_total == 0 {
             continue;
         }
 
@@ -570,7 +506,7 @@ pub(crate) fn derive_activity_with_sightings(
             created_at_ms,
             min_note_position,
             note_cmxs: visible_cmxs,
-            spent_nullifiers: linked_nullifiers,
+            spent_nullifiers: cluster.spent_nullifiers,
         };
         if let Some(send) = external.next() {
             entry.kind = ShieldedActivityKind::Sent;
@@ -578,18 +514,20 @@ pub(crate) fn derive_activity_with_sightings(
             entry.amount = external.fold(send.value, |total, note| total + note.value);
             entry.counterparty = Some(send.recipient.clone());
             entry.memo = non_zero_memo(&send.memo);
-            if !entry.spent_nullifiers.is_empty() {
-                entry.fee = linked_spent_total
-                    .checked_sub(entry.amount)
-                    .and_then(|remaining| remaining.checked_sub(change_total));
-            }
         } else if !entry.spent_nullifiers.is_empty() {
             entry.kind = ShieldedActivityKind::ShieldedSpend;
             entry.direction = ShieldedDirection::Out;
-            entry.amount = linked_spent_total.saturating_sub(change_total);
+            entry.amount = cluster.spent_total.saturating_sub(change_total);
         } else if wallet_has_any_spend && !cluster.outgoing.is_empty() {
             entry.kind = ShieldedActivityKind::ShieldedSpend;
             entry.direction = ShieldedDirection::SelfTransfer;
+        } else {
+            let mut received: Vec<&ShieldedNote> = cluster.received.iter().collect();
+            received.sort_by_key(|note| note.position);
+            entry.memo = received
+                .into_iter()
+                .find_map(|note| input.received_memos.get(&note.cmx))
+                .cloned();
         }
         out.new_entries.push(entry);
     }
@@ -603,6 +541,25 @@ pub(crate) fn non_zero_memo(memo: &[u8]) -> Option<Vec<u8>> {
     } else {
         Some(memo.to_vec())
     }
+}
+
+/// The text a shielded note memo ([`ShieldedActivityEntry::memo`]) carries, for display: a text
+/// memo's text, or a payment reference that is text once its zero padding is removed.
+///
+/// `None` for no text to show: no memo, an empty text, a memo that is not text (a payment
+/// reference that is a hash, or a kind this version does not read), text with a NUL character in
+/// it (which a host passing C strings could only show cut short), or bytes that are not one
+/// 36-byte memo. A host that shows such a memo shows its bytes, in hexadecimal.
+pub fn shielded_memo_text(memo: &[u8]) -> Option<String> {
+    let memo: &[u8; MEMO_SIZE] = memo.try_into().ok()?;
+    let text = match ShieldedMemo::from_bytes(memo) {
+        ShieldedMemo::Text(text) => text,
+        ShieldedMemo::PaymentRef(reference) => {
+            ShieldedMemo::payment_ref_text(&reference)?.to_owned()
+        }
+        ShieldedMemo::Empty | ShieldedMemo::Other { .. } => return None,
+    };
+    Some(text).filter(|text| !text.is_empty() && !text.contains('\0'))
 }
 
 /// Sort entries for display, in four bands. Mutates in place.

@@ -21,7 +21,7 @@ use rand::{rngs::OsRng, RngCore};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    activity::ShieldedActivityEntry,
+    activity::{ShieldedActivityEntry, ShieldedActivityKind},
     balance::{ShieldedBalanceSource, ShieldedLocalBalanceState},
     keys::AccountViewingKeys,
     NetworkShieldedCoordinator, ShieldedStore, SubwalletId,
@@ -75,7 +75,7 @@ impl RecordingPersistence {
             for (id, index) in changeset.synced_indices {
                 let sub = per_subwallet.entry(id).or_default();
                 sub.has_sync_state = true;
-                sub.last_synced_index = sub.last_synced_index.max(index);
+                sub.last_synced_index = index;
             }
             for (id, entries) in changeset.activity_entries {
                 per_subwallet
@@ -289,7 +289,7 @@ fn cancel_after(cancel: &CancellationToken, after: u64) -> Arc<dyn Fn(u64, u64) 
     })
 }
 
-async fn cancelled_pass(
+pub(super) async fn cancelled_pass(
     coordinator: &NetworkShieldedCoordinator,
     after: u64,
 ) -> crate::manager::shielded_sync::ShieldedSyncPassSummary {
@@ -358,9 +358,15 @@ async fn should_publish_nothing_when_cancelled_and_match_an_uninterrupted_scan_a
         "the uninterrupted scan finds both receipts: {summary:?}"
     );
     let expected = activity(&baseline).await;
-    assert_eq!(expected.len(), 1);
-    assert_eq!(expected[0].amount, FIRST_VALUE + SECOND_VALUE);
-    assert_eq!(expected[0].note_cmxs.len(), 2);
+    assert_eq!(expected.len(), 2);
+    for (note, amount) in [(&first, FIRST_VALUE), (&second, SECOND_VALUE)] {
+        assert!(expected.iter().any(|row| {
+            row.kind == ShieldedActivityKind::Received
+                && row.amount == amount
+                && row.note_cmxs.len() == 1
+                && row.note_cmxs[0].as_slice() == note.cmx.as_slice()
+        }));
+    }
 
     let (sdk, count) = two_chunk_pool(&first, &second).await;
     let (coordinator, host) = coordinator_over(sdk, &keys).await;

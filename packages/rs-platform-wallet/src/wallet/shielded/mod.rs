@@ -28,6 +28,8 @@ pub mod note_selection;
 pub mod operations;
 mod pending_batches;
 pub mod prover;
+#[cfg(test)]
+mod restarted_scan_tests;
 pub mod seed_pool;
 pub mod store;
 pub mod sync;
@@ -39,6 +41,8 @@ pub mod tips;
 pub mod token_pool;
 pub(crate) mod token_pool_identity;
 pub(crate) mod token_pool_identity_spend;
+#[cfg(test)]
+mod token_pool_pass_tests;
 pub mod wallet_drain_recovery;
 pub use tip_payment::{
     parse_shielded_tip_amount, ShieldedIdentityBalance, ShieldedTipAdmission, ShieldedTipRecipient,
@@ -56,9 +60,9 @@ pub(crate) mod viewing_key_bind_tests;
 mod wallet_drain_tests;
 
 pub use activity::{
-    compute_activity_id, derive_activity_from_scan_data, sort_activity_for_display,
-    ScanDeriveInput, ShieldedActivityEntry, ShieldedActivityKind, ShieldedActivityStatus,
-    ShieldedDirection,
+    compute_activity_id, derive_activity_from_scan_data, shielded_memo_text,
+    sort_activity_for_display, ScanDeriveInput, ShieldedActivityEntry, ShieldedActivityKind,
+    ShieldedActivityStatus, ShieldedDirection,
 };
 pub use anchor_cache::{RecordedAnchorCache, RECORDED_ANCHOR_CACHE_TTL};
 pub use balance::{

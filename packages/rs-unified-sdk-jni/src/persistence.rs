@@ -51,19 +51,21 @@ use crate::support::{guard, net_from_ord, read_jcstring, JVM};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::jstring;
 use jni::JNIEnv;
+use platform_wallet_ffi::platform_address_p2pqkh_types::P2pqkhAddressEntryFFI;
 use platform_wallet_ffi::{platform_address_buffer, platform_address_bytes};
 use platform_wallet_ffi::{
-    AccountAddressPoolFFI, AccountChangeSetFFI, AccountSpecFFI, AddressBalanceEntryFFI,
-    AssetLockEntryFFI, ContactIgnoredSenderFFI, ContactProfileRestoreEntryFFI, ContactRequestFFI,
-    ContactRequestRemovalFFI, CoreAddressEntryFFI, DashPayBackfillCoveredContactFFI,
+    AccountAddressPoolFFI, AccountBalanceChangeFFI, AccountChangeSetFFI, AccountSpecFFI,
+    AddressBalanceEntryFFI, AssetLockEntryFFI, ContactIgnoredSenderFFI,
+    ContactProfileRestoreEntryFFI, ContactRequestFFI, ContactRequestRemovalFFI,
+    CoreAddressEntryFFI, CoreHistoryTransactionFFI, DashPayBackfillCoveredContactFFI,
     DpnsNameStateFFI, IdentityEntryFFI, IdentityKeyEntryFFI, IdentityKeyRemovalFFI,
     IdentityKeyRestoreFFI, IdentityRestoreEntryFFI, InvitationEntryFFI, OutPointFFI,
     PaymentRestoreEntryFFI, PersistenceCallbacks, PersistenceCallbacksExtension,
     PlatformAddressFFI, PrivateContactRequestsPositionFFI, PrivateShieldedAddressFFI,
     ProviderSpecialTxRestoreEntryFFI, SpentOutPointFFI, SweepBatchFFI, TokenBalanceRemovalFFI,
-    TokenBalanceUpsertFFI, TransactionRecordFFI, UnresolvedAssetLockTxRecordFFI,
-    UtxoCreditVerdictFFI, UtxoEntryFFI, UtxoRestoreEntryFFI, WalletChangeSetFFI,
-    WalletRestoreEntryFFI,
+    TokenBalanceUpsertFFI, TransactionAccountingFFI, TransactionRecordFFI,
+    UnresolvedAssetLockTxRecordFFI, UtxoCreditVerdictFFI, UtxoEntryFFI, UtxoRestoreEntryFFI,
+    WalletChangeSetFFI, WalletRestoreEntryFFI,
 };
 use std::ffi::{c_void, CStr, CString};
 use std::os::raw::c_char;
@@ -344,6 +346,17 @@ pub(crate) fn build_extension(env: &mut JNIEnv, bridge: &JObject) -> Persistence
             "onPersistAssetLockUpsert",
             ASSET_LOCK_UPSERT_DESCRIPTOR,
         ),
+        p2pqkh_addresses: bridge_overrides(
+            env,
+            bridge,
+            "onPersistP2pqkhAddresses",
+            PERSIST_P2PQKH_ADDRESSES_DESCRIPTOR,
+        ) && bridge_overrides(
+            env,
+            bridge,
+            "onLoadWalletP2pqkhAddresses",
+            LOAD_WALLET_P2PQKH_ADDRESSES_DESCRIPTOR,
+        ),
     })
 }
 
@@ -419,6 +432,10 @@ struct BridgeOverrides {
     /// `onLoadAssetLockIdentityRecipient` and `onPersistAssetLockUpsert`:
     /// the identity an unbound top-up pays is stored on the row as well.
     asset_lock_identity_recipients: bool,
+    /// `onPersistP2pqkhAddresses` and `onLoadWalletP2pqkhAddresses`: an
+    /// inherited no-op store would acknowledge an address it never kept,
+    /// and the wallet could not watch it after a restart.
+    p2pqkh_addresses: bool,
 }
 
 /// The extension slots wired for a bridge with `overrides` (see
@@ -472,6 +489,15 @@ fn extension_for(overrides: BridgeOverrides) -> PersistenceCallbacksExtension {
         on_load_asset_lock_identity_recipient_fn: overrides
             .asset_lock_identity_recipients
             .then_some(tramp_load_asset_lock_identity_recipient),
+        on_persist_p2pqkh_addresses_fn: overrides
+            .p2pqkh_addresses
+            .then_some(tramp_persist_p2pqkh_addresses),
+        on_load_wallet_p2pqkh_addresses_fn: overrides
+            .p2pqkh_addresses
+            .then_some(tramp_load_wallet_p2pqkh_addresses),
+        on_load_wallet_p2pqkh_addresses_free_fn: overrides
+            .p2pqkh_addresses
+            .then_some(tramp_load_wallet_p2pqkh_addresses_free),
         // Wired for every bridge: the base class's no-op body is exactly
         // the behaviour of a host without the slot (verdicts only ever
         // refine what the changeset callback writes), so there is no
@@ -479,6 +505,21 @@ fn extension_for(overrides: BridgeOverrides) -> PersistenceCallbacksExtension {
         on_persist_wallet_changeset_utxo_verdicts_fn: Some(
             tramp_persist_wallet_changeset_utxo_verdicts,
         ),
+        // Wired for every bridge for the same reason: the base class's
+        // no-op body keeps the stored account balances at 0, exactly a host
+        // without the slot, and no capability rests on it.
+        on_persist_wallet_changeset_account_balances_fn: Some(
+            tramp_persist_wallet_changeset_account_balances,
+        ),
+        // Wired for every bridge too: the base class stores no accounting
+        // and answers the history read with "already backfilled", exactly a
+        // host without the slots, and no capability rests on them.
+        on_persist_transaction_accounting_fn: Some(tramp_persist_transaction_accounting),
+        on_load_core_history_for_accounting_fn: Some(tramp_load_core_history_for_accounting),
+        on_load_core_history_for_accounting_free_fn: Some(
+            tramp_load_core_history_for_accounting_free,
+        ),
+        on_persist_core_history_accounted_fn: Some(tramp_persist_core_history_accounted),
         ..Default::default()
     }
 }
@@ -1407,6 +1448,145 @@ unsafe extern "C" fn tramp_persist_private_contact_scan_state(
     })
 }
 
+/// Packed width of one `P2pqkh` platform address row of
+/// `NativePersistenceBridge.onPersistP2pqkhAddresses` and
+/// `onLoadWalletP2pqkhAddresses`, little-endian: `accountIndex (u32) ‖
+/// keyClass (u32) ‖ addressIndex (u32) ‖ keyType (u8) ‖ used (0 or 1) ‖
+/// hasFunds (0 or 1) ‖ nonce (u32) ‖ balance (u64) ‖ asOfHeight (u64) ‖
+/// hash (32)`.
+pub(crate) const P2PQKH_ADDRESS_ENTRY_LEN: usize = 4 + 4 + 4 + 1 + 1 + 1 + 4 + 8 + 8 + 32;
+
+/// Descriptor of `NativePersistenceBridge.onPersistP2pqkhAddresses`:
+/// `(walletId, entries) -> int`.
+const PERSIST_P2PQKH_ADDRESSES_DESCRIPTOR: &str = "([B[B)I";
+
+/// Descriptor of `NativePersistenceBridge.onLoadWalletP2pqkhAddresses`:
+/// `(walletId) -> entries`.
+const LOAD_WALLET_P2PQKH_ADDRESSES_DESCRIPTOR: &str = "([B)[B";
+
+fn pack_p2pqkh_addresses(entries: &[P2pqkhAddressEntryFFI]) -> Vec<u8> {
+    let mut packed = Vec::with_capacity(entries.len() * P2PQKH_ADDRESS_ENTRY_LEN);
+    for entry in entries {
+        packed.extend_from_slice(&entry.account_index.to_le_bytes());
+        packed.extend_from_slice(&entry.key_class.to_le_bytes());
+        packed.extend_from_slice(&entry.address_index.to_le_bytes());
+        packed.push(entry.key_type);
+        packed.push(u8::from(entry.used));
+        packed.push(u8::from(entry.has_funds));
+        packed.extend_from_slice(&entry.nonce.to_le_bytes());
+        packed.extend_from_slice(&entry.balance.to_le_bytes());
+        packed.extend_from_slice(&entry.as_of_height.to_le_bytes());
+        packed.extend_from_slice(&entry.hash);
+    }
+    packed
+}
+
+/// The rows packed in `packed`, or `None` when its length is not a whole
+/// number of rows or a flag byte is neither 0 nor 1.
+fn unpack_p2pqkh_addresses(packed: &[u8]) -> Option<Vec<P2pqkhAddressEntryFFI>> {
+    let (rows, rest) = packed.as_chunks::<P2PQKH_ADDRESS_ENTRY_LEN>();
+    if !rest.is_empty() {
+        return None;
+    }
+    let flag = |byte: u8| match byte {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    };
+    rows.iter()
+        .map(|row| {
+            Some(P2pqkhAddressEntryFFI {
+                account_index: u32::from_le_bytes(row[0..4].try_into().ok()?),
+                key_class: u32::from_le_bytes(row[4..8].try_into().ok()?),
+                address_index: u32::from_le_bytes(row[8..12].try_into().ok()?),
+                key_type: row[12],
+                used: flag(row[13])?,
+                has_funds: flag(row[14])?,
+                nonce: u32::from_le_bytes(row[15..19].try_into().ok()?),
+                balance: u64::from_le_bytes(row[19..27].try_into().ok()?),
+                as_of_height: u64::from_le_bytes(row[27..35].try_into().ok()?),
+                hash: row[35..67].try_into().ok()?,
+            })
+        })
+        .collect()
+}
+
+/// Deliver a round's `P2pqkh` platform addresses (see
+/// `PersistP2pqkhAddressesFn`) as one packed array. A null buffer that
+/// claims entries fails the round rather than storing none.
+unsafe extern "C" fn tramp_persist_p2pqkh_addresses(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    entries: *const P2pqkhAddressEntryFFI,
+    entries_count: usize,
+) -> i32 {
+    with_bridge(context, |env, bridge| {
+        let wid = id32(env, wallet_id)?;
+        let rows = slice_or_fail(entries, entries_count)?;
+        let packed = env.byte_array_from_slice(&pack_p2pqkh_addresses(rows))?;
+        env.call_method(
+            bridge,
+            "onPersistP2pqkhAddresses",
+            PERSIST_P2PQKH_ADDRESSES_DESCRIPTOR,
+            &[(&wid).into(), (&packed).into()],
+        )?
+        .i()
+    })
+}
+
+/// Hand Rust every `P2pqkh` platform address the store holds for a wallet
+/// (see `LoadWalletP2pqkhAddressesFn`). The rows are staged in an owned
+/// buffer and minted as a raw array only once the whole read succeeded; a
+/// failed read, an exception or a malformed array returns `ERR_JNI`, which
+/// fails the load rather than restoring a wallet that does not watch them.
+unsafe extern "C" fn tramp_load_wallet_p2pqkh_addresses(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    out_entries: *mut *const P2pqkhAddressEntryFFI,
+    out_count: *mut usize,
+) -> i32 {
+    *out_entries = ptr::null();
+    *out_count = 0;
+    let loaded = with_bridge_load(context, |env, bridge| {
+        let wid = id32(env, wallet_id)?;
+        let packed: JByteArray = env
+            .call_method(
+                bridge,
+                "onLoadWalletP2pqkhAddresses",
+                LOAD_WALLET_P2PQKH_ADDRESSES_DESCRIPTOR,
+                &[(&wid).into()],
+            )?
+            .l()?
+            .into();
+        env.convert_byte_array(&packed)
+    });
+    let Some(packed) = loaded else {
+        return ERR_JNI;
+    };
+    let Some(rows) = unpack_p2pqkh_addresses(&packed) else {
+        return ERR_JNI;
+    };
+    if !rows.is_empty() {
+        *out_count = rows.len();
+        *out_entries = Box::into_raw(rows.into_boxed_slice()) as *const _;
+    }
+    0
+}
+
+/// Release the array [`tramp_load_wallet_p2pqkh_addresses`] minted.
+unsafe extern "C" fn tramp_load_wallet_p2pqkh_addresses_free(
+    _context: *mut c_void,
+    entries: *const P2pqkhAddressEntryFFI,
+    count: usize,
+) {
+    if !entries.is_null() {
+        drop(Box::from_raw(ptr::slice_from_raw_parts_mut(
+            entries.cast_mut(),
+            count,
+        )));
+    }
+}
+
 /// Descriptor of `NativePersistenceBridge.onWalletChangesetUtxoVerdicts`:
 /// `(walletId, outpoints, verdicts, spentAtHeights, count)`. Outpoints ride
 /// as ONE flat `byte[]` of 36-byte keys (`pack_outpoint_key`, the shape the
@@ -1458,6 +1638,250 @@ unsafe extern "C" fn tramp_persist_wallet_changeset_utxo_verdicts(
                 (&heights_arr).into(),
                 JValue::Int(entries.len() as i32),
             ],
+        )?
+        .i()
+    })
+}
+
+/// Descriptor of `NativePersistenceBridge.onWalletChangesetAccountBalance`:
+/// `(walletId, accountIndex, typeTag, standardTag, registrationIndex,
+/// keyClass, userIdentityId, friendIdentityId, confirmed, unconfirmed,
+/// immature, locked)`. The account tuple is the one
+/// `onWalletChangesetAccountBegin` takes, in the same order, so the handler
+/// finds the row the changeset callback upserts.
+const WALLET_CHANGESET_ACCOUNT_BALANCE_DESCRIPTOR: &str = "([BIBBII[B[BJJJJ)I";
+
+/// Deliver the round's account balances (see
+/// `PersistWalletChangesetAccountBalancesFn`): one bridge call per account,
+/// in the slot's order, stopping at the first non-zero return. Fired by
+/// `store()` inside the begin/end bracket right after the changeset
+/// callback, only on rounds that carry balances. A wallet has a handful of
+/// such accounts, so a call each costs less than a packed array the
+/// handler would have to unpack.
+unsafe extern "C" fn tramp_persist_wallet_changeset_account_balances(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    balances: *const AccountBalanceChangeFFI,
+    balances_count: usize,
+) -> i32 {
+    with_bridge(context, |env, bridge| {
+        let wid = id32(env, wallet_id)?;
+        for row in slice_or_fail(balances, balances_count)? {
+            let code = env.with_local_frame(8, |env| {
+                let user = env.byte_array_from_slice(&row.user_identity_id)?;
+                let friend = env.byte_array_from_slice(&row.friend_identity_id)?;
+                env.call_method(
+                    bridge,
+                    "onWalletChangesetAccountBalance",
+                    WALLET_CHANGESET_ACCOUNT_BALANCE_DESCRIPTOR,
+                    &[
+                        (&wid).into(),
+                        JValue::Int(row.index as i32),
+                        JValue::Byte(row.type_tag as u8 as i8),
+                        JValue::Byte(row.standard_tag as u8 as i8),
+                        JValue::Int(row.registration_index as i32),
+                        JValue::Int(row.key_class as i32),
+                        (&user).into(),
+                        (&friend).into(),
+                        JValue::Long(row.confirmed as i64),
+                        JValue::Long(row.unconfirmed as i64),
+                        JValue::Long(row.immature as i64),
+                        JValue::Long(row.locked as i64),
+                    ],
+                )?
+                .i()
+            })?;
+            if code != 0 {
+                return Ok(code);
+            }
+        }
+        Ok(0)
+    })
+}
+
+/// Descriptor of `NativePersistenceBridge.onPersistTransactionAccounting`:
+/// `(walletId, txids, netAmounts, directions, fees, hasFees, count)`. The
+/// txids ride as ONE flat `byte[]` of 32-byte wire-order ids and every other
+/// column as its own array, all N long: the backfill sends a wallet's whole
+/// unaccounted history in one call.
+const PERSIST_TRANSACTION_ACCOUNTING_DESCRIPTOR: &str = "([B[B[J[I[J[ZI)I";
+
+/// Descriptor of `NativePersistenceBridge.onLoadCoreHistoryForAccounting`:
+/// the stored bodies of a wallet's transactions without its accounting row,
+/// or null once its backfill is recorded as complete.
+const LOAD_CORE_HISTORY_FOR_ACCOUNTING_DESCRIPTOR: &str = "([B)[[B";
+
+/// Descriptor of `NativePersistenceBridge.onPersistCoreHistoryAccounted`.
+const PERSIST_CORE_HISTORY_ACCOUNTED_DESCRIPTOR: &str = "([B)I";
+
+/// One wallet's accounting rows as the parallel columns
+/// `onPersistTransactionAccounting` takes.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct TransactionAccountingColumns {
+    /// 32 wire-order bytes per row.
+    txids: Vec<u8>,
+    net_amounts: Vec<i64>,
+    directions: Vec<i32>,
+    /// `u64` duffs as their bit pattern; meaningful only where `has_fees`.
+    fees: Vec<i64>,
+    has_fees: Vec<u8>,
+}
+
+impl From<&[TransactionAccountingFFI]> for TransactionAccountingColumns {
+    fn from(rows: &[TransactionAccountingFFI]) -> Self {
+        let mut columns = Self::default();
+        for row in rows {
+            columns.txids.extend_from_slice(&row.txid);
+            columns.net_amounts.push(row.net_amount);
+            columns.directions.push(row.direction as i32);
+            columns.fees.push(row.fee as i64);
+            columns.has_fees.push(u8::from(row.has_fee));
+        }
+        columns
+    }
+}
+
+/// Deliver one wallet's own accounting of its transactions (see
+/// `PersistTransactionAccountingFn`): inside a round, after the changeset
+/// callback, or inside the load-time backfill's own round. One bridge call
+/// for the whole set.
+unsafe extern "C" fn tramp_persist_transaction_accounting(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    rows: *const TransactionAccountingFFI,
+    rows_count: usize,
+) -> i32 {
+    with_bridge(context, |env, bridge| {
+        let wid = id32(env, wallet_id)?;
+        let rows = slice_or_fail(rows, rows_count)?;
+        let columns = TransactionAccountingColumns::from(rows);
+        let count = rows.len() as i32;
+        let txids = env.byte_array_from_slice(&columns.txids)?;
+        let net_amounts = env.new_long_array(count)?;
+        env.set_long_array_region(&net_amounts, 0, &columns.net_amounts)?;
+        let directions = env.new_int_array(count)?;
+        env.set_int_array_region(&directions, 0, &columns.directions)?;
+        let fees = env.new_long_array(count)?;
+        env.set_long_array_region(&fees, 0, &columns.fees)?;
+        let has_fees = env.new_boolean_array(count)?;
+        env.set_boolean_array_region(&has_fees, 0, &columns.has_fees)?;
+        env.call_method(
+            bridge,
+            "onPersistTransactionAccounting",
+            PERSIST_TRANSACTION_ACCOUNTING_DESCRIPTOR,
+            &[
+                (&wid).into(),
+                (&txids).into(),
+                (&net_amounts).into(),
+                (&directions).into(),
+                (&fees).into(),
+                (&has_fees).into(),
+                JValue::Int(count),
+            ],
+        )?
+        .i()
+    })
+}
+
+/// Hand Rust the stored bodies its load-time accounting backfill has not
+/// covered yet (see `LoadCoreHistoryForAccountingFn`). A null answer says the
+/// wallet is backfilled. A stored transaction without a body crosses as an
+/// empty one, which Rust counts as undecodable and so retries at the next
+/// load. An exception returns `ERR_JNI`, which fails the backfill, never the
+/// wallet load.
+unsafe extern "C" fn tramp_load_core_history_for_accounting(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    out_backfilled: *mut bool,
+    out_rows: *mut *const CoreHistoryTransactionFFI,
+    out_count: *mut usize,
+) -> i32 {
+    *out_backfilled = false;
+    *out_rows = ptr::null();
+    *out_count = 0;
+    let loaded = with_bridge_load(context, |env, bridge| {
+        let wid = id32(env, wallet_id)?;
+        let answer = env
+            .call_method(
+                bridge,
+                "onLoadCoreHistoryForAccounting",
+                LOAD_CORE_HISTORY_FOR_ACCOUNTING_DESCRIPTOR,
+                &[(&wid).into()],
+            )?
+            .l()?;
+        if answer.is_null() {
+            return Ok(None);
+        }
+        let array: JObjectArray = answer.into();
+        let count = env.get_array_length(&array)?;
+        let mut bodies = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            // A frame per body: a long history must not pile up local refs.
+            bodies.push(
+                env.with_local_frame(4, |env| -> Result<Vec<u8>, jni::errors::Error> {
+                    let body: JByteArray = env.get_object_array_element(&array, i)?.into();
+                    env.convert_byte_array(&body)
+                })?,
+            );
+        }
+        Ok(Some(bodies))
+    });
+    match loaded {
+        None => ERR_JNI,
+        Some(None) => {
+            *out_backfilled = true;
+            0
+        }
+        Some(Some(bodies)) => {
+            (*out_rows, *out_count) = vec_into_raw(core_history_rows(bodies));
+            0
+        }
+    }
+}
+
+/// The rows [`tramp_load_core_history_for_accounting`] lends Rust, one per
+/// body. Each body is a raw buffer from here on, so mint them only once the
+/// whole load succeeded.
+fn core_history_rows(bodies: Vec<Vec<u8>>) -> Vec<CoreHistoryTransactionFFI> {
+    bodies
+        .into_iter()
+        .map(|body| {
+            let (tx_bytes, tx_bytes_len) = vec_into_raw(body);
+            CoreHistoryTransactionFFI {
+                tx_bytes,
+                tx_bytes_len,
+            }
+        })
+        .collect()
+}
+
+/// Release the rows [`tramp_load_core_history_for_accounting`] minted, with
+/// their bodies.
+unsafe extern "C" fn tramp_load_core_history_for_accounting_free(
+    _context: *mut c_void,
+    rows: *const CoreHistoryTransactionFFI,
+    count: usize,
+) {
+    free_boxed_slice(rows, count, |row| {
+        // SAFETY: minted by `core_history_rows` and freed only here.
+        unsafe { free_raw_bytes(row.tx_bytes, row.tx_bytes_len) };
+    });
+}
+
+/// Record that a wallet's accounting backfill covered its whole stored
+/// history (see `PersistCoreHistoryAccountedFn`), in the backfill's round
+/// after its rows.
+unsafe extern "C" fn tramp_persist_core_history_accounted(
+    context: *mut c_void,
+    wallet_id: *const u8,
+) -> i32 {
+    with_bridge(context, |env, bridge| {
+        let wid = id32(env, wallet_id)?;
+        env.call_method(
+            bridge,
+            "onPersistCoreHistoryAccounted",
+            PERSIST_CORE_HISTORY_ACCOUNTED_DESCRIPTOR,
+            &[(&wid).into()],
         )?
         .i()
     })
@@ -5488,9 +5912,6 @@ unsafe fn free_raw_cstring(ptr: *const c_char) {
 
 /// Reconstruct a `Box<[T]>` from a load-callback allocation, run
 /// `per_entry` for each element (to free its nested buffers), then drop it.
-// Only the shielded load-free trampolines call this; without the feature
-// the fn is dead but kept for a single code path.
-#[cfg_attr(not(feature = "shielded"), allow(dead_code))]
 unsafe fn free_boxed_slice<T>(ptr: *const T, count: usize, per_entry: impl Fn(&T)) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if ptr.is_null() || count == 0 {
@@ -5782,6 +6203,27 @@ const BRIDGE_METHOD_TABLE: &[(&str, &str)] = &[
         "onWalletChangesetUtxoVerdicts",
         WALLET_CHANGESET_UTXO_VERDICTS_DESCRIPTOR,
     ),
+    // Fires only on rounds that carry account balances. The same constant
+    // is bound at the `call_method` site in
+    // `tramp_persist_wallet_changeset_account_balances`.
+    (
+        "onWalletChangesetAccountBalance",
+        WALLET_CHANGESET_ACCOUNT_BALANCE_DESCRIPTOR,
+    ),
+    // A drifted accounting descriptor would leave every transaction's own
+    // side of a payment "unavailable" with nothing but a log line.
+    (
+        "onPersistTransactionAccounting",
+        PERSIST_TRANSACTION_ACCOUNTING_DESCRIPTOR,
+    ),
+    (
+        "onLoadCoreHistoryForAccounting",
+        LOAD_CORE_HISTORY_FOR_ACCOUNTING_DESCRIPTOR,
+    ),
+    (
+        "onPersistCoreHistoryAccounted",
+        PERSIST_CORE_HISTORY_ACCOUNTED_DESCRIPTOR,
+    ),
     (
         "onWalletChangesetDashPayBackfill",
         WALLET_CHANGESET_DASHPAY_BACKFILL_DESCRIPTOR,
@@ -5846,6 +6288,16 @@ const BRIDGE_METHOD_TABLE: &[(&str, &str)] = &[
     (
         "onLoadAssetLockIdentityRecipient",
         LOAD_ASSET_LOCK_IDENTITY_RECIPIENT_DESCRIPTOR,
+    ),
+    // Wired the same way; a drifted descriptor would silently drop the
+    // P2PQKH address slots and the capability, and with them every address.
+    (
+        "onPersistP2pqkhAddresses",
+        PERSIST_P2PQKH_ADDRESSES_DESCRIPTOR,
+    ),
+    (
+        "onLoadWalletP2pqkhAddresses",
+        LOAD_WALLET_P2PQKH_ADDRESSES_DESCRIPTOR,
     ),
     ("onPersistInvitationUpsert", "([B[BIJIIZI)I"),
     ("onPersistInvitationRemoval", "([B[B)I"),
@@ -6070,6 +6522,7 @@ mod tests {
                 asset_lock_operation_ids: false,
                 asset_lock_shielded_recipients: false,
                 asset_lock_identity_recipients: false,
+                p2pqkh_addresses: false,
             });
             assert_eq!(
                 extension.on_persist_wallet_dashpay_backfill_fn.is_some(),
@@ -6085,6 +6538,7 @@ mod tests {
             asset_lock_operation_ids: false,
             asset_lock_shielded_recipients: false,
             asset_lock_identity_recipients: false,
+            p2pqkh_addresses: false,
         });
         assert!(sweeps_only.on_persist_wallet_changeset_sweeps_fn.is_some());
         assert!(sweeps_only.on_persist_wallet_dashpay_backfill_fn.is_none());
@@ -6105,6 +6559,7 @@ mod tests {
                 asset_lock_operation_ids: false,
                 asset_lock_shielded_recipients: false,
                 asset_lock_identity_recipients: false,
+                p2pqkh_addresses: false,
             });
             assert_eq!(
                 extension.on_persist_private_contact_scan_state_fn.is_some(),
@@ -6172,6 +6627,7 @@ mod tests {
                 asset_lock_operation_ids: wired,
                 asset_lock_shielded_recipients: false,
                 asset_lock_identity_recipients: false,
+                p2pqkh_addresses: false,
             });
             assert_eq!(
                 extension.on_persist_asset_lock_operation_id_fn.is_some(),
@@ -6221,6 +6677,7 @@ mod tests {
                 asset_lock_operation_ids: false,
                 asset_lock_shielded_recipients: wired,
                 asset_lock_identity_recipients: false,
+                p2pqkh_addresses: false,
             });
             assert_eq!(
                 extension
@@ -6279,6 +6736,7 @@ mod tests {
                 asset_lock_operation_ids: false,
                 asset_lock_shielded_recipients: false,
                 asset_lock_identity_recipients: wired,
+                p2pqkh_addresses: false,
             });
             assert_eq!(
                 extension
@@ -6311,6 +6769,124 @@ mod tests {
             method_descriptor(&names(&["[B", "[B"]), "[B"),
             LOAD_ASSET_LOCK_IDENTITY_RECIPIENT_DESCRIPTOR
         );
+    }
+
+    /// The `P2pqkh` address trio is wired only for a bridge that stores and
+    /// loads them; `FFIPersister` attests `PLATFORM_P2PQKH_ADDRESSES`
+    /// (declared by the host) only with it wired, since an inherited no-op
+    /// store would acknowledge an address it never kept.
+    #[test]
+    fn should_wire_the_p2pqkh_address_slots_only_for_a_bridge_that_stores_and_loads_them() {
+        use platform_wallet_ffi::manager::effective_persistence_capabilities;
+        use platform_wallet_ffi::{
+            PersistenceCapabilitiesFFI, PLATFORM_WALLET_PERSISTENCE_CAPABILITIES_VERSION,
+            PLATFORM_WALLET_PERSISTENCE_CAPABILITY_ATOMIC_CHANGESETS,
+            PLATFORM_WALLET_PERSISTENCE_CAPABILITY_PLATFORM_P2PQKH_ADDRESSES as P2PQKH,
+            PLATFORM_WALLET_PERSISTENCE_CAPABILITY_WALLET_RESTORE,
+        };
+        let declared = PersistenceCapabilitiesFFI {
+            version: PLATFORM_WALLET_PERSISTENCE_CAPABILITIES_VERSION,
+            reserved: 0,
+            bits: PLATFORM_WALLET_PERSISTENCE_CAPABILITY_ATOMIC_CHANGESETS
+                | PLATFORM_WALLET_PERSISTENCE_CAPABILITY_WALLET_RESTORE
+                | P2PQKH,
+        };
+        for wired in [false, true] {
+            let extension = extension_for(BridgeOverrides {
+                sweeps: false,
+                header: false,
+                backfill: false,
+                private_contact_scan_state: false,
+                asset_lock_operation_ids: false,
+                asset_lock_shielded_recipients: false,
+                asset_lock_identity_recipients: false,
+                p2pqkh_addresses: wired,
+            });
+            assert_eq!(extension.on_persist_p2pqkh_addresses_fn.is_some(), wired);
+            assert_eq!(
+                extension.on_load_wallet_p2pqkh_addresses_fn.is_some(),
+                wired
+            );
+            assert_eq!(
+                extension.on_load_wallet_p2pqkh_addresses_free_fn.is_some(),
+                wired
+            );
+
+            let mut vtable = build_vtable(ptr::null_mut());
+            // `release_fn` must not run on the null context.
+            vtable.release_fn = None;
+            let bits =
+                unsafe { effective_persistence_capabilities(vtable, &declared, &extension) }.bits();
+            assert_eq!(bits & P2PQKH != 0, wired);
+        }
+        let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            method_descriptor(&names(&["[B", "[B"]), "int"),
+            PERSIST_P2PQKH_ADDRESSES_DESCRIPTOR
+        );
+        assert_eq!(
+            method_descriptor(&names(&["[B"]), "[B"),
+            LOAD_WALLET_P2PQKH_ADDRESSES_DESCRIPTOR
+        );
+    }
+
+    /// A `P2pqkh` address row survives the packing both ways, flags and
+    /// little-endian figures included.
+    #[test]
+    fn should_round_trip_a_p2pqkh_address_row() {
+        let rows = vec![
+            P2pqkhAddressEntryFFI {
+                account_index: 0x0102_0304,
+                key_class: 7,
+                address_index: 9,
+                key_type: 5,
+                used: true,
+                has_funds: true,
+                nonce: 0xAABB_CCDD,
+                balance: u64::MAX - 1,
+                as_of_height: 42,
+                hash: [0x11; 32],
+            },
+            P2pqkhAddressEntryFFI {
+                account_index: 0,
+                key_class: 0,
+                address_index: 1,
+                key_type: 12,
+                used: false,
+                has_funds: false,
+                nonce: 0,
+                balance: 0,
+                as_of_height: 0,
+                hash: [0x22; 32],
+            },
+        ];
+        let packed = pack_p2pqkh_addresses(&rows);
+        assert_eq!(packed.len(), 2 * P2PQKH_ADDRESS_ENTRY_LEN);
+        assert_eq!(&packed[..4], &0x0102_0304u32.to_le_bytes());
+        assert_eq!(unpack_p2pqkh_addresses(&packed), Some(rows));
+        assert_eq!(unpack_p2pqkh_addresses(&[]), Some(Vec::new()));
+    }
+
+    /// A loaded array that is not a whole number of rows, or whose flag byte
+    /// is neither 0 nor 1, fails the load.
+    #[test]
+    fn should_refuse_a_malformed_p2pqkh_address_array() {
+        let row = P2pqkhAddressEntryFFI {
+            account_index: 0,
+            key_class: 0,
+            address_index: 0,
+            key_type: 5,
+            used: false,
+            has_funds: false,
+            nonce: 0,
+            balance: 0,
+            as_of_height: 0,
+            hash: [0; 32],
+        };
+        let mut packed = pack_p2pqkh_addresses(&[row]);
+        assert!(unpack_p2pqkh_addresses(&packed[..packed.len() - 1]).is_none());
+        packed[13] = 2;
+        assert!(unpack_p2pqkh_addresses(&packed).is_none());
     }
 
     /// A loaded identity recipient is accepted only at 32 bytes; any other
@@ -6458,6 +7034,120 @@ mod tests {
         // + count, (hasWinnerMinedHeight, winnerMinedHeight) — must match
         // `NativePersistenceBridge.onWalletChangesetTransactionsSwept`.
         assert_eq!(WALLET_CHANGESET_SWEEPS_DESCRIPTOR, "([B[BI[B[BIZI)I");
+    }
+
+    #[test]
+    fn account_balance_callback_descriptor_names_the_account_like_account_begin() {
+        // walletId, then the account tuple in `onWalletChangesetAccountBegin`'s
+        // order, then confirmed, unconfirmed, immature, locked. Must match
+        // `NativePersistenceBridge.onWalletChangesetAccountBalance`.
+        assert_eq!(
+            WALLET_CHANGESET_ACCOUNT_BALANCE_DESCRIPTOR,
+            "([BIBBII[B[BJJJJ)I"
+        );
+    }
+
+    /// Must match `NativePersistenceBridge.onPersistTransactionAccounting`,
+    /// `onLoadCoreHistoryForAccounting` and `onPersistCoreHistoryAccounted`.
+    #[test]
+    fn should_name_the_accounting_callbacks_by_their_kotlin_signatures() {
+        let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            method_descriptor(&names(&["[B", "[B", "[J", "[I", "[J", "[Z", "int"]), "int"),
+            PERSIST_TRANSACTION_ACCOUNTING_DESCRIPTOR
+        );
+        assert_eq!(
+            method_descriptor(&names(&["[B"]), "[[B"),
+            LOAD_CORE_HISTORY_FOR_ACCOUNTING_DESCRIPTOR
+        );
+        assert_eq!(
+            method_descriptor(&names(&["[B"]), "int"),
+            PERSIST_CORE_HISTORY_ACCOUNTED_DESCRIPTOR
+        );
+    }
+
+    /// Rust runs the backfill only for a host with all four slots and the
+    /// begin/end pair, so a missing one would silently leave a store's older
+    /// transactions without accounting.
+    #[test]
+    fn should_wire_every_accounting_slot_for_every_bridge() {
+        let extension = extension_for(BridgeOverrides {
+            sweeps: false,
+            header: false,
+            backfill: false,
+            private_contact_scan_state: false,
+            asset_lock_operation_ids: false,
+            asset_lock_shielded_recipients: false,
+            asset_lock_identity_recipients: false,
+            p2pqkh_addresses: false,
+        });
+        assert!(extension.on_persist_transaction_accounting_fn.is_some());
+        assert!(extension.on_load_core_history_for_accounting_fn.is_some());
+        assert!(extension
+            .on_load_core_history_for_accounting_free_fn
+            .is_some());
+        assert!(extension.on_persist_core_history_accounted_fn.is_some());
+        let callbacks = build_vtable(ptr::null_mut());
+        assert!(callbacks.on_changeset_begin_fn.is_some());
+        assert!(callbacks.on_changeset_end_fn.is_some());
+    }
+
+    /// Two wallets' rows for one txid keep their own sign, direction and fee;
+    /// an unknown fee stays distinct from a zero one, and a fee past
+    /// `i64::MAX` keeps its bits.
+    #[test]
+    fn should_pack_accounting_rows_into_parallel_columns() {
+        let rows = [
+            TransactionAccountingFFI {
+                txid: [1; 32],
+                net_amount: -1_022_600,
+                direction: 1,
+                fee: 22_600,
+                has_fee: true,
+            },
+            TransactionAccountingFFI {
+                txid: [2; 32],
+                net_amount: 1_000_000,
+                direction: 0,
+                fee: 0,
+                has_fee: false,
+            },
+            TransactionAccountingFFI {
+                txid: [3; 32],
+                net_amount: i64::MIN,
+                direction: 3,
+                fee: u64::MAX,
+                has_fee: true,
+            },
+        ];
+        assert_eq!(
+            TransactionAccountingColumns::from(&rows[..]),
+            TransactionAccountingColumns {
+                txids: [[1u8; 32], [2; 32], [3; 32]].concat(),
+                net_amounts: vec![-1_022_600, 1_000_000, i64::MIN],
+                directions: vec![1, 0, 3],
+                fees: vec![22_600, 0, -1],
+                has_fees: vec![1, 0, 1],
+            }
+        );
+    }
+
+    /// The history loan crosses one row per body, a stub's empty body
+    /// included, and its free trampoline takes back exactly what was minted.
+    #[test]
+    fn should_lend_and_reclaim_the_history_bodies() {
+        let (rows, count) = vec_into_raw(core_history_rows(vec![vec![1, 2, 3], Vec::new()]));
+        assert_eq!(count, 2);
+        let lent = unsafe { slice_or_empty(rows, count) };
+        assert_eq!(
+            unsafe { slice_or_empty(lent[0].tx_bytes, lent[0].tx_bytes_len) },
+            &[1, 2, 3]
+        );
+        assert!(lent[1].tx_bytes.is_null());
+        assert_eq!(lent[1].tx_bytes_len, 0);
+        unsafe { tramp_load_core_history_for_accounting_free(ptr::null_mut(), rows, count) };
+        // What Rust calls after an answer without rows.
+        unsafe { tramp_load_core_history_for_accounting_free(ptr::null_mut(), ptr::null(), 0) };
     }
 
     #[test]

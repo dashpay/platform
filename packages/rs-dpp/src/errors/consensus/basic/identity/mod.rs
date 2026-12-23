@@ -37,6 +37,7 @@ pub use invalid_instant_asset_lock_proof_signature_error::*;
 pub use invalid_key_purpose_for_contract_bounds_error::*;
 pub use missing_master_public_key_error::*;
 pub use not_implemented_credit_withdrawal_transition_pooling_error::*;
+pub use temporary_identity_public_key_budget_error::*;
 pub use too_many_master_public_key_error::*;
 pub use withdrawal_output_script_not_allowed_when_signing_with_owner_key::*;
 
@@ -80,5 +81,6 @@ mod invalid_instant_asset_lock_proof_signature_error;
 mod invalid_key_purpose_for_contract_bounds_error;
 mod missing_master_public_key_error;
 mod not_implemented_credit_withdrawal_transition_pooling_error;
+mod temporary_identity_public_key_budget_error;
 mod too_many_master_public_key_error;
 mod withdrawal_output_script_not_allowed_when_signing_with_owner_key;

@@ -73,9 +73,15 @@ stable code table, so a `code` referenced by an immutable testRun can't be
 orphaned *or relabeled*; owner-only creation — add a new tier/category/app by
 creating a doc with the next `code`, **no contract update needed**. Canonical codes:
 
-- **app**: `0`=SwiftExampleApp
+- **app**: `0`=SwiftExampleApp, `1`=KotlinExampleApp, `2`=ReactNativeExampleApp-iOS, `3`=ReactNativeExampleApp-Android, `4`=PlatformProtocol, `5`=Dashmate, `6`=DashEvoTool, `7`=JSEvoSDK
+
+Because an `app` document can never change or be deleted, `src/codes.mjs` must
+name exactly what is stored under each code; the parser test pins the codes
+already stored on testnet. The React Native example is two apps because each
+platform gets its own result: both read the one React Native plan, each its own
+status column.
 - **tier**: `0`=Essential, `1`=Common, `2`=Thorough, `3`=Uncommon, `4`=Manual, `5`=Unspecified
-- **category**: `0`=Core, `1`=Identity, `2`=Address, `3`=DPNS, `4`=Voting, `5`=Contract, `6`=Document, `7`=Token, `8`=Shielded, `9`=DashPay, `10`=Group, `11`=System, `12`=MultiWallet
+- **category**: `0`=Core, `1`=Identity, `2`=Address, `3`=DPNS, `4`=Voting, `5`=Contract, `6`=Document, `7`=Token, `8`=Shielded, `9`=DashPay, `10`=System
 
 ### `testCase` — a test definition (mirrors one test-plan row)
 
@@ -239,18 +245,30 @@ Then:
 #    lists the owner as the first admin)
 node src/register.mjs                 # --force to re-register a fresh contract
 
-# 2. Seed testCases from the app's TEST_PLAN.md (idempotent; skips existing)
-node src/seed.mjs                     # all rows of SwiftExampleApp
-node src/seed.mjs --app KotlinExampleApp  # reads packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md
-node src/seed.mjs --ids CORE-01,ID-04 # a subset
-node src/seed.mjs --tier Essential    # filter by tier / --category / --limit
-node src/seed.mjs --update            # push changed rows (replace)
+# 2. Seed testCases from each app's TEST_PLAN.md (idempotent; skips existing)
+node src/seed.mjs                                # all rows of SwiftExampleApp
+node src/seed.mjs --app KotlinExampleApp         # packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md
+node src/seed.mjs --app ReactNativeExampleApp-iOS      # packages/react-native-sdk/example/TEST_PLAN.md, iOS column
+node src/seed.mjs --app ReactNativeExampleApp-Android  # the same plan, Android column
+node src/seed.mjs --app PlatformProtocol         # qa-contract/plans/PLATFORM_PROTOCOL_TEST_PLAN.md
+node src/seed.mjs --app Dashmate                 # packages/dashmate/TEST_PLAN.md
+node src/seed.mjs --app DashEvoTool              # qa-contract/plans/DASH_EVO_TOOL_TEST_PLAN.md
+node src/seed.mjs --app JSEvoSDK                 # packages/js-evo-sdk/TEST_PLAN.md
+node src/seed.mjs --ids CORE-01,ID-04            # a subset
+node src/seed.mjs --tier Essential               # filter by tier / --category / --limit
+node src/seed.mjs --update                       # push changed rows (replace)
+# planCommit is part of each row, so after any commit to a plan a bare
+# --update rewrites every row of that plan (each replace costs credits).
+# Pass the rows that changed: --update --ids ID-21,ID-31
 
 # 3. Let other identities record runs (owner only), then submit a result as
 #    the owner or as any listed admin
 node src/admin.mjs add <identityId> --label "Sam's laptop"
 node src/submit-run.mjs --testId CORE-05 --result pass --buildRef 45fdf33901 \
   --device "iPhone 16 (iOS 18.2)" --evidence "txid:30010050…17f840fc" --notes "2-output send credited both recipients"
+# a test that ran on a devnet or a local network is still recorded on the
+# testnet contract; --ranOn stamps where it ran
+node src/submit-run.mjs --app PlatformProtocol --testId PQ-05 --result pass --buildRef <sha> --ranOn devnet
 
 # 4. Read back / verify indices (read-only; no key needed)
 node src/query.mjs                    # self-check: exercises every index
@@ -268,17 +286,24 @@ node src/query.mjs --type testRun --recordedBy <identityId>
 qa-contract/
 ├── schema/qa-contract.documents.json   # the six document types (the contract schema)
 ├── contract-id.testnet.json            # committed: live contract ID per network
+├── plans/
+│   ├── PLATFORM_PROTOCOL_TEST_PLAN.md   # PlatformProtocol test plan, protocol versions 14 to 16
+│   └── DASH_EVO_TOOL_TEST_PLAN.md       # DashEvoTool v5.2 / PV16 test plan
 ├── src/
 │   ├── sdk.mjs                          # SDK load, connect, signer, identity-key, networkId, config
-│   ├── codes.mjs                        # canonical app/tier/category integer codes
-│   ├── parse-test-plan.mjs              # TEST_PLAN.md §4 catalog parser
+│   ├── codes.mjs                        # canonical app/tier/category integer codes + tags
+│   ├── parse-test-plan.mjs              # TEST_PLAN.md §4 catalog parser (7-col, and 8-col with one status column per platform)
 │   ├── register.mjs                     # register the contract
 │   ├── seed.mjs                         # seed lookups + testCases from the plan (idempotent)
+│   ├── case-document.mjs                # the testCase a plan row is stored as, and the --update replacement
 │   ├── admin.mjs                        # list / add / remove the admins who record runs
 │   ├── submit-run.mjs                   # create one testRun
 │   ├── migrate-runs.mjs                 # copy the previous contract's runs onto a new one
 │   ├── query.mjs                        # read back + verify indices
 │   └── derive-identity-key.mjs          # recover signing key from a wallet mnemonic
+├── test/
+│   ├── parse-test-plan.test.mjs         # automated parser + schema-bounds verification across all apps
+│   └── case-document.test.mjs           # --update clears dropped fields, keeps planCommit, skips unchanged rows
 ├── .env.example
 └── README.md
 ```
@@ -293,8 +318,10 @@ documents are gone. To rebuild:
 #    contractId no longer resolves; --force to force it). Overwrites contract-id.testnet.json.
 node src/register.mjs
 
-# 2. Re-seed every testCase from the current plan
-node src/seed.mjs
+# 2. Re-seed every app's testCases from its current plan (with no --app,
+#    seed.mjs seeds only SwiftExampleApp; the lookups are written either way)
+for app in SwiftExampleApp KotlinExampleApp ReactNativeExampleApp-iOS ReactNativeExampleApp-Android \
+  PlatformProtocol Dashmate DashEvoTool JSEvoSDK; do node src/seed.mjs --app "$app"; done
 
 # 3. List the admins again: the list is gone with the old contract
 node src/admin.mjs add <identityId> --label "..."
@@ -358,9 +385,9 @@ previous contract stays readable; nothing is deleted from it.
 `seed.mjs` first ensures the `app`/`tier`/`category` lookup docs exist (codes from
 [`src/codes.mjs`](src/codes.mjs)), then parses the §4 catalog tables of
 `TEST_PLAN.md` — `ID`, `Action`, `Layer`, `Tier`, `Status` columns plus the
-section's `Domain=` (→ `category`) — and creates one `testCase` per row (126 rows
-at the current plan commit) under app `SwiftExampleApp`, mapping tier/category
-names to their integer codes. Seed another app's plan with `--app <name>` (add the
-app to `src/codes.mjs` first). The `simulator-control` QA runs then post results
+section's `Domain=` (→ `category`) — and creates one `testCase` per row under
+app `SwiftExampleApp`, mapping tier/category names to their integer codes. Seed
+another app's plan with `--app <name>` (add the app to `src/codes.mjs` and its
+plan to `APP_TEST_PLANS` in `src/parse-test-plan.mjs` first). The `simulator-control` QA runs then post results
 with `submit-run.mjs` (`--app` defaults to SwiftExampleApp), so the on-chain
 `testRun` log mirrors what the automated QA agent actually executed.

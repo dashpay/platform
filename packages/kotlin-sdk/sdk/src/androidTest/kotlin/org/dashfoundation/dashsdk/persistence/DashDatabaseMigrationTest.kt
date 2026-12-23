@@ -1106,13 +1106,95 @@ class DashDatabaseMigrationTest {
         db.close()
     }
 
+    /**
+     * v23 -> v24 (post-quantum Platform addresses, dashpay/platform#7236):
+     * the `platform_p2pqkh_addresses` table, created empty. One row per slot
+     * of a wallet, and an address hash at one slot of a wallet only.
+     */
+    @Test
+    fun shouldAddThePostQuantumAddressTableMigrating23To24() {
+        helper.createDatabase(dbName, 23).close()
+
+        val db = helper.runMigrationsAndValidate(dbName, 24, true, DashDatabase.MIGRATION_23_24)
+
+        db.query("SELECT COUNT(*) FROM platform_p2pqkh_addresses").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(0L, c.getLong(0))
+        }
+        val insert = "INSERT INTO platform_p2pqkh_addresses (walletId, accountIndex, keyClass, " +
+            "keyType, addressIndex, addressHash, isUsed, createdAtMillis, lastUpdatedMillis) VALUES "
+        db.execSQL(insert + "(x'01', 0, 0, 5, 0, x'0A', 0, 0, 0)")
+        // The same hash at another slot of the wallet is refused.
+        assertThrows(SQLException::class.java) {
+            db.execSQL(insert + "(x'01', 0, 0, 5, 1, x'0A', 0, 0, 0)")
+        }
+        // Another wallet may hold it.
+        db.execSQL(insert + "(x'02', 0, 0, 5, 1, x'0A', 0, 0, 0)")
+        db.close()
+    }
+
+    /**
+     * v24 -> v25 (per-wallet Core accounting, dashpay/platform#7352): the
+     * `transaction_accounting` table, created empty, and the
+     * `wallets.transactionAccountingBackfilled` marker at 0. The shared row's
+     * values are whichever wallet's were stored last, so they are copied to
+     * no wallet. Rows go with their wallet and with their transaction.
+     */
+    @Test
+    fun shouldAddPerWalletAccountingMigrating24To25() {
+        helper.createDatabase(dbName, 24).apply {
+            for (wallet in listOf("x'01'", "x'02'")) {
+                execSQL(
+                    "INSERT INTO wallets (walletId, walletGroupId, birthHeight, syncedHeight, " +
+                        "lastSynced, isImported, createdAt, lastUpdated) " +
+                        "VALUES ($wallet, x'', 0, 0, 0, 0, 0, 0)",
+                )
+            }
+            for (txid in listOf("x'0A'", "x'0B'")) {
+                execSQL(
+                    "INSERT INTO transactions (txid, transactionData, context, blockHeight, " +
+                        "blockTimestamp, blockPosition, hasBlockPosition, direction, transactionType, " +
+                        "transactionTypeKind, netAmount, fee, label, firstSeen, createdAt, lastUpdated) " +
+                        "VALUES ($txid, x'0102', 2, 7, 0, 0, 0, 1, 'Standard', 0, -110, 10, '', 5, 0, 0)",
+                )
+            }
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 25, true, DashDatabase.MIGRATION_24_25)
+
+        fun count(sql: String): Long = db.query(sql).use { c ->
+            assertTrue(c.moveToFirst())
+            c.getLong(0)
+        }
+        assertEquals(0L, count("SELECT COUNT(*) FROM transaction_accounting"))
+        assertEquals(2L, count("SELECT COUNT(*) FROM wallets WHERE transactionAccountingBackfilled = 0"))
+        assertEquals(2L, count("SELECT COUNT(*) FROM transactions WHERE netAmount = -110 AND fee = 10"))
+
+        db.execSQL("PRAGMA foreign_keys = ON")
+        val insert = "INSERT INTO transaction_accounting (walletId, txid, netAmount, direction, " +
+            "fee, lastUpdated) VALUES "
+        // One transaction, one row per wallet.
+        db.execSQL(insert + "(x'01', x'0A', -110, 1, 10, 0), (x'02', x'0A', 100, 0, NULL, 0)")
+        db.execSQL(insert + "(x'02', x'0B', 3, 0, NULL, 0)")
+        assertThrows(SQLException::class.java) {
+            db.execSQL(insert + "(x'01', x'0A', 5, 0, NULL, 0)")
+        }
+        db.execSQL("DELETE FROM wallets WHERE walletId = x'01'")
+        assertEquals(2L, count("SELECT COUNT(*) FROM transaction_accounting WHERE walletId = x'02'"))
+        assertEquals(2L, count("SELECT COUNT(*) FROM transaction_accounting"))
+        db.execSQL("DELETE FROM transactions WHERE txid = x'0A'")
+        assertEquals(1L, count("SELECT COUNT(*) FROM transaction_accounting"))
+        db.close()
+    }
+
     /** The requested contiguous path from the pre-u64 v4 schema to latest. */
     @Test
     fun migrate4ToLatest() {
         helper.createDatabase(dbName, 4).close()
         helper.runMigrationsAndValidate(
             dbName,
-            23,
+            25,
             true,
             DashDatabase.MIGRATION_4_5,
             DashDatabase.MIGRATION_5_6,
@@ -1133,16 +1215,18 @@ class DashDatabaseMigrationTest {
             DashDatabase.MIGRATION_20_21,
             DashDatabase.MIGRATION_21_22,
             DashDatabase.MIGRATION_22_23,
+            DashDatabase.MIGRATION_23_24,
+            DashDatabase.MIGRATION_24_25,
         ).close()
     }
 
-    /** The full chain from v1 must also land on a valid v23 schema. */
+    /** The full chain from v1 must also land on a valid v25 schema. */
     @Test
     fun migrateAllTheWayFrom1() {
         helper.createDatabase(dbName, 1).close()
         helper.runMigrationsAndValidate(
             dbName,
-            23,
+            25,
             true,
             DashDatabase.MIGRATION_1_2,
             DashDatabase.MIGRATION_2_3,
@@ -1166,6 +1250,8 @@ class DashDatabaseMigrationTest {
             DashDatabase.MIGRATION_20_21,
             DashDatabase.MIGRATION_21_22,
             DashDatabase.MIGRATION_22_23,
+            DashDatabase.MIGRATION_23_24,
+            DashDatabase.MIGRATION_24_25,
         ).close()
     }
 }

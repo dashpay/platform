@@ -46,6 +46,7 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+use crate::narrow::{jint_u16, jint_u8};
 use crate::support::{
     guard, paid_byte_array, paid_jstring, read_jcstring, take_pwffi_error, throw_handback_failure,
     throw_sdk_exception, JCStringError,
@@ -1143,7 +1144,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_tokenUpd
 
 /// List group-action proposals on `(tokenContractId, groupContractPosition)`
 /// filtered by `status` (0 = active/pending, 1 = closed).
-/// `startAtActionId` may be null. `limit == 0` uses the FFI default.
+/// `startAtActionId` may be null. `limit == 0` uses the FFI default. A
+/// `status` outside `0..=255` or a `limit` outside `0..=65535` is refused
+/// (code 1), never truncated.
 /// Returns the JSON array string described in
 /// `platform_wallet_token_pending_group_actions`, or null.
 #[no_mangle]
@@ -1171,15 +1174,21 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_pendingG
         else {
             return ptr::null_mut();
         };
+        let Some(status) = jint_u8(env, status, "status") else {
+            return ptr::null_mut();
+        };
+        let Some(limit) = jint_u16(env, limit, "limit") else {
+            return ptr::null_mut();
+        };
         let mut out_json: *mut c_char = ptr::null_mut();
         let result = unsafe {
             platform_wallet_ffi::platform_wallet_token_pending_group_actions(
                 wallet_handle as Handle,
                 contract.as_ptr(),
                 group_contract_position,
-                status as u8,
+                status,
                 start_at.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
-                limit.max(0) as u16,
+                limit,
                 &mut out_json as *mut *mut c_char,
             )
         };
@@ -1215,13 +1224,16 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_groupAct
         else {
             return ptr::null_mut();
         };
+        let Some(status) = jint_u8(env, status, "status") else {
+            return ptr::null_mut();
+        };
         let mut out_json: *mut c_char = ptr::null_mut();
         let result = unsafe {
             platform_wallet_ffi::platform_wallet_token_group_action_signers(
                 wallet_handle as Handle,
                 contract.as_ptr(),
                 group_contract_position,
-                status as u8,
+                status,
                 action.as_ptr(),
                 &mut out_json as *mut *mut c_char,
             )
@@ -1503,8 +1515,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_sendDash
 }
 
 /// Fetch DashPay profile documents for every managed identity on the
-/// wallet and refresh the local cache. Returns the number of profiles
-/// synced.
+/// wallet and refresh the local cache. Returns how many of the wallet's
+/// identities have a profile on Platform; a failed fetch throws.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_syncDashPayProfiles(
     mut env: JNIEnv,

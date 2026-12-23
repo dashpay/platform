@@ -6,6 +6,7 @@ use crate::version::system_limits::{EmergencySwitchPauseTier, SystemLimits};
 /// from 190,000 credits (190 duffs) to 1,000,000 credits (1000 duffs): the previous floor was
 /// the bare asset-unlock transaction fee and too low a minimum for a Core `TxOut`.
 pub const SYSTEM_LIMITS_V2: SystemLimits = SystemLimits {
+    max_transfer_keys_read_for_withdrawal: None,
     max_document_revisions_erased_per_transition: None,
     max_enum_violation_listed_values: None,
     max_enum_violation_listed_bytes: None,
@@ -30,6 +31,7 @@ pub const SYSTEM_LIMITS_V2: SystemLimits = SystemLimits {
     private_document_store_min_chunk_power: None,
     private_document_store_max_chunk_power: None,
     max_private_document_entries_per_transition: None,
+    max_private_document_targets_per_transition: None,
     max_private_document_buckets: None,
     max_private_document_stores_per_contract: None,
     max_references_per_document: 256,
@@ -143,4 +145,6 @@ pub const SYSTEM_LIMITS_V2: SystemLimits = SystemLimits {
     max_role_delegation_depth: 4,       // read only by validate_permissions 0
     max_role_classification_steps: 2_000_000, // read only by validate_permissions 0
     max_p2pqsh_keys: None,              // read only from protocol version 16
+    max_temporary_classical_key_lifetime_ms: None, // read only from protocol version 16
+    max_temporary_classical_key_budget: None, // read only from protocol version 16
 };

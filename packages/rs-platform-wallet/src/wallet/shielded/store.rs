@@ -747,10 +747,10 @@ pub trait ShieldedStore: Send + Sync + 'static {
 
     /// Generate a Merkle authentication path for `position` as of the checkpoint at `depth` (0 =
     /// current tree state, 1 = the previous checkpoint, and so on). Returns `Ok(None)` only when
-    /// the tree holds the position and no checkpoint at that depth covers it: the requested
-    /// checkpoint depth doesn't exist, or the position was appended after that checkpoint. A later
-    /// checkpoint covers it, so this is the case a sync resolves, and the spend path reports it as
-    /// retryable (`ShieldedMerkleWitnessUnavailable`).
+    /// no checkpoint at that depth covers the position: the requested checkpoint depth doesn't
+    /// exist, the position was appended after that checkpoint, or a restarted scan has not reached
+    /// it yet. A later checkpoint covers it, so this is the case a sync resolves, and the spend
+    /// path reports it as retryable (`ShieldedMerkleWitnessUnavailable`).
     ///
     /// Building a spend against an older-but-recorded checkpoint is how the wallet keeps its anchor
     /// consistent with a root Platform actually recorded: Platform records one anchor per block
@@ -782,6 +782,10 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// Double-append corrupts the shardtree's internal nodes and makes per-position witnesses
     /// resolve against inconsistent roots ("Anchor not found in the recorded anchors tree" at spend
     /// time).
+    ///
+    /// It also bounds where a scan starts: a watermark may be ahead of the tree (restarting
+    /// the scan empties the tree, and a host can still hand back the watermark it stored), and a scan that
+    /// started there would append the commitments it fetched at the wrong positions.
     fn tree_size(&self) -> Result<u64, Self::Error>;
 
     /// Sync watermark for `id`: the count of note positions already scanned, i.e. the next global
@@ -802,8 +806,8 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// Drop ALL in-memory per-subwallet state (decrypted notes, spent marks,
     /// `last_synced_note_index`, nullifier checkpoints, pending reservations) for every subwallet
     /// belonging to `wallet_id`. The shared commitment tree is left untouched — it's a chain-wide
-    /// structure, not per-wallet. Used when a wallet is removed or its shielded binding is cleared
-    /// so a later re-bind resyncs from index 0 rather than resuming behind the stale watermark.
+    /// structure, not per-wallet. Used when a wallet is removed, so a
+    /// later re-bind syncs from index 0 rather than resuming behind the stale watermark.
     fn purge_wallet(&mut self, wallet_id: WalletId) -> Result<(), Self::Error>;
 
     /// Drop the account-scoped state and nullifier-backed redrives for exactly
@@ -811,13 +815,6 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// tree intact. Empty-nullifier identity-debit guards are wallet-wide and
     /// survive until authenticated resolution or an explicit wallet purge.
     fn purge_subwallet(&mut self, id: SubwalletId) -> Result<(), Self::Error>;
-
-    /// Drop ALL in-memory per-subwallet state for every subwallet of every wallet. The shared
-    /// commitment tree is left untouched. Used by `NetworkShieldedCoordinator::clear()`.
-    fn purge_all_subwallets(&mut self) -> Result<(), Self::Error>;
-
-    /// Empty the shared commitment tree back to zero leaves.
-    fn reset_commitment_tree(&mut self) -> Result<(), Self::Error>;
 }
 
 /// In-flight-spend bookkeeping for a single reserved nullifier.
@@ -1654,20 +1651,6 @@ impl ShieldedStore for InMemoryShieldedStore {
                 retained.arm_redrive(redrive);
             }
         }
-        Ok(())
-    }
-
-    fn purge_all_subwallets(&mut self) -> Result<(), Self::Error> {
-        self.subwallets.clear();
-        self.private_contact_payments.clear();
-        Ok(())
-    }
-
-    fn reset_commitment_tree(&mut self) -> Result<(), Self::Error> {
-        self.commitments.clear();
-        self.marked_positions.clear();
-        self.checkpoints.clear();
-        self.anchor = [0u8; 32];
         Ok(())
     }
 }

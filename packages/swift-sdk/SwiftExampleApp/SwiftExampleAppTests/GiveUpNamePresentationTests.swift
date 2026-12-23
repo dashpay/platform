@@ -78,9 +78,13 @@ final class GiveUpNamePresentationTests: XCTestCase {
     func testMainNameMatchesTheNormalizedPickOnly() {
         XCTAssertTrue(GiveUpNameUI.isMainName("Alice", mainDpnsName: "alice"))
         XCTAssertTrue(GiveUpNameUI.isMainName("alice", mainDpnsName: "Alice"))
+        // The SDK's rule: the homograph-safe label, with or without ".dash"
+        XCTAssertTrue(GiveUpNameUI.isMainName("Alice", mainDpnsName: "a11ce.dash"))
         XCTAssertFalse(GiveUpNameUI.isMainName("Alice", mainDpnsName: "bob"))
         XCTAssertFalse(GiveUpNameUI.isMainName("Alice", mainDpnsName: nil))
         XCTAssertFalse(GiveUpNameUI.isMainName("Alice", mainDpnsName: ""))
+        // A string the SDK refuses (a NUL) is not the main name
+        XCTAssertFalse(GiveUpNameUI.isMainName("alice", mainDpnsName: "alice\u{0}bob"))
     }
 
     func testTombstoneWordingStatesItIsPermanent() {

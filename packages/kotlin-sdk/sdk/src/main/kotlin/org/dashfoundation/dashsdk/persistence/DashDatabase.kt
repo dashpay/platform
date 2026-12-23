@@ -18,6 +18,7 @@ import org.dashfoundation.dashsdk.persistence.dao.DpnsNameDao
 import org.dashfoundation.dashsdk.persistence.dao.IdentityDao
 import org.dashfoundation.dashsdk.persistence.dao.InvitationDao
 import org.dashfoundation.dashsdk.persistence.dao.PlatformAddressDao
+import org.dashfoundation.dashsdk.persistence.dao.PlatformP2pqkhAddressDao
 import org.dashfoundation.dashsdk.persistence.dao.PrivateContactScanStateDao
 import org.dashfoundation.dashsdk.persistence.dao.WalletDrainOperationDao
 import org.dashfoundation.dashsdk.persistence.dao.PublicKeyDao
@@ -50,12 +51,14 @@ import org.dashfoundation.dashsdk.persistence.entities.PlatformAddressesSyncStat
 import org.dashfoundation.dashsdk.persistence.entities.PrivateContactRequestsPositionEntity
 import org.dashfoundation.dashsdk.persistence.entities.PrivateShieldedAddressEntity
 import org.dashfoundation.dashsdk.persistence.entities.WalletDrainOperationEntity
+import org.dashfoundation.dashsdk.persistence.entities.PlatformP2pqkhAddressEntity
 import org.dashfoundation.dashsdk.persistence.entities.PropertyEntity
 import org.dashfoundation.dashsdk.persistence.entities.PublicKeyEntity
 import org.dashfoundation.dashsdk.persistence.entities.ShieldedActivityEntity
 import org.dashfoundation.dashsdk.persistence.entities.ShieldedNoteEntity
 import org.dashfoundation.dashsdk.persistence.entities.ShieldedOutgoingNoteEntity
 import org.dashfoundation.dashsdk.persistence.entities.ShieldedSyncStateEntity
+import org.dashfoundation.dashsdk.persistence.entities.TransactionAccountingEntity
 import org.dashfoundation.dashsdk.persistence.entities.ShieldedViewingKeyEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenBalanceEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenEntity
@@ -268,15 +271,33 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletManagerMetadataEnti
  * and an unbound one must be assigned before it can be resumed. A trigger
  * refuses changing a stored recipient, and triggers refuse storing one that
  * is not 32 bytes (see `createIdentityRecipientTrigger`).
+ *
+ * Version 24 (post-quantum Platform addresses, dashpay/platform#7236): adds
+ * the `platform_p2pqkh_addresses` table, the wallets' own P2PQKH Platform
+ * addresses ([PlatformP2pqkhAddressEntity]), which native writes through
+ * `onPersistP2pqkhAddresses` and reads back through
+ * `onLoadWalletP2pqkhAddresses` on a manager built with
+ * `storesP2pqkhAddresses = true`. Created empty.
+ *
+ * Version 25 (per-wallet Core accounting, dashpay/platform#7352): adds the
+ * `transaction_accounting` table, one row per wallet and transaction with
+ * that wallet's own amount, direction and fee ([TransactionAccountingEntity],
+ * Swift `PersistentTransactionAccounting`), and the
+ * `wallets.transactionAccountingBackfilled` marker. The table is created
+ * empty and the marker is 0 for every pre-existing wallet: the values on the
+ * shared `transactions` row are whichever wallet's were stored last, so they
+ * are not copied. Rust computes each wallet's rows at its next load
+ * (`onLoadCoreHistoryForAccounting`); until then they read as unavailable.
  */
 @Database(
-    version = 23,
+    version = 25,
     exportSchema = true,
     entities = [
         WalletEntity::class,
         AccountEntity::class,
         TransactionEntity::class,
         TransactionAccountInvolvementEntity::class,
+        TransactionAccountingEntity::class,
         TxoEntity::class,
         CoreAddressEntity::class,
         AssetLockEntity::class,
@@ -310,6 +331,7 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletManagerMetadataEnti
         PrivateContactRequestsPositionEntity::class,
         PrivateShieldedAddressEntity::class,
         WalletDrainOperationEntity::class,
+        PlatformP2pqkhAddressEntity::class,
     ],
 )
 @TypeConverters(Converters::class)
@@ -335,6 +357,7 @@ abstract class DashDatabase : RoomDatabase() {
     abstract fun storageCountsDao(): StorageCountsDao
     abstract fun privateContactScanStateDao(): PrivateContactScanStateDao
     abstract fun walletDrainOperationDao(): WalletDrainOperationDao
+    abstract fun platformP2pqkhAddressDao(): PlatformP2pqkhAddressDao
 
     companion object {
         const val DATABASE_NAME: String = "dash-sdk.db"
@@ -944,6 +967,59 @@ abstract class DashDatabase : RoomDatabase() {
         }
 
         /**
+         * v23 -> v24: the `platform_p2pqkh_addresses` table, see the
+         * version-24 class doc above. Created empty.
+         */
+        val MIGRATION_23_24: Migration = object : Migration(23, 24) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `platform_p2pqkh_addresses` (" +
+                        "`walletId` BLOB NOT NULL, `accountIndex` INTEGER NOT NULL, " +
+                        "`keyClass` INTEGER NOT NULL, `keyType` INTEGER NOT NULL, " +
+                        "`addressIndex` INTEGER NOT NULL, `addressHash` BLOB NOT NULL, " +
+                        "`balance` INTEGER, `nonce` INTEGER, `asOfHeight` INTEGER, " +
+                        "`isUsed` INTEGER NOT NULL, `createdAtMillis` INTEGER NOT NULL, " +
+                        "`lastUpdatedMillis` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`walletId`, `accountIndex`, `keyClass`, `keyType`, `addressIndex`))",
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                        "`index_platform_p2pqkh_addresses_walletId_addressHash` " +
+                        "ON `platform_p2pqkh_addresses` (`walletId`, `addressHash`)",
+                )
+            }
+        }
+
+        /**
+         * v24 -> v25: the `transaction_accounting` table and the
+         * `wallets.transactionAccountingBackfilled` marker, see the
+         * version-25 class doc above. Empty and 0: Rust fills them.
+         */
+        val MIGRATION_24_25: Migration = object : Migration(24, 25) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `transaction_accounting` (" +
+                        "`walletId` BLOB NOT NULL, `txid` BLOB NOT NULL, " +
+                        "`netAmount` INTEGER NOT NULL, `direction` INTEGER NOT NULL, " +
+                        "`fee` INTEGER, `lastUpdated` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`walletId`, `txid`), " +
+                        "FOREIGN KEY(`walletId`) REFERENCES `wallets`(`walletId`) " +
+                        "ON UPDATE NO ACTION ON DELETE CASCADE , " +
+                        "FOREIGN KEY(`txid`) REFERENCES `transactions`(`txid`) " +
+                        "ON UPDATE NO ACTION ON DELETE CASCADE )",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_transaction_accounting_txid` " +
+                        "ON `transaction_accounting` (`txid`)",
+                )
+                db.execSQL(
+                    "ALTER TABLE `wallets` ADD COLUMN `transactionAccountingBackfilled` " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+            }
+        }
+
+        /**
          * A lock's identity recipient is a 32-byte identity id, permanent
          * once stored, as the SQLite store's
          * `V026__asset_lock_identity_recipient` column check and trigger make
@@ -1022,6 +1098,8 @@ abstract class DashDatabase : RoomDatabase() {
                     MIGRATION_20_21,
                     MIGRATION_21_22,
                     MIGRATION_22_23,
+                    MIGRATION_23_24,
+                    MIGRATION_24_25,
                 )
                 .addCallback(identityRecipientTriggerCallback)
                 .build()

@@ -2,11 +2,11 @@ use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::validation::state_transition::batch::validate_token_pool_anchor_exists;
 use crate::execution::validation::state_transition::authorization::{
-    ExecutionInput, StateTransitionAuthorization,
+    ExecutionInput, SplitAuthorizationOutcome, StateTransitionAuthorization, TransitionForm,
 };
 use crate::execution::validation::state_transition::state_transitions::shielded_common::{
     reconstruct_and_verify_bundle, reconstruct_bundle, verify_bundle, FLAGS_OUTPUTS_ONLY,
-    FLAGS_SPENDS_AND_OUTPUTS,
+    FLAGS_SPENDS_AND_OUTPUTS, ShieldedBundleVerificationFailure,
 };
 use dpp::consensus::state::shielded::invalid_shielded_proof_error::InvalidShieldedProofError;
 use dpp::consensus::basic::identity::{
@@ -29,6 +29,7 @@ use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyI
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::state_transitions::shielded::identity_create_from_shielded_pool_transition::IdentityCreateFromShieldedPoolTransition;
 use dpp::state_transition::identity_top_up_from_shielded_pool_transition::IdentityTopUpFromShieldedPoolTransition;
+use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentEntriesTarget;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 use dpp::state_transition::token_purchase_from_shielded_pool_transition::TokenPurchaseFromShieldedPoolTransition;
 use dpp::state_transition::token_shielded_transfer_with_shielded_fee_transition::TokenShieldedTransferWithShieldedFeeTransition;
@@ -40,7 +41,7 @@ use dpp::state_transition::batch_transition::batched_transition::token_transitio
 };
 use dpp::shielded::{
     compute_platform_sighash, compute_private_document_create_from_shielded_pool_fee,
-    private_document_create_from_shielded_pool_extra_sighash_data, private_document_create_in_bucket_extra_sighash_data, shield_extra_sighash_data, shield_from_identity_extra_sighash_data, TOKEN_PURCHASE_FROM_SHIELDED_POOL_TYPE, TOKEN_SHIELDED_TRANSFER_WITH_SHIELDED_FEE_TYPE, TOKEN_UNSHIELD_WITH_SHIELDED_FEE_TYPE, compute_token_purchase_from_shielded_pool_fee, compute_token_shielded_transfer_with_shielded_fee_fee, compute_token_unshield_with_shielded_fee_fee, document_token_payment_extra_sighash_data, token_burn_from_pool_extra_sighash_data, token_pool_fee_bundle_extra_sighash_data, token_pool_output_only_extra_sighash_data, token_pool_paid_fee_binding_extra_sighash_data_v0, SerializedAction, token_purchase_from_shielded_pool_extra_sighash_data, token_shielded_transfer_extra_sighash_data, token_shielded_transfer_with_shielded_fee_extra_sighash_data, token_unshield_extra_sighash_data, token_unshield_with_shielded_fee_extra_sighash_data,
+    compute_private_document_create_targets_fee, shield_extra_sighash_data, shield_from_identity_extra_sighash_data, TOKEN_PURCHASE_FROM_SHIELDED_POOL_TYPE, TOKEN_SHIELDED_TRANSFER_WITH_SHIELDED_FEE_TYPE, TOKEN_UNSHIELD_WITH_SHIELDED_FEE_TYPE, compute_token_purchase_from_shielded_pool_fee, compute_token_shielded_transfer_with_shielded_fee_fee, compute_token_unshield_with_shielded_fee_fee, document_token_payment_extra_sighash_data, token_burn_from_pool_extra_sighash_data, token_pool_fee_bundle_extra_sighash_data, token_pool_output_only_extra_sighash_data, token_pool_paid_fee_binding_extra_sighash_data_v0, SerializedAction, token_purchase_from_shielded_pool_extra_sighash_data, token_shielded_transfer_extra_sighash_data, token_shielded_transfer_with_shielded_fee_extra_sighash_data, token_unshield_extra_sighash_data, token_unshield_with_shielded_fee_extra_sighash_data,
 };
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
@@ -402,6 +403,14 @@ enum ShieldedMinFeeKind {
         entry_count: usize,
         entry_size: u32,
     },
+    /// `compute_private_document_create_targets_fee`: a private document create of version 1,
+    /// whose one bundle appends to one or several stores. The bundle is priced once and each
+    /// target's entries at that target's first entry's size (basic structure holds a target's
+    /// entries to it, and the transform to its type's `entrySize`). The fee is worked out
+    /// where the transition is read, as the targets are a list and this kind is copied.
+    PrivateDocumentCreateForTargets {
+        flat_fee: Credits,
+    },
 }
 
 impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
@@ -582,22 +591,27 @@ impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
                                     .unwrap_or(0),
                             },
                         ),
-                        PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) => (
-                            v1.value_balance as i64,
-                            v1.actions.len(),
-                            0,
-                            u64::MAX,
-                            true,
-                            ShieldedMinFeeKind::PrivateDocumentCreate {
-                                entry_count: v1.entries.len(),
-                                // Basic structure caps an entry at a u32 size.
-                                entry_size: v1
-                                    .entries
-                                    .first()
-                                    .map(|entry| entry.len().min(u32::MAX as usize) as u32)
-                                    .unwrap_or(0),
-                            },
-                        ),
+                        PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) => {
+                            let sizes: Vec<(usize, u32)> = v1
+                                .targets
+                                .iter()
+                                .map(PrivateDocumentEntriesTarget::fee_input)
+                                .collect();
+                            (
+                                v1.value_balance as i64,
+                                v1.actions.len(),
+                                0,
+                                u64::MAX,
+                                true,
+                                ShieldedMinFeeKind::PrivateDocumentCreateForTargets {
+                                    flat_fee: compute_private_document_create_targets_fee(
+                                        v1.actions.len(),
+                                        &sizes,
+                                        platform_version,
+                                    )?,
+                                },
+                            )
+                        }
                     },
                     // Other transitions don't go through shielded fee validation.
                     _ => return Ok(SimpleConsensusValidationResult::new()),
@@ -695,6 +709,7 @@ impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
                         entry_size,
                         platform_version,
                     )?,
+                    ShieldedMinFeeKind::PrivateDocumentCreateForTargets { flat_fee } => flat_fee,
                 };
 
                 let minimum_shielded_fee =
@@ -1081,19 +1096,34 @@ fn token_pool_id(member: BatchedTransitionRef<'_>) -> Result<[u8; 32], Error> {
 }
 
 /// Use the same public inputs as block state validation. Only spends require a live
-/// anchor. An output-only bundle, including a legacy claim, may use the empty tree.
+/// anchor. An output-only bundle with valid public inputs may use the empty tree.
 pub(crate) fn check_batch_anchors(
     batch: &BatchTransition,
+    form: TransitionForm,
     drive: &Drive,
     drive_operations: &mut Vec<LowLevelDriveOperation>,
     platform_version: &PlatformVersion,
 ) -> Result<SimpleConsensusValidationResult, Error> {
     for member in batch.transitions_iter() {
-        let Some(bundle) =
-            split_batch_bundle(member).filter(|b| b.flags == FLAGS_SPENDS_AND_OUTPUTS)
-        else {
+        // A legacy V0 claim is output-only and takes its amount from state. It has
+        // no signed balance to convert and cannot occur in the split form.
+        if form == TransitionForm::Legacy
+            && matches!(member, BatchedTransitionRef::Token(TokenTransition::ClaimToPool(claim)) if claim.amount().is_none())
+        {
+            continue;
+        }
+        let Some(bundle) = split_batch_bundle(member) else {
+            if member.shielded_actions().is_some() {
+                return Ok(SplitAuthorizationOutcome::InvalidBundle(
+                    ShieldedBundleVerificationFailure::SignatureInvalid,
+                )
+                .validation_result());
+            }
             continue;
         };
+        if bundle.flags != FLAGS_SPENDS_AND_OUTPUTS {
+            continue;
+        }
         let result = validate_token_pool_anchor_exists(
             drive,
             &token_pool_id(member)?,
@@ -1641,13 +1671,7 @@ fn validate_shielded_proof_v1(
                     // every entry.
                     StateTransition::PrivateDocumentCreateFromShieldedPool(st) => match st {
                         PrivateDocumentCreateFromShieldedPoolTransition::V0(v0) => {
-                            let extra_sighash_data =
-                                private_document_create_from_shielded_pool_extra_sighash_data(
-                                    &v0.data_contract_id.to_buffer(),
-                                    &v0.document_type_name,
-                                    &v0.entries,
-                                    platform_version,
-                                )?;
+                            let extra_sighash_data = st.extra_sighash_data(platform_version)?;
                             reconstruct_and_verify_bundle(
                                 &v0.actions,
                                 FLAGS_SPENDS_AND_OUTPUTS,
@@ -1659,14 +1683,9 @@ fn validate_shielded_proof_v1(
                             )
                         },
                         PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) => {
-                            let extra_sighash_data =
-                                private_document_create_in_bucket_extra_sighash_data(
-                                    &v1.data_contract_id.to_buffer(),
-                                    &v1.document_type_name,
-                                    v1.bucket,
-                                    &v1.entries,
-                                    platform_version,
-                                )?;
+                            // Every target, in order: the transition says what its version
+                            // commits to, as the builder that signed it asked it
+                            let extra_sighash_data = st.extra_sighash_data(platform_version)?;
                             reconstruct_and_verify_bundle(
                                 &v1.actions,
                                 FLAGS_SPENDS_AND_OUTPUTS,
@@ -2017,13 +2036,7 @@ pub(in crate::execution::validation::state_transition) fn validate_shielded_proo
                     // leaving the pool, and its sighash binds the target and every entry.
                     StateTransition::PrivateDocumentCreateFromShieldedPool(st) => match st {
                         PrivateDocumentCreateFromShieldedPoolTransition::V0(v0) => {
-                            let extra_sighash_data =
-                                private_document_create_from_shielded_pool_extra_sighash_data(
-                                    &v0.data_contract_id.to_buffer(),
-                                    &v0.document_type_name,
-                                    &v0.entries,
-                                    platform_version,
-                                )?;
+                            let extra_sighash_data = st.extra_sighash_data(platform_version)?;
                             reconstruct_and_verify_bundle(
                                 &v0.actions,
                                 FLAGS_SPENDS_AND_OUTPUTS,
@@ -2035,14 +2048,9 @@ pub(in crate::execution::validation::state_transition) fn validate_shielded_proo
                             )
                         },
                         PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) => {
-                            let extra_sighash_data =
-                                private_document_create_in_bucket_extra_sighash_data(
-                                    &v1.data_contract_id.to_buffer(),
-                                    &v1.document_type_name,
-                                    v1.bucket,
-                                    &v1.entries,
-                                    platform_version,
-                                )?;
+                            // Every target, in order: the transition says what its version
+                            // commits to, as the builder that signed it asked it
+                            let extra_sighash_data = st.extra_sighash_data(platform_version)?;
                             reconstruct_and_verify_bundle(
                                 &v1.actions,
                                 FLAGS_SPENDS_AND_OUTPUTS,

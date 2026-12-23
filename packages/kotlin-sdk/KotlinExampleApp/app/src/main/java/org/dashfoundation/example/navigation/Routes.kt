@@ -53,7 +53,8 @@ import kotlinx.serialization.Serializable
 @Serializable data class WalletTransactions(val walletIdHex: String)
 
 /**
- * One transaction's fields (← `TransactionDetailView.swift`).
+ * One transaction as the wallet [walletIdHex] sees it
+ * (← `TransactionDetailView.swift`).
  *
  * [assetLockAmountDuffs] carries the linked asset-lock burn amount from the
  * list row (← the iOS view's `assetLockAmountDuffs` init parameter) — nav
@@ -61,6 +62,7 @@ import kotlinx.serialization.Serializable
  * "none/unknown".
  */
 @Serializable data class WalletTransactionDetail(
+    val walletIdHex: String,
     val txidHex: String,
     val assetLockAmountDuffs: Long = AMOUNT_ABSENT,
 ) {
@@ -563,6 +565,13 @@ import kotlinx.serialization.Serializable
  * protocol version 15). Reached from the Platform Queries list.
  */
 @Serializable object TransitionStatusCheck
+
+/**
+ * Subscribe to committed state transitions and watch them arrive, with the resume height saved
+ * per filter (← `LiveEventsView.swift`, protocol version 16). Reached from the Platform Queries
+ * list.
+ */
+@Serializable object LiveEvents
 
 /** Query test-runner + environment snapshot (← `DiagnosticsView.swift`). */
 @Serializable object Diagnostics

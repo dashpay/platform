@@ -5872,7 +5872,13 @@ async fn should_wallet_drain_pool_standard_families_without_change() {
     );
     let second = Arc::new(AssetLockOperationContext::new([12; 16]));
     let _second_registration = manager.register_wallet_drain_operation(second.clone());
-    assert!(manager.begin_wallet_drain(&second).await.is_err());
+    let refused = manager.begin_wallet_drain(&second).await.unwrap_err();
+    assert_matches!(
+        refused.dispatched_source(),
+        PlatformWalletError::AssetLockTransaction(message)
+            if message.contains("another wallet drain is pending")
+    );
+    assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
     assert_eq!(
         second.snapshot().state,
         super::AssetLockOperationState::NotSent
@@ -7175,7 +7181,8 @@ async fn should_refuse_small_public_drain_below_protocol_redemption_floor() {
     )
     .expect("shielded lock fee");
     let shielded_floor = drain_lock_floor(Some(1), shielded_lock_fee);
-    let address_floor = minimum_address_funding_asset_lock_duffs(1, manager.core.sdk.version());
+    let address_floor =
+        minimum_address_funding_asset_lock_duffs(1, manager.core.sdk.version()).unwrap();
     let top_up_floor = super::min_top_up_duffs().expect("identity top-up floor");
 
     let shielded_pooled = manager

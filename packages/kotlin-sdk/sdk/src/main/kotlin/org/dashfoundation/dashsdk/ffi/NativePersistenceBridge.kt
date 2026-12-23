@@ -69,8 +69,9 @@ package org.dashfoundation.dashsdk.ffi
  *
  * Known coverage deviation: the deferred contact-crypto queue
  * (`PlatformWalletChangeSet.pending_contact_crypto_added/_cleared`) has
- * no vtable slot, so it is NOT durable on this host — a restart before a
- * signer-backed drain relies on the recurring sweep to re-enqueue.
+ * no vtable slot, so it is NOT durable on this host. After a restart Rust
+ * queues the account builds missing for the restored contacts again when it
+ * loads the wallet; every other entry waits for the recurring sweep.
  */
 abstract class NativePersistenceBridge {
 
@@ -165,6 +166,28 @@ abstract class NativePersistenceBridge {
 
         /** Bytes of an identity id. */
         const val ASSET_LOCK_IDENTITY_RECIPIENT_SIZE: Int = 32
+
+        /**
+         * `PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES` (bit 17,
+         * `0x20000`): the wallets' own post-quantum (P2PQKH) Platform
+         * addresses are stored and restored. Declaring it is what makes a
+         * wallet hold such addresses at all: native then derives them when a
+         * wallet is registered, looks for what they hold in every Platform
+         * address sync and counts it in the wallet's credits. A store
+         * declaring it implements [onPersistP2pqkhAddresses] and
+         * [onLoadWalletP2pqkhAddresses] and declares
+         * `ATOMIC_CHANGESETS` too. The one Kotlin home of this bit.
+         */
+        const val CAPABILITY_PLATFORM_P2PQKH_ADDRESSES: Long = 1L shl 17
+
+        /**
+         * Packed row width of [onPersistP2pqkhAddresses] and
+         * [onLoadWalletP2pqkhAddresses], little-endian: account index (u32),
+         * key class (u32), address index (u32), key type (1), used (1: 0 or
+         * 1), has funds (1: 0 or 1), nonce (u32), balance (u64), as-of height
+         * (u64), hash (32).
+         */
+        const val P2PQKH_ADDRESS_ENTRY_SIZE: Int = 4 + 4 + 4 + 1 + 1 + 1 + 4 + 8 + 8 + 32
 
         /**
          * Packed row widths of [onPersistPrivateContactScanState] and
@@ -598,6 +621,71 @@ abstract class NativePersistenceBridge {
         spentAtHeights: IntArray,
         count: Int,
     ): Int = 0
+
+    /**
+     * This wallet's Core balance in one account, in duffs, for the stored
+     * account row. Rust calls it once per account that holds the wallet's
+     * own coins, inside the begin/end bracket right after the round's
+     * changeset callback, on every round of an event that carries a
+     * balance, whether or not the account's balance moved. Each value is
+     * the account's whole balance, not a delta; the balance is computed by
+     * the rule the live per-account read uses. The account is named by the
+     * tuple [onWalletChangesetAccountBegin] carries. Descriptor
+     * `([BIBBII[B[BJJJJ)I`.
+     *
+     * Purely additive: an implementation that ignores it keeps the stored
+     * account balances at 0, as before the slot existed.
+     */
+    @Suppress("LongParameterList")
+    open fun onWalletChangesetAccountBalance(
+        walletId: ByteArray,
+        accountIndex: Int,
+        typeTag: Byte,
+        standardTag: Byte,
+        registrationIndex: Int,
+        keyClass: Int,
+        userIdentityId: ByteArray,
+        friendIdentityId: ByteArray,
+        confirmed: Long,
+        unconfirmed: Long,
+        immature: Long,
+        locked: Long,
+    ): Int = 0
+
+    /**
+     * `on_persist_transaction_accounting_fn`: [walletId]'s own accounting of
+     * [count] transactions, one stored row per (wallet, txid), replaced by a
+     * later one. [txids] is 32-byte wire-order ids back to back; the other
+     * arrays hold one element per txid: [netAmounts] the wallet's signed net
+     * change in duffs, [directions] 0 incoming, 1 outgoing, 2 internal or 3
+     * CoinJoin, and [fees] the fee in duffs (unsigned), known only where
+     * [hasFees]. Fired inside a round after its changeset callback, so the
+     * transaction rows exist, and inside the load-time backfill's own round.
+     * Rust computed every value: store them as given. Descriptor
+     * `([B[B[J[I[J[ZI)I`.
+     *
+     * Purely additive: an implementation that ignores it has no wallet's own
+     * side of a transaction to show. One that stores the rows also overrides
+     * [onLoadCoreHistoryForAccounting] and [onPersistCoreHistoryAccounted].
+     */
+    @Suppress("LongParameterList")
+    open fun onPersistTransactionAccounting(
+        walletId: ByteArray,
+        txids: ByteArray,
+        netAmounts: LongArray,
+        directions: IntArray,
+        fees: LongArray,
+        hasFees: BooleanArray,
+        count: Int,
+    ): Int = 0
+
+    /**
+     * `on_persist_core_history_accounted_fn`: every stored transaction of
+     * [walletId] now has its accounting. Fired in the backfill's round after
+     * its rows, so both commit or neither does; from then on
+     * [onLoadCoreHistoryForAccounting] answers null. Descriptor `([B)I`.
+     */
+    open fun onPersistCoreHistoryAccounted(walletId: ByteArray): Int = 0
 
     // ── Identities ────────────────────────────────────────────────────
 
@@ -1182,9 +1270,43 @@ abstract class NativePersistenceBridge {
     open fun onLoadPrivateContactScanStateWallets(): ByteArray = ByteArray(0)
 
     /**
+     * `on_persist_p2pqkh_addresses_fn`: a round's post-quantum (P2PQKH)
+     * Platform addresses of [walletId], [P2PQKH_ADDRESS_ENTRY_SIZE]-byte rows
+     * back to back. One stored row per (account, key class, key type, index):
+     * a new row takes the hash, an entry naming another hash for a stored
+     * slot (or a stored hash at another slot) fails the round, the proven
+     * state is replaced only by an entry that carries one, and the used
+     * marker is only ever set. Fired inside the round. Descriptor `([B[B)I`.
+     */
+    open fun onPersistP2pqkhAddresses(walletId: ByteArray, entries: ByteArray): Int = 0
+
+    /**
+     * `on_load_wallet_p2pqkh_addresses_fn`: every P2PQKH Platform address
+     * stored for [walletId], packed as [onPersistP2pqkhAddresses] takes
+     * them, as stored. Descriptor `([B)[B`. Throw on a store that cannot be
+     * read: an empty answer would restore a wallet that does not watch them.
+     */
+    open fun onLoadWalletP2pqkhAddresses(walletId: ByteArray): ByteArray = ByteArray(0)
+
+    /**
+     * `on_load_core_history_for_accounting_fn`: the consensus bytes of every
+     * stored transaction of [walletId] that has no accounting row for it, or
+     * `null` once [onPersistCoreHistoryAccounted] was stored for the wallet
+     * (and when this store keeps no accounting). Rust reads it at each wallet
+     * load, computes the missing rows and writes them back through
+     * [onPersistTransactionAccounting]. A transaction whose body is not
+     * stored yet rides as an empty element, so the next load retries it.
+     * Descriptor `([B)[[B`. Throw on a store that cannot be read: the
+     * backfill then runs again at the next load.
+     */
+    open fun onLoadCoreHistoryForAccounting(walletId: ByteArray): Array<ByteArray>? = null
+
+    /**
      * `on_get_core_tx_record_fn`. Returns the record for `txid` or `null`
-     * if no row exists. Descriptor
-     * `([B[B)Lorg/dashfoundation/dashsdk/ffi/CoreTxRecordData;`.
+     * if no row exists. Throw on a store that cannot be read: the accounting
+     * backfill must not take a failed read for a missing transaction, and
+     * the asset-lock proof flow reads the failure as a miss anyway.
+     * Descriptor `([B[B)Lorg/dashfoundation/dashsdk/ffi/CoreTxRecordData;`.
      */
     open fun onGetCoreTxRecord(walletId: ByteArray, txid: ByteArray): CoreTxRecordData? = null
 }

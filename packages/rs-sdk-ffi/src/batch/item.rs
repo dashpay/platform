@@ -643,22 +643,11 @@ pub fn batch_items_from_json(json: &str) -> Result<Vec<BatchItemRequest>, FFIErr
         .into_iter()
         .enumerate()
         .map(|(index, item)| {
-            let group = match &item {
-                BatchItemJson::TokenMint { group, .. }
-                | BatchItemJson::TokenBurn { group, .. }
-                | BatchItemJson::TokenFreeze { group, .. }
-                | BatchItemJson::TokenUnfreeze { group, .. }
-                | BatchItemJson::TokenDestroyFrozenFunds { group, .. }
-                | BatchItemJson::TokenEmergencyAction { group, .. }
-                | BatchItemJson::TokenSetPrice { group, .. } => group.as_ref(),
-                _ => None,
-            };
-            if group.is_some_and(|group| !group.proposer && group.action_id.is_none()) {
-                return Err(FFIError::InvalidParameter(format!(
-                    "batch item {index}: a group confirmation names the action it signs"
-                )));
-            }
-            item.into_request(index)
+            let request = item.into_request(index)?;
+            request.group_status().map_err(|message| {
+                FFIError::InvalidParameter(format!("batch item {index}: {message}"))
+            })?;
+            Ok(request)
         })
         .collect()
 }

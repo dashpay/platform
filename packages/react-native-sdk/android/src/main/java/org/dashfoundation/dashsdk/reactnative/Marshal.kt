@@ -1,5 +1,7 @@
 package org.dashfoundation.dashsdk.reactnative
 
+import org.dashfoundation.dashsdk.wallet.MnemonicStorage
+
 /**
  * A value from JavaScript that the glue cannot convert to the type the Kotlin
  * SDK takes, or a handle the glue does not hold. It reaches JavaScript as a
@@ -22,6 +24,12 @@ internal object ByteLength {
 
     /** `ShieldedAddress`: a raw Orchard address. */
     const val SHIELDED_ADDRESS = 43
+
+    /** `Txid`: a Core transaction id. */
+    const val TXID = 32
+
+    /** A Core outpoint as the SDKs store it: the txid in wire order, then the vout as 4 little-endian bytes. */
+    const val RAW_OUT_POINT = 36
 }
 
 /**
@@ -61,6 +69,42 @@ internal object Marshal {
             out[index] = ((high shl 4) or low).toByte()
         }
         return out
+    }
+
+    /**
+     * A Core hash the Kotlin SDK holds in wire order (a txid, a block hash)
+     * as the hex block explorers, Dash Core and the DashPay payments list
+     * show: its bytes reversed. Every Core txid and block hash the module
+     * returns is written with this, so they all read in that one order.
+     */
+    fun displayHex(wire: ByteArray): String = hex(wire.reversedArray())
+
+    /** [displayHex] of [wire], or `null` when there is none or it is empty (a row that records no hash). */
+    fun displayHexOrNull(wire: ByteArray?): String? = wire?.takeIf { it.isNotEmpty() }?.let(::displayHex)
+
+    /**
+     * The wire-order bytes the Kotlin SDK takes for the txid [text], given in
+     * display order as [displayHex] writes it: exactly 32 bytes, reversed.
+     */
+    fun txid(text: String, field: String): ByteArray = bytes(text, field, ByteLength.TXID).reversedArray()
+
+    /**
+     * A stored 36-byte outpoint ([ByteLength.RAW_OUT_POINT]) as its txid in
+     * display order and its output index. [field] names the value in the
+     * error a row of another length gets.
+     */
+    fun outPoint(raw: ByteArray, field: String): Pair<String, Long> {
+        if (raw.size != ByteLength.RAW_OUT_POINT) {
+            throw BridgeException("$field must be ${ByteLength.RAW_OUT_POINT} bytes, got ${raw.size}")
+        }
+        val vout = java.nio.ByteBuffer.wrap(raw, ByteLength.TXID, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int
+        return displayHex(raw.copyOfRange(0, ByteLength.TXID)) to Integer.toUnsignedLong(vout)
+    }
+
+    /** A stored 36-byte outpoint as `<display-order txid>:<vout>`, the text the SDKs key asset-lock rows by. */
+    fun outPointHex(raw: ByteArray, field: String): String {
+        val (txid, vout) = outPoint(raw, field)
+        return "$txid:$vout"
     }
 
     /** The value of an ASCII hex digit, or -1. `Character.digit` would also read other scripts' digits. */
@@ -126,6 +170,16 @@ internal object Marshal {
 
     /** [count] of a required top-level number, which React Native passes as a nullable `Double`. */
     fun count(value: Double?, field: String): Int = count(present(value, field), field)
+
+    /**
+     * The contract's `MnemonicStorage`; omitted is `stored`, the Kotlin SDK's
+     * default. A refusal names the field, not the value.
+     */
+    fun mnemonicStorage(name: String?, field: String): MnemonicStorage = when (name) {
+        null, "stored" -> MnemonicStorage.STORED
+        "hostHeld" -> MnemonicStorage.HOST_HELD
+        else -> throw BridgeException("$field must be 'stored' or 'hostHeld'")
+    }
 
     /** The JavaScript number [value] as a `UInt`: a whole number from 0 to 2^32 - 1. */
     fun uint(value: Double, field: String): UInt {

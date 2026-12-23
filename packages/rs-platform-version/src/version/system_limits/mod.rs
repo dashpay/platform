@@ -19,6 +19,10 @@ pub struct EmergencySwitchPauseTier {
 
 #[derive(Clone, Debug, Default)]
 pub struct SystemLimits {
+    /// Most TRANSFER keys a withdrawal without an output script may choose from.
+    /// Generation 1 of `fetch_withdrawal_destination_key` reads one more to detect overflow.
+    /// Earlier versions use a fixed window and leave this unset.
+    pub max_transfer_keys_read_for_withdrawal: Option<u16>,
     /// Maximum retained revisions removed by one erase, read by
     /// `erase_document_for_contract_operations` 0; absent before lifecycle activation.
     pub max_document_revisions_erased_per_transition: Option<u16>,
@@ -146,6 +150,13 @@ pub struct SystemLimits {
     /// in the earlier tables, which refuse the transition before validating it. Read by the
     /// transition's basic structure 0.
     pub max_private_document_entries_per_transition: Option<u16>,
+    /// Most targets one `PrivateDocumentCreateFromShieldedPool` of version 1 may name (protocol
+    /// version 16): 4 from `SYSTEM_LIMITS_V6`, `None` in the earlier tables, where the
+    /// transition appends to one store and names none. A target is a bucket of a private
+    /// document type of a contract, and each costs a node a contract read and a store read
+    /// before the transition is paid for, so the number is kept small: a key exchange and the
+    /// first document under it take two. Read by the transition's basic structure 0.
+    pub max_private_document_targets_per_transition: Option<u16>,
     /// Most buckets a private document type may declare (`private.buckets`, protocol version
     /// 16): 256 from `SYSTEM_LIMITS_V6`, `None` in the earlier tables, where a private type has
     /// one store. A bucket is a store of its own under the type, at the one-byte key of its
@@ -262,11 +273,13 @@ pub struct SystemLimits {
     pub max_role_delegation_depth: u16,
     /// The most steps the contract-wide checks of a contract's roles may take: one per leaf of
     /// a role on every pass over it (reading it, checking it against its source, judging it
-    /// with each type naming it, collecting its scope keys, reading its scope-owner form), and
-    /// one per role and scope key classified (open, closed, or closed relative to a scope) and
-    /// per leaf and subject judged, a remembered answer included. A contract over it is
-    /// refused. The classifier memoises every answer, so no contract the other limits admit
-    /// comes near it; it bounds the work of every validator against a check that would not.
+    /// with each type naming it, classifying it), and, classifying it open, closed, or closed
+    /// relative to a scope, one per role and subject judged, a remembered answer included, one
+    /// per property a leaf reads of its source and per generated property looked at to find
+    /// them, and one per rule of the source each time its rules are read. A contract over it is
+    /// refused. The classifier judges a leaf once, and once more for each scope key every leaf
+    /// open globally reads, so a contract takes a small multiple of its leaves; this bounds the
+    /// work of every validator for one whose leaves, rules and subjects multiply.
     /// Read by `validate_permissions` 0 (protocol version 16); no earlier version reads it.
     pub max_role_classification_steps: u32,
     /// General wire limit in bytes, checked before decoding. Every transition is held to
@@ -814,6 +827,23 @@ pub struct SystemLimits {
     /// `AddressKeySet::new` from protocol version 16; `None` in the earlier tables,
     /// where no such address or witness decodes.
     pub max_p2pqsh_keys: Option<u8>,
+    /// Longest a temporary classical key may last, in milliseconds: the furthest its expiry
+    /// may be from the time of the block that adds the key, or of the block that moves the
+    /// expiry later. A temporary classical key is an ECDSA_SECP256K1 or ECDSA_P384 key that
+    /// may be added only because it has an expiry (`IdentityPublicKeyInCreation::
+    /// is_temporary_classical_key`). The bound is what makes such a key temporary: a quantum
+    /// computer has at most this long to break it from the block that last set its expiry.
+    /// Read by `validate_identity_public_keys_limits` 1 and by the key limits update
+    /// transformation 1, from protocol version 16; `None` in the earlier tables, where any
+    /// expiry after the block time is accepted.
+    pub max_temporary_classical_key_lifetime_ms: Option<u64>,
+    /// Most credits a temporary classical key may be given as its total budget, when it is
+    /// added and when a key limits update raises the budget. Such a key must carry a budget,
+    /// so this bounds what whoever breaks the key can take from its identity. Read by key
+    /// structure validation 2 and by the key limits update transformation 1, from protocol
+    /// version 16; `None` in the earlier tables, where a budget is optional and has no
+    /// maximum.
+    pub max_temporary_classical_key_budget: Option<u64>,
 }
 
 #[cfg(test)]
@@ -911,6 +941,47 @@ mod tests {
                 .max_document_value_depth,
             Some(256)
         );
+    }
+
+    /// The checks that bound a temporary classical key read both limits, and a table that
+    /// selects one of them without the limits would fail every transition it reaches with an
+    /// internal error. They come together: the key structure check that bounds the budget, the
+    /// limits check that bounds the expiry, and the key limits update that keeps both.
+    #[test]
+    fn should_set_the_temporary_classical_key_limits_wherever_their_checks_are_selected() {
+        for platform_version in PLATFORM_VERSIONS {
+            let limits = &platform_version.system_limits;
+            let state_transitions = &platform_version
+                .drive_abci
+                .validation_and_processing
+                .state_transitions;
+            let key_limits_update = &state_transitions.identity_key_limits_update_state_transition;
+            let selected = [
+                platform_version
+                    .dpp
+                    .state_transition_method_versions
+                    .public_key_in_creation_methods
+                    .validate_identity_public_keys_structure
+                    >= 2,
+                state_transitions
+                    .common_validation_methods
+                    .validate_identity_public_keys_limits
+                    >= Some(1),
+                key_limits_update.state >= 1,
+                key_limits_update.transform_into_action >= 1,
+            ];
+            let has_limits = [
+                limits.max_temporary_classical_key_lifetime_ms.is_some(),
+                limits.max_temporary_classical_key_budget.is_some(),
+            ];
+            let bounded = selected[0];
+            assert!(
+                selected.iter().all(|check| *check == bounded)
+                    && has_limits.iter().all(|has_limit| *has_limit == bounded),
+                "protocol version {}: checks selected {selected:?}, limits set {has_limits:?}",
+                platform_version.protocol_version
+            );
+        }
     }
 
     /// An emergency switch's pause tiers fire in the order of the table, each spending the ones

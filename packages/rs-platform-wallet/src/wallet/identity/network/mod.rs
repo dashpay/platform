@@ -12,14 +12,16 @@ pub(crate) const DPNS_USERNAMES_MAX_PAGES: usize = 10;
 
 mod balance;
 mod batch;
+#[cfg(test)]
+mod test_versions;
 #[cfg(feature = "shielded")]
 pub(crate) use batch::is_pool_deposit;
 pub(crate) use batch::{AttachedBatchStore, StoreBatchNonces};
 pub use batch::{
     BatchSubmitOptions, InMemoryPendingBatchStore, PendingBatch, PendingBatchAttempt,
-    PendingBatchState, PendingBatchStore, ReservedNonces, SplitBatchRelay, WalletBatch,
-    WalletBatchError, WalletBatchOutcome, BATCH_SIGNING_PURPOSES, MAX_BATCH_ATTEMPTS,
-    MIN_BATCH_ITEMS,
+    PendingBatchRecoveryError, PendingBatchState, PendingBatchStore, ReservedNonces,
+    SplitBatchRelay, WalletBatch, WalletBatchError, WalletBatchOutcome, BATCH_SIGNING_PURPOSES,
+    MAX_BATCH_ATTEMPTS, MIN_BATCH_ITEMS,
 };
 mod contract;
 pub use contract::{ContractSectionChanges, DataContractUpdatePreview};
@@ -27,6 +29,8 @@ mod contract_fee_claim;
 pub use contract_fee_claim::{
     contract_fee_claim_eligibility, ContractFeeClaimEligibility, ModeratorsPotTeam,
 };
+mod contract_save;
+pub use contract_save::{plan_contract_save, ContractSaveChange, ContractSavePlan, StoredContract};
 mod contract_update_source;
 mod contract_user_moderation;
 pub use contract_update_source::{split_contract_update_source, ContractUpdateSource};
@@ -73,10 +77,12 @@ pub(crate) use register_from_addresses::{
 mod registration;
 pub use crate::wallet::asset_lock::min_top_up_duffs;
 mod state_transition_summary;
+mod temporary_key_bounds;
 mod top_up;
 mod top_up_from_addresses;
 pub(crate) use top_up_from_addresses::{
-    top_up_fee_for_selection, top_up_size_for_inputs, TopUpScope,
+    bind_to_submitted_nonces, proved_top_up, top_up_fee_for_selection, top_up_intent_key,
+    top_up_size_for_inputs, ConfirmedTopUp, TopUpScope,
 };
 mod transfer;
 mod transfer_to_addresses;
@@ -95,6 +101,8 @@ pub(crate) use key_selection::{
 mod withdrawal;
 pub(crate) use withdrawal::{
     check_withdrawal_destination, select_owner_withdrawal_key, select_transfer_withdrawal_key,
+    unconfirmed as unconfirmed_withdrawal, withdrawal_failure, withdrawal_intent_key,
+    SentWithdrawal,
 };
 
 mod contact_claim;
@@ -105,8 +113,9 @@ mod contacts;
 mod dashpay_view;
 mod invitation;
 pub use invitation::{
-    invitation_minimum_duffs, Invitation, InvitationClaimStatus, MAX_INVITATION_DUFFS,
-    MAX_INVITATION_TTL_SECS, MIN_INVITATION_DUFFS,
+    invitation_amount_check, invitation_minimum_duffs, parse_invitation_link_for_claim, Invitation,
+    InvitationAmountCheck, InvitationClaimStatus, MAX_INVITATION_DUFFS, MAX_INVITATION_TTL_SECS,
+    MIN_INVITATION_DUFFS,
 };
 // Private key exchanges: found in the key exchange contract's buckets, kept, and opened in
 // the signer.
@@ -160,6 +169,7 @@ pub use private_document_create::{
     PRIVATE_DOCUMENT_CREATE_FEE_PREVIEW_ACTIONS,
 };
 mod profile;
+pub use profile::fetch_dashpay_profile;
 mod public_keys;
 pub use public_keys::{fetch_identity_public_keys, FetchedIdentityPublicKeys};
 mod sdk_writer;
@@ -201,6 +211,7 @@ pub use state_transition_summary::{
     BatchedTransitionSummary, BatchedTransitionTarget, DataContractSummary, StateTransitionSummary,
     StateTransitionSummaryKind,
 };
+pub use temporary_key_bounds::TemporaryClassicalKeyBounds;
 
 pub(crate) fn dashpay_contract(
 ) -> Result<std::sync::Arc<dpp::prelude::DataContract>, crate::error::PlatformWalletError> {

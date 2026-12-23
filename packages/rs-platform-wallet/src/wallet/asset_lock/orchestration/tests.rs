@@ -1,6 +1,9 @@
 use super::*;
+use crate::error::payment_delivery_tests::table;
 use crate::test_support::prelude::*;
 use dashcore::Txid;
+use std::collections::HashSet;
+use std::mem::discriminant;
 
 #[test]
 fn should_read_a_resume_refusal_through_the_payment_class_wrappers() {
@@ -18,6 +21,33 @@ fn should_read_a_resume_refusal_through_the_payment_class_wrappers() {
         }
     ));
     assert!(!refuses_resume(&PlatformWalletError::WalletLocked));
+}
+
+/// Pins the resume refusal of every variant: the nine listed refuse, every other one does not.
+/// The answer is that of the error a payment-class wrapper carries.
+#[test]
+fn should_refuse_a_resume_for_exactly_the_listed_variants() {
+    use PlatformWalletError as E;
+    let mut refusing = HashSet::new();
+    for (error, _) in table() {
+        let expected = matches!(
+            error.dispatched_source(),
+            E::AssetLockNotTracked(_)
+                | E::AssetLockAlreadyConsumed(_)
+                | E::AssetLockFundingMismatch { .. }
+                | E::AssetLockRegistrationSlotMismatch { .. }
+                | E::AssetLockInputConflict { .. }
+                | E::AssetLockTooManyInputs { .. }
+                | E::AssetLockRecipientUnknown(_)
+                | E::AssetLockConsumptionUnknown(_)
+                | E::AssetLockAbandonedBeforeSend { .. }
+        );
+        assert_eq!(refuses_resume(&error), expected, "{error:?}");
+        if expected {
+            refusing.insert(discriminant(&error));
+        }
+    }
+    assert_eq!(refusing.len(), 9);
 }
 
 /// A new identity's keys refused by the check made again before submitting (the classical
@@ -41,6 +71,28 @@ fn should_hold_the_lock_of_a_funded_create_whose_keys_the_wallet_refuses() {
     assert!(matches!(
         held.dispatched_source(),
         PlatformWalletError::NewIdentityClassicalDashPayKeys { .. }
+    ));
+}
+
+/// A new identity's keys Platform's rules refuse, found by the check made again before
+/// submitting (a wait for the lock's proof that crossed a protocol upgrade) after the lock was
+/// funded: the lock still funds a registration with other keys, so the refusal names it as
+/// held and keeps its own error.
+#[test]
+fn should_hold_the_lock_of_a_funded_create_whose_keys_the_network_refuses() {
+    let out_point = OutPoint::new(Txid::from_byte_array([6; 32]), 0);
+    let refused =
+        PlatformWalletError::NewIdentityKeysRefused("key 0 is refused".into()).before_dispatch();
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+
+    let held = hold_resumable_lock(refused, Some(out_point));
+    assert_eq!(
+        held.payment_delivery(),
+        PaymentDelivery::LockHeld(out_point)
+    );
+    assert!(matches!(
+        held.dispatched_source(),
+        PlatformWalletError::NewIdentityKeysRefused(_)
     ));
 }
 
@@ -358,13 +410,21 @@ fn existing_lock_role_validation_binds_identity_funding() {
         7,
     )
     .is_ok());
-    for error in [
+    // A registration lock resumed for another slot is refused as such.
+    assert_matches!(
         validate(
             AssetLockFundingType::IdentityRegistration,
             7,
             AssetLockFundingType::IdentityRegistration,
             8,
         ),
+        Err(PlatformWalletError::AssetLockRegistrationSlotMismatch {
+            recorded_identity_index: 8,
+            requested_identity_index: 7,
+            ..
+        })
+    );
+    for error in [
         validate(
             AssetLockFundingType::IdentityRegistration,
             7,

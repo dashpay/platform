@@ -17,13 +17,20 @@ internal data class OpenOptions(
     val contextProvider: Sdk.ContextProviderKind?,
     /** `null`: the SDK's own default, `WalletStorage(context)`. */
     val keySecurityPolicy: KeySecurityPolicy?,
+    /** `null`: the Kotlin SDK's own default, which stores no post-quantum address. */
+    val storesPostQuantumAddresses: Boolean? = null,
 ) {
     companion object {
         /**
          * Reads the strings of `NativeOpenManagerOptions`; `iosStorePath` is
          * iOS only and not passed. A refusal names the field, not the value.
          */
-        fun of(network: String, contextProvider: String?, androidKeySecurityPolicy: String?): OpenOptions =
+        fun of(
+            network: String,
+            contextProvider: String?,
+            androidKeySecurityPolicy: String?,
+            storesPostQuantumAddresses: Boolean? = null,
+        ): OpenOptions =
             OpenOptions(
                 network = network(network, "options.network"),
                 contextProvider = when (contextProvider) {
@@ -40,6 +47,7 @@ internal data class OpenOptions(
                         "options.androidKeySecurityPolicy must be 'authGated' or 'deviceBound'",
                     )
                 },
+                storesPostQuantumAddresses = storesPostQuantumAddresses,
             )
 
         /** The contract's `Network`: the networks this version supports. */
@@ -239,7 +247,12 @@ internal class ManagerRegistry<S, M>(
         }
     }
 
-    /** The process's storage, built on first use; refuses a request of another policy. Under [lock]. */
+    /**
+     * The process's storage, built on first use; refuses a request of another
+     * policy. Under [lock]. The check lasts as long as the process: after a
+     * restart the first open may name another policy, and identity keys
+     * stored under the earlier one can then no longer be decrypted.
+     */
     private fun storageFor(request: KeySecurityPolicy?): S {
         val requested = request ?: backend.defaultPolicy()
         val held = storage
@@ -248,7 +261,7 @@ internal class ManagerRegistry<S, M>(
                 throw BridgeException(
                     "androidKeySecurityPolicy '${OpenOptions.policyName(requested)}' differs from " +
                         "'${OpenOptions.policyName(held.policy)}', the policy of this process's wallet " +
-                        "storage: the policy is fixed per install",
+                        "storage: the policy is fixed per process",
                 )
             }
             return held.storage

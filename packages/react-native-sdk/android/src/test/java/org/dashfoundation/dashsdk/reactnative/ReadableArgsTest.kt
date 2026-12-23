@@ -68,6 +68,24 @@ class ReadableArgsTest {
         assertEquals(secret, args("mnemonic", secret).string("mnemonic"))
     }
 
+    /** `openManager`'s `storesPostQuantumAddresses`, an optional boolean. */
+    @Test
+    fun shouldReadAnOptionalBooleanAndRefuseAnyOtherType() {
+        val key = "storesPostQuantumAddresses"
+        val rows = listOf(
+            Row("a string", secret, { it.optBoolean(key) }, "args.$key must be a boolean"),
+            Row("a number", 1.0, { it.optBoolean(key) }, "args.$key must be a boolean"),
+            Row("an object", JavaOnlyMap.of("value", true), { it.optBoolean(key) }, "args.$key must be a boolean"),
+        )
+        for (row in rows) {
+            assertRefused(row.title, row.expected) { row.read(args(key, row.field)) }
+        }
+        assertNull(args().optBoolean(key))
+        assertNull(args(key, null).optBoolean(key))
+        assertEquals(true, args(key, true).optBoolean(key))
+        assertEquals(false, args(key, false).optBoolean(key))
+    }
+
     @Test
     fun shouldRefuseBadHexAndDecimalsByName() {
         val rows = listOf(
@@ -92,6 +110,18 @@ class ReadableArgsTest {
             args("contactIdentityId", "bb".repeat(8)).optHex("contactIdentityId", ByteLength.IDENTITY_ID)
         }
         assertArrayEquals(ByteArray(0), args("autoAcceptProof", "").optBytes("autoAcceptProof"))
+    }
+
+    /** A txid argument is given in display order and reaches the SDK in wire order. */
+    @Test
+    fun shouldReadADisplayOrderTxidAsWireBytes() {
+        val display = (31 downTo 0).joinToString("") { "%02x".format(it) }
+        assertArrayEquals(ByteArray(32) { it.toByte() }, args("outPointTxid", display).txid("outPointTxid"))
+        assertArrayEquals(ByteArray(32) { it.toByte() }, args("outPointTxid", display.uppercase()).txid("outPointTxid"))
+        assertRefused("short", "args.outPointTxid must be 32 bytes, got 31") {
+            args("outPointTxid", "aa".repeat(31)).txid("outPointTxid")
+        }
+        assertRefused("missing", "args.outPointTxid is missing") { args().txid("outPointTxid") }
     }
 
     /** Nested objects (`source`, `expectedRecipient`) are read the same way, and named by their path. */

@@ -239,10 +239,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ) -> Option<u64> {
         self.status_needing_a_send(out_point).await?;
         let amount = {
-            let wm = self.core.wallet_manager.read().await;
-            self.core
-                .registered_info(&wm)
-                .and_then(|info| info.tracked_asset_locks.get(out_point))
+            let info = self.core.read_info().await.ok()?;
+            info.tracked_asset_locks
+                .get(out_point)
                 .map(|lock| lock.amount)
         }?;
         if self
@@ -366,6 +365,18 @@ where
     })
 }
 
+/// Check deprecation independently of activation. A caller that can name the
+/// inactive address type can then report it instead of the whole transition.
+pub(crate) fn refuse_deprecated_addresses(
+    credited: &[&PlatformAddress],
+    platform_version: &PlatformVersion,
+) -> WalletResult<()> {
+    refuse_unless_valid(validate_credited_address_types(
+        credited.iter().copied(),
+        platform_version,
+    ))
+}
+
 pub(crate) async fn refuse_uncreditable_addresses<Fut>(
     credited: &[&PlatformAddress],
     transition_type: StateTransitionType,
@@ -376,10 +387,7 @@ pub(crate) async fn refuse_uncreditable_addresses<Fut>(
 where
     Fut: Future<Output = Result<u32, dash_sdk::Error>>,
 {
-    refuse_unless_valid(validate_credited_address_types(
-        credited.iter().copied(),
-        sdk_version,
-    ))?;
+    refuse_deprecated_addresses(credited, sdk_version)?;
     if !sends_core_lock || !validity_depends_on_network_version(credited) {
         return Ok(());
     }
@@ -462,182 +470,9 @@ pub fn handoff_failure_source() -> PlatformWalletError {
     )
 }
 
+/// Whether `error` says that no resume pays its lock, read through the payment-class wrapper.
 fn refuses_resume(error: &PlatformWalletError) -> bool {
-    use PlatformWalletError as E;
-    match error.dispatched_source() {
-        E::AssetLockNotTracked(..)
-        | E::AssetLockAlreadyConsumed(..)
-        | E::AssetLockFundingMismatch { .. }
-        | E::AssetLockInputConflict { .. }
-        | E::AssetLockTooManyInputs { .. }
-        // No resume pays a lock that records no recipient until one is
-        // assigned, nor one Platform may already have used, nor a row the
-        // build removed before sending.
-        | E::AssetLockRecipientUnknown(..)
-        | E::AssetLockConsumptionUnknown(..)
-        | E::AssetLockAbandonedBeforeSend { .. } => true,
-        E::DocumentEraseBusy
-        | E::WalletCreation(..)
-        | E::PersisterLoad(..)
-        | E::PersisterStore(..)
-        | E::PersisterFlush(..)
-        | E::PersisterRestore(..)
-        | E::WalletNotFound(..)
-        | E::AccountNotFound(..)
-        | E::WalletRemovedBeforeSend(..)
-        | E::WalletRemovedBeforeKeysStored(..)
-        | E::P2pqkhAddressStorageUnsupported
-        | E::PendingOperationStore(..)
-        | E::IdentityKeysNeedNewerSdkVersion { .. }
-        | E::NewIdentityClassicalDashPayKeys { .. }
-        | E::IdentityFundingBelowMinimum { .. }
-        | E::PreparedPaymentAddressTaken(..)
-        | E::WalletAlreadyExists(..)
-        | E::IdentityAlreadyExists(..)
-        | E::IdentityNotFound(..)
-        | E::NoUsableSigningKey { .. }
-        | E::IdentityBalanceUnavailable(..)
-        | E::NoPrimaryIdentity
-        | E::InvalidIdentityData(..)
-        | E::InvitationNetworkMismatch { .. }
-        | E::InvitationClaimedByThisWallet { .. }
-        | E::InvitationAlreadyClaimed { .. }
-        | E::InvitationKeysAlreadyRegistered { .. }
-        | E::InvitationNotReady(..)
-        | E::Persistence(..)
-        | E::ContactRequestNotFound(..)
-        | E::IdentityIndexNotSet(..)
-        | E::IdentityDiscoveryIncomplete { .. }
-        | E::DashpayReceivingAccountAlreadyExists { .. }
-        | E::DashpayExternalAccountAlreadyExists { .. }
-        | E::DashpayAccountBuild { .. }
-        | E::AssetLockTransaction(..)
-        | E::TransactionBroadcast(..)
-        | E::TransactionBroadcastUnconfirmed(..)
-        | E::StaleReservation
-        | E::TransactionBuild(..)
-        | E::InputMidBroadcast { .. }
-        | E::MessageSigningAddressInvalid { .. }
-        | E::MessageSigningMessageInvalid { .. }
-        | E::MessageSigningKeyUnavailable { .. }
-        | E::MessageSigningFailed { .. }
-        | E::CoreInsufficientFunds { .. }
-        | E::CorePooledInsufficientFunds { .. }
-        | E::CoreFundsAwaitingFinality { .. }
-        | E::NoSpendableInputs { .. }
-        | E::AssetLockProofWait(..)
-        | E::AssetLockInputContested { .. }
-        | E::AssetLockInsufficientFunds { .. }
-        | E::AssetLockFeeAboveCeiling { .. }
-        | E::AssetLockFundsAwaitingFinality { .. }
-        | E::AssetLockRecipientMismatch { .. }
-        | E::AssetLockIdentityRecipientMismatch { .. }
-        | E::AssetLockIdentityNotLoaded { .. }
-        | E::PaymentAlreadyDispatched { .. }
-        | E::RefusedBeforeDispatch { .. }
-        | E::Sdk(..)
-        | E::IdentityLookupFailed { .. }
-        | E::PrivateContactRequestNeedsPrivateReply(..)
-        | E::PrivateContactRequestPending(..)
-        | E::PublicContactRequestUnconfirmed(..)
-        | E::PrivateContactStoreNotRead(..)
-        | E::PrivateContactPaymentsNotRestored
-        | E::PrivateContactRecoveryUnsupported
-        | E::DpnsNameNotFound { .. }
-        | E::DecisionProposalNotFound { .. }
-        | E::ContractNotFound { .. }
-        | E::DocumentNotFound { .. }
-        | E::DocumentNotForSale { .. }
-        | E::DocumentPriceChanged { .. }
-        | E::InsufficientIdentityCredits { .. }
-        | E::ContestedNameNotTradable { .. }
-        | E::AddressNonceMismatch { .. }
-        | E::AddressSync(..)
-        | E::AddressOperation(..)
-        | E::BalanceHistoryInconsistentHeights { .. }
-        | E::InvalidParameter(..)
-        | E::MasternodeListUnavailable
-        | E::OnlyOutputAddressesFunded { .. }
-        | E::OnlyDustInputs { .. }
-        | E::ChangeBelowMinimumOutput { .. }
-        | E::InputSumOverflow
-        | E::AddressNotFound(..)
-        | E::KeyDerivation(..)
-        | E::IdentityUpdateKeysAlreadyHeld { .. }
-        | E::WalletLocked
-        | E::SeedMismatch { .. }
-        | E::SeedBindingUnanswered { .. }
-        | E::ContactSyncUnreachable { .. }
-        | E::SpvAlreadyRunning
-        | E::NoWalletsConfigured
-        | E::SpvError(..)
-        | E::QuorumNotVerified { .. }
-        | E::SpvProcessRestartRequired(..)
-        | E::TokenError(..)
-        | E::TokenOperationFailed { .. }
-        | E::FinalityTimeout(..)
-        | E::AssetLockExpired(..)
-        | E::AssetLockNotChainLocked { .. }
-        | E::ShieldedNoUnspentNotes
-        | E::ShieldedInsufficientBalance { .. }
-        | E::ShieldedPlanChanged { .. }
-        | E::ShieldedSpendTooManyNotes { .. }
-        | E::ShieldedWithdrawalAmountOutOfRange { .. }
-        | E::WithdrawalAmountOutOfRange { .. }
-        | E::NetworkProtocolVersionUnsupported { .. }
-        | E::PlatformShieldCapacityExceeded { .. }
-        | E::ShieldedBuildError(..)
-        | E::ShieldedBroadcastFailed(..)
-        | E::ShieldedBroadcastMaybeDelivered(..)
-        | E::ShieldedBroadcastUnconfirmed { .. }
-        | E::ShieldedIdentityCreateInputsConsumed { .. }
-        | E::ShieldedIdentityDebitPending { .. }
-        | E::ShieldedTipPending
-        | E::ShieldedBalanceBusy
-        | E::PlatformAddressStateBusy
-        | E::ShieldedTipRecipientMismatch { .. }
-        | E::ShieldedRecoveryCorrupted { .. }
-        | E::ShieldedRecoveryKeysRequired { .. }
-        | E::ShieldedSpendUnconfirmed { .. }
-        | E::ShieldedSpendNotExecuted { .. }
-        | E::MasternodeWithdrawalUnconfirmed { .. }
-        | E::ShieldedSyncFailed(..)
-        | E::ShutdownIncomplete(..)
-        | E::ShieldedTreeUpdateFailed(..)
-        | E::ShieldedStoreError(..)
-        | E::ShieldedMerkleWitnessUnavailable(..)
-        | E::ShieldedNoRecordedAnchor(..)
-        | E::ShieldedKeyDerivation(..)
-        | E::ShieldedNotBound
-        | E::PendingBatchStoreUnavailable
-        | E::ShieldedTooManyNotes { .. }
-        | E::ShieldedProtocolVersionMismatch { .. }
-        | E::TokenShieldedPoolDisabled { .. }
-        | E::TokenConfigurationUnavailable { .. }
-        | E::TokenMintToPoolNotPermitted { .. }
-        | E::TokenBurnFromPoolNotPermitted { .. }
-        | E::TokenShieldedInsufficientBalance { .. }
-        | E::TokenShieldedPoolSpendPending { .. }
-        | E::ShieldedOperationInProgress
-        | E::MasternodeVotingKeyNotInWallet { .. }
-        | E::KeyExchangeNoShieldedFunds { .. }
-        | E::KeyExchangeSigningKeyMissing { .. }
-        | E::KeyExchangeRecipientKeyMissing { .. }
-        | E::KeyExchangeRecipientNotFound { .. }
-        | E::KeyExchangeRecipientKeysUnsettled { .. }
-        | E::KeyExchangeProofStale { .. }
-        | E::KeyExchangeSameIdentity
-        | E::KeyExchangePending { .. }
-        | E::KeyExchangeAlreadyEstablished { .. }
-        | E::KeyExchangeScanBehind { .. }
-        | E::KeyExchangeSigningKeyNotHeld { .. }
-        | E::KeyExchangeShieldedBalanceNotKnown { .. }
-        | E::KeyExchangeKeyNoLongerInForce { .. }
-        | E::KeyExchangeNotSealed(..)
-        | E::KeyExchangeSecretNotReopened { .. }
-        | E::KeyExchangeSecretNotYetReopened { .. }
-        | E::KeyExchangeNotKept { .. } => false,
-    }
+    error.dispatched_source().class().refuses_resume()
 }
 
 impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
@@ -699,6 +534,53 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             Some(row) if row.status.is_resumable() => Some(*out_point),
             _ => None,
         }
+    }
+
+    /// The checks [`Self::resolve_funding_with_authority`] makes first on the tracked lock at
+    /// `out_point` before it resumes it for the registration of identity slot `identity_index`,
+    /// made ahead of the registration's other checks, with the same errors: a lock the wallet
+    /// does not track, a consumed one, and one tracked for another operation or for the
+    /// registration of another slot
+    /// ([`PlatformWalletError::AssetLockRegistrationSlotMismatch`]) are refused before the
+    /// registration reads the wallet's seed or asks the network anything. An invitation lock
+    /// reclaimed with `consume_invitation_voucher` registers at any slot. The resolver checks the
+    /// row it claims again.
+    pub(crate) async fn refuse_a_lock_another_registration_holds(
+        &self,
+        out_point: &OutPoint,
+        identity_index: u32,
+        consume_invitation_voucher: bool,
+    ) -> WalletResult<()> {
+        let lock = self
+            .tracked_resume_metadata(out_point)
+            .await
+            .ok_or(PlatformWalletError::AssetLockNotTracked(*out_point))?;
+        if lock.status.is_consumed() {
+            return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
+        }
+        if authorized_invitation_reclaim(
+            lock.funding_type,
+            AssetLockFundingType::IdentityRegistration,
+            consume_invitation_voucher,
+        ) {
+            return Ok(());
+        }
+        validate_existing_asset_lock_role(
+            *out_point,
+            AssetLockFundingType::IdentityRegistration,
+            identity_index,
+            None,
+            lock.funding_type,
+            lock.identity_index,
+            lock.identity_recipient,
+        )
+        .map_err(|error| {
+            if lock.status.is_resumable() {
+                error
+            } else {
+                error.without_held_lock()
+            }
+        })
     }
 }
 
@@ -1285,7 +1167,10 @@ fn authorized_invitation_reclaim(
 
 /// Authorize a tracked one-shot output for the operation that is about to
 /// consume it. Identity registration and bound top-up paths must match their
-/// identity index. An unbound top-up may serve a top-up, but only of the
+/// identity index: a registration lock resumed for another slot is
+/// [`PlatformWalletError::AssetLockRegistrationSlotMismatch`], any other
+/// mismatch [`PlatformWalletError::AssetLockFundingMismatch`]. An unbound
+/// top-up may serve a top-up, but only of the
 /// identity its row recorded (`recorded_identity`): another identity is
 /// [`PlatformWalletError::AssetLockIdentityRecipientMismatch`], and a lock that
 /// records none (rebuilt from the chain, its credit output naming no identity)
@@ -1304,8 +1189,16 @@ fn validate_existing_asset_lock_role(
 ) -> WalletResult<()> {
     let eligible = match expected_funding_type {
         AssetLockFundingType::IdentityRegistration => {
+            if actual_funding_type == AssetLockFundingType::IdentityRegistration
+                && actual_identity_index != expected_identity_index
+            {
+                return Err(PlatformWalletError::AssetLockRegistrationSlotMismatch {
+                    out_point,
+                    recorded_identity_index: actual_identity_index,
+                    requested_identity_index: expected_identity_index,
+                });
+            }
             actual_funding_type == AssetLockFundingType::IdentityRegistration
-                && actual_identity_index == expected_identity_index
         }
         AssetLockFundingType::IdentityTopUp => {
             (actual_funding_type == AssetLockFundingType::IdentityTopUp

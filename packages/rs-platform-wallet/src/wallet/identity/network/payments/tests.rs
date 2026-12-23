@@ -5011,14 +5011,14 @@ async fn confirm_flips_sent_payment_pending_to_confirmed() {
         PaymentStatus::Pending
     );
 
-    super::confirm_sent_payment_by_txid(&iw.core.wallet_manager, &wallet_id, &p, &txid).await;
+    super::confirm_sent_payment_by_txid(iw.core.ledger(), &p, &txid).await;
     let entry = read_entry(iw, &wallet_id, &owner, &txid).await;
     assert_eq!(entry.status, PaymentStatus::Confirmed);
     assert_eq!(entry.direction, PaymentDirection::Sent);
     assert_eq!(entry.amount_duffs, 50_000);
     assert_eq!(entry.memo.as_deref(), Some("dinner"));
 
-    super::confirm_sent_payment_by_txid(&iw.core.wallet_manager, &wallet_id, &p, &txid).await;
+    super::confirm_sent_payment_by_txid(iw.core.ledger(), &p, &txid).await;
     assert_eq!(
         read_entry(iw, &wallet_id, &owner, &txid).await.status,
         PaymentStatus::Confirmed
@@ -5391,6 +5391,14 @@ async fn reconcile_sent_payments_confirms_from_persisted_record() {
             tx_record(mempool_txid, TransactionContext::Mempool),
         );
     }
+
+    *persister.allow_stores_then_fail.lock().unwrap() = Some(0);
+    assert_eq!(
+        iw.dashpay().reconcile_sent_payments().await.unwrap(),
+        0,
+        "a confirmation the store refused is rolled back and not counted"
+    );
+    *persister.allow_stores_then_fail.lock().unwrap() = None;
 
     let n = iw.dashpay().reconcile_sent_payments().await.unwrap();
     assert_eq!(n, 1);
@@ -7489,6 +7497,35 @@ async fn seedless_sweep_enqueues_contact_info_decrypt() {
 // The full drain-then-send of a queued `RegisterExternal` is exercised
 // end-to-end by the live DashPay e2e flow.
 
+/// A payment address for a contact the wallet holds no payment account for is refused before
+/// anything is reserved or sent, as not sent, and the message names no internal step.
+#[tokio::test]
+async fn reserve_payment_address_for_a_contact_without_an_account_is_not_sent() {
+    let (manager, _persister, wallet_id, owner, _contact) =
+        register_sender_and_external_account().await;
+    let wallet = manager.registered_wallet(&wallet_id).await;
+    let seed = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
+    let provider = SeedCryptoProvider::from_seed(*seed, Network::Testnet);
+
+    let error = wallet
+        .identity()
+        .dashpay()
+        .reserve_payment_address(&owner, &identifier(0x99), &provider)
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
+    assert!(
+        error
+            .to_string()
+            .contains("the contact is not established in this wallet")
+            && !error
+                .to_string()
+                .contains("register_external_contact_account"),
+        "{error}"
+    );
+}
+
 #[tokio::test]
 async fn reserve_payment_address_needs_no_core_funds_and_rotates_with_core_send() {
     let (manager, persister, wallet_id, owner, contact) =
@@ -7943,9 +7980,9 @@ async fn send_payment_passes_external_lookup_once_account_built() {
         .await
         .unwrap_err();
 
-    if let PlatformWalletError::InvalidIdentityData(msg) = &err {
+    if let PlatformWalletError::InvalidIdentityData(msg) = err.dispatched_source() {
         assert!(
-            !msg.contains("No DashpayExternalAccount found"),
+            !msg.contains("holds no DashPay payment account"),
             "send_payment must get PAST the external-account lookup once \
              the account is built, got: {msg}"
         );
@@ -8631,6 +8668,16 @@ async fn register_sender_and_external_account() -> (
     Identifier,
 ) {
     let (manager, persister, wallet_id) = make_wallet().await;
+    let (owner_id, contact_id) =
+        install_sender_and_external_account(&manager, &persister, wallet_id).await;
+    (manager, persister, wallet_id, owner_id, contact_id)
+}
+
+async fn install_sender_and_external_account(
+    manager: &Arc<PlatformWalletManager<RecordingPersister>>,
+    persister: &Arc<RecordingPersister>,
+    wallet_id: WalletId,
+) -> (Identifier, Identifier) {
     let wallet_arc = manager.registered_wallet(&wallet_id).await;
     let iw = wallet_arc.identity();
 
@@ -8644,7 +8691,7 @@ async fn register_sender_and_external_account() -> (
                 bare_identity([0x11; 32]),
                 0,
                 wallet_id,
-                &fixtures::writer(wallet_id, &persister),
+                &fixtures::writer(wallet_id, persister),
             )
             .unwrap();
     }
@@ -8662,7 +8709,7 @@ async fn register_sender_and_external_account() -> (
         .await
         .unwrap();
 
-    (manager, persister, wallet_id, owner_id, contact_id)
+    (owner_id, contact_id)
 }
 
 #[tokio::test]
@@ -8783,6 +8830,7 @@ fn core_with_shared<Bc: TransactionBroadcaster>(
         broadcaster,
         Arc::clone(real.generation()),
     )
+    .with_outbox(Arc::clone(&real.outbox))
 }
 
 fn test_signer_and_provider() -> (WalletSigner, SeedCryptoProvider) {
@@ -9517,6 +9565,122 @@ async fn should_refuse_a_removed_wallets_prepared_payment_before_the_network() {
         .await
         .unwrap_err();
     assert_matches!(err, PlatformWalletError::WalletRemovedBeforeSend(_));
+}
+
+/// A removed wallet's handle that reserves a contact's payment address is refused before anything
+/// is built: the refusal is classed `NotSent`, so a host may pay again through the current wallet.
+#[tokio::test]
+async fn should_class_a_removed_wallets_payment_address_reservation_as_not_sent() {
+    let (manager, _persister, wallet_id, owner_id, contact_id) =
+        register_sender_and_external_account().await;
+    let old = manager.registered_wallet(&wallet_id).await;
+    manager.remove_wallet(&wallet_id).await.unwrap();
+    let (_signer, provider) = test_signer_and_provider();
+
+    let err = old
+        .test_dashpay()
+        .reserve_payment_address(&owner_id, &contact_id, &provider)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.payment_delivery(),
+        crate::PaymentDelivery::NotSent,
+        "{err:?}"
+    );
+}
+
+/// A DashPay view kept across a removal must neither prepare nor send a payment through the core
+/// handle of the wallet registered again under its id: the payment would change the replacement's
+/// state while its records went through the old registration's persister. Both are refused before
+/// anything is reserved, stored or broadcast, and the replacement's own view still sends.
+#[tokio::test]
+async fn should_refuse_a_replacements_payment_through_a_removed_wallets_view() {
+    let (manager, persister, wallet_id, owner_id, contact_id) =
+        register_sender_and_external_account().await;
+    let old = manager.registered_wallet(&wallet_id).await;
+    manager.remove_wallet(&wallet_id).await.unwrap();
+    let seed = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
+    let current = manager.seeded_wallet(Network::Testnet, &seed).await;
+    assert_eq!(current.wallet_id(), wallet_id);
+    install_sender_and_external_account(&manager, &persister, wallet_id).await;
+    fund_bip44_account_0(&manager, wallet_id, 0xE2, 120_000).await;
+    let (signer, provider) = test_signer_and_provider();
+    let core = core_with(current.core(), AcceptingBroadcaster);
+    let writes = || persister.stores.lock().unwrap().len();
+
+    let before = writes();
+    let Err(err) = old
+        .test_dashpay()
+        .prepare_payment(
+            &core,
+            &owner_id,
+            &contact_id,
+            50_000,
+            None,
+            &signer,
+            &provider,
+        )
+        .await
+    else {
+        panic!("a removed wallet's view prepared a payment");
+    };
+    assert_matches!(err, PlatformWalletError::WalletRemovedBeforeSend(_));
+    assert_eq!(writes(), before);
+
+    let prepared = current
+        .test_dashpay()
+        .prepare_payment(
+            &core,
+            &owner_id,
+            &contact_id,
+            50_000,
+            None,
+            &signer,
+            &provider,
+        )
+        .await
+        .unwrap();
+    let before = writes();
+    let err = old
+        .test_dashpay()
+        .send_prepared_payment(prepared)
+        .await
+        .unwrap_err();
+    assert_matches!(err, PlatformWalletError::WalletRemovedBeforeSend(_));
+    assert_eq!(writes(), before);
+    assert!(current
+        .state()
+        .await
+        .managed(&owner_id)
+        .dashpay()
+        .payments
+        .is_empty());
+
+    let prepared = current
+        .test_dashpay()
+        .prepare_payment(
+            &core,
+            &owner_id,
+            &contact_id,
+            50_000,
+            None,
+            &signer,
+            &provider,
+        )
+        .await
+        .unwrap();
+    let (txid, _, _) = current
+        .test_dashpay()
+        .send_prepared_payment(prepared)
+        .await
+        .unwrap();
+    assert!(current
+        .state()
+        .await
+        .managed(&owner_id)
+        .dashpay()
+        .payments
+        .contains_key(&txid.to_string()));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

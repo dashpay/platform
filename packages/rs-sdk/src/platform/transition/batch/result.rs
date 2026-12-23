@@ -5,7 +5,7 @@ use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::fee::Credits;
 pub use dpp::state_transition::proof_result::{
-    BatchItemKind, BatchItemResult, CellState, StateCell, StateKey,
+    BatchItemKind, BatchItemResult, EntryState, StateEntry, StateKey,
     StateTransitionProofGuarantee as ProofGuarantee, StateValue, VerifiedBatchFinalState,
 };
 use dpp::ProtocolError;
