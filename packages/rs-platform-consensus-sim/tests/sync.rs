@@ -234,6 +234,86 @@ fn should_not_believe_the_first_peer_that_there_are_no_more_blocks() {
     sync.peer_up(1, &mut wire).expect("no damage");
     claim(&mut sync, 1, 1_000);
     assert_eq!(sync.state(10_000, LATER), SyncState::Behind);
+    // Nor later on, when all others are gone.
+    let request = requests(&mut sync, &mut wire, 20_000).remove(0);
+    give(&mut sync, &request);
+    sync.next_block().expect("a block");
+    sync.applied(&genesis_params(1), Time(0), 20_000);
+    sync.peer_down(1);
+    assert_eq!(sync.state(20_001, LATER), SyncState::Behind);
+}
+
+/// Has a node ask, and gives what it asked for: the peer, the request and the height.
+fn requests(sync: &mut BlockSync, wire: &mut Sent, now: i64) -> Vec<(u64, String, i64)> {
+    sync.tick(now, wire).expect("no damage");
+    let asked = std::mem::take(&mut wire.messages).into_iter();
+    let asked = asked.filter_map(|(peer, id, _, message)| match message {
+        Sum::BlockRequest(BlockRequest { height }) => Some((peer, id, height)),
+        _ => None,
+    });
+    asked.collect()
+}
+
+fn give(sync: &mut BlockSync, (peer, id, _): &(u64, String, i64)) {
+    let answer = Sum::BlockResponse(BlockResponse {
+        block: vec![1; 100],
+        commit: Some(Default::default()),
+    });
+    sync.receive(*peer, None, Some(id), answer, &mut Sent::default())
+        .expect("no damage");
+}
+
+#[test]
+fn should_drop_everything_from_a_peer_that_gave_a_bad_block() {
+    let (mut sync, mut wire) = far_behind(1);
+    for request in requests(&mut sync, &mut wire, 1) {
+        give(&mut sync, &request);
+    }
+    assert!(sync.commits_after(0).1.len() > 10);
+    sync.next_block().expect("a block");
+    sync.refused("a bad block");
+    assert_eq!(sync.commits_after(0).1.len(), 0);
+}
+
+#[test]
+fn should_ask_peers_that_gave_good_blocks_first() {
+    let (mut sync, mut wire) = far_behind(1);
+    let first = requests(&mut sync, &mut wire, 1);
+    give(&mut sync, &first[0]);
+    sync.next_block().expect("a block");
+    sync.applied(&genesis_params(1), Time(0), 2);
+    // One that nobody knows has nothing to do, and is asked only for what is left.
+    sync.peer_up(7, &mut wire).expect("no damage");
+    claim(&mut sync, 7, 100_000);
+    for request in &first[1..] {
+        give(&mut sync, request);
+    }
+    while sync.next_block().is_some() {
+        sync.applied(&genesis_params(1), Time(0), 3);
+    }
+    let next = requests(&mut sync, &mut wire, 4);
+    assert_eq!(next[0].0, 0, "{next:?}");
+}
+
+#[test]
+fn should_not_keep_a_block_that_comes_twice() {
+    let (mut sync, mut wire) = far_behind(2);
+    let first = requests(&mut sync, &mut wire, 1).remove(0);
+    let again = requests(&mut sync, &mut wire, 2_001).remove(0);
+    assert_eq!((first.2, again.2), (10, 10));
+    give(&mut sync, &first);
+    sync.next_block().expect("a block");
+    give(&mut sync, &again);
+    sync.applied(&genesis_params(1), Time(0), 2_002);
+    assert_eq!(sync.commits_after(0).1.len(), 0);
+}
+
+#[test]
+fn should_not_believe_that_far_more_is_decided_when_the_last_block_is_young() {
+    let claims = |time, height| at_ten(time, (1, height)).0.decided(LATER);
+    assert_eq!(claims(LATER, 1 << 50), None);
+    assert_eq!(claims(LATER, 12), Some(12));
+    assert_eq!(claims(Time(0), 1000), Some(1000));
 }
 
 #[test]

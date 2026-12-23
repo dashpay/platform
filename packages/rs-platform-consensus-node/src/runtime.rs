@@ -556,8 +556,8 @@ impl Engine {
         self.height.send_replace(height);
         match self.catch_up(follower, &older)? {
             Some(app) => {
-                let claimed = lock(&self.blocks).highest();
-                self.take_part(app, claimed)
+                let decided = lock(&self.blocks).decided(clock());
+                self.take_part(app, decided)
             }
             None => Ok(()),
         }
@@ -773,9 +773,9 @@ impl Engine {
         Ok(())
     }
 
-    /// Decides blocks with the others until the node is to stop. `claimed` is the last height that
-    /// a peer says is decided.
-    fn take_part(self, app: Box<dyn Application>, claimed: Option<i64>) -> Result<(), NodeError> {
+    /// Decides blocks with the others until the node is to stop. `decided` is the last height that
+    /// is decided already as far as peers can be believed.
+    fn take_part(self, app: Box<dyn Application>, decided: Option<i64>) -> Result<(), NodeError> {
         let (validator, signer) = self.validator.unzip();
         let (mut node, mut outputs) = Node::open(Parts {
             config: self.config,
@@ -791,7 +791,7 @@ impl Engine {
         let state = node.machine().state();
         info!(height = state.height, "taking part");
         // A proposal for a height that is decided already is of no use to anybody.
-        if let Some(height) = claimed.filter(|claimed| *claimed >= state.height) {
+        if let Some(height) = decided.filter(|decided| *decided >= state.height) {
             outputs.extend(node.handle(Input::CatchUp { height })?);
         }
         self.news.tell(News::BlockSync {

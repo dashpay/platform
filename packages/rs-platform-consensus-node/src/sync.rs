@@ -75,6 +75,8 @@ struct SyncPeer {
     range: Option<(i64, i64)>,
     requests: usize,
     failures: u32,
+    /// Whether it gave a block that proved to be good.
+    is_proven: bool,
     /// When it was asked for something last, as the number of that request.
     asked: u64,
     /// The blocks it said it does not have after all. What it claims later does not count.
@@ -202,12 +204,11 @@ pub struct BlockSync {
     refused: Vec<(u64, String)>,
     count: u64,
     next_status: i64,
-    /// When fetching began.
-    began: i64,
     /// When the last block was applied, or fetching began.
     advanced: i64,
     /// The time of the last block, and how far clocks may be apart.
     last_block: (Time, i64),
+    last_block_height: i64,
     /// Since when this node is at the tip, and the last block's age then.
     at_tip: (i64, i128),
 }
@@ -229,9 +230,9 @@ impl BlockSync {
             refused: Vec::new(),
             count: 0,
             next_status: now,
-            began: now,
             advanced: now,
             last_block: (Time(0), 0),
+            last_block_height: 0,
             at_tip: (now, 0),
         }
     }
@@ -623,7 +624,8 @@ impl BlockSync {
         is_stuck.then_some(next)
     }
 
-    /// Asks the least busy peer that has something, and among equals the one that was not asked
+    /// Asks the least busy peer that has something, first those that gave good blocks: whoever comes
+    /// back under a new name gives none. Among equals it is the one that was not asked
     /// for longest. Gives `false` when there is none that is not asked already, or all of them
     /// have as many requests as they may.
     fn request(&mut self, wanted: Wanted, most: usize, now: i64, wire: &mut dyn SyncWire) -> bool {
@@ -635,7 +637,10 @@ impl BlockSync {
                 let mut requests = self.requests.values();
                 !requests.any(|request| request.peer == **peer && request.wanted == wanted)
             })
-            .min_by_key(|(_, state)| (state.failures, state.requests, state.asked))
+            .min_by_key(|(_, state)| {
+                let is_unknown = !state.is_proven;
+                (state.failures, is_unknown, state.requests, state.asked)
+            })
             .map(|(peer, _)| *peer);
         let Some(peer) = peer else { return false };
         let id = next_id(&mut self.count);
@@ -691,10 +696,16 @@ impl BlockSync {
         self.follow_params(params);
         self.last_block = (time, params.clock_precision());
         if let Some(held) = self.applying.take() {
+            self.last_block_height = held.block.height;
             // One large block must not hold up fetching for good.
             self.largest = (self.largest - self.largest / 16).max(held.block.block.len());
             self.next = Some(held.block.height + 1);
             self.advanced = now;
+            if let Some(state) = self.peers.get_mut(&held.block.peer) {
+                state.is_proven = true;
+            }
+            // Another peer may have given it too in the meantime.
+            self.fetched.remove(&held.block.height);
         }
     }
 
@@ -730,15 +741,30 @@ impl BlockSync {
         }
     }
 
-    /// The block was no good. Another peer has to give it, and the next tick condemns this one.
+    /// The block was no good. Other peers have to give it and all others from this one, which the
+    /// next tick condemns.
     pub fn refused(&mut self, reason: &str) {
         if let Some(held) = self.applying.take() {
             let peer = held.block.peer;
             self.refused.push((peer, reason.to_string()));
+            self.fetched.retain(|_, held| held.block.peer != peer);
             if let Some(state) = self.peers.get_mut(&peer) {
                 state.range = None;
+                state.is_proven = false;
             }
         }
+    }
+
+    /// The highest block that is probably decided. Only a node whose last block is old believes a
+    /// peer that claims many more.
+    pub fn decided(&self, time: Time) -> Option<i64> {
+        let next = self.last_block_height.checked_add(1)?;
+        let is_old = time.since(self.last_block.0) > TIP_AGE;
+        let claims = self.peers.values().filter_map(|peer| peer.range);
+        let claims = claims.map(|(_, last)| last);
+        claims
+            .filter(|last| is_old || *last <= next + FEW_BLOCKS)
+            .max()
     }
 
     /// The highest block a peer has.
@@ -768,7 +794,7 @@ impl BlockSync {
         // Peers that take part can have the witnesses that those here lack.
         if self.highest().is_some_and(|highest| match is_waiting {
             true => highest <= next && is_recent,
-            false => highest < next && (is_recent || now - self.began >= SETTLING),
+            false => highest < next && (is_recent || now - self.advanced >= SETTLING),
         }) {
             return SyncState::CaughtUp;
         }
@@ -797,8 +823,8 @@ impl BlockSync {
     pub fn begin(&mut self, next: i64, params: &ConsensusParams, time: Time, now: i64) {
         self.follow_params(params);
         self.last_block = (time, params.clock_precision());
+        self.last_block_height = next - 1;
         self.next = Some(next);
-        self.began = now;
         self.advanced = now;
         self.next_status = now;
         self.at_tip = (now, 0);
