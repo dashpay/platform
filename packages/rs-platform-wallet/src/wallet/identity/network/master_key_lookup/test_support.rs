@@ -1,7 +1,7 @@
 use super::super::identity_handle::derive_ecdsa_identity_auth_keypair_from_master;
-use super::super::signing_key::tests::CapturingStore;
 use super::seed_master_key_hashes;
 use crate::events::{EventHandler, PlatformEventHandler};
+use crate::test_support::signing::CapturingStore;
 use crate::{PlatformWallet, PlatformWalletManager};
 use dash_sdk::platform::identity_keys::derive_new_identity_keys;
 use dash_sdk::platform::types::identity::PublicKeyHash;

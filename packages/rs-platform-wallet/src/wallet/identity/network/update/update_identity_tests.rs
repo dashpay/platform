@@ -1,7 +1,7 @@
-use super::super::signing_key::tests::{wallet_with_signing_keys_on, CapturingStore};
 use super::*;
 use crate::error::PaymentDelivery;
 use crate::test_support::prelude::*;
+use crate::test_support::signing::{wallet_with_signing_keys_on, CapturingStore};
 use crate::test_support::RecordingPersister;
 use async_trait::async_trait;
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
@@ -461,7 +461,7 @@ async fn should_store_an_ml_kem_key_without_a_derivation_breadcrumb() {
 
 #[test]
 fn should_sign_an_update_with_the_enabled_post_quantum_master_key() {
-    use super::super::signing_key::tests::KeyFilter;
+    use crate::test_support::signing::KeyFilter;
     use dpp::identity::v0::IdentityV0;
 
     let master = |id: u32, key_type: KeyType| -> IdentityPublicKey {

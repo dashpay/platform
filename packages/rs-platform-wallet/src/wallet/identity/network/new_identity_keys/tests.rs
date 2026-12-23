@@ -362,7 +362,7 @@ async fn should_ask_for_the_seed_only_when_a_key_needs_the_check() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
-    use crate::wallet::identity::network::signing_key::tests::wallet_with_signing_keys_on;
+    use crate::test_support::signing::wallet_with_signing_keys_on;
     use crate::wallet::persister::NoPlatformPersistence;
 
     const WALLET_SEED: [u8; 64] = [7; 64];

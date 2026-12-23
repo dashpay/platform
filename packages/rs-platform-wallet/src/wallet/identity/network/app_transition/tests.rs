@@ -1,8 +1,8 @@
 use super::*;
 use crate::broadcast_outcome::test_sdks;
 use crate::test_support::prelude::*;
+use crate::test_support::signing::wallet_with_identity_on;
 use crate::test_support::test_platform_wallet_manager;
-use crate::wallet::identity::network::signing_key::tests::wallet_with_identity_on;
 use crate::wallet::identity::network::StateTransitionSummaryKind;
 use dash_sdk::dapi_grpc::tonic::Status;
 use dash_sdk::error::{ContextProviderError, StateTransitionBroadcastError};
