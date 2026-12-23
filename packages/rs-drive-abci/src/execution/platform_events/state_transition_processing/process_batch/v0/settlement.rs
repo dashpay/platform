@@ -416,11 +416,10 @@ impl Settlement {
                 "missing reserved batch item",
             ))?;
         trial.begin_writes()?;
-        let mut gross = platform.drive.apply_drive_operations(
+        let mut gross = platform.apply_writes_with_refunds_v3(
             operations,
-            true,
             block_info,
-            Some(trial.tx),
+            trial.tx,
             platform_version,
         )?;
         #[cfg(test)]
