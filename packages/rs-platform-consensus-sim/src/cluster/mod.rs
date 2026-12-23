@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BinaryHeap};
 use std::sync::{Arc, Mutex};
 
 use platform_consensus::machine::{
-    Announcement, Config, Input, Output, Peer, Silence, SkipSignature, Timeout,
+    Announcement, Config, Input, Output, Peer, Silence, SkipSignature, Timeout, Witnessed,
 };
 use platform_consensus::proto::consensus::message::Sum;
 use platform_consensus::{
@@ -21,14 +21,16 @@ use platform_consensus::{
     Time, VoteType, MILLISECOND, SECOND,
 };
 use platform_consensus_node::{
-    describe_log, Chain, Genesis, Gossip, GossipSettings, LogStore, Node, NodeError, Parts,
+    describe_log, Chain, Genesis, Gossip, GossipSettings, LogStore, Node, NodeError, Parts, Store,
     Validator, View, Wire, STATE_CHANNEL,
 };
 use platform_consensus_safety::Guard;
 
 use crate::mutate::Random;
 use crate::steps::render_state;
-use crate::world::{genesis_params, App, Pretend, Quorum, World};
+use crate::world::{
+    genesis_params, with_witness, witness_of, witness_parts, App, Pretend, Quorum, World,
+};
 use parts::{
     check_signatures, lock, Committed, Death, Disk, Disks, Fate, SharedPool, Signed, Signer,
     SimulatedApp, CRASH,
@@ -194,11 +196,10 @@ impl Cluster {
         };
         let quorum = world.quorum(0).map_err(|error| error.to_string())?;
         let start = Time(1_700_000_000_000_000_000);
-        // The versions that networks use today.
-        let consensus_version = if settings.quiet {
-            2
-        } else {
-            random.below(4).clamp(1, 2)
+        // The versions that networks use today, and the next one.
+        let consensus_version = match settings.quiet {
+            true => 2 + random.below(2),
+            false => 1 + random.below(3),
         };
         let genesis = Genesis {
             chain: Chain {
@@ -478,7 +479,7 @@ impl Cluster {
                 committed: Committed::default(),
                 ran: None,
             }),
-            database: Arc::new(disks()),
+            store: Store::new(Arc::new(disks())),
             logs: Box::new(disks()),
             validator: Some(Validator {
                 pro_tx_hash: member.pro_tx_hash,
@@ -623,7 +624,7 @@ impl Cluster {
         let mut sent = Sent::default();
         let member = &mut self.members[index];
         if let (Some(node), Some(gossip)) = (&member.node, &mut member.gossip) {
-            gossip.follow(Arc::new(View::of(node.machine())));
+            gossip.follow(Arc::new(View::of(node.machine())), now.millis());
             for output in &outputs {
                 gossip.announce(output, now.plus(member.skew), &mut sent);
             }
@@ -793,16 +794,21 @@ impl Cluster {
         let others = self.settings.others as u64 + 1;
         let transaction = match self.random.below(20) {
             0 if others > 1 => format!("quorum{}", self.random.draw() % others),
-            1 => {
-                // The multiples of three stand for a version that no network uses any more.
-                let number = self.random.below(40);
-                format!("params{}", number + number / 2 + 1)
-            }
+            1 => format!("params{}", self.random.below(60)),
             2 => format!("drop {number}"),
             _ => format!("transaction {number}"),
         };
+        let transaction = match self.random.below(20) {
+            0 => with_witness(format!("large {number}").as_bytes()),
+            1..=4 => with_witness(format!("small {number}").as_bytes()),
+            _ => transaction.into_bytes(),
+        };
+        let offered = Witnessed {
+            witness: witness_of(&transaction),
+            transaction,
+        };
         for index in 0..self.members.len() {
-            lock(&self.members[index].pool.0).add(transaction.clone().into_bytes());
+            lock(&self.members[index].pool.0).add(offered.clone());
             self.notify(index)?;
         }
         Ok(())
@@ -967,7 +973,10 @@ impl Cluster {
                 } else {
                     self.time().canonical()
                 };
-                let transactions = vec![format!("bad {}", self.random.draw()).into_bytes()];
+                let mut transactions = vec![format!("bad {}", self.random.draw()).into_bytes()];
+                if chain.params.allows_witnesses() && self.random.below(2) == 0 {
+                    transactions.push(with_witness(b"bad"));
+                }
                 let made = self.app.clone().block(
                     &mut lock(&self.world),
                     self.bls.as_ref(),
@@ -986,6 +995,7 @@ impl Cluster {
                     round,
                     pol_round: -1,
                     block_id: block.id.clone(),
+                    witnesses: block.witnesses.clone(),
                     timestamp: block.time(),
                     signature: Vec::new(),
                     core_chain_locked_height: block.header.core_chain_locked_height,
@@ -996,6 +1006,19 @@ impl Cluster {
                 self.whisper(target, Message::Proposal(proposal));
                 for part in (0..parts.count()).filter_map(|index| parts.get(index as usize)) {
                     let message = Message::BlockPart {
+                        height,
+                        round,
+                        part: part.clone(),
+                    };
+                    self.whisper(target, message);
+                }
+                let witnesses = witness_parts(&block.transactions);
+                // Now and then they never come.
+                let witnesses = witnesses.filter(|_| self.random.below(3) != 0);
+                for part in witnesses.iter().flat_map(|parts| {
+                    (0..parts.count()).filter_map(|index| parts.get(index as usize))
+                }) {
+                    let message = Message::WitnessPart {
                         height,
                         round,
                         part: part.clone(),

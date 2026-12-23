@@ -2,7 +2,7 @@
 # run.sh TENDERDASH NETWORK [NODES]: runs one of Tenderdash's end-to-end networks with the engine
 # in the nodes whose names fit the regular expression NODES, which is all of them by default.
 #
-# TENDERDASH is a v2.0.0 checkout in which `make docker runner tests` was done in test/e2e.
+# TENDERDASH is a v3.0.0-dev.1 checkout in which `make docker runner tests` was done in test/e2e.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 tenderdash=$1

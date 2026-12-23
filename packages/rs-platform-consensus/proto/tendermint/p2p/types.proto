@@ -92,5 +92,10 @@ message Envelope {
     tendermint.consensus.ProposerHeartbeat    proposer_heartbeat     = 31;
     tendermint.consensus.RoundSkipVote        round_skip_vote        = 32;
     tendermint.consensus.RoundSkipCertificate round_skip_certificate = 33;
+
+    tendermint.consensus.WitnessPart       witness_part        = 34;
+    tendermint.blocksync.WitnessRequest    witness_request     = 35;
+    tendermint.blocksync.WitnessResponse   witness_response    = 36;
+    tendermint.blocksync.NoWitnessResponse no_witness_response = 37;
   }
 }

@@ -38,16 +38,6 @@ fn unsigned<T: TryFrom<i64>>(object: &Value, name: &str) -> io::Result<T> {
         .map_err(|_| odd(&format!("{name} is out of range")))
 }
 
-/// A section, unless it is missing or holds nothing but zeros.
-fn section<'a>(params: &'a Value, name: &str) -> Option<&'a Value> {
-    let section = &params[name];
-    let is_zero = |value: &Value| matches!(value.as_str(), Some("0" | "")) || value == 0;
-    let is_set = section
-        .as_object()
-        .is_some_and(|fields| fields.values().any(|value| !is_zero(value)));
-    is_set.then_some(section)
-}
-
 fn read_params(params: &Value) -> io::Result<ConsensusParams> {
     let defaults = ConsensusParams {
         block_max_bytes: 22_020_096,
@@ -68,41 +58,53 @@ fn read_params(params: &Value) -> io::Result<ConsensusParams> {
     if params.is_null() {
         return Ok(defaults);
     }
-    let (block, evidence) = (&params["block"], &params["evidence"]);
-    let (validator, version) = (&params["validator"], &params["version"]);
-    // Only these two are filled in when the file has other parameters.
-    let mut read = ConsensusParams {
-        block_max_bytes: number(block, "max_bytes", 0)?,
-        block_max_gas: number(block, "max_gas", 0)?,
-        evidence_max_age_blocks: number(evidence, "max_age_num_blocks", 0)?,
-        evidence_max_age: number(evidence, "max_age_duration", 0)?,
-        evidence_max_bytes: number(evidence, "max_bytes", 0)?,
-        pub_key_types: validator["pub_key_types"]
+    // A group that is left out has its defaults. In one that is there, what is left out is zero,
+    // except for durations.
+    let mut read = defaults;
+    let group = |name: &str| Some(&params[name]).filter(|group| !group.is_null());
+    if let Some(block) = group("block") {
+        read.block_max_bytes = number(block, "max_bytes", 0)?;
+        read.block_max_gas = number(block, "max_gas", 0)?;
+        read.max_witness_bytes = number(block, "max_witness_bytes", 0)?;
+        read.witness_retention = number(block, "witness_retention", 0)?;
+    }
+    if let Some(evidence) = group("evidence") {
+        read.evidence_max_age_blocks = number(evidence, "max_age_num_blocks", 0)?;
+        read.evidence_max_age = number(evidence, "max_age_duration", 0)?;
+        read.evidence_max_bytes = number(evidence, "max_bytes", 0)?;
+    }
+    if let Some(validator) = group("validator") {
+        read.pub_key_types = validator["pub_key_types"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|name| name.as_str().map(str::to_string))
-            .collect(),
-        voting_power_threshold: match &validator["threshold"] {
+            .collect();
+        read.voting_power_threshold = match &validator["threshold"] {
             Value::Null => None,
-            _ => Some(unsigned(validator, "threshold")?),
-        },
-        app_version: unsigned(version, "app_version")?,
-        consensus_version: unsigned(version, "consensus")?,
-        recheck_tx: params["abci"]["recheck_tx"].as_bool().unwrap_or(false),
-        ..defaults
-    };
-    if let Some(synchrony) = section(params, "synchrony") {
-        read.message_delay = number(synchrony, "message_delay", 0)?;
-        read.precision = number(synchrony, "precision", 0)?;
+            threshold => {
+                let threshold = threshold.as_u64();
+                Some(threshold.ok_or_else(|| odd("threshold is not a number"))?)
+            }
+        };
     }
-    if let Some(timeout) = section(params, "timeout") {
-        read.propose = number(timeout, "propose", 0)?;
-        read.propose_delta = number(timeout, "propose_delta", 0)?;
-        read.vote = number(timeout, "vote", 0)?;
-        read.vote_delta = number(timeout, "vote_delta", 0)?;
+    if let Some(version) = group("version") {
+        read.consensus_version = unsigned(version, "consensus")?;
+    }
+    if let Some(synchrony) = group("synchrony") {
+        read.message_delay = number(synchrony, "message_delay", read.message_delay)?;
+        read.precision = number(synchrony, "precision", read.precision)?;
+    }
+    if let Some(timeout) = group("timeout") {
+        read.propose = number(timeout, "propose", read.propose)?;
+        read.propose_delta = number(timeout, "propose_delta", read.propose_delta)?;
+        read.vote = number(timeout, "vote", read.vote)?;
+        read.vote_delta = number(timeout, "vote_delta", read.vote_delta)?;
         read.proposer_heartbeat = number(timeout, "proposer_heartbeat", 0)?;
         read.proposer_silence = number(timeout, "proposer_silence", 0)?;
+    }
+    if let Some(abci) = group("abci") {
+        read.recheck_tx = abci["recheck_tx"].as_bool().unwrap_or(false);
     }
     Ok(read)
 }
@@ -184,6 +186,10 @@ impl Genesis {
             quorum_type => quorum_type,
         };
         let params = read_params(&file["consensus_params"])?;
+        params
+            .check_witness_limits()
+            .and_then(|()| params.validate())
+            .map_err(|error| odd(&error.to_string()))?;
         Ok(Self {
             chain: Chain {
                 chain_id,
@@ -227,24 +233,57 @@ mod tests {
         assert_eq!((genesis.time, genesis.quorum_type), (Time(5), 6));
         assert_eq!(genesis.params.propose, 30 * SECOND);
         assert_eq!(genesis.params.message_delay, 32 * SECOND);
-        assert_eq!(genesis.params.app_version, 1);
         assert_eq!(genesis.app_state, br#"{"version":1}"#);
     }
 
     #[test]
     fn should_fill_in_only_what_tenderdash_fills_in() {
         let read = |params: &str| {
-            let text = format!(r#"{{"chain_id": "chain", "consensus_params": {params}}}"#);
-            Genesis::read(&text, Time(0)).expect("a genesis").params
+            let params = serde_json::from_str(params).expect("JSON");
+            read_params(&params).expect("parameters")
         };
         let all = read("null");
         assert_eq!((all.block_max_gas, all.propose), (-1, 3 * SECOND));
         let some = read(r#"{"block": {"max_bytes": "7"}, "timeout": {"propose": "0"}}"#);
         assert_eq!((some.block_max_bytes, some.block_max_gas), (7, 0));
-        assert_eq!((some.evidence_max_bytes, some.recheck_tx), (0, false));
-        assert_eq!((some.propose, some.vote), (3 * SECOND, SECOND));
-        let timeout = read(r#"{"timeout": {"propose": "9"}}"#);
-        assert_eq!((timeout.propose, timeout.vote), (9, 0));
+        assert_eq!(
+            (some.evidence_max_bytes, some.recheck_tx),
+            (1_048_576, true)
+        );
+        assert_eq!((some.propose, some.vote), (0, SECOND));
+    }
+
+    #[test]
+    fn should_hash_all_parameters_as_tenderdash_does() {
+        // From Tenderdash's `spec/consensus/consensus-params-commitment-vectors.json`.
+        let vectors: Value = serde_json::from_str(include_str!("../tests/fixtures/params.json"))
+            .expect("the vectors are JSON");
+        let read = |vector: &Value| read_params(&vector["params"]).expect("parameters");
+        for vector in vectors["valid"].as_array().expect("a list") {
+            let params = read(vector);
+            assert_eq!(hex::encode(params.hash()), vector["hash"], "{vector}");
+            let again = ConsensusParams::from_proto(&params.to_proto()).expect("parameters");
+            assert_eq!(again, params);
+        }
+        for vector in vectors["invalid"].as_array().expect("a list") {
+            assert!(read(vector).validate().is_err(), "{vector}");
+        }
+    }
+
+    #[test]
+    fn should_not_start_a_chain_whose_blocks_can_have_no_witnesses_as_they_should() {
+        let vectors: Value = serde_json::from_str(include_str!("../tests/fixtures/params.json"))
+            .expect("the vectors are JSON");
+        let mut params = vectors["valid"][0]["params"].clone();
+        let mut read = |bytes: &str, retention: &str| {
+            params["block"]["max_witness_bytes"] = bytes.into();
+            params["block"]["witness_retention"] = retention.into();
+            let file = serde_json::json!({"chain_id": "chain", "consensus_params": params});
+            Genesis::read(&file.to_string(), Time(0))
+        };
+        assert!(read("1000", "5").is_ok());
+        assert!(read("0", "5").is_err());
+        assert!(read("1000", "0").is_err());
     }
 
     #[test]

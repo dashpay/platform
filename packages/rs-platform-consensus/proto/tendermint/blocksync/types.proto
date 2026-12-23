@@ -39,4 +39,25 @@ message StatusRequest {}
 message StatusResponse {
   int64 height = 1;
   int64 base   = 2;
+  // witness_base is the lowest height from which the peer holds the witness
+  // sidecar of every block that has one; 0 when the peer does not report one.
+  int64 witness_base = 3;
+}
+
+// WitnessRequest requests the witness sidecar of the block at a height.
+message WitnessRequest {
+  int64 height = 1;
+}
+
+// WitnessResponse returns the witness sidecar of a block, as committed.
+message WitnessResponse {
+  int64 height = 1;
+  // witness is the encoded WitnessData of the block. Never empty.
+  bytes witness = 2;
+}
+
+// NoWitnessResponse informs the requester that the peer does not hold the
+// witness sidecar of the block at a height.
+message NoWitnessResponse {
+  int64 height = 1;
 }

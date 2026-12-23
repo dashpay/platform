@@ -10,7 +10,7 @@ use std::sync::Arc;
 use clap::Parser;
 use platform_consensus::machine::{
     Beginning, Config, Decided, Env, Halt, Input, Machine, Output, Peer, SignRequest, Signatures,
-    Step, Timeout,
+    Step, Timeout, Witnessed,
 };
 use platform_consensus::proto::abci::{
     response_verify_vote_extension::VerifyStatus, RequestExtendVote, RequestFinalizeBlock,
@@ -103,7 +103,7 @@ impl Env for Recorded<'_> {
         Ok(true)
     }
 
-    fn transactions(&mut self, _: i64, _: i64) -> Result<Vec<Vec<u8>>, Halt> {
+    fn transactions(&mut self, _: i64, _: i64, _: i64) -> Result<Vec<Witnessed>, Halt> {
         Ok(Vec::new())
     }
 
@@ -141,7 +141,13 @@ impl Env for Recorded<'_> {
         })
     }
 
-    fn save_block(&mut self, block: &Block, _: &PartSet, commit: &Commit) -> Result<(), Halt> {
+    fn save_block(
+        &mut self,
+        block: &Block,
+        _: &PartSet,
+        commit: &Commit,
+        _: Option<&PartSet>,
+    ) -> Result<(), Halt> {
         let decision = (block.id.hash.to_vec(), commit.round);
         self.decided.insert(block.height(), decision);
         Ok(())

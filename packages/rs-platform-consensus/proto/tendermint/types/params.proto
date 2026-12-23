@@ -10,8 +10,7 @@ message ConsensusParams {
   BlockParams     block     = 1;
   EvidenceParams  evidence  = 2;
   ValidatorParams validator = 3;
-  // DEPRECATED. This will be removed in a future release.
-  // Replaced by ResponsePrepareProposal.app_version
+  // Consensus protocol version.
   VersionParams   version   = 4;
   SynchronyParams synchrony = 5;
   TimeoutParams   timeout   = 6;
@@ -26,6 +25,16 @@ message BlockParams {
   // Max gas per block.
   // Note: must be greater or equal to -1
   int64 max_gas = 2;
+  // Upstream Tendermint used field 3 for time_iota_ms.
+  reserved 3;
+  reserved "time_iota_ms";
+  // Max length of the segregated witness sidecar of one block, in bytes.
+  // 0 forbids witnesses. Draft, not implemented yet; see
+  // spec/consensus/consensus-params-commitment.md.
+  int64 max_witness_bytes = 4;
+  // Minimum number of the latest blocks whose witness sidecars a node keeps.
+  // A node may keep more. Draft, not implemented yet.
+  int64 witness_retention = 5;
 }
 
 // EvidenceParams determine how we handle evidence of malfeasance.
@@ -76,9 +85,11 @@ message ValidatorParams {
   optional uint64 voting_power_threshold = 2;  //
 }
 
-// VersionParams contains the ABCI application version.
+// VersionParams contains the consensus protocol version.
 message VersionParams {
-  uint64 app_version = 1;
+  // ResponsePrepareProposal.app_version sets Header.Version.App instead.
+  reserved 1;
+  reserved "app_version";
   // Version of consensus protocol, used to upgrade consensus without hard forks
   ConsensusVersion consensus_version = 2;
 
@@ -90,12 +101,15 @@ message VersionParams {
     // CONSENSUS_VERSION_2 adds proposer liveness: the proposer of a round that waits for transactions
     // sends heartbeats, so validators can tell a live proposer from a silent one.
     CONSENSUS_VERSION_2 = 2;
+    // CONSENSUS_VERSION_3 keeps CONSENSUS_VERSION_2 and commits the complete HashedParamsV2 snapshot (draft;
+    // runtime support is deferred, see spec/consensus/consensus-params-commitment.md). Segregated witness
+    // activates at the same version. Proposer selection is the same as in CONSENSUS_VERSION_1.
+    CONSENSUS_VERSION_3 = 3;
   }
 }
 
-// HashedParams is a subset of ConsensusParams.
-//
-// It is hashed into the Header.ConsensusHash.
+// HashedParams is the legacy subset committed by Header.ConsensusHash.
+// Preserve its schema and encoding for historical block verification.
 message HashedParams {
   int64 block_max_bytes   = 1;
   int64 block_max_gas     = 2;
@@ -105,6 +119,32 @@ message HashedParams {
   // hash of earlier versions' params is unchanged.
   int64 proposer_heartbeat_ns = 4;
   int64 proposer_silence_ns   = 5;
+}
+
+// HashedParamsV2 is the draft complete effective-parameter snapshot for consensus version >= 3.
+// Freeze this mapping and its encoding before activation; do not hash ABCI patches.
+// See spec/consensus/consensus-params-commitment.md for canonical bytes and domain separation.
+message HashedParamsV2 {
+
+  int32           consensus_version                = 1;  // Always >= CONSENSUS_VERSION_3.
+  int64           block_max_bytes                  = 2;
+  int64           block_max_gas                    = 3;
+  int64           evidence_max_age_num_blocks      = 4;
+  int64           evidence_max_age_duration_ns     = 5;
+  int64           evidence_max_bytes               = 6;
+  repeated string validator_pub_key_types          = 7;
+  uint64          validator_voting_power_threshold = 8;  // 0 uses the quorum default and is omitted.
+  int64           synchrony_message_delay_ns       = 9;
+  int64           synchrony_precision_ns           = 10;
+  int64           timeout_propose_ns               = 11;
+  int64           timeout_propose_delta_ns         = 12;
+  int64           timeout_vote_ns                  = 13;
+  int64           timeout_vote_delta_ns            = 14;
+  bool            abci_recheck_tx                  = 15;
+  int64           timeout_proposer_heartbeat_ns    = 16;
+  int64           timeout_proposer_silence_ns      = 17;
+  int64           block_max_witness_bytes          = 18;
+  int64           block_witness_retention          = 19;
 }
 
 // SynchronyParams configure the bounds under which a proposed block's timestamp is considered valid.

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use super::witnesses::{bad_decision, Readiness};
 use super::{halt, settle, Act, Env, Halt, Input, Machine, Output, Peer, RoundState, Step, Stop};
 use crate::{BlockId, Commit, ConsensusError, HeightVoteSet};
 
@@ -113,14 +114,14 @@ impl Machine {
                 .state
                 .proposal_block
                 .as_ref()
-                .is_some_and(|block| block.id.hash != block_id.hash);
+                .is_some_and(|block| block.id != *block_id);
         if wrong_block {
             return Err(refused("its parts make another block").into());
         }
 
         if commit.round > self.state.round {
-            self.park(commit);
-            let held = self.state.holds(block_id);
+            self.park(commit)?;
+            let held = self.holds_ready(block_id);
             if held {
                 if let Err(stop) = self.verify_held_commit(env, commit) {
                     self.state.commit = None;
@@ -128,10 +129,10 @@ impl Machine {
                 }
             }
             self.enter_new_round(env, commit.height, commit.round)?;
-            return Ok(held && self.state.holds(block_id));
+            return Ok(held && self.holds_ready(block_id));
         }
-        if !self.state.holds(block_id) {
-            self.park(commit);
+        if !self.holds_ready(block_id) {
+            self.park(commit)?;
             self.publish_valid_block();
             return Ok(false);
         }
@@ -140,9 +141,10 @@ impl Machine {
         Ok(true)
     }
 
-    fn park(&mut self, commit: &Arc<Commit>) {
+    fn park(&mut self, commit: &Arc<Commit>) -> Result<(), Halt> {
         self.state.retarget(&commit.block_id);
         self.state.commit = Some(commit.clone());
+        self.halt_on_bad_decision()
     }
 
     fn verify_commit(&self, commit: &Commit) -> Result<(), ConsensusError> {
@@ -175,27 +177,28 @@ impl Machine {
         Ok(())
     }
 
-    /// Checks that the round's block is the one a commit names, down to the state ID.
+    /// Checks that the round's block is the one a commit names.
     fn check_commit_block(&self, commit: &Commit) -> Result<(), ConsensusError> {
-        let block = self
-            .state
-            .proposal_block
-            .as_ref()
-            .ok_or(refused("its block is not here"))?;
-        if !self.state.holds(&commit.block_id) {
-            return Err(refused("it is for another block"));
+        match self.state.holds(&commit.block_id) {
+            true => Ok(()),
+            false => Err(refused("its block is not here, or it is for another one")),
         }
-        if block.id.state_id != commit.block_id.state_id {
-            return Err(refused("the state ID is not its block's"));
-        }
-        Ok(())
     }
 
     /// Checks a commit whose block is here, which includes having the application run it.
     fn verify_held_commit(&mut self, env: &mut dyn Env, commit: &Commit) -> Act {
         self.check_commit_block(commit)?;
         self.refuse_unprocessed_commit(commit)?;
-        self.ensure_processed(env, commit.round)?;
+        if let Err(stop) = self.ensure_processed(env, commit.round) {
+            let block = self.state.proposal_block.as_ref();
+            let block = block.filter(|block| block.witnesses.is_some());
+            return Err(match (&stop, block) {
+                (Stop::Refused(ConsensusError::Rejected), Some(block)) => {
+                    bad_decision(block).into()
+                }
+                _ => stop,
+            });
+        }
         self.validate_processed(env)?;
         self.verify_commit_extensions(env, commit)
     }
@@ -301,12 +304,12 @@ impl Machine {
             .state
             .proposal_block
             .as_ref()
-            .is_some_and(|block| block.id.hash == commit.block_id.hash);
+            .is_some_and(|block| block.id == commit.block_id);
         if commit.block_id.is_nil() || !has_block || self.state.step != Step::ApplyCommit {
             return Ok(());
         }
-        if !self.state.collects(&commit.block_id) {
-            return Err(halt("the decided block has other parts").into());
+        if self.readiness() != Readiness::Ready {
+            return Ok(self.halt_on_bad_decision()?);
         }
         if self.refuse_unprocessed_commit(&commit).is_err() {
             return Ok(());
@@ -325,6 +328,9 @@ impl Machine {
 
     fn apply_commit(&mut self, env: &mut dyn Env, commit: &Arc<Commit>) -> Act {
         self.check_commit_block(commit)?;
+        if self.readiness() != Readiness::Ready {
+            return Err(refused("the witnesses of its block are not here").into());
+        }
         self.ensure_processed(env, commit.round)
             .map_err(Stop::fatal)?;
         self.validate_processed(env).map_err(Stop::fatal)?;
@@ -333,7 +339,8 @@ impl Machine {
         };
         let commit_time = self.state.commit_time;
         let start_time = commit_time.ok_or_else(|| halt("a decision without a time"))?;
-        env.save_block(&held.block, &held.parts, commit)?;
+        let witnesses = self.witness_parts();
+        env.save_block(&held.block, &held.parts, commit, witnesses.as_deref())?;
         let (chain, immediately) = self.finalize(env, &held.block, commit, start_time)?;
 
         let height = chain.next_height();

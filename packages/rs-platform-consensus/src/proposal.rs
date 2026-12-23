@@ -2,7 +2,7 @@ use crate::evidence::GO_ZERO_TIME;
 use crate::proto::types as pb;
 use crate::proto::types::SignedMsgType;
 use crate::sign::{proposal_sign_item, SignItem};
-use crate::{BlockId, ConsensusError, Time};
+use crate::{BlockId, ConsensusError, PartSetHeader, Time};
 
 /// The proposer's signed announcement of a round's block.
 #[derive(Debug, Clone, PartialEq)]
@@ -23,6 +23,8 @@ pub struct Proposal {
     pub core_chain_locked_height: u32,
     /// The block's new core chain lock, which only the proposer's own copy holds.
     pub core_chain_lock_update: Option<pb::CoreChainLock>,
+    /// The parts of the block's witnesses, when it has any.
+    pub witnesses: Option<PartSetHeader>,
 }
 
 impl Proposal {
@@ -38,6 +40,10 @@ impl Proposal {
             core_chain_locked_height: proposal.core_chain_locked_height,
             // Tenderdash does not read it either.
             core_chain_lock_update: None,
+            witnesses: proposal
+                .witness_part_set_header
+                .as_ref()
+                .map(PartSetHeader::from_proto),
         };
         let malformed = |reason| Err(ConsensusError::malformed("proposal", reason));
         if proposal.r#type != i32::from(SignedMsgType::Proposal) {
@@ -75,6 +81,7 @@ impl Proposal {
             signature: self.signature.clone(),
             core_chain_locked_height: self.core_chain_locked_height,
             core_chain_lock_update: self.core_chain_lock_update.clone(),
+            witness_part_set_header: self.witnesses.as_ref().map(PartSetHeader::to_proto),
         }
     }
 }

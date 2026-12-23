@@ -194,6 +194,7 @@ fn output_event(output: &Output) -> Option<(&'static str, &'static str, Value)> 
             height,
             round,
             step,
+            is_event: true,
             ..
         } => ("ValidBlock", "RoundState", place(height, round, step)),
         Output::HasVote(vote) => {

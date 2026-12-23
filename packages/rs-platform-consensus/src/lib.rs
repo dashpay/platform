@@ -1,6 +1,6 @@
 //! An exploratory Rust implementation of the Tenderdash consensus protocol.
 //!
-//! The parity target is Tenderdash v2.0.0, whose messages this crate generates from its own copy of
+//! The parity target is Tenderdash v3.0.0-dev.1, whose messages this crate generates from its own copy of
 //! the protobuf files: the ones `rs-tenderdash-abci` has follow Tenderdash's development branch.
 //! [`ChainState`] follows a chain: it checks each block and its commit as a Tenderdash node does
 //! before applying them. [`machine::Machine`] takes part in deciding blocks. Nothing in a released
@@ -29,11 +29,14 @@ mod validator_set;
 mod vote;
 mod vote_set;
 mod wire;
+mod witness;
 
 pub use bits::BitArray;
 pub use block::{Block, BlockId, Commit, PartSetHeader, BLOCK_PART_SIZE};
 pub use chain::{ChainState, Changes, Outcome, VerifiedBlock};
-pub use crypto::{recover_threshold_signature, verify_signature, Bls, QuorumKey, SignatureScheme};
+pub use crypto::{
+    recover_threshold_signature, verify_signature, Bls, QuorumKey, Remembering, SignatureScheme,
+};
 pub use error::ConsensusError;
 pub use evidence::{duplicate_vote, duplicate_vote_evidence, verify_duplicate_vote};
 pub use light::{KnownQuorum, LightBlock};
@@ -50,8 +53,9 @@ pub use validator_set::{quorum_params, Validator, ValidatorSet, VALIDATOR_POWER}
 pub use vote::{Vote, VoteType};
 pub use vote_set::{Electorate, HeightVoteSet, VoteError, VoteSet};
 pub use wire::decode;
+pub use witness::{check_witness, is_envelope, witness_size, Witnesses};
 
-/// Tenderdash v2.0.0's messages, generated from the files in `proto/`.
+/// Tenderdash v3.0.0-dev.1's messages, generated from the files in `proto/`.
 #[allow(missing_docs, clippy::all, rustdoc::all)]
 pub mod proto {
     mod generated {

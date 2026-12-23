@@ -6,12 +6,12 @@ use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Duration;
 
-use platform_consensus::machine::Config;
+use platform_consensus::machine::{Config, Witnessed};
 use platform_consensus::proto::abci::ResponseCheckTx;
 use platform_consensus::{Bls, SignatureScheme};
 use platform_consensus_node::{
     start, Checker, Follower, Genesis, GossipSettings, MemoryDatabase, MemoryLogs, MempoolSettings,
-    NoSnapshots, RuntimeParts,
+    NoSnapshots, RuntimeParts, Store,
 };
 use platform_consensus_p2p::{NodeInfo, NodeKey, RouterSettings, P2P_VERSION};
 use platform_consensus_rpc::{serve, AppVersion, RpcParts, RpcSettings};
@@ -24,7 +24,7 @@ use crate::recorded::{RecordedApp, RecordedChain};
 struct AcceptNone;
 
 impl Checker for AcceptNone {
-    fn check(&self, _: &[u8], _: bool) -> Result<ResponseCheckTx, String> {
+    fn check(&self, _: &Witnessed, _: bool) -> Result<ResponseCheckTx, String> {
         Err("a recorded chain takes no transactions".to_string())
     }
 }
@@ -38,14 +38,10 @@ pub async fn serve_recorded(
     let bls: Arc<dyn SignatureScheme> = Arc::new(Bls);
     let genesis = chain.genesis();
     let app = RecordedApp::new(chain.clone(), 0);
-    let mut follower = Follower::open(
-        Box::new(app.clone()),
-        database.clone(),
-        bls.clone(),
-        &genesis,
-    )?;
+    let store = Store::new(database.clone());
+    let mut follower = Follower::open(Box::new(app.clone()), store.clone(), bls.clone(), &genesis)?;
     for record in &chain.records {
-        follower.apply(&record.block, &record.commit)?;
+        follower.apply(&record.block, &record.commit, None)?;
     }
     drop(follower);
     let key = NodeKey::generate();
@@ -56,7 +52,7 @@ pub async fn serve_recorded(
         app_version: 1,
         listen_address: String::new(),
         network: genesis.chain.chain_id.clone(),
-        version: "2.0.0".to_string(),
+        version: "3.0.0-dev.1".to_string(),
         channels: Vec::new(),
         moniker: "recorded".to_string(),
         pro_tx_hash: Vec::new(),
@@ -75,13 +71,15 @@ pub async fn serve_recorded(
             info,
             genesis: genesis.clone(),
             app: Box::new(app),
-            database: database.clone(),
+            store,
             logs: Box::new(MemoryLogs::default()),
             validator: None,
             mempool: MempoolSettings::default(),
             checker: Arc::new(AcceptNone),
             snapshots: Arc::new(NoSnapshots),
             state_sync: None,
+            trusted: None,
+            witness_archives: Vec::new(),
             bls: bls.clone(),
         },
         None,

@@ -22,7 +22,7 @@ use crate::keys::FileSigner;
 /// The version of the blocks, and the version of Tenderdash whose peers and clients this engine
 /// can talk to.
 pub(crate) const BLOCK_VERSION: u64 = 14;
-pub(crate) const VERSION: &str = "2.0.0";
+pub(crate) const VERSION: &str = "3.0.0-dev.1";
 
 /// The application as a node needs it.
 pub struct AppParts {
@@ -109,18 +109,20 @@ pub fn read_genesis(home: &Home) -> Result<Genesis, Box<dyn Error>> {
     Ok(Genesis::read(&fs::read_to_string(&home.genesis)?, now()?)?)
 }
 
-/// Runs a node with the settings in `home` until it is told to stop. `is_new` says that this
-/// masternode never voted on this chain.
+/// Runs a node with the settings in `home` until `stop` is over. `is_new` says that this masternode
+/// never voted on this chain.
 pub async fn run(
     home: &Home,
     genesis: Genesis,
     parts: Option<AppParts>,
     is_new: bool,
+    stop: impl Future<Output = ()>,
 ) -> Result<(), Box<dyn Error>> {
     let key = NodeKey::read_or_generate(&home.node_key)?;
     let bls: Arc<dyn SignatureScheme> = Arc::new(Bls);
     let mut router = RouterSettings {
         peers: home.peers.clone(),
+        receive_memory: home.receive_memory,
         ..RouterSettings::default()
     };
     let place = home.external.as_ref().unwrap_or(&home.listen);
@@ -149,7 +151,7 @@ pub async fn run(
     if home.mode == Mode::Seed {
         tokio::select! {
             result = run_seed(key, info, router, home.longest_visit, listener) => result?,
-            result = told_to_stop() => result?,
+            () = stop => {}
         }
         return Ok(());
     }
@@ -160,7 +162,11 @@ pub async fn run(
     info.app_version = app_info.app_version;
     fs::create_dir_all(&home.data)?;
     let database = Arc::new(RocksDatabase::open(&home.data.join("blocks"))?);
-    let stored = Store::new(database.clone()).range()?;
+    let mut store = Store::new(database.clone());
+    if let Some(retention) = home.witness_retention {
+        store = store.pruning_witnesses(retention);
+    }
+    let stored = store.range()?;
     let last_height = stored.map_or(0, |(_, last)| last).max(app_info.height);
     let validator = (home.mode == Mode::Validator)
         .then(|| open_validator(home, &genesis, is_new, last_height))
@@ -185,13 +191,15 @@ pub async fn run(
             info,
             genesis: genesis.clone(),
             app,
-            database: database.clone(),
+            store,
             logs: Box::new(FileLogs::open(&home.data.join("log"))?),
             validator,
             mempool: home.mempool,
             checker: parts.checker,
             snapshots: parts.snapshots,
             state_sync,
+            trusted: home.trusted.clone(),
+            witness_archives: home.witness_archives.clone(),
             bls: bls.clone(),
         },
         Some(listener),
@@ -227,7 +235,7 @@ pub async fn run(
         result = &mut running => return Ok(result?),
         result = until_it_ends(server) => result,
         result = until_it_ends(metrics) => result,
-        result = told_to_stop() => result,
+        () = stop => Ok(()),
     };
     handle.stop();
     running.await?;
@@ -242,7 +250,8 @@ async fn until_it_ends(server: Option<impl Future<Output = io::Result<()>>>) -> 
     }
 }
 
-async fn told_to_stop() -> io::Result<()> {
+/// Waits until the program is told to stop.
+pub async fn told_to_stop() -> io::Result<()> {
     let mut terminate = signal(SignalKind::terminate())?;
     tokio::select! {
         result = tokio::signal::ctrl_c() => result,

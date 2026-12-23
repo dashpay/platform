@@ -2,8 +2,10 @@
 
 use std::fs;
 
-use platform_consensus_node::Transactions;
-use platform_consensus_node::{Database, FileLogs, LogStore, MemoryDatabase, MemoryPool, Write};
+use platform_consensus::machine::Witnessed;
+use platform_consensus_node::{
+    Database, FileLogs, LogStore, MemoryDatabase, MemoryPool, Transactions, Write,
+};
 
 #[test]
 fn should_keep_the_log_of_a_height_in_a_file() {
@@ -75,13 +77,30 @@ fn should_fill_a_block_with_the_first_transactions_that_fit() {
     assert!(pool.add(vec![3; 10]));
 
     // Each takes a tag, a length and ten bytes.
-    assert_eq!(pool.take(23, -1).len(), 1);
-    assert_eq!(pool.take(24, -1).len(), 2);
+    assert_eq!(pool.take(23, -1, 0).len(), 1);
+    assert_eq!(pool.take(24, -1, 0).len(), 2);
 
     pool.decided(1, &[vec![1; 10], vec![3; 10]], &[]);
-    assert_eq!(pool.take(1000, -1), [vec![2; 10]]);
+    assert_eq!(pool.take(1000, -1, 0), [vec![2; 10].into()]);
     pool.remove(&[2; 10]);
     assert!(pool.is_empty());
+}
+
+#[test]
+fn should_fill_a_block_with_the_witnesses_that_fit() {
+    let mut pool = MemoryPool::default();
+    let offered = |byte: u8, witness: usize| Witnessed {
+        transaction: vec![byte; 10],
+        witness: vec![byte; witness],
+    };
+    pool.add(offered(1, 0));
+    pool.add(offered(2, 5));
+    pool.add(offered(3, 5));
+    // An empty witness takes two bytes, and these take seven.
+    let taken = |pool: &mut MemoryPool, limit| pool.take(1000, -1, limit).len();
+    assert_eq!(taken(&mut pool, 0), 1);
+    assert_eq!(taken(&mut pool, 9), 2);
+    assert_eq!(taken(&mut pool, 16), 3);
 }
 
 #[cfg(feature = "rocksdb")]

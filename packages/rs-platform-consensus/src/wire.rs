@@ -21,11 +21,19 @@ const TIMESTAMP: &str = "google.protobuf.Timestamp";
 
 /// Decodes a message, accepting and reading exactly what Tenderdash does.
 pub fn decode<M: Message + Name + Default>(bytes: &[u8]) -> Result<M, ConsensusError> {
+    decode_without(bytes, 0)
+}
+
+/// Decodes a message as [`decode`] does, by a schema that does not have one of its fields yet.
+pub(crate) fn decode_without<M: Message + Name + Default>(
+    bytes: &[u8],
+    unknown: i32,
+) -> Result<M, ConsensusError> {
     let failed = |reason: String| ConsensusError::decode(M::NAME, reason);
     let schema = SCHEMAS
         .get(M::full_name().as_str())
         .ok_or_else(|| failed("an unknown message".to_string()))?;
-    let rewritten = rewrite(bytes, schema).map_err(|reason| failed(reason.to_string()))?;
+    let rewritten = rewrite(bytes, schema, unknown).map_err(|reason| failed(reason.to_string()))?;
     M::decode(rewritten.as_slice()).map_err(|error| failed(error.to_string()))
 }
 
@@ -165,7 +173,7 @@ impl<'a> Reader<'a> {
 }
 
 /// One field in the form `prost` reads as Go reads the original.
-fn rewrite(bytes: &[u8], schema: &Schema) -> Result<Vec<u8>, &'static str> {
+fn rewrite(bytes: &[u8], schema: &Schema, unknown: i32) -> Result<Vec<u8>, &'static str> {
     let mut reader = Reader { bytes, at: 0 };
     let mut fields: Vec<(Option<Replaces>, Vec<u8>)> = Vec::new();
     while !reader.is_done() {
@@ -177,7 +185,7 @@ fn rewrite(bytes: &[u8], schema: &Schema) -> Result<Vec<u8>, &'static str> {
         if number <= 0 {
             return Err("an illegal field number");
         }
-        let Some(field) = schema.get(&number) else {
+        let Some(field) = schema.get(&number).filter(|_| number != unknown) else {
             reader.skip(wire_type)?;
             continue;
         };
@@ -258,7 +266,7 @@ fn rewrite_field(
             match &field.kind {
                 Kind::Message(name) => {
                     let schema = SCHEMAS.get(name).ok_or("an unknown message")?;
-                    let content = rewrite(content, schema)?;
+                    let content = rewrite(content, schema, 0)?;
                     if name == TIMESTAMP {
                         let time = Timestamp::decode(content.as_slice());
                         if !time.is_ok_and(|time| check_timestamp(&time).is_ok()) {

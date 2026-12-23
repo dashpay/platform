@@ -83,13 +83,13 @@
 2	params empty update	accepted
 2	params liveness	refused
 2	params invalid	refused
-2	params threshold	accepted
+2	params threshold	refused
 2	rotation	refused
 2	rotation to a set of another size	refused
 2	rotation malformed	refused
 2	rotation with a node address	refused
 2	rotation after the hash	refused
-2	members change in the same quorum	refused
+2	members change in the same quorum	accepted
 2	block bytes	refused
 2	block header bytes	refused
 2	block with an unknown field	accepted
@@ -105,7 +105,7 @@
 3	header core height	refused
 3	header time before the last block	refused
 3	header time after the last block	accepted
-3	header time out of range	refused
+3	header time out of range	accepted
 3	header no time	refused
 3	header no last block ID	refused
 3	header last block hash	refused
@@ -134,12 +134,12 @@
 3	a malformed chain lock	refused
 3	evidence	accepted
 3	malformed evidence	refused
-3	evidence of a precommit with extensions	accepted
+3	evidence of a precommit with extensions	refused
 3	evidence over the limit	refused
 3	evidence of no type	refused
 3	no last commit	refused
 3	last commit height	refused
-3	last commit round	accepted
+3	last commit round	refused
 3	last commit block	refused
 3	last commit state	refused
 3	last commit quorum	refused
@@ -217,7 +217,7 @@
 4	header next consensus hash	refused
 4	header app hash	refused
 4	header results hash	refused
-4	header evidence hash	refused
+4	header evidence hash	accepted
 4	header proposer bytes	refused
 4	header proposer another member	accepted
 4	header proposed app version	accepted
@@ -227,12 +227,12 @@
 4	many parts	accepted
 4	no data	accepted
 4	the data changed after the hash	refused
-4	a new chain lock	accepted
+4	a new chain lock	refused
 4	a chain lock of another height	refused
 4	a malformed chain lock	refused
 4	evidence	accepted
 4	malformed evidence	refused
-4	evidence of a precommit with extensions	accepted
+4	evidence of a precommit with extensions	refused
 4	evidence over the limit	refused
 4	evidence of no type	refused
 4	no last commit	refused
@@ -375,15 +375,15 @@
 5	params update	accepted
 5	params update after the hash	refused
 5	params empty update	accepted
-5	params liveness	accepted
+5	params liveness	refused
 5	params invalid	refused
-5	params threshold	accepted
+5	params threshold	refused
 5	rotation	refused
 5	rotation to a set of another size	refused
 5	rotation malformed	refused
 5	rotation with a node address	refused
 5	rotation after the hash	refused
-5	members change in the same quorum	refused
+5	members change in the same quorum	accepted
 5	block bytes	refused
 5	block header bytes	refused
 5	block with an unknown field	accepted
@@ -433,7 +433,7 @@
 6	evidence of no type	refused
 6	no last commit	refused
 6	last commit height	refused
-6	last commit round	refused
+6	last commit round	accepted
 6	last commit block	refused
 6	last commit state	refused
 6	last commit quorum	refused

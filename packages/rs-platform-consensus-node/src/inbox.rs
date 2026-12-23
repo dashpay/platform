@@ -153,7 +153,9 @@ fn take(queues: &mut Queues) -> Option<Item> {
     let peer = queues.turns.pop_front()?;
     let queue = queues.peers.get_mut(&peer)?;
     let item = queue.pop_front();
-    if !queue.is_empty() {
+    if queue.is_empty() {
+        queues.peers.remove(&peer);
+    } else {
         queues.turns.push_back(peer);
     }
     item.map(|(item, _)| item)

@@ -7,7 +7,6 @@ use platform_consensus::{Commit, Message, Proposal, SignatureScheme, Time};
 use platform_consensus_safety::{Quorum, RecordStep};
 
 use crate::app::{Application, Genesis};
-use crate::database::Database;
 use crate::evidence::{EvidencePool, Verdict};
 use crate::host::{Host, Validator};
 use crate::log::LogStore;
@@ -28,8 +27,8 @@ pub struct Parts {
     pub genesis: Genesis,
     /// The application.
     pub app: Box<dyn Application>,
-    /// The database of the blocks and the state.
-    pub database: Arc<dyn Database>,
+    /// The blocks and the state.
+    pub store: Store,
     /// The log.
     pub logs: Box<dyn LogStore>,
     /// The validator, for a node that is one.
@@ -68,7 +67,7 @@ fn is_same(own: &Message, logged: &Message) -> bool {
 impl Node {
     /// Starts a node where it stopped. The outputs are the first ones to follow.
     pub fn open(mut parts: Parts) -> Result<(Self, Vec<Output>), NodeError> {
-        let store = Store::new(parts.database);
+        let store = parts.store;
         let chain = synchronize(
             parts.app.as_mut(),
             &store,
@@ -79,6 +78,7 @@ impl Node {
             .seen_commit(chain.last_height)
             .map_err(|error| Halt(error.to_string()))?
             .map(Arc::new);
+        parts.transactions.follow_params(&chain.params);
         let mut host = Host::new(
             parts.app,
             store,

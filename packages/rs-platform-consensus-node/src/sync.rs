@@ -8,10 +8,13 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io;
 
 use platform_consensus::proto::blocksync::{
-    BlockRequest, BlockResponse, NoBlockResponse, StatusRequest, StatusResponse,
+    BlockRequest, BlockResponse, NoBlockResponse, NoWitnessResponse, StatusRequest, StatusResponse,
+    WitnessRequest, WitnessResponse,
 };
 use platform_consensus::proto::p2p::envelope::Sum;
+use platform_consensus::{Block, ConsensusParams};
 use prost::Message;
+use tracing::warn;
 
 use crate::store::Store;
 
@@ -54,14 +57,38 @@ struct SyncPeer {
     failures: u32,
     /// The blocks it said it does not have after all.
     lacks: Vec<i64>,
-    /// The blocks it asked for, by the IDs of the requests.
-    waiting: VecDeque<(String, i64)>,
+    /// The first height from which on it says it has all witnesses, or 0.
+    witness_base: i64,
+    /// What it asked for, by the IDs of the requests.
+    waiting: VecDeque<(String, Wanted)>,
+}
+
+impl SyncPeer {
+    fn has(&self, wanted: Wanted) -> bool {
+        let has_block = |height| {
+            self.range
+                .is_some_and(|(first, last)| (first..=last).contains(&height))
+        };
+        match wanted {
+            Wanted::Block(height) => has_block(height) && !self.lacks.contains(&height),
+            Wanted::Witnesses(height) => {
+                has_block(height) && self.witness_base > 0 && self.witness_base <= height
+            }
+        }
+    }
+}
+
+/// What nodes ask each other for, by height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wanted {
+    Block(i64),
+    Witnesses(i64),
 }
 
 #[derive(Debug)]
 struct Request {
     peer: u64,
-    height: i64,
+    wanted: Wanted,
     until: i64,
 }
 
@@ -76,6 +103,33 @@ pub struct FetchedBlock {
     pub block: Vec<u8>,
     /// The encoded commit for it.
     pub commit: Vec<u8>,
+    /// The encoded witnesses of the block, once they are here.
+    pub witnesses: Option<Vec<u8>>,
+}
+
+/// A block that waits to be applied.
+#[derive(Debug, Clone)]
+struct Held {
+    block: FetchedBlock,
+    /// Whether the block says that it has witnesses.
+    claims_witnesses: bool,
+    /// Whether the block was found to be good, so that its witnesses are really needed.
+    is_checked: bool,
+    /// Whether a peer did not have the witnesses before the block was checked. A made-up block
+    /// can claim witnesses that nobody has.
+    is_refused: bool,
+    /// Who sent the witnesses.
+    witness_peer: Option<u64>,
+}
+
+impl Held {
+    fn size(&self) -> usize {
+        self.block.block.len() + self.block.witnesses.as_ref().map_or(0, Vec::len)
+    }
+
+    fn lacks_witnesses(&self) -> bool {
+        self.claims_witnesses && self.block.witnesses.is_none()
+    }
 }
 
 /// How far a node got.
@@ -97,11 +151,17 @@ pub struct BlockSync {
     peers: BTreeMap<u64, SyncPeer>,
     /// The requests by their IDs.
     requests: BTreeMap<String, Request>,
-    fetched: BTreeMap<i64, FetchedBlock>,
+    fetched: BTreeMap<i64, Held>,
     /// The size of the largest block so far.
     largest: usize,
     /// The block that is being applied.
-    applying: Option<FetchedBlock>,
+    applying: Option<Held>,
+    /// The most bytes of witnesses that a block of this height may have, once there are any.
+    max_witness_bytes: Option<usize>,
+    /// The last height whose witnesses are not needed.
+    trusted: i64,
+    /// When to tell again that nobody has the witnesses of the next block.
+    next_warning: i64,
     /// The peers whose blocks were refused, with the reasons.
     refused: Vec<(u64, String)>,
     count: u64,
@@ -121,6 +181,9 @@ impl BlockSync {
             fetched: BTreeMap::new(),
             largest: 0,
             applying: None,
+            max_witness_bytes: None,
+            trusted: 0,
+            next_warning: now,
             refused: Vec::new(),
             count: 0,
             next_status: now,
@@ -130,7 +193,28 @@ impl BlockSync {
 
     fn status(&self) -> io::Result<Sum> {
         let (base, height) = self.store.range()?.unwrap_or((0, 0));
-        Ok(Sum::StatusResponse(StatusResponse { height, base }))
+        // Older versions do not know the field.
+        let has_witnesses = match height {
+            0 => false,
+            _ => {
+                let params = self.store.params(height)?;
+                params.is_some_and(|params| params.commits_to_all())
+            }
+        };
+        let witness_base = match has_witnesses {
+            true => self.store.witness_bases()?.map_or(0, |bases| bases.held),
+            false => 0,
+        };
+        Ok(Sum::StatusResponse(StatusResponse {
+            height,
+            base,
+            witness_base,
+        }))
+    }
+
+    /// Does not ask for the witnesses of the blocks up to a height, and stays until it is there.
+    pub fn trust(&mut self, height: i64) {
+        self.trusted = height;
     }
 
     /// A peer connected.
@@ -166,44 +250,70 @@ impl BlockSync {
                 wire.answer(peer, request_id.unwrap_or_default(), self.status()?);
             }
             Sum::BlockRequest(BlockRequest { height }) => {
-                let Some(state) = self.peers.get_mut(&peer) else {
-                    return Ok(());
-                };
-                // A peer that asks for more asks again later.
-                if state.waiting.len() < MAX_WAITING {
-                    let id = request_id.unwrap_or_default().to_string();
-                    state.waiting.push_back((id, height));
-                }
-                self.serve(peer, wire)?;
+                self.queue(peer, request_id, Wanted::Block(height), wire)?;
             }
-            Sum::StatusResponse(StatusResponse { height, base }) => {
+            Sum::WitnessRequest(WitnessRequest { height }) => {
+                self.queue(peer, request_id, Wanted::Witnesses(height), wire)?;
+            }
+            Sum::StatusResponse(StatusResponse {
+                height,
+                base,
+                witness_base,
+            }) => {
                 let is_fit = base >= 0 && (base..=HIGHEST).contains(&height);
                 if let Some(state) = self.peers.get_mut(&peer).filter(|_| is_fit) {
                     state.range = Some((base, height));
+                    state.witness_base = witness_base;
                     state.lacks.clear();
                 }
             }
             Sum::BlockResponse(response) => self.take_block(peer, response_id, response, wire),
             Sum::NoBlockResponse(_) => {
-                if let Some(height) = self.close(peer, response_id) {
+                if let Some(Wanted::Block(height)) = self.close(peer, response_id) {
                     if let Some(state) = self.peers.get_mut(&peer) {
                         state.lacks.push(height);
                     }
                 }
             }
+            Sum::WitnessResponse(WitnessResponse { witness, .. }) => {
+                self.take_witnesses(peer, response_id, witness, wire);
+            }
+            Sum::NoWitnessResponse(_) => self.lose_witnesses(peer, response_id),
             _ => wire.condemn(peer, "a message of another channel"),
         }
         Ok(())
     }
 
-    /// Sends a peer the blocks it waits for, while there is room for them.
+    /// Remembers what a peer asks for. One that asks for more asks again later.
+    fn queue(
+        &mut self,
+        peer: u64,
+        request_id: Option<&str>,
+        wanted: Wanted,
+        wire: &mut dyn SyncWire,
+    ) -> io::Result<()> {
+        let Some(state) = self.peers.get_mut(&peer) else {
+            return Ok(());
+        };
+        if state.waiting.len() < MAX_WAITING {
+            let id = request_id.unwrap_or_default().to_string();
+            state.waiting.push_back((id, wanted));
+        }
+        self.serve(peer, wire)
+    }
+
+    /// Sends a peer what it waits for, while there is room for it.
     fn serve(&mut self, peer: u64, wire: &mut dyn SyncWire) -> io::Result<()> {
         while wire.has_room(peer) {
             let state = self.peers.get_mut(&peer);
-            let Some((id, height)) = state.and_then(|state| state.waiting.pop_front()) else {
+            let Some((id, wanted)) = state.and_then(|state| state.waiting.pop_front()) else {
                 break;
             };
-            wire.answer(peer, &id, self.block_response(height)?);
+            let answer = match wanted {
+                Wanted::Block(height) => self.block_response(height)?,
+                Wanted::Witnesses(height) => self.witness_response(height)?,
+            };
+            wire.answer(peer, &id, answer);
         }
         Ok(())
     }
@@ -223,8 +333,16 @@ impl BlockSync {
         }))
     }
 
-    /// Ends the request that a peer answers. Gives its height.
-    fn close(&mut self, peer: u64, response_id: Option<&str>) -> Option<i64> {
+    fn witness_response(&self, height: i64) -> io::Result<Sum> {
+        let parts = self.store.witness_parts(height)?;
+        Ok(match parts.and_then(|parts| parts.bytes()) {
+            Some(witness) => Sum::WitnessResponse(WitnessResponse { height, witness }),
+            None => Sum::NoWitnessResponse(NoWitnessResponse { height }),
+        })
+    }
+
+    /// Ends the request that a peer answers. Gives what it was for.
+    fn close(&mut self, peer: u64, response_id: Option<&str>) -> Option<Wanted> {
         let id = response_id?;
         self.requests
             .get(id)
@@ -233,7 +351,55 @@ impl BlockSync {
         if let Some(state) = self.peers.get_mut(&peer) {
             state.requests = state.requests.saturating_sub(1);
         }
-        Some(request.height)
+        Some(request.wanted)
+    }
+
+    fn take_witnesses(
+        &mut self,
+        peer: u64,
+        response_id: Option<&str>,
+        witnesses: Vec<u8>,
+        wire: &mut dyn SyncWire,
+    ) {
+        let Some(Wanted::Witnesses(height)) = self.close(peer, response_id) else {
+            return;
+        };
+        if witnesses.is_empty() {
+            wire.condemn(peer, "witnesses without content");
+            return;
+        }
+        if let Some(state) = self.peers.get_mut(&peer) {
+            state.failures = 0;
+        }
+        let limit = self.max_witness_bytes;
+        let Some(held) = self.fetched.get_mut(&height) else {
+            return;
+        };
+        if held.block.witnesses.is_some() {
+            return;
+        }
+        // Their size counted before they came, unless the block needed them anyway.
+        if !held.is_checked && limit.is_some_and(|limit| witnesses.len() > limit) {
+            held.is_refused = true;
+            return;
+        }
+        held.block.witnesses = Some(witnesses);
+        held.witness_peer = Some(peer);
+    }
+
+    /// A peer does not have the witnesses it was asked for.
+    fn lose_witnesses(&mut self, peer: u64, response_id: Option<&str>) {
+        let Some(Wanted::Witnesses(height)) = self.close(peer, response_id) else {
+            return;
+        };
+        match self.fetched.get_mut(&height) {
+            Some(held) if !held.is_checked => held.is_refused = true,
+            _ => {
+                if let Some(state) = self.peers.get_mut(&peer) {
+                    state.witness_base = state.witness_base.max(height + 1);
+                }
+            }
+        }
     }
 
     fn take_block(
@@ -244,7 +410,7 @@ impl BlockSync {
         wire: &mut dyn SyncWire,
     ) {
         // An answer that comes too late is of no use, and no crime.
-        let Some(height) = self.close(peer, response_id) else {
+        let Some(Wanted::Block(height)) = self.close(peer, response_id) else {
             return;
         };
         let Some(commit) = response.commit else {
@@ -259,18 +425,25 @@ impl BlockSync {
         let is_wanted = |next| height == next || (height > next && fits);
         if self.next.is_some_and(is_wanted) {
             self.largest = self.largest.max(response.block.len());
-            self.fetched.entry(height).or_insert(FetchedBlock {
-                height,
-                peer,
-                block: response.block,
-                commit: commit.encode_to_vec(),
+            self.fetched.entry(height).or_insert_with(|| Held {
+                claims_witnesses: Block::claimed_witnesses(&response.block).is_some(),
+                block: FetchedBlock {
+                    height,
+                    peer,
+                    block: response.block,
+                    commit: commit.encode_to_vec(),
+                    witnesses: None,
+                },
+                is_checked: false,
+                is_refused: false,
+                witness_peer: None,
             });
         }
     }
 
     /// The bytes of the blocks that wait to be applied.
     fn held(&self) -> usize {
-        self.fetched.values().map(|block| block.block.len()).sum()
+        self.fetched.values().map(Held::size).sum()
     }
 
     /// Sends what peers wait for, asks for more blocks and gives up on answers that take too long.
@@ -314,7 +487,8 @@ impl BlockSync {
             }
         }
         // The blocks that were asked for may be as large as any so far.
-        let mut held = self.held() + self.requests.len() * self.largest;
+        let witnesses = self.max_witness_bytes.unwrap_or(0);
+        let mut held = self.held() + self.requests.len() * self.largest.max(witnesses);
         for height in next..next + AHEAD {
             if held > MAX_HELD && height > next {
                 break;
@@ -322,41 +496,86 @@ impl BlockSync {
             let is_applying = self
                 .applying
                 .as_ref()
-                .is_some_and(|block| block.height == height);
-            let is_known = is_applying
-                || self.fetched.contains_key(&height)
-                || self
-                    .requests
-                    .values()
-                    .any(|request| request.height == height);
-            if is_known {
+                .is_some_and(|held| held.block.height == height);
+            let wanted = Wanted::Block(height);
+            if is_applying || self.fetched.contains_key(&height) || self.is_requested(wanted) {
                 continue;
             }
-            if !self.request(height, now, wire) {
+            if !self.request(wanted, now, wire) {
                 break;
             }
             held += self.largest;
         }
+        self.ask_for_witnesses(next, held, now, wire);
         Ok(())
     }
 
-    /// Asks the least busy peer that has a block. Gives `false` when there is none.
-    fn request(&mut self, height: i64, now: i64, wire: &mut dyn SyncWire) -> bool {
+    fn is_requested(&self, wanted: Wanted) -> bool {
+        self.requests
+            .values()
+            .any(|request| request.wanted == wanted)
+    }
+
+    /// Asks for the witnesses of the blocks that are here, as far as there is room for them. The
+    /// next block may have them at any cost.
+    fn ask_for_witnesses(&mut self, next: i64, mut held: usize, now: i64, wire: &mut dyn SyncWire) {
+        let lacking: Vec<(i64, bool)> = self
+            .fetched
+            .iter()
+            .filter(|(height, held)| {
+                let is_expected = self.max_witness_bytes.is_some() && !held.is_refused;
+                held.lacks_witnesses()
+                    && **height > self.trusted
+                    && (held.is_checked || is_expected)
+            })
+            .map(|(height, held)| (*height, held.is_checked))
+            .collect();
+        for (height, is_checked) in lacking {
+            let wanted = Wanted::Witnesses(height);
+            if self.is_requested(wanted) {
+                continue;
+            }
+            let size = self.max_witness_bytes.unwrap_or(0);
+            if height > next && held + size > MAX_HELD {
+                break;
+            }
+            if self.request(wanted, now, wire) {
+                held += size;
+            } else if is_checked && now >= self.next_warning {
+                self.next_warning = now + STATUS_INTERVAL;
+                warn!(height, "no peer has the witnesses of the next block");
+            }
+        }
+    }
+
+    /// The height of the next block, when it is good and no peer has its witnesses.
+    pub fn lacks_witnesses(&self) -> Option<i64> {
+        let next = self.next?;
+        let held = self.fetched.get(&next)?;
+        let wanted = Wanted::Witnesses(next);
+        let is_stuck = held.is_checked
+            && held.lacks_witnesses()
+            && !self.is_requested(wanted)
+            && !self.peers.values().any(|peer| peer.has(wanted));
+        is_stuck.then_some(next)
+    }
+
+    /// Asks the least busy peer that has something. Gives `false` when there is none.
+    fn request(&mut self, wanted: Wanted, now: i64, wire: &mut dyn SyncWire) -> bool {
         let peer = self
             .peers
             .iter()
-            .filter(|(_, state)| {
-                let has_it = state
-                    .range
-                    .is_some_and(|(first, last)| (first..=last).contains(&height));
-                has_it && state.requests < MAX_REQUESTS && !state.lacks.contains(&height)
-            })
+            .filter(|(_, state)| state.has(wanted) && state.requests < MAX_REQUESTS)
             .min_by_key(|(_, state)| (state.failures, state.requests))
             .map(|(peer, _)| *peer);
         let Some(peer) = peer else { return false };
         self.count += 1;
         let id = format!("{:016x}", self.count);
-        if !wire.ask(peer, &id, Sum::BlockRequest(BlockRequest { height })) {
+        let message = match wanted {
+            Wanted::Block(height) => Sum::BlockRequest(BlockRequest { height }),
+            Wanted::Witnesses(height) => Sum::WitnessRequest(WitnessRequest { height }),
+        };
+        if !wire.ask(peer, &id, message) {
             return false;
         }
         if let Some(state) = self.peers.get_mut(&peer) {
@@ -367,36 +586,84 @@ impl BlockSync {
             id,
             Request {
                 peer,
-                height,
+                wanted,
                 until,
             },
         );
         true
     }
 
-    /// The next block to apply, once it is here.
+    /// The next block to apply, once it is here. One that turned out to need its witnesses comes
+    /// again when they are here too.
     pub fn next_block(&mut self) -> Option<FetchedBlock> {
+        let next = self.next?;
         if self.applying.is_some() {
             return None;
         }
-        let block = self.fetched.remove(&self.next?)?;
-        self.applying = Some(block.clone());
+        let is_ready = |held: &Held| !(held.is_checked && held.lacks_witnesses());
+        self.fetched.get(&next).filter(|held| is_ready(held))?;
+        let held = self.fetched.remove(&next)?;
+        let block = held.block.clone();
+        self.applying = Some(held);
         Some(block)
     }
 
-    /// The block was applied.
-    pub fn applied(&mut self, now: i64) {
-        if let Some(block) = self.applying.take() {
-            self.next = Some(block.height + 1);
+    /// The encoded commits of the blocks after a height that are here, with the last of their
+    /// heights.
+    pub fn commits_after(&self, height: i64) -> (i64, Vec<Vec<u8>>) {
+        let after = || self.fetched.range(height + 1..);
+        let last = after().next_back().map_or(height, |(last, _)| *last);
+        let commits = after().map(|(_, held)| held.block.commit.clone());
+        (last, commits.collect())
+    }
+
+    /// The block was applied, and these parameters hold for the next one.
+    pub fn applied(&mut self, params: &ConsensusParams, now: i64) {
+        self.follow_params(params);
+        if let Some(held) = self.applying.take() {
+            self.next = Some(held.block.height + 1);
             self.advanced = now;
+        }
+    }
+
+    fn follow_params(&mut self, params: &ConsensusParams) {
+        self.max_witness_bytes = params
+            .commits_to_all()
+            .then(|| usize::try_from(params.max_witness_bytes).unwrap_or(0));
+    }
+
+    /// The block is good, and waits for its witnesses. With `are_wrong`, the ones that came were
+    /// not its own, for which their sender is at fault.
+    pub fn needs_witnesses(&mut self, are_wrong: bool) {
+        let Some(mut held) = self.applying.take() else {
+            return;
+        };
+        held.is_checked = true;
+        held.claims_witnesses = true;
+        held.block.witnesses = None;
+        if let Some(peer) = held.witness_peer.take().filter(|_| are_wrong) {
+            let reason = "the witnesses are another block's".to_string();
+            self.refused.push((peer, reason));
+            if let Some(state) = self.peers.get_mut(&peer) {
+                state.witness_base = 0;
+            }
+        }
+        self.fetched.insert(held.block.height, held);
+    }
+
+    /// The block cannot be judged yet, and comes again.
+    pub fn postpone(&mut self) {
+        if let Some(held) = self.applying.take() {
+            self.fetched.insert(held.block.height, held);
         }
     }
 
     /// The block was no good. Another peer has to give it, and the next tick condemns this one.
     pub fn refused(&mut self, reason: &str) {
-        if let Some(block) = self.applying.take() {
-            self.refused.push((block.peer, reason.to_string()));
-            if let Some(state) = self.peers.get_mut(&block.peer) {
+        if let Some(held) = self.applying.take() {
+            let peer = held.block.peer;
+            self.refused.push((peer, reason.to_string()));
+            if let Some(state) = self.peers.get_mut(&peer) {
                 state.range = None;
             }
         }
@@ -413,6 +680,14 @@ impl BlockSync {
         let Some(next) = self.next else {
             return SyncState::CaughtUp;
         };
+        let is_waiting = self
+            .fetched
+            .get(&next)
+            .is_some_and(|held| held.is_checked && held.lacks_witnesses());
+        // The next block is known, or the one to trust was not seen yet: taking part is no help.
+        if next <= self.trusted || is_waiting {
+            return SyncState::Behind;
+        }
         if self.applying.is_none() && self.highest().is_some_and(|highest| highest < next) {
             return SyncState::CaughtUp;
         }
@@ -423,7 +698,8 @@ impl BlockSync {
     }
 
     /// Fetches the blocks from a height on.
-    pub fn begin(&mut self, next: i64, now: i64) {
+    pub fn begin(&mut self, next: i64, params: &ConsensusParams, now: i64) {
+        self.follow_params(params);
         self.next = Some(next);
         self.advanced = now;
         self.next_status = now;

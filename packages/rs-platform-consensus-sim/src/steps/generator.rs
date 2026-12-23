@@ -8,15 +8,17 @@ use platform_consensus::machine::{
 };
 use platform_consensus::proto::types::{DuplicateVoteEvidence, Vote as ProtoVote};
 use platform_consensus::{
-    Block, BlockId, Bls, ChainState, Commit, ConsensusError, Message, Part, PartSet, Proposal,
-    ProposerHeartbeat, RoundSkipCertificate, RoundSkipVote, Time, Vote, VoteType, MILLISECOND,
-    SECOND,
+    Block, BlockId, Bls, ChainState, Commit, ConsensusError, Message, Part, PartSet, PartSetHeader,
+    Proposal, ProposerHeartbeat, RoundSkipCertificate, RoundSkipVote, Time, Vote, VoteType,
+    MILLISECOND, SECOND,
 };
 use prost::Message as _;
 
 use super::driver::Start;
 use crate::mutate::Random;
-use crate::world::{core_chain_lock, genesis_params, App, Quorum, World};
+use crate::world::{
+    core_chain_lock, genesis_params, with_witness, witness_parts, App, Quorum, World,
+};
 
 /// A quorum type and the size of its quorums. Some are smaller than the type allows.
 const QUORUMS: [(u8, usize); 7] = [
@@ -61,7 +63,10 @@ impl Scenario {
         let quorum = world.quorum(0)?;
         let genesis_time = Time(1_700_000_000_000_000_000);
         let quiet = random.below(4) == 0;
-        let consensus_version = if quiet { 2 } else { random.below(4).min(2) };
+        let consensus_version = match quiet {
+            true => 2 + random.below(2),
+            false => [0, 1, 2, 3, 3, 3][random.below(6)],
+        };
         let mut params = genesis_params(consensus_version as i32);
         let mut validators = quorum.set.clone();
         if random.below(5) == 0 {
@@ -79,6 +84,7 @@ impl Scenario {
             last_validators: validators.clone(),
             validators,
             params,
+            last_app_version: 0,
             last_app_hash: vec![5; 32],
             last_results_hash: Vec::new(),
             previous: None,
@@ -132,8 +138,9 @@ impl Scenario {
         }
     }
 
-    /// Transactions for a block. An honest application's are not refused.
-    pub(super) fn transactions(&mut self, honest: bool) -> Vec<Vec<u8>> {
+    /// Transactions for a block, some with witnesses when it can have any. An honest application's
+    /// are not refused.
+    pub(super) fn transactions(&mut self, honest: bool, has_witnesses: bool) -> Vec<Vec<u8>> {
         let random = &mut self.random;
         let mut transactions: Vec<Vec<u8>> = (0..random.below(4))
             .map(|_| format!("transaction {}", random.draw()).into_bytes())
@@ -161,6 +168,14 @@ impl Scenario {
             5 if random.below(12) == 0 => transactions.push(b"unknown".to_vec()),
             _ => {}
         }
+        // Without the rules for witnesses, these are like any other.
+        if has_witnesses || random.below(20) == 0 {
+            for _ in 0..random.below(3) {
+                let size = ["small", "large"][usize::from(random.below(4) == 0)];
+                let content = format!("{size} {}", random.draw());
+                transactions.push(with_witness(content.as_bytes()));
+            }
+        }
         transactions
     }
 }
@@ -170,6 +185,7 @@ impl Scenario {
 struct Known {
     block: Arc<Block>,
     parts: Arc<PartSet>,
+    witnesses: Option<Arc<PartSet>>,
     /// Whether an honest majority could vote for it.
     good: bool,
 }
@@ -178,6 +194,7 @@ struct Known {
 enum Planned {
     Vote(VoteType, i32, BlockId, [u8; 32]),
     Part(i32, Arc<Part>),
+    WitnessPart(i32, Arc<Part>),
     Skip(i32, [u8; 32]),
     Commit(i32, BlockId),
 }
@@ -433,9 +450,19 @@ impl Generator {
         if scenario.random.below(3) == 0 {
             parts.reverse();
         }
-        for part in parts {
-            self.planned.push_back(Planned::Part(round, part));
+        let mut planned: Vec<_> = parts
+            .into_iter()
+            .map(|part| Planned::Part(round, part))
+            .collect();
+        if let Some(witnesses) = &known.witnesses {
+            for index in 0..witnesses.count() as usize {
+                if let Some(part) = witnesses.get(index).cloned() {
+                    let at = scenario.random.below(planned.len() + 1);
+                    planned.insert(at, Planned::WitnessPart(round, part));
+                }
+            }
         }
+        self.planned.extend(planned);
     }
 
     /// Plans the votes of some validators, mostly for one block.
@@ -472,7 +499,7 @@ impl Generator {
             .iter()
             .any(|known| known.block.id == block_id && !known.good);
         if is_bad && scenario.random.below(60) != 0 {
-            members.truncate((members.len() - 1) / 3);
+            members.truncate(members.len().saturating_sub(1) / 3);
         }
         for member in members {
             if Some(member) == scenario.validator && scenario.random.below(20) != 0 {
@@ -554,6 +581,7 @@ impl Generator {
             round,
             pol_round,
             block_id: known.block.id.clone(),
+            witnesses: known.block.witnesses.clone(),
             timestamp: known.block.time(),
             signature: Vec::new(),
             core_chain_locked_height: known.block.header.core_chain_locked_height,
@@ -567,6 +595,13 @@ impl Generator {
             4 => proposal.block_id.state_id = vec![4; 32],
             5 => proposal.block_id.hash = vec![4; 32],
             6 => proposal.height += 1,
+            7 => proposal.witnesses = None,
+            8 => {
+                proposal.witnesses = Some(PartSetHeader {
+                    total: 1 + scenario.random.below(20) as u32,
+                    hash: vec![4; 32],
+                });
+            }
             _ => {}
         }
         let signer = self.signer(scenario, &quorum, proposer);
@@ -619,7 +654,7 @@ impl Generator {
             };
             scenario.now.plus(offset * MILLISECOND)
         };
-        let transactions = scenario.transactions(false);
+        let transactions = scenario.transactions(false, chain.params.allows_witnesses());
         let lock = (scenario.random.below(4) == 0).then(|| {
             let ahead = scenario.random.below(4) as u32;
             core_chain_lock(chain.last_core_chain_locked_height + ahead)
@@ -642,7 +677,14 @@ impl Generator {
                 .transactions
                 .iter()
                 .any(|tx| tx.starts_with(b"reject") || tx.starts_with(b"unknown"));
-        let known = Known { block, parts, good };
+        let witnesses = block.witnesses.as_ref();
+        let witnesses = witnesses.and_then(|_| witness_parts(&block.transactions));
+        let known = Known {
+            block,
+            parts,
+            witnesses: witnesses.map(Arc::new),
+            good,
+        };
         self.known.push(known.clone());
         Some(known)
     }
@@ -658,14 +700,16 @@ impl Generator {
         let quorum = scenario.world.quorum_of(&chain.validators)?.clone();
         Some(match planned {
             Planned::Part(round, part) => {
-                let part = if scenario.random.below(60) == 0 {
-                    let mut damaged = part.to_proto().clone();
-                    damaged.bytes.push(1);
-                    Arc::new(Part::from_proto(damaged).ok()?)
-                } else {
-                    part
-                };
+                let part = damaged_at_times(scenario, part)?;
                 Message::BlockPart {
+                    height,
+                    round,
+                    part,
+                }
+            }
+            Planned::WitnessPart(round, part) => {
+                let part = damaged_at_times(scenario, part)?;
+                Message::WitnessPart {
                     height,
                     round,
                     part,
@@ -848,6 +892,15 @@ impl Generator {
         }
         Some(Message::RoundSkipCertificate(certificate))
     }
+}
+
+fn damaged_at_times(scenario: &mut Scenario, part: Arc<Part>) -> Option<Arc<Part>> {
+    if scenario.random.below(60) != 0 {
+        return Some(part);
+    }
+    let mut damaged = part.to_proto().clone();
+    damaged.bytes.push(1);
+    Part::from_proto(damaged).ok().map(Arc::new)
 }
 
 fn members(validators: &platform_consensus::ValidatorSet) -> Vec<[u8; 32]> {

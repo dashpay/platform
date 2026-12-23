@@ -6,13 +6,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use platform_consensus::machine::Config;
+use platform_consensus::machine::{Config, Witnessed};
 use platform_consensus::proto::abci::ResponseCheckTx;
-use platform_consensus::{Bls, ConsensusParams, Time, SECOND};
+use platform_consensus::{is_envelope, Bls, ConsensusParams, Time, SECOND};
 use platform_consensus_cli::{SharedApp, SocketApp};
 use platform_consensus_node::{
     start, Application, Chain, Checker, Genesis, GossipSettings, MemoryLogs, MempoolSettings,
-    NodeHandle, RuntimeParts, SnapshotSource, StateSyncSettings, Validator,
+    NodeHandle, RuntimeParts, SnapshotSource, StateSyncSettings, Store, Validator,
 };
 use platform_consensus_p2p::{
     NodeAddress, NodeInfo, NodeKey, PeerSettings, RouterSettings, P2P_VERSION,
@@ -28,7 +28,7 @@ use super::parts::{
 use super::snapshots::{Quorums, Snapshots};
 use super::socket::serve;
 use super::tenderdash::{run, Setup, Tenderdash};
-use crate::world::{genesis_params, App, World};
+use crate::world::{genesis_params, witness_of, App, World};
 
 /// What a live network is like.
 #[derive(Debug, Clone)]
@@ -40,7 +40,7 @@ pub struct LiveSettings {
     /// The nodes that only follow, until a quorum has them. The transaction `quorum1` moves on to
     /// one that leaves the first node out and has the first of these, and so on.
     pub others: usize,
-    /// The version of the consensus protocol, from 0 to 2.
+    /// The version of the consensus protocol, from 0 to 3.
     pub consensus_version: i32,
     /// How many of the nodes run Tenderdash, from the first on.
     pub tenderdash: usize,
@@ -72,7 +72,7 @@ struct Member {
 }
 
 enum Running {
-    Engine(NodeHandle, JoinHandle<Result<(), String>>),
+    Engine(Box<NodeHandle>, JoinHandle<Result<(), String>>),
     Tenderdash(Tenderdash),
 }
 
@@ -90,7 +90,7 @@ pub struct LiveNetwork {
 struct AcceptAll;
 
 impl Checker for AcceptAll {
-    fn check(&self, _: &[u8], _: bool) -> Result<ResponseCheckTx, String> {
+    fn check(&self, _: &Witnessed, _: bool) -> Result<ResponseCheckTx, String> {
         Ok(ResponseCheckTx::default())
     }
 }
@@ -331,7 +331,7 @@ impl LiveNetwork {
                 app_version: 7,
                 listen_address: format!("tcp://127.0.0.1:{}", member.address.port),
                 network: self.genesis.chain.chain_id.clone(),
-                version: "2.0.0".to_string(),
+                version: "3.0.0-dev.1".to_string(),
                 channels: Vec::new(),
                 moniker: format!("node{index}"),
                 pro_tx_hash: member.pro_tx_hash.to_vec(),
@@ -340,18 +340,20 @@ impl LiveNetwork {
             key: member.key.clone(),
             genesis: self.genesis.clone(),
             app,
-            database: Arc::new(disks()),
+            store: Store::new(Arc::new(disks())),
             logs: Box::new(disks()),
             validator,
             mempool: MempoolSettings::default(),
             checker,
             snapshots,
             state_sync,
+            trusted: None,
+            witness_archives: Vec::new(),
             bls: Arc::new(Bls),
         };
         let (handle, running) = start(parts, Some(listener)).map_err(|error| error.to_string())?;
         let task = tokio::spawn(async move { running.await.map_err(|error| error.to_string()) });
-        member.running = Some(Running::Engine(handle, task));
+        member.running = Some(Running::Engine(Box::new(handle), task));
         Ok(())
     }
 
@@ -394,7 +396,11 @@ impl LiveNetwork {
     pub async fn submit(&self, index: usize, transaction: &[u8]) -> Result<(), String> {
         let node = self.node(index).ok_or("the node does not run")?;
         let gate = node.transactions().clone();
-        let answer = gate.submit(transaction.to_vec()).await;
+        let offered = Witnessed {
+            transaction: transaction.to_vec(),
+            witness: witness_of(transaction),
+        };
+        let answer = gate.submit(offered).await;
         let answer = answer.map_err(|error| error.to_string())?;
         if answer.code == 0 {
             Ok(())
@@ -411,7 +417,13 @@ impl LiveNetwork {
         (1..=self.height(index))
             .filter_map(|height| node.store().block(height).ok()?)
             .flat_map(|(block, _)| block.transactions.clone())
-            .filter(|transaction| !transaction.starts_with(b"added "))
+            .filter(|transaction| {
+                let content = match is_envelope(transaction) {
+                    true => transaction.get(34..).unwrap_or_default(),
+                    false => transaction,
+                };
+                !content.starts_with(b"added ")
+            })
             .collect()
     }
 

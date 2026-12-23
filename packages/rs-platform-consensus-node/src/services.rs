@@ -5,7 +5,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-use platform_consensus::machine::Peer as MachinePeer;
+use platform_consensus::machine::{Peer as MachinePeer, Witnessed};
 use platform_consensus::proto::abci::ResponseCheckTx;
 use platform_consensus::proto::mempool::Txs;
 use platform_consensus::proto::p2p::envelope::Sum;
@@ -23,7 +23,7 @@ use tracing::{debug, warn};
 use crate::evidence::{may_be_news, pending_evidence};
 use crate::gossip::Budget;
 use crate::inbox::{Inbox, Item};
-use crate::mempool::{Admission, Checker, Mempool};
+use crate::mempool::{Admission, Checker, Dropped, Mempool, WitnessError};
 use crate::store::Store;
 
 /// The channel of addresses.
@@ -56,12 +56,13 @@ pub(crate) fn address_channel() -> Channel {
 pub(crate) fn transaction_channel(max_transaction: usize) -> Channel {
     let largest = Txs {
         txs: vec![vec![0; max_transaction]],
+        witnesses: Vec::new(),
     };
     Channel {
         id: TRANSACTION_CHANNEL,
         priority: 2,
         send_capacity: 4,
-        // The attributes come on top.
+        // The attributes come on top, and the length of a witness.
         max_message: Letter::request(Sum::MempoolTxs(largest)).encode().len() + 100,
     }
 }
@@ -90,6 +91,12 @@ pub enum SubmitError {
     /// This node had it before.
     #[error("tx already exists in cache")]
     Known,
+    /// A block of this height has it.
+    #[error("tx already committed at height {0}")]
+    Committed(i64),
+    /// The application finds it good, but it does not wait for a block.
+    #[error(transparent)]
+    Dropped(#[from] Dropped),
     /// It is larger than any transaction may be.
     #[error("Tx too large. Max size is {max}, but got {actual}")]
     TooLarge {
@@ -98,12 +105,19 @@ pub enum SubmitError {
         /// The transaction's size.
         actual: usize,
     },
+    /// No block may hold it with its witness.
+    #[error(transparent)]
+    BadWitness(#[from] WitnessError),
     /// Too many wait to be checked.
     #[error("too many transactions wait to be checked")]
     Busy,
     /// The application did not answer.
     #[error("{0}")]
     Failed(String),
+}
+
+fn failed(error: impl ToString) -> SubmitError {
+    SubmitError::Failed(error.to_string())
 }
 
 /// Checks transactions and lets the good ones wait for a block.
@@ -153,77 +167,78 @@ impl TransactionGate {
 
     /// Takes a transaction from a client. Gives the application's answer, or why there is none.
     /// The transaction is checked and passed on also when nobody waits for the answer any more.
-    pub async fn submit(&self, transaction: Vec<u8>) -> Result<ResponseCheckTx, SubmitError> {
+    pub async fn submit(&self, offered: Witnessed) -> Result<ResponseCheckTx, SubmitError> {
         let queued = self.queue.clone().try_acquire_owned();
         let queued = queued.map_err(|_| SubmitError::Busy)?;
-        match self.mempool.admit(&transaction, None) {
+        match self.mempool.admit(&offered, None) {
             Admission::Check => {
                 let gate = self.clone();
                 let checked = tokio::spawn(async move {
                     let _queued = queued;
                     // The semaphore is never closed.
                     let place = gate.room.clone().acquire_owned().await;
-                    let place = place.map_err(|error| error.to_string())?;
-                    gate.check(transaction, None, place).await
+                    let place = place.map_err(failed)?;
+                    gate.check(offered, None, place).await
                 });
-                let checked = checked.await.map_err(|error| error.to_string());
-                checked.flatten().map_err(SubmitError::Failed)
+                checked.await.map_err(failed)?
             }
             Admission::Known => Err(SubmitError::Known),
+            Admission::Committed(height) => Err(SubmitError::Committed(height)),
             Admission::Refused(answer) => Ok(*answer),
             Admission::TooLarge => Err(SubmitError::TooLarge {
                 max: self.mempool.settings().max_transaction,
-                actual: transaction.len(),
+                actual: offered.transaction.len() + offered.witness.len(),
             }),
+            Admission::BadWitness(error) => Err(error.into()),
         }
     }
 
     /// Checks a transaction for a client and does nothing else with it.
-    pub async fn look_at(&self, transaction: Vec<u8>) -> Result<ResponseCheckTx, String> {
+    pub async fn look_at(&self, offered: Witnessed) -> Result<ResponseCheckTx, String> {
         let place = self.room.clone().acquire_owned().await;
         let place = place.map_err(|error| error.to_string())?;
         let checker = self.checker.clone();
         let checked = spawn_blocking(move || {
             let _place = place;
-            checker.check(&transaction, false)
+            checker.check(&offered, false)
         });
         checked.await.map_err(|error| error.to_string())?
     }
 
     async fn check(
         &self,
-        transaction: Vec<u8>,
+        offered: Witnessed,
         peer: Option<u64>,
         place: OwnedSemaphorePermit,
-    ) -> Result<ResponseCheckTx, String> {
+    ) -> Result<ResponseCheckTx, SubmitError> {
         let gate = self.clone();
         let checked = spawn_blocking(move || {
             let _place = place;
-            let answer = gate.checker.check(&transaction, false);
+            let answer = gate.checker.check(&offered, false);
             let is_in = gate
                 .mempool
-                .insert(transaction, peer, answer.clone(), gate.now());
+                .insert(offered, peer, answer.clone(), gate.now());
             (answer, is_in)
         });
-        let (answer, is_in) = checked.await.map_err(|error| error.to_string())?;
-        if is_in {
+        let (answer, is_in) = checked.await.map_err(failed)?;
+        if is_in? {
             self.announce();
         }
-        answer
+        answer.map_err(SubmitError::Failed)
     }
 
     /// Checks what waits again after a decision.
     async fn check_again(&self) {
         self.mempool.expire(self.now());
-        for transaction in self.mempool.all() {
+        for offered in self.mempool.all() {
             let Ok(place) = self.room.clone().acquire_owned().await else {
                 return;
             };
             let gate = self.clone();
             spawn_blocking(move || {
                 let _place = place;
-                match gate.checker.check(&transaction, true) {
-                    Ok(answer) => gate.mempool.checked_again(&transaction, answer),
+                match gate.checker.check(&offered, true) {
+                    Ok(answer) => gate.mempool.checked_again(&offered.transaction, answer),
                     Err(error) => warn!(%error, "cannot check a transaction again"),
                 }
             });
@@ -257,16 +272,25 @@ pub(crate) async fn run_transactions(
                     senders.remove(&peer.number());
                 }
                 Some(Event::Message { from, message, .. }) => {
-                    let Sum::MempoolTxs(Txs { txs }) = message.body else {
+                    let Sum::MempoolTxs(Txs { txs, witnesses }) = message.body else {
                         from.condemn(&"a message of another channel");
                         continue;
                     };
                     if txs.is_empty() || txs.len() > MAX_TRANSACTIONS {
                         from.blame(&"a message without transactions, or with too many");
                     }
+                    if !witnesses.is_empty() && witnesses.len() != txs.len() {
+                        from.blame(&"another number of witnesses than of transactions");
+                        continue;
+                    }
+                    let mut witnesses = witnesses.into_iter();
                     for transaction in txs.into_iter().take(MAX_TRANSACTIONS) {
+                        let offered = Witnessed {
+                            transaction,
+                            witness: witnesses.next().unwrap_or_default(),
+                        };
                         let peer = from.number();
-                        match gate.mempool.admit(&transaction, Some(peer)) {
+                        match gate.mempool.admit(&offered, Some(peer)) {
                             Admission::Check => {}
                             Admission::TooLarge => {
                                 from.blame(&"a transaction that is too large");
@@ -279,7 +303,7 @@ pub(crate) async fn run_transactions(
                             return Ok(());
                         };
                         let gate = gate.clone();
-                        tokio::spawn(async move { gate.check(transaction, Some(peer), place).await });
+                        tokio::spawn(async move { gate.check(offered, Some(peer), place).await });
                     }
                 }
                 None => return Ok(()),
@@ -295,10 +319,14 @@ async fn send_transactions(gate: TransactionGate, peer: Peer) {
         tokio::pin!(news);
         // From here on nothing new is missed.
         news.as_mut().enable();
-        while let Some((number, transaction)) = gate.mempool.next_for(peer.number(), next) {
+        while let Some((number, offered)) = gate.mempool.next_for(peer.number(), next) {
             next = number + 1;
             let message = Letter::request(Sum::MempoolTxs(Txs {
-                txs: vec![transaction.to_vec()],
+                txs: vec![offered.transaction.clone()],
+                witnesses: match offered.witness.is_empty() {
+                    true => Vec::new(),
+                    false => vec![offered.witness.clone()],
+                },
             }));
             if peer.send(TRANSACTION_CHANNEL, message).await == Sent::Nowhere {
                 return;

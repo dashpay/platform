@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use platform_consensus::machine::Halt;
+use platform_consensus::machine::{Halt, Outcome};
 use platform_consensus::proto::abci::response_process_proposal::ProposalStatus;
 use platform_consensus::proto::abci::response_verify_vote_extension::VerifyStatus;
 use platform_consensus::proto::abci::{
@@ -15,7 +15,8 @@ use platform_consensus::proto::abci::{
 };
 use platform_consensus::proto::types as pb;
 use platform_consensus::{
-    abci_misbehavior, Block, BlockId, ChainState, Changes, Commit, SignatureScheme, ValidatorSet,
+    abci_misbehavior, Block, BlockId, ChainState, Changes, Commit, PartSet, SignatureScheme,
+    ValidatorSet, Witnesses,
 };
 
 use crate::app::{AppInfo, Application, Genesis};
@@ -109,10 +110,10 @@ fn start_chain(
         .map_err(app_failed)?;
     info.app_hash.clone_from(&response.app_hash);
 
-    let params = match &response.consensus_params {
-        Some(update) => genesis.params.update(update).map_err(halt)?,
-        None => genesis.params.clone(),
-    };
+    let params = genesis
+        .params
+        .begin(response.consensus_params.as_ref())
+        .map_err(halt)?;
     let update = response
         .validator_set_update
         .as_ref()
@@ -134,6 +135,7 @@ fn start_chain(
         last_validators: validators.clone(),
         validators,
         params,
+        last_app_version: 0,
         last_app_hash: response.app_hash,
         last_results_hash: platform_consensus::digest::results_hash(&[]).to_vec(),
         previous: None,
@@ -144,6 +146,8 @@ fn start_chain(
 pub(crate) struct Stored {
     pub(crate) block: Arc<Block>,
     pub(crate) commit: Commit,
+    /// The witnesses to run it with.
+    pub(crate) witnesses: Witnesses,
 }
 
 /// Loads a block and the commit that decided it, which is checked again: its round decides who
@@ -164,7 +168,12 @@ fn load(
     validators
         .verify_commit(bls, chain_id, &block.id, height, &commit)
         .map_err(|error| Halt(format!("the stored commit of height {height}: {error}")))?;
-    Ok(Stored { block, commit })
+    let witnesses = store.witnesses(&block).map_err(halt)?;
+    Ok(Stored {
+        block,
+        commit,
+        witnesses,
+    })
 }
 
 /// Has the application run and commit a block that is behind this node's state.
@@ -211,18 +220,66 @@ pub(crate) fn finish(
         }
         None => process(app, stored, state.initial_height, &state.validators)?,
     };
-    let outcome = state.outcome(bls, Changes::from(&response)).map_err(halt)?;
+    let outcome = check_outcome(bls, state, stored, &response)?;
+    let mut retain_height = 0;
+    if committed.is_none() {
+        store.save_response(height, &response).map_err(halt)?;
+        retain_height = commit(app, stored)?;
+    }
+    advance(store, state, stored, outcome, retain_height)
+}
+
+/// Has the application run and commit the next block, which is stored on the way.
+pub(crate) fn run(
+    app: &mut dyn Application,
+    store: &Store,
+    bls: &dyn SignatureScheme,
+    state: &ChainState,
+    stored: &Stored,
+    (parts, witness_parts): (&PartSet, Option<&PartSet>),
+) -> Result<ChainState, Halt> {
+    let response = process(app, stored, state.initial_height, &state.validators)?;
+    let outcome = check_outcome(bls, state, stored, &response)?;
+    store
+        .save_answered_block(
+            &stored.block,
+            parts,
+            &stored.commit,
+            witness_parts,
+            &response,
+        )
+        .map_err(halt)?;
+    let retain_height = commit(app, stored)?;
+    advance(store, state, stored, outcome, retain_height)
+}
+
+fn check_outcome(
+    bls: &dyn SignatureScheme,
+    state: &ChainState,
+    stored: &Stored,
+    response: &ResponseProcessProposal,
+) -> Result<Outcome, Halt> {
+    let outcome = state.outcome(bls, Changes::from(response)).map_err(halt)?;
     state
         .validate_outcome(&stored.block, &outcome)
         .map_err(halt)?;
-    if committed.is_none() {
-        store.save_response(height, &response).map_err(halt)?;
-        commit(app, stored)?;
-    }
+    Ok(outcome)
+}
+
+fn advance(
+    store: &Store,
+    state: &ChainState,
+    stored: &Stored,
+    outcome: Outcome,
+    retain_height: i64,
+) -> Result<ChainState, Halt> {
     let next = state
         .next(&stored.block, stored.commit.round, outcome)
         .map_err(halt)?;
     store.save_state(&next).map_err(halt)?;
+    store
+        .forget(next.last_height, retain_height)
+        .map_err(halt)?;
     Ok(next)
 }
 
@@ -232,9 +289,18 @@ fn process(
     initial_height: i64,
     validators: &ValidatorSet,
 ) -> Result<ResponseProcessProposal, Halt> {
-    let Stored { block, commit } = stored;
-    let request =
-        RequestProcessProposal::from_block(block, commit.round, initial_height, validators);
+    let Stored {
+        block,
+        commit,
+        witnesses,
+    } = stored;
+    let request = RequestProcessProposal::from_block(
+        block,
+        commit.round,
+        initial_height,
+        validators,
+        witnesses.clone(),
+    );
     let response = app.process_proposal(request).map_err(app_failed)?;
     if response.status != i32::from(ProposalStatus::Accept) {
         return Err(halt("the application refuses a decided block"));
@@ -266,8 +332,9 @@ fn process(
     Ok(response)
 }
 
-fn commit(app: &mut dyn Application, stored: &Stored) -> Result<(), Halt> {
-    let Stored { block, commit } = stored;
+/// Has the application commit a block. Gives the height below which it needs none.
+fn commit(app: &mut dyn Application, stored: &Stored) -> Result<i64, Halt> {
+    let Stored { block, commit, .. } = stored;
     app.finalize_block(RequestFinalizeBlock {
         commit: Some(CommitInfo::from(commit)),
         misbehavior: abci_misbehavior(&block.evidence),
@@ -277,6 +344,6 @@ fn commit(app: &mut dyn Application, stored: &Stored) -> Result<(), Halt> {
         block: Some(block.to_proto()),
         block_id: Some(commit.block_id.to_proto()),
     })
-    .map(|_| ())
+    .map(|response| response.retain_height)
     .map_err(app_failed)
 }

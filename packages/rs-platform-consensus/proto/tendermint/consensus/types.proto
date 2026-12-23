@@ -26,6 +26,12 @@ message NewValidBlock {
   tendermint.types.PartSetHeader block_part_set_header = 3;
   tendermint.libs.bits.BitArray block_parts = 4;
   bool                          is_commit   = 5;
+  // Witness part set header of the announced block. Absent when the block has
+  // no witness sidecar or the sender does not know it yet.
+  tendermint.types.PartSetHeader witness_part_set_header = 6;
+  // Witness parts the sender holds; its length equals
+  // witness_part_set_header.total. Absent when witness_part_set_header is.
+  tendermint.libs.bits.BitArray witness_parts = 7;
 }
 
 // Proposal is sent when a new block is proposed.
@@ -42,6 +48,14 @@ message ProposalPOL {
 
 // BlockPart is sent when gossipping a piece of the proposed block.
 message BlockPart {
+  int64                 height = 1;
+  int32                 round  = 2;
+  tendermint.types.Part part   = 3;
+}
+
+// WitnessPart is sent when gossipping a part of the witness sidecar of the
+// proposed block.
+message WitnessPart {
   int64                 height = 1;
   int32                 round  = 2;
   tendermint.types.Part part   = 3;
@@ -121,5 +135,6 @@ message Message {
     ProposerHeartbeat    proposer_heartbeat     = 12;
     RoundSkipVote        round_skip_vote        = 13;
     RoundSkipCertificate round_skip_certificate = 14;
+    WitnessPart          witness_part           = 15;
   }
 }

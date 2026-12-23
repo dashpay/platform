@@ -1,3 +1,6 @@
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, PoisonError};
+
 use dashcore_crypto::dash_pkc::bls::{
     BlsPkShare, BlsPublicKey, BlsScIetf, BlsSecretKey, BlsShareId, BlsSigShare, BlsSignature,
 };
@@ -48,6 +51,69 @@ impl SignatureScheme for Bls {
         shares: &[([u8; 32], [u8; 48])],
     ) -> Result<[u8; 48], ConsensusError> {
         recover_threshold_public_key(shares)
+    }
+}
+
+/// How many good signatures to remember, at least.
+const REMEMBERED: usize = 1 << 14;
+
+/// A scheme that remembers the signatures it found good, so that none is verified twice. Threads
+/// can verify ahead of the one that needs the answers.
+pub struct Remembering {
+    scheme: Arc<dyn SignatureScheme>,
+    /// The digests of good signatures: the newest ones, and those before them.
+    good: Mutex<[HashSet<[u8; 32]>; 2]>,
+}
+
+impl Remembering {
+    /// Remembers what another scheme finds.
+    pub fn new(scheme: Arc<dyn SignatureScheme>) -> Self {
+        Self {
+            scheme,
+            good: Mutex::default(),
+        }
+    }
+}
+
+impl SignatureScheme for Remembering {
+    fn verify(&self, public_key: &[u8], sign_hash: &[u8; 32], signature: &[u8]) -> bool {
+        let digest = Sha256::new()
+            .chain_update((public_key.len() as u64).to_le_bytes())
+            .chain_update(public_key)
+            .chain_update(sign_hash)
+            .chain_update(signature)
+            .finalize()
+            .into();
+        {
+            let good = self.good.lock().unwrap_or_else(PoisonError::into_inner);
+            if good.iter().any(|good| good.contains(&digest)) {
+                return true;
+            }
+        }
+        let is_good = self.scheme.verify(public_key, sign_hash, signature);
+        if is_good {
+            let mut good = self.good.lock().unwrap_or_else(PoisonError::into_inner);
+            good[0].insert(digest);
+            if good[0].len() >= REMEMBERED {
+                good.swap(0, 1);
+                good[0].clear();
+            }
+        }
+        is_good
+    }
+
+    fn recover_signature(
+        &self,
+        shares: &[([u8; 32], [u8; 96])],
+    ) -> Result<[u8; 96], ConsensusError> {
+        self.scheme.recover_signature(shares)
+    }
+
+    fn recover_public_key(
+        &self,
+        shares: &[([u8; 32], [u8; 48])],
+    ) -> Result<[u8; 48], ConsensusError> {
+        self.scheme.recover_public_key(shares)
     }
 }
 

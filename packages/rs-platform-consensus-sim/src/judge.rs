@@ -87,7 +87,7 @@ fn state(state: &ChainState) -> state::State {
         version: Some(state::Version {
             consensus: Some(Consensus {
                 block: 14,
-                app: state.params.app_version,
+                app: state.last_app_version,
             }),
             software: String::new(),
         }),

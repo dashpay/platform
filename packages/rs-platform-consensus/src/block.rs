@@ -6,7 +6,8 @@ use crate::crypto::sha256;
 use crate::digest;
 use crate::evidence::{decode_evidence, evidence_list, GO_ZERO_TIME};
 use crate::sign::{extension_sign_items, vote_extension_type, vote_sign_item, SignItem};
-use crate::{decode, ConsensusError, PartSet, Time, VoteType};
+use crate::wire::decode_without;
+use crate::{decode, ConsensusError, ConsensusParams, PartSet, Time, VoteType};
 
 /// The bytes in each part of a block but the last.
 pub const BLOCK_PART_SIZE: usize = 65_536;
@@ -14,6 +15,8 @@ const MAX_BLOCK_PARTS: u32 = 1_601;
 const MAX_CHAIN_ID_LEN: usize = 50;
 /// Tenderdash's `BlockProtocol`, the version of the block's data structures.
 pub(crate) const BLOCK_PROTOCOL: u64 = 14;
+/// The field of a block that commits to its witnesses, which older consensus versions pass over.
+const WITNESS_FIELD: i32 = 6;
 
 /// How a block's bytes were cut into parts, and the Merkle root of the parts.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -101,6 +104,14 @@ impl PartSetHeader {
         pb::PartSetHeader {
             total: self.total,
             hash: self.hash.clone(),
+        }
+    }
+
+    /// Reads a header without checking it.
+    pub(crate) fn from_proto(header: &pb::PartSetHeader) -> Self {
+        Self {
+            total: header.total,
+            hash: header.hash.clone(),
         }
     }
 }
@@ -219,16 +230,35 @@ pub struct Block {
     pub evidence: Vec<pb::DuplicateVoteEvidence>,
     /// The encoded size of the evidence, which the consensus parameters limit.
     pub evidence_size: i64,
+    /// The parts of the witnesses of its transactions, when it has any.
+    pub witnesses: Option<PartSetHeader>,
     /// The block's ID, computed from its bytes.
     pub id: BlockId,
     pub(crate) last_block_id: BlockId,
 }
 
 impl Block {
-    /// Decodes a block and checks what needs no chain state: the header's form, and that it
-    /// commits to the transactions, the evidence and the previous commit.
+    /// Decodes a block as nodes read it at a height with these parameters, and checks what needs
+    /// no chain state: the header's form, and that it commits to the transactions, the evidence
+    /// and the previous commit.
+    pub fn decode_at(bytes: &[u8], params: &ConsensusParams) -> Result<Self, ConsensusError> {
+        match params.commits_to_all() {
+            true => Self::read(decode(bytes)?, bytes),
+            false => Self::read(decode_without(bytes, WITNESS_FIELD)?, bytes),
+        }
+    }
+
+    /// Decodes a block of a height whose parameters are not at hand.
     pub fn decode(bytes: &[u8]) -> Result<Self, ConsensusError> {
-        let block = decode::<pb::Block>(bytes)?;
+        Self::read(decode(bytes)?, bytes).or_else(|error| {
+            let older = decode_without(bytes, WITNESS_FIELD);
+            older
+                .and_then(|block| Self::read(block, bytes))
+                .map_err(|_| error)
+        })
+    }
+
+    fn read(block: pb::Block, bytes: &[u8]) -> Result<Self, ConsensusError> {
         let mut header = block
             .header
             .ok_or_else(|| ConsensusError::malformed("block", "no header"))?;
@@ -281,17 +311,33 @@ impl Block {
             last_commit,
             evidence,
             evidence_size,
+            witnesses: block
+                .witness_part_set_header
+                .as_ref()
+                .map(PartSetHeader::from_proto),
             id,
             last_block_id,
         })
     }
 
     /// Decodes a block from its complete parts, which need not be cut at the standard size.
-    pub fn from_parts(parts: &PartSet) -> Result<Self, ConsensusError> {
+    pub fn from_parts(parts: &PartSet, params: &ConsensusParams) -> Result<Self, ConsensusError> {
+        Self::of_parts(parts, |bytes| Self::decode_at(bytes, params))
+    }
+
+    /// Decodes a block from its complete parts, of a height whose parameters are not at hand.
+    pub fn from_stored_parts(parts: &PartSet) -> Result<Self, ConsensusError> {
+        Self::of_parts(parts, Self::decode)
+    }
+
+    fn of_parts(
+        parts: &PartSet,
+        decode: impl FnOnce(&[u8]) -> Result<Self, ConsensusError>,
+    ) -> Result<Self, ConsensusError> {
         let bytes = parts
             .bytes()
             .ok_or(ConsensusError::Refused("block", "a part is missing"))?;
-        let mut block = Self::decode(&bytes)?;
+        let mut block = decode(&bytes)?;
         block.id.part_set_header = parts.header().clone();
         Ok(block)
     }
@@ -306,6 +352,7 @@ impl Block {
             evidence: Some(evidence_list(&self.evidence)),
             last_commit: Some(self.last_commit.to_proto()),
             core_chain_lock: self.core_chain_lock.clone(),
+            witness_part_set_header: self.witnesses.as_ref().map(PartSetHeader::to_proto),
         }
     }
 

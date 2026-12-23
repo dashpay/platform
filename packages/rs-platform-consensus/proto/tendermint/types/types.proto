@@ -91,6 +91,8 @@ message Header {
   // hashes from the app output from the prev block
   bytes validators_hash      = 8;   // validators for the current block
   bytes next_validators_hash = 9;   // validators for the next block
+  // Current and next parameter commitments enter Header.Hash and the signed BlockID.
+  // Draft full-commitment rules: spec/consensus/consensus-params-commitment.md.
   bytes consensus_hash       = 10;  // consensus params for current block
   bytes next_consensus_hash  = 11;  // consensus params for next block
   bytes app_hash             = 12;  // state after txs from the previous block
@@ -157,6 +159,9 @@ message Proposal {
   uint32 core_chain_locked_height = 8;
   // core chain lock to be used to sign/verify next block
   tendermint.types.CoreChainLock core_chain_lock_update = 9;
+  // witness_part_set_header equals Block.witness_part_set_header of the
+  // proposed block. Absent when the block has no witness sidecar.
+  PartSetHeader witness_part_set_header = 10;
 }
 
 // ProposerHeartbeat is broadcast by the proposer of a round while it waits for

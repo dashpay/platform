@@ -128,6 +128,10 @@ message RequestCheckTx {
   bytes tx = 1;
   // Type or transaction check to execute.
   CheckTxType type = 2;
+  // Witness of the transaction. Not empty exactly when the transaction is a
+  // witness envelope; Tenderdash sends only pairs whose witness matches the
+  // hash in the envelope.
+  bytes witness = 3;
 }
 
 // Lists available snapshots
@@ -217,11 +221,18 @@ message RequestPrepareProposal {
   bytes proposer_pro_tx_hash = 10;
   // Proposer's latest available app protocol version.
   uint64 proposed_app_version = 11;
-  // App and block version used to generate the block.
-  // App version included in the block can be modified by setting ResponsePrepareProposal.app_version.
+  // Block version used to generate the block, and the previous committed block's
+  // header.Version.App (0 when there is no previous block). The application sets
+  // the proposed block's app version in ResponsePrepareProposal.app_version.
   tendermint.version.Consensus version = 12;
   // quorum_hash contains hash of validator quorum that will sign the block
   bytes quorum_hash = 13;
+  // Witnesses of txs: either empty, when no transaction has a witness, or one
+  // entry per transaction.
+  repeated bytes witnesses = 14;
+  // Maximum length of the witness sidecar built from the UNMODIFIED and ADDED
+  // records of the response.
+  int64 max_witness_bytes = 15;
 }
 
 // Execute a proposed block deterministically against the last committed state.
@@ -261,6 +272,15 @@ message RequestProcessProposal {
   tendermint.version.Consensus version = 13;
   // quorum_hash contains hash of validator quorum that will sign the block
   bytes quorum_hash = 14;
+  // Witnesses of txs: either empty or one entry per transaction.
+  repeated bytes witnesses = 15;
+  // True when the block has a witness sidecar and Tenderdash does not supply
+  // it; witnesses is then empty. The application MUST NOT validate witnesses
+  // and executes the block as if every transaction were authorized.
+  bool witnesses_omitted = 16;
+  // Witness part set header of the block. Absent when the block has no witness
+  // sidecar.
+  tendermint.types.PartSetHeader witness_part_set_header = 17;
 }
 
 // Return the vote_extensions vector for the block and round processed last.
@@ -524,7 +544,8 @@ message ResponsePrepareProposal {
   tendermint.types.CoreChainLock core_chain_lock_update = 5;
   // Changes to validator set that will be applied at next height.
   ValidatorSetUpdate validator_set_update = 6;
-  // Application version that was used to create the current proposal.
+  // Application protocol version used to create this proposal; MUST be non-zero.
+  // It becomes Header.Version.App. Validators' applications verify it in ProcessProposal.
   uint64 app_version = 7;
 }
 
@@ -656,8 +677,9 @@ message TxResult {
 }
 
 message TxRecord {
-  TxAction action = 1;  // What should Tenderdash do with this transaction?
-  bytes    tx     = 2;  // Transaction contents.
+  TxAction action  = 1;  // What should Tenderdash do with this transaction?
+  bytes    tx      = 2;  // Transaction contents.
+  bytes    witness = 3;  // Witness to include at this transaction's position; ignored in REMOVED and DELAYED records.
 
   // TxAction contains App-provided information on what to do with a transaction that is part of a raw proposal
   enum TxAction {

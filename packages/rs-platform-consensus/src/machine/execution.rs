@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use prost::Message as _;
 
-use super::{halt, Act, Beginning, Decided, Env, Halt, Machine, Stop, Uncommitted};
+use super::{halt, Act, Beginning, Decided, Env, Halt, Machine, Stop, Uncommitted, Witnessed};
 use crate::block::{check_core_chain_lock, BLOCK_PROTOCOL};
 use crate::chain::check_response;
 use crate::crypto::sha256;
@@ -22,9 +22,10 @@ use crate::proto::abci::{
 use crate::proto::types as pb;
 use crate::proto::types::VoteExtensionType;
 use crate::proto::version::Consensus;
+use crate::witness::{make_parts, MAX_COMMITMENT_SIZE};
 use crate::{
-    digest, Block, BlockId, ChainState, Changes, Commit, ConsensusError, PartSet, Time,
-    ValidatorSet,
+    digest, Block, BlockId, ChainState, Changes, Commit, ConsensusError, PartSet, PartSetHeader,
+    Time, ValidatorSet, Witnesses,
 };
 
 const REJECTED: ConsensusError =
@@ -47,6 +48,9 @@ pub(super) struct Execution {
     /// after it rejected others.
     expectations: BTreeMap<(i32, BlockId), Expectation>,
 }
+
+/// A block with its parts and those of its witnesses.
+type NewBlock = (Arc<Block>, Arc<PartSet>, Option<PartSet>);
 
 #[derive(Debug)]
 struct Expectation {
@@ -128,12 +132,14 @@ impl Machine {
     }
 
     fn process(&mut self, env: &mut dyn Env, block: &Block, round: i32) -> Act<Uncommitted> {
+        let witnesses = self.held_witnesses(block)?;
         self.validate_block(env, block)?;
         let response = env.process_proposal(RequestProcessProposal::from_block(
             block,
             round,
             self.chain.initial_height,
             &self.chain.validators,
+            witnesses,
         ))?;
         if response.status == i32::from(ProposalStatus::Unknown) {
             return Err(Stop::Broken(ConsensusError::Application(
@@ -324,7 +330,7 @@ impl Machine {
         env: &mut dyn Env,
         proposer: [u8; 32],
         round: i32,
-    ) -> Result<(Arc<Block>, Arc<PartSet>), Halt> {
+    ) -> Result<NewBlock, Halt> {
         let height = self.state.height;
         let chain = self.chain.clone();
         let last_commit = if height == chain.initial_height {
@@ -344,11 +350,35 @@ impl Machine {
         let commit_size = last_commit.to_proto().encoded_len() as i64;
         let local_last_commit = last_commit_info(chain.initial_height, height, &last_commit);
         let misbehavior = abci_misbehavior(&evidence);
-        let max_bytes = chain.params.block_max_bytes - BLOCK_OVERHEAD - commit_size - evidence_size;
+        let max_witness_bytes = match chain.params.allows_witnesses() {
+            true => chain.params.max_witness_bytes,
+            false => 0,
+        };
+        let commitment_size = match max_witness_bytes > 0 {
+            true => MAX_COMMITMENT_SIZE,
+            false => 0,
+        };
+        let max_bytes = chain.params.block_max_bytes
+            - BLOCK_OVERHEAD
+            - commit_size
+            - evidence_size
+            - commitment_size;
         if max_bytes < 0 {
             return Err(halt("the block size leaves no room for transactions"));
         }
-        let offered = env.transactions(max_bytes, chain.params.block_max_gas)?;
+        let offered = env.transactions(max_bytes, chain.params.block_max_gas, max_witness_bytes)?;
+        let (offered, mut witnesses): (Vec<_>, Vec<_>) = offered
+            .into_iter()
+            .map(
+                |Witnessed {
+                     transaction,
+                     witness,
+                 }| (transaction, witness),
+            )
+            .unzip();
+        if witnesses.iter().all(Vec::is_empty) {
+            witnesses.clear();
+        }
 
         let mut block = self.draft_block(proposer, time, last_commit, evidence);
         let Some(header) = &mut block.header else {
@@ -368,8 +398,14 @@ impl Machine {
             proposed_app_version: header.proposed_app_version,
             version: header.version,
             quorum_hash: chain.validators.quorum_hash.to_vec(),
+            witnesses,
+            max_witness_bytes,
         })?;
-        let (transactions, removed) = select_transactions(&response, &offered, max_bytes)
+        let Selected {
+            transactions,
+            witnesses,
+            removed,
+        } = select_transactions(&response, &offered, max_bytes)
             .map_err(|reason| halt(&format!("the application's proposal: {reason}")))?;
         for transaction in &removed {
             env.remove_transaction(transaction)?;
@@ -383,6 +419,7 @@ impl Machine {
             validators: response.validator_set_update.as_ref(),
         };
         let outcome = chain.outcome(self.bls.as_ref(), changes).map_err(broken)?;
+        let witness_parts = make_parts(&transactions, &witnesses, &chain.params).map_err(broken)?;
         if let Some(lock) = &response.core_chain_lock_update {
             check_core_chain_lock(lock).map_err(broken)?;
         }
@@ -407,9 +444,15 @@ impl Machine {
             });
         block.data = Some(pb::Data { txs: transactions });
         block.core_chain_lock = core_chain_lock;
+        block.witness_part_set_header = witness_parts
+            .as_ref()
+            .map(|parts| parts.header().to_proto());
 
         let parts = PartSet::from_bytes(&block.encode_to_vec());
-        let block = Block::from_parts(&parts).map_err(broken)?;
+        if chain.params.commits_to_all() && parts.byte_size() > chain.params.block_max_bytes {
+            return Err(halt("the application's proposal makes too large a block"));
+        }
+        let block = Block::from_parts(&parts, &chain.params).map_err(broken)?;
         self.state.uncommitted = Some(Uncommitted {
             height,
             round,
@@ -425,7 +468,7 @@ impl Machine {
             },
         });
         self.state.processed_block_id = BlockId::default();
-        Ok((Arc::new(block), Arc::new(parts)))
+        Ok((Arc::new(block), Arc::new(parts), witness_parts))
     }
 
     /// A block with everything the application does not decide.
@@ -444,7 +487,7 @@ impl Machine {
             header: Some(pb::Header {
                 version: Some(Consensus {
                     block: BLOCK_PROTOCOL,
-                    app: chain.params.app_version,
+                    app: chain.last_app_version,
                 }),
                 chain_id: chain.chain_id.clone(),
                 height: self.state.height,
@@ -465,6 +508,7 @@ impl Machine {
             evidence: Some(evidence_list(&evidence)),
             last_commit: Some(last_commit.to_proto()),
             core_chain_lock: None,
+            witness_part_set_header: None,
         }
     }
 
@@ -531,7 +575,10 @@ impl RequestProcessProposal {
         round: i32,
         initial_height: i64,
         validators: &ValidatorSet,
+        witnesses: Witnesses,
     ) -> Self {
+        let has_witnesses = witnesses != Witnesses::None;
+        let witnesses_omitted = witnesses == Witnesses::Omitted;
         let header = &block.header;
         Self {
             txs: block.transactions.clone(),
@@ -552,6 +599,16 @@ impl RequestProcessProposal {
             proposed_app_version: header.proposed_app_version,
             version: header.version,
             quorum_hash: validators.quorum_hash.to_vec(),
+            witnesses: match witnesses {
+                Witnesses::Held(witnesses) => witnesses,
+                Witnesses::None | Witnesses::Omitted => Vec::new(),
+            },
+            witnesses_omitted,
+            witness_part_set_header: block
+                .witnesses
+                .as_ref()
+                .filter(|_| has_witnesses)
+                .map(PartSetHeader::to_proto),
         }
     }
 }
@@ -597,15 +654,23 @@ pub fn abci_misbehavior(evidence: &[pb::DuplicateVoteEvidence]) -> Vec<Misbehavi
         .collect()
 }
 
-type Transactions = Vec<Vec<u8>>;
+/// What the application made of the offered transactions.
+#[derive(Default)]
+struct Selected {
+    /// The block's transactions.
+    transactions: Vec<Vec<u8>>,
+    /// The witness of each of them.
+    witnesses: Vec<Vec<u8>>,
+    /// The transactions to forget.
+    removed: Vec<Vec<u8>>,
+}
 
-/// Checks what the application did with the offered transactions. Gives the block's
-/// transactions, and those to forget.
+/// Checks what the application did with the offered transactions.
 fn select_transactions(
     response: &ResponsePrepareProposal,
     offered: &[Vec<u8>],
     max_bytes: i64,
-) -> Result<(Transactions, Transactions), &'static str> {
+) -> Result<Selected, &'static str> {
     if response.app_hash.len() != 32 {
         return Err("the application hash is not 32 bytes");
     }
@@ -614,7 +679,7 @@ fn select_transactions(
     }
     let offered: BTreeSet<&[u8]> = offered.iter().map(Vec::as_slice).collect();
     let mut seen = BTreeSet::new();
-    let (mut included, mut removed) = (Vec::new(), Vec::new());
+    let mut selected = Selected::default();
     let mut size = 0;
     for record in &response.tx_records {
         let transaction = record.tx.as_slice();
@@ -631,17 +696,18 @@ fn select_transactions(
             }
             TxAction::Added | TxAction::Unmodified => {
                 size += transaction.len() as i64;
-                included.push(transaction.to_vec());
+                selected.transactions.push(transaction.to_vec());
+                selected.witnesses.push(record.witness.clone());
             }
-            TxAction::Removed => removed.push(transaction.to_vec()),
+            TxAction::Removed => selected.removed.push(transaction.to_vec()),
             TxAction::Delayed => {}
         }
     }
     if size > max_bytes {
         return Err("too many bytes of transactions");
     }
-    if response.tx_results.len() != included.len() {
+    if response.tx_results.len() != selected.transactions.len() {
         return Err("the number of transaction results differs");
     }
-    Ok((included, removed))
+    Ok(selected)
 }

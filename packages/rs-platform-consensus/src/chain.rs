@@ -31,6 +31,8 @@ pub struct ChainState {
     pub validators: ValidatorSet,
     /// The parameters that hold for the next block.
     pub params: ConsensusParams,
+    /// The application's version in the last block, or 0.
+    pub last_app_version: u64,
     /// The application hash of the last block, or of the genesis state.
     pub last_app_hash: Vec<u8>,
     /// The hash of the last block's transaction results, or empty.
@@ -95,7 +97,7 @@ impl ChainState {
         block: &[u8],
         commit: &[u8],
     ) -> Result<VerifiedBlock, ConsensusError> {
-        let block = Block::decode(block)?;
+        let block = Block::decode_at(block, &self.params)?;
         let commit = Commit::decode(commit)?;
         self.validators
             .verify_commit(bls, &self.chain_id, &block.id, block.height(), &commit)?;
@@ -116,6 +118,7 @@ impl ChainState {
         check(block.last_block_id == self.last_block_id, "last block ID")?;
 
         self.validate_core_chain_lock(block)?;
+        block.check_witness_commitment(&self.params)?;
         check(
             header.consensus_hash == self.params.hash(),
             "consensus hash",
@@ -236,6 +239,7 @@ impl ChainState {
             last_validators: self.validators.clone(),
             validators: outcome.validators,
             params: outcome.params,
+            last_app_version: header.version.unwrap_or_default().app,
             last_app_hash: outcome.app_hash,
             last_results_hash: outcome.results_hash.to_vec(),
             previous: Some(PreviousBlock {

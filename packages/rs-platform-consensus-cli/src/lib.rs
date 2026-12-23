@@ -12,4 +12,4 @@ mod program;
 pub use abci::{read_frame, SharedApp, SocketApp};
 pub use home::{Home, Mode, SignerSettings};
 pub use keys::FileSigner;
-pub use program::{read_genesis, run, AppParts};
+pub use program::{read_genesis, run, told_to_stop, AppParts};

@@ -7,6 +7,7 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use platform_consensus::machine::Witnessed;
 use platform_consensus::proto::abci::{
     request, response, CheckTxType, Request, RequestApplySnapshotChunk, RequestCheckTx,
     RequestExtendVote, RequestFinalizeBlock, RequestFlush, RequestInfo, RequestInitChain,
@@ -28,7 +29,9 @@ const MAX_FRAME: usize = 104_857_600;
 /// How long to wait for the application to listen.
 const PATIENCE: Duration = Duration::from_secs(60);
 /// The version of the calls that this version of Tenderdash has.
-const ABCI_VERSION: &str = "1.5.0";
+const ABCI_VERSION: &str = "2.0.0";
+/// The version of applications that know no witnesses. They work as long as the chain has none.
+const OLDER_ABCI_VERSION: &str = "1.5.0";
 
 /// Reads a message with its length before it.
 pub fn read_frame(reader: &mut impl Read) -> io::Result<Vec<u8>> {
@@ -155,11 +158,19 @@ impl Connection {
     }
 
     fn info(&mut self) -> Result<ResponseInfo, Failure> {
+        // An application refuses a version of the calls that it does not have.
+        match self.info_for(ABCI_VERSION) {
+            Err(Failure::Refused(_)) => self.info_for(OLDER_ABCI_VERSION),
+            result => result,
+        }
+    }
+
+    fn info_for(&mut self, abci_version: &str) -> Result<ResponseInfo, Failure> {
         let request = RequestInfo {
             version: VERSION.to_string(),
             block_version: BLOCK_VERSION,
             p2p_version: P2P_VERSION,
-            abci_version: ABCI_VERSION.to_string(),
+            abci_version: abci_version.to_string(),
         };
         call!(self, Info, request)
     }
@@ -281,14 +292,15 @@ impl SharedApp {
 }
 
 impl Checker for SharedApp {
-    fn check(&self, transaction: &[u8], is_again: bool) -> Result<ResponseCheckTx, String> {
+    fn check(&self, offered: &Witnessed, is_again: bool) -> Result<ResponseCheckTx, String> {
         let kind = match is_again {
             true => CheckTxType::Recheck,
             false => CheckTxType::New,
         };
         let request = RequestCheckTx {
-            tx: transaction.to_vec(),
+            tx: offered.transaction.clone(),
             r#type: kind.into(),
+            witness: offered.witness.clone(),
         };
         self.ask(|connection| call!(connection, CheckTx, request))
     }

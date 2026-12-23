@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds rce-oracle with a Tenderdash checkout: build.sh TENDERDASH-CHECKOUT OUTPUT
-# The checkout is Tenderdash v2.0.0 with its BLS library built (`make build-bls`). The step driver
+# The checkout is Tenderdash v3.0.0-dev.1 with its BLS library built (`make build-bls`). The step driver
 # needs the checkout patched: `step.patch` replaces the clock, timers and goroutines of the
 # consensus package, and leaves its decisions alone.
 set -euo pipefail

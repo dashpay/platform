@@ -55,7 +55,7 @@ pub enum Verdict {
     Bad(String),
 }
 
-fn height_of(evidence: &DuplicateVoteEvidence) -> i64 {
+pub(crate) fn height_of(evidence: &DuplicateVoteEvidence) -> i64 {
     evidence.vote_a.as_ref().map_or(0, |vote| vote.height)
 }
 

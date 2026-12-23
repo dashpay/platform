@@ -1,4 +1,4 @@
-//! The consensus state machine: a port of Tenderdash v2.0.0's, function for function.
+//! The consensus state machine: a port of Tenderdash v3.0.0-dev.1's, function for function.
 //!
 //! [`Machine::step`] handles one [`Input`] to the end, calling [`Env`] for whatever it needs on
 //! the way, and returns what is to be done afterwards. It has no clock, thread or disk of its
@@ -12,25 +12,28 @@ mod proposals;
 mod rounds;
 mod state;
 mod votes;
+mod witnesses;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 pub use crate::chain::Outcome;
-pub use env::{Decided, Env, Halt, SignRequest, Signatures, Uncommitted};
+pub use env::{Decided, Env, Halt, SignRequest, Signatures, Uncommitted, Witnessed};
 pub use execution::abci_misbehavior;
 pub use liveness::{Announcement, Silence};
 pub use state::{BlockAndParts, Locked, RoundState, Step};
+pub use witnesses::Sidecar;
 
 use crate::crypto::SignatureScheme;
 use crate::{
     BitArray, BlockId, ChainState, Commit, ConsensusError, Electorate, HeightVoteSet, Message,
-    PartSetHeader, ProposerHeartbeat, Time, Vote, VoteType, MILLISECOND, SECOND,
+    Part, PartSet, PartSetHeader, ProposerHeartbeat, Time, Vote, VoteType, MILLISECOND, SECOND,
 };
 use commits::Candidates;
 use execution::Execution;
 use liveness::{Liveness, RoundSkips};
 use votes::ReportedVotes;
+use witnesses::Readiness;
 
 /// How long a node that fell behind stays silent as a proposer, at most.
 const MAX_CATCH_UP: i64 = 600 * SECOND;
@@ -187,6 +190,10 @@ pub enum Output {
         parts: BitArray,
         /// Whether a quorum decided the block.
         is_commit: bool,
+        /// The parts of the block's witnesses, as far as they are known, and those that are there.
+        witnesses: Option<(PartSetHeader, BitArray)>,
+        /// Whether subscribers hear of it too, not only peers that may have witnesses to send.
+        is_event: bool,
     },
     /// Tell peers of a vote that was counted.
     HasVote(Arc<Vote>),
@@ -452,7 +459,9 @@ impl Machine {
 
     /// Handles one input and returns what is to be done.
     pub fn step(&mut self, input: Input, env: &mut dyn Env) -> Result<Vec<Output>, Halt> {
-        env.log(&input)?;
+        if !self.is_old_news(&input) {
+            env.log(&input)?;
+        }
         match input {
             Input::Start => {
                 self.publish_step();
@@ -502,6 +511,44 @@ impl Machine {
         }
         self.follow_liveness()?;
         Ok(std::mem::take(&mut self.outputs))
+    }
+
+    /// Whether a peer sends what this node has or has no use for, which changes nothing. Peers
+    /// must not fill the log with it.
+    fn is_old_news(&self, input: &Input) -> bool {
+        let Input::Message {
+            message,
+            from: Some(_),
+            ..
+        } = input
+        else {
+            return false;
+        };
+        let has = |parts: Option<&PartSet>, part: &Part| {
+            parts.is_none_or(|parts| {
+                parts
+                    .get(part.index() as usize)
+                    .is_some_and(|own| **own == *part)
+            })
+        };
+        let state = &self.state;
+        match message {
+            Message::Vote(vote) => {
+                let own = self.votes.get(vote.round, vote.vote_type);
+                let own = own.zip(usize::try_from(vote.index).ok());
+                let own = own.and_then(|(votes, index)| votes.get(index));
+                vote.height != state.height || own.is_some_and(|own| own == vote)
+            }
+            Message::BlockPart { height, part, .. } => {
+                *height != state.height || has(state.proposal_parts.as_deref(), part)
+            }
+            Message::WitnessPart { height, part, .. } => {
+                let witnesses = state.witnesses.as_ref();
+                let parts = witnesses.and_then(|witnesses| witnesses.parts.as_deref());
+                *height != state.height || has(parts, part)
+            }
+            _ => false,
+        }
     }
 
     /// Starts the timers over, for a machine that was brought to its state by replaying a log.
@@ -556,6 +603,9 @@ impl Machine {
         let result = match message {
             Message::Proposal(proposal) => self.handle_proposal(env, proposal, received),
             Message::BlockPart { height, part, .. } => self.add_part(env, height, &part, from),
+            Message::WitnessPart { height, part, .. } => {
+                self.add_witness_part(env, height, &part, from)
+            }
             Message::Vote(vote) => self.add_vote(env, &vote, from),
             Message::Commit(commit) => self.try_add_commit(env, &commit, from),
             Message::RoundSkipCertificate(certificate) => {
@@ -690,6 +740,15 @@ impl Machine {
     }
 
     fn publish_valid_block(&mut self) {
+        self.tell_of_block(true);
+    }
+
+    /// Tells peers which witnesses the round collects for its block.
+    fn announce_witnesses(&mut self) {
+        self.tell_of_block(false);
+    }
+
+    fn tell_of_block(&mut self, is_event: bool) {
         let state = &self.state;
         let Some(parts) = &state.proposal_parts else {
             return;
@@ -698,6 +757,9 @@ impl Machine {
             || state.commit.as_ref().is_some_and(|commit| {
                 commit.height == state.height && commit.block_id.part_set_header == *parts.header()
             });
+        let witnesses = state.witnesses.as_ref();
+        let witnesses = witnesses.and_then(|sidecar| sidecar.parts.as_ref());
+        let witnesses = witnesses.map(|parts| (parts.header().clone(), parts.present().clone()));
         self.outputs.push(Output::NewValidBlock {
             height: state.height,
             round: state.round,
@@ -705,6 +767,8 @@ impl Machine {
             part_set_header: parts.header().clone(),
             parts: parts.present().clone(),
             is_commit,
+            witnesses,
+            is_event,
         });
     }
 
@@ -748,7 +812,7 @@ impl Machine {
     /// Whether the round's proposal and block are here, and the prevotes the proposal rests on.
     fn is_proposal_complete(&self) -> bool {
         match (&self.state.proposal, &self.state.proposal_block) {
-            (Some(proposal), Some(_)) => {
+            (Some(proposal), Some(_)) if self.readiness() == Readiness::Ready => {
                 proposal.pol_round < 0 || self.votes.prevote_majority(proposal.pol_round).is_some()
             }
             _ => false,

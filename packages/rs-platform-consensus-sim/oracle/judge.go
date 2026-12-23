@@ -78,7 +78,7 @@ func judgeCase(fields map[byte][]byte) (next []byte, err error) {
 	if err := exec.ValidateBlock(ctx, *state, block, types.VerifiedCommit{}); err != nil {
 		return nil, err
 	}
-	round, err := exec.ProcessProposal(ctx, block, commit.Round, *state, true, types.VerifiedCommit{})
+	round, err := exec.ProcessProposal(ctx, block, sm.BlockWitnesses{}, commit.Round, *state, true, types.VerifiedCommit{})
 	if err != nil {
 		return nil, err
 	}

@@ -1,6 +1,8 @@
 //! The environment of a step: it answers like a small network's node, and records everything.
 
-use platform_consensus::machine::{Decided, Env, Halt, Input, Machine, SignRequest, Signatures};
+use platform_consensus::machine::{
+    Decided, Env, Halt, Input, Machine, SignRequest, Signatures, Witnessed,
+};
 use platform_consensus::proto::abci::{
     RequestExtendVote, RequestFinalizeBlock, RequestPrepareProposal, RequestProcessProposal,
     RequestVerifyVoteExtension, ResponseExtendVote, ResponseFinalizeBlock, ResponsePrepareProposal,
@@ -15,6 +17,7 @@ use sha2::{Digest, Sha256};
 use super::driver::Answer;
 use super::render::render_chain;
 use super::Scenario;
+use crate::world::witness_of;
 
 /// Answers the requests of one step from a scenario.
 pub struct Environment<'a> {
@@ -167,10 +170,26 @@ impl Env for Environment<'_> {
         Ok(good)
     }
 
-    fn transactions(&mut self, max_bytes: i64, max_gas: i64) -> Result<Vec<Vec<u8>>, Halt> {
-        self.request("transactions", format!("{max_bytes} {max_gas}").as_bytes());
-        let transactions = self.scenario.transactions(true);
-        self.answer("transactions", &transactions);
+    fn transactions(
+        &mut self,
+        max_bytes: i64,
+        max_gas: i64,
+        max_witness_bytes: i64,
+    ) -> Result<Vec<Witnessed>, Halt> {
+        let limits = format!("{max_bytes} {max_gas} {max_witness_bytes}");
+        self.request("transactions", limits.as_bytes());
+        let transactions = self.scenario.transactions(true, max_witness_bytes > 0);
+        let transactions: Vec<_> = transactions
+            .into_iter()
+            .map(|transaction| Witnessed {
+                witness: witness_of(&transaction),
+                transaction,
+            })
+            .collect();
+        let each = transactions
+            .iter()
+            .flat_map(|offered| [offered.transaction.clone(), offered.witness.clone()]);
+        self.answer("transactions", &each.collect::<Vec<_>>());
         Ok(transactions)
     }
 
@@ -222,9 +241,18 @@ impl Env for Environment<'_> {
         Ok(response)
     }
 
-    fn save_block(&mut self, block: &Block, _parts: &PartSet, commit: &Commit) -> Result<(), Halt> {
+    fn save_block(
+        &mut self,
+        block: &Block,
+        _parts: &PartSet,
+        commit: &Commit,
+        witnesses: Option<&PartSet>,
+    ) -> Result<(), Halt> {
         let mut content = block.id.to_proto().encode_to_vec();
         content.extend(commit.to_proto().encode_to_vec());
+        if let Some(witnesses) = witnesses {
+            content.extend(witnesses.header().to_proto().encode_to_vec());
+        }
         self.request("save_block", &content);
         Ok(())
     }

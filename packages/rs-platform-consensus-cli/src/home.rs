@@ -7,8 +7,8 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use platform_consensus::machine::Config;
-use platform_consensus_node::MempoolSettings;
-use platform_consensus_p2p::PeerSettings;
+use platform_consensus_node::{MempoolSettings, TrustAnchor};
+use platform_consensus_p2p::{NodeAddress, PeerSettings};
 use platform_consensus_rpc::{EventLogSettings, RpcSettings};
 use toml::{Table, Value};
 use tracing::warn;
@@ -63,6 +63,8 @@ pub struct Home {
     pub external: Option<String>,
     /// Which peers to connect to. The own address is missing here, as it needs the node key.
     pub peers: PeerSettings,
+    /// The memory for large messages that arrive, or 0 for no limit.
+    pub receive_memory: usize,
     /// How long a seed keeps a peer that called.
     pub longest_visit: Option<Duration>,
     /// Where to answer RPC calls, as `host:port`, and the limits there.
@@ -77,6 +79,12 @@ pub struct Home {
     pub create_empty_blocks: bool,
     /// How long to wait for transactions before that.
     pub empty_block_interval: Duration,
+    /// How many of the latest blocks to keep the witnesses of, for a node that deletes them.
+    pub witness_retention: Option<i64>,
+    /// The block up to which this node goes without the witnesses.
+    pub trusted: Option<TrustAnchor>,
+    /// The peers to call only for witnesses that no other peer has.
+    pub witness_archives: Vec<NodeAddress>,
 }
 
 fn odd(what: impl ToString) -> io::Error {
@@ -238,6 +246,19 @@ fn read_peers(p2p: &Section<'_>) -> io::Result<PeerSettings> {
     })
 }
 
+/// The block this node is told to trust, if any.
+fn read_trusted(anchor: &Section<'_>) -> io::Result<Option<TrustAnchor>> {
+    let height = anchor.number("height", 0)?;
+    let hash = hex::decode(anchor.text("hash", "")?).map_err(odd)?;
+    match (height, hash.len()) {
+        (0, 0) => Ok(None),
+        (1.., 32) => Ok(Some(TrustAnchor { height, hash })),
+        _ => Err(odd(
+            "witness-trust-anchor takes a height and the hash of the block there",
+        )),
+    }
+}
+
 fn read_mempool(pool: &Section<'_>) -> io::Result<MempoolSettings> {
     if !pool.flag("broadcast", true)? {
         warn!("this engine passes transactions on, whatever mempool.broadcast says");
@@ -249,6 +270,7 @@ fn read_mempool(pool: &Section<'_>) -> io::Result<MempoolSettings> {
         max_bytes: pool.number("max-txs-bytes", limits.max_bytes)?,
         max_transaction: pool.number("max-tx-bytes", limits.max_transaction)?,
         remembered: pool.number("cache-size", limits.remembered)?,
+        committed: pool.number("committed-cache-size", limits.committed)?,
         remembers_refused: pool.flag("keep-invalid-txs-in-cache", limits.remembers_refused)?,
         max_blocks: pool.number("ttl-num-blocks", 0)?,
         max_age: i64::try_from(age.as_millis()).map_err(odd)?,
@@ -326,6 +348,10 @@ impl Home {
         let sync = section("statesync");
         let discovery = sync.duration("discovery-time", Duration::from_secs(15))?;
         let blocks = section("consensus");
+        let retention = main.number("sidecar-retention", 0)?;
+        if retention < 0 {
+            return Err(odd("sidecar-retention is negative"));
+        }
         let place =
             |name: &str, default: &str| Ok::<_, io::Error>(root.join(main.text(name, default)?));
         Ok(Self {
@@ -341,6 +367,7 @@ impl Home {
                 .ok_or_else(|| odd("p2p.laddr is empty"))?,
             external: p2p.address("external-address", "")?,
             peers,
+            receive_memory: p2p.number("recv-budget-bytes", 512 << 20)?,
             longest_visit: Some(visit).filter(|visit| !visit.is_zero()),
             rpc: rpc
                 .address("laddr", "tcp://127.0.0.1:26657")?
@@ -351,6 +378,9 @@ impl Home {
             create_empty_blocks: blocks.flag("create-empty-blocks", true)?,
             empty_block_interval: blocks
                 .duration("create-empty-blocks-interval", Duration::ZERO)?,
+            witness_retention: main.flag("sidecar-pruning", false)?.then_some(retention),
+            trusted: read_trusted(&section("witness-trust-anchor"))?,
+            witness_archives: p2p.list("witness-archive-peers")?,
         })
     }
 
@@ -396,6 +426,11 @@ mod tests {
             mode = "validator"
             moniker = "one"
             db-dir = "data"
+            sidecar-pruning = true
+            sidecar-retention = 500
+            [witness-trust-anchor]
+            height = 7
+            hash = "0101010101010101010101010101010101010101010101010101010101010101"
             [abci]
             address = "tcp://127.0.0.1:30000"
             [priv-validator]
@@ -408,6 +443,7 @@ mod tests {
             external-address = "tcp://192.0.2.1:26656"
             persistent-peers = "43752d5b8a2cec9415609316c412f94de134b422@192.0.2.2:26656"
             max-connections = 40
+            witness-archive-peers = "43752d5b8a2cec9415609316c412f94de134b423@192.0.2.3:26656"
             [statesync]
             enable = true
             discovery-time = "5s"
@@ -427,6 +463,10 @@ mod tests {
         assert_eq!(home.peers.persistent.len(), 1);
         assert_eq!(home.peers.max_connected, 40);
         assert_eq!(home.state_sync, Some(Duration::from_secs(5)));
+        assert_eq!(home.witness_retention, Some(500));
+        assert_eq!(home.witness_archives.len(), 1);
+        let hash = vec![1; 32];
+        assert_eq!(home.trusted, Some(TrustAnchor { height: 7, hash }));
         assert_eq!(
             home.machine(1).create_empty_blocks_interval,
             180_000_000_000
@@ -447,6 +487,9 @@ mod tests {
             "[rpc]\ntls-cert-file = \"cert.pem\"",
             "mode = \"validator\"\n[priv-validator]\nladdr = \"tcp://127.0.0.1:1\"",
             "[p2p]\npersistent-peers = \"nobody\"",
+            "[witness-trust-anchor]\nheight = 5",
+            "[witness-trust-anchor]\nhash = \"01\"",
+            "sidecar-retention = -1",
             "[mempool]\nttl-duration = \"soon\"",
         ] {
             assert!(Home::from_text(Path::new("/"), text).is_err(), "{text}");

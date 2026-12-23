@@ -48,6 +48,7 @@ pub fn genesis(first: &Record) -> Result<ChainState, Difference> {
         last_validators: validators.clone(),
         validators,
         params,
+        last_app_version: 0,
         last_app_hash: Vec::new(),
         last_results_hash: Vec::new(),
         previous: None,
@@ -59,7 +60,7 @@ pub fn genesis(first: &Record) -> Result<ChainState, Difference> {
 pub fn resume(first: &Record) -> Result<ChainState, Difference> {
     let mut state = genesis(first)?;
     let verified = VerifiedBlock {
-        block: Block::decode(&first.block)?,
+        block: Block::decode_at(&first.block, &state.params)?,
         commit: Commit::decode(&first.commit)?,
     };
     state.initial_height = 1;

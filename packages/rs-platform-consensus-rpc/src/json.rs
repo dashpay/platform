@@ -8,7 +8,9 @@ use platform_consensus::proto::abci::{
 };
 use platform_consensus::proto::crypto::{public_key, PublicKey};
 use platform_consensus::proto::types as pb;
-use platform_consensus::{Block, BlockId, Commit, ConsensusParams, Validator, ValidatorSet};
+use platform_consensus::{
+    Block, BlockId, Commit, ConsensusParams, PartSetHeader, Validator, ValidatorSet,
+};
 use platform_consensus_node::{BlockMeta, Genesis};
 use prost_types::{Duration, Timestamp};
 use serde_json::{json, Map, Value};
@@ -78,13 +80,14 @@ fn list<T>(items: &[T], write: impl Fn(&T) -> Value) -> Value {
     items.iter().map(write).collect()
 }
 
+fn parts(header: &PartSetHeader) -> Value {
+    json!({"total": header.total, "hash": hex(&header.hash)})
+}
+
 pub(crate) fn block_id(id: &BlockId) -> Value {
     json!({
         "hash": hex(&id.hash),
-        "parts": {
-            "total": id.part_set_header.total,
-            "hash": hex(&id.part_set_header.hash),
-        },
+        "parts": parts(&id.part_set_header),
         "state_id": hex(&id.state_id),
     })
 }
@@ -294,13 +297,17 @@ pub(crate) fn block(block: &Block) -> Value {
             .set("signature", base64(&lock.signature))
             .done()
     });
-    json!({
+    let mut value = json!({
         "header": header(&block.header),
         "data": {"txs": transactions(block.transactions.iter())},
         "core_chain_lock": chain_lock,
         "evidence": block.evidence.iter().map(evidence).collect::<Vec<_>>(),
         "last_commit": commit(&block.last_commit),
-    })
+    });
+    if let Some(witnesses) = &block.witnesses {
+        value["witness_part_set_header"] = parts(witnesses);
+    }
+    value
 }
 
 pub(crate) fn block_meta(meta: &BlockMeta) -> Value {
@@ -378,6 +385,8 @@ pub(crate) fn params(params: &ConsensusParams) -> Value {
         "block": {
             "max_bytes": params.block_max_bytes.to_string(),
             "max_gas": params.block_max_gas.to_string(),
+            "max_witness_bytes": params.max_witness_bytes.to_string(),
+            "witness_retention": params.witness_retention.to_string(),
         },
         "evidence": {
             "max_age_num_blocks": params.evidence_max_age_blocks.to_string(),
@@ -385,10 +394,7 @@ pub(crate) fn params(params: &ConsensusParams) -> Value {
             "max_bytes": params.evidence_max_bytes.to_string(),
         },
         "validator": validator,
-        "version": {
-            "app_version": params.app_version.to_string(),
-            "consensus": params.consensus_version.to_string(),
-        },
+        "version": {"consensus": params.consensus_version.to_string()},
         "synchrony": {
             "precision": params.precision.to_string(),
             "message_delay": params.message_delay.to_string(),
@@ -419,6 +425,8 @@ fn raw_params(params: &pb::ConsensusParams) -> Value {
                 Fields::new()
                     .set("max_bytes", block.max_bytes)
                     .set("max_gas", block.max_gas)
+                    .set("max_witness_bytes", block.max_witness_bytes)
+                    .set("witness_retention", block.witness_retention)
                     .done()
             }),
         )
@@ -445,7 +453,6 @@ fn raw_params(params: &pb::ConsensusParams) -> Value {
             "version",
             params.version.as_ref().map(|version| {
                 Fields::new()
-                    .set("app_version", version.app_version)
                     .set("consensus_version", version.consensus_version)
                     .done()
             }),

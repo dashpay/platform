@@ -12,10 +12,11 @@ use crate::json;
 pub(crate) struct Method {
     pub(crate) name: &'static str,
     pub(crate) parameters: &'static [(&'static str, bool)],
+    /// How many of them a list needs to have.
+    required: usize,
 }
 
 const HEIGHT: &[(&str, bool)] = &[("height", false)];
-const TRANSACTION: &[(&str, bool)] = &[("tx", true)];
 const SEARCH: &[(&str, bool)] = &[
     ("query", false),
     ("page", false),
@@ -40,7 +41,8 @@ pub(crate) const METHODS: &[Method] = &[
     method("block_by_hash", &[("hash", true)]),
     method("block_results", HEIGHT),
     method("commit", HEIGHT),
-    method("check_tx", TRANSACTION),
+    transaction_method("check_tx"),
+    method("block_witness", HEIGHT),
     method("remove_tx", &[("txkey", true)]),
     method("tx", &[("hash", true), ("prove", false)]),
     method(
@@ -69,10 +71,10 @@ pub(crate) const METHODS: &[Method] = &[
     method("unconfirmed_txs", &[("page", false), ("per_page", false)]),
     method("unconfirmed_tx", &[("hash", true)]),
     method("num_unconfirmed_txs", &[]),
-    method("broadcast_tx", TRANSACTION),
-    method("broadcast_tx_sync", TRANSACTION),
-    method("broadcast_tx_async", TRANSACTION),
-    method("broadcast_tx_commit", TRANSACTION),
+    transaction_method("broadcast_tx"),
+    transaction_method("broadcast_tx_sync"),
+    transaction_method("broadcast_tx_async"),
+    transaction_method("broadcast_tx_commit"),
     method("abci_info", &[]),
     method(
         "abci_query",
@@ -98,7 +100,19 @@ pub(crate) const METHODS: &[Method] = &[
 ];
 
 const fn method(name: &'static str, parameters: &'static [(&'static str, bool)]) -> Method {
-    Method { name, parameters }
+    Method {
+        name,
+        parameters,
+        required: parameters.len(),
+    }
+}
+
+/// A method that takes a transaction, with its witness if it has one.
+const fn transaction_method(name: &'static str) -> Method {
+    Method {
+        required: 1,
+        ..method(name, &[("tx", true), ("witness", true)])
+    }
 }
 
 /// The method with a name.
@@ -170,13 +184,17 @@ impl Params {
         let params = match params {
             Value::Null => Map::new(),
             Value::Object(params) => params,
-            Value::Array(values) if names.len() == values.len() => {
+            Value::Array(values) if (method.required..=names.len()).contains(&values.len()) => {
                 let names = names.iter().map(|(name, _)| name.to_string());
                 names.zip(values).collect()
             }
             Value::Array(values) if !names.is_empty() => {
-                let (got, want) = (values.len(), names.len());
-                return Err(invalid(format!("got {got} arguments, want {want}")));
+                let (got, least, want) = (values.len(), method.required, names.len());
+                let least = match least < want {
+                    true => format!("{least} to "),
+                    false => String::new(),
+                };
+                return Err(invalid(format!("got {got} arguments, want {least}{want}")));
             }
             _ if names.is_empty() => return Err(invalid("no parameters accepted for this method")),
             _ => return Err(invalid("parameters must be an object or an array")),
@@ -299,6 +317,16 @@ mod tests {
         }
         assert!(Params::from_json(block, json!([1, 2])).is_err());
         assert!(Params::from_json(block, json!(5)).is_err());
+        let send = find("broadcast_tx").expect("a method");
+        for (params, count) in [(json!(["AQ=="]), 1), (json!(["AQ==", "Ag=="]), 2)] {
+            let params = Params::from_json(send, params).expect("parameters");
+            assert_eq!(params.bytes("tx"), Ok(vec![1]));
+            assert_eq!(
+                params.bytes("witness").map(|witness| witness.len()),
+                Ok(count - 1)
+            );
+        }
+        assert!(Params::from_json(send, json!([])).is_err());
         let health = find("health").expect("a method");
         assert!(Params::from_json(health, json!([])).is_ok());
         assert!(Params::from_json(health, json!({"a": 1})).is_err());

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -11,9 +12,10 @@ use platform_consensus::machine::{Config, Halt, Input, Output, Peer as MachinePe
 use platform_consensus::proto::consensus::message::Sum as ConsensusSum;
 use platform_consensus::proto::p2p::envelope::Sum;
 use platform_consensus::proto::types::DuplicateVoteEvidence;
-use platform_consensus::{SignatureScheme, Time};
+use platform_consensus::{Remembering, SignatureScheme, Time};
 use platform_consensus_p2p::{
-    Channel, Event, Letter, NodeInfo, NodeKey, Peer, Router, RouterBuilder, RouterSettings, Sent,
+    Channel, Event, Letter, NodeAddress, NodeInfo, NodeKey, Peer, Router, RouterBuilder,
+    RouterSettings, Sent,
 };
 use platform_consensus_safety::QuorumSigner;
 use tokio::net::TcpListener;
@@ -24,16 +26,15 @@ use tracing::{debug, info, warn};
 
 use crate::app::{Application, Genesis};
 use crate::archive::{archive_channels, run_archive, Archive, SnapshotSource};
-use crate::database::Database;
 use crate::engine::{run_engine, run_liveness, StepDone};
 use crate::evidence::Verdict;
-use crate::follower::{ApplyError, Follower};
+use crate::follower::{ApplyError, Follower, TrustAnchor};
 use crate::gossip::{
     Fault, Gossip, GossipSettings, PeerRound, View, Wire, DATA_CHANNEL, STATE_CHANNEL,
     VOTE_CHANNEL, VOTE_SET_CHANNEL,
 };
 use crate::host::Validator;
-use crate::inbox::{Inbox, Item};
+use crate::inbox::Inbox;
 use crate::log::LogStore;
 use crate::mempool::{Checker, Mempool, MempoolSettings};
 use crate::neighbours::neighbours;
@@ -46,6 +47,7 @@ use crate::services::{
 use crate::statesync::{StateSync, StateSyncSettings};
 use crate::store::Store;
 use crate::sync::{BlockSync, FetchedBlock, SyncState, SyncWire, BLOCK_CHANNEL};
+use crate::workers::{Parcel, Workers};
 
 /// The channels of the consensus, with Tenderdash's limits.
 fn consensus_channels() -> Vec<Channel> {
@@ -91,8 +93,8 @@ pub struct RuntimeParts {
     pub genesis: Genesis,
     /// The application.
     pub app: Box<dyn Application>,
-    /// The database of the blocks and the state.
-    pub database: Arc<dyn Database>,
+    /// The blocks and the state.
+    pub store: Store,
     /// The log.
     pub logs: Box<dyn LogStore>,
     /// The validator, for a node that is one, and a second way to its signer for what cannot
@@ -107,6 +109,10 @@ pub struct RuntimeParts {
     /// How to start in the middle of the chain when there are no blocks yet. Without this a node
     /// fetches all blocks.
     pub state_sync: Option<StateSyncSettings>,
+    /// The block up to which this node goes without the witnesses.
+    pub trusted: Option<TrustAnchor>,
+    /// The peers to call only while nobody else has the witnesses of the next block.
+    pub witness_archives: Vec<NodeAddress>,
     /// The signature scheme.
     pub bls: Arc<dyn SignatureScheme>,
 }
@@ -237,6 +243,10 @@ impl Drop for CloseOnDrop {
     }
 }
 
+/// The stack of the thread that calls the application, as large as a main thread's: Drive's
+/// deletions go deep.
+const STACK_SIZE: usize = 8 << 20;
+
 /// Starts a node. Gives a handle to it, and what has to be awaited for it to run. That ends when
 /// the node stops, and stops the node when it is dropped.
 pub fn start(
@@ -251,15 +261,18 @@ pub fn start(
         info,
         genesis,
         app,
-        database,
+        store,
         logs,
         validator,
         mempool,
         checker,
         snapshots,
         state_sync,
+        trusted,
+        witness_archives,
         bls,
     } = parts;
+    let bls: Arc<dyn SignatureScheme> = Arc::new(Remembering::new(bls));
     let has_peers = !(router.peers.persistent.is_empty() && router.peers.bootstrap.is_empty());
     let mut builder = RouterBuilder::new(key, info, router);
     let consensus_events = builder.open(consensus_channels(), 1024);
@@ -271,14 +284,23 @@ pub fn start(
     let archive_events = builder.open(archive_channels(), 32);
     let router = builder.build();
 
-    let origin = Origin::find(app, database.clone(), bls.clone(), &genesis, state_sync)?;
-    let store = Store::new(database.clone());
+    let origin = Origin::find(
+        app,
+        store.clone(),
+        bls.clone(),
+        &genesis,
+        state_sync.clone(),
+    )?;
     let last_height = match &origin {
         Origin::Blocks(follower) => follower.chain().last_height,
         Origin::Middle { .. } => 0,
     };
     let inbox = Arc::new(Inbox::default());
+    let workers = Arc::new(Workers::start(bls.clone(), inbox.clone()));
     let mempool = Mempool::new(mempool, last_height);
+    if let Origin::Blocks(follower) = &origin {
+        mempool.follow_params(&follower.chain().params);
+    }
     let transactions = TransactionGate::new(mempool.clone(), checker, inbox.clone());
     let (view_sender, view) = watch::channel(None);
     let (height_sender, height) = watch::channel(last_height);
@@ -287,11 +309,11 @@ pub fn start(
         .as_ref()
         .map(|(validator, _)| validator.pro_tx_hash);
 
-    let blocks = Arc::new(Mutex::new(BlockSync::new(
-        store.clone(),
-        None,
-        stopwatch.now(),
-    )));
+    let mut blocks = BlockSync::new(store.clone(), None, stopwatch.now());
+    if let Some(trusted) = &trusted {
+        blocks.trust(trusted.height);
+    }
+    let blocks = Arc::new(Mutex::new(blocks));
     let news = Newsroom::default();
     let (questions, asked) = mpsc::channel(1);
     let handle = NodeHandle {
@@ -315,14 +337,19 @@ pub fn start(
         snapshots,
     };
     let (own_start, start_events) = mpsc::unbounded_channel();
-    let own_start = matches!(origin, Origin::Middle { .. }).then_some(own_start);
+    let is_middle = matches!(origin, Origin::Middle { .. });
+    // An earlier start may have left some headers to fetch.
+    let has_all = store.missing_headers().map_err(failed)?.is_none();
+    let has_all = has_all || state_sync.is_none();
+    let own_start = (is_middle || !has_all).then_some(own_start);
     let archive_task = run_archive(archive, archive_events, own_start);
     let gossip = ConsensusTask {
-        gossip: Gossip::new(gossip, own, store, rand::random()),
+        gossip: Gossip::new(gossip, own, store.clone(), rand::random()),
         height: 0,
         decided,
         router: router.clone(),
         inbox: inbox.clone(),
+        workers: workers.clone(),
         peers: BTreeMap::new(),
         own,
         quorum: None,
@@ -331,29 +358,45 @@ pub fn start(
         stored: height_sender.clone(),
         stopwatch,
     };
-    let block_task = run_block_sync(blocks.clone(), block_events, stopwatch);
+    let archives = WitnessArchives::new(router.clone(), witness_archives);
+    let block_task = run_block_sync(blocks.clone(), block_events, archives, stopwatch);
     let gossip_task = gossip.run(consensus_events, step_events, asked);
 
     let running = async move {
         let _closer = CloseOnDrop(inbox.clone());
         let runtime = Handle::current();
         let (done, ended) = oneshot::channel();
-        let engine = thread::Builder::new().name("consensus".to_string());
+        let engine = thread::Builder::new()
+            .name("consensus".to_string())
+            .stack_size(STACK_SIZE);
         engine
             .spawn(move || {
-                let place = (database.clone(), bls.clone());
-                let is_middle = matches!(origin, Origin::Middle { .. });
+                let place = (store.clone(), bls.clone());
                 if is_middle {
                     news.tell(News::StateSync {
                         is_complete: false,
                         height: genesis.chain.initial_height,
                     });
                 }
-                let begun = origin.begin(&runtime, place, &genesis, start_events, &inbox);
+                let mut events = start_events;
+                let begun = origin.begin(&runtime, place, &genesis, &mut events, &inbox);
                 let result = begun.and_then(|follower| {
-                    let Some(follower) = follower else {
+                    let Some(mut follower) = follower else {
                         return Ok(());
                     };
+                    if let Some(trusted) = trusted {
+                        follower = follower.trusting(trusted)?;
+                    }
+                    let older = OlderHeaders::default();
+                    if let Some(settings) = state_sync {
+                        let threshold = follower.chain().params.voting_power_threshold;
+                        older.fetch(
+                            (settings, genesis.clone(), store.clone(), bls.clone()),
+                            threshold,
+                            events,
+                            (runtime.clone(), inbox.clone()),
+                        )?;
+                    }
                     let next = follower.chain().next_height();
                     let height = follower.chain().last_height;
                     if is_middle && height > 0 {
@@ -367,13 +410,14 @@ pub fn start(
                         });
                     }
                     height_sender.send_replace(height);
-                    lock(&blocks).begin(next, stopwatch.now());
+                    lock(&blocks).begin(next, &follower.chain().params, stopwatch.now());
                     let patience = patience(&follower, own, has_peers);
                     let app = catch_up(
                         follower,
                         &blocks,
-                        &inbox,
+                        (&inbox, &workers),
                         (&height_sender, &news),
+                        &older,
                         stopwatch,
                         patience,
                     )?;
@@ -383,7 +427,7 @@ pub fn start(
                         config,
                         genesis,
                         app,
-                        database,
+                        store,
                         logs,
                         validator,
                         transactions: Box::new(mempool),
@@ -435,19 +479,18 @@ enum Origin {
     },
 }
 
-type Place = (Arc<dyn Database>, Arc<dyn SignatureScheme>);
+type Place = (Store, Arc<dyn SignatureScheme>);
 
 impl Origin {
     fn find(
         mut app: Box<dyn Application>,
-        database: Arc<dyn Database>,
+        store: Store,
         bls: Arc<dyn SignatureScheme>,
         genesis: &Genesis,
         settings: Option<StateSyncSettings>,
     ) -> Result<Self, NodeError> {
-        let store = Store::new(database.clone());
         let Some(settings) = settings else {
-            let follower = Follower::open(app, database, bls, genesis)?;
+            let follower = Follower::open(app, store, bls, genesis)?;
             return Ok(Self::Blocks(follower));
         };
         // An earlier start may have ended when the application had the snapshot.
@@ -464,7 +507,7 @@ impl Origin {
                 threshold: params.voting_power_threshold,
             });
         }
-        let follower = Follower::open(app, database, bls, genesis)?;
+        let follower = Follower::open(app, store.clone(), bls, genesis)?;
         let chain = follower.chain();
         if chain.last_height > 0 || store.range().map_err(failed)?.is_some() {
             return Ok(Self::Blocks(follower));
@@ -480,9 +523,9 @@ impl Origin {
     fn begin(
         self,
         runtime: &Handle,
-        (database, bls): Place,
+        (store, bls): Place,
         genesis: &Genesis,
-        mut events: mpsc::UnboundedReceiver<Event>,
+        events: &mut mpsc::UnboundedReceiver<Event>,
         inbox: &Inbox,
     ) -> Result<Option<Follower>, NodeError> {
         let (mut app, settings, threshold) = match self {
@@ -493,9 +536,7 @@ impl Origin {
                 threshold,
             } => (app, settings, threshold),
         };
-        let store = Store::new(database.clone());
         let begun = async {
-            let events = &mut events;
             let mut sync =
                 StateSync::new(&settings, genesis, &store, bls.as_ref(), threshold, events);
             if app.info().map_err(failed)?.height > 0 {
@@ -506,11 +547,7 @@ impl Origin {
             }
             Ok(())
         };
-        let closed = async {
-            while !inbox.is_closed() {
-                sleep(Duration::from_millis(100)).await;
-            }
-        };
+        let closed = inbox_closes(inbox);
         let is_done = runtime.block_on(async {
             tokio::select! {
                 result = begun => result.map(|()| true),
@@ -520,7 +557,61 @@ impl Origin {
         if !is_done {
             return Ok(None);
         }
-        Follower::open(app, database, bls, genesis).map(Some)
+        Follower::open(app, store, bls, genesis).map(Some)
+    }
+}
+
+async fn inbox_closes(inbox: &Inbox) {
+    while !inbox.is_closed() {
+        sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// The headers from before the start of this node, which another thread fetches while the node
+/// follows the chain. Without them it cannot judge all evidence, so it does not vote yet.
+#[derive(Clone, Default)]
+struct OlderHeaders {
+    are_missing: Arc<AtomicBool>,
+}
+
+type HeaderParts = (StateSyncSettings, Genesis, Store, Arc<dyn SignatureScheme>);
+
+impl OlderHeaders {
+    /// Fetches those that are missing, if there are any.
+    fn fetch(
+        &self,
+        (settings, genesis, store, bls): HeaderParts,
+        threshold: Option<u64>,
+        mut events: mpsc::UnboundedReceiver<Event>,
+        (runtime, inbox): (Handle, Arc<Inbox>),
+    ) -> Result<(), NodeError> {
+        if store.missing_headers().map_err(failed)?.is_none() {
+            return Ok(());
+        }
+        self.are_missing.store(true, Ordering::Release);
+        let are_missing = self.are_missing.clone();
+        let fetcher = thread::Builder::new().name("headers".to_string());
+        fetcher
+            .spawn(move || {
+                let (bls, events) = (bls.as_ref(), &mut events);
+                let mut sync = StateSync::new(&settings, &genesis, &store, bls, threshold, events);
+                let result = runtime.block_on(async {
+                    tokio::select! {
+                        result = sync.fetch_older() => result,
+                        () = inbox_closes(&inbox) => Ok(()),
+                    }
+                });
+                if let Err(error) = result {
+                    warn!(%error, "cannot fetch older headers");
+                }
+                are_missing.store(false, Ordering::Release);
+            })
+            .map(drop)
+            .map_err(failed)
+    }
+
+    fn are_missing(&self) -> bool {
+        self.are_missing.load(Ordering::Acquire)
     }
 }
 
@@ -546,12 +637,14 @@ fn patience(follower: &Follower, own: Option<[u8; 32]>, has_peers: bool) -> Opti
 fn catch_up(
     mut follower: Follower,
     blocks: &Mutex<BlockSync>,
-    inbox: &Inbox,
+    (inbox, workers): (&Inbox, &Workers),
     (stored, news): (&watch::Sender<i64>, &Newsroom),
+    older: &OlderHeaders,
     stopwatch: Stopwatch,
     patience: Option<i64>,
 ) -> Result<Option<Box<dyn Application>>, NodeError> {
     let start = stopwatch.now();
+    let mut prepared = follower.chain().last_height;
     loop {
         if inbox.is_closed() {
             return Ok(None);
@@ -562,36 +655,55 @@ fn catch_up(
             lock(blocks).stop();
             return Ok(Some(follower.into_app()));
         }
-        let (block, state) = {
+        let (block, state, (last, commits)) = {
             let mut blocks = lock(blocks);
-            (blocks.next_block(), blocks.state(stopwatch.now()))
+            (
+                blocks.next_block(),
+                blocks.state(stopwatch.now()),
+                blocks.commits_after(prepared),
+            )
         };
+        if !commits.is_empty() {
+            prepared = last;
+            workers.prepare(commits, follower.chain());
+        }
         let Some(FetchedBlock {
             height,
             block,
             commit,
+            witnesses,
             ..
         }) = block
         else {
+            if state == SyncState::Behind || older.are_missing() {
+                thread::sleep(Duration::from_millis(5));
+                continue;
+            }
             match state {
-                SyncState::Behind => {
-                    thread::sleep(Duration::from_millis(5));
-                    continue;
-                }
+                SyncState::Behind => continue,
                 SyncState::CaughtUp => info!("no peer has more blocks"),
                 SyncState::Stalled => warn!("nobody gives the next block"),
             }
             lock(blocks).stop();
             return Ok(Some(follower.into_app()));
         };
-        match follower.apply(&block, &commit) {
+        match follower.apply(&block, &commit, witnesses.as_deref()) {
             Ok(()) => {
                 if height % 1000 == 0 {
                     info!(height, "catching up");
                 }
                 stored.send_replace(height);
                 news.tell_of_evidence(follower.take_validated());
-                lock(blocks).applied(stopwatch.now());
+                lock(blocks).applied(&follower.chain().params, stopwatch.now());
+            }
+            Err(ApplyError::NeedsWitnesses) => lock(blocks).needs_witnesses(false),
+            Err(ApplyError::WrongWitnesses) => lock(blocks).needs_witnesses(true),
+            Err(ApplyError::NeedsHeaders) if older.are_missing() => {
+                lock(blocks).postpone();
+                thread::sleep(Duration::from_millis(100));
+            }
+            Err(error @ ApplyError::NeedsHeaders) => {
+                lock(blocks).refused(&error.to_string());
             }
             Err(ApplyError::Refused(error)) => {
                 warn!(height, %error, "a peer gave a bad block");
@@ -637,9 +749,63 @@ impl SyncWire for BlockPeers {
     }
 }
 
+/// How long to wait for the witnesses from a node that has them all, before the next one is asked
+/// or the connection ends, in milliseconds.
+const ARCHIVE_PATIENCE: i64 = 60_000;
+
+/// The nodes that have all witnesses. One of them at a time is called while no other peer has
+/// those of the next block.
+struct WitnessArchives {
+    router: Router,
+    archives: Vec<NodeAddress>,
+    next: usize,
+    /// The one that is called, and when it was needed last.
+    called: Option<(NodeAddress, i64)>,
+    /// When to call another one, while the witnesses are missing.
+    until: i64,
+}
+
+impl WitnessArchives {
+    fn new(router: Router, archives: Vec<NodeAddress>) -> Self {
+        Self {
+            router,
+            archives,
+            next: 0,
+            called: None,
+            until: 0,
+        }
+    }
+
+    fn tick(&mut self, is_needed: bool, now: i64) {
+        if self.archives.is_empty() {
+            return;
+        }
+        if is_needed {
+            if let Some((_, needed)) = self.called.as_mut().filter(|_| now < self.until) {
+                *needed = now;
+                return;
+            }
+            let address = self.archives[self.next % self.archives.len()].clone();
+            self.next += 1;
+            self.until = now + ARCHIVE_PATIENCE;
+            info!(%address, "asking an archive node for witnesses");
+            self.router.call_on_demand(Some(&address));
+            self.called = Some((address, now));
+            return;
+        }
+        // The next block may lack them again.
+        let is_over =
+            |(_, needed): &mut (NodeAddress, i64)| now.saturating_sub(*needed) >= ARCHIVE_PATIENCE;
+        if self.called.take_if(is_over).is_some() {
+            self.router.call_on_demand(None);
+        }
+    }
+}
+
 async fn run_block_sync(
     blocks: Arc<Mutex<BlockSync>>,
     mut events: mpsc::Receiver<Event>,
+    mut archives: WitnessArchives,
     stopwatch: Stopwatch,
 ) -> io::Result<()> {
     let mut peers = BlockPeers::default();
@@ -669,7 +835,12 @@ async fn run_block_sync(
                 }
                 None => return Ok(()),
             },
-            _ = ticks.tick() => lock(&blocks).tick(stopwatch.now(), &mut peers)?,
+            _ = ticks.tick() => {
+                let now = stopwatch.now();
+                let mut blocks = lock(&blocks);
+                blocks.tick(now, &mut peers)?;
+                archives.tick(blocks.lacks_witnesses().is_some(), now);
+            }
         }
     }
 }
@@ -679,6 +850,7 @@ struct ConsensusTask {
     gossip: Gossip,
     router: Router,
     inbox: Arc<Inbox>,
+    workers: Arc<Workers>,
     peers: BTreeMap<String, Peer>,
     own: Option<[u8; 32]>,
     /// The quorum whose members this node looks for.
@@ -726,6 +898,7 @@ consensus_messages! {
     Proposal,
     ProposalPol,
     BlockPart,
+    WitnessPart,
     Vote,
     HasVote,
     VoteSetMaj23,
@@ -744,13 +917,19 @@ impl ConsensusTask {
         mut steps: mpsc::UnboundedReceiver<StepDone>,
         mut asked: mpsc::Receiver<oneshot::Sender<Vec<PeerReport>>>,
     ) -> io::Result<()> {
-        let mut ticks = interval(Duration::from_millis(10));
+        let mut ticks = interval(Duration::from_millis(5));
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 // What this node did goes first: peers should hear of it before it is old.
                 biased;
-                Some(step) = steps.recv() => self.follow(step)?,
+                Some(step) = steps.recv() => {
+                    self.follow(step)?;
+                    // Steps that wait already make one send do.
+                    while let Ok(step) = steps.try_recv() {
+                        self.follow(step)?;
+                    }
+                }
                 event = events.recv() => match event {
                     Some(event) => self.handle(event),
                     None => return Ok(()),
@@ -763,6 +942,9 @@ impl ConsensusTask {
                         let _ = answer.send(self.report());
                     }
                 }
+            }
+            if self.gossip.is_urgent() {
+                self.tick()?;
             }
         }
     }
@@ -785,7 +967,7 @@ impl ConsensusTask {
     }
 
     fn follow(&mut self, step: StepDone) -> io::Result<()> {
-        self.gossip.follow(step.view.clone());
+        self.gossip.follow(step.view.clone(), self.stopwatch.now());
         for output in &step.outputs {
             if let Output::PeerError(blamed) = output {
                 let peer = self.peers.get(&blamed.id);
@@ -865,8 +1047,13 @@ impl ConsensusTask {
                 );
                 match heard {
                     Ok(Some(input)) => {
-                        let item = Item::Input(Box::new(input));
-                        self.inbox.push(from.number(), item, Some(place));
+                        let parcel = Parcel {
+                            peer: from.number(),
+                            input: Box::new(input),
+                            place: Some(place),
+                        };
+                        let chain = self.gossip.view().map(|view| &view.chain);
+                        self.workers.pass(parcel, chain);
                     }
                     Ok(None) => {}
                     Err(fault @ Fault::Invalid(_)) => from.condemn(&fault),

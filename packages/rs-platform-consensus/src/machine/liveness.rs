@@ -436,6 +436,9 @@ impl Machine {
         let Some((index, pro_tx_hash)) = self.validator_index() else {
             return Ok(());
         };
+        if !self.chain.validators.has_public_keys {
+            return Ok(());
+        }
         let own = self
             .skips
             .vote_of(silence.height, silence.round, &pro_tx_hash);
@@ -473,7 +476,7 @@ impl Machine {
         signature: SkipSignature,
     ) -> Result<(), Halt> {
         self.skips.signing = false;
-        if !self.is_silence_current(silence) {
+        if !self.is_silence_current(silence) || !self.chain.validators.has_public_keys {
             return Ok(());
         }
         let signature = match signature {

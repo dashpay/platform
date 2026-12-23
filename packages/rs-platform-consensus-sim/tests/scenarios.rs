@@ -1,4 +1,4 @@
-//! Tenderdash v2.0.0's hand-written scenarios for its state machine, told to the engine's.
+//! Tenderdash v3.0.0-dev.1's hand-written scenarios for its state machine, told to the engine's.
 //!
 //! Each test names the Go test it comes from. Go sets some of a round's state by hand, where these
 //! tests send the inputs that lead there. The node's own messages come back to it at once, as Go
@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use platform_consensus::machine::{
     Beginning, BlockAndParts, Config, Decided, Env, Halt, Input, Machine, Output, Peer, RoundState,
-    SignRequest, Signatures, Silence, SkipSignature, Step, Timeout,
+    SignRequest, Signatures, Silence, SkipSignature, Step, Timeout, Witnessed,
 };
 use platform_consensus::merkle;
 use platform_consensus::proto::abci::response_process_proposal::ProposalStatus;
@@ -28,7 +28,9 @@ use platform_consensus::{
     PartSetHeader, Proposal, ProposerHeartbeat, RoundSkipVote, SignatureScheme, Time, Vote,
     VoteType, MILLISECOND, SECOND,
 };
-use platform_consensus_sim::world::{genesis_params, hash, App, Pretend, Quorum, World};
+use platform_consensus_sim::world::{
+    genesis_params, hash, with_witness, witness_of, witness_parts, App, Pretend, Quorum, World,
+};
 use prost::Message as _;
 
 const GENESIS: Time = Time(1_700_000_000_000_000_000);
@@ -87,6 +89,9 @@ struct Outside {
     verified: Vec<RequestVerifyVoteExtension>,
     finalized: Vec<RequestFinalizeBlock>,
     saved: Vec<(Block, Commit)>,
+    saved_witnesses: Vec<Option<PartSetHeader>>,
+    /// The inputs it was given to log.
+    logged: usize,
 }
 
 fn broken(error: ConsensusError) -> Halt {
@@ -107,6 +112,7 @@ impl Env for Outside {
     }
 
     fn log(&mut self, _: &Input) -> Result<(), Halt> {
+        self.logged += 1;
         Ok(())
     }
 
@@ -148,8 +154,14 @@ impl Env for Outside {
         Ok(true)
     }
 
-    fn transactions(&mut self, _: i64, _: i64) -> Result<Vec<Vec<u8>>, Halt> {
-        Ok(self.transactions.clone())
+    fn transactions(&mut self, _: i64, _: i64, _: i64) -> Result<Vec<Witnessed>, Halt> {
+        let transactions = self.transactions.iter().cloned();
+        Ok(transactions
+            .map(|transaction| Witnessed {
+                witness: witness_of(&transaction),
+                transaction,
+            })
+            .collect())
     }
 
     fn remove_transaction(&mut self, _: &[u8]) -> Result<(), Halt> {
@@ -238,7 +250,15 @@ impl Env for Outside {
         })
     }
 
-    fn save_block(&mut self, block: &Block, _: &PartSet, commit: &Commit) -> Result<(), Halt> {
+    fn save_block(
+        &mut self,
+        block: &Block,
+        _: &PartSet,
+        commit: &Commit,
+        witnesses: Option<&PartSet>,
+    ) -> Result<(), Halt> {
+        self.saved_witnesses
+            .push(witnesses.map(|parts| parts.header().clone()));
         self.calls.push((commit.height, commit.round, Save));
         self.saved.push((block.clone(), commit.clone()));
         Ok(())
@@ -333,6 +353,7 @@ impl Network {
             last_validators: quorum.set.clone(),
             validators: quorum.set.clone(),
             params: self.params,
+            last_app_version: 0,
             last_app_hash: vec![5; 32],
             last_results_hash: Vec::new(),
             previous: None,
@@ -361,6 +382,8 @@ impl Network {
             verified: Vec::new(),
             finalized: Vec::new(),
             saved: Vec::new(),
+            saved_witnesses: Vec::new(),
+            logged: 0,
         };
         Node::new(self.config, outside, Arc::new(chain), None)
     }
@@ -560,6 +583,10 @@ impl Node {
         }
     }
 
+    fn witness_verdict(&self) -> Option<bool> {
+        self.state().witnesses.as_ref()?.verdict
+    }
+
     fn proposal(&self) -> &Proposal {
         self.state().proposal.as_ref().expect("a proposal")
     }
@@ -629,6 +656,15 @@ impl Node {
     }
 
     fn make_block_at(&mut self, proposer: usize, transaction: &str, time: Time) -> BlockAndParts {
+        self.make_block_of(proposer, transaction.as_bytes().to_vec(), time)
+    }
+
+    fn make_block_of(
+        &mut self,
+        proposer: usize,
+        transaction: Vec<u8>,
+        time: Time,
+    ) -> BlockAndParts {
         let proposer = self.member(proposer);
         let chain = self.machine.chain().clone();
         let last_commit = self.state().last_commit.clone();
@@ -642,7 +678,7 @@ impl Node {
                 proposer,
                 time,
                 &last_commit,
-                vec![transaction.as_bytes().to_vec()],
+                vec![transaction],
                 None,
             )
             .expect("a block");
@@ -662,6 +698,7 @@ impl Node {
             round,
             pol_round,
             block_id: id.clone(),
+            witnesses: None,
             timestamp: time,
             signature: Vec::new(),
             core_chain_locked_height: self.machine.chain().last_core_chain_locked_height,
@@ -873,7 +910,7 @@ fn with_other_hash(id: &BlockId) -> BlockId {
 fn complete(block: &pb::Block) -> BlockAndParts {
     let parts = PartSet::from_bytes(&block.encode_to_vec());
     BlockAndParts {
-        block: Arc::new(Block::from_parts(&parts).expect("a block")),
+        block: Arc::new(Block::from_parts(&parts, &genesis_params(0)).expect("a block")),
         parts: Arc::new(parts),
     }
 }
@@ -898,7 +935,7 @@ fn cut(block: &BlockAndParts, size: usize) -> BlockAndParts {
             .expect("the part fits");
     }
     BlockAndParts {
-        block: Arc::new(Block::from_parts(&parts).expect("a block")),
+        block: Arc::new(Block::from_parts(&parts, &genesis_params(0)).expect("a block")),
         parts: Arc::new(parts),
     }
 }
@@ -3023,4 +3060,149 @@ fn should_drop_a_skip_vote_that_is_signed_after_the_round() {
     assert_eq!(node.own_skip_votes(), []);
     node.vote_to_skip(1);
     assert_eq!(node.own_skip_votes(), [node.make_skip_vote(0, 1)]);
+}
+
+/// The part of witnesses that a peer gives.
+fn witness_part(parts: &PartSet) -> Message {
+    Message::WitnessPart {
+        height: 1,
+        round: 1,
+        part: parts.get(0).expect("a part").clone(),
+    }
+}
+
+/// A node in round 1 with the proposal of a block whose transaction has a witness, and the parts
+/// of that.
+fn proposed_with_witness(
+    consensus_version: i32,
+    transaction: &[u8],
+) -> (Node, BlockAndParts, PartSet) {
+    let mut node = Network {
+        params: genesis_params(consensus_version),
+        ..network(4)
+    }
+    .start(1);
+    let block = node.make_block_of(1, transaction.to_vec(), GENESIS);
+    let witnesses = witness_parts(&block.block.transactions).expect("a witness");
+    let mut proposal = node.make_proposal(1, -1, block.id(), block.block.time());
+    proposal.witnesses = block.block.witnesses.clone();
+    let proposer = node.proposer(1);
+    node.sign_proposal(proposer, &mut proposal);
+    node.deliver(Message::Proposal(proposal));
+    (node, block, witnesses)
+}
+
+#[test]
+fn should_vote_for_a_block_once_its_witnesses_are_there_too() {
+    for are_witnesses_first in [false, true] {
+        let (mut node, block, witnesses) = proposed_with_witness(3, &with_witness(b"small"));
+        assert_eq!(block.block.witnesses.as_ref(), Some(witnesses.header()));
+        if are_witnesses_first {
+            node.deliver(witness_part(&witnesses));
+            assert!(node.cast.is_empty());
+            node.deliver_parts(&block);
+        } else {
+            node.deliver_parts(&block);
+            assert!(node.cast.is_empty(), "the block alone cannot be run");
+            assert_eq!(node.witness_verdict(), None);
+            node.deliver(witness_part(&witnesses));
+        }
+        assert_eq!(node.witness_verdict(), Some(true));
+        assert_eq!(node.own_prevote(1), block.id());
+        assert_eq!(node.calls(), [(Process, 1)]);
+        node.prevote(&OTHERS, 1, block.id());
+        node.precommit(&OTHERS, 1, block.id());
+        assert_eq!(node.height(), 2);
+        assert_eq!(
+            node.outside.saved_witnesses,
+            [Some(witnesses.header().clone())]
+        );
+    }
+}
+
+#[test]
+fn should_prevote_nil_when_witnesses_never_come() {
+    let (mut node, block, _) = proposed_with_witness(3, &with_witness(b"small"));
+    node.deliver_parts(&block);
+    node.time_out(Step::Propose);
+    assert_eq!(*node.own_prevote(1), nil());
+    // The others have them. This node waits for the block that they decide on.
+    node.prevote(&OTHERS, 1, block.id());
+    node.precommit(&OTHERS, 1, block.id());
+    assert_eq!(node.place(), (1, 1, Step::ApplyCommit));
+    let witnesses = witness_parts(&block.block.transactions).expect("a witness");
+    node.deliver(witness_part(&witnesses));
+    assert_eq!(node.height(), 2);
+}
+
+#[test]
+fn should_refuse_a_block_whose_witnesses_are_not_its_transactions() {
+    // The hash in this transaction is that of another witness.
+    let mut transaction = with_witness(b"small");
+    transaction[5] ^= 1;
+    let (mut node, block, witnesses) = proposed_with_witness(3, &transaction);
+    node.deliver_parts(&block);
+    node.deliver(witness_part(&witnesses));
+    assert_eq!(node.witness_verdict(), Some(false));
+    assert!(node.cast.is_empty());
+    node.time_out(Step::Propose);
+    assert_eq!(*node.own_prevote(1), nil());
+    assert!(node.calls().is_empty(), "the application does not see it");
+
+    // Such a block must not be decided on, so this node cannot go on when it is.
+    node.prevote(&OTHERS, 1, block.id());
+    let mut result = Ok(());
+    for voter in OTHERS {
+        let vote = node.make_vote(voter, VoteType::Precommit, 1, block.id(), &[]);
+        result = result.and(node.step(Input::Message {
+            message: Message::Vote(vote),
+            from: None,
+            received: GENESIS,
+        }));
+    }
+    assert!(result.is_err());
+    assert!(node.outside.saved.is_empty());
+}
+
+#[test]
+fn should_log_nothing_that_it_has_already() {
+    let (mut node, block, witnesses) = proposed_with_witness(3, &with_witness(b"small"));
+    let vote = node.make_vote(OTHERS[0], VoteType::Prevote, 1, block.id(), &[]);
+    let send = |node: &mut Node| {
+        node.deliver_parts(&block);
+        node.deliver(witness_part(&witnesses));
+        node.deliver(Message::Vote(vote.clone()));
+        node.outside.logged
+    };
+    let logged = send(&mut node);
+    assert_eq!(send(&mut node), logged);
+}
+
+#[test]
+fn should_take_marked_transactions_like_any_other_before_there_are_witnesses() {
+    let (mut node, block, witnesses) = proposed_with_witness(2, &with_witness(b"small"));
+    assert_eq!(block.block.witnesses, None);
+    node.deliver_parts(&block);
+    assert_eq!(node.own_prevote(1), block.id());
+    node.deliver(witness_part(&witnesses));
+    assert!(node.state().witnesses.is_none());
+}
+
+#[test]
+fn should_send_the_witnesses_of_its_own_block() {
+    let mut node = Network {
+        params: genesis_params(3),
+        ..network(4)
+    }
+    .node();
+    node.outside.transactions = vec![b"plain".to_vec(), with_witness(b"large")];
+    node.start(0);
+    let block = node.block();
+    let witnesses = witness_parts(&block.block.transactions).expect("witnesses");
+    assert!(witnesses.count() > 1);
+    assert_eq!(block.block.witnesses.as_ref(), Some(witnesses.header()));
+    let proposal = node.proposal();
+    assert_eq!(proposal.witnesses, block.block.witnesses);
+    assert_eq!(node.witness_verdict(), Some(true));
+    assert_eq!(node.own_prevote(0), block.id());
 }

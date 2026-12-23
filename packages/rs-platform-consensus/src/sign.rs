@@ -74,6 +74,13 @@ pub(crate) fn proposal_sign_item(chain_id: &str, proposal: &Proposal) -> SignIte
         block_id: (!proposal.block_id.is_nil()).then(|| canonical_block_id(&proposal.block_id)),
         timestamp: Some(proposal.timestamp.into()),
         chain_id: chain_id.to_string(),
+        witness_part_set_header: proposal
+            .witnesses
+            .as_ref()
+            .map(|header| CanonicalPartSetHeader {
+                total: header.total,
+                hash: header.hash.clone(),
+            }),
     };
     SignItem::canonical(
         request_id(PROPOSAL_DOMAIN, proposal.height, proposal.round),

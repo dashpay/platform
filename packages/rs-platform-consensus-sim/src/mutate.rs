@@ -1024,10 +1024,8 @@ fn mutations() -> Vec<(&'static str, Mutation)> {
         ),
         (
             "params update",
-            Content(|c, r| {
-                let app_version = r.draw();
+            Content(|c, _| {
                 let update = params(c);
-                update.version.get_or_insert_default().app_version = app_version;
                 update.block.get_or_insert_default().max_gas = 77;
             }),
         ),

@@ -31,6 +31,7 @@ mod services;
 mod statesync;
 mod store;
 mod sync;
+mod workers;
 
 pub use app::{AppInfo, Application, Chain, Genesis};
 pub use archive::{
@@ -40,14 +41,14 @@ pub use archive::{
 pub use database::{Batch, Database, MemoryDatabase, Write};
 pub use evidence::{EvidencePool, Verdict};
 pub use files::FileLogs;
-pub use follower::{ApplyError, Follower};
+pub use follower::{ApplyError, Follower, TrustAnchor};
 pub use gossip::{
     Fault, Gossip, GossipSettings, PeerRound, View, Wire, DATA_CHANNEL, STATE_CHANNEL,
     VOTE_CHANNEL, VOTE_SET_CHANNEL,
 };
 pub use host::Validator;
 pub use log::{describe_log, LogStore, MemoryLogs};
-pub use mempool::{Admission, Checker, Mempool, MempoolSettings};
+pub use mempool::{Admission, Checker, Dropped, Mempool, MempoolSettings, WitnessError};
 pub use news::News;
 pub use node::{Node, NodeError, Parts};
 pub use pool::{MemoryPool, Transactions};
@@ -59,5 +60,5 @@ pub use services::{
     SubmitError, TransactionGate, ADDRESS_CHANNEL, EVIDENCE_CHANNEL, TRANSACTION_CHANNEL,
 };
 pub use statesync::{QuorumSource, StateSyncSettings};
-pub use store::{BlockMeta, Store};
+pub use store::{BlockMeta, Store, WitnessBases};
 pub use sync::{BlockSync, FetchedBlock, SyncState, SyncWire, BLOCK_CHANNEL};

@@ -5,13 +5,16 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
+use platform_consensus::machine::Witnessed;
 use platform_consensus::merkle::proofs;
 use platform_consensus::proto::abci::{
     RequestQuery, ResponseCheckTx, ResponseProcessProposal, ResponseQuery,
 };
 use platform_consensus::proto::crypto::Proof;
-use platform_consensus::{Block, SignatureScheme};
-use platform_consensus_node::{BlockMeta, Genesis, NodeHandle, Store, SubmitError, Verdict};
+use platform_consensus::{is_envelope, Block, PartSet, SignatureScheme, Witnesses};
+use platform_consensus_node::{
+    BlockMeta, Dropped, Genesis, NodeHandle, Store, SubmitError, Verdict, WitnessError,
+};
 use prost::Message;
 use serde_json::value::{to_raw_value, RawValue};
 use serde_json::{json, Value};
@@ -102,11 +105,35 @@ impl From<io::Error> for RpcError {
 impl From<SubmitError> for RpcError {
     fn from(error: SubmitError) -> Self {
         match error {
-            SubmitError::Known => Self::new(-32000, "Tx already exists in cache", error),
+            SubmitError::Known | SubmitError::Dropped(Dropped::Known) => {
+                Self::new(-32000, "Tx already exists in cache", error)
+            }
+            SubmitError::Committed(height) => Self::new(-32006, "Tx already committed", height),
+            SubmitError::Dropped(Dropped::SameSender) => Self::new(
+                -32010,
+                "Tx from the same sender already exists in mempool",
+                error,
+            ),
+            SubmitError::Dropped(Dropped::Full { .. }) => {
+                Self::new(-32002, "Mempool is full", error)
+            }
+            SubmitError::Dropped(Dropped::BadWitness(error)) => error.into(),
             SubmitError::TooLarge { .. } => Self::new(-32001, "Tx too large", error),
+            SubmitError::BadWitness(error) => error.into(),
             SubmitError::Busy => Self::new(-32004, "Too many requests", error),
             SubmitError::Failed(_) => Self::internal(error),
         }
+    }
+}
+
+impl From<WitnessError> for RpcError {
+    fn from(error: WitnessError) -> Self {
+        let (code, message) = match error {
+            WitnessError::Malformed(_) => (-32007, "Tx malformed"),
+            WitnessError::Forbidden => (-32008, "Witnesses forbidden"),
+            WitnessError::TooLarge { .. } => (-32001, "Tx too large"),
+        };
+        Self::new(code, message, error)
     }
 }
 
@@ -183,6 +210,14 @@ fn busy() -> RpcError {
     RpcError::new(-32004, "Too many requests", "too_many_requests")
 }
 
+/// The transaction of a call, with its witness.
+fn offered(params: &Params) -> Result<Witnessed, RpcError> {
+    Ok(Witnessed {
+        transaction: params.bytes("tx")?,
+        witness: params.bytes("witness")?,
+    })
+}
+
 fn page<T>(all: Vec<T>, params: &Params) -> Result<Vec<T>, RpcError> {
     let per_page = match params.number("per_page")? {
         Some(number) if number >= 1 => usize::try_from(number)
@@ -211,17 +246,18 @@ impl Calls {
     pub(crate) async fn call(self: &Arc<Self>, method: &str, params: Params) -> Written {
         write(match method {
             "broadcast_tx" | "broadcast_tx_sync" => {
-                let transaction = params.bytes("tx")?;
-                let hash = Sha256::digest(&transaction);
-                let answer = self.check_in(transaction).await?;
+                let offered = offered(&params)?;
+                let hash = Sha256::digest(&offered.transaction);
+                let answer = self.check_in(offered).await?;
                 Ok(broadcast(&hash, &answer))
             }
-            "broadcast_tx_async" => self.broadcast_later(params.bytes("tx")?),
-            "broadcast_tx_commit" => self.broadcast_and_wait(params.bytes("tx")?).await,
+            "broadcast_tx_async" => self.broadcast_later(offered(&params)?),
+            "broadcast_tx_commit" => self.broadcast_and_wait(offered(&params)?).await,
             "broadcast_evidence" => self.broadcast_evidence(&params).await,
             "check_tx" => {
-                let gate = self.node.transactions();
-                let answer = gate.look_at(params.bytes("tx")?).await;
+                let (gate, offered) = (self.node.transactions(), offered(&params)?);
+                gate.mempool().check_witness(&offered)?;
+                let answer = gate.look_at(offered).await;
                 Ok(json::check(&answer.map_err(RpcError::internal)?))
             }
             "events" => match &self.log {
@@ -274,8 +310,20 @@ impl Calls {
         answer.await.map_err(RpcError::internal)?
     }
 
-    async fn check_in(&self, transaction: Vec<u8>) -> Result<ResponseCheckTx, RpcError> {
-        let submitted = self.node.transactions().submit(transaction);
+    async fn check_in(&self, offered: Witnessed) -> Result<ResponseCheckTx, RpcError> {
+        // One that does not go with its witness is no transaction of any block.
+        let mempool = self.node.transactions().mempool();
+        if let Err(error @ WitnessError::Malformed(_)) = mempool.check_witness(&offered) {
+            return Err(error.into());
+        }
+        let committed = self.index.find(&Sha256::digest(&offered.transaction));
+        if let Some((height, _)) = committed.unwrap_or_else(|error| {
+            warn!(%error, "cannot look a transaction up in the index");
+            None
+        }) {
+            return Err(SubmitError::Committed(height).into());
+        }
+        let submitted = self.node.transactions().submit(offered);
         let Some(check_time) = self.check_time else {
             return Ok(submitted.await?);
         };
@@ -289,27 +337,27 @@ impl Calls {
         })??)
     }
 
-    fn broadcast_later(self: &Arc<Self>, transaction: Vec<u8>) -> Answer {
+    fn broadcast_later(self: &Arc<Self>, offered: Witnessed) -> Answer {
         let place = self
             .room
             .broadcasts
             .clone()
             .try_acquire_owned()
             .map_err(|_| busy())?;
-        let hash = Sha256::digest(&transaction);
+        let hash = Sha256::digest(&offered.transaction);
         let calls = self.clone();
         tokio::spawn(async move {
             let _place = place;
-            if let Err(error) = calls.check_in(transaction).await {
+            if let Err(error) = calls.check_in(offered).await {
                 warn!(%error, "cannot check a transaction in");
             }
         });
         Ok(broadcast(&hash, &ResponseCheckTx::default()))
     }
 
-    async fn broadcast_and_wait(self: &Arc<Self>, transaction: Vec<u8>) -> Answer {
-        let hash = Sha256::digest(&transaction).to_vec();
-        let checked = self.check_in(transaction).await?;
+    async fn broadcast_and_wait(self: &Arc<Self>, offered: Witnessed) -> Answer {
+        let hash = Sha256::digest(&offered.transaction).to_vec();
+        let checked = self.check_in(offered).await?;
         if checked.code != 0 {
             let code = checked.code;
             return Err(RpcError::internal(format!(
@@ -429,6 +477,7 @@ impl Calls {
                 Ok(json::block_results(height, &response))
             }
             "commit" => self.commit(params),
+            "block_witness" => self.block_witness(params),
             "remove_tx" => {
                 let hash = params.hash("txkey")?.try_into();
                 let is_gone = hash.is_ok_and(|hash| {
@@ -473,7 +522,11 @@ impl Calls {
                     let hash = json::hex(&hash);
                     RpcError::internal(format!("transaction {hash} not found"))
                 })?;
-                Ok(json!({"tx": json::base64(&found)}))
+                let mut answer = json!({"tx": json::base64(&found.transaction)});
+                if !found.witness.is_empty() {
+                    answer["witness"] = json::base64(&found.witness).into();
+                }
+                Ok(answer)
             }
             "num_unconfirmed_txs" => {
                 let (count, bytes) = self.node.transactions().mempool().size();
@@ -511,13 +564,13 @@ impl Calls {
         let (last_hash, last_app_hash, last_time) = of(&last_meta);
         // The version of the last block, which is not the one the application wants.
         let version = last_meta.header.and_then(|header| header.version);
-        let version = version.map_or(self.genesis.params.app_version, |version| version.app);
+        let version = version.unwrap_or_default().app;
         let info = self.node.router().info();
         let mut validator = json!({"pro_tx_hash": "", "voting_power": 100});
         if let Some(own) = self.pro_tx_hash {
             validator["pro_tx_hash"] = json::hex(&own).into();
         }
-        Ok(json!({
+        let mut status = json!({
             "node_info": {
                 "protocol_version": {
                     "p2p": info.p2p_version.to_string(),
@@ -539,6 +592,7 @@ impl Calls {
                 "latest_app_hash": last_app_hash,
                 "latest_block_height": last.to_string(),
                 "latest_block_time": last_time,
+                "latest_app_version": version.to_string(),
                 "earliest_block_hash": first_hash,
                 "earliest_app_hash": first_app_hash,
                 "earliest_block_height": first.to_string(),
@@ -565,7 +619,47 @@ impl Calls {
                 "trusting_period": "",
                 "trusted_block_expired": false,
             },
-        }))
+        });
+        if self.has_witness_rules(last)? {
+            if let Some(bases) = self.store().witness_bases()? {
+                status["sync_info"]["witness_base"] = bases.held.to_string().into();
+                status["sync_info"]["validated_base"] = bases.validated.to_string().into();
+            }
+        }
+        Ok(status)
+    }
+
+    /// Whether blocks of a height can have witnesses, as far as this node knows.
+    fn has_witness_rules(&self, height: i64) -> io::Result<bool> {
+        let params = self.store().params(height)?;
+        Ok(params.is_some_and(|params| params.commits_to_all()))
+    }
+
+    fn block_witness(&self, params: &Params) -> Answer {
+        let not_held = |why: String| {
+            let why = format!("witness sidecar not held by this node{why}");
+            RpcError::new(-32009, "Witness not held", why)
+        };
+        let first = self.store().oldest()?.unwrap_or_default();
+        if let Some(height) = params.number("height")? {
+            if (1..first).contains(&height) {
+                return Err(not_held(format!(
+                    ": height is not available (requested height: {height}, base height: {first})"
+                )));
+            }
+        }
+        let height = self.height(params, false)?;
+        let Some((block, _)) = self.store().block(height)? else {
+            return Err(not_held(format!(": no block (requested height: {height})")));
+        };
+        let mut answer = json!({"height": height.to_string()});
+        if block.witnesses.is_some() {
+            let parts = self.store().witness_parts(height)?;
+            let bytes = parts.as_ref().and_then(PartSet::bytes);
+            let bytes = bytes.ok_or_else(|| not_held(format!(" (requested height: {height})")))?;
+            answer["sidecar"] = json::base64(&bytes).into();
+        }
+        Ok(answer)
     }
 
     fn net_info(&self) -> Value {
@@ -670,11 +764,14 @@ impl Calls {
     fn transaction_by_hash(&self, params: &Params) -> Answer {
         let hash = params.hash("hash")?;
         let place = self.index.find(&hash)?.ok_or_else(|| self.missing(&hash))?;
-        let decided = Decided::read(self.store(), place.0)?;
         let is_proven = params.flag("prove")?;
+        let gone = || RpcError::internal(format!("the block at height {} is gone", place.0));
+        let decided = Decided::read(self.store(), place.0)?.ok_or_else(gone)?;
+        let witnesses = self.store().witnesses(&decided.block)?;
+        let proofs = decided.proofs(is_proven);
         decided
-            .and_then(|decided| decided.answer(place.1, decided.proofs(is_proven).as_ref()))
-            .ok_or_else(|| RpcError::internal(format!("the block at height {} is gone", place.0)))
+            .answer(place.1, proofs.as_ref(), &witnesses)
+            .ok_or_else(gone)
     }
 
     /// The first and the last height that the index still lacks, except for the latest ones.
@@ -741,9 +838,10 @@ impl Calls {
                 continue;
             };
             let proofs = decided.proofs(is_proven);
+            let witnesses = self.store().witnesses(&decided.block)?;
             let answers = places
                 .iter()
-                .filter_map(|(_, index)| decided.answer(*index, proofs.as_ref()));
+                .filter_map(|(_, index)| decided.answer(*index, proofs.as_ref(), &witnesses));
             found.extend(answers);
         }
         Ok(json!({"txs": found, "total_count": total.to_string()}))
@@ -784,12 +882,20 @@ impl Calls {
         let mempool = self.node.transactions().mempool();
         let (total, bytes) = mempool.size();
         let transactions = page(mempool.list(), params)?;
-        Ok(json!({
+        let mut answer = json!({
             "n_txs": transactions.len().to_string(),
             "total": total.to_string(),
             "total_bytes": bytes.to_string(),
-            "txs": json::transactions(transactions.iter().map(AsRef::as_ref)),
-        }))
+            "txs": json::transactions(transactions.iter().map(|offered| &offered.transaction)),
+        });
+        if transactions
+            .iter()
+            .any(|offered| !offered.witness.is_empty())
+        {
+            let witnesses = transactions.iter().map(|offered| &offered.witness);
+            answer["witnesses"] = json::transactions(witnesses);
+        }
+        Ok(answer)
     }
 
     async fn broadcast_evidence(&self, params: &Params) -> Answer {
@@ -865,7 +971,7 @@ impl Decided {
     }
 
     /// A transaction with what it did, and the proof that it is in the block.
-    fn answer(&self, index: u32, proofs: Option<&Proofs>) -> Option<Value> {
+    fn answer(&self, index: u32, proofs: Option<&Proofs>, witnesses: &Witnesses) -> Option<Value> {
         let at = index as usize;
         let transaction = self.block.transactions.get(at)?;
         let result = self.response.tx_results.get(at)?;
@@ -887,14 +993,28 @@ impl Decided {
                 },
             });
         }
-        Some(json!({
+        let mut answer = json!({
             "hash": json::hex(&Sha256::digest(transaction)),
             "height": self.block.height().to_string(),
             "index": index,
             "tx_result": json::result(result),
             "tx": json::base64(transaction),
             "proof": proof,
-        }))
+        });
+        match witnesses {
+            Witnesses::None => {}
+            Witnesses::Held(witnesses) => {
+                let witness = witnesses.get(at).filter(|witness| !witness.is_empty());
+                if let Some(witness) = witness {
+                    answer["witness"] = json::base64(witness).into();
+                }
+            }
+            Witnesses::Omitted if is_envelope(transaction) => {
+                answer["witness_not_held"] = true.into();
+            }
+            Witnesses::Omitted => {}
+        }
+        Some(answer)
     }
 }
 

@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 
 use platform_consensus::machine::{EventKind, Machine, Output, Step};
 use platform_consensus::proto::consensus as pbc;
-use platform_consensus::{BlockId, ChainState, Message, PartSet, Time, VoteSet, VoteType};
+use platform_consensus::{
+    BitArray, BlockId, ChainState, Message, PartSet, PartSetHeader, Time, VoteSet, VoteType,
+};
 use prost::Message as _;
 use sha2::{Digest, Sha256};
 
@@ -50,6 +52,7 @@ fn event(output: &Output) -> Option<String> {
             height,
             round,
             step,
+            is_event: true,
             ..
         } => place("ValidBlock", height, round, *step),
         Output::HasVote(vote) => format!("Vote {}", message(&Message::Vote(vote.clone()))),
@@ -106,13 +109,19 @@ pub fn render_outputs(outputs: &[Output]) -> BTreeMap<String, Vec<String>> {
                 part_set_header,
                 parts,
                 is_commit,
+                witnesses,
+                is_event: _,
             } => {
+                let witness_header = witnesses.as_ref().map(|(header, _)| header);
+                let witness_parts = witnesses.as_ref().map(|(_, parts)| parts);
                 let message = pbc::NewValidBlock {
                     height: *height,
                     round: *round,
                     block_part_set_header: Some(part_set_header.to_proto()),
                     block_parts: Some(parts.to_proto()),
                     is_commit: *is_commit,
+                    witness_part_set_header: witness_header.map(PartSetHeader::to_proto),
+                    witness_parts: witness_parts.map(BitArray::to_proto),
                 };
                 (
                     "gossip",
@@ -193,7 +202,8 @@ pub(super) fn render_chain(chain: &ChainState) -> Vec<String> {
             chain.last_core_chain_locked_height
         ),
         format!(
-            "app {} results {}",
+            "app {} {} results {}",
+            chain.last_app_version,
             hex::encode(&chain.last_app_hash),
             hex::encode(&chain.last_results_hash)
         ),
@@ -233,6 +243,8 @@ fn votes(name: &str, round: i32, votes: &VoteSet) -> String {
 pub fn render_state(machine: &Machine) -> Vec<String> {
     let state = machine.state();
     let block = |block: Option<&BlockId>| block.map_or("none".to_string(), id);
+    let sidecar = state.witnesses.as_ref();
+    let witnesses = sidecar.and_then(|sidecar| sidecar.parts.as_deref());
     let mut lines = vec![
         format!(
             "at {}/{}/{} start {}",
@@ -246,6 +258,14 @@ pub fn render_state(machine: &Machine) -> Vec<String> {
             "block {} parts {}",
             block(state.proposal_block.as_ref().map(|block| &block.id)),
             parts(state.proposal_parts.as_deref())
+        ),
+        format!(
+            "witnesses {}",
+            match sidecar.and_then(|sidecar| sidecar.verdict) {
+                Some(false) => "bad".to_string(),
+                Some(true) => format!("good {}", parts(witnesses)),
+                None => parts(witnesses),
+            }
         ),
         format!(
             "locked {} {}",

@@ -26,13 +26,16 @@ message CanonicalProposal {
   CanonicalBlockID          block_id  = 5;
   google.protobuf.Timestamp timestamp = 6;
   string                    chain_id  = 7;
+  // Absent, and not encoded, when the proposed block has no witness sidecar.
+  CanonicalPartSetHeader witness_part_set_header = 8;
 }
 
 message CanonicalVote {
   SignedMsgType type   = 1;  // type alias for byte
   sfixed64      height = 2;  // canonicalization requires fixed size encoding here
   sfixed64      round  = 3;  // canonicalization requires fixed size encoding here
-  // block_id is a checksum (sha256) of CanonicalBlockID for the block being voted on
+  // block_id is a checksum (sha256) of CanonicalBlockID for the block being voted on.
+  // Its header hash binds current and next consensus parameter commitments.
   bytes block_id = 4;
   // state_id is a checksum  (sha256) of StateID message for the block being voted on
   bytes state_id = 5;

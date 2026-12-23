@@ -2,7 +2,7 @@
 """Copies Tenderdash's protobuf files here without their Go options.
 
 Usage: update.py TENDERDASH-CHECKOUT
-The checkout must be the version the crate implements, v2.0.0.
+The checkout must be the version the crate implements, v3.0.0-dev.1.
 """
 import pathlib
 import re

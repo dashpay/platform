@@ -34,7 +34,7 @@ use tracing::{info, warn};
 use crate::app::{Application, Genesis};
 use crate::archive::{CHUNK_CHANNEL, LIGHT_BLOCK_CHANNEL, PARAMS_CHANNEL, SNAPSHOT_CHANNEL};
 use crate::node::NodeError;
-use crate::store::Store;
+use crate::store::{MissingHeaders, Store};
 
 /// What this node's own Dash Core knows of quorums.
 pub trait QuorumSource: Send + Sync {
@@ -583,11 +583,19 @@ impl<'a> StateSync<'a> {
         params: &pb::ConsensusParams,
     ) -> Result<ChainState, String> {
         let params = ConsensusParams::from_proto(params).map_err(|error| error.to_string())?;
-        if params.voting_power_threshold != self.threshold {
+        // Once headers commit to it, nobody can change it.
+        let is_committed = params.commits_to_all();
+        if !is_committed && params.voting_power_threshold != self.threshold {
             return Err("it changed the voting threshold".to_string());
         }
-        last.state(next, params, self.genesis.chain.initial_height)
-            .map_err(|error| error.to_string())
+        let threshold = params.voting_power_threshold.unwrap_or_default();
+        let mut state = last
+            .state(next, params, self.genesis.chain.initial_height)
+            .map_err(|error| error.to_string())?;
+        if is_committed {
+            state.validators.voting_power_threshold = threshold;
+        }
+        Ok(state)
     }
 
     async fn header(&mut self, height: i64) -> Result<LightBlock, Failure> {
@@ -867,56 +875,106 @@ impl<'a> StateSync<'a> {
             state.validators = validators;
         }
         self.store.save_light_block(last).map_err(halt)?;
-        self.fetch_older(&state, last).await?;
+        let max_age = state.params.evidence_max_age.saturating_neg();
+        let missing = MissingHeaders {
+            oldest: state.last_height,
+            from: state.last_height - state.params.evidence_max_age_blocks,
+            since: Some(Time::from(state.last_block_time).plus(max_age).into()),
+        };
         // The state goes last. Without it the node starts over.
-        self.store.begin_at(&state, &last.commit).map_err(halt)?;
+        self.store
+            .begin_at(&state, &last.commit, &missing)
+            .map_err(halt)?;
         info!(height = state.last_height, "starting from here");
         Ok(())
     }
 
-    /// Fetches the headers that evidence may refer to, from the newest to the oldest.
-    async fn fetch_older(
-        &mut self,
-        state: &ChainState,
-        last: &LightBlock,
-    ) -> Result<(), NodeError> {
-        let youngest = state
-            .last_height
-            .saturating_sub(state.params.evidence_max_age_blocks);
-        let max_age = state.params.evidence_max_age.saturating_neg();
-        let latest = Time::from(state.last_block_time).plus(max_age);
-        let mut before = last.header.clone();
-        let mut to = state.last_height - 1;
-        while to >= state.initial_height {
-            info!(to, "fetching the headers that evidence may refer to");
-            let from = to
-                .saturating_sub(HEADERS_AT_A_TIME - 1)
-                .max(state.initial_height);
-            let mut headers = match self.headers((from..=to).rev().collect()).await {
-                Ok(headers) => headers,
-                Err(Failure::Stop(error)) => return Err(error),
-                Err(_) => BTreeMap::new(),
-            };
-            for height in (from..=to).rev() {
-                let expected = BlockId::from_proto(before.last_block_id.as_ref()).map_err(halt)?;
-                let header = headers.remove(&height);
-                let Some(header) = header.filter(|header| header.id == expected) else {
-                    warn!(
-                        height,
-                        "a header is missing, so this node may refuse evidence that others take"
-                    );
-                    return Ok(());
-                };
-                self.store.save_light_block(&header).map_err(halt)?;
-                before = header.header;
-                // Evidence expires when it is too old by its height and by its time.
-                let is_old = before.time.is_some_and(|time| Time::from(time) < latest);
-                if height < youngest && is_old {
-                    return Ok(());
+    /// Fetches the headers that evidence may refer to, from the newest to the oldest. It goes on
+    /// where an earlier start stopped.
+    pub(crate) async fn fetch_older(&mut self) -> Result<(), NodeError> {
+        let Some(mut missing) = self.store.missing_headers().map_err(halt)? else {
+            return Ok(());
+        };
+        let mut failures = 0;
+        loop {
+            let oldest = missing.oldest;
+            match self.fetch_some_older(&mut missing).await? {
+                Fetched::All => break,
+                Fetched::Some => failures = 0,
+                Fetched::Nothing(height) => {
+                    failures += 1;
+                    if failures == MAX_ATTEMPTS {
+                        warn!(
+                            height,
+                            "no peer has this header, so this node may refuse evidence that \
+                             others take"
+                        );
+                        break;
+                    }
+                    self.mailbox.listen(Instant::now() + PAUSE).await?;
                 }
             }
-            to = from - 1;
+            if missing.oldest != oldest {
+                info!(
+                    oldest = missing.oldest,
+                    until = missing.from,
+                    "fetched headers that evidence may refer to"
+                );
+                self.store
+                    .note_missing_headers(Some(&missing))
+                    .map_err(halt)?;
+            }
         }
-        Ok(())
+        self.store.note_missing_headers(None).map_err(halt)
     }
+
+    async fn fetch_some_older(
+        &mut self,
+        missing: &mut MissingHeaders,
+    ) -> Result<Fetched, NodeError> {
+        let known = self.store.meta(missing.oldest).map_err(halt)?;
+        let mut before = known
+            .and_then(|meta| meta.header)
+            .ok_or_else(|| halt("the oldest header is gone"))?;
+        let initial_height = self.genesis.chain.initial_height;
+        let since = Time::from(missing.since.unwrap_or_default());
+        let to = missing.oldest - 1;
+        if to < initial_height {
+            return Ok(Fetched::All);
+        }
+        let from = to.saturating_sub(HEADERS_AT_A_TIME - 1).max(initial_height);
+        let mut headers = match self.headers((from..=to).rev().collect()).await {
+            Ok(headers) => headers,
+            Err(Failure::Stop(error)) => return Err(error),
+            Err(_) => BTreeMap::new(),
+        };
+        for height in (from..=to).rev() {
+            let expected = BlockId::from_proto(before.last_block_id.as_ref()).map_err(halt)?;
+            let header = headers.remove(&height);
+            let Some(header) = header.filter(|header| header.id == expected) else {
+                return Ok(match height == to {
+                    true => Fetched::Nothing(height),
+                    false => Fetched::Some,
+                });
+            };
+            self.store.save_light_block(&header).map_err(halt)?;
+            missing.oldest = height;
+            before = header.header;
+            // Evidence expires when it is too old by its height and by its time.
+            let is_old = before.time.is_some_and(|time| Time::from(time) < since);
+            if height < missing.from && is_old {
+                return Ok(Fetched::All);
+            }
+        }
+        Ok(Fetched::Some)
+    }
+}
+
+/// What came of asking for older headers.
+enum Fetched {
+    /// No more of them are needed.
+    All,
+    Some,
+    /// Nobody had the first one, of this height.
+    Nothing(i64),
 }

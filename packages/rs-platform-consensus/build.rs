@@ -1,7 +1,7 @@
 use std::io;
 use std::path::PathBuf;
 
-/// Generates the types of Tenderdash v2.0.0's messages from the files `proto/update.py` copied.
+/// Generates the types of Tenderdash v3.0.0-dev.1's messages from the files `proto/update.py` copied.
 fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed=proto");
     let files: Vec<PathBuf> = [

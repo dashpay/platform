@@ -5,6 +5,7 @@ use std::io;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use platform_consensus::machine::Witnessed;
 use platform_consensus::proto::abci::response_process_proposal::ProposalStatus;
 use platform_consensus::proto::abci::response_verify_vote_extension::VerifyStatus;
 use platform_consensus::proto::abci::{
@@ -175,8 +176,8 @@ impl RecordStore for Disks {
 pub struct SharedPool(pub Arc<Mutex<MemoryPool>>);
 
 impl Transactions for SharedPool {
-    fn take(&mut self, max_bytes: i64, max_gas: i64) -> Vec<Vec<u8>> {
-        lock(&self.0).take(max_bytes, max_gas)
+    fn take(&mut self, max_bytes: i64, max_gas: i64, max_witness_bytes: i64) -> Vec<Witnessed> {
+        lock(&self.0).take(max_bytes, max_gas, max_witness_bytes)
     }
 
     fn remove(&mut self, transaction: &[u8]) {
@@ -228,6 +229,7 @@ pub(super) fn check_signatures(
                 round,
                 pol_round: -1,
                 block_id: BlockId::default(),
+                witnesses: None,
                 timestamp: Time::default(),
                 signature: Vec::new(),
                 core_chain_locked_height: 0,

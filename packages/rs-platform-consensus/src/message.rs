@@ -21,6 +21,15 @@ pub enum Message {
         /// The part.
         part: Arc<Part>,
     },
+    /// A part of the witnesses of a block's transactions.
+    WitnessPart {
+        /// The height of the block.
+        height: i64,
+        /// The round the sender is in.
+        round: i32,
+        /// The part.
+        part: Arc<Part>,
+    },
     /// A vote.
     Vote(Arc<Vote>),
     /// A quorum's decision.
@@ -52,6 +61,16 @@ impl Message {
                     return Err(malformed("a negative number"));
                 }
                 Self::BlockPart {
+                    height: message.height,
+                    round: message.round,
+                    part: Arc::new(Part::from_proto(message.part.clone().ok_or_else(missing)?)?),
+                }
+            }
+            Sum::WitnessPart(message) => {
+                if message.height < 0 || message.round < 0 {
+                    return Err(malformed("a negative number"));
+                }
+                Self::WitnessPart {
                     height: message.height,
                     round: message.round,
                     part: Arc::new(Part::from_proto(message.part.clone().ok_or_else(missing)?)?),
@@ -95,6 +114,15 @@ impl Message {
                 round,
                 part,
             } => Sum::BlockPart(pb::BlockPart {
+                height: *height,
+                round: *round,
+                part: Some(part.to_proto().clone()),
+            }),
+            Self::WitnessPart {
+                height,
+                round,
+                part,
+            } => Sum::WitnessPart(pb::WitnessPart {
                 height: *height,
                 round: *round,
                 part: Some(part.to_proto().clone()),

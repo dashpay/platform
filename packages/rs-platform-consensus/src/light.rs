@@ -178,6 +178,7 @@ impl LightBlock {
             last_validators: self.validators.clone(),
             validators: next.validators.clone(),
             params,
+            last_app_version: header.version.unwrap_or_default().app,
             last_app_hash: header.app_hash.clone(),
             last_results_hash: header.results_hash.clone(),
             previous: Some(PreviousBlock {

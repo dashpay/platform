@@ -45,7 +45,6 @@ import (
 	tmstate "github.com/dashpay/tenderdash/proto/tendermint/state"
 	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	"github.com/dashpay/tenderdash/types"
-	"github.com/dashpay/tenderdash/version"
 )
 
 type hexBytes []byte
@@ -276,13 +275,21 @@ func (stepApp) FinalizeBlock(_ context.Context, request *abci.RequestFinalizeBlo
 
 type stepMempool struct{ mempool.Mempool }
 
-func (stepMempool) ReapMaxBytesMaxGas(maxBytes, maxGas int64) types.Txs {
-	answer := steps.ask("transactions", []byte(fmt.Sprintf("%d %d", maxBytes, maxGas)))
-	txs := make(types.Txs, len(answer.Parts))
-	for i, tx := range answer.Parts {
-		txs[i] = types.Tx(tx)
+// ReapMaxBytesMaxGas takes an answer in which each transaction comes before its witness.
+func (stepMempool) ReapMaxBytesMaxGas(maxBytes, maxGas, maxWitnessBytes int64) (types.Txs, types.WitnessData) {
+	answer := steps.ask("transactions", []byte(fmt.Sprintf("%d %d %d", maxBytes, maxGas, maxWitnessBytes)))
+	txs := make(types.Txs, len(answer.Parts)/2)
+	witnesses := make(types.WitnessData, len(txs))
+	hasWitness := false
+	for i := range txs {
+		txs[i] = types.Tx(answer.Parts[2*i])
+		witnesses[i] = answer.Parts[2*i+1]
+		hasWitness = hasWitness || len(witnesses[i]) > 0
 	}
-	return txs
+	if !hasWitness {
+		return txs, nil
+	}
+	return txs, witnesses
 }
 
 func (stepMempool) RemoveTxByKey(key types.TxKey) error {
@@ -294,7 +301,7 @@ func (stepMempool) Unlock()                            {}
 func (stepMempool) FlushAppConn(context.Context) error { return nil }
 func (stepMempool) TxsAvailable() <-chan struct{}      { return nil }
 func (stepMempool) Update(context.Context, int64, types.Txs, []*abci.ExecTxResult,
-	mempool.PreCheckFunc, mempool.PostCheckFunc, bool) error {
+	mempool.PreCheckFunc, mempool.PostCheckFunc, *types.ConsensusParams, bool) error {
 	return nil
 }
 
@@ -329,6 +336,20 @@ func (s stepBlockStore) SaveBlock(block *types.Block, parts *types.PartSet, comm
 	blockID := id.ToProto()
 	steps.request("save_block", append(stepMarshal(&blockID), stepMarshal(commit.ToProto())...))
 	s.BlockStore.SaveBlock(block, parts, commit)
+}
+
+func (s stepBlockStore) SaveBlockWithWitness(block *types.Block, parts *types.PartSet, commit *types.Commit,
+	witnesses *types.PartSet, status types.WitnessStatus) error {
+	id := block.BlockID(parts)
+	blockID := id.ToProto()
+	content := append(stepMarshal(&blockID), stepMarshal(commit.ToProto())...)
+	if witnesses != nil {
+		header := witnesses.Header()
+		pb := header.ToProto()
+		content = append(content, stepMarshal(&pb)...)
+	}
+	steps.request("save_block", content)
+	return s.BlockStore.SaveBlockWithWitness(block, parts, commit, witnesses, status)
 }
 
 type stepStateStore struct{ sm.Store }
@@ -411,7 +432,7 @@ func stepChain(state sm.State) []string {
 	return []string{
 		fmt.Sprintf("last %d %s %d core %d", state.LastBlockHeight, stepID(state.LastBlockID), stepNano(state.LastBlockTime),
 			state.LastCoreChainLockedBlockHeight),
-		fmt.Sprintf("app %x results %x", []byte(state.LastAppHash), []byte(state.LastResultsHash)),
+		fmt.Sprintf("app %d %x results %x", state.LastBlockAppVersion, []byte(state.LastAppHash), []byte(state.LastResultsHash)),
 		fmt.Sprintf("validators %x %s power %d", []byte(state.Validators.Hash()), lastValidators,
 			state.Validators.TotalVotingPower()),
 		"params " + stepDigest(stepMarshal(&params)),
@@ -433,6 +454,19 @@ func stepVotes(name string, set *types.VoteSet) string {
 	return fmt.Sprintf("%s [%s] majority %s any %t", name, strings.Join(votes, " "), majority, set.HasTwoThirdsAny())
 }
 
+func stepWitness(w *cstypes.BlockWitness) string {
+	switch {
+	case w == nil:
+		return "none"
+	case w.Verdict == cstypes.WitnessInvalid:
+		return "bad"
+	case w.Verdict == cstypes.WitnessValid:
+		return "good " + stepParts(w.Parts)
+	default:
+		return stepParts(w.Parts)
+	}
+}
+
 func (d *stepDriver) state() []string {
 	sd := d.cs.stateDataStore.Get()
 	rs := sd.RoundState
@@ -440,6 +474,7 @@ func (d *stepDriver) state() []string {
 		fmt.Sprintf("at %d/%d/%d start %d", rs.Height, rs.Round, rs.Step, stepNano(rs.StartTime)),
 		fmt.Sprintf("flags wait %t immediately %t reported %t", rs.TriggeredTimeoutPrecommit, rs.ProposeNextBlockImmediately, rs.TxsReported),
 		"block " + stepBlock(rs.ProposalBlock, rs.ProposalBlockParts) + " parts " + stepParts(rs.ProposalBlockParts),
+		"witnesses " + stepWitness(rs.ProposalWitness),
 		fmt.Sprintf("locked %d %s", rs.LockedRound, stepBlock(rs.LockedBlock, rs.LockedBlockParts)),
 		fmt.Sprintf("valid %d %s", rs.ValidRound, stepBlock(rs.ValidBlock, rs.ValidBlockParts)),
 		fmt.Sprintf("commit round %d processed %s", rs.CommitRound, stepID(rs.ProcessedBlockID)),
@@ -595,7 +630,6 @@ func newStepDriver(start StepStart) *stepDriver {
 		LastHeightConsensusParamsChanged: start.InitialHeight,
 		LastAppHash:                      tmbytes.HexBytes(start.AppHash),
 	}
-	state.Version.Consensus = version.Consensus{Block: version.BlockProtocol, App: state.ConsensusParams.Version.AppVersion}
 	stateStore := stepStateStore{sm.NewStore(dbm.NewMemDB())}
 	stepMust(stateStore.Store.Save(state))
 	blockStore := stepBlockStore{store.NewBlockStore(dbm.NewMemDB())}
@@ -634,6 +668,10 @@ func newStepDriver(start StepStart) *stepDriver {
 		return fmt.Sprintf("step %d/%d/%d start %d last %d", rs.Height, rs.Round, rs.Step, stepNano(rs.StartTime), rs.LastCommit.GetRound())
 	})
 	d.listen(types.EventValidBlockValue, func(data eventemitter.EventData) string {
+		msg := data.(*cstypes.RoundState).NewValidBlockMessage()
+		return "valid block " + stepDigest(stepMarshal(msg))
+	})
+	d.listen(witnessSetEventName, func(data eventemitter.EventData) string {
 		msg := data.(*cstypes.RoundState).NewValidBlockMessage()
 		return "valid block " + stepDigest(stepMarshal(msg))
 	})

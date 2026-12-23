@@ -4,15 +4,17 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use platform_consensus::machine::Witnessed;
 use platform_consensus::proto::abci::{ExecTxResult, ResponseCheckTx};
+use platform_consensus::{check_witness, witness_size, ConsensusParams};
 use sha2::{Digest, Sha256};
 
 use crate::pool::{encoded_size, Transactions};
 
 /// Checks transactions before they wait for a block. Many threads can ask at once.
 pub trait Checker: Send + Sync {
-    /// Checks a transaction, again when `is_again` says so.
-    fn check(&self, transaction: &[u8], is_again: bool) -> Result<ResponseCheckTx, String>;
+    /// Checks a transaction with its witness, again when `is_again` says so.
+    fn check(&self, transaction: &Witnessed, is_again: bool) -> Result<ResponseCheckTx, String>;
 }
 
 /// How much waits at most. The times are in milliseconds.
@@ -22,10 +24,12 @@ pub struct MempoolSettings {
     pub max_transactions: usize,
     /// Their size in bytes.
     pub max_bytes: usize,
-    /// The largest transaction.
+    /// The largest transaction, with its witness.
     pub max_transaction: usize,
     /// The transactions to remember, to refuse them when they come again.
     pub remembered: usize,
+    /// The transactions of decided blocks to remember, to say so when they come again.
+    pub committed: usize,
     /// Whether to remember those the application refused, with its answer.
     pub remembers_refused: bool,
     /// The blocks a transaction may wait for, or 0 for no limit.
@@ -41,6 +45,7 @@ impl Default for MempoolSettings {
             max_bytes: 1 << 30,
             max_transaction: 1 << 20,
             remembered: 10_000,
+            committed: 10_000,
             remembers_refused: false,
             max_blocks: 0,
             max_age: 0,
@@ -55,17 +60,111 @@ pub enum Admission {
     Check,
     /// It waits already, or did lately.
     Known,
+    /// A block of this height has it.
+    Committed(i64),
     /// The application refused it before, with this answer.
     Refused(Box<ResponseCheckTx>),
     /// It is too large.
     TooLarge,
+    /// No block may hold it with its witness, or without the one it needs.
+    BadWitness(WitnessError),
+}
+
+/// Why the chain does not take a transaction with its witness.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum WitnessError {
+    /// They do not belong together.
+    #[error("malformed transaction and witness pair: {0}")]
+    Malformed(String),
+    /// The chain has no witnesses yet, or does not allow any.
+    #[error("witnesses are forbidden")]
+    Forbidden,
+    /// It takes more than all witnesses of a block may.
+    #[error("witness too large: it takes {actual} bytes in a sidecar, max {max}")]
+    TooLarge {
+        /// The limit.
+        max: i64,
+        /// What the witness takes.
+        actual: i64,
+    },
+}
+
+/// What the parameters in force say of witnesses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct WitnessRules {
+    /// Whether there can be any.
+    is_active: bool,
+    max_bytes: i64,
+}
+
+impl WitnessRules {
+    fn of(params: &ConsensusParams) -> Self {
+        Self {
+            is_active: params.commits_to_all(),
+            max_bytes: params.max_witness_bytes,
+        }
+    }
+
+    fn check(self, offered: &Witnessed) -> Result<(), WitnessError> {
+        let Witnessed {
+            transaction,
+            witness,
+        } = offered;
+        if self.is_active {
+            check_witness(transaction, witness)
+                .map_err(|error| WitnessError::Malformed(error.to_string()))?;
+        }
+        if witness.is_empty() {
+            return Ok(());
+        }
+        if !self.is_active || self.max_bytes <= 0 {
+            return Err(WitnessError::Forbidden);
+        }
+        let actual = witness_size(witness);
+        match actual > self.max_bytes {
+            true => Err(WitnessError::TooLarge {
+                max: self.max_bytes,
+                actual,
+            }),
+            false => Ok(()),
+        }
+    }
+}
+
+/// Why a transaction that the application finds good does not wait for a block.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Dropped {
+    /// It waits already.
+    #[error("tx already exists in cache")]
+    Known,
+    /// Its sender has another one that waits.
+    #[error("tx from the same sender already exists in mempool")]
+    SameSender,
+    /// There is no room, and nothing less important that could make way.
+    #[error(
+        "mempool is full: number of txs {count} (max: {max}), total txs bytes {bytes} \
+         (max: {max_bytes})"
+    )]
+    Full {
+        /// The transactions that wait.
+        count: usize,
+        /// How many can.
+        max: usize,
+        /// Their size.
+        bytes: usize,
+        /// How large they can be together.
+        max_bytes: usize,
+    },
+    /// The chain's rules for witnesses changed meanwhile.
+    #[error(transparent)]
+    BadWitness(WitnessError),
 }
 
 type Hash = [u8; 32];
 
 #[derive(Debug)]
 struct Waiting {
-    transaction: Arc<Vec<u8>>,
+    offered: Arc<Witnessed>,
     priority: i64,
     gas: i64,
     sender: String,
@@ -86,7 +185,11 @@ struct State {
     /// What came lately, with the refusals, and the order it came in.
     known: HashMap<Hash, Option<Box<ResponseCheckTx>>>,
     known_order: VecDeque<Hash>,
+    /// The heights of what was decided lately, and the order that came in.
+    committed: HashMap<Hash, i64>,
+    committed_order: VecDeque<Hash>,
     height: i64,
+    witness_rules: WitnessRules,
     /// Whether the node was told at this height that transactions wait.
     is_announced: bool,
 }
@@ -100,6 +203,10 @@ pub struct Mempool {
 
 fn hash(transaction: &[u8]) -> Hash {
     Sha256::digest(transaction).into()
+}
+
+fn size_of(offered: &Witnessed) -> usize {
+    offered.transaction.len() + offered.witness.len()
 }
 
 impl State {
@@ -117,6 +224,17 @@ impl State {
         true
     }
 
+    fn commit(&mut self, hash: Hash, height: i64, most: usize) {
+        if self.committed.insert(hash, height).is_none() {
+            self.committed_order.push_back(hash);
+        }
+        while self.committed_order.len() > most {
+            if let Some(oldest) = self.committed_order.pop_front() {
+                self.committed.remove(&oldest);
+            }
+        }
+    }
+
     fn forget(&mut self, hash: &Hash) {
         if self.known.remove(hash).is_some() {
             self.known_order.retain(|known| known != hash);
@@ -125,9 +243,9 @@ impl State {
 
     fn remove(&mut self, number: u64) -> Option<Waiting> {
         let waiting = self.waiting.remove(&number)?;
-        self.by_hash.remove(&hash(&waiting.transaction));
+        self.by_hash.remove(&hash(&waiting.offered.transaction));
         self.by_sender.remove(&waiting.sender);
-        self.bytes -= waiting.transaction.len();
+        self.bytes -= size_of(&waiting.offered);
         Some(waiting)
     }
 
@@ -149,7 +267,7 @@ impl State {
             .collect();
         let freed: usize = victims
             .iter()
-            .map(|(_, _, number)| self.waiting[number].transaction.len())
+            .map(|(_, _, number)| size_of(&self.waiting[number].offered))
             .sum();
         if victims.is_empty() || freed < size {
             return false;
@@ -161,7 +279,7 @@ impl State {
                 break;
             }
             if let Some(waiting) = self.remove(number) {
-                self.forget(&hash(&waiting.transaction));
+                self.forget(&hash(&waiting.offered.transaction));
             }
         }
         self.has_room(size, settings)
@@ -184,16 +302,31 @@ impl Mempool {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Whether a block may hold a transaction with its witness, as far as this node can tell.
+    pub fn check_witness(&self, offered: &Witnessed) -> Result<(), WitnessError> {
+        self.state().witness_rules.check(offered)
+    }
+
     /// Looks at a transaction from a peer, or from a client of this node. A client hears why the
     /// application refused it before.
-    pub fn admit(&self, transaction: &[u8], peer: Option<u64>) -> Admission {
-        if transaction.len() > self.settings.max_transaction {
+    pub fn admit(&self, offered: &Witnessed, peer: Option<u64>) -> Admission {
+        if size_of(offered) > self.settings.max_transaction {
             return Admission::TooLarge;
         }
-        let hash = hash(transaction);
+        let hash = hash(&offered.transaction);
         let mut state = self.state();
-        if state.remember(hash, self.settings.remembered) {
-            return Admission::Check;
+        let committed = state.committed.get(&hash).copied();
+        match (state.witness_rules.check(offered), committed) {
+            (Err(error @ WitnessError::Malformed(_)), _) | (Err(error), None) => {
+                return Admission::BadWitness(error);
+            }
+            (_, Some(height)) => {
+                return match peer {
+                    None => Admission::Committed(height),
+                    Some(_) => Admission::Known,
+                };
+            }
+            (Ok(()), None) => {}
         }
         if let Some(number) = state.by_hash.get(&hash).copied() {
             if let Some(waiting) = state.waiting.get_mut(&number) {
@@ -201,21 +334,25 @@ impl Mempool {
             }
             return Admission::Known;
         }
+        if state.remember(hash, self.settings.remembered) {
+            return Admission::Check;
+        }
         match state.known.get(&hash).cloned().flatten() {
             Some(refusal) if peer.is_none() => Admission::Refused(refusal),
             _ => Admission::Known,
         }
     }
 
-    /// Takes in what the application answered about a transaction. Gives whether it waits now.
+    /// Takes in what the application answered about a transaction. Gives whether it waits now, or
+    /// why it does not although the application finds it good.
     pub fn insert(
         &self,
-        transaction: Vec<u8>,
+        offered: Witnessed,
         peer: Option<u64>,
         answer: Result<ResponseCheckTx, String>,
         now: i64,
-    ) -> bool {
-        let hash = hash(&transaction);
+    ) -> Result<bool, Dropped> {
+        let (hash, size) = (hash(&offered.transaction), size_of(&offered));
         let mut state = self.state();
         let answer = match answer {
             Ok(answer) if answer.code == 0 => answer,
@@ -223,25 +360,44 @@ impl Mempool {
                 if let Some(known) = state.known.get_mut(&hash) {
                     *known = Some(Box::new(answer));
                 }
-                return false;
+                return Ok(false);
             }
             _ => {
                 state.forget(&hash);
-                return false;
+                return Ok(false);
             }
         };
-        if state.by_hash.contains_key(&hash)
-            || (!answer.sender.is_empty() && state.by_sender.contains_key(&answer.sender))
-        {
-            return false;
+        // A block can have taken it, or the rules can have changed, while the application looked
+        // at it.
+        if let Some(waiting) = state.by_hash.get(&hash).copied() {
+            if let Some(waiting) = state.waiting.get_mut(&waiting) {
+                waiting.peers.extend(peer);
+            }
+            return Err(Dropped::Known);
         }
-        if !state.make_room(transaction.len(), answer.priority, &self.settings) {
+        if state.committed.contains_key(&hash) {
+            return Err(Dropped::Known);
+        }
+        if !answer.sender.is_empty() && state.by_sender.contains_key(&answer.sender) {
             state.forget(&hash);
-            return false;
+            return Err(Dropped::SameSender);
+        }
+        if let Err(error) = state.witness_rules.check(&offered) {
+            state.forget(&hash);
+            return Err(Dropped::BadWitness(error));
+        }
+        if !state.make_room(size, answer.priority, &self.settings) {
+            state.forget(&hash);
+            return Err(Dropped::Full {
+                count: state.waiting.len(),
+                max: self.settings.max_transactions,
+                bytes: state.bytes,
+                max_bytes: self.settings.max_bytes,
+            });
         }
         let number = state.next;
         state.next += 1;
-        state.bytes += transaction.len();
+        state.bytes += size;
         state.by_hash.insert(hash, number);
         if !answer.sender.is_empty() {
             state.by_sender.insert(answer.sender.clone(), number);
@@ -250,7 +406,7 @@ impl Mempool {
         state.waiting.insert(
             number,
             Waiting {
-                transaction: Arc::new(transaction),
+                offered: Arc::new(offered),
                 priority: answer.priority,
                 gas: answer.gas_wanted,
                 sender: answer.sender,
@@ -259,7 +415,7 @@ impl Mempool {
                 since: now,
             },
         );
-        true
+        Ok(true)
     }
 
     /// Whether to tell the node that transactions wait. That is news once a height.
@@ -271,18 +427,18 @@ impl Mempool {
     }
 
     /// The next transaction from a number on that a peer does not have, with its own number.
-    pub fn next_for(&self, peer: u64, from: u64) -> Option<(u64, Arc<Vec<u8>>)> {
+    pub fn next_for(&self, peer: u64, from: u64) -> Option<(u64, Arc<Witnessed>)> {
         let state = self.state();
         let mut later = state.waiting.range(from..);
         let (number, waiting) = later.find(|(_, waiting)| !waiting.peers.contains(&peer))?;
-        Some((*number, waiting.transaction.clone()))
+        Some((*number, waiting.offered.clone()))
     }
 
     /// All transactions, to check them again.
-    pub fn all(&self) -> Vec<Arc<Vec<u8>>> {
+    pub fn all(&self) -> Vec<Arc<Witnessed>> {
         let state = self.state();
         let all = state.waiting.values();
-        all.map(|waiting| waiting.transaction.clone()).collect()
+        all.map(|waiting| waiting.offered.clone()).collect()
     }
 
     /// Takes in what the application answered when it checked a transaction again.
@@ -309,10 +465,10 @@ impl Mempool {
     }
 
     /// A transaction that waits, by its hash.
-    pub fn find(&self, hash: &Hash) -> Option<Arc<Vec<u8>>> {
+    pub fn find(&self, hash: &Hash) -> Option<Arc<Witnessed>> {
         let state = self.state();
         let number = state.by_hash.get(hash)?;
-        Some(state.waiting.get(number)?.transaction.clone())
+        Some(state.waiting.get(number)?.offered.clone())
     }
 
     /// Drops a transaction that waits, by its hash. Gives whether there was one.
@@ -344,29 +500,54 @@ impl Mempool {
     }
 
     /// All transactions, in the order blocks take them.
-    pub fn list(&self) -> Vec<Arc<Vec<u8>>> {
+    pub fn list(&self) -> Vec<Arc<Witnessed>> {
         let sorted = self.sorted().into_iter();
-        sorted.map(|(transaction, _)| transaction).collect()
+        sorted.map(|(offered, _)| offered).collect()
     }
 
     /// All transactions with their gas, in the order blocks take them. Nobody waits for the
     /// sorting.
-    fn sorted(&self) -> Vec<(Arc<Vec<u8>>, i64)> {
+    fn sorted(&self) -> Vec<(Arc<Witnessed>, i64)> {
         let mut waiting: Vec<_> = {
             let state = self.state();
             let waiting = state.waiting.iter();
             waiting
                 .map(|(number, waiting)| {
                     let order = (Reverse(waiting.priority), *number);
-                    (order, waiting.transaction.clone(), waiting.gas)
+                    (order, waiting.offered.clone(), waiting.gas)
                 })
                 .collect()
         };
         waiting.sort_unstable_by_key(|(order, _, _)| *order);
         let sorted = waiting.into_iter();
-        sorted
-            .map(|(_, transaction, gas)| (transaction, gas))
-            .collect()
+        sorted.map(|(_, offered, gas)| (offered, gas)).collect()
+    }
+
+    /// Follows the parameters that hold for the next block. What waits and cannot be in it goes.
+    pub fn follow_params(&self, params: &ConsensusParams) {
+        let mut state = self.state();
+        let (old, new) = (state.witness_rules, WitnessRules::of(params));
+        if old == new {
+            return;
+        }
+        state.witness_rules = new;
+        // What was refused under the old rules may come again.
+        let is_other = old.is_active != new.is_active || (old.max_bytes > 0) != (new.max_bytes > 0);
+        if is_other {
+            state.known.clear();
+            state.known_order.clear();
+        }
+        let refused: Vec<u64> = state
+            .waiting
+            .iter()
+            .filter(|(_, waiting)| new.check(&waiting.offered).is_err())
+            .map(|(number, _)| *number)
+            .collect();
+        for number in refused {
+            if let Some(waiting) = state.remove(number) {
+                state.forget(&hash(&waiting.offered.transaction));
+            }
+        }
     }
 
     /// Drops the transactions that wait too long.
@@ -389,24 +570,34 @@ impl Mempool {
             .collect();
         for number in expired {
             if let Some(waiting) = state.remove(number) {
-                state.forget(&hash(&waiting.transaction));
+                state.forget(&hash(&waiting.offered.transaction));
             }
         }
     }
 }
 
 impl Transactions for Mempool {
-    fn take(&mut self, max_bytes: i64, max_gas: i64) -> Vec<Vec<u8>> {
-        let (mut bytes, mut gas) = (0_i64, 0_i64);
-        let taken = self
-            .sorted()
-            .into_iter()
-            .take_while(|(transaction, wanted)| {
-                bytes = bytes.saturating_add(encoded_size(transaction));
-                gas = gas.saturating_add(*wanted);
-                (max_bytes < 0 || bytes <= max_bytes) && (max_gas < 0 || gas <= max_gas)
-            });
-        taken.map(|(transaction, _)| transaction.to_vec()).collect()
+    fn take(&mut self, max_bytes: i64, max_gas: i64, max_witness_bytes: i64) -> Vec<Witnessed> {
+        let (mut bytes, mut gas, mut witness_bytes) = (0_i64, 0_i64, 0_i64);
+        let mut has_witnesses = false;
+        let mut taken = Vec::new();
+        for (offered, wanted) in self.sorted() {
+            // One witness can take all the room, so what does not fit makes way for the next. Once
+            // there is one, those that have none take room as well.
+            let with_this = witness_bytes + witness_size(&offered.witness);
+            let is_witnessed = has_witnesses || !offered.witness.is_empty();
+            if is_witnessed && with_this > max_witness_bytes {
+                continue;
+            }
+            bytes = bytes.saturating_add(encoded_size(&offered.transaction));
+            gas = gas.saturating_add(wanted);
+            if (max_bytes >= 0 && bytes > max_bytes) || (max_gas >= 0 && gas > max_gas) {
+                break;
+            }
+            (witness_bytes, has_witnesses) = (with_this, is_witnessed);
+            taken.push(offered.as_ref().clone());
+        }
+        taken
     }
 
     fn remove(&mut self, transaction: &[u8]) {
@@ -414,6 +605,10 @@ impl Transactions for Mempool {
         if let Some(number) = state.by_hash.get(&hash(transaction)).copied() {
             state.remove(number);
         }
+    }
+
+    fn follow_params(&mut self, params: &ConsensusParams) {
+        Self::follow_params(self, params);
     }
 
     fn decided(&mut self, height: i64, transactions: &[Vec<u8>], results: &[ExecTxResult]) {
@@ -424,6 +619,7 @@ impl Transactions for Mempool {
         }
         for (transaction, result) in transactions.iter().zip(results) {
             let hash = hash(transaction);
+            state.commit(hash, height, self.settings.committed);
             if result.code == 0 {
                 state.remember(hash, self.settings.remembered);
             } else if !self.settings.remembers_refused {
@@ -459,14 +655,24 @@ mod tests {
         Mempool::new(settings, 1)
     }
 
+    fn plain(transaction: &[u8]) -> Witnessed {
+        Witnessed::from(transaction.to_vec())
+    }
+
+    fn take(mempool: &mut Mempool, max_bytes: i64, max_gas: i64) -> Vec<Vec<u8>> {
+        let taken = mempool.take(max_bytes, max_gas, 0).into_iter();
+        taken.map(|offered| offered.transaction).collect()
+    }
+
     fn add(mempool: &Mempool, transaction: &[u8], priority: i64) -> bool {
-        assert_eq!(mempool.admit(transaction, None), Admission::Check);
-        mempool.insert(transaction.to_vec(), None, answer(priority), 0)
+        let offered = plain(transaction);
+        assert_eq!(mempool.admit(&offered, None), Admission::Check);
+        mempool.insert(offered, None, answer(priority), 0) == Ok(true)
     }
 
     fn list(mempool: &Mempool) -> Vec<Vec<u8>> {
         let list = mempool.list().into_iter();
-        list.map(|transaction| transaction.to_vec()).collect()
+        list.map(|offered| offered.transaction.clone()).collect()
     }
 
     #[test]
@@ -477,18 +683,20 @@ mod tests {
             assert!(add(&mempool, transaction, priority));
         }
         assert!(mempool.announce() && !mempool.announce());
-        assert_eq!(mempool.take(-1, -1), [b"b", b"c", b"d", b"a"]);
+        assert_eq!(take(&mut mempool, -1, -1), [b"b", b"c", b"d", b"a"]);
         // Each takes three bytes and ten units of gas.
-        assert_eq!(mempool.take(6, -1), [b"b", b"c"]);
-        assert_eq!(mempool.take(-1, 35), [b"b", b"c", b"d"]);
+        assert_eq!(take(&mut mempool, 6, -1), [b"b", b"c"]);
+        assert_eq!(take(&mut mempool, -1, 35), [b"b", b"c", b"d"]);
 
         let results = [ExecTxResult::default(), ExecTxResult::default()];
         mempool.decided(2, &[b"b".to_vec(), b"x".to_vec()], &results);
-        assert_eq!(mempool.take(-1, -1), [b"c", b"d", b"a"]);
+        assert_eq!(take(&mut mempool, -1, -1), [b"c", b"d", b"a"]);
         assert!(mempool.announce());
         // What was decided does not come back, whether it waited here or not.
-        assert_eq!(mempool.admit(b"b", None), Admission::Known);
-        assert_eq!(mempool.admit(b"x", Some(1)), Admission::Known);
+        assert_eq!(mempool.admit(&plain(b"b"), None), Admission::Committed(2));
+        assert_eq!(mempool.admit(&plain(b"x"), Some(1)), Admission::Known);
+        mempool.clear();
+        assert_eq!(mempool.admit(&plain(b"x"), None), Admission::Committed(2));
     }
 
     #[test]
@@ -503,36 +711,70 @@ mod tests {
         assert!(add(&mempool, b"d", 2));
         assert_eq!(list(&mempool), [b"a", b"d"]);
         // The ones that had to go may come again.
-        assert_eq!(mempool.admit(b"b", None), Admission::Check);
+        assert_eq!(mempool.admit(&plain(b"b"), None), Admission::Check);
+    }
+
+    #[test]
+    fn should_say_why_a_good_transaction_does_not_wait() {
+        let mempool = mempool(MempoolSettings {
+            max_transactions: 1,
+            ..MempoolSettings::default()
+        });
+        let of_sender = || {
+            Ok(ResponseCheckTx {
+                sender: "sender".to_string(),
+                ..Default::default()
+            })
+        };
+        let insert = |transaction: &[u8], answer| {
+            let offered = plain(transaction);
+            mempool.insert(offered, Some(1), answer, 0)
+        };
+        assert_eq!(insert(b"a", of_sender()), Ok(true));
+        assert_eq!(insert(b"a", of_sender()), Err(Dropped::Known));
+        assert_eq!(insert(b"b", of_sender()), Err(Dropped::SameSender));
+        assert!(matches!(
+            insert(b"c", answer(0)),
+            Err(Dropped::Full { count: 1, .. })
+        ));
+        // They can come again.
+        assert_eq!(mempool.admit(&plain(b"b"), None), Admission::Check);
+        assert_eq!(mempool.admit(&plain(b"c"), None), Admission::Check);
     }
 
     #[test]
     fn should_remember_refusals_only_when_told_to() {
         let forgetful = mempool(MempoolSettings::default());
-        assert_eq!(forgetful.admit(b"a", None), Admission::Check);
-        assert!(!forgetful.insert(b"a".to_vec(), None, refusal(), 0));
-        assert_eq!(forgetful.admit(b"a", None), Admission::Check);
+        assert_eq!(forgetful.admit(&plain(b"a"), None), Admission::Check);
+        assert_eq!(forgetful.insert(plain(b"a"), None, refusal(), 0), Ok(false));
+        assert_eq!(forgetful.admit(&plain(b"a"), None), Admission::Check);
 
         let mempool = mempool(MempoolSettings {
             remembers_refused: true,
             ..MempoolSettings::default()
         });
-        assert_eq!(mempool.admit(b"a", Some(1)), Admission::Check);
-        mempool.insert(b"a".to_vec(), Some(1), refusal(), 0);
-        assert_eq!(mempool.admit(b"a", Some(1)), Admission::Known);
-        assert!(matches!(mempool.admit(b"a", None), Admission::Refused(_)));
+        assert_eq!(mempool.admit(&plain(b"a"), Some(1)), Admission::Check);
+        assert_eq!(
+            mempool.insert(plain(b"a"), Some(1), refusal(), 0),
+            Ok(false)
+        );
+        assert_eq!(mempool.admit(&plain(b"a"), Some(1)), Admission::Known);
+        assert!(matches!(
+            mempool.admit(&plain(b"a"), None),
+            Admission::Refused(_)
+        ));
     }
 
     #[test]
     fn should_send_peers_only_what_they_lack() {
         let mempool = mempool(MempoolSettings::default());
-        assert_eq!(mempool.admit(b"a", Some(1)), Admission::Check);
-        mempool.insert(b"a".to_vec(), Some(1), answer(0), 0);
+        assert_eq!(mempool.admit(&plain(b"a"), Some(1)), Admission::Check);
+        assert_eq!(mempool.insert(plain(b"a"), Some(1), answer(0), 0), Ok(true));
         assert!(add(&mempool, b"b", 0));
-        assert_eq!(mempool.next_for(1, 0), Some((1, Arc::new(b"b".to_vec()))));
+        assert_eq!(mempool.next_for(1, 0), Some((1, Arc::new(plain(b"b")))));
         assert_eq!(mempool.next_for(1, 2), None);
-        assert_eq!(mempool.next_for(2, 0), Some((0, Arc::new(b"a".to_vec()))));
-        assert_eq!(mempool.admit(b"b", Some(2)), Admission::Known);
+        assert_eq!(mempool.next_for(2, 0), Some((0, Arc::new(plain(b"a")))));
+        assert_eq!(mempool.admit(&plain(b"b"), Some(2)), Admission::Known);
         assert_eq!(mempool.next_for(2, 1), None);
     }
 
@@ -566,10 +808,88 @@ mod tests {
             ..MempoolSettings::default()
         });
         for transaction in [b"a", b"b", b"c"] {
-            assert_eq!(mempool.admit(transaction, None), Admission::Check);
+            assert_eq!(mempool.admit(&plain(transaction), None), Admission::Check);
         }
-        assert_eq!(mempool.admit(b"c", None), Admission::Known);
-        assert_eq!(mempool.admit(b"a", None), Admission::Check);
-        assert_eq!(mempool.admit(b"long", None), Admission::TooLarge);
+        assert_eq!(mempool.admit(&plain(b"c"), None), Admission::Known);
+        assert_eq!(mempool.admit(&plain(b"a"), None), Admission::Check);
+        assert_eq!(mempool.admit(&plain(b"long"), None), Admission::TooLarge);
+    }
+    fn witnessed(content: &[u8]) -> Witnessed {
+        let hash = Sha256::digest(content);
+        Witnessed {
+            transaction: [&[0xff, 1], hash.as_slice()].concat(),
+            witness: content.to_vec(),
+        }
+    }
+
+    fn params(max_witness_bytes: i64) -> ConsensusParams {
+        ConsensusParams {
+            consensus_version: 3,
+            max_witness_bytes,
+            ..ConsensusParams::default()
+        }
+    }
+
+    #[test]
+    fn should_take_witnesses_only_as_the_parameters_allow() {
+        let mempool = mempool(MempoolSettings::default());
+        let good = witnessed(b"a witness");
+        let bare = plain(&good.transaction);
+        let refused = |offered: &Witnessed, wanted: WitnessError| {
+            assert_eq!(mempool.admit(offered, None), Admission::BadWitness(wanted));
+        };
+        // Before there are witnesses, the transaction is like any other.
+        refused(&good, WitnessError::Forbidden);
+        assert_eq!(mempool.admit(&bare, None), Admission::Check);
+
+        mempool.follow_params(&params(11));
+        assert_eq!(
+            mempool.admit(&good, None),
+            Admission::Check,
+            "it is new again"
+        );
+        for bad in [
+            bare,
+            Witnessed {
+                witness: b"another".to_vec(),
+                ..good.clone()
+            },
+            Witnessed {
+                witness: b"one".to_vec(),
+                ..plain(b"plain")
+            },
+        ] {
+            let answer = mempool.admit(&bad, None);
+            let is_malformed = matches!(answer, Admission::BadWitness(WitnessError::Malformed(_)));
+            assert!(is_malformed, "{answer:?}");
+        }
+        let (max, actual) = (11, 12);
+        refused(
+            &witnessed(b"a witness."),
+            WitnessError::TooLarge { max, actual },
+        );
+        mempool.follow_params(&params(0));
+        refused(&good, WitnessError::Forbidden);
+    }
+
+    #[test]
+    fn should_drop_transactions_whose_witnesses_do_not_fit_any_more() {
+        let mut mempool = mempool(MempoolSettings::default());
+        mempool.follow_params(&params(100));
+        for offered in [witnessed(b"short"), witnessed(&[7; 60]), plain(b"plain")] {
+            assert_eq!(mempool.admit(&offered, None), Admission::Check);
+            assert_eq!(mempool.insert(offered, None, answer(0), 0), Ok(true));
+        }
+        // One that does not fit does not keep the later ones from the block.
+        let witnesses = |mempool: &mut Mempool, limit| -> Vec<usize> {
+            let taken = mempool.take(-1, -1, limit).into_iter();
+            taken.map(|offered| offered.witness.len()).collect()
+        };
+        assert_eq!(witnesses(&mut mempool, 100), [5, 60, 0]);
+        assert_eq!(witnesses(&mut mempool, 0), [0]);
+        mempool.follow_params(&params(20));
+        assert_eq!(mempool.size().0, 2);
+        mempool.follow_params(&params(0));
+        assert_eq!(list(&mempool), [b"plain"]);
     }
 }

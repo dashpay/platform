@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 
+use super::witnesses::Readiness;
 use super::{Act, Env, EventKind, Machine, Output, Peer, SignRequest, Step, Stop};
-use crate::{Block, ConsensusError, Message, Part, Proposal, Time};
+use crate::{Block, ConsensusError, Message, Part, PartSet, Proposal, Time};
 
 fn refused(reason: &'static str) -> Stop {
     ConsensusError::Refused("proposal", reason).into()
@@ -23,7 +24,7 @@ impl Machine {
         Ok(())
     }
 
-    fn set_proposal(&mut self, proposal: Proposal, received: Time) -> Act {
+    fn set_proposal(&mut self, mut proposal: Proposal, received: Time) -> Act {
         let state = &self.state;
         if state.proposal.is_some()
             || proposal.height != state.height
@@ -42,6 +43,7 @@ impl Machine {
         if proposal.core_chain_locked_height < self.chain.last_core_chain_locked_height {
             return Err(refused("the core chain locked height went back"));
         }
+        self.check_proposed_witnesses(&mut proposal)?;
         if let Some(block) = &state.proposal_block {
             if block.id != proposal.block_id {
                 return Err(refused("it is not for the block that is here"));
@@ -49,17 +51,25 @@ impl Machine {
             if block.header.core_chain_locked_height != proposal.core_chain_locked_height {
                 return Err(refused("its core chain locked height is not its block's"));
             }
+            if block.witnesses != proposal.witnesses {
+                return Err(refused("its witnesses are not its block's"));
+            }
         }
-        self.verify_proposal(&proposal)?;
+        let is_signed = self.verify_proposal(&proposal)?;
         if self.state.proposal_parts.is_none() {
             self.state.retarget(&proposal.block_id);
+        }
+        if let Some(header) = proposal.witnesses.as_ref().filter(|_| is_signed) {
+            self.state
+                .collect_proposed_witnesses(&proposal.block_id, header);
         }
         self.state.proposal = Some(proposal);
         self.state.proposal_receive_time = received;
         Ok(())
     }
 
-    fn verify_proposal(&self, proposal: &Proposal) -> Act {
+    /// Says whether the signature could be checked, which alone covers the witnesses.
+    fn verify_proposal(&self, proposal: &Proposal) -> Act<bool> {
         let chain = &self.chain;
         let proposer = &chain.validators.validators[chain.proposer_index(self.state.round)?];
         let commit = self
@@ -75,7 +85,7 @@ impl Machine {
         }
         let Some(public_key) = &proposer.public_key else {
             return match commit {
-                Some(_) => Ok(()),
+                Some(_) => Ok(false),
                 None => Err(refused("its proposer's key is unknown")),
             };
         };
@@ -85,7 +95,7 @@ impl Machine {
         if !self.bls.verify(public_key, &sign_hash, &proposal.signature) {
             return Err(ConsensusError::Signature("proposal").into());
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Proposes the valid block again, or a new one.
@@ -97,12 +107,16 @@ impl Machine {
             .state
             .valid
             .clone()
-            .filter(|valid| self.may_repeat(&valid.block));
-        let (block, parts, pol_round) = match repeated {
-            Some(valid) => (valid.block, valid.parts, self.state.valid_round),
+            .filter(|valid| self.may_repeat(&valid.block))
+            .filter(|_| !self.state.has_bad_valid_block());
+        let (block, parts, witnesses, pol_round) = match repeated {
+            Some(valid) => {
+                let witnesses = self.state.valid_witness_parts();
+                (valid.block, valid.parts, witnesses, self.state.valid_round)
+            }
             None => {
-                let (block, parts) = self.create_block(env, proposer, round)?;
-                (block, parts, -1)
+                let (block, parts, witnesses) = self.create_block(env, proposer, round)?;
+                (block, parts, witnesses.map(Arc::new), -1)
             }
         };
         let mut proposal = Proposal {
@@ -114,6 +128,7 @@ impl Machine {
             signature: Vec::new(),
             core_chain_locked_height: block.header.core_chain_locked_height,
             core_chain_lock_update: block.core_chain_lock.clone(),
+            witnesses: block.witnesses.clone(),
         };
         let request = SignRequest::Proposal(&proposal);
         let Some(signatures) = env.sign(request, self.chain.params.propose)? else {
@@ -122,14 +137,25 @@ impl Machine {
         proposal.signature = signatures.signature;
         self.outputs
             .push(Output::Enqueue(Message::Proposal(proposal)));
-        for index in 0..parts.count() as usize {
-            if let Some(part) = parts.get(index) {
-                self.outputs.push(Output::Enqueue(Message::BlockPart {
-                    height,
-                    round,
-                    part: part.clone(),
-                }));
-            }
+        let all = |parts: &PartSet| -> Vec<Arc<Part>> {
+            let indices = 0..parts.count() as usize;
+            indices
+                .filter_map(|index| parts.get(index).cloned())
+                .collect()
+        };
+        for part in all(&parts) {
+            self.outputs.push(Output::Enqueue(Message::BlockPart {
+                height,
+                round,
+                part,
+            }));
+        }
+        for part in witnesses.as_deref().map(all).unwrap_or_default() {
+            self.outputs.push(Output::Enqueue(Message::WitnessPart {
+                height,
+                round,
+                part,
+            }));
         }
         Ok(())
     }
@@ -196,10 +222,11 @@ impl Machine {
         if !*added || !parts.is_complete() {
             return Ok(());
         }
-        let block = Block::from_parts(parts)?;
+        let block = Block::from_parts(parts, &self.chain.params)?;
         if let Some(proposal) = &mut self.state.proposal {
             if block.id.hash == proposal.block_id.hash
                 && block.id.part_set_header == proposal.block_id.part_set_header
+                && block.witnesses == proposal.witnesses
             {
                 // The proposal's signature covers neither of these.
                 proposal.core_chain_locked_height = block.header.core_chain_locked_height;
@@ -210,7 +237,10 @@ impl Machine {
         }
         let block_id = block.id.clone();
         self.state.proposal_block = Some(Arc::new(block));
-        if self.state.commit.is_some() {
+        if self.adopt_witnesses()? {
+            self.announce_witnesses();
+        }
+        if self.state.commit.is_some() && self.readiness() == Readiness::Ready {
             if let Some(commit) = self.select_parked_commit(env)? {
                 return self.add_commit(env, &commit, from);
             }
@@ -220,7 +250,7 @@ impl Machine {
     }
 
     /// Goes on with the round once its block is complete.
-    fn complete_proposal(&mut self, env: &mut dyn Env, height: i64) -> Act {
+    pub(super) fn complete_proposal(&mut self, env: &mut dyn Env, height: i64) -> Act {
         let round = self.state.round;
         let majority = self.votes.prevote_majority(round).cloned();
         let block_id = self.state.proposal_block.as_ref().map(|block| &block.id);
@@ -237,6 +267,6 @@ impl Machine {
         if self.state.step == Step::ApplyCommit {
             return self.try_finalize(env, height);
         }
-        Ok(())
+        Ok(self.process_polka_block(env)?)
     }
 }

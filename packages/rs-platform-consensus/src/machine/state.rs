@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use super::witnesses::Sidecar;
 use super::Uncommitted;
 use crate::{Block, BlockId, Commit, PartSet, Proposal, RoundSkipCertificate, Time};
 
@@ -105,14 +106,20 @@ pub struct RoundState {
     pub proposal_block: Option<Arc<Block>>,
     /// The parts of the block the round collects.
     pub proposal_parts: Option<Arc<PartSet>>,
+    /// The witnesses of the block the round collects.
+    pub witnesses: Option<Sidecar>,
     /// The last round this validator precommitted a block in, or -1.
     pub locked_round: i32,
     /// The block this validator is locked on.
     pub locked: Option<Locked>,
+    /// The witnesses of that block.
+    pub locked_witnesses: Option<Sidecar>,
     /// The last round whose prevotes agreed on a block this node has, or -1.
     pub valid_round: i32,
     /// The block of that round.
     pub valid: Option<BlockAndParts>,
+    /// The witnesses of that block.
+    pub valid_witnesses: Option<Sidecar>,
     /// When that block's proposal arrived.
     pub valid_receive_time: Time,
     /// A commit that waits for its block, or is being applied.
@@ -147,10 +154,13 @@ impl RoundState {
             proposal_receive_time: Time::default(),
             proposal_block: None,
             proposal_parts: None,
+            witnesses: None,
             locked_round: -1,
             locked: None,
+            locked_witnesses: None,
             valid_round: -1,
             valid: None,
+            valid_witnesses: None,
             valid_receive_time: Time::default(),
             commit: None,
             commit_round: -1,
@@ -172,12 +182,11 @@ impl RoundState {
         })
     }
 
-    /// Whether the round holds a block, complete and with this ID's hash and parts.
+    /// Whether the round holds the block with this ID.
     pub(super) fn holds(&self, block_id: &BlockId) -> bool {
         self.proposal_block
             .as_ref()
-            .is_some_and(|block| block.id.hash == block_id.hash)
-            && self.collects(block_id)
+            .is_some_and(|block| block.id == *block_id)
     }
 
     /// Whether the round collects the parts of this block.
@@ -200,8 +209,11 @@ impl RoundState {
             self.proposal_parts = Some(Arc::new(PartSet::from_header(
                 block_id.part_set_header.clone(),
             )));
+            self.turn_to_known_witnesses(block_id);
         } else if !self.holds(block_id) {
+            // The same parts make a block with the same witnesses.
             self.proposal_block = None;
+            self.prefer_known_witnesses(block_id);
         }
     }
 
@@ -217,14 +229,12 @@ impl RoundState {
 
     /// Takes the block from the lock, when the lock is on it.
     pub(super) fn use_locked_block(&mut self, block_id: &BlockId) {
-        let locked = self
-            .locked
-            .as_ref()
-            .filter(|locked| locked.id.hash == block_id.hash);
+        let locked = self.locked.as_ref().filter(|locked| locked.id == *block_id);
         let Some(locked) = locked.and_then(|locked| locked.block.clone()) else {
             return;
         };
         self.drop_stale_proposal(block_id);
+        self.use_locked_witnesses(&locked.block);
         self.proposal_block = Some(locked.block);
         self.proposal_parts = Some(locked.parts);
     }

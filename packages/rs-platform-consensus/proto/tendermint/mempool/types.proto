@@ -4,4 +4,6 @@ package tendermint.mempool;
 
 message Txs {
   repeated bytes txs = 1;
+  // Witnesses of txs: either empty or one entry per transaction.
+  repeated bytes witnesses = 2;
 }

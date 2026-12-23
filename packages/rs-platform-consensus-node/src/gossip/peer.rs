@@ -8,6 +8,9 @@ use platform_consensus::{BitArray, BlockId, Commit, PartSetHeader, Proposal, Vot
 /// The longest wait before a vote or a commit is sent again is the first one times two to this.
 const MAX_DOUBLINGS: u32 = 3;
 const REMEMBERED_ANSWERS: usize = 4;
+/// How long to wait before passing on what others sent, in milliseconds: most peers get it from
+/// them.
+const RELAY_DELAY: i64 = 15;
 
 /// Something that was sent and that the peer has not said it has. Times are in milliseconds.
 #[derive(Debug, Clone, Copy)]
@@ -87,6 +90,8 @@ pub struct PeerRound {
     pub part_set_header: PartSetHeader,
     /// Those it has.
     pub parts: Option<BitArray>,
+    /// The parts of the block's witnesses that it collects, and those it has.
+    pub witnesses: Option<(PartSetHeader, BitArray)>,
     /// The round whose prevotes the proposal refers to, or -1.
     pub pol_round: i32,
     /// Which of those prevotes it has.
@@ -113,12 +118,16 @@ pub(super) struct PeerState {
     answers: VecDeque<Answer>,
     /// When the parts of an old block that were sent once may be sent again.
     pub(super) catch_up: CatchUp,
+    pub(super) witness_catch_up: CatchUp,
     pub(super) sent_votes: Budget,
     pub(super) sent_data: Budget,
     pub(super) vote_budget: Budget,
     pub(super) data_budget: Budget,
     pub(super) state_budget: Budget,
     pub(super) next_gossip: i64,
+    /// When to send what this node made itself, and what others may have sent the peer already.
+    pub(super) next_own: i64,
+    pub(super) next_relay: i64,
     pub(super) next_query: i64,
     pub(super) turns: usize,
 }
@@ -180,6 +189,7 @@ impl PeerState {
                 has_proposal: false,
                 part_set_header: PartSetHeader::default(),
                 parts: None,
+                witnesses: None,
                 pol_round: -1,
                 pol: None,
                 prevotes: None,
@@ -192,13 +202,16 @@ impl PeerState {
             unconfirmed_commit: None,
             answers: VecDeque::new(),
             catch_up: CatchUp::default(),
-            sent_votes: Budget::new(300.0, 150.0, now),
+            witness_catch_up: CatchUp::default(),
+            sent_votes: Budget::new(550.0, 180.0, now),
             sent_data: Budget::new(250.0, 400.0, now),
             // What Tenderdash allows its peers.
             vote_budget: Budget::new(600.0, 200.0, now),
             data_budget: Budget::new(500.0, 1000.0, now),
             state_budget: Budget::new(5000.0, 10_000.0, now),
             next_gossip: now,
+            next_own: now,
+            next_relay: now,
             next_query: now,
             turns: 0,
         }
@@ -229,6 +242,12 @@ impl PeerState {
         )
     }
 
+    /// Looks at the peer soon, as it may need something.
+    pub(super) fn hurry(&mut self, now: i64) {
+        self.next_own = now;
+        self.next_relay = self.next_relay.min(now + RELAY_DELAY);
+    }
+
     /// Follows the peer to a new step. Gives whether that is news.
     pub(super) fn enter(&mut self, height: i64, round: i32, step: Step) -> bool {
         let step = step as u32;
@@ -253,6 +272,7 @@ impl PeerState {
     pub(super) fn collects(&mut self, header: PartSetHeader, parts: BitArray) {
         self.at.part_set_header = header;
         self.at.parts = Some(parts);
+        self.at.witnesses = None;
     }
 
     pub(super) fn has_proposal(&mut self, proposal: &Proposal) {
@@ -266,6 +286,13 @@ impl PeerState {
         if at.parts.is_none() {
             self.awaits(&proposal.block_id.part_set_header);
         }
+        let at = &mut self.at;
+        if at.witnesses.is_none() && at.part_set_header == proposal.block_id.part_set_header {
+            at.witnesses = proposal
+                .witnesses
+                .as_ref()
+                .map(|header| (header.clone(), BitArray::new(header.total as usize)));
+        }
     }
 
     /// The peer lacks all parts of a block.
@@ -276,6 +303,14 @@ impl PeerState {
     pub(super) fn has_part(&mut self, height: i64, round: i32, index: u32) {
         if (self.at.height, self.at.round) == (height, round) {
             if let Some(parts) = &mut self.at.parts {
+                parts.set(index as usize, true);
+            }
+        }
+    }
+
+    pub(super) fn has_witness_part(&mut self, height: i64, round: i32, index: u32) {
+        if (self.at.height, self.at.round) == (height, round) {
+            if let Some((_, parts)) = &mut self.at.witnesses {
                 parts.set(index as usize, true);
             }
         }

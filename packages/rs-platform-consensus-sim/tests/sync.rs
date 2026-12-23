@@ -8,6 +8,7 @@ use platform_consensus::proto::p2p::envelope::Sum;
 use platform_consensus::{Block, Commit, PartSet};
 use platform_consensus_node::{BlockSync, MemoryDatabase, Store, SyncState, SyncWire};
 use platform_consensus_sim::corpus;
+use platform_consensus_sim::world::genesis_params;
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 
@@ -22,7 +23,9 @@ fn stored(blocks: usize) -> Store {
         let block = Block::decode(&record.block).expect("a block");
         let commit = Commit::decode(&record.commit).expect("a commit");
         let parts = PartSet::from_bytes(&record.block);
-        store.save_block(&block, &parts, &commit).expect("it saves");
+        store
+            .save_block(&block, &parts, &commit, None)
+            .expect("it saves");
     }
     store
 }
@@ -93,7 +96,7 @@ fn fetch(
         while let Some(block) = sync.next_block() {
             if is_good(&block.block) {
                 applied.push(block.height);
-                sync.applied(now);
+                sync.applied(&genesis_params(1), now);
             } else {
                 sync.refused("a bad block");
             }
@@ -131,7 +134,7 @@ fn should_ask_others_when_a_peer_is_silent_or_lies() {
             true
         }
         // It claims blocks that it says it lacks when asked.
-        (3, Sum::StatusResponse(StatusResponse { height, base })) => {
+        (3, Sum::StatusResponse(StatusResponse { height, base, .. })) => {
             (*base, *height) = (1, 12);
             true
         }
@@ -169,6 +172,7 @@ fn should_hold_no_more_blocks_than_fit() {
     let status = StatusResponse {
         base: 1,
         height: 1000,
+        witness_base: 0,
     };
     sync.receive(OWN, None, None, Sum::StatusResponse(status), &mut wire)
         .expect("no damage");

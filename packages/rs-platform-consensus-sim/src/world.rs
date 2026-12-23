@@ -17,9 +17,9 @@ use platform_consensus::proto::types as pb;
 use platform_consensus::proto::types::VoteExtensionType;
 use platform_consensus::proto::version::Consensus;
 use platform_consensus::{
-    digest, quorum_params, Block, BlockId, ChainState, Changes, Commit, ConsensusError,
-    ConsensusParams, PartSet, QuorumKey, SignItem, SignatureScheme, Time, Validator, ValidatorSet,
-    Vote, VoteType, MILLISECOND, SECOND, VALIDATOR_POWER,
+    digest, is_envelope, quorum_params, Block, BlockId, ChainState, Changes, Commit,
+    ConsensusError, ConsensusParams, PartSet, QuorumKey, SignItem, SignatureScheme, Time,
+    Validator, ValidatorSet, Vote, VoteType, MILLISECOND, SECOND, VALIDATOR_POWER,
 };
 use prost::Message;
 use sha2::{Digest, Sha256};
@@ -311,12 +311,47 @@ impl Quorum {
 /// - `quorum…` with a number hands the chain to another quorum, `bare…` to one whose members'
 ///   keys it leaves out;
 /// - `params…` with a number changes the consensus parameters.
+///
+/// Those with a witness get along without theirs, but not with another one.
 #[derive(Clone)]
 pub struct App {
     /// Whether blocks have vote extensions.
     pub extends_votes: bool,
     /// Whether it refuses some commits although it accepted their votes.
     pub is_picky: bool,
+}
+
+/// A transaction with this content whose witness follows from it. With `large` in it, the witness
+/// takes a few parts.
+pub fn with_witness(content: &[u8]) -> Vec<u8> {
+    let witness = made_up_witness(content);
+    [&[0xff, 1], Sha256::digest(&witness).as_slice(), content].concat()
+}
+
+fn made_up_witness(content: &[u8]) -> Vec<u8> {
+    let mut witness = [b"the witness of ", content].concat();
+    if content.starts_with(b"large") {
+        witness.resize(150_000, b'w');
+    }
+    witness
+}
+
+/// The witness of a transaction that [`with_witness`] made, or none.
+pub fn witness_of(transaction: &[u8]) -> Vec<u8> {
+    match is_envelope(transaction) {
+        true => made_up_witness(transaction.get(34..).unwrap_or_default()),
+        false => Vec::new(),
+    }
+}
+
+/// The parts of the witnesses of a block with these transactions, when it needs any.
+pub fn witness_parts(transactions: &[Vec<u8>]) -> Option<PartSet> {
+    if !transactions.iter().any(|one| is_envelope(one)) {
+        return None;
+    }
+    let witnesses = transactions.iter().map(|one| witness_of(one)).collect();
+    let witnesses = pb::WitnessData { witnesses };
+    Some(PartSet::from_bytes(&witnesses.encode_to_vec()))
 }
 
 fn number(transaction: &[u8], prefix: &[u8]) -> Option<u64> {
@@ -395,6 +430,10 @@ impl App {
                 TxAction::Added,
             ));
         }
+        if request.height % 5 == 0 && request.max_witness_bytes > 1000 {
+            let content = format!("added at {}", request.height);
+            records.push((with_witness(content.as_bytes()), TxAction::Added));
+        }
         let included: Vec<_> = records
             .iter()
             .filter(|(_, action)| matches!(action, TxAction::Unmodified | TxAction::Added))
@@ -406,6 +445,7 @@ impl App {
                 .into_iter()
                 .map(|(tx, action)| TxRecord {
                     action: action.into(),
+                    witness: witness_of(&tx),
                     tx,
                 })
                 .collect(),
@@ -426,6 +466,10 @@ impl App {
         world: &mut World,
         request: &RequestProcessProposal,
     ) -> Result<ResponseProcessProposal, ConsensusError> {
+        let witnesses = request.txs.iter().map(|one| witness_of(one));
+        if !request.witnesses.is_empty() && !witnesses.eq(request.witnesses.iter().cloned()) {
+            return Err(ConsensusError::Application("other witnesses".to_string()));
+        }
         let has = |prefix: &[u8]| request.txs.iter().any(|tx| tx.starts_with(prefix));
         let status = if has(b"unknown") {
             ProposalStatus::Unknown
@@ -554,6 +598,7 @@ impl App {
         let response = self.answer(world, height, &transactions, ProposalStatus::Accept)?;
         let outcome = chain.outcome(bls, Changes::from(&response))?;
         let last_commit_hash = digest::commit_hash(&last_commit.threshold_block_signature);
+        let witnesses = witness_parts(&transactions).filter(|_| chain.params.commits_to_all());
         let block = pb::Block {
             header: Some(pb::Header {
                 version: Some(Consensus { block: 14, app: 7 }),
@@ -582,9 +627,11 @@ impl App {
             evidence: Some(pb::EvidenceList::default()),
             last_commit: Some(last_commit.to_proto()),
             core_chain_lock,
+            witness_part_set_header: witnesses.map(|parts| parts.header().to_proto()),
         };
         let parts = PartSet::from_bytes(&block.encode_to_vec());
-        Ok((Arc::new(Block::from_parts(&parts)?), Arc::new(parts)))
+        let block = Block::from_parts(&parts, &chain.params)?;
+        Ok((Arc::new(block), Arc::new(parts)))
     }
 }
 
@@ -609,6 +656,8 @@ fn update(set: &ValidatorSet, with_keys: bool) -> ValidatorSetUpdate {
 
 /// The parameters chains start with.
 pub fn genesis_params(consensus_version: i32) -> ConsensusParams {
+    let is_complete = consensus_version >= 3;
+    let or_none = |value: i64| if is_complete { value } else { 0 };
     ConsensusParams {
         block_max_bytes: 2_097_152,
         block_max_gas: 57_631_392_000,
@@ -616,8 +665,9 @@ pub fn genesis_params(consensus_version: i32) -> ConsensusParams {
         evidence_max_age: 172_800 * SECOND,
         evidence_max_bytes: 512_000,
         pub_key_types: vec!["bls12381".to_string()],
-        voting_power_threshold: None,
-        app_version: 7,
+        max_witness_bytes: or_none(1 << 20),
+        witness_retention: or_none(20),
+        voting_power_threshold: is_complete.then_some(0),
         consensus_version,
         message_delay: 32 * SECOND,
         precision: 500 * MILLISECOND,
@@ -625,19 +675,24 @@ pub fn genesis_params(consensus_version: i32) -> ConsensusParams {
         propose_delta: SECOND,
         vote: 2 * SECOND,
         vote_delta: 500 * MILLISECOND,
-        proposer_heartbeat: 0,
-        proposer_silence: 0,
+        proposer_heartbeat: or_none(SECOND),
+        proposer_silence: or_none(5 * SECOND),
         recheck_tx: true,
     }
 }
 
+/// An update that does for a chain of any version: a complete one that brings the chain to
+/// version 3, one that forbids witnesses, or one of the timeouts.
 fn params_update(number: u64) -> pb::ConsensusParams {
-    let mut params = genesis_params((number % 3) as i32).to_proto();
-    if number % 2 == 1 {
+    let is_complete = number.is_multiple_of(4);
+    let mut params = genesis_params(if is_complete { 3 } else { 2 }).to_proto();
+    if !is_complete {
         // An update need not name every group.
+        params.version = None;
         params.evidence = None;
         params.synchrony = None;
         params.validator = None;
+        params.block = params.block.filter(|_| number % 4 == 2);
     }
     if let Some(timeout) = &mut params.timeout {
         if number % 5 == 2 {

@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use super::witnesses::Readiness;
 use super::{halt, settle, Act, Env, EventKind, Locked, Machine, Output, SignRequest, Step, Stop};
 use crate::proto::types::VoteExtension;
 use crate::{BlockId, ConsensusError, Message, Time, Vote, VoteType, SECOND};
@@ -17,12 +18,14 @@ impl Machine {
         }
         (state.round, state.step) = (round, Step::NewRound);
         if round > 0 {
+            state.keep_witness_parts();
             state.drop_proposal();
             match state.commit.clone() {
                 Some(commit) => state.retarget(&commit.block_id),
                 None => {
                     state.proposal_block = None;
                     state.proposal_parts = None;
+                    state.witnesses = None;
                 }
             }
         }
@@ -71,7 +74,7 @@ impl Machine {
             .state
             .commit
             .as_ref()
-            .is_some_and(|commit| self.state.holds(&commit.block_id));
+            .is_some_and(|commit| self.holds_ready(&commit.block_id));
         if is_proposer && !applies_commit {
             let last = Time::from(self.chain.last_block_time);
             let now = env.now()?;
@@ -153,13 +156,16 @@ impl Machine {
             .proposal
             .as_ref()
             .ok_or_else(|| refused("no proposal"))?;
+        if self.readiness() != Readiness::Ready {
+            return Err(refused("the block's witnesses are not here, or bad"));
+        }
         if proposal.timestamp != block.time() {
             return Err(refused("the proposal has another time than its block"));
         }
         let is_valid_block = state
             .valid
             .as_ref()
-            .is_some_and(|valid| valid.id().hash == block.id.hash);
+            .is_some_and(|valid| *valid.id() == block.id);
         if !is_valid_block {
             let timely = if state.height == self.chain.initial_height {
                 proposal.timestamp == self.chain.last_block_time.into()
@@ -248,6 +254,7 @@ impl Machine {
             _ => None,
         };
         let Some(proposed) = proposed else {
+            self.process_polka_block(env)?;
             return self.sign_vote(env, VoteType::Precommit, BlockId::default());
         };
         let is_locked = self
@@ -262,12 +269,20 @@ impl Machine {
             return self.sign_vote(env, VoteType::Precommit, BlockId::default());
         }
 
+        if self.readiness() != Readiness::Ready {
+            return self.sign_vote(env, VoteType::Precommit, BlockId::default());
+        }
+
         self.ensure_processed(env, round).map_err(Stop::fatal)?;
         self.validate_processed(env).map_err(Stop::fatal)?;
-        self.state.locked = held.map(|held| Locked {
-            id: block_id.clone(),
-            block: Some(held),
-        });
+        if let Some(held) = held {
+            let block = held.block.clone();
+            self.state.locked = Some(Locked {
+                id: block_id.clone(),
+                block: Some(held),
+            });
+            self.state.keep_locked_witnesses(&block, !is_locked);
+        }
         if is_locked {
             self.state.locked_round = round;
             self.event(EventKind::Relock);
@@ -319,13 +334,16 @@ impl Machine {
             .as_ref()
             .is_some_and(|valid| valid.id() == held.id())
         {
+            state.keep_valid_witnesses(&held.block, false);
             return Ok(false);
         }
         state.valid_receive_time = match &state.proposal {
             Some(proposal) if proposal.block_id == *held.id() => state.proposal_receive_time,
             _ => env.now()?,
         };
+        let block = held.block.clone();
         state.valid = Some(held);
+        state.keep_valid_witnesses(&block, true);
         Ok(true)
     }
 

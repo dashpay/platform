@@ -6,7 +6,9 @@ use std::io;
 use std::sync::Arc;
 
 use platform_consensus::digest::results_hash;
-use platform_consensus::machine::{Beginning, Decided, Env, Halt, Input, SignRequest, Signatures};
+use platform_consensus::machine::{
+    Beginning, Decided, Env, Halt, Input, SignRequest, Signatures, Witnessed,
+};
 use platform_consensus::proto::abci::response_process_proposal::ProposalStatus;
 use platform_consensus::proto::abci::{
     RequestExtendVote, RequestFinalizeBlock, RequestPrepareProposal, RequestProcessProposal,
@@ -440,11 +442,37 @@ impl Env for Host {
         Ok(parts == [[1]])
     }
 
-    fn transactions(&mut self, max_bytes: i64, max_gas: i64) -> Result<Vec<Vec<u8>>, Halt> {
-        let request = [max_bytes.to_le_bytes(), max_gas.to_le_bytes()].concat();
-        self.answer(Kind::Transactions, &request, |host| {
-            Ok(host.transactions.take(max_bytes, max_gas))
+    fn transactions(
+        &mut self,
+        max_bytes: i64,
+        max_gas: i64,
+        max_witness_bytes: i64,
+    ) -> Result<Vec<Witnessed>, Halt> {
+        let limits = [max_bytes, max_gas, max_witness_bytes];
+        let request: Vec<u8> = limits
+            .iter()
+            .flat_map(|limit| limit.to_le_bytes())
+            .collect();
+        let parts = self.answer(Kind::Transactions, &request, |host| {
+            let taken = host
+                .transactions
+                .take(max_bytes, max_gas, max_witness_bytes);
+            let parts = taken.into_iter().flat_map(
+                |Witnessed {
+                     transaction,
+                     witness,
+                 }| [transaction, witness],
+            );
+            Ok(parts.collect())
+        })?;
+        let mut parts = parts.into_iter();
+        Ok(std::iter::from_fn(|| {
+            Some(Witnessed {
+                transaction: parts.next()?,
+                witness: parts.next()?,
+            })
         })
+        .collect())
     }
 
     fn remove_transaction(&mut self, transaction: &[u8]) -> Result<(), Halt> {
@@ -490,15 +518,22 @@ impl Env for Host {
         })
     }
 
-    fn save_block(&mut self, block: &Block, parts: &PartSet, commit: &Commit) -> Result<(), Halt> {
+    fn save_block(
+        &mut self,
+        block: &Block,
+        parts: &PartSet,
+        commit: &Commit,
+        witnesses: Option<&PartSet>,
+    ) -> Result<(), Halt> {
         // A height whose block was stored is not replayed.
         self.go_live()?;
         self.store
-            .save_block(block, parts, commit)
+            .save_block(block, parts, commit, witnesses)
             .map_err(failed("the block store"))
     }
 
     fn end_height(&mut self, height: i64, response: &ResponseProcessProposal) -> Result<(), Halt> {
+        // The block reaches the disk with it.
         self.store
             .save_response(height, response)
             .map_err(failed("the state store"))
@@ -524,6 +559,7 @@ impl Env for Host {
             &decided.block.transactions,
             &decided.response.tx_results,
         );
+        self.transactions.follow_params(&self.chain.params);
         self.evidence
             .follow(self.chain.clone(), &decided.block.evidence)
             .map_err(failed("the evidence"))?;

@@ -253,6 +253,7 @@ fn should_sign_one_proposal_a_round() {
         round: 0,
         pol_round: -1,
         block_id: block(1),
+        witnesses: None,
         timestamp: Time(5),
         signature: Vec::new(),
         core_chain_locked_height: 0,

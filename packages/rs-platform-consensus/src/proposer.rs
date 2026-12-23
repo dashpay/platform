@@ -20,10 +20,13 @@ pub fn proposer(
     round: i32,
 ) -> Result<usize, ConsensusError> {
     let members = validators.validators.len() as i64;
+    if members == 0 {
+        return Err(ConsensusError::UnknownProposer);
+    }
     let round = i64::from(round);
     let by_height_only = match params.consensus_version {
         0 => true,
-        1 | 2 => false,
+        1..=3 => false,
         _ => return Err(ConsensusError::Mismatch("consensus version")),
     };
     let index = match previous {
@@ -40,9 +43,8 @@ pub fn proposer(
             };
             last + 1 - rounds_taken + round
         }
-        // Version 0 passes over the first member of a new quorum, and must go on doing so. It has
-        // no proposer in a new quorum of one.
-        Some(_) if by_height_only && members == 1 => return Err(ConsensusError::UnknownProposer),
+        // Version 0 passes over the first member of a new quorum that has others, and must go on
+        // doing so.
         Some(_) if by_height_only => 1 + round,
         Some(_) => round,
     };

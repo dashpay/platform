@@ -144,6 +144,9 @@ impl Machine {
                     self.update_valid_block(env)?;
                 }
                 self.state.retarget(block_id);
+                if self.state.step == Step::Precommit {
+                    self.process_polka_block(env)?;
+                }
                 self.publish_valid_block();
             }
         }

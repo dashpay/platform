@@ -39,6 +39,24 @@ pub struct Signatures {
     pub extensions: Vec<Vec<u8>>,
 }
 
+/// A transaction with its witness, which is empty when it needs none.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Witnessed {
+    /// The transaction.
+    pub transaction: Vec<u8>,
+    /// Its witness.
+    pub witness: Vec<u8>,
+}
+
+impl From<Vec<u8>> for Witnessed {
+    fn from(transaction: Vec<u8>) -> Self {
+        Self {
+            transaction,
+            witness: Vec::new(),
+        }
+    }
+}
+
 /// A block the machine decided and the application finalized.
 #[derive(Debug)]
 pub struct Decided<'a> {
@@ -81,8 +99,13 @@ pub trait Env {
     /// Whether the evidence of a proposed block is good.
     fn check_evidence(&mut self, evidence: &[DuplicateVoteEvidence]) -> Result<bool, Halt>;
 
-    /// Transactions for a new block.
-    fn transactions(&mut self, max_bytes: i64, max_gas: i64) -> Result<Vec<Vec<u8>>, Halt>;
+    /// Transactions for a new block, whose witnesses may take `max_witness_bytes`.
+    fn transactions(
+        &mut self,
+        max_bytes: i64,
+        max_gas: i64,
+        max_witness_bytes: i64,
+    ) -> Result<Vec<Witnessed>, Halt>;
 
     /// Forgets a transaction the application removed from a proposal.
     fn remove_transaction(&mut self, transaction: &[u8]) -> Result<(), Halt>;
@@ -108,8 +131,15 @@ pub trait Env {
         request: RequestVerifyVoteExtension,
     ) -> Result<ResponseVerifyVoteExtension, Halt>;
 
-    /// Stores a decided block. It must be on disk when this returns.
-    fn save_block(&mut self, block: &Block, parts: &PartSet, commit: &Commit) -> Result<(), Halt>;
+    /// Stores a decided block with the parts of its witnesses, when it has any. It must be on disk
+    /// when this returns.
+    fn save_block(
+        &mut self,
+        block: &Block,
+        parts: &PartSet,
+        commit: &Commit,
+        witnesses: Option<&PartSet>,
+    ) -> Result<(), Halt>;
 
     /// Records that a height is decided, on disk, with what the application answered to the
     /// block's proposal.

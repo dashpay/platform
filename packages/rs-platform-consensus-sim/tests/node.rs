@@ -48,7 +48,9 @@ impl History {
         let mut commit = Commit::decode(&record.commit).expect("a commit");
         change(&mut commit);
         let parts = PartSet::from_bytes(&record.block);
-        store.save_block(&block, &parts, &commit).expect("it saves");
+        store
+            .save_block(&block, &parts, &commit, None)
+            .expect("it saves");
     }
 
     /// A store with blocks and states up to these heights.
@@ -92,7 +94,7 @@ fn open(
         },
         genesis,
         app: Box::new(app.clone()),
-        database,
+        store: Store::new(database),
         logs: Box::new(MemoryLogs::default()),
         validator: None,
         transactions: Box::new(MemoryPool::default()),
@@ -128,7 +130,7 @@ fn should_follow_the_chain_by_its_blocks() {
     let database = Arc::new(MemoryDatabase::default());
     let mut follower = Follower::open(
         Box::new(app.clone()),
-        database.clone(),
+        Store::new(database.clone()),
         Arc::new(Bls),
         &history.genesis(),
     )
@@ -137,12 +139,12 @@ fn should_follow_the_chain_by_its_blocks() {
         // The next block does not do, nor does this one with another commit.
         if let Some(next) = history.chain.records.get(index + 1) {
             for (block, commit) in [(&next.block, &next.commit), (&record.block, &next.commit)] {
-                let result = follower.apply(block, commit);
+                let result = follower.apply(block, commit, None);
                 assert!(matches!(result, Err(ApplyError::Refused(_))), "{result:?}");
             }
         }
         follower
-            .apply(&record.block, &record.commit)
+            .apply(&record.block, &record.commit, None)
             .expect("the block fits");
         assert_eq!(**follower.chain(), history.states[index + 1]);
     }

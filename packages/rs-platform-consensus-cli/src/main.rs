@@ -5,7 +5,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Parser;
-use platform_consensus_cli::{read_genesis, run, AppParts, Home, Mode, SharedApp, SocketApp};
+use platform_consensus_cli::{
+    read_genesis, run, told_to_stop, AppParts, Home, Mode, SharedApp, SocketApp,
+};
+use tracing::error;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
@@ -40,5 +43,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
             queries: Some(shared),
         })
     };
-    run(&home, genesis, parts, arguments.new_chain).await
+    let stop = async {
+        if let Err(error) = told_to_stop().await {
+            error!(%error, "cannot tell when to stop");
+        }
+    };
+    run(&home, genesis, parts, arguments.new_chain, stop).await
 }

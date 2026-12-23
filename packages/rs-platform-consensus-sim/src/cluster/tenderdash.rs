@@ -64,17 +64,19 @@ fn params(params: &ConsensusParams) -> Value {
         "block": {
             "max_bytes": text(params.block_max_bytes),
             "max_gas": text(params.block_max_gas),
+            "max_witness_bytes": text(params.max_witness_bytes),
+            "witness_retention": text(params.witness_retention),
         },
         "evidence": {
             "max_age_num_blocks": text(params.evidence_max_age_blocks),
             "max_age_duration": text(params.evidence_max_age),
             "max_bytes": text(params.evidence_max_bytes),
         },
-        "validator": {"pub_key_types": params.pub_key_types},
-        "version": {
-            "app_version": params.app_version.to_string(),
-            "consensus": params.consensus_version.to_string(),
+        "validator": {
+            "pub_key_types": params.pub_key_types,
+            "threshold": params.voting_power_threshold,
         },
+        "version": {"consensus": params.consensus_version.to_string()},
         "synchrony": {
             "precision": text(params.precision),
             "message_delay": text(params.message_delay),

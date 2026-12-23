@@ -1,7 +1,7 @@
 # Scoring the consensus engine
 
 `platform-consensus` implements Tenderdash's consensus protocol in Rust. It is exploratory: no node uses it. This crate
-measures how closely it matches Tenderdash v2.0.0. None of these scores may drop without a reason.
+measures how closely it matches Tenderdash v3.0.0-dev.1. None of these scores may drop without a reason.
 
 **History:** the fraction of a network's heights where the engine reaches Tenderdash's verdict and the same digests: the
 header, part set and state ID, the data, evidence, results and last commit hashes, the current and next validator set
@@ -24,7 +24,7 @@ honest validator signs two things at one position, a node that comes back from a
 network goes on once the faults end. A run crashes nodes at any call or write, forgets what they had not synced, loses
 their logs, splits the network, silences proposers and has validators vote twice. This needs no Tenderdash.
 
-**Mixed networks:** a network of Tenderdash v2.0.0 and engine validators that talk over real connections finalizes the
+**Mixed networks:** a network of Tenderdash v3.0.0-dev.1 and engine validators that talk over real connections finalizes the
 same blocks while each of them is killed and comes back. Tenderdash is the released program; both kinds of nodes run the
 same simulated application, Tenderdash over its socket protocol.
 
@@ -36,7 +36,7 @@ application, restart, kill, pause and disconnect nodes, change validators, and s
 
 ## Running it
 
-The oracle is a Go program, because it calls Tenderdash's own packages. Build it in a Tenderdash v2.0.0 checkout whose
+The oracle is a Go program, because it calls Tenderdash's own packages. Build it in a Tenderdash v3.0.0-dev.1 checkout whose
 BLS library is built (`make build-bls`):
 
 ```bash

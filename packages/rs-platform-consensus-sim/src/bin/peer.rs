@@ -46,7 +46,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         app_version: 0,
         listen_address: "tcp://127.0.0.1:1".to_string(),
         network: arguments.network.clone(),
-        version: "2.0.0".to_string(),
+        version: "3.0.0-dev.1".to_string(),
         channels: Vec::new(),
         moniker: "platform-consensus".to_string(),
         pro_tx_hash: Vec::new(),
