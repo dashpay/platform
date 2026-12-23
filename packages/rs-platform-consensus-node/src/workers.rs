@@ -99,6 +99,7 @@ struct Shared {
     threads: usize,
     bls: Arc<dyn SignatureScheme>,
     inbox: Arc<Inbox>,
+    own: Option<Digest32>,
 }
 
 /// The threads. They end when this goes.
@@ -221,8 +222,12 @@ impl Shared {
 }
 
 impl Workers {
-    /// Starts the threads. What they verify is remembered by `bls`.
-    pub(crate) fn start(bls: Arc<dyn SignatureScheme>, inbox: Arc<Inbox>) -> Self {
+    /// Starts the threads. What they verify is remembered by `bls`. `own` is this node's validator.
+    pub(crate) fn start(
+        bls: Arc<dyn SignatureScheme>,
+        inbox: Arc<Inbox>,
+        own: Option<Digest32>,
+    ) -> Self {
         let threads = thread::available_parallelism().map_or(1, usize::from);
         let threads = threads.min(MAX_THREADS);
         let shared = Arc::new(Shared {
@@ -231,6 +236,7 @@ impl Workers {
             threads,
             bls,
             inbox,
+            own,
         });
         let started = (0..threads).filter(|number| {
             let shared = shared.clone();
@@ -245,7 +251,8 @@ impl Workers {
     }
 
     /// Hands a message to the state machine, after its signatures are verified when that is worth
-    /// it: for votes of the current height, whose order does not matter.
+    /// it: for votes of the current height, whose order does not matter, and for later ones that
+    /// say they are this validator's, which the guard looks at.
     pub(crate) fn pass(&self, parcel: Parcel, chain: Option<&Arc<ChainState>>) {
         let vote = match parcel.input.as_ref() {
             Input::Message {
@@ -255,7 +262,12 @@ impl Workers {
             } => vote.clone(),
             _ => return self.0.deliver(parcel),
         };
-        let Some(chain) = chain.filter(|chain| chain.next_height() == vote.height) else {
+        let is_own = self.0.own == Some(vote.pro_tx_hash);
+        let is_worth_it = |chain: &&Arc<ChainState>| {
+            let height = chain.next_height();
+            vote.height == height || (is_own && vote.height > height)
+        };
+        let Some(chain) = chain.filter(is_worth_it) else {
             return self.0.deliver(parcel);
         };
         let digest = Sha256::digest(vote.to_proto().encode_to_vec()).into();
@@ -411,6 +423,7 @@ mod tests {
             threads: 100,
             bls: bls.clone(),
             inbox: Arc::default(),
+            own: Some([7; 32]),
         };
         (Workers(Arc::new(shared)), bls)
     }
@@ -450,5 +463,27 @@ mod tests {
         assert!(state.take_vote().is_none());
         assert!(state.queues.is_empty() && state.turns.is_empty());
         assert!(state.votes.values().all(|work| work.parcels.len() == 3));
+    }
+
+    #[test]
+    fn should_verify_votes_for_later_heights_only_when_they_are_of_its_own_validator() {
+        let vote_of = |pro_tx_hash| {
+            let mut parcel = parcel(1, [0, 0], 0);
+            if let Input::Message {
+                message: Message::Vote(vote),
+                ..
+            } = parcel.input.as_mut()
+            {
+                let vote = Arc::make_mut(vote);
+                (vote.height, vote.pro_tx_hash) = (3, pro_tx_hash);
+            }
+            parcel
+        };
+        let (workers, _) = workers();
+        let chain = chain();
+        workers.pass(vote_of([8; 32]), Some(&chain));
+        assert_eq!(workers.0.state().waiting, 0);
+        workers.pass(vote_of([7; 32]), Some(&chain));
+        assert_eq!(workers.0.state().waiting, 1);
     }
 }

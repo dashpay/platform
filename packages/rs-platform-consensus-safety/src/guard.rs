@@ -145,6 +145,8 @@ enum Permission {
         since: Time,
         /// The last committed height that was seen, and how many blocks up to it are later.
         seen: Option<(i64, u8)>,
+        /// The last height with a vote of this validator that came from the network.
+        voted: i64,
     },
 }
 
@@ -179,6 +181,7 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
             None => Permission::Waiting {
                 since: now,
                 seen: None,
+                voted: 0,
             },
         };
         Ok(Self {
@@ -238,7 +241,7 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
     ) -> Result<(), GuardError> {
         let precision = precision.max(MIN_PRECISION);
         self.doubt_new_chain(height, time.plus(precision).plus(precision))?;
-        let Permission::Waiting { since, seen } = &mut self.permission else {
+        let Permission::Waiting { since, seen, voted } = &mut self.permission else {
             return Ok(());
         };
         if seen.is_some_and(|(last, _)| height <= last) {
@@ -256,10 +259,19 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
             Some((last, count)) if last.checked_add(1) == Some(height) => count,
             _ => 0,
         };
-        let count = if is_later { in_row + 1 } else { 0 };
+        let count = if is_later {
+            in_row.saturating_add(1)
+        } else {
+            0
+        };
         *seen = Some((height, count));
         // The record outlives a restart, so that a network whose nodes all stop at once goes on.
-        match height.checked_add(1).filter(|_| count >= LATER_BLOCKS) {
+        // All of the later blocks have to be above what is known to be signed.
+        let is_free = height.saturating_sub(LATER_BLOCKS.into()) >= *voted;
+        match height
+            .checked_add(1)
+            .filter(|_| is_free && count >= LATER_BLOCKS)
+        {
             Some(next) => self.keep(Record::beginning(&self.chain_id, self.pro_tx_hash, next)),
             None => Ok(()),
         }
@@ -284,6 +296,7 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
         self.permission = Permission::Waiting {
             since: self.opened,
             seen: None,
+            voted: 0,
         };
         Ok(())
     }
@@ -321,9 +334,8 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
                         && is_known
                         && !is_recorded(record, quorum, vote))
             }
-            // The heights after the first later block began when no other signer was to run.
-            Permission::Waiting { seen, .. } => {
-                seen.is_some_and(|(last, later)| later > 0 && vote.height > last)
+            Permission::Waiting { seen, voted, .. } => {
+                vote.height > *voted && seen.is_none_or(|(last, _)| vote.height > last)
             }
         };
         let lock = self.forgotten_lock(vote).filter(|_| !foreign);
@@ -354,9 +366,13 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
                 };
                 self.keep(record)
             }
-            Permission::Waiting { since, seen } => {
-                warn!(?position, "another process signs for this validator");
-                (*since, *seen) = ((*since).max(now), None);
+            Permission::Waiting { since, seen, voted } => {
+                *voted = vote.height;
+                // The heights after the first later block began when no other signer was to run.
+                if seen.is_some_and(|(_, later)| later > 0) {
+                    warn!(?position, "another process signs for this validator");
+                    (*since, *seen) = ((*since).max(now), None);
+                }
                 Ok(())
             }
         }

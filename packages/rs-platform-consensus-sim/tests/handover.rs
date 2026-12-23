@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use platform_consensus::machine::{Config, Input, Peer};
+use platform_consensus::machine::{Config, Input, Peer, Step};
 use platform_consensus::proto::abci::{
     RequestApplySnapshotChunk, RequestExtendVote, RequestFinalizeBlock, RequestInitChain,
     RequestOfferSnapshot, RequestPrepareProposal, RequestProcessProposal,
@@ -358,4 +358,64 @@ fn should_keep_the_lock_that_an_old_vote_of_its_validator_shows() {
         (state.height, state.locked_round, locked),
         (1, 0, Some(&id))
     );
+}
+
+#[test]
+fn should_stay_in_its_round_or_decision_when_it_learns_its_old_lock() {
+    let id = |byte| BlockId {
+        hash: vec![byte; 32],
+        part_set_header: PartSetHeader {
+            total: 1,
+            hash: vec![byte; 32],
+        },
+        state_id: vec![byte; 32],
+    };
+    for others_decide in [false, true] {
+        let home = Home::with_validators(4);
+        home.hand_over(&[], RecordStep::Precommit);
+        let mut node = home.open();
+        let place = |node: &Node| {
+            let state = node.machine().state();
+            (state.round, state.step)
+        };
+        while place(&node) < (1, Step::Prevote) || node.has_own() {
+            go_on(&mut node);
+        }
+        let quorum = home.shared.with(|world| world.quorum(0));
+        let quorum = quorum.expect("a quorum");
+        let members = home
+            .shared
+            .with(|world| [0, 1, 2, 3].map(|number| world.masternode(number)));
+        let precommit = |node: &mut Node, member: &[u8; 32], round, byte| {
+            let chain_id = &home.genesis.chain.chain_id;
+            let vote = quorum.vote(
+                chain_id,
+                member,
+                VoteType::Precommit,
+                (1, round),
+                &id(byte),
+                Vec::new(),
+            );
+            let peer = Peer {
+                id: "peer".to_string(),
+                connection: 1,
+            };
+            node.handle(Input::Message {
+                message: Message::Vote(Arc::new(vote.expect("a vote"))),
+                from: Some(peer),
+                received: NOW,
+            })
+            .expect("it goes on");
+        };
+        if others_decide {
+            for member in members.iter().filter(|member| **member != home.shared.me) {
+                precommit(&mut node, member, 1, 7);
+            }
+            assert_eq!(place(&node), (1, Step::ApplyCommit));
+        }
+        let before = place(&node);
+        precommit(&mut node, &home.shared.me, 0, 4);
+        assert_eq!(node.machine().state().locked_round, 0);
+        assert_eq!(place(&node), before);
+    }
 }

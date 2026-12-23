@@ -191,10 +191,13 @@ impl Node {
         let is_lost = (state.round, state.step) == (position.round, step)
             && matches!(step, Step::Prevote | Step::Precommit)
             && !self.has_own_vote(position.round, step);
-        (is_behind || is_lost || !knows_lock).then_some(Input::Signed {
-            round: position.round,
-            lock,
-        })
+        let round = match &lock {
+            _ if is_behind || is_lost => position.round,
+            // The round in progress goes on.
+            Some((round, _)) if !knows_lock => *round,
+            _ => return None,
+        };
+        Some(Input::Signed { round, lock })
     }
 
     /// Whether this validator's vote of a round is known, or about to be handled.
@@ -313,6 +316,14 @@ impl Node {
         let height = self.host.chain.next_height();
         // One for a later height counts too, when this node is behind and the quorum is the same.
         if vote.pro_tx_hash != validator.pro_tx_hash || vote.height < height {
+            return Ok(false);
+        }
+        // The workers verify only what a member can have sent, and this thread has no time to.
+        let chain = &self.host.chain;
+        let index = chain.validators.index_of(&vote.pro_tx_hash);
+        if index.is_none_or(|index| usize::try_from(vote.index) != Ok(index))
+            || vote.signatures(&chain.chain_id, &chain.validators).is_err()
+        {
             return Ok(false);
         }
         let now = (self.host.clock)();

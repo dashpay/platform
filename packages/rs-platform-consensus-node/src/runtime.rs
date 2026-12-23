@@ -293,7 +293,10 @@ pub fn start(
         Origin::Middle { .. } => 0,
     };
     let inbox = Arc::new(Inbox::default());
-    let workers = Arc::new(Workers::start(bls.clone(), inbox.clone()));
+    let own = validator
+        .as_ref()
+        .map(|(validator, _)| validator.pro_tx_hash);
+    let workers = Arc::new(Workers::start(bls.clone(), inbox.clone(), own));
     let mempool = Mempool::new(mempool, last_height);
     if let Origin::Blocks(follower) = &origin {
         mempool.follow_params(&follower.chain().params);
@@ -302,9 +305,6 @@ pub fn start(
     let (view_sender, view) = watch::channel(None);
     let (height_sender, height) = watch::channel(last_height);
     let stopwatch = Stopwatch(Instant::now());
-    let own = validator
-        .as_ref()
-        .map(|(validator, _)| validator.pro_tx_hash);
 
     let mut blocks = BlockSync::new(store.clone(), None, stopwatch.now());
     if let Some(trusted) = &trusted {
