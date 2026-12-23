@@ -30,7 +30,7 @@ static ALLOCATOR: MiMalloc = MiMalloc;
 struct Arguments {
     /// Drive's settings, as `drive-abci` reads them. Without a file they come from `.env` and the
     /// environment.
-    #[arg(long)]
+    #[arg(short, long)]
     config: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
