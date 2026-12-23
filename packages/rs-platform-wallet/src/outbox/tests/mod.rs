@@ -14,8 +14,9 @@ use super::record::{
 };
 use super::store::{InsertOutcome, OutboxStore, OutboxStoreError};
 use super::store_contract::{
-    attempt, dispatched, gate, inserted, operation, probe, stored, storing_probe, transition,
-    OTHER_WALLET, WALLET,
+    asset_lock_attempt, asset_lock_transition, attempt, dispatched, dispatched_on_asset_lock,
+    further_probe, gate, inserted, operation, out_point_gate, probe, stored, storing_probe,
+    transition, OTHER_WALLET, WALLET,
 };
 use super::view::PendingOperationStoreStatus;
 use crate::wallet::platform_wallet::WalletId;

@@ -35,6 +35,7 @@ mod tests;
 pub mod view;
 
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -232,6 +233,107 @@ pub(crate) enum SendError {
     /// delivered the transition. The record stays dispatched.
     #[error("the pending operation store failed after a dispatch: {0}")]
     StoreAfterDispatch(OutboxStoreError),
+}
+
+/// Why a further attempt of a dispatched operation was not sent.
+///
+/// Whatever the reason, the record stays dispatched as it was: an earlier
+/// attempt may have reached a node, so a further attempt that fails never
+/// withdraws the record.
+#[derive(Debug, thiserror::Error)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no kind takes a further attempt yet; the asset lock kinds will"
+    )
+)]
+pub(crate) enum FurtherAttemptError {
+    /// The transition was refused before anything of it was stored. Nothing
+    /// was sent.
+    #[error("the further attempt was not sent: {0}")]
+    Refused(dash_sdk::Error),
+    /// The signed bytes do not decode back to the same bytes, so they could
+    /// not be sent again later. Nothing was stored or sent.
+    #[error("the signed transition does not decode back to the bytes it was signed as")]
+    NotReplayable,
+    /// The store holds no such operation, the record refuses the attempt
+    /// (its kind takes none, it spends another outpoint than the operation
+    /// holds, its bytes are already recorded, the operation holds as many
+    /// attempts as it may, or it is no longer dispatched), or the store
+    /// failed. Nothing was sent. When the store failed after it kept the
+    /// bytes, they are the operation's latest attempt and a later
+    /// rebroadcast sends them.
+    #[error("the further attempt could not be recorded, so nothing was sent: {0}")]
+    Store(OutboxStoreError),
+    /// The wallet was removed, or re-created under its id. Nothing was sent.
+    #[error("the wallet was removed before the further attempt was sent")]
+    WalletRemoved,
+    /// The operation was recorded for another wallet. Nothing was sent.
+    #[error("the pending operation belongs to another wallet")]
+    OtherWallet,
+    /// The bytes are stored as the operation's latest attempt and no
+    /// dispatch of them was sent. A later rebroadcast sends them.
+    #[error("the further attempt is recorded and was not sent yet: {0}")]
+    NeverDelivered(dash_sdk::Error),
+}
+
+/// A signed transition as it is broadcast, checked to be one the wallet can
+/// send again from its stored bytes.
+struct Submission {
+    /// The bytes that are stored and broadcast.
+    raw: RawStateTransition,
+    /// The transition they decode to.
+    transition: StateTransition,
+    /// The transaction ID, excluding the separate witness.
+    hash: [u8; 32],
+}
+
+/// Why a signed transition is not one the wallet can record and send.
+enum NotSubmittable {
+    /// The SDK could not build its broadcast request, or refused it.
+    Refused(dash_sdk::Error),
+    /// Its bytes do not decode back to the same bytes.
+    NotReplayable,
+}
+
+impl Submission {
+    /// `signed` as it is broadcast at `version`.
+    fn of(
+        signed: &(impl BroadcastRequestForStateTransition + Sync),
+        version: &PlatformVersion,
+    ) -> Result<Self, NotSubmittable> {
+        let request = signed
+            .broadcast_request_for_state_transition()
+            .map_err(NotSubmittable::Refused)?;
+        let raw = RawStateTransition {
+            transaction: request.state_transition,
+            witness: (!request.witness.is_empty()).then_some(request.witness),
+        };
+        checked_raw_broadcast_request(&raw, version).map_err(NotSubmittable::Refused)?;
+        let transition =
+            decode_submission(&raw, version).map_err(|_| NotSubmittable::NotReplayable)?;
+        if raw.witness.is_none() && !decodes_back(&raw.transaction) {
+            return Err(NotSubmittable::NotReplayable);
+        }
+        let hash = raw.id();
+        Ok(Self {
+            raw,
+            transition,
+            hash,
+        })
+    }
+
+    /// The attempt the transition is recorded as, before any dispatch.
+    fn attempt(&self, version: &PlatformVersion) -> Attempt {
+        Attempt {
+            bytes: self.raw.transaction.clone(),
+            witness: self.raw.witness.clone(),
+            hash: self.hash,
+            protocol_version: version.protocol_version,
+            dispatch: DispatchState::NotYet,
+        }
+    }
 }
 
 /// Told of each operation as it is closed.
@@ -635,38 +737,23 @@ impl Outbox {
         if !wallet.core().is_current_generation().await {
             return Err(SendError::WalletRemoved);
         }
-        let request = signed
-            .broadcast_request_for_state_transition()
-            .map_err(SendError::NeverSent)?;
-        let raw = RawStateTransition {
-            transaction: request.state_transition,
-            witness: (!request.witness.is_empty()).then_some(request.witness),
-        };
-        checked_raw_broadcast_request(&raw, version).map_err(SendError::NeverSent)?;
-        let state_transition =
-            decode_submission(&raw, version).map_err(|_| SendError::NotReplayable)?;
-        if raw.witness.is_none() && !decodes_back(&raw.transaction) {
-            return Err(SendError::NotReplayable);
-        }
-        let hash = raw.id();
+        let submission = Submission::of(signed, version).map_err(|error| match error {
+            NotSubmittable::Refused(error) => SendError::NeverSent(error),
+            NotSubmittable::NotReplayable => SendError::NotReplayable,
+        })?;
+        let attempt = submission.attempt(version);
+        let Submission {
+            raw,
+            transition: state_transition,
+            hash,
+        } = submission;
         let stored = |error| match error {
             OutboxStoreError::NotFound(_) => SendError::WalletRemoved,
             other @ (OutboxStoreError::NotAllowed { .. }
             | OutboxStoreError::Unreadable(_)
             | OutboxStoreError::Storage(_)) => SendError::Store(other),
         };
-        self.store
-            .record_attempt(
-                id,
-                Attempt {
-                    bytes: raw.transaction.clone(),
-                    witness: raw.witness.clone(),
-                    hash,
-                    protocol_version: version.protocol_version,
-                    dispatch: DispatchState::NotYet,
-                },
-            )
-            .map_err(stored)?;
+        self.store.record_attempt(id, attempt).map_err(stored)?;
         self.reached(Stage::BytesStored);
 
         // From the claim on the bytes may be on the network, and the record
@@ -737,6 +824,113 @@ impl Outbox {
                 error,
                 may_have_been_delivered: true,
             }) => Err(SendError::StoreAfterDispatch(error)),
+        }
+    }
+
+    /// Sign-and-send again for an operation that is already dispatched: store
+    /// `signed` as its next attempt and send it.
+    ///
+    /// For an operation whose earlier attempt the network will not take as
+    /// it is (an asset lock transition whose InstantSend proof was refused,
+    /// signed again with a ChainLock proof over the same credit output). The
+    /// record decides whether it takes the attempt
+    /// ([`PendingOperation::record_attempt`]): only a kind that allows
+    /// further attempts, and only bytes that spend the asset lock outpoint
+    /// the operation holds, so the attempts exclude each other.
+    ///
+    /// The exact bytes are stored, and marked as possibly sent, before the
+    /// first dispatch. Unlike [`Self::send_recorded`], nothing here ever
+    /// withdraws the record: an earlier attempt may have reached a node.
+    /// When no dispatch of this attempt was sent it stays the operation's
+    /// latest attempt, and the resume loop sends it.
+    ///
+    /// The attempt is recorded under the lock a resolver of the operation
+    /// holds, so a resolution either closed the operation first, and the
+    /// attempt is refused with nothing sent, or reads the record with the
+    /// attempt in it.
+    ///
+    /// It takes the wallet's generation payment guard itself, as
+    /// [`Self::send_recorded`] does. The caller must not hold it.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no kind takes a further attempt yet; the asset lock kinds will"
+        )
+    )]
+    pub(crate) async fn send_further_attempt(
+        &self,
+        sdk: &dash_sdk::Sdk,
+        wallet: &PlatformWallet,
+        id: OperationId,
+        signed: &(impl BroadcastRequestForStateTransition + Sync),
+        settings: Option<PutSettings>,
+        version: &PlatformVersion,
+    ) -> Result<Sent, FurtherAttemptError> {
+        // In the order a resolver takes them: its lock, then the guard.
+        let resolving = self.resolving_lock(id);
+        let recording = resolving.lock().await;
+        // Held across the generation check and every dispatch it allows.
+        let _generation = wallet.core().generation_payment_guard().await;
+        if !wallet.core().is_current_generation().await {
+            return Err(FurtherAttemptError::WalletRemoved);
+        }
+        let record = self
+            .store
+            .get(id)
+            .map_err(FurtherAttemptError::Store)?
+            .ok_or(FurtherAttemptError::Store(OutboxStoreError::NotFound(id)))?;
+        if record.wallet_id != wallet.wallet_id() {
+            return Err(FurtherAttemptError::OtherWallet);
+        }
+        let submission = Submission::of(signed, version).map_err(|error| match error {
+            NotSubmittable::Refused(error) => FurtherAttemptError::Refused(error),
+            NotSubmittable::NotReplayable => FurtherAttemptError::NotReplayable,
+        })?;
+        self.store
+            .record_attempt(id, submission.attempt(version))
+            .map_err(FurtherAttemptError::Store)?;
+        self.reached(Stage::BytesStored);
+        // From here the bytes may be on the network. The record is already
+        // dispatched, which is what a restart needs; this says the same of
+        // the attempt.
+        self.store
+            .note_delivery(id, DispatchState::MaybeSent)
+            .map_err(FurtherAttemptError::Store)?;
+        self.reached(Stage::DispatchClaimed);
+        drop(recording);
+
+        let delivery = broadcast_stored_checked(
+            sdk,
+            &submission.transition,
+            &submission.raw,
+            settings,
+            || Ok::<(), Infallible>(()),
+            version,
+        )
+        .await
+        .unwrap_or_else(|stop| match stop.error {});
+        match delivery {
+            BroadcastDelivery::Admitted => {
+                self.reached(Stage::Dispatched);
+                self.note_delivery(id, DispatchState::Admitted);
+                Ok(Sent {
+                    id,
+                    hash: submission.hash,
+                    delivery: SentDelivery::Admitted,
+                })
+            }
+            BroadcastDelivery::MaybeDelivered(error) => {
+                self.reached(Stage::Dispatched);
+                Ok(Sent {
+                    id,
+                    hash: submission.hash,
+                    delivery: SentDelivery::MaybeDelivered(error),
+                })
+            }
+            BroadcastDelivery::NeverDelivered(never_sent) => {
+                Err(FurtherAttemptError::NeverDelivered(never_sent))
+            }
         }
     }
 

@@ -11,10 +11,16 @@
 
 use std::fmt;
 
+use dash_sdk::platform::transition::broadcast_request::decode_submission;
 use dpp::address_funds::PlatformAddress;
+use dpp::dashcore::OutPoint;
+use dpp::identity::state_transition::OptionallyAssetLockProved;
+use dpp::state_transition::split_form::RawStateTransition;
 use dpp::util::hash::hash_single;
+use dpp::version::PlatformVersion;
 
 use super::kind::OperationKind;
+use super::policy::MAX_ATTEMPTS;
 use crate::wallet::platform_wallet::WalletId;
 
 /// The id of a pending operation, minted by the store that keeps it.
@@ -61,16 +67,24 @@ pub enum Gate {
     /// A Platform address: its nonce is strict, so one spend from it is in
     /// flight at a time.
     PlatformAddress(PlatformAddress),
+    /// The credit output of an asset lock transaction. Platform consumes it
+    /// for one transition and one only, so of the transitions signed over
+    /// it at most one executes, and the wallet signs for one operation at a
+    /// time.
+    AssetLockOutPoint(OutPoint),
 }
 
 /// The stored tag of [`Gate::PlatformAddress`]. Never reused.
 const GATE_PLATFORM_ADDRESS: u8 = 1;
+/// The stored tag of [`Gate::AssetLockOutPoint`]. Never reused.
+const GATE_ASSET_LOCK_OUT_POINT: u8 = 2;
 
 impl Gate {
     /// The stored tag of the gate's kind.
     pub fn kind_tag(&self) -> u8 {
         match self {
             Gate::PlatformAddress(_) => GATE_PLATFORM_ADDRESS,
+            Gate::AssetLockOutPoint(_) => GATE_ASSET_LOCK_OUT_POINT,
         }
     }
 
@@ -78,6 +92,9 @@ impl Gate {
     pub fn resource(&self) -> Vec<u8> {
         match self {
             Gate::PlatformAddress(address) => address.to_bytes(),
+            // The transaction id as Core stores it, then the output index,
+            // little-endian: the 36 bytes Platform keys the outpoint by.
+            Gate::AssetLockOutPoint(out_point) => <[u8; 36]>::from(*out_point).to_vec(),
         }
     }
 
@@ -88,6 +105,9 @@ impl Gate {
             GATE_PLATFORM_ADDRESS => PlatformAddress::from_bytes_exact(resource)
                 .ok()
                 .map(Gate::PlatformAddress),
+            GATE_ASSET_LOCK_OUT_POINT => <[u8; 36]>::try_from(resource)
+                .ok()
+                .map(|out_point| Gate::AssetLockOutPoint(OutPoint::from(out_point))),
             _ => None,
         }
     }
@@ -138,6 +158,22 @@ pub struct Attempt {
     pub protocol_version: u32,
     /// What is known of its delivery.
     pub dispatch: DispatchState,
+}
+
+impl Attempt {
+    /// The asset lock outpoint the attempt's transition spends, or `None`
+    /// when its bytes do not decode or the transition spends none.
+    fn asset_lock_out_point(&self) -> Option<OutPoint> {
+        let version = PlatformVersion::get(self.protocol_version).ok()?;
+        let raw = RawStateTransition {
+            transaction: self.bytes.clone(),
+            witness: self.witness.clone(),
+        };
+        decode_submission(&raw, version)
+            .ok()?
+            .optional_asset_lock_proof()?
+            .out_point()
+    }
 }
 
 /// What showed that an operation landed.
@@ -439,7 +475,19 @@ impl PendingOperation {
         }
     }
 
-    /// Add a signed transition, before anything is dispatched.
+    /// The asset lock outpoint the operation holds, when it holds exactly
+    /// one.
+    fn asset_lock_out_point(&self) -> Option<OutPoint> {
+        let mut held = self.gates.iter().filter_map(|gate| match gate {
+            Gate::AssetLockOutPoint(out_point) => Some(*out_point),
+            Gate::PlatformAddress(_) => None,
+        });
+        let out_point = held.next()?;
+        held.next().is_none().then_some(out_point)
+    }
+
+    /// Add a signed transition: the first one before anything is dispatched,
+    /// or a further one to an operation that is already dispatched.
     ///
     /// Its hash must be the hash of its bytes
     /// ([`hash_single`]): the network knows the transition by it, and a
@@ -447,8 +495,29 @@ impl PendingOperation {
     /// marked [`DispatchState::NotYet`]: a store drops, when it is opened,
     /// what was never claimed, so an attempt that is already out cannot be
     /// recorded as one that is not.
+    ///
+    /// A dispatched operation takes a further attempt only when its kind
+    /// allows one ([`OperationKind::allows_further_attempts`]). The earlier
+    /// attempts may still execute, so every attempt of such an operation,
+    /// the first included, must spend the one asset lock outpoint the
+    /// operation holds: Platform consumes it for one transition, so of all
+    /// the attempts at most one executes. An attempt that spends anything
+    /// else is refused, as is one whose bytes are already recorded, and one
+    /// past [`MAX_ATTEMPTS`]. A further attempt starts the count of sends
+    /// over: the sends counted so far were of other bytes.
     pub fn record_attempt(&mut self, attempt: Attempt) -> Result<(), NotAllowed> {
-        if self.state != OperationState::Recorded || !self.is_open() {
+        let further_allowed = self.kind.allows_further_attempts();
+        let further = match self.state {
+            OperationState::Recorded => false,
+            OperationState::Dispatched if further_allowed => true,
+            OperationState::Dispatched
+            | OperationState::Landed { .. }
+            | OperationState::FailedPaid { .. }
+            | OperationState::CannotLand { .. }
+            | OperationState::Unattributed { .. }
+            | OperationState::Abandoned => return Err(self.refuse("recording an attempt")),
+        };
+        if !self.is_open() {
             return Err(self.refuse("recording an attempt"));
         }
         if hash_single(&attempt.bytes) != attempt.hash {
@@ -457,7 +526,34 @@ impl PendingOperation {
         if attempt.dispatch != DispatchState::NotYet {
             return Err(self.refuse("recording an attempt that is already dispatched"));
         }
+        if self
+            .attempts
+            .iter()
+            .any(|recorded| recorded.hash == attempt.hash)
+        {
+            return Err(self.refuse("recording an attempt that is already recorded"));
+        }
+        if self.attempts.len() >= MAX_ATTEMPTS {
+            return Err(self.refuse("recording more attempts than an operation may hold"));
+        }
+        if further_allowed {
+            let Some(held) = self.asset_lock_out_point() else {
+                return Err(self.refuse(
+                    "recording an attempt of an operation that holds no single asset lock \
+                     outpoint",
+                ));
+            };
+            if attempt.asset_lock_out_point() != Some(held) {
+                return Err(self.refuse(
+                    "recording an attempt that does not spend the asset lock outpoint the \
+                     operation holds",
+                ));
+            }
+        }
         self.attempts.push(attempt);
+        if further {
+            self.rebroadcasts = 0;
+        }
         Ok(())
     }
 
@@ -496,9 +592,10 @@ impl PendingOperation {
     }
 
     /// Whether the record may be withdrawn: nothing final is known of it,
-    /// no node admitted it, and it was never rebroadcast. Withdrawing a
-    /// dispatched record is the first send's claim that none of its
-    /// dispatches was sent, which says nothing of a rebroadcast's.
+    /// no node admitted it, it was never rebroadcast, and it took no further
+    /// attempt after its dispatch. Withdrawing a dispatched record is the
+    /// first send's claim that none of its dispatches was sent, which says
+    /// nothing of a rebroadcast's, or of another attempt's.
     pub fn check_withdraw(&self) -> Result<(), NotAllowed> {
         if self.state.is_final() {
             return Err(self.refuse("withdrawing"));
@@ -512,6 +609,11 @@ impl PendingOperation {
         }
         if self.rebroadcasts > 0 {
             return Err(self.refuse("withdrawing after a rebroadcast"));
+        }
+        // A further attempt starts the count of sends over, so the count
+        // alone no longer says that nothing else was sent.
+        if self.state == OperationState::Dispatched && self.attempts.len() > 1 {
+            return Err(self.refuse("withdrawing after a further attempt"));
         }
         Ok(())
     }
@@ -562,10 +664,17 @@ impl PendingOperation {
         Ok(())
     }
 
-    /// Count one more send of the same bytes.
+    /// Count one more send of the latest attempt's bytes. A further attempt
+    /// that was recorded and never sent (the process stopped in between) is
+    /// what is sent then, so it is no longer one handed to no node.
     pub fn note_rebroadcast(&mut self, at: u64) -> Result<(), NotAllowed> {
         if self.state != OperationState::Dispatched {
             return Err(self.refuse("noting a rebroadcast"));
+        }
+        if let Some(attempt) = self.attempts.last_mut() {
+            if attempt.dispatch == DispatchState::NotYet {
+                attempt.dispatch = DispatchState::MaybeSent;
+            }
         }
         self.rebroadcasts = self.rebroadcasts.saturating_add(1);
         self.last_attempt_at = Some(at);
@@ -575,7 +684,29 @@ impl PendingOperation {
 
 #[cfg(test)]
 mod tests {
+    use dpp::dashcore::Txid;
+
     use super::*;
+
+    /// The stored form of the gate is what a later build reads and what a
+    /// host compares, so it is fixed: the tag, then the transaction id as
+    /// Core stores it and the output index, little-endian.
+    #[test]
+    fn should_store_an_asset_lock_outpoint_gate_as_tag_2_and_its_36_bytes() {
+        let txid: [u8; 32] = std::array::from_fn(|index| index as u8);
+        let gate = Gate::AssetLockOutPoint(OutPoint::new(Txid::from_byte_array(txid), 0x0102_0304));
+        let mut stored = txid.to_vec();
+        stored.extend_from_slice(&[4, 3, 2, 1]);
+
+        assert_eq!(gate.kind_tag(), 2);
+        assert_eq!(gate.resource(), stored);
+        assert_eq!(Gate::decode(2, &stored), Some(gate));
+        // Not an outpoint, and not another kind's resource.
+        assert_eq!(Gate::decode(2, &stored[..35]), None);
+        assert_eq!(Gate::decode(2, &[stored.as_slice(), &[0]].concat()), None);
+        assert_eq!(Gate::decode(GATE_PLATFORM_ADDRESS, &stored), None);
+        assert_eq!(Gate::decode(3, &stored), None);
+    }
 
     #[test]
     fn should_not_decode_a_state_whose_fields_are_not_the_ones_its_tag_has() {
