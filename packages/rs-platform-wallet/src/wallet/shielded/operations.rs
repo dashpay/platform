@@ -18,7 +18,7 @@ use super::note_selection::{
 };
 use super::store::{
     PendingRedrive, PrivateContactPayment, PrivatePaymentEntry, ShieldedNote, ShieldedStore,
-    SpendContext, SubwalletId,
+    SpendContext, SubwalletId, TipStage,
 };
 use super::token_pool::{self, reserve_token_notes, TokenNoteReservation, TokenPoolConnection};
 use crate::broadcast_outcome::{
@@ -1281,6 +1281,7 @@ pub(in crate::wallet) async fn identity_top_up_from_pool_with_metadata<
         prover,
         expected_plan,
         || async { Ok(()) },
+        None,
     )
     .await?;
     let proven_balance = match proof {
@@ -1545,6 +1546,7 @@ pub async fn token_purchase_from_pool<S: ShieldedStore, P: OrchardProver>(
             &state_transition,
             TOKEN_PURCHASE_OPERATION,
             None,
+            None,
             || Ok(()),
             || {
                 broadcast_shielded_spend_classified(
@@ -1686,6 +1688,7 @@ async fn purchase_token_with_outcome<S: ShieldedStore>(
         &mut reservation,
         &state_transition,
         TOKEN_PURCHASE_OPERATION,
+        None,
         None,
         || Ok(()),
         move || std::future::ready(outcome),
@@ -2229,6 +2232,7 @@ where
             &state_transition,
             operation,
             None,
+            None,
             || Ok(()),
             || {
                 broadcast_shielded_spend_classified(
@@ -2387,6 +2391,7 @@ pub async fn unshield_with_plan<S: ShieldedStore, P: OrchardProver>(
         prover,
         expected_plan,
         || async { Ok(()) },
+        None,
     )
     .await
     .map(drop)
@@ -2457,10 +2462,17 @@ pub async fn transfer_with_plan<S: ShieldedStore, P: OrchardProver>(
         prover,
         expected_plan,
         || async { Ok(()) },
+        None,
     )
     .await
 }
 
+/// A plan that no longer holds is refused at the reservation, before any note is claimed;
+/// `once_claimed` then runs all the same, and its refusal is returned instead, so the plan is the
+/// last check either way.
+///
+/// `tip`, for a transfer that pays a tip, is staged with the transfer's record
+/// ([`ShieldedStore::arm_tip_redrive`]), and decided with it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn transfer_once_claimed<S, P, C, CFut>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -2476,6 +2488,7 @@ pub(crate) async fn transfer_once_claimed<S, P, C, CFut>(
     prover: &P,
     expected_plan: Option<&[u8; 32]>,
     once_claimed: C,
+    tip: Option<&TipStage>,
 ) -> WalletResult<()>
 where
     S: ShieldedStore,
@@ -2497,6 +2510,7 @@ where
         prover,
         expected_plan,
         once_claimed,
+        tip,
     )
     .await
     .map(drop)
@@ -2567,6 +2581,7 @@ pub async fn withdraw_with_plan<S: ShieldedStore, P: OrchardProver>(
         prover,
         expected_plan,
         || async { Ok(()) },
+        None,
     )
     .await
     .map(drop)
@@ -2857,6 +2872,7 @@ async fn broadcast_identity_create_with_redrive<S: ShieldedStore>(
         reservation,
         st,
         IDENTITY_CREATE_OPERATION,
+        None,
         Some(SpendContext::capture(
             sdk,
             ShieldedFeeKind::IdentityCreate {

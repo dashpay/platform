@@ -2064,9 +2064,10 @@ fn read_cstring_exact(env: &mut JNIEnv, s: &JString, field: &str) -> Option<std:
 
 /// The review as one BLOB, its fields in the struct's order:
 /// `u8[32] recipientIdentityId, u8[43] recipientAddress, u8 change
-/// (0 new, 1 unchanged, 2 changed), u8[32] previousIdentityId,
+/// (0 new, 1 unchanged, 2 changed, 3 maybe paid), u8[32] previousIdentityId,
 /// u8[43] previousAddress, u8 unresolved (0 or 1)`. The previous recipient
-/// crosses as the C struct holds it: zero unless the recipient changed.
+/// crosses as the C struct holds it: zero unless the recipient changed or an
+/// earlier tip may have paid it.
 fn tip_review_blob(review: &ShieldedTipReviewFFI) -> Vec<u8> {
     let mut blob = Vec::with_capacity(TIP_REVIEW_BLOB_LEN);
     blob.extend_from_slice(&review.recipient_identity_id);
@@ -2077,6 +2078,7 @@ fn tip_review_blob(review: &ShieldedTipReviewFFI) -> Vec<u8> {
         ShieldedTipRecipientChangeFFI::New => 0,
         ShieldedTipRecipientChangeFFI::Unchanged => 1,
         ShieldedTipRecipientChangeFFI::Changed => 2,
+        ShieldedTipRecipientChangeFFI::MaybePaid => 3,
     });
     blob.extend_from_slice(&review.previous_identity_id);
     blob.extend_from_slice(&review.previous_address);
@@ -2185,6 +2187,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 /// no funds. Returns the review as the BLOB [`tip_review_blob`] documents.
 /// Throws on failure and returns null.
 ///
+/// The payer is named as `sendShieldedTip` names it, and must be the one the
+/// send will name: a non-null `sourceIdentityId` (32 bytes) is that wallet
+/// identity and `sourceAccount` is ignored; a null one is account
+/// `sourceAccount`.
+///
 /// `contactIdentityId` is the saved contact's identity id (32 bytes) when the
 /// tip starts from a contact: a name that now resolves to another identity is
 /// refused with the recipient-mismatch code (86). JVM null when the user
@@ -2195,13 +2202,31 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_reviewS
     _class: JClass,
     manager_handle: jlong,
     wallet_id: JByteArray,
+    source_identity_id: JByteArray,
+    source_account: jint,
     username: JString,
     contact_identity_id: JByteArray,
 ) -> jbyteArray {
     guard(&mut env, ptr::null_mut(), |env| {
+        if source_account < 0 {
+            throw_sdk_exception(env, 1, "sourceAccount must not be negative");
+            return ptr::null_mut();
+        }
         let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
             return ptr::null_mut();
         };
+        // JVM null: the payer is `sourceAccount`.
+        let source_identity = if source_identity_id.is_null() {
+            None
+        } else {
+            let Some(id) = read_id32(env, &source_identity_id, "sourceIdentityId") else {
+                return ptr::null_mut();
+            };
+            Some(id)
+        };
+        let source_identity_ptr = source_identity
+            .as_ref()
+            .map_or(ptr::null(), |id| id.as_ptr());
         let Some(name) = read_cstring_exact(env, &username, "username") else {
             return ptr::null_mut();
         };
@@ -2222,6 +2247,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_reviewS
             platform_wallet_manager_review_shielded_tip(
                 manager_handle as Handle,
                 wid.as_ptr(),
+                source_identity_ptr,
+                source_account as u32,
                 name.as_ptr(),
                 contact_identity_ptr,
                 &mut review,
@@ -2418,6 +2445,11 @@ mod tests {
             ..ShieldedTipReviewFFI::default()
         });
         assert_eq!(unchanged[75], 1);
+        let maybe_paid = tip_review_blob(&ShieldedTipReviewFFI {
+            change: ShieldedTipRecipientChangeFFI::MaybePaid,
+            ..ShieldedTipReviewFFI::default()
+        });
+        assert_eq!(maybe_paid[75], 3);
     }
 
     /// The layout `decodeShieldedIdentityBalance` reads on the Kotlin side.

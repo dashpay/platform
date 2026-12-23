@@ -1195,11 +1195,14 @@ class FfiSmokeTest {
         assertEquals(1000 + 2, refusal.code)
         assertTrue(refusal.message?.contains(emoji) == true)
 
-        assertEquals(1, code { FundingNative.reviewShieldedTip(1L, shortId, "alice", null) })
-        assertEquals(1, code { FundingNative.reviewShieldedTip(1L, id, "ali\u0000ce", null) })
+        assertEquals(1, code { FundingNative.reviewShieldedTip(1L, shortId, null, 0, "alice", null) })
+        assertEquals(1, code { FundingNative.reviewShieldedTip(1L, id, null, 0, "ali\u0000ce", null) })
+        // A payer of the wrong size or a negative account is refused at the boundary.
+        assertEquals(1, code { FundingNative.reviewShieldedTip(1L, id, shortId, 0, "alice", null) })
+        assertEquals(1, code { FundingNative.reviewShieldedTip(1L, id, null, -1, "alice", null) })
         assertEquals(1, code { FundingNative.shieldedIdentityBalance(1L, id, shortId) })
         // A contact identity of the wrong size is refused at the boundary too.
-        assertEquals(1, code { FundingNative.reviewShieldedTip(1L, id, "alice", shortId) })
+        assertEquals(1, code { FundingNative.reviewShieldedTip(1L, id, null, 0, "alice", shortId) })
         assertEquals(1, code {
             FundingNative.sendShieldedTip(1L, id, 1L, null, 0, "alice", id, address, shortId, 1L, null)
         })
@@ -1225,7 +1228,7 @@ class FfiSmokeTest {
         // Valid arguments on an unknown manager reach Rust, which refuses
         // them before any lookup, proof or resolver call. The send is given
         // a null resolver, which Rust refuses first.
-        assertTrue(code { FundingNative.reviewShieldedTip(unknownManager, id, "alice", id) } >= 1000)
+        assertTrue(code { FundingNative.reviewShieldedTip(unknownManager, id, id, 0, "alice", id) } >= 1000)
         assertTrue(code { FundingNative.shieldedIdentityBalance(unknownManager, id, id) } >= 1000)
         assertTrue(code {
             FundingNative.sendShieldedTip(

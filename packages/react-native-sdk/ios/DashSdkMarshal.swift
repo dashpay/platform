@@ -220,6 +220,8 @@ enum DashSdkMarshal {
             change = ["kind": "unchanged"]
         case .changed(let previous):
             change = ["kind": "changed", "previous": tipRecipient(previous)]
+        case .maybePaid(let recipient):
+            change = ["kind": "maybePaid", "recipient": tipRecipient(recipient)]
         }
         return [
             "recipient": tipRecipient(review.recipient),

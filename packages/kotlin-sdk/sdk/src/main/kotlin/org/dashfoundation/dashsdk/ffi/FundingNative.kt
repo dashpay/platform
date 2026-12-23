@@ -306,10 +306,15 @@ internal object FundingNative {
      *
      * Returns the C `ShieldedTipReviewFFI` as one BLOB in its field order:
      * `u8[32] recipientIdentityId, u8[43] recipientAddress, u8 change
-     * (0 new, 1 unchanged, 2 changed), u8[32] previousIdentityId,
-     * u8[43] previousAddress` (both zero unless changed), `u8 unresolved`
-     * (0 or 1). Decoded by
+     * (0 new, 1 unchanged, 2 changed, 3 maybe paid), u8[32] previousIdentityId,
+     * u8[43] previousAddress` (both zero unless changed or maybe paid),
+     * `u8 unresolved` (0 or 1). Decoded by
      * [org.dashfoundation.dashsdk.wallet.decodeShieldedTipReview].
+     *
+     * The payer is named as for [sendShieldedTip], and must be the one the
+     * send will name: a non-null [sourceIdentityId] (32 bytes) is that wallet
+     * identity and [sourceAccount] is ignored; a null one is account
+     * [sourceAccount].
      *
      * A non-null [contactIdentityId] (32 bytes) is the identity the caller
      * expects the name to belong to; Rust refuses another one with code 1086
@@ -319,6 +324,8 @@ internal object FundingNative {
     external fun reviewShieldedTip(
         managerHandle: Long,
         walletId: ByteArray,
+        sourceIdentityId: ByteArray?,
+        sourceAccount: Int,
         username: String,
         contactIdentityId: ByteArray?,
     ): ByteArray
