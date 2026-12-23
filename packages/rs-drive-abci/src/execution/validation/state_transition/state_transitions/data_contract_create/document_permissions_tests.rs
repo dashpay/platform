@@ -577,8 +577,11 @@ fn stored_version_and_types(owner: &Owner, id: Identifier) -> (u32, Vec<String>)
 /// permissions.
 #[tokio::test]
 async fn should_update_every_worked_example() {
-    for ((name, example), update) in worked_examples().into_iter().zip(EXAMPLE_UPDATES) {
-        assert_eq!(update.example, name);
+    for (name, example) in worked_examples() {
+        let update = EXAMPLE_UPDATES
+            .iter()
+            .find(|update| update.example == name)
+            .unwrap_or_else(|| panic!("{name}: every worked example needs its updates"));
 
         // Every type with permissions is expected either to refuse or to take the property
         let mut expected: Vec<&str> = [update.refusing, update.covering].concat();

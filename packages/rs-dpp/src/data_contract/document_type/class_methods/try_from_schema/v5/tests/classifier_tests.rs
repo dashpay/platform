@@ -389,15 +389,17 @@ fn should_time_the_classification_at_the_step_bound() {
     takes_steps(&contract, STEP_BOUND);
 
     let mut unnamed = contract.clone();
-    for schema in unnamed["documentSchemas"]
+    let removed = unnamed["documentSchemas"]
         .as_object_mut()
         .expect("the document schemas")
         .values_mut()
-    {
-        if let Some(rules) = schema["permissions"].as_object_mut() {
-            rules.remove("holdersRemove");
-        }
-    }
+        .filter_map(|schema| {
+            schema["permissions"]
+                .as_object_mut()?
+                .remove("holdersRemove")
+        })
+        .count();
+    assert_eq!(removed, 5, "one rule names each of the five large roles");
 
     let median_build = |contract: &Value| {
         let registered = accepted(contract);
@@ -418,8 +420,9 @@ fn should_time_the_classification_at_the_step_bound() {
     println!("registration: median {classified:?}");
     let unclassified = median_build(&unnamed);
     println!("registration without classifying the large roles: median {unclassified:?}");
+    // Signed, so a baseline no faster than the contract shows as such
     println!(
-        "classification: {:?}",
-        classified.saturating_sub(unclassified)
+        "classification: {:+.3} ms",
+        (classified.as_secs_f64() - unclassified.as_secs_f64()) * 1e3
     );
 }

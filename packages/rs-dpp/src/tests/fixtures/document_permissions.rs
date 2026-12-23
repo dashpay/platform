@@ -613,14 +613,20 @@ pub fn worked_examples() -> [(&'static str, Value); 8] {
 pub fn role_classification_at_step_bound() -> Value {
     const ROLES: usize = 5;
     const LEAVES: usize = 256;
+    // How many of the leaves, counted across the roles, read one more changing property than
+    // the 3 every leaf reads, and how many read a fixed one. Both are chosen so classification
+    // takes exactly `max_role_classification_steps`, and must be retuned if what a read costs
+    // changes.
+    const LEAVES_READING_ONE_MORE_CHANGING: usize = 1137;
+    const LEAVES_READING_ONE_FIXED: usize = 118;
     let large_roles: Vec<Vec<LeafReads>> = (0..ROLES)
         .map(|role| {
             (0..LEAVES)
                 .map(|leaf| {
                     let nth = role * LEAVES + leaf;
                     LeafReads {
-                        changing: 3 + usize::from(nth < 1137),
-                        fixed: usize::from(nth < 118),
+                        changing: 3 + usize::from(nth < LEAVES_READING_ONE_MORE_CHANGING),
+                        fixed: usize::from(nth < LEAVES_READING_ONE_FIXED),
                     }
                 })
                 .collect()
