@@ -45,7 +45,8 @@ pub enum ShieldedTipRecipientChangeFFI {
     /// The same identity and address as last confirmed.
     Unchanged = 1,
     /// The name now resolves to another identity, or its profile publishes
-    /// another address; `previous_*` hold the recipient last confirmed.
+    /// another address; `previous_*` hold the recipient last confirmed, or the
+    /// one an earlier tip may have paid when that is not known.
     Changed = 2,
     /// An earlier tip to the name from this payer may have been paid to the
     /// recipient the name pays now, and the wallet can no longer tell whether
