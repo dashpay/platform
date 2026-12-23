@@ -123,7 +123,7 @@ async fn should_not_date_notes_a_restart_scan_reads_again_as_new() {
         let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
         coordinator.sync(true, &CancellationToken::new()).await;
     }
-    let (sdk, _) = chunked_pool_at(&[vec![restored, seen]], 110).await;
+    let (sdk, _) = chunked_pool_at(&[vec![restored.clone(), seen.clone()]], 110).await;
     let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
     coordinator
         .restore_for_wallet(WALLET, &host.start_state())
@@ -147,6 +147,30 @@ async fn should_not_date_notes_a_restart_scan_reads_again_as_new() {
         );
     }
     assert_eq!(row_of(&after, RESTORED_VALUE).created_at_ms, 0);
+
+    // A payment that arrives before the pass that reads the held notes again is new
+    // and is still dated by its sighting; the held rows keep theirs.
+    drop(coordinator);
+    let arrived = owned_note(&keys, SECOND_NEW_VALUE);
+    let (sdk, _) = chunked_pool_at(&[vec![restored, seen, arrived]], 120).await;
+    let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
+    coordinator
+        .restore_for_wallet(WALLET, &host.start_state())
+        .await
+        .expect("restore");
+    coordinator.restart_scan().await.expect("restart");
+    let started = ShieldedActivityEntry::now_ms();
+    coordinator.sync(true, &CancellationToken::new()).await;
+    let last = activity(&coordinator).await;
+    assert_eq!(last.len(), 3, "{last:?}");
+    assert!(row_of(&last, SECOND_NEW_VALUE).created_at_ms >= started);
+    assert_eq!(row_of(&last, SECOND_NEW_VALUE).block_height, Some(120));
+    for value in [RESTORED_VALUE, FIRST_NEW_VALUE] {
+        assert_eq!(
+            row_of(&last, value).created_at_ms,
+            row_of(&before, value).created_at_ms
+        );
+    }
 }
 
 #[tokio::test]
