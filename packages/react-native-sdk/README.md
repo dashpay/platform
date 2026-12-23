@@ -85,11 +85,14 @@ const subscription = addListener((event) => {
 });
 
 const amount = await parseShieldedTipAmount(manager, '0.5');
-const review = await reviewShieldedTip(manager, walletId, 'alice');
-// Show review.recipient and review.change to the user, then:
+const source = { kind: 'account', account: 0 } as const;
+// Review from the payer that will send: each payer has its own history.
+const review = await reviewShieldedTip(manager, walletId, source, 'alice');
+// Show review.recipient and review.change to the user (`maybePaid`: an
+// earlier tip from this payer may have gone; send only if the user confirms), then:
 try {
   await sendShieldedTip(manager, {
-    walletId, source: { kind: 'account', account: 0 }, username: 'alice',
+    walletId, source, username: 'alice',
     expectedRecipient: review.recipient, amount,
   });
 } catch (error) {

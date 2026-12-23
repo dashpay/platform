@@ -221,11 +221,12 @@ export function ShieldedScreen() {
 
       <Action
         call="reviewShieldedTip"
-        note="Uses managerId and walletId. Moves no funds. Fills sendShieldedTip's expectedRecipient with the recipient returned."
+        note="Uses managerId and walletId, and sendShieldedTip's source (the payer whose history is read). Moves no funds. Fills sendShieldedTip's expectedRecipient with the recipient returned."
         run={() =>
           reviewShieldedTip(
             managerId,
             walletId,
+            tipSource,
             reviewUsername,
             optionalText(reviewContactIdentityId),
           )

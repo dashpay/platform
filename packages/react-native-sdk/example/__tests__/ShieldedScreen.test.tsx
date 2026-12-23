@@ -145,6 +145,7 @@ test('a tip: the parsed amount and the reviewed recipient fill the send form, wh
   await press('parseShieldedTipAmount-button');
   expect(inputValue('sendShieldedTip-amount-input')).toBe('50000000000');
 
+  await type('sendShieldedTip-sourceAccount-input', '0');
   await type('reviewShieldedTip-username-input', 'alice');
   await press('reviewShieldedTip-button');
   expect(
@@ -152,12 +153,11 @@ test('a tip: the parsed amount and the reviewed recipient fill the send form, wh
   ).toStrictEqual(RECIPIENT);
 
   await type('sendShieldedTip-username-input', 'alice');
-  await type('sendShieldedTip-sourceAccount-input', '0');
   await press('sendShieldedTip-button');
 
   expect(nativeCalls()).toStrictEqual({
     parseShieldedTipAmount: [['m', '0.5']],
-    reviewShieldedTip: [['m', 'w', 'alice', null]],
+    reviewShieldedTip: [['m', 'w', { kind: 'account', account: 0 }, 'alice', null]],
     sendShieldedTip: [
       [
         'm',
@@ -185,11 +185,11 @@ test('a tip from an identity, with every optional field and edited values, reach
     unresolved: true,
   });
 
+  await press('sendShieldedTip-sourceKind-identity');
   await type('reviewShieldedTip-username-input', 'Alice.dash');
   await type('reviewShieldedTip-contactIdentityId-input', 'c');
   await press('reviewShieldedTip-button');
 
-  await press('sendShieldedTip-sourceKind-identity');
   await type('sendShieldedTip-sourceAccount-input', '5');
   await type('sendShieldedTip-username-input', '');
   await type('sendShieldedTip-expectedRecipient-input', 'not json');
@@ -204,7 +204,7 @@ test('a tip from an identity, with every optional field and edited values, reach
   await press('sendShieldedTip-button');
 
   expect(nativeCalls()).toStrictEqual({
-    reviewShieldedTip: [['m', 'w', 'Alice.dash', 'c']],
+    reviewShieldedTip: [['m', 'w', { kind: 'identity', identityId: 'i' }, 'Alice.dash', 'c']],
     sendShieldedTip: [
       [
         'm',

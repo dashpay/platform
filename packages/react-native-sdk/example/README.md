@@ -145,7 +145,8 @@ module refuses the call (`args.expectedRecipient is required`). A list of number
 `["a"]` reaches the module, and otherwise numbers separated by commas: `0, 1`
 is `[0, 1]`. `sendShieldedTip`'s `source` is `{ kind: 'account', account }`
 from its account field, or `{ kind: 'identity', identityId }` with the
-session's `identityId`.
+session's `identityId`; `reviewShieldedTip` passes the same `source`, so pick
+the payer before the review.
 
 **Mnemonics.** Use disposable test mnemonics only, never one that holds real
 funds: this is a development app, and the phrase crosses the JavaScript
