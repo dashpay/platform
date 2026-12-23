@@ -81,7 +81,7 @@ import org.dashfoundation.example.ui.components.AccessiblePicker
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
-import org.dashfoundation.example.ui.wallet.shieldedOperationMayHaveGoneThrough
+import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.formatCredits
 import org.dashfoundation.example.util.hexToBytes
@@ -726,7 +726,7 @@ sealed class PrivateEntryCreateOutcome {
 
         /** A failed create's outcome: one that may have gone through is never shown as failed. */
         fun of(error: Throwable): PrivateEntryCreateOutcome = when {
-            shieldedOperationMayHaveGoneThrough(error) -> Unconfirmed(UNCONFIRMED_MESSAGE)
+            paymentMayHaveGoneThrough(error) -> Unconfirmed(UNCONFIRMED_MESSAGE)
             error is DashSdkError.PlatformWallet.ProtocolVersionNotActive -> NotActive
             else -> Failed(error.message ?: error.toString())
         }

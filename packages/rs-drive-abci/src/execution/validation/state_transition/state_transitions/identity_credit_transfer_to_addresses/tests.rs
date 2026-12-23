@@ -33,12 +33,13 @@ mod tests {
     // Test Infrastructure
     // ==========================================
 
-    /// Helper function to create a platform address from a seed
+    /// A recipient address from a seed. A recipient is never spent, and from protocol version
+    /// 16 a transition may not credit a P2PKH or a P2SH address, so it is a P2PQKH address.
     fn create_platform_address(seed: u8) -> PlatformAddress {
-        let mut hash = [0u8; 20];
+        let mut hash = [0u8; 32];
         hash[0] = seed;
-        hash[19] = seed;
-        PlatformAddress::P2pkh(hash)
+        hash[31] = seed;
+        PlatformAddress::P2pqkh(hash)
     }
 
     /// Helper function to create a test identity with a transfer key
@@ -1792,9 +1793,13 @@ mod tests {
             );
         }
 
-        #[tokio::test]
-        async fn test_transfer_to_p2sh_address() {
-            let platform_version = PlatformVersion::latest();
+        /// Transfers to the P2SH address `script_hash` at `protocol_version`, in a block, and
+        /// returns the address and the result.
+        async fn transfer_to_p2sh_address(
+            protocol_version: u32,
+        ) -> (PlatformAddress, Vec<StateTransitionExecutionResult>) {
+            let platform_version =
+                PlatformVersion::get(protocol_version).expect("expected a known protocol version");
             let platform_config = PlatformConfig {
                 testing_configs: PlatformTestConfig {
                     disable_instant_lock_signature_verification: true,
@@ -1803,9 +1808,9 @@ mod tests {
                 ..Default::default()
             };
 
-            let mut platform = TestPlatformBuilder::new()
+            let platform = TestPlatformBuilder::new()
                 .with_config(platform_config)
-                .with_latest_protocol_version()
+                .with_initial_protocol_version(protocol_version)
                 .build_with_mock_rpc()
                 .set_genesis_state();
 
@@ -1819,8 +1824,17 @@ mod tests {
                 platform_version,
             );
 
-            // Add identity to drive
-            add_identity_to_drive(&mut platform, &identity);
+            platform
+                .drive
+                .add_new_identity(
+                    identity.clone(),
+                    false,
+                    &BlockInfo::default(),
+                    true,
+                    None,
+                    platform_version,
+                )
+                .expect("should add identity");
 
             // Create a P2SH address
             let mut script_hash = [0u8; 20];
@@ -1831,8 +1845,18 @@ mod tests {
             let mut recipient_addresses = BTreeMap::new();
             recipient_addresses.insert(p2sh_address, dash_to_credits!(0.1));
 
-            let transition =
-                create_signed_transition(&identity, &signer, recipient_addresses, 1).await;
+            let transition = IdentityCreditTransferToAddressesTransition::try_from_identity(
+                &identity,
+                recipient_addresses,
+                0,
+                &signer,
+                None,
+                1,
+                platform_version,
+                None,
+            )
+            .await
+            .expect("should create signed transition");
 
             let result = transition.serialize_to_bytes().expect("should serialize");
 
@@ -1852,8 +1876,28 @@ mod tests {
                 )
                 .expect("expected to process state transition");
 
+            (p2sh_address, processing_result.into_execution_results())
+        }
+
+        #[tokio::test]
+        async fn should_refuse_a_transfer_to_a_p2sh_address_unpaid() {
+            let (p2sh_address, results) =
+                transfer_to_p2sh_address(PlatformVersion::latest().protocol_version).await;
+
             assert_matches!(
-                processing_result.execution_results().as_slice(),
+                results.as_slice(),
+                [StateTransitionExecutionResult::UnpaidConsensusError(
+                    ConsensusError::BasicError(BasicError::DeprecatedPlatformAddressTypeError(e))
+                )] if e.address() == &p2sh_address
+            );
+        }
+
+        #[tokio::test]
+        async fn should_transfer_to_a_p2sh_address_protocol_version_15() {
+            let (_, results) = transfer_to_p2sh_address(15).await;
+
+            assert_matches!(
+                results.as_slice(),
                 [StateTransitionExecutionResult::SuccessfulExecution { .. }]
             );
         }
@@ -4673,10 +4717,14 @@ mod tests {
     mod remaining_edge_cases {
         use super::*;
 
-        /// Test transfer to mixed P2PKH and P2SH addresses in a single transition
-        #[tokio::test]
-        async fn test_mixed_p2pkh_and_p2sh_addresses_in_single_transition() {
-            let platform_version = PlatformVersion::latest();
+        /// Transfers to four addresses of two types in a single transition at
+        /// `protocol_version`, and checks that each receives its amount.
+        async fn transfer_to_mixed_address_types(
+            protocol_version: u32,
+            addresses: [PlatformAddress; 4],
+        ) {
+            let platform_version =
+                PlatformVersion::get(protocol_version).expect("expected a known protocol version");
             let platform_config = PlatformConfig {
                 testing_configs: PlatformTestConfig {
                     disable_instant_lock_signature_verification: true,
@@ -4685,9 +4733,9 @@ mod tests {
                 ..Default::default()
             };
 
-            let mut platform = TestPlatformBuilder::new()
+            let platform = TestPlatformBuilder::new()
                 .with_config(platform_config)
-                .with_latest_protocol_version()
+                .with_initial_protocol_version(protocol_version)
                 .build_with_mock_rpc()
                 .set_genesis_state();
 
@@ -4700,22 +4748,39 @@ mod tests {
                 platform_version,
             );
 
-            add_identity_to_drive(&mut platform, &identity);
+            platform
+                .drive
+                .add_new_identity(
+                    identity.clone(),
+                    false,
+                    &BlockInfo::default(),
+                    true,
+                    None,
+                    platform_version,
+                )
+                .expect("should add identity");
 
-            // Create a mix of P2PKH and P2SH addresses
-            let p2pkh_address1 = PlatformAddress::P2pkh([1u8; 20]);
-            let p2pkh_address2 = PlatformAddress::P2pkh([2u8; 20]);
-            let p2sh_address1 = PlatformAddress::P2sh([3u8; 20]);
-            let p2sh_address2 = PlatformAddress::P2sh([4u8; 20]);
+            let amounts = [
+                dash_to_credits!(0.1),
+                dash_to_credits!(0.15),
+                dash_to_credits!(0.2),
+                dash_to_credits!(0.12),
+            ];
+            let recipient_addresses: BTreeMap<PlatformAddress, u64> =
+                addresses.into_iter().zip(amounts).collect();
 
-            let mut recipient_addresses = BTreeMap::new();
-            recipient_addresses.insert(p2pkh_address1, dash_to_credits!(0.1));
-            recipient_addresses.insert(p2pkh_address2, dash_to_credits!(0.15));
-            recipient_addresses.insert(p2sh_address1, dash_to_credits!(0.2));
-            recipient_addresses.insert(p2sh_address2, dash_to_credits!(0.12));
-
-            let transition =
-                create_signed_transition(&identity, &signer, recipient_addresses, 1).await;
+            let transition = IdentityCreditTransferToAddressesTransition::try_from_identity(
+                &identity,
+                recipient_addresses,
+                0,
+                &signer,
+                None,
+                1,
+                platform_version,
+                None,
+            )
+            .await
+            .expect("should create signed transition");
             let result = transition.serialize_to_bytes().expect("should serialize");
 
             let platform_state = platform.state.load();
@@ -4747,33 +4812,46 @@ mod tests {
                 .expect("should commit");
 
             // Verify all addresses received their amounts
-            let (_, balance1) = platform
-                .drive
-                .fetch_balance_and_nonce(&p2pkh_address1, None, platform_version)
-                .expect("should fetch")
-                .expect("p2pkh_address1 should exist");
-            assert_eq!(balance1, dash_to_credits!(0.1));
+            for (address, amount) in addresses.into_iter().zip(amounts) {
+                let (_, balance) = platform
+                    .drive
+                    .fetch_balance_and_nonce(&address, None, platform_version)
+                    .expect("should fetch")
+                    .unwrap_or_else(|| panic!("{address} should exist"));
+                assert_eq!(balance, amount, "{address}");
+            }
+        }
 
-            let (_, balance2) = platform
-                .drive
-                .fetch_balance_and_nonce(&p2pkh_address2, None, platform_version)
-                .expect("should fetch")
-                .expect("p2pkh_address2 should exist");
-            assert_eq!(balance2, dash_to_credits!(0.15));
+        /// Test transfer to mixed P2PQKH and P2PQSH addresses in a single transition
+        #[tokio::test]
+        async fn should_transfer_to_mixed_p2pqkh_and_p2pqsh_addresses_in_single_transition() {
+            transfer_to_mixed_address_types(
+                PlatformVersion::latest().protocol_version,
+                [
+                    PlatformAddress::P2pqkh([1u8; 32]),
+                    PlatformAddress::P2pqkh([2u8; 32]),
+                    PlatformAddress::P2pqsh([3u8; 32]),
+                    PlatformAddress::P2pqsh([4u8; 32]),
+                ],
+            )
+            .await;
+        }
 
-            let (_, balance3) = platform
-                .drive
-                .fetch_balance_and_nonce(&p2sh_address1, None, platform_version)
-                .expect("should fetch")
-                .expect("p2sh_address1 should exist");
-            assert_eq!(balance3, dash_to_credits!(0.2));
-
-            let (_, balance4) = platform
-                .drive
-                .fetch_balance_and_nonce(&p2sh_address2, None, platform_version)
-                .expect("should fetch")
-                .expect("p2sh_address2 should exist");
-            assert_eq!(balance4, dash_to_credits!(0.12));
+        /// Test transfer to mixed P2PKH and P2SH addresses in a single transition, which
+        /// protocol version 15 still credits
+        #[tokio::test]
+        async fn should_transfer_to_mixed_p2pkh_and_p2sh_addresses_in_single_transition_protocol_version_15(
+        ) {
+            transfer_to_mixed_address_types(
+                15,
+                [
+                    PlatformAddress::P2pkh([1u8; 20]),
+                    PlatformAddress::P2pkh([2u8; 20]),
+                    PlatformAddress::P2sh([3u8; 20]),
+                    PlatformAddress::P2sh([4u8; 20]),
+                ],
+            )
+            .await;
         }
 
         /// Test raw transition with signature_public_key_id pointing to non-existent key
@@ -5113,10 +5191,10 @@ mod tests {
             // Create 128 outputs
             let mut recipient_addresses = BTreeMap::new();
             for i in 0u8..128 {
-                let mut hash = [0u8; 20];
+                let mut hash = [0u8; 32];
                 hash[0] = i;
                 hash[1] = (i as u16 >> 8) as u8;
-                recipient_addresses.insert(PlatformAddress::P2pkh(hash), min_output);
+                recipient_addresses.insert(PlatformAddress::P2pqkh(hash), min_output);
             }
 
             let total_outputs: u64 = recipient_addresses.values().sum();

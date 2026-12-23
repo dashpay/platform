@@ -66,8 +66,11 @@ impl IdentityUpdateStateTransitionIdentityAndSignaturesValidationV0 for Identity
                 key.data().as_slice(),
                 key.signature().as_slice(),
             );
+            // In place: the proof of possession of an added key. It costs what a signature
+            // check of the key type costs for every key type that exists before protocol
+            // version 16, so nothing changes there.
             execution_context.add_operation(ValidationOperation::SignatureVerification(
-                SignatureVerificationOperation::new(key.key_type()),
+                SignatureVerificationOperation::for_proof_of_possession(key.key_type()),
             ));
             if !validation_result.is_valid() {
                 let bump_action = StateTransitionAction::BumpIdentityNonceAction(

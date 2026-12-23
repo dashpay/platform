@@ -1,12 +1,14 @@
 import * as wasm from './wasm.js';
 import { ensureInitialized as initWasm } from './wasm.js';
 import { AddressesFacade } from './addresses/facade.js';
+import { BatchFacade } from './batch/facade.js';
 import { DocumentsFacade } from './documents/facade.js';
 import { IdentitiesFacade } from './identities/facade.js';
 import { ContractsFacade } from './contracts/facade.js';
 import { TokensFacade } from './tokens/facade.js';
 import { DpnsFacade } from './dpns/facade.js';
 import { EpochFacade } from './epoch/facade.js';
+import { EventsFacade } from './events/facade.js';
 import { ProtocolFacade } from './protocol/facade.js';
 import { StateTransitionsFacade } from './state-transitions/facade.js';
 import { SystemFacade } from './system/facade.js';
@@ -87,12 +89,14 @@ export class EvoSDK {
   private options: Required<Pick<EvoSDKOptions, 'network' | 'trusted' | 'verified'>> & ConnectionOptions & VerifiedOptions & { addresses?: string[]; devnetName?: string; quorumUrl?: string };
 
   public addresses!: AddressesFacade;
+  public batch!: BatchFacade;
   public documents!: DocumentsFacade;
   public identities!: IdentitiesFacade;
   public contracts!: ContractsFacade;
   public tokens!: TokensFacade;
   public dpns!: DpnsFacade;
   public epoch!: EpochFacade;
+  public events!: EventsFacade;
   public protocol!: ProtocolFacade;
   public stateTransitions!: StateTransitionsFacade;
   public system!: SystemFacade;
@@ -165,12 +169,14 @@ export class EvoSDK {
     };
 
     this.addresses = new AddressesFacade(this);
+    this.batch = new BatchFacade(this);
     this.documents = new DocumentsFacade(this);
     this.identities = new IdentitiesFacade(this);
     this.contracts = new ContractsFacade(this);
     this.tokens = new TokensFacade(this);
     this.dpns = new DpnsFacade(this);
     this.epoch = new EpochFacade(this);
+    this.events = new EventsFacade(this);
     this.protocol = new ProtocolFacade(this);
     this.stateTransitions = new StateTransitionsFacade(this);
     this.system = new SystemFacade(this);
@@ -444,12 +450,16 @@ export class EvoSDK {
 }
 
 export { AddressesFacade } from './addresses/facade.js';
+export { BatchBuilder } from './batch/builder.js';
+export { BatchFacade } from './batch/facade.js';
 export { DocumentsFacade } from './documents/facade.js';
 export { IdentitiesFacade } from './identities/facade.js';
 export { ContractsFacade } from './contracts/facade.js';
 export { TokensFacade } from './tokens/facade.js';
 export { DpnsFacade } from './dpns/facade.js';
 export { EpochFacade } from './epoch/facade.js';
+export { EventsFacade } from './events/facade.js';
+export { EventSubscription } from './events/subscription.js';
 export { ProtocolFacade } from './protocol/facade.js';
 export { StateTransitionsFacade } from './state-transitions/facade.js';
 export { SystemFacade } from './system/facade.js';

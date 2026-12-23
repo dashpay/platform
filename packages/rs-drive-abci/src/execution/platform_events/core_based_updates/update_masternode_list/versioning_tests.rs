@@ -4,6 +4,8 @@ use crate::test::helpers::setup::TestPlatformBuilder;
 use dpp::block::block_info::BlockInfo;
 use dpp::dashcore_rpc::json::{MasternodeAddresses, MasternodeListDiff};
 use dpp::version::PlatformVersion;
+use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
+use platform_version::version::{PLATFORM_TEST_VERSIONS, PLATFORM_VERSIONS};
 use serde_json::json;
 
 /// An RPC response with legacy identity fields so the port version gate is
@@ -245,5 +247,34 @@ fn should_pair_update_masternode_list_2_with_an_update_core_info_that_records_co
                 "protocol version {protocol_version}"
             );
         }
+    }
+}
+
+/// A list generation that normalizes Core payouts before dispatch would silently
+/// turn a script hash into a key hash in any typed identity generation.
+#[test]
+fn should_pair_update_masternode_list_3_with_the_generations_that_read_a_payouts_kind() {
+    PlatformVersion::get(TEST_PLATFORM_V8.protocol_version).expect("initialize mock versions");
+    for version in PLATFORM_VERSIONS
+        .iter()
+        .chain(PLATFORM_TEST_VERSIONS.get().unwrap())
+    {
+        let updates = &version.drive_abci.methods.core_based_updates;
+        let typed = updates.update_masternode_list >= 3;
+        let ids = &updates.masternode_updates;
+        assert_eq!(
+            [
+                ids.update_masternode_identities >= 2,
+                ids.update_operator_identity >= 2,
+                ids.create_owner_identity >= 3,
+                ids.create_operator_identity >= 1,
+                ids.get_owner_identity_withdrawal_key >= 1,
+                ids.get_operator_identity_keys >= 1,
+                ids.reconcile_payout_keys.is_some()
+            ],
+            [typed; 7],
+            "protocol version {}",
+            version.protocol_version
+        );
     }
 }

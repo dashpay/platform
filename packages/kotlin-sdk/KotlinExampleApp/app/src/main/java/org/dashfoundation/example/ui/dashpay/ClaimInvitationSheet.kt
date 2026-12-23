@@ -22,11 +22,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.errors.DashSdkError
-import org.dashfoundation.dashsdk.identity.RegistrationKeys
+import org.dashfoundation.dashsdk.tokens.InvitationAmountCheck
 import org.dashfoundation.dashsdk.tokens.InvitationPreview
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
@@ -39,18 +40,26 @@ import org.dashfoundation.example.util.toHex
 /**
  * Claim-invitation sheet — port of `ClaimInvitationSheet.swift`. Paste (or
  * deep-link-seed) a `dashpay://invite` link, preview it off-chain
- * ([InvitationPreview] — the only gate is structural validity; the amount
- * shows "—" because the legacy link doesn't carry it), then register a
+ * ([InvitationPreview] — the only gate is structural validity; the legacy link
+ * doesn't carry the amount, so the sheet asks the network for it and only warns
+ * when Rust says it may be too small), then register a
  * brand-new identity for the invitee funded by the imported voucher — the
  * fresh-onboarding path: works with **no** pre-existing identity and no L1
  * Dash on this side.
  *
  * Claim wallet selection pins the iOS rule: the active identity's wallet,
  * else the first loaded wallet (a fresh invitee has no identity yet).
- * The claim registers the full 6-key set (base four + the DashPay
- * ENCRYPTION/DECRYPTION pair) so the new identity can send contact
- * requests immediately. On success, a link that carried a `du` username
- * prompts "Add <username>?" — confirm resolves the inviter via DPNS and
+ * The claim registers the new identity's own keys, the set Rust decides from
+ * the network's protocol version, plus, where Rust says the network takes it
+ * (no key exchange contract, below protocol version 16), the classical
+ * DashPay ENCRYPTION/DECRYPTION pair at the next two key ids, so the new
+ * identity can send contact requests immediately. From protocol version 16
+ * the own keys already include the two keys for key exchanges and no pair is
+ * added; such an identity cannot send the public contact request the
+ * "Add <username>?" prompt sends (it has no classical DashPay key), so the
+ * wallet refuses it. Offering the prompt from Rust's answer on what the
+ * identity can send is tracked in dashpay/platform#6988. On success, a link
+ * that carried a `du` username prompts "Add <username>?" — confirm resolves the inviter via DPNS and
  * sends a normal contact request from the new identity.
  *
  * The URI is a bearer credential; it is never logged. The claim runs in
@@ -118,6 +127,29 @@ fun ClaimInvitationSheet(
         previewedUri = trimmed.takeIf { parsed.structurallyValid }
     }
 
+    // Shown only: no answer here ever stops a claim.
+    var amount by remember { mutableStateOf<InvitationAmount>(InvitationAmount.Loading) }
+    LaunchedEffect(previewedUri, claimWallet) {
+        amount = InvitationAmount.Loading
+        val uri = previewedUri ?: return@LaunchedEffect
+        val dashpay = claimWallet?.dashpay ?: return@LaunchedEffect
+        amount = try {
+            val duffs = dashpay.invitationClaimStatusForThisWallet(uri).amountDuffs
+            val check = try {
+                dashpay.invitationAmountCheck(duffs)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            InvitationAmount.Known(duffs, check)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            InvitationAmount.Unavailable
+        }
+    }
+
     val canClaim = !isClaiming && claimWallet != null &&
         previewedUri != null && previewedUri == uriText.trim()
 
@@ -148,24 +180,28 @@ fun ClaimInvitationSheet(
                             .filter { it.walletId?.contentEquals(wallet.walletId) == true }
                             .map { it.identityIndex } + heldByCoordinator,
                     )
-                    // Full fresh-registration set: base four + the DashPay
-                    // enc/dec pair, pre-persisted before the broadcast.
-                    val previews = mgr.identityRegistration.previewRegistrationKeySet(
+                    // Full fresh-registration set: the own keys Rust decides
+                    // from the network's protocol version, registered as they
+                    // come, plus the classical DashPay enc/dec pair after them
+                    // where Rust says the network takes it, all pre-persisted
+                    // before the broadcast.
+                    val keySet = mgr.identityRegistration.newIdentityKeys(
                         walletHandle = wallet.handle,
                         mnemonicResolverHandle = mgr.mnemonicResolverHandle,
                         identityIndex = identityIndex,
-                        count = RegistrationKeys.keyCount(includeDashPayKeys = true),
-                    )
-                    val keySet = DashpayKeyProvisioning.provision(
-                        previews = previews,
-                        includeDashPayKeys = true,
-                        walletId = wallet.walletId,
-                        persister = { keyHex, priv, owner ->
-                            container.walletStorage.storePrivateKey(
-                                keyHex, priv, ownerWalletId = owner,
-                            )
-                        },
-                    )
+                    ).use { ownKeys ->
+                        DashpayKeyProvisioning.provision(
+                            keys = ownKeys,
+                            includeDashPayKeys = true,
+                            walletId = wallet.walletId,
+                            persister = { keyHex, priv, owner ->
+                                container.walletStorage.storePrivateKey(
+                                    keyHex, priv, ownerWalletId = owner,
+                                )
+                            },
+                            dashPayKeyDeriver = DashpayKeyProvisioning.slotKeyDeriver(mgr, wallet.walletId),
+                        )
+                    }
                     try {
                         mgr.identityRegistration.claimInvitation(
                             walletHandle = wallet.handle,
@@ -196,6 +232,8 @@ fun ClaimInvitationSheet(
                     is DashSdkError.PlatformWallet.InvitationClaimedByThisWallet ->
                         "This invitation already created identity ${t.identityId} in this wallet. " +
                             "Run Search Wallets for Identities to load it."
+                    is DashSdkError.PlatformWallet.InvitationVoucherTooSmall ->
+                        invitationTooSmallMessage(t.amountDuffs.toLong(), t.requiredDuffs.toLong())
                     else -> t.message ?: "Claiming the invitation failed."
                 }
             } finally {
@@ -275,8 +313,18 @@ fun ClaimInvitationSheet(
         }
         if (uriText.isNotBlank()) {
             if (preview.structurallyValid) {
-                // The legacy link carries neither amount nor expiry.
-                Text("Amount: — (shown after the funding transaction is fetched)")
+                Text(
+                    "Amount: ${invitationAmountText(amount)}",
+                    modifier = Modifier.testTag("dashpay.invite.claim.amount"),
+                )
+                invitationAmountWarning(amount)?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("dashpay.invite.claim.amountWarning"),
+                    )
+                }
                 preview.inviterUsername?.let { Text("From: $it") }
                 if (!preview.isInstant) {
                     Text(
@@ -335,3 +383,35 @@ fun ClaimInvitationSheet(
         )
     }
 }
+
+/** What the network said about the pasted invitation's amount. */
+internal sealed interface InvitationAmount {
+    /** Not asked, or not answered yet. */
+    data object Loading : InvitationAmount
+
+    /** The voucher's amount, and Rust's [check] of it (null when it could not be made). */
+    data class Known(val duffs: Long, val check: InvitationAmountCheck?) : InvitationAmount
+
+    /** The amount could not be read. */
+    data object Unavailable : InvitationAmount
+}
+
+/** The amount row's value. */
+internal fun invitationAmountText(amount: InvitationAmount): String = when (amount) {
+    InvitationAmount.Loading -> "asking the network…"
+    is InvitationAmount.Known -> "${bareDash(amount.duffs)} DASH"
+    InvitationAmount.Unavailable -> "could not be read"
+}
+
+/** The warning for a voucher Rust says may be too small, else null. */
+internal fun invitationAmountWarning(amount: InvitationAmount): String? {
+    val check = (amount as? InvitationAmount.Known)?.check?.takeIf { it.mayBeTooSmall } ?: return null
+    return "This invitation may be too small: creating an identity can take up to " +
+        "${bareDash(check.estimatedDuffs)} DASH. You can still try to claim it. If Platform " +
+        "refuses because the amount is too small, this attempt will not consume the invitation."
+}
+
+/** What to show when Platform refused a claim because the voucher is too small. */
+internal fun invitationTooSmallMessage(amountDuffs: Long, requiredDuffs: Long): String =
+    "This invitation holds ${bareDash(amountDuffs)} DASH, but a new identity needs " +
+        "${bareDash(requiredDuffs)} DASH. This attempt did not consume the invitation. Ask the sender for a larger invitation."

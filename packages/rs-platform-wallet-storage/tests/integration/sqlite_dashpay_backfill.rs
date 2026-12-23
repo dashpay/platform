@@ -19,7 +19,7 @@ use common::{
 };
 use dpp::prelude::Identifier;
 use key_wallet::account::AccountType;
-use key_wallet::bip32::ExtendedPubKey;
+use key_wallet::bip32::{ChildIndex, ExtendedPubKey};
 use platform_wallet::changeset::{
     persists_backfill_coverage, AccountRegistrationEntry, ClientWalletStartState, CoreChangeSet,
     DashPayBackfillCoveredContact, DashPayBackfillRecord, IdentityChangeSet, IdentityEntry,
@@ -76,7 +76,7 @@ fn receiving_account(
 ) -> AccountRegistrationEntry {
     AccountRegistrationEntry {
         account_type: AccountType::DashpayReceivingFunds {
-            index: entry.account_index,
+            index: ChildIndex::new(entry.account_index).expect("account index below 2^31"),
             user_identity_id: entry.owner.to_buffer(),
             friend_identity_id: entry.contact.to_buffer(),
         },
@@ -708,17 +708,17 @@ fn contact_request(sender: Identifier, recipient: Identifier) -> ContactRequest 
 /// reads its shielded address again) and every wallet with no backfill
 /// recorded (one re-run).
 #[test]
-fn should_upgrade_a_pre_v025_database_to_no_marker_and_no_backfill() {
+fn should_upgrade_a_pre_v031_database_to_no_marker_and_no_backfill() {
     let mut conn = Connection::open_in_memory().expect("open in-memory db");
     conn.pragma_update(None, "foreign_keys", true)
         .expect("enable foreign keys");
     // V023, not V024: the contact below is written the way a pre-V024 writer
     // stored it, so the upgrade also carries it through V024's typed move
-    // into the request columns before V025 adds the marker column.
+    // into the request columns before V031 adds the marker column.
     mig::runner()
         .set_target(refinery::Target::Version(23))
         .run(&mut conn)
-        .expect("migrate to a pre-V025 schema");
+        .expect("migrate to a pre-V031 schema");
 
     let w = wid(0x5C);
     let owner = Identifier::from([0x71; 32]);

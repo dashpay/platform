@@ -354,6 +354,11 @@ class PlatformStub(object):
                 request_serializer=platform__pb2.GetAddressesInfosRequest.SerializeToString,
                 response_deserializer=platform__pb2.GetAddressesInfosResponse.FromString,
                 )
+        self.getAddressesPublicKeys = channel.unary_unary(
+                '/org.dash.platform.dapi.v0.Platform/getAddressesPublicKeys',
+                request_serializer=platform__pb2.GetAddressesPublicKeysRequest.SerializeToString,
+                response_deserializer=platform__pb2.GetAddressesPublicKeysResponse.FromString,
+                )
         self.getAddressesTrunkState = channel.unary_unary(
                 '/org.dash.platform.dapi.v0.Platform/getAddressesTrunkState',
                 request_serializer=platform__pb2.GetAddressesTrunkStateRequest.SerializeToString,
@@ -419,10 +424,10 @@ class PlatformStub(object):
                 request_serializer=platform__pb2.GetBlocksRequest.SerializeToString,
                 response_deserializer=platform__pb2.GetBlocksResponse.FromString,
                 )
-        self.subscribeToStateTransitions = channel.unary_stream(
-                '/org.dash.platform.dapi.v0.Platform/subscribeToStateTransitions',
-                request_serializer=platform__pb2.SubscribeToStateTransitionsRequest.SerializeToString,
-                response_deserializer=platform__pb2.SubscribeToStateTransitionsResponse.FromString,
+        self.subscribeToEvents = channel.unary_stream(
+                '/org.dash.platform.dapi.v0.Platform/subscribeToEvents',
+                request_serializer=platform__pb2.SubscribeToEventsRequest.SerializeToString,
+                response_deserializer=platform__pb2.SubscribeToEventsResponse.FromString,
                 )
 
 
@@ -856,6 +861,14 @@ class PlatformServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def getAddressesPublicKeys(self, request, context):
+        """The public key each of some P2PQKH platform addresses has stored, so a
+        spend can carry a short witness (protocol version 16 and later)
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def getAddressesTrunkState(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
@@ -939,11 +952,11 @@ class PlatformServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
-    def subscribeToStateTransitions(self, request, context):
+    def subscribeToEvents(self, request, context):
         """Streams every committed, successfully executed state transition that matches
         one of the request's filters, block by block, from a chosen height onward.
         Served by DAPI from the Tenderdash block store; see
-        `SubscribeToStateTransitionsResponse` for the stream contract.
+        `SubscribeToEventsResponse` for the stream contract.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -1292,6 +1305,11 @@ def add_PlatformServicer_to_server(servicer, server):
                     request_deserializer=platform__pb2.GetAddressesInfosRequest.FromString,
                     response_serializer=platform__pb2.GetAddressesInfosResponse.SerializeToString,
             ),
+            'getAddressesPublicKeys': grpc.unary_unary_rpc_method_handler(
+                    servicer.getAddressesPublicKeys,
+                    request_deserializer=platform__pb2.GetAddressesPublicKeysRequest.FromString,
+                    response_serializer=platform__pb2.GetAddressesPublicKeysResponse.SerializeToString,
+            ),
             'getAddressesTrunkState': grpc.unary_unary_rpc_method_handler(
                     servicer.getAddressesTrunkState,
                     request_deserializer=platform__pb2.GetAddressesTrunkStateRequest.FromString,
@@ -1357,10 +1375,10 @@ def add_PlatformServicer_to_server(servicer, server):
                     request_deserializer=platform__pb2.GetBlocksRequest.FromString,
                     response_serializer=platform__pb2.GetBlocksResponse.SerializeToString,
             ),
-            'subscribeToStateTransitions': grpc.unary_stream_rpc_method_handler(
-                    servicer.subscribeToStateTransitions,
-                    request_deserializer=platform__pb2.SubscribeToStateTransitionsRequest.FromString,
-                    response_serializer=platform__pb2.SubscribeToStateTransitionsResponse.SerializeToString,
+            'subscribeToEvents': grpc.unary_stream_rpc_method_handler(
+                    servicer.subscribeToEvents,
+                    request_deserializer=platform__pb2.SubscribeToEventsRequest.FromString,
+                    response_serializer=platform__pb2.SubscribeToEventsResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -2529,6 +2547,23 @@ class Platform(object):
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
     @staticmethod
+    def getAddressesPublicKeys(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/org.dash.platform.dapi.v0.Platform/getAddressesPublicKeys',
+            platform__pb2.GetAddressesPublicKeysRequest.SerializeToString,
+            platform__pb2.GetAddressesPublicKeysResponse.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
     def getAddressesTrunkState(request,
             target,
             options=(),
@@ -2750,7 +2785,7 @@ class Platform(object):
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
     @staticmethod
-    def subscribeToStateTransitions(request,
+    def subscribeToEvents(request,
             target,
             options=(),
             channel_credentials=None,
@@ -2760,8 +2795,8 @@ class Platform(object):
             wait_for_ready=None,
             timeout=None,
             metadata=None):
-        return grpc.experimental.unary_stream(request, target, '/org.dash.platform.dapi.v0.Platform/subscribeToStateTransitions',
-            platform__pb2.SubscribeToStateTransitionsRequest.SerializeToString,
-            platform__pb2.SubscribeToStateTransitionsResponse.FromString,
+        return grpc.experimental.unary_stream(request, target, '/org.dash.platform.dapi.v0.Platform/subscribeToEvents',
+            platform__pb2.SubscribeToEventsRequest.SerializeToString,
+            platform__pb2.SubscribeToEventsResponse.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)

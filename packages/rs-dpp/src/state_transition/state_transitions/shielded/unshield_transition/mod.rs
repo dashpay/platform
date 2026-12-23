@@ -7,7 +7,9 @@ pub mod v0;
 mod version;
 
 use crate::state_transition::unshield_transition::v0::UnshieldTransitionV0;
-use crate::state_transition::unshield_transition::v0::UnshieldTransitionV0Signable;
+use crate::state_transition::unshield_transition::v0::{
+    UnshieldTransitionV0Signable, UnshieldTransitionV0SplitContent,
+};
 use crate::state_transition::StateTransitionFieldTypes;
 
 pub type UnshieldTransitionLatest = UnshieldTransitionV0;
@@ -22,6 +24,7 @@ use bincode::{Decode, DecodeUntrusted, Encode};
 use derive_more::From;
 use platform_serialization_derive::{
     PlatformDeserializeTrusted, PlatformDeserializeUntrusted, PlatformSerialize, PlatformSignable,
+    PlatformSplitContent,
 };
 use platform_versioning::PlatformVersioned;
 #[cfg(feature = "serde-conversion")]
@@ -36,6 +39,7 @@ use serde::{Deserialize, Serialize};
     PlatformDeserializeUntrusted,
     PlatformSerialize,
     PlatformSignable,
+    PlatformSplitContent,
     PlatformVersioned,
     From,
     PartialEq,
@@ -57,6 +61,7 @@ use serde::{Deserialize, Serialize};
 )]
 pub enum UnshieldTransition {
     #[cfg_attr(feature = "serde-conversion", serde(rename = "0"))]
+    #[platform_split(fields)]
     V0(UnshieldTransitionV0),
 }
 

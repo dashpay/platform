@@ -62,6 +62,7 @@ pub unsafe fn convert_put_settings(put_settings: *const DashSDKPutSettings) -> O
             base_feature_version: None,
             action_fee_agreement: None,
             contest_fund: None,
+            signer_identity_id: None,
         });
 
         let wait_timeout = if ios_settings.wait_timeout_ms > 0 {
@@ -76,6 +77,13 @@ pub unsafe fn convert_put_settings(put_settings: *const DashSDKPutSettings) -> O
             user_fee_increase,
             state_transition_creation_options,
             wait_timeout,
+            // `None` keeps the SDK's default: from protocol version 16 a wait asks for the state
+            // before the block.
+            prove_state_before_block: if ios_settings.skip_state_before_block {
+                Some(false)
+            } else {
+                None
+            },
         })
     }
 }
@@ -146,4 +154,31 @@ pub unsafe fn create_chain_asset_lock_proof(
     let chain_proof = ChainAssetLockProof::new(core_chain_locked_height, out_point);
 
     Ok(AssetLockProof::Chain(chain_proof))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::MaybeUninit;
+    use std::ptr;
+
+    /// The settings a host gets by zeroing the struct (`DashSDKPutSettings()` in Swift, `{0}`
+    /// in C), as hosts that do not know the newest field do.
+    fn zeroed() -> DashSDKPutSettings {
+        // Every field is an integer or a bool, for which all-zero bytes are a valid value.
+        unsafe { MaybeUninit::<DashSDKPutSettings>::zeroed().assume_init() }
+    }
+
+    #[test]
+    fn should_ask_for_the_state_before_the_block_unless_the_host_skips_it() {
+        let mut settings = zeroed();
+        let asked = unsafe { convert_put_settings(&settings) }.expect("settings were given");
+        assert_eq!(asked.prove_state_before_block, None);
+
+        settings.skip_state_before_block = true;
+        let skipped = unsafe { convert_put_settings(&settings) }.expect("settings were given");
+        assert_eq!(skipped.prove_state_before_block, Some(false));
+
+        assert!(unsafe { convert_put_settings(ptr::null()) }.is_none());
+    }
 }

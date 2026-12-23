@@ -23,7 +23,7 @@ const TS_TYPES: &str = r#"
 export interface AddressFundsTransferTransitionOptions {
     inputs: PlatformAddressInput[];
     outputs: PlatformAddressOutput[];
-    feeStrategy?: FeeStrategyStep[];
+    feeStrategy?: Array<FeeStrategyStep | FeeStrategyStepObject>;
     userFeeIncrease?: number;
 }
 

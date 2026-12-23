@@ -20,6 +20,22 @@ pub struct PutSettings {
     /// It can be exceeded due to execution of non-cancellable parts of the Sdk.
     // TODO: Simplify timeout logic when waiting for response in Sdk, as having 3 different timeouts is confusing.
     pub wait_timeout: Option<Duration>,
+    /// Whether a wait asks for the proof of the transition's keys at the block before the one
+    /// that executed it, returned as
+    /// [`StateTransitionWaitResult::state_before_block`](super::broadcast::StateTransitionWaitResult::state_before_block).
+    /// `None` (the default) and `Some(true)` ask, from protocol version 16; `Some(false)` does
+    /// not. Below protocol version 16 no wait asks, as no node proves it there.
+    pub prove_state_before_block: Option<bool>,
+}
+
+impl PutSettings {
+    /// Whether a wait with these settings asks for the state before the transition's block,
+    /// where the network proves it.
+    pub(crate) fn asks_state_before_block(settings: Option<&Self>) -> bool {
+        settings
+            .and_then(|settings| settings.prove_state_before_block)
+            .unwrap_or(true)
+    }
 }
 
 impl From<PutSettings> for RequestSettings {

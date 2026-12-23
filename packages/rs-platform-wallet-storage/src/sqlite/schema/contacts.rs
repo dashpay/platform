@@ -690,8 +690,8 @@ fn bucket_contact_row(
                     accepted_accounts,
                     payment_channel_broken,
                     // System-derived incoming-only label; this backend has
-                    // no column for it, so it restores empty and re-derives
-                    // on the next contact-info sweep.
+                    // no column for it, so it restores empty until the
+                    // contact's outbound account is next built.
                     contact_account_label: None,
                     // Rotation self-heal marker. `None` (a row written before
                     // the column existed, or by a backend that could not keep

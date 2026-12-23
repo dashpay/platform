@@ -18,28 +18,17 @@ pub struct FetchedIdentityPublicKeys {
     /// The block time, in milliseconds, of the response's metadata: the
     /// time of the Platform state the keys were proved against.
     ///
-    /// It is part of what the proof verifies: the SDK hashes it into the
-    /// Tenderdash `StateId` (with the height, core chain-locked height,
-    /// protocol version and the proved root hash) whose precommit the
-    /// validator quorum signed, so a node cannot report another time without
-    /// failing verification.
-    ///
-    /// It is a lower bound on Platform's current time, not the current time:
-    /// the SDK accepts a proof whose time is up to its time tolerance behind
-    /// the local clock, and any proof on a builder without one, so a caller
-    /// that needs a fresh answer must build the SDK with a time tolerance.
-    /// A key with `expires_at <= block_time_ms` can no longer sign; any other
-    /// key may still have expired since. See
-    /// [`Self::is_expired_at_proof_time`].
+    /// It is a lower bound on Platform's current time, not the current time: the SDK accepts a
+    /// proof whose time is up to its time tolerance behind the local clock, and any proof on a
+    /// builder without one, so a caller that needs a fresh answer must build the SDK with a time
+    /// tolerance. A key with `expires_at <= block_time_ms` can no longer sign; any other key may
+    /// still have expired since. See [`Self::is_expired_at_proof_time`].
     pub block_time_ms: TimestampMillis,
 }
 
 impl FetchedIdentityPublicKeys {
-    /// Whether `key` has expired at [`Self::block_time_ms`], by dpp's own
-    /// rule ([`IdentityPublicKeyGettersV1::is_expired_at`], the expiry
-    /// instant included). `true` means the key can no longer sign; `false`
-    /// does not mean it still can, since Platform's time is at least the
-    /// proof's.
+    /// Whether `key` has expired at [`Self::block_time_ms`], by dpp's own rule
+    /// ([`IdentityPublicKeyGettersV1::is_expired_at`], the expiry instant included).
     pub fn is_expired_at_proof_time(&self, key: &IdentityPublicKey) -> bool {
         key.is_expired_at(self.block_time_ms)
     }
@@ -47,15 +36,6 @@ impl FetchedIdentityPublicKeys {
 
 /// Every public key of `identity_id` as Platform proves it, disabled keys
 /// included, with the block time of the proof.
-///
-/// Runs the proved keys-only query (all keys, no limit), which is lighter
-/// than fetching the whole identity and proves the same key set. It reads
-/// nothing from and writes nothing to any wallet or managed identity.
-///
-/// An identity always holds at least one key, so a proved answer with no
-/// keys means the identity does not exist: `keys` is `None`, and the block
-/// time is still the proof's. Entries the proof marks absent are dropped;
-/// an all-keys request has none.
 pub async fn fetch_identity_public_keys(
     sdk: &Sdk,
     identity_id: Identifier,
@@ -98,12 +78,12 @@ mod tests {
     const BLOCK_TIME_MS: u64 = 1_750_000_000_000;
 
     async fn sdk_answering(id: Identifier, keys: Option<IdentityPublicKeys>) -> Sdk {
-        let mut sdk = SdkBuilder::new_mock().build().expect("mock sdk");
+        let mut sdk = SdkBuilder::new_mock().build().unwrap();
         sdk.mock()
             .set_response_time_ms(BLOCK_TIME_MS)
             .expect_fetch_many::<KeyID, IdentityPublicKey, _, IdentityPublicKeys>(id, keys)
             .await
-            .expect("identity keys expectation");
+            .unwrap();
         sdk
     }
 
@@ -118,10 +98,10 @@ mod tests {
         .collect();
         let sdk = sdk_answering(id, Some(answer)).await;
 
-        let fetched = fetch_identity_public_keys(&sdk, id).await.expect("fetch");
+        let fetched = fetch_identity_public_keys(&sdk, id).await.unwrap();
 
         assert_eq!(fetched.block_time_ms, BLOCK_TIME_MS);
-        let keys = fetched.keys.expect("identity found");
+        let keys = fetched.keys.unwrap();
         assert_eq!(keys.len(), 2);
         assert_eq!(keys[&0], key(0, None));
         assert_eq!(keys[&1], key(1, Some(1_700_000_000_000)));
@@ -132,7 +112,7 @@ mod tests {
         let id = Identifier::from([5u8; 32]);
         let sdk = sdk_answering(id, None).await;
 
-        let fetched = fetch_identity_public_keys(&sdk, id).await.expect("fetch");
+        let fetched = fetch_identity_public_keys(&sdk, id).await.unwrap();
 
         assert_eq!(fetched.keys, None);
         assert_eq!(fetched.block_time_ms, BLOCK_TIME_MS);
@@ -164,8 +144,7 @@ mod tests {
 
     #[tokio::test]
     async fn should_return_the_sdk_error_when_the_query_fails() {
-        // No expectation: the mock transport fails the request.
-        let sdk = SdkBuilder::new_mock().build().expect("mock sdk");
+        let sdk = SdkBuilder::new_mock().build().unwrap();
 
         let result = fetch_identity_public_keys(&sdk, Identifier::from([6u8; 32])).await;
 

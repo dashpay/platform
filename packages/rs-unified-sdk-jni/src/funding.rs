@@ -45,20 +45,25 @@
 use crate::decision_proposals::read_fixed_bytes;
 use crate::pubkey_rows::decode_registration_pubkeys_blob;
 use crate::support::{
-    guard, read_jcstring, take_pwffi_error, throw_sdk_exception, JCStringError, JStringError, JVM,
+    guard, paid_byte_array, read_jcstring, take_pwffi_error, throw_sdk_exception, JCStringError,
+    JStringError, JVM,
 };
+use crate::wallet_manager::asset_lock_built_trampoline;
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
-use jni::sys::{jboolean, jbyteArray, jint, jlong, jobjectArray, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jbyteArray, jint, jlong, jobjectArray, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::identity_registration_with_signer::IdentityPubkeyFFI;
+use platform_wallet_ffi::platform_wallet_string_free;
+use platform_wallet_ffi::shielded_activity::platform_wallet_shielded_memo_text;
 use platform_wallet_ffi::shielded_tip::{
     platform_wallet_manager_review_shielded_tip, platform_wallet_manager_send_shielded_tip,
     platform_wallet_manager_shielded_identity_balance, platform_wallet_parse_shielded_tip_amount,
     ShieldedIdentityBalanceFFI, ShieldedIdentityBalanceStateFFI, ShieldedTipRecipientChangeFFI,
     ShieldedTipReviewFFI,
 };
-use std::os::raw::c_void;
+use std::ffi::CStr;
+use std::os::raw::{c_char, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 
@@ -199,7 +204,8 @@ fn read_recipient43(env: &mut JNIEnv, arr: &JByteArray) -> Option<[u8; 43]> {
     Some(out)
 }
 
-/// Read an OPTIONAL byte array (e.g. the 21-byte surplus platform address).
+/// Read an OPTIONAL byte array (e.g. the surplus platform address's storage
+/// bytes).
 /// JVM null → `Ok(None)`. Returns `Err(())` (after throwing) on a JNI error.
 fn read_opt_bytes(env: &mut JNIEnv, arr: &JByteArray) -> Result<Option<Vec<u8>>, ()> {
     if arr.is_null() {
@@ -329,8 +335,15 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 /// `fundingAccountIndex`, and shields a single real note to `recipientRaw43`
 /// (43-byte raw Orchard address). `coreSignerHandle` is the manager's
 /// `MnemonicResolverHandle` (asset-lock outer ST signature); `surplusOutput`
-/// is the optional 21-byte remainder platform address (null = none). The
+/// is the optional remainder platform address as its storage bytes (21 or
+/// 33 bytes; null = none), passed with its length and decoded by the FFI. The
 /// ~30s Halo 2 proof runs inside the call; nothing is returned on success.
+///
+/// `on_asset_lock_built` is a Kotlin `AssetLockBuiltBridge` (or null). Rust
+/// calls its `onAssetLockBuilt(byte[36])` at most once, as soon as the lock
+/// is built, before its row is stored or it is broadcast, on the SDK's
+/// runtime worker thread (the trampoline attaches it as a daemon and clears
+/// any exception). It is held as a `GlobalRef` until the call returns.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedFundFromAssetLock(
@@ -343,6 +356,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
     recipient_raw43: JByteArray,
     surplus_output: JByteArray,
     core_signer_handle: jlong,
+    on_asset_lock_built: JObject,
 ) {
     guard(&mut env, (), |env| {
         // Reject sign errors at the boundary: negatives would otherwise
@@ -369,21 +383,47 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
         let (surplus_ptr, surplus_len) = surplus
             .as_ref()
             .map_or((ptr::null(), 0usize), |v| (v.as_ptr(), v.len()));
+        // Boxed so the trampoline gets a stable `*const GlobalRef`, alive
+        // until the blocking call below has returned.
+        let built_global: Option<Box<GlobalRef>> = if on_asset_lock_built.is_null() {
+            None
+        } else {
+            // `NewGlobalRef` reports a failed allocation as a null reference,
+            // not as an error: refuse it before anything is built.
+            match env.new_global_ref(&on_asset_lock_built) {
+                Ok(global) if !global.as_obj().is_null() => Some(Box::new(global)),
+                _ => {
+                    let _ = env.exception_clear();
+                    throw_sdk_exception(env, 99, "NewGlobalRef(asset-lock-built bridge) failed");
+                    return;
+                }
+            }
+        };
+        let (built_fn, built_ctx): (platform_wallet_ffi::AssetLockBuiltFn, *mut c_void) =
+            match built_global.as_ref() {
+                Some(global) => (
+                    Some(asset_lock_built_trampoline),
+                    global.as_ref() as *const GlobalRef as *mut c_void,
+                ),
+                None => (None, ptr::null_mut()),
+            };
         let result = unsafe {
             platform_wallet_ffi::platform_wallet_manager_shielded_fund_from_asset_lock(
                 manager_handle as Handle,
                 wid.as_ptr(),
                 funding_account_index as u32,
                 amount_duffs as u64,
+                // No fee ceiling: Kotlin hosts do not pass one.
+                u64::MAX,
                 recipient.as_ptr(),
                 surplus_ptr,
                 surplus_len,
                 core_signer_handle as *mut MnemonicResolverHandle,
-                // Kotlin hosts do not take the callback.
-                None,
-                std::ptr::null_mut(),
+                built_fn,
+                built_ctx,
             )
         };
+        drop(built_global);
         let _ = take_pwffi_error(env, result);
     })
 }
@@ -1069,9 +1109,14 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_abandon
 /// registration key-row blob ID-08 uses (built by `IdentityPubkeyCodec`,
 /// decoded by `decode_registration_pubkeys_blob` exactly like
 /// [`Java_..._registerIdentityFromAddresses`]). `fallback_address` is the
-/// REQUIRED 21-byte `PlatformAddress` (1 variant tag + 20 hash) that
-/// receives the value (minus a penalty) if creation fails a stateful check
-/// — it is bound into the transition sighash. `signer_handle` is the
+/// REQUIRED `PlatformAddress`, as its storage bytes (the variant tag and the
+/// hash: 21 bytes for a P2PKH or P2SH address, 33 for a P2PQKH or P2PQSH
+/// one), that receives the value (minus a penalty) if creation fails a
+/// stateful check; it is bound into the transition sighash. The bytes go
+/// with their length to
+/// `platform_wallet_manager_shielded_identity_create_from_pool_typed`, which
+/// decodes them and refuses a malformed address; from protocol version 16
+/// the protocol refuses a P2PKH or P2SH fallback. `signer_handle` is the
 /// Keystore identity signer (`mgr.signerHandle`). Blocks for the ~30s Halo 2
 /// proof. Returns a tagged byte array, the tag one byte: on success a `0` tag
 /// and the new 32-byte identity id; on an unconfirmed create
@@ -1120,8 +1165,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
             return ptr::null_mut();
         };
 
-        // The 21-byte fallback PlatformAddress (1 variant tag + 20 hash),
-        // REQUIRED for Type-20 — validated exactly here.
+        // The fallback PlatformAddress storage bytes, REQUIRED for Type-20.
+        // Passed with their length; the FFI decodes them.
         let fallback = match read_opt_bytes(env, &fallback_address) {
             Ok(Some(v)) => v,
             Ok(None) => {
@@ -1130,14 +1175,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
             }
             Err(()) => return ptr::null_mut(),
         };
-        if fallback.len() != 21 {
-            throw_sdk_exception(
-                env,
-                1,
-                &format!("fallbackAddress must be 21 bytes, got {}", fallback.len()),
-            );
-            return ptr::null_mut();
-        }
 
         // Same rich rows as ID-01 / ID-08 — the caller stamps each key's DPP
         // role and any contract bounds; this path just marshals them.
@@ -1145,7 +1182,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 
         let mut out_id = [0u8; 32];
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_manager_shielded_identity_create_from_pool(
+            platform_wallet_ffi::platform_wallet_manager_shielded_identity_create_from_pool_typed(
                 manager_handle as Handle,
                 wid.as_ptr(),
                 resolver_handle as *mut MnemonicResolverHandle,
@@ -1155,6 +1192,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
                 ffi_rows.len(),
                 denomination as u64,
                 fallback.as_ptr(),
+                fallback.len(),
                 signer_handle as *mut SignerHandle,
                 &mut out_id as *mut [u8; 32],
             )
@@ -1201,9 +1239,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
         packed.push(delivery);
         packed.push(retryable);
         packed.extend_from_slice(&diagnostic);
-        env.byte_array_from_slice(&packed)
-            .map(|a| a.into_raw())
-            .unwrap_or(ptr::null_mut())
+        // The create already ran: a result the JVM cannot hold is a
+        // handback failure.
+        paid_byte_array(env, &packed)
     })
 }
 
@@ -1378,8 +1416,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 /// `account` on `walletId` and creates an L1 withdrawal to `toCoreAddress`
 /// (Base58Check string; Rust parses it and verifies the network).
 /// `amount` is in credits — the network converts to L1 duffs at the
-/// 1000:1 rate. `coreFeePerByte` is the L1 fee rate in duffs/byte
-/// (`1` is the dashmate default).
+/// 1000:1 rate. `coreFeePerByte` is the L1 fee rate in duffs/byte: a
+/// non-zero Fibonacci number, usually `WithdrawalFees.defaultCoreFeePerByte`.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedWithdraw(
     mut env: JNIEnv,
@@ -1580,6 +1618,55 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_parseSh
             Err(_) => {
                 throw_sdk_exception(env, 1, &format!("{credits} credits do not fit a long"));
                 0
+            }
+        }
+    })
+}
+
+/// The text a shielded note memo carries, for display. Bridges
+/// `platform_wallet_shielded_memo_text`; a pure read with no handle. `memo`
+/// is the memo a shielded activity row stores, passed as stored. Returns JVM
+/// null when Rust finds no text to show in it (no memo, an empty text, a memo
+/// that is not text, bytes that are not one 36-byte memo, or a text with a
+/// NUL character). Throws code 1 for a null or unreadable `memo`, and for a
+/// text the JVM cannot hold; returns null after throwing.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedMemoText(
+    mut env: JNIEnv,
+    _class: JClass,
+    memo: JByteArray,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        if memo.is_null() {
+            throw_sdk_exception(env, 1, "memo byte[] was null");
+            return ptr::null_mut();
+        }
+        let bytes = match env.convert_byte_array(&memo) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                let _ = env.exception_clear();
+                throw_sdk_exception(env, 1, "memo byte[] was invalid");
+                return ptr::null_mut();
+            }
+        };
+        let mut text: *mut c_char = ptr::null_mut();
+        let result =
+            unsafe { platform_wallet_shielded_memo_text(bytes.as_ptr(), bytes.len(), &mut text) };
+        if take_pwffi_error(env, result) || text.is_null() {
+            return ptr::null_mut();
+        }
+        // SAFETY: a non-null `text` is the NUL-terminated string the call
+        // wrote, owned here and freed once, right after it is read.
+        let value = unsafe { CStr::from_ptr(text) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { platform_wallet_string_free(text) };
+        match env.new_string(value) {
+            Ok(string) => string.into_raw(),
+            Err(_) => {
+                let _ = env.exception_clear();
+                throw_sdk_exception(env, 1, "the memo text could not be returned");
+                ptr::null_mut()
             }
         }
     })

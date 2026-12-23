@@ -6,23 +6,29 @@ import { ServiceStatusEnum } from '../enums/serviceStatus.js';
 import determineStatus from '../determineStatus.js';
 import ContainerIsNotPresentError from '../../docker/errors/ContainerIsNotPresentError.js';
 import ServiceIsNotRunningError from '../../docker/errors/ServiceIsNotRunningError.js';
+import { parseEmergencySwitchReport } from '../emergencySwitches.js';
 
-function parseProtocolVersion(protocolVersion) {
-  // The value is Tenderdash serializing a uint64. Accept only a primitive
-  // that is entirely a plain decimal integer: prefix parsing ('3.5' -> 3) or
-  // array coercion (['3'] -> '3') would mask the node_info fallback with a
-  // bogus active version.
-  if (typeof protocolVersion !== 'string' && typeof protocolVersion !== 'number') {
+/**
+ * How long the status waits for the emergency switches. Drive bounds its own read at 5 s, but
+ * the Docker Compose calls around it (`compose ps`, `compose exec`) have no deadline of their
+ * own, and a stalled one must not keep the status from printing.
+ */
+export const EMERGENCY_SWITCHES_DEADLINE_MS = 10000;
+
+function parsePositiveInteger(value) {
+  // Tenderdash serializes 64-bit integers as decimal strings. Accept only
+  // plain integers that JavaScript can represent without losing precision.
+  if (typeof value !== 'string' && typeof value !== 'number') {
     return null;
   }
 
-  if (!/^\d+$/.test(String(protocolVersion).trim())) {
+  if (!/^\d+$/.test(String(value).trim())) {
     return null;
   }
 
-  const parsedProtocolVersion = Number(protocolVersion);
+  const parsed = Number(value);
 
-  return Number.isSafeInteger(parsedProtocolVersion) ? parsedProtocolVersion : null;
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
 /**
@@ -85,6 +91,8 @@ export default function getPlatformScopeFactory(
       catchingUp: null,
       latestBlockHash: null,
       latestBlockHeight: null,
+      witnessBase: null,
+      validatedBase: null,
       latestBlockTime: null,
       latestAppHash: null,
       peers: null,
@@ -142,14 +150,10 @@ export default function getPlatformScopeFactory(
           tenderdashStatusResponse,
           tenderdashNetInfoResponse,
           tenderdashAbciInfoResponse,
-          tenderdashConsensusParams,
         ] = await Promise.all([
           fetch(`http://${tenderdashHost}:${port}/status`),
           fetch(`http://${tenderdashHost}:${port}/net_info`),
           fetch(`http://${tenderdashHost}:${port}/abci_info`),
-          fetch(`http://${tenderdashHost}:${port}/consensus_params`)
-            .then((response) => response.json())
-            .catch(() => null),
         ]);
 
         const [tenderdashStatus, tenderdashNetInfo, tenderdashAbciInfo] = await Promise.all([
@@ -176,12 +180,12 @@ export default function getPlatformScopeFactory(
         info.version = version;
         // Tenderdash GET RPC responses are unwrapped (writeHTTPResponse sends
         // the bare result). node_info.protocol_version.app is snapshotted at
-        // process start, so it is only a fallback for the live consensus value.
-        const activeProtocolVersion = parseProtocolVersion(
-          tenderdashConsensusParams?.consensus_params?.version?.app_version,
+        // process start, so it is a fallback for older nodes and before block one.
+        const activeProtocolVersion = parsePositiveInteger(
+          tenderdashStatus.sync_info.latest_app_version,
         );
-        const nodeInfoProtocolVersion = parseProtocolVersion(
-          tenderdashStatus.node_info.protocol_version.app,
+        const nodeInfoProtocolVersion = parsePositiveInteger(
+          tenderdashStatus.node_info.protocol_version?.app,
         );
 
         info.protocolVersion = activeProtocolVersion ?? nodeInfoProtocolVersion;
@@ -189,6 +193,8 @@ export default function getPlatformScopeFactory(
         info.desiredProtocolVersion = tenderdashAbciInfo.response.app_version;
         info.listening = listening;
         info.latestBlockHeight = latestBlockHeight;
+        info.witnessBase = parsePositiveInteger(tenderdashStatus.sync_info.witness_base);
+        info.validatedBase = parsePositiveInteger(tenderdashStatus.sync_info.validated_base);
         info.latestBlockTime = latestBlockTime;
         info.latestBlockHash = latestBlockHash;
         info.latestAppHash = latestAppHash;
@@ -269,6 +275,53 @@ export default function getPlatformScopeFactory(
   };
 
   /**
+   * Where every emergency switch stands, read by Drive from its own gRPC server
+   *
+   * @param {Config} config
+   * @returns {Promise<EmergencySwitchReport|null>} null when Drive could not tell: it is down
+   *   or not answering, its version has no such command, or the network is below protocol
+   *   version 16. Never rejects.
+   */
+  async function getEmergencySwitches(config) {
+    // An async function, so a synchronous throw also lands in the catch below
+    const read = (async () => {
+      const result = await dockerCompose.execCommand(
+        config,
+        'drive_abci',
+        'drive-abci emergency-switches',
+      );
+
+      return parseEmergencySwitchReport(result?.out);
+    })();
+
+    let deadline;
+    const giveUp = new Promise((resolve) => {
+      deadline = setTimeout(() => {
+        if (process.env.DEBUG) {
+          // eslint-disable-next-line no-console
+          console.error(`Drive did not report the emergency switches within ${EMERGENCY_SWITCHES_DEADLINE_MS} ms`);
+        }
+
+        resolve(null);
+      }, EMERGENCY_SWITCHES_DEADLINE_MS);
+    });
+
+    try {
+      return await Promise.race([read, giveUp]);
+    } catch (e) {
+      // A status command does not fail because one of its parts is not available
+      if (process.env.DEBUG) {
+        // eslint-disable-next-line no-console
+        console.error('Could not read the emergency switches from Drive', e);
+      }
+
+      return null;
+    } finally {
+      clearTimeout(deadline);
+    }
+  }
+
+  /**
    * Get platform status scope
    *
    * @typedef {Promise} getPlatformScope
@@ -283,6 +336,12 @@ export default function getPlatformScopeFactory(
     const rpcHost = config.get('platform.drive.tenderdash.rpc.host');
     const rpcPort = config.get('platform.drive.tenderdash.rpc.port');
     const rpcService = `${rpcHost}:${rpcPort}`;
+
+    // Drive answers from its own state without Core, so the switches are read even while Core
+    // is down or syncing, alongside everything else. Drive bounds the read in time.
+    const emergencySwitchesPromise = config.get('platform.enable')
+      ? getEmergencySwitches(config)
+      : Promise.resolve(null);
 
     const scope = {
       platformActivation: null,
@@ -306,6 +365,8 @@ export default function getPlatformScopeFactory(
         catchingUp: null,
         latestBlockHash: null,
         latestBlockHeight: null,
+        witnessBase: null,
+        validatedBase: null,
         latestBlockTime: null,
         latestAppHash: null,
         peers: null,
@@ -317,6 +378,7 @@ export default function getPlatformScopeFactory(
         serviceStatus: null,
         version: null,
       },
+      emergencySwitches: null,
     };
 
     if (!config.get('platform.enable')) {
@@ -373,6 +435,8 @@ export default function getPlatformScopeFactory(
         scope.drive = drive;
       }
     }
+
+    scope.emergencySwitches = await emergencySwitchesPromise;
 
     return scope;
   }

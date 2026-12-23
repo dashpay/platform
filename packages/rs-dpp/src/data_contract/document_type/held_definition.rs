@@ -18,6 +18,8 @@
 //! Equality compares what is declared: two held definitions are equal when their definitions
 //! are, whether or not either has written its schema back.
 
+#[cfg(feature = "json-conversion")]
+use crate::data_contract::document_type::array::write_element_constraint_integers_in_one_kind;
 use crate::data_contract::document_type::definition::v0::property::Property;
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::{
@@ -78,7 +80,7 @@ pub(in crate::data_contract::document_type) fn record_definitions_written_back()
 /// [`DocumentTypeDefinition::to_schema`] writes, without holding the schema to the depth a
 /// protocol version registers, which a held definition was held to when it was built. A
 /// definition writes unless it nests deeper than one decodes, which no held definition does:
-/// each was decoded, read from a schema, or written back once when its document type was
+/// each was decoded, read from a schema, or held to writing back when its document type was
 /// built.
 ///
 /// Written in every build of this crate, whatever its features: a contract read back from
@@ -101,7 +103,7 @@ pub struct HeldDefinition {
 
 impl HeldDefinition {
     /// Holds `definition`, with no schema written. Only this crate holds one: a definition
-    /// that was decoded, read from a schema, or written back once when its document type was
+    /// that was decoded, read from a schema, or held to writing back when its document type was
     /// built, so that [`written_back`] always writes it. A definition built by hand may nest
     /// deeper than one serializes, which would write back as no schema at all.
     pub(in crate::data_contract) fn new(definition: DocumentTypeDefinition) -> Self {
@@ -423,19 +425,51 @@ impl DocumentType {
     /// a definition ([`DocumentTypeDefinition::try_from_schema`]) and the two compared with
     /// it: a schema that does not read is no definition's. Nothing is written back.
     ///
+    /// A type built from a schema keeps the constraints of a typed array's elements
+    /// (`minimum`, `maximum`, `enum`) as the values the schema holds, and one built from a
+    /// definition as the values a definition gives, which may be the same number in another
+    /// kind of integer: a schema may hold the `minimum` of unsigned elements as a signed 1.
+    /// Of a type holding a schema and one holding a definition, those constraints are
+    /// compared as the numbers they are ([`Self::with_element_constraint_integers_in_one_kind`]).
+    ///
     /// Compiled with the `json-conversion` feature, which reads a schema as a definition: a
     /// build without it cannot tell two forms apart, and has no answer to give.
     #[cfg(feature = "json-conversion")]
     pub fn declares_the_same_as(&self, other: &Self, platform_version: &PlatformVersion) -> bool {
+        // The two as they are first, which settles every pair but one whose typed arrays'
+        // constraints are written in two kinds of integer
+        let same = |held_as_definition: &Self, read_as_definition: Self| {
+            *held_as_definition == read_as_definition
+                || held_as_definition
+                    .clone()
+                    .with_element_constraint_integers_in_one_kind()
+                    == read_as_definition.with_element_constraint_integers_in_one_kind()
+        };
         match (self.definition(), other.definition()) {
             (Some(_), Some(_)) | (None, None) => self == other,
             (Some(_), None) => other
                 .holding_its_definition(platform_version)
-                .is_some_and(|other| *self == other),
+                .is_some_and(|other| same(self, other)),
             (None, Some(_)) => self
                 .holding_its_definition(platform_version)
-                .is_some_and(|this| this == *other),
+                .is_some_and(|this| same(other, this)),
         }
+    }
+
+    /// This type with every integer among the constraints of its typed arrays' elements in
+    /// one kind ([`write_element_constraint_integers_in_one_kind`]). Nothing reads that kind,
+    /// so two types equal in this form are the same document type to a node and to a client.
+    /// It is a form to compare, not one to build documents with or to store.
+    #[cfg(feature = "json-conversion")]
+    pub(in crate::data_contract) fn with_element_constraint_integers_in_one_kind(mut self) -> Self {
+        let (properties, flattened_properties) = match &mut self {
+            DocumentType::V0(v0) => (&mut v0.properties, &mut v0.flattened_properties),
+            DocumentType::V1(v1) => (&mut v1.properties, &mut v1.flattened_properties),
+            DocumentType::V2(v2) => (&mut v2.properties, &mut v2.flattened_properties),
+        };
+        write_element_constraint_integers_in_one_kind(properties.values_mut());
+        write_element_constraint_integers_in_one_kind(flattened_properties.values_mut());
+        self
     }
 
     /// This type, which holds a schema, holding the definition its schema reads as in the

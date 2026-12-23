@@ -1,0 +1,219 @@
+/**
+ * Turbo Module spec of the native module `DashSdkDashPay`: the DashPay area
+ * (`dashpay.ts`). Codegen generates the Objective-C++ protocol
+ * `NativeDashSdkDashPaySpec` and the Java base class
+ * `org.dashfoundation.dashsdk.reactnative.NativeDashSdkDashPaySpec`, which
+ * `ios/DashSdkDashPay.mm` and `DashSdkDashPayModule.kt` implement.
+ *
+ * The rules of `NativeDashSdk.ts` apply: object arguments are `UnsafeObject`
+ * (their fields are those of the public type named in the function's doc
+ * comment in `dashpay.ts`), required numbers are nullable (native refuses
+ * `null`), results are plain shapes, and every promise rejects with code
+ * `NATIVE_ERROR_CODE` and the `DashSdkErrorInfo` fields.
+ */
+import type { CodegenTypes, TurboModule } from 'react-native';
+import { TurboModuleRegistry } from 'react-native';
+
+/** Plain shape of `DashPayProfile`, as `NativeDashSdk.ts` has it. */
+export type NativeDashPayProfileResult = {
+  displayName: string | null;
+  publicMessage: string | null;
+  avatarUrl: string | null;
+  avatarHash: string | null;
+  avatarFingerprint: string | null;
+  corePaymentAddress: string | null;
+  platformPaymentAddress: string | null;
+  shieldedAddress: string | null;
+};
+
+/** Plain shape of `DashPayPaymentAddressSupport`. */
+export type NativeDashPayPaymentAddressSupport = {
+  core: boolean;
+  platform: boolean;
+  shielded: boolean;
+};
+
+/** Plain shape of `StoredContactRequest`. */
+export type NativeStoredContactRequest = {
+  ownerIdentityId: string;
+  contactIdentityId: string;
+  isOutgoing: boolean;
+  senderKeyIndex: number;
+  recipientKeyIndex: number;
+  accountReference: number;
+  coreHeightCreatedAt: number;
+  createdAtMillis: string;
+  autoAcceptProof: string | null;
+  paymentChannelBroken: boolean;
+  contactAlias: string | null;
+  contactNote: string | null;
+  contactHidden: boolean;
+  contactAccountLabel: string | null;
+};
+
+/** Plain shape of `StoredIgnoredSender`. */
+export type NativeStoredIgnoredSender = {
+  ownerIdentityId: string;
+  ignoredSenderId: string;
+  ignoredAtMs: string;
+};
+
+/** Plain shape of `PrivateContactReadiness`. */
+export type NativePrivateContactReadiness = {
+  privatePaymentsRestored: boolean;
+  privateStoreRead: boolean;
+  unresolvedPrivatePayment: boolean;
+  privatePaymentsRestoreFailed: boolean;
+};
+
+/** Plain shape of `DashPayPaymentSent`. */
+export type NativeDashPayPaymentSent = {
+  txid: string;
+  feeDuffs: string;
+};
+
+/** Plain shape of `DashPayPayment`. */
+export type NativeDashPayPayment = {
+  counterpartyIdentityId: string;
+  amountDuffs: string;
+  direction: number;
+  status: number;
+  txid: string;
+  memo: string | null;
+};
+
+/** Plain shape of `StoredDashPayPayment`. */
+export type NativeStoredDashPayPayment = {
+  ownerIdentityId: string;
+  counterpartyIdentityId: string;
+  amountDuffs: string;
+  direction: number;
+  status: number;
+  txid: string;
+  memo: string | null;
+  createdAtMs: string;
+};
+
+/** Plain shape of `InvitationDuffsLimits`. */
+export type NativeInvitationDuffsLimits = {
+  minDuffs: string;
+  maxDuffs: string;
+};
+
+/** Plain shape of `InvitationPreview`. */
+export type NativeInvitationPreview = {
+  structurallyValid: boolean;
+  isInstant: boolean;
+  hasInviter: boolean;
+  inviterUsername: string | null;
+  amountDuffs: string;
+  expiryUnix: string;
+  inviterDisplayName: string | null;
+  inviterAvatarUrl: string | null;
+};
+
+/** Plain shape of `StoredInvitation`. */
+export type NativeStoredInvitation = {
+  outPointHex: string;
+  outPointTxid: string;
+  outPointVout: number;
+  walletId: string;
+  fundingIndex: number;
+  amountDuffs: string;
+  expiryUnix: string;
+  createdAtSecs: string;
+  hasInviter: boolean;
+  status: number;
+  reclaimInFlight: boolean;
+};
+
+export interface Spec extends TurboModule {
+  // Profiles
+  createProfile(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<NativeDashPayProfileResult>;
+  updateProfile(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<NativeDashPayProfileResult>;
+  syncProfiles(managerId: string, walletId: string): Promise<number>;
+  paymentAddressSupport(managerId: string, walletId: string): Promise<NativeDashPayPaymentAddressSupport>;
+  paymentAddressBytes(kind: string, text: string, network: string): Promise<string>;
+  buildAutoAcceptQr(managerId: string, walletId: string, identityId: string, username: string): Promise<string>;
+  sendContactRequestFromQr(managerId: string, walletId: string, senderIdentityId: string, uri: string): Promise<void>;
+
+  // Contacts and requests
+  dashPayContactRequests(managerId: string, ownerIdentityId: string): Promise<Array<NativeStoredContactRequest>>;
+  setContactInfo(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  ignoreContactSender(
+    managerId: string,
+    walletId: string,
+    ourIdentityId: string,
+    contactIdentityId: string,
+  ): Promise<void>;
+  unignoreContactSender(
+    managerId: string,
+    walletId: string,
+    ourIdentityId: string,
+    contactIdentityId: string,
+  ): Promise<void>;
+  dashPayIgnoredSenders(managerId: string, ownerIdentityId: string): Promise<Array<NativeStoredIgnoredSender>>;
+  acceptPrivateContactRequest(
+    managerId: string,
+    walletId: string,
+    ourIdentityId: string,
+    senderIdentityId: string,
+    account: number | null,
+  ): Promise<void>;
+  privateContactReadiness(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+  ): Promise<NativePrivateContactReadiness>;
+  privatePaymentsRestoreFailure(managerId: string, walletId: string, identityId: string): Promise<string | null>;
+  privatePairHeld(
+    managerId: string,
+    walletId: string,
+    senderIdentityId: string,
+    recipientIdentityId: string,
+  ): Promise<boolean>;
+  publicContactRequestUnconfirmed(
+    managerId: string,
+    walletId: string,
+    senderIdentityId: string,
+    recipientIdentityId: string,
+  ): Promise<boolean>;
+
+  // Payments
+  sendDashPayPayment(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<NativeDashPayPaymentSent | null>;
+  contactPaymentSpendableBalance(managerId: string, walletId: string): Promise<string>;
+  refreshDashPayPayments(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+  ): Promise<Array<NativeDashPayPayment> | null>;
+  dashPayPayments(managerId: string, ownerIdentityId: string): Promise<Array<NativeStoredDashPayPayment>>;
+
+  // Invitations
+  invitationDuffsLimits(): Promise<NativeInvitationDuffsLimits>;
+  invitationMinimumDuffs(managerId: string, walletId: string): Promise<string>;
+  createInvitation(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  parseInvitation(managerId: string, walletId: string, uri: string): Promise<NativeInvitationPreview>;
+  invitations(managerId: string, walletId: string): Promise<Array<NativeStoredInvitation>>;
+  claimInvitation(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  reclaimInvitationAsTopUp(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  reclaimInvitationAsNewIdentity(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<string>;
+}
+
+export default TurboModuleRegistry.getEnforcing<Spec>('DashSdkDashPay');

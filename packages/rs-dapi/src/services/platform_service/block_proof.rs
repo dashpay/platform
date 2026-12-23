@@ -82,8 +82,12 @@ pub(super) fn transaction_proofs(
     results: &[BlockTxResult],
     indexes: &[usize],
 ) -> DAPIResult<Vec<TenderdashTransactionProof>> {
-    let (header, _) = proof_parts(proof).map_err(unsatisfied)?;
-    let hashes = block_txs
+    transaction_proofs_with_hashes(proof, &transaction_hashes(block_txs)?, results, indexes)
+}
+
+/// Hash the exact transaction bytes committed by Tenderdash, in block order.
+pub(super) fn transaction_hashes(block_txs: &[String]) -> DAPIResult<Vec<[u8; 32]>> {
+    block_txs
         .iter()
         .enumerate()
         .map(|(index, tx)| {
@@ -93,16 +97,26 @@ pub(super) fn transaction_proofs(
                     DapiError::Internal(format!("transaction {index} of the block is not base64"))
                 })
         })
-        .collect::<DAPIResult<Vec<_>>>()?;
+        .collect()
+}
+
+/// Reuse the hashes when a wait has already searched the block for a transaction.
+pub(super) fn transaction_proofs_with_hashes(
+    proof: &TenderdashBlockProof,
+    hashes: &[[u8; 32]],
+    results: &[BlockTxResult],
+    indexes: &[usize],
+) -> DAPIResult<Vec<TenderdashTransactionProof>> {
+    let (header, _) = proof_parts(proof).map_err(unsatisfied)?;
     if indexes.is_empty() {
-        check_root("transactions", &merkle_root(&hashes), &header.data_hash)?;
+        check_root("transactions", &merkle_root(hashes), &header.data_hash)?;
         return Ok(Vec::new());
     }
-    let transactions = MerkleTree::new(&hashes, indexes);
+    let transactions = MerkleTree::new(hashes, indexes);
     check_root("transactions", &transactions.root, &header.data_hash)?;
     let results = MerkleTree::new(&result_leaves(results)?, indexes);
     check_root("results", &results.root, &header.results_hash)?;
-    let total = u32::try_from(block_txs.len())
+    let total = u32::try_from(hashes.len())
         .map_err(|_| DapiError::Internal("the block holds too many transactions".to_string()))?;
 
     indexes
@@ -289,12 +303,18 @@ pub(super) fn tenderdash_commit_json_at(
         "canonical": true,
     });
 
+    seal_commit(&mut commit);
+    commit
+}
+
+/// Give `commit` the block id Tenderdash derives from its header as it stands.
+#[cfg(test)]
+fn seal_commit(commit: &mut serde_json::Value) {
     let unsigned: ResultCommit = serde_json::from_value(commit.clone()).unwrap();
     let header = convert_header(unsigned.signed_header.header).unwrap();
     let block_id = &mut commit["signed_header"]["commit"]["block_id"];
     block_id["hash"] = hex::encode_upper(header_hash(&header)).into();
     block_id["state_id"] = hex::encode_upper(state_id_hash(&header).unwrap()).into();
-    commit
 }
 
 #[cfg(test)]
@@ -303,8 +323,12 @@ mod tests {
     use crate::clients::tenderdash_client::BlockId as TenderdashBlockId;
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
+    use dapi_grpc::Message;
+    use dapi_grpc::platform::v0::Proof;
     use drive_proof_verifier::block_proof::fixtures::{QUORUM_HASH, QUORUM_TYPE, TestQuorum, sign};
-    use drive_proof_verifier::block_proof::{verify_block_proof, verify_transaction_proof};
+    use drive_proof_verifier::block_proof::{
+        block_id_hash, check_block_of_state_proofs, verify_block_proof, verify_transaction_proof,
+    };
     use sha2::{Digest, Sha256};
 
     /// Build the proof of `commit`'s block as the block Tenderdash served at `height`.
@@ -463,6 +487,101 @@ mod tests {
                 &transaction_hash(&[index as u8; 3]),
                 &result_leaf(results[index].code, &[], results[index].gas_used),
                 transaction,
+            )
+            .unwrap();
+        }
+    }
+
+    /// What a wait that asked for the state before the block answers with: the proof of the
+    /// transaction's block, and the paths of the one transaction. A state proof names its
+    /// block by the hash of the block id, so the block's own id ties it to the proof of the
+    /// state it left, and the id its header follows to the proof of the state before it.
+    #[test]
+    fn should_build_a_block_proof_that_names_its_block_and_the_one_before_as_state_proofs_do() {
+        let results = sample_results();
+        let before = tenderdash_commit_json(6, &[], &[]);
+        let mut block = tenderdash_commit_json(7, &sample_hashes(), &results);
+        block["signed_header"]["header"]["last_block_id"] =
+            before["signed_header"]["commit"]["block_id"].clone();
+        seal_commit(&mut block);
+
+        let before = prove(6, serde_json::from_value(before).unwrap()).unwrap();
+        let proof = prove(7, serde_json::from_value(block).unwrap()).unwrap();
+        let named_by = |block: &TenderdashBlockProof| Proof {
+            block_id_hash: block_id_hash(block.block_id.as_ref().unwrap())
+                .unwrap()
+                .to_vec(),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            check_block_of_state_proofs(&proof, &named_by(&proof), &named_by(&before)),
+            Ok(())
+        );
+        // Not the other way around, and not around a block that follows another one
+        assert_eq!(
+            check_block_of_state_proofs(&before, &named_by(&before), &named_by(&proof)),
+            Err(BlockProofError::ReceiptPreviousBlockMismatch { height: 6 })
+        );
+        assert_eq!(
+            check_block_of_state_proofs(
+                &sample_proof(),
+                &named_by(&sample_proof()),
+                &named_by(&before)
+            ),
+            Err(BlockProofError::ReceiptPreviousBlockMismatch { height: 7 })
+        );
+
+        // The paths of one transaction and its result lead to the roots of that header
+        let paths = transaction_proofs(&proof, &sample_txs(), &results, &[2])
+            .unwrap()
+            .remove(0);
+        verify_transaction_proof(
+            proof.header.as_ref().unwrap(),
+            &transaction_hash(&[2; 3]),
+            &result_leaf(results[2].code, &[], results[2].gas_used),
+            &paths,
+        )
+        .unwrap();
+    }
+
+    /// What a wait adds for one transaction does not grow with the block's bytes: a path
+    /// holds one hash for each level of its tree, at most 13 in a block of 5,000
+    /// transactions, so the two paths stay under a kilobyte beside the header.
+    #[test]
+    fn should_prove_one_transaction_of_a_full_block_with_a_hash_per_tree_level() {
+        const TRANSACTIONS: u32 = 5_000;
+        let transactions: Vec<Vec<u8>> = (0..TRANSACTIONS)
+            .map(|index| index.to_be_bytes().to_vec())
+            .collect();
+        let txs: Vec<String> = transactions.iter().map(|tx| STANDARD.encode(tx)).collect();
+        let hashes: Vec<Vec<u8>> = transactions
+            .iter()
+            .map(|tx| transaction_hash(tx).to_vec())
+            .collect();
+        let results: Vec<BlockTxResult> = (0..TRANSACTIONS)
+            .map(|index| BlockTxResult {
+                code: 0,
+                data: String::new(),
+                gas_used: i64::from(index),
+            })
+            .collect();
+        let proof = prove(7, tenderdash_commit(7, &hashes, &results)).unwrap();
+
+        // The first leaf is the deepest: the tree splits at the largest power of two
+        let paths = transaction_proofs(&proof, &txs, &results, &[0, 4_321]).unwrap();
+
+        assert_eq!(paths[0].transaction_path.len(), 13);
+        assert_eq!(paths[0].result_path.len(), 13);
+        for (path, index) in paths.iter().zip([0u32, 4_321]) {
+            assert!(path.transaction_path.len() <= 13);
+            assert_eq!(path.result_path.len(), path.transaction_path.len());
+            assert!(path.encoded_len() < 1_000, "{}", path.encoded_len());
+            verify_transaction_proof(
+                proof.header.as_ref().unwrap(),
+                &transaction_hash(&index.to_be_bytes()),
+                &result_leaf(0, &[], i64::from(index)),
+                path,
             )
             .unwrap();
         }

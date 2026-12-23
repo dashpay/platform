@@ -249,11 +249,16 @@ async fn run() -> Result<(), String> {
         .map_err(|e| format!("failed to build DataContract from JSON: {e}"))?;
     base_contract.set_owner_id(identity_id);
     // Old fixtures carry a v0 contract config, which Drive 4.x rejects
-    // ("minimum version is 1"). Replace it with the current default.
-    base_contract.set_config(
-        DataContractConfig::default_for_version(platform_version)
-            .map_err(|e| format!("failed to build contract config: {e}"))?,
-    );
+    // ("minimum version is 1"). Replace it with the current default, and
+    // rebuild the document types from it: they are compiled from the config
+    // too, and a contract holding types of another config is not registered.
+    base_contract
+        .set_config_and_rebuild_document_types(
+            DataContractConfig::default_for_version(platform_version)
+                .map_err(|e| format!("failed to build contract config: {e}"))?,
+            platform_version,
+        )
+        .map_err(|e| format!("failed to set the contract config: {e}"))?;
 
     let doc_type_name = match &args.doc_type {
         Some(name) => name.clone(),

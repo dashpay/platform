@@ -208,4 +208,11 @@ impl Index {
     pub(in crate::data_contract) fn properties_count(&self) -> usize {
         self.properties.as_ref().map_or(0, Vec::len)
     }
+
+    /// Whether the index lists more properties than an index may ([`MAX_INDEX_PROPERTIES`]).
+    /// The one reading of that limit for the readers that hold an index to it before a
+    /// document type is built: a mempool and a reader of bytes nothing has authenticated.
+    pub(in crate::data_contract) fn lists_too_many_properties(&self) -> bool {
+        self.properties_count() > MAX_INDEX_PROPERTIES
+    }
 }

@@ -1,0 +1,5 @@
+{
+  "stdout": "[STARTED] Gateway certificate\n[SUCCESS] Gateway certificate\n[STARTED] Update node software\n╔═════════╤═══════╤════════════╗\n║ Service │ Image │ Updated    ║\n╟─────────┼───────┼────────────╢\n║ FAKE    │ fake  │ up to date ║\n╚═════════╧═══════╧════════════╝\n\n[SUCCESS] Update node software\n",
+  "stderr": "",
+  "exitCode": 0
+}

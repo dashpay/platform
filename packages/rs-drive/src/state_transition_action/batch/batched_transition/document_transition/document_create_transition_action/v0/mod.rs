@@ -1,3 +1,4 @@
+use dpp::data_contract::document_type::permissions::ChangeSet;
 pub mod transformer;
 
 use dpp::block::block_info::BlockInfo;
@@ -71,6 +72,10 @@ pub struct DocumentCreateTransitionActionV0 {
     /// decision proposals contract, and `None` for any other create: the fund it states. Boxed,
     /// since only such a create holds one.
     pub decision_proposal: Option<Box<DecisionProposalCreate>>,
+    /// What the create sets, as a document type's permissions judge it, computed where the
+    /// action is built on a type with permissions; `None` on any other type. Boxed, since
+    /// only such a create holds one.
+    pub change_set: Option<Box<ChangeSet>>,
 }
 
 /// What a decision proposal's create carries beside its document (protocol version 15).
@@ -102,6 +107,11 @@ pub struct ConsumedDocument {
 
 /// document create transition action accessors v0
 pub trait DocumentCreateTransitionActionAccessorsV0 {
+    /// What the create sets, as a document type's permissions judge it; `None` on a type
+    /// without permissions
+    fn change_set(&self) -> Option<&ChangeSet>;
+    /// Records what the create sets, as a document type's permissions judge it
+    fn set_change_set(&mut self, change_set: ChangeSet);
     /// base
     fn base(&self) -> &DocumentBaseTransitionAction;
     /// base owned
@@ -337,6 +347,7 @@ impl DocumentFromCreateTransitionActionV0 for Document {
                         creator_id,
                         moderated_at: moderated.then_some(block_info.time_ms),
                         moderated_by: moderated.then_some(owner_id),
+                        editor_id: None,
                     }
                     .into()),
                     version => Err(ProtocolError::UnknownVersionMismatch {
@@ -469,6 +480,7 @@ impl DocumentFromCreateTransitionActionV0 for Document {
                         creator_id,
                         moderated_at: (*moderated).then_some(block_info.time_ms),
                         moderated_by: (*moderated).then_some(owner_id),
+                        editor_id: None,
                     }
                     .into()),
                     version => Err(ProtocolError::UnknownVersionMismatch {

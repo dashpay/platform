@@ -4,13 +4,20 @@ use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::Error;
 use crate::query::ContractLookupFn;
+use crate::util::common::batch_proof::{is_v1_multi_item_batch, merged_batch};
 use crate::verify::RootHash;
 use dpp::block::block_info::BlockInfo;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 
+// Its fixture is also the one the reader of the state before a batch is tested with
+#[cfg(all(test, feature = "full"))]
+pub(in crate::verify::state_transition) mod multi_item_tests;
 mod v0;
+pub(in crate::verify::state_transition) mod v2;
+
+use v0::{written_document_as_stored, written_document_by_value};
 
 impl Drive {
     /// Verifies a state transition against a provided proof, returning the
@@ -22,9 +29,11 @@ impl Drive {
     /// families whose proof format cannot establish request-specific
     /// completion (balance top-ups, credit transfers and withdrawals,
     /// address funds movements, shields, no-history token
-    /// burn/mint/transfer, contract updates, and contract creates carrying
+    /// burn/mint/transfer, contract updates, contract creates carrying
     /// typed definitions, which a create of the same id carrying schemas
-    /// before protocol version 16 leaves the same contract as), the proof
+    /// before protocol version 16 leaves the same contract as, and from
+    /// protocol version 16 document deletes, whose proof is the document's
+    /// absence, whatever removed it and whether it ever existed), the proof
     /// only authenticates the affected keys'
     /// state at the committed block, and the outcome is
     /// [`StateTransitionProofOutcome::AffectedState`]: a height-pinned
@@ -123,20 +132,172 @@ impl Drive {
             // unknown prover generation is refused. Protocol versions 1 to 13 select
             // verifier and prover generation 0, and protocol versions from 14 select 1
             // for both, so a proof checked at the version that made it runs the same body
-            // with the layout that version's verifier generation named.
+            // with the layout that version's verifier generation named. A producer that
+            // writes in the document owner's name (protocol version 16) is read by the rules
+            // of generation 2 below, so a caller's older generation cannot claim more of its
+            // proof than that producer's own generation does. Both compare a create's or a
+            // replace's document with the proved one by value, as they shipped.
             0 | 1 => Drive::verify_state_transition_was_executed_with_proof_v0(
                 state_transition,
                 block_info,
                 proof,
                 known_contracts_provider_fn,
                 Self::proof_carries_owner_balance(query_platform_version)?,
+                Self::proof_names_identity_keys(query_platform_version)?,
                 Self::proof_document_history_layout(query_platform_version)?,
                 Self::producer_registers_contracts_from_definitions(query_platform_version)?,
+                Self::producer_writes_in_the_owners_name(query_platform_version)?,
+                written_document_by_value,
                 platform_version,
             ),
+            // The checks of generation 1, but on a document type with permissions, whose
+            // documents another identity may replace or reprice in the owner's name, transfer or
+            // delete (protocol version 16), the owner and the price of a replaced document are
+            // taken from the proof, a document older than the revision a transfer, a price update
+            // or a purchase gave it is refused, the document each write leaves at its revision,
+            // its `$editorId` included, is checked, and every write but a create is proved as the
+            // affected state only. A delete on any document type is proved as the affected state
+            // only: its proof is the document's absence, which does not say what removed it. A V1
+            // batch of several items, when the producer proves one, is verified as the final state
+            // each item leaves. On every document type, the
+            // document any other create or replace describes is compared with the proved one as
+            // the type stores each property, so an integer a `number` property stores as the
+            // same float matches it and a negative zero does not match zero
+            2 => {
+                let carries_owner_balance =
+                    Self::proof_carries_owner_balance(query_platform_version)?;
+                if let StateTransition::Batch(batch) = state_transition {
+                    if let Some(batch) = merged_batch(batch, query_platform_version)? {
+                        return Self::verify_batch_final_state_v2(
+                            batch,
+                            block_info,
+                            proof,
+                            known_contracts_provider_fn,
+                            query_platform_version,
+                            platform_version,
+                        );
+                    }
+                }
+                Drive::verify_state_transition_was_executed_with_proof_v0(
+                    state_transition,
+                    block_info,
+                    proof,
+                    known_contracts_provider_fn,
+                    carries_owner_balance,
+                    Self::proof_names_identity_keys(query_platform_version)?,
+                    Self::proof_document_history_layout(query_platform_version)?,
+                    Self::producer_registers_contracts_from_definitions(query_platform_version)?,
+                    // Every generation knows how the producer writes a replace, though this one
+                    // reads every proof by the rules of a producer writing in the owner's name
+                    Self::producer_writes_in_the_owners_name(query_platform_version)
+                        .map(|_| true)?,
+                    written_document_as_stored,
+                    platform_version,
+                )
+            }
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "verify_state_transition_was_executed_with_proof".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
+                received: version,
+            })),
+        }
+    }
+
+    /// Whether `state_transition` has the wire shape that may produce Drive's
+    /// merged multi-item batch proof layout on a protocol version that enables
+    /// multi-item batches (a V1 batch carrying at least two items).
+    ///
+    /// Unlike [`Self::state_transition_expects_merged_proof`], this check needs
+    /// no `PlatformVersion`: callers use it before a producer version is
+    /// resolved (to refuse unknown producer versions or disallow
+    /// `state_before_block`) or where no version is in hand (such as DAPI
+    /// transport routing).
+    pub fn state_transition_may_have_merged_proof(state_transition: &StateTransition) -> bool {
+        matches!(
+            state_transition,
+            StateTransition::Batch(batch) if is_v1_multi_item_batch(batch)
+        )
+    }
+
+    /// Whether `state_transition` uses Drive's merged multi-item batch proof
+    /// layout under the producer's `query_platform_version` and the caller's
+    /// `platform_version`.
+    ///
+    /// Dispatches on the caller's `verify_state_transition_was_executed_with_proof`
+    /// generation (refusing unknown generations) and delegates batch eligibility to
+    /// `merged_batch`, keeping layout selection under a single owner.
+    pub fn state_transition_expects_merged_proof(
+        state_transition: &StateTransition,
+        query_platform_version: &PlatformVersion,
+        platform_version: &PlatformVersion,
+    ) -> Result<bool, Error> {
+        match platform_version
+            .drive
+            .methods
+            .verify
+            .state_transition
+            .verify_state_transition_was_executed_with_proof
+        {
+            0 | 1 => Ok(false),
+            2 => match state_transition {
+                StateTransition::Batch(batch) => {
+                    Ok(merged_batch(batch, query_platform_version)?.is_some())
+                }
+                _ => Ok(false),
+            },
+            version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                method: "verify_state_transition_was_executed_with_proof".to_string(),
+                known_versions: vec![0, 1, 2],
+                received: version,
+            })),
+        }
+    }
+
+    /// The preliminary root for a contract create, update or merged batch, and
+    /// `None` for other transitions. For a merged batch this authenticates only
+    /// the signer balance. The full verifier must still check the exact union
+    /// with trusted contracts and the caller must authenticate its returned root.
+    ///
+    /// [`Self::verify_state_transition_was_executed_with_proof_for_query_version`] builds
+    /// the contract such a proof carries before it returns, so before its caller can check
+    /// the root hash against a signed one. A caller that checks the root itself calls this
+    /// first, checks the root it gives, and verifies the proof after: the contract is then
+    /// built from a proof the network signed. The proof of such a transition is read twice,
+    /// the first time for its root alone.
+    ///
+    /// The versions are those of
+    /// [`Self::verify_state_transition_was_executed_with_proof_for_query_version`], and the
+    /// same generation of the method reads the proof, as the same layout.
+    pub fn verify_state_transition_proof_root_before_contract_build(
+        state_transition: &StateTransition,
+        proof: &[u8],
+        query_platform_version: &PlatformVersion,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<RootHash>, Error> {
+        match platform_version
+            .drive
+            .methods
+            .verify
+            .state_transition
+            .verify_state_transition_was_executed_with_proof
+        {
+            0 | 1 => Self::verify_state_transition_proof_root_before_contract_build_v0(
+                state_transition,
+                proof,
+                Self::proof_carries_owner_balance(query_platform_version)?,
+                platform_version,
+            ),
+            2 => Self::verify_state_transition_proof_root_before_contract_build_v2(
+                state_transition,
+                proof,
+                query_platform_version,
+                platform_version,
+            ),
+            // The generation read is that of the verification this is the first step of,
+            // so an unknown one is reported under its name, as the verification reports it
+            version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                method: "verify_state_transition_was_executed_with_proof".to_string(),
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }
@@ -167,8 +328,32 @@ impl Drive {
         }
     }
 
+    /// Whether a producer at `query_platform_version` writes a replace in the stored document's
+    /// owner's name (`document_replace_transition` 1, from protocol version 16), which document
+    /// permissions let an identity other than the owner sign. A generation this build does not
+    /// know is refused, as an unknown layout of the producer's is.
+    fn producer_writes_in_the_owners_name(
+        query_platform_version: &PlatformVersion,
+    ) -> Result<bool, Error> {
+        match query_platform_version
+            .drive
+            .methods
+            .state_transitions
+            .convert_to_high_level_operations
+            .document_replace_transition
+        {
+            0 => Ok(false),
+            1 => Ok(true),
+            received => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                method: "document_replace_transition".to_string(),
+                known_versions: vec![0, 1],
+                received,
+            })),
+        }
+    }
+
     /// The producer's document history storage layout, restricted to supported layouts.
-    fn proof_document_history_layout(
+    pub(in crate::verify::state_transition) fn proof_document_history_layout(
         query_platform_version: &PlatformVersion,
     ) -> Result<u16, Error> {
         match query_platform_version
@@ -187,9 +372,9 @@ impl Drive {
     }
 
     /// Whether a producer at `query_platform_version` proves an owned, fee-paying
-    /// transition together with its owner's credit balance: generation 1 of
-    /// `prove_state_transition` does, generation 0 does not.
-    fn proof_carries_owner_balance(
+    /// transition together with its owner's credit balance: generations 1 and 2 of
+    /// `prove_state_transition` do, generation 0 does not.
+    pub(in crate::verify::state_transition) fn proof_carries_owner_balance(
         query_platform_version: &PlatformVersion,
     ) -> Result<bool, Error> {
         match query_platform_version
@@ -199,10 +384,33 @@ impl Drive {
             .prove_state_transition
         {
             0 => Ok(false),
-            1 => Ok(true),
+            1 | 2 => Ok(true),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "prove_state_transition".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
+                received: version,
+            })),
+        }
+    }
+
+    /// Whether a producer at `query_platform_version` proves a transition that creates,
+    /// updates or tops up an identity as the keys the transition names, with the identity's
+    /// balance and revision where it changes them: generation 2 of `prove_state_transition`
+    /// does, generations 0 and 1 prove every key the identity holds.
+    pub(in crate::verify::state_transition) fn proof_names_identity_keys(
+        query_platform_version: &PlatformVersion,
+    ) -> Result<bool, Error> {
+        match query_platform_version
+            .drive
+            .methods
+            .prove
+            .prove_state_transition
+        {
+            0 | 1 => Ok(false),
+            2 => Ok(true),
+            version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                method: "prove_state_transition".to_string(),
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }
@@ -229,6 +437,31 @@ mod tests {
         assert!(matches!(Drive::proof_document_history_layout(&producer),
             Err(Error::Drive(DriveError::UnknownVersionMismatch { method, received: 2, .. }))
                 if method == "document_history_storage_layout"));
+    }
+
+    #[test]
+    fn should_say_which_producers_write_in_the_owners_name() {
+        for protocol_version in 1..=PlatformVersion::latest().protocol_version {
+            let producer = PlatformVersion::get(protocol_version).expect("expected the version");
+            assert_eq!(
+                Drive::producer_writes_in_the_owners_name(producer)
+                    .expect("expected a known replace generation"),
+                protocol_version >= 16,
+                "protocol version {protocol_version}"
+            );
+        }
+        let mut producer = PlatformVersion::latest().clone();
+        producer
+            .drive
+            .methods
+            .state_transitions
+            .convert_to_high_level_operations
+            .document_replace_transition = 2;
+        assert!(matches!(
+            Drive::producer_writes_in_the_owners_name(&producer),
+            Err(Error::Drive(DriveError::UnknownVersionMismatch { method, received: 2, .. }))
+                if method == "document_replace_transition"
+        ));
     }
 
     #[test]
@@ -386,6 +619,13 @@ mod tests {
             .verify_state_transition_was_executed_with_proof = 255;
         let mut unknown_prover = PlatformVersion::latest().clone();
         unknown_prover.drive.methods.prove.prove_state_transition = 255;
+        let mut unknown_replace_writer = PlatformVersion::latest().clone();
+        unknown_replace_writer
+            .drive
+            .methods
+            .state_transitions
+            .convert_to_high_level_operations
+            .document_replace_transition = 255;
         let known = PlatformVersion::latest();
 
         for (query_platform_version, platform_version, unknown_method) in [
@@ -395,6 +635,13 @@ mod tests {
                 "verify_state_transition_was_executed_with_proof",
             ),
             (&unknown_prover, known, "prove_state_transition"),
+            // Every verifier generation reads how the producer writes a replace, the latest
+            // one included, so an unknown way is refused by each
+            (
+                &unknown_replace_writer,
+                known,
+                "document_replace_transition",
+            ),
         ] {
             let result =
                 verify_empty_credit_transfer_proof(query_platform_version, platform_version);
@@ -444,5 +691,114 @@ mod tests {
                 verify_empty_credit_transfer_proof(verifier, verifier)
             ),
         );
+    }
+
+    #[test]
+    fn should_select_merged_batch_proof_layout_by_verifier_and_producer_versions() {
+        use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
+        use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
+        use dpp::state_transition::batch_transition::document_create_transition::DocumentCreateTransitionV0;
+        use dpp::state_transition::batch_transition::{
+            BatchTransition, BatchTransitionV0, BatchTransitionV1,
+        };
+
+        let multi_item = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+            transitions: vec![
+                BatchedTransition::Document(DocumentTransition::Create(
+                    DocumentCreateTransitionV0::default().into(),
+                )),
+                BatchedTransition::Document(DocumentTransition::Create(
+                    DocumentCreateTransitionV0::default().into(),
+                )),
+            ],
+            ..Default::default()
+        }));
+        let single_item = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+            transitions: vec![BatchedTransition::Document(DocumentTransition::Create(
+                DocumentCreateTransitionV0::default().into(),
+            ))],
+            ..Default::default()
+        }));
+        let v0_two_item = StateTransition::Batch(BatchTransition::V0(BatchTransitionV0 {
+            transitions: vec![
+                DocumentTransition::Create(DocumentCreateTransitionV0::default().into()),
+                DocumentTransition::Create(DocumentCreateTransitionV0::default().into()),
+            ],
+            ..Default::default()
+        }));
+
+        assert!(Drive::state_transition_may_have_merged_proof(&multi_item));
+        assert!(!Drive::state_transition_may_have_merged_proof(&single_item));
+        assert!(!Drive::state_transition_may_have_merged_proof(&v0_two_item));
+
+        let latest = PlatformVersion::latest();
+        let mut active_producer = latest.clone();
+        active_producer
+            .system_limits
+            .max_transitions_in_documents_batch = 10;
+
+        // Active producer + latest verifier (gen 2) selects merged proof
+        assert!(Drive::state_transition_expects_merged_proof(
+            &multi_item,
+            &active_producer,
+            latest
+        )
+        .expect("known versions"));
+        // Cap = 1 keeps singleton layout
+        assert!(
+            !Drive::state_transition_expects_merged_proof(&multi_item, latest, latest)
+                .expect("known versions")
+        );
+        // Older verifier generation (0 or 1) keeps singleton layout
+        for old_gen in [0u16, 1] {
+            let mut old_verifier = latest.clone();
+            old_verifier
+                .drive
+                .methods
+                .verify
+                .state_transition
+                .verify_state_transition_was_executed_with_proof = old_gen;
+            assert!(!Drive::state_transition_expects_merged_proof(
+                &multi_item,
+                &active_producer,
+                &old_verifier,
+            )
+            .expect("old verifier generation"));
+        }
+        // Unknown verifier generation is rejected rather than treated like generation 2
+        let mut unknown_verifier = latest.clone();
+        unknown_verifier
+            .drive
+            .methods
+            .verify
+            .state_transition
+            .verify_state_transition_was_executed_with_proof = 3;
+        assert!(matches!(
+            Drive::state_transition_expects_merged_proof(
+                &multi_item,
+                &active_producer,
+                &unknown_verifier,
+            ),
+            Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                method,
+                received: 3,
+                ..
+            })) if method == "verify_state_transition_was_executed_with_proof"
+        ));
+        // Unknown multi-item prover generation is rejected via merged_batch
+        let mut unknown_prover = active_producer;
+        unknown_prover
+            .drive
+            .methods
+            .prove
+            .prove_batch_state_transition = Some(1);
+        assert!(matches!(
+            Drive::state_transition_expects_merged_proof(&multi_item, &unknown_prover, latest),
+            Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                method,
+                received: 1,
+                ..
+            })) if method == "prove_batch_state_transition"
+        ));
     }
 }

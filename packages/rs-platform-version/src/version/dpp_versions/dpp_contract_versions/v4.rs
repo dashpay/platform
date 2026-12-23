@@ -16,6 +16,7 @@ pub const CONTRACT_VERSIONS_V4: DPPContractVersions = DPPContractVersions {
     },
     contract_storage_serialization_version: 1,
     contract_transition_serialization_version: 1,
+    contract_client_serialization_version: 0,
     contract_storage_document_type_version: 0,
     contract_structure_version: 1,
     created_data_contract_structure: 0,
@@ -67,6 +68,10 @@ pub const CONTRACT_VERSIONS_V4: DPPContractVersions = DPPContractVersions {
             parse_contested_documents_resolution: None,
             apply_generated_from: None,
             expand_property_type_shorthands: None,
+            integer_type_names: None,
+            parse_permission_condition: None,
+            validate_permissions: None,
+            compile_role: None,
             validate_max_depth: 0,
             max_depth: 256,
             recursive_schema_validator_versions: RecursiveSchemaValidatorVersions {
@@ -91,6 +96,7 @@ pub const CONTRACT_VERSIONS_V4: DPPContractVersions = DPPContractVersions {
             canonical_contested_index_values: None,
             fill_generated_properties: None,
             validate_generated_from: None,
+            authorize_document_action: None,
         },
     },
     token_versions: TokenVersions {

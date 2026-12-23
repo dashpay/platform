@@ -75,6 +75,7 @@ describe('commands that start Platform', () => {
       {},
       work,
       work,
+      work,
       [config],
       assertPlatformCanStart,
     )],

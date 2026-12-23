@@ -9,7 +9,7 @@ mod get_owner_transactions_in_block;
 mod get_recent_state_transition_status;
 mod get_status;
 mod shielded_proof_failure_budget;
-mod subscribe_to_state_transitions;
+mod subscribe_to_events;
 mod wait_for_state_transition_result;
 
 #[cfg(test)]
@@ -22,7 +22,7 @@ use dapi_grpc::platform::v0::{
     GetBlocksResponse, GetOwnerTransactionsInBlockRequest, GetOwnerTransactionsInBlockResponse,
     GetPathElementsRequest, GetPathElementsResponse, GetRecentStateTransitionStatusRequest,
     GetRecentStateTransitionStatusResponse, GetStatusRequest, GetStatusResponse,
-    SubscribeToStateTransitionsRequest, WaitForStateTransitionResultRequest,
+    SubscribeToEventsRequest, WaitForStateTransitionResultRequest,
     WaitForStateTransitionResultResponse,
 };
 use dapi_grpc::tonic::{Request, Response, Status};
@@ -39,7 +39,7 @@ use tracing::{info, trace, warn};
 
 pub use error_mapping::TenderdashStatus;
 pub use shielded_proof_failure_budget::ShieldedProofFailureBudget;
-use subscribe_to_state_transitions::{
+use subscribe_to_events::{
     BlockSource, SubscriptionLimits, SubscriptionService, TenderdashBlocks, Tip,
 };
 
@@ -58,6 +58,10 @@ const MAX_CONCURRENT_GET_BLOCKS: usize = 4;
 /// `getBlocks`, since each reads one block, but no response cache can absorb them: the
 /// answer differs per owner.
 const MAX_CONCURRENT_GET_OWNER_TRANSACTIONS: usize = 16;
+
+/// A receipt reads one full block. Keep a separate limit so waits cannot
+/// exhaust the slots reserved for owner queries.
+const MAX_CONCURRENT_WAIT_RECEIPTS: usize = MAX_CONCURRENT_GET_OWNER_TRANSACTIONS;
 
 /// Run backend work in a task of its own, which keeps `permit` until the work ends.
 ///
@@ -208,6 +212,7 @@ pub struct PlatformServiceImpl {
     pub platform_cache: crate::cache::LruResponseCache,
     pub subscriber_manager: Arc<crate::services::streaming_service::SubscriberManager>,
     pub state_transition_wait_permits: Arc<Semaphore>,
+    wait_receipt_permits: Arc<Semaphore>,
     /// One per registration for an execution proof, held until its release with Drive ends.
     pub execution_proof_registration_permits: Arc<Semaphore>,
     pub get_blocks_permits: Arc<Semaphore>,
@@ -290,6 +295,7 @@ impl PlatformServiceImpl {
                 invalidation_subscription,
             ),
             subscriber_manager,
+            wait_receipt_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_WAIT_RECEIPTS)),
             state_transition_wait_permits: Arc::new(Semaphore::new(
                 MAX_PENDING_STATE_TRANSITION_WAITS,
             )),
@@ -311,18 +317,18 @@ impl PlatformServiceImpl {
 impl Platform for PlatformServiceImpl {
     // Manually implemented methods
 
-    type subscribeToStateTransitionsStream = subscribe_to_state_transitions::SubscriptionStream;
+    type subscribeToEventsStream = subscribe_to_events::SubscriptionStream;
 
     /// Stream committed state transitions matching the request's filters.
     ///
-    /// See [`PlatformServiceImpl::subscribe_to_state_transitions_impl`] for the details.
-    async fn subscribe_to_state_transitions(
+    /// See [`PlatformServiceImpl::subscribe_to_events_impl`] for the details.
+    async fn subscribe_to_events(
         &self,
-        request: Request<SubscribeToStateTransitionsRequest>,
-    ) -> Result<Response<Self::subscribeToStateTransitionsStream>, Status> {
+        request: Request<SubscribeToEventsRequest>,
+    ) -> Result<Response<Self::subscribeToEventsStream>, Status> {
         let method = type_name_of_val(request.get_ref());
-        trace!(method, "Received subscribe_to_state_transitions request");
-        match self.subscribe_to_state_transitions_impl(request).await {
+        trace!(method, "Received subscribe_to_events request");
+        match self.subscribe_to_events_impl(request).await {
             Ok(stream) => {
                 info!(method, "subscription started");
                 Ok(Response::new(stream))
@@ -440,17 +446,28 @@ impl Platform for PlatformServiceImpl {
         request: Request<WaitForStateTransitionResultRequest>,
     ) -> Result<Response<WaitForStateTransitionResultResponse>, Status> {
         let method = type_name_of_val(request.get_ref());
+        let response_version =
+            wait_for_state_transition_result::wait_response_version(request.get_ref());
         trace!(method, "Received wait_for_state_transition_result request");
         match self.wait_for_state_transition_result_impl(request).await {
             Ok(response) => {
                 info!(method, "request succeeded");
                 Ok(response)
             }
+            Err(DapiError::Status(status)) => {
+                warn!(
+                    method,
+                    %status,
+                    "wait for state transition result request failed with transport status"
+                );
+                Err(status)
+            }
             Err(error) => {
                 warn!(method, error = %error, "wait for state transition result request failed");
                 let response =
                     wait_for_state_transition_result::build_wait_for_state_transition_error_response(
                         &error,
+                        response_version,
                     );
 
                 Ok(response)
@@ -910,6 +927,12 @@ impl Platform for PlatformServiceImpl {
         get_addresses_infos,
         dapi_grpc::platform::v0::GetAddressesInfosRequest,
         dapi_grpc::platform::v0::GetAddressesInfosResponse
+    );
+
+    drive_method!(
+        get_addresses_public_keys,
+        dapi_grpc::platform::v0::GetAddressesPublicKeysRequest,
+        dapi_grpc::platform::v0::GetAddressesPublicKeysResponse
     );
 
     drive_method!(

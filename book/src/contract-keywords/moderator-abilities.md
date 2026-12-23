@@ -53,8 +53,8 @@ The top-level properties of the type that only the contract's moderators write. 
       "position": 0,
       "refersTo": { "type": "deletableDocument", "documentType": "post" }
     },
-    "reason": { "type": "integer", "minimum": 0, "maximum": 8, "position": 1 },
-    "status": { "type": "integer", "minimum": 1, "maximum": 3, "position": 2 },
+    "reason": { "type": "u8", "minimum": 0, "maximum": 8, "position": 1 },
+    "status": { "type": "u8", "minimum": 1, "maximum": 3, "position": 2 },
     "resolution": { "type": "string", "maxLength": 200, "position": 3 }
   },
   "required": ["$createdAt", "postId", "reason"],
@@ -72,7 +72,7 @@ A user files a report and can never edit it. A report starts with no `status`: t
 - The document records who wrote the fields last, and when: [`$moderatedAt` and `$moderatedBy`](system-properties.md#moderatedat-and-moderatedby), which an index of the type may name to find what the moderators handled.
 - The document is updated in place. Every other property stays as it was, `$updatedAt` among them, so a change never opens a [`deleteWithin`](deletion.md#moderatorabilitiesdeletewithin) window again. `$revision` goes up by one, so a replace its owner built on the earlier revision is refused (`InvalidDocumentRevisionError`, 40106) rather than writing over the change.
 - References are not checked again: no field a moderator writes holds one or is read by one (see the rules below). A report whose post a moderator has already deleted can still be marked handled. Nor is a `propertyConstraints` rule reading a referenced document judged: registration keeps such a rule from reading anything the change can break.
-- The moderator pays for the transition and the bytes it adds. Storage the change frees, or index entries it moves, are refunded to whoever paid for them: the document's owner, or the contract owner for a document whose storage they hold as its [gas sponsor](token-cost.md#who-pays-the-gas-gasfeespaidby). A change to such a document returns it to its owner, so the contract owner is refunded for all of it and the moderator pays for all of it. Nothing the type prices is charged: a moderator's change is no action of the owner's.
+- The moderator pays for the transition and the bytes it adds. Storage the change frees, or index entries it moves, are refunded to whoever holds the document's storage: the document's owner, or the contract owner for a document whose storage they hold as its [gas sponsor](token-cost.md#who-pays-the-gas-gasfeespaidby). From protocol version 15 the change leaves the storage with that holder: a later refund of a sponsored document, the bytes the moderator paid for included, goes to the contract owner. Nothing the type prices is charged: a moderator's change is no action of the owner's.
 - A change that changes nothing, every field already holding the value named, is refused (10905): it would bump `$revision` for nothing.
 - A change needs a listed reason from a seated team, but does not count toward the team's action share: changes of one document have no bound, as deletions of the content that exists do, so counting them would let a member farm the share.
 - The proof of the change is the document as it now stands, holding the values the change set.

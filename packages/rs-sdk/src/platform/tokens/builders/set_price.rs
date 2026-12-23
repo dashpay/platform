@@ -210,32 +210,33 @@ impl TokenChangeDirectPurchasePriceTransitionBuilder {
             self.token_position,
         ));
 
-        let identity_contract_nonce = sdk
-            .get_identity_contract_nonce(
-                self.actor_id,
-                self.data_contract.id(),
-                true,
-                self.settings,
-            )
-            .await?;
-
-        let state_transition = BatchTransition::new_token_change_direct_purchase_price_transition(
-            token_id,
-            self.actor_id,
-            self.data_contract.id(),
-            self.token_position,
-            self.token_pricing_schedule.clone(),
-            public_note_for_signer(self.public_note, self.using_group_info.as_ref()),
-            self.using_group_info,
-            identity_public_key,
-            identity_contract_nonce,
-            self.user_fee_increase.unwrap_or_default(),
-            signer,
-            platform_version,
-            self.state_transition_creation_options,
+        let (owner_id, contract_id, settings) =
+            (self.actor_id, self.data_contract.id(), self.settings);
+        sdk.sign_with_identity_contract_nonce(
+            owner_id,
+            contract_id,
+            settings,
+            |identity_contract_nonce| async move {
+                Ok(
+                    BatchTransition::new_token_change_direct_purchase_price_transition(
+                        token_id,
+                        self.actor_id,
+                        self.data_contract.id(),
+                        self.token_position,
+                        self.token_pricing_schedule.clone(),
+                        public_note_for_signer(self.public_note, self.using_group_info.as_ref()),
+                        self.using_group_info,
+                        identity_public_key,
+                        identity_contract_nonce,
+                        self.user_fee_increase.unwrap_or_default(),
+                        signer,
+                        platform_version,
+                        self.state_transition_creation_options,
+                    )
+                    .await?,
+                )
+            },
         )
-        .await?;
-
-        Ok(state_transition)
+        .await
     }
 }

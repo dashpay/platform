@@ -118,9 +118,11 @@ export default function assertPlatformCanStartFactory(
    *
    * @typedef {function} assertPlatformCanStart
    * @param {Config} config
+   * @param {Object} [options]
+   * @param {boolean} [options.willRender=false] Service files will be rendered before start
    * @return {Promise<void>}
    */
-  async function assertPlatformCanStart(config) {
+  async function assertPlatformCanStart(config, { willRender = false } = {}) {
     if (!config.get('platform.enable')) {
       return;
     }
@@ -237,7 +239,7 @@ export default function assertPlatformCanStartFactory(
       );
     }
 
-    if (readRenderedNodeId(config) !== id) {
+    if (!willRender && readRenderedNodeId(config) !== id) {
       refuse(
         name,
         'the service files do not hold the configured node ID',
@@ -255,12 +257,14 @@ export default function assertPlatformCanStartFactory(
    * Platform setup refuse.
    *
    * @param {Config} config
+   * @param {Object} [options]
+   * @param {boolean} [options.willRender=false] Service files will be rendered before start
    * @return {Promise<Error|null>} with `problem` and `remedy`, and `canStart`
    *  when start lets the node through
    */
-  async function findPendingPlatformSetup(config) {
+  async function findPendingPlatformSetup(config, options) {
     try {
-      await assertPlatformCanStart(config);
+      await assertPlatformCanStart(config, options);
     } catch (e) {
       return e;
     }

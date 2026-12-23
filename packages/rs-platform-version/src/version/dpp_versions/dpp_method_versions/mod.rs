@@ -4,11 +4,19 @@ pub mod v1;
 pub mod v2;
 pub mod v3;
 pub mod v4;
+pub mod v5;
 
 #[derive(Clone, Debug, Default)]
 pub struct DPPMethodVersions {
     pub epoch_core_reward_credits_for_distribution: FeatureVersion,
     pub daily_withdrawal_limit: FeatureVersion,
+    /// The most a withdrawal may reserve for Core at a Core fee rate, which the identity,
+    /// address and shielded withdrawal validations hold a withdrawal to
+    /// (`dpp::withdrawal::max_withdrawal_amount_with_core_fee`). `None` on the versions that
+    /// apply `SystemLimits::max_withdrawal_amount` to the amount a withdrawal reserves: it is
+    /// that limit itself. `Some(0)`: the limit applies to the withdrawal's output, after the
+    /// Core fee carved out of the reserved amount, so it is the limit plus that fee.
+    pub max_withdrawal_amount_with_core_fee: OptionalFeatureVersion,
     pub deduct_fee_from_outputs_or_remaining_balance_of_inputs: FeatureVersion,
     pub compute_minimum_shielded_fee: FeatureVersion,
     pub shielded_extra_sighash_data: FeatureVersion,
@@ -42,4 +50,6 @@ pub struct DPPMethodVersions {
     /// `token_pool_paid_fee_binding_should_agree_with_the_selected_verifier_at_every_protocol_version`
     /// holds the field and the selected verifier together.
     pub token_pool_paid_fee_binding: OptionalFeatureVersion,
+    /// Charge for transaction and declared witness bytes. Disabled when absent.
+    pub archive_fee: OptionalFeatureVersion,
 }

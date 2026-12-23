@@ -381,10 +381,16 @@ export default function getBaseConfigFactory() {
             docker: {
               image: 'dashpay/tenderdash:2.0',
             },
+            storage: {
+              sidecarPruning: false,
+              sidecarRetention: 0,
+            },
+            witnessTrustAnchor: null,
             p2p: {
               host: '0.0.0.0',
               port: 26656,
               persistentPeers: [],
+              witnessArchivePeers: [],
               seeds: [],
               allowlistOnly: false,
               flushThrottleTimeout: '100ms',
@@ -412,7 +418,9 @@ export default function getBaseConfigFactory() {
             mempool: {
               cacheSize: 15000,
               size: 5000,
-              maxTxsBytes: 1073741824,
+              // 100 MiB, the bytes of 50 full blocks. See `max-txs-bytes` in the
+              // Tenderdash config template for what this budget is sized against.
+              maxTxsBytes: 104857600,
               timeoutCheckTx: '1s',
               txEnqueueTimeout: '10ms',
               txSendRateLimit: 10,

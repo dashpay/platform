@@ -6,7 +6,7 @@ import org.dashfoundation.dashsdk.persistence.entities.TokenEntity
 import org.dashfoundation.dashsdk.wallet.ShieldedTokenPoolBalance
 import org.dashfoundation.dashsdk.wallet.ShieldedTokenPoolSpendKind
 import org.dashfoundation.example.services.tokens.TokenAmounts
-import org.dashfoundation.example.ui.wallet.shieldedOperationMayHaveGoneThrough
+import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.DashAddress
 import org.dashfoundation.example.util.DashAddressType
@@ -140,7 +140,7 @@ internal const val SHIELDED_TOKEN_SPEND_SUBMITTED =
 /**
  * Run [spend] and say what became of it. One that returns is submitted; one
  * that fails with an error Rust marks as possibly sent
- * ([shieldedOperationMayHaveGoneThrough]) is reported without inviting a
+ * ([paymentMayHaveGoneThrough]) is reported without inviting a
  * retry, which would sign a second spend; any other error means nothing was
  * sent and is rethrown for the form's error line. ← Swift `submit()` of
  * `ShieldedTokenSendSheet` / `ShieldedTokenUnshieldSheet`.
@@ -154,7 +154,7 @@ internal suspend fun shieldedTokenSpendResult(
 } catch (e: CancellationException) {
     throw e
 } catch (e: Exception) {
-    if (!shieldedOperationMayHaveGoneThrough(e)) throw e
+    if (!paymentMayHaveGoneThrough(e)) throw e
     val noun = when (kind) {
         ShieldedTokenPoolSpendKind.ShieldedTransfer -> "transfer"
         ShieldedTokenPoolSpendKind.Unshield -> "unshield"

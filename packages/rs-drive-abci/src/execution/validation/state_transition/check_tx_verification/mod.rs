@@ -1,4 +1,8 @@
+mod split;
+mod sponsored_refusal;
 pub(crate) mod v0;
+mod v1;
+pub(in crate::execution) use split::split_check_tx_event;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -7,6 +11,8 @@ use crate::execution::types::execution_operation::ValidationOperation;
 use crate::platform_types::check_tx_proof_verifier::CheckTxProofVerifier;
 use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::CoreRPCLike;
+use dpp::fee::archive_fee::ArchiveBytes;
+use dpp::fee::Credits;
 use dpp::prelude::ConsensusValidationResult;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
@@ -27,6 +33,11 @@ pub(in crate::execution) struct CheckTxExecutionEvent<'a> {
     pub(in crate::execution) event: ExecutionEvent<'a>,
     /// The bounds reserved on top of the transition's estimate.
     pub(in crate::execution) reserved_bounds: Vec<ValidationOperation>,
+    /// Set for a batch a gas sponsor is asked to pay whose state was not validated: a bound on
+    /// the reads a block may bill that no reservation covers. The signer has to cover it with
+    /// the estimate for the state to be left to the block, see
+    /// `validate_state_unless_signer_covers_a_refusal`.
+    pub(in crate::execution) unreserved_reads: Option<Credits>,
 }
 
 /// === CHECK TX: NEW ====
@@ -43,6 +54,7 @@ pub(in crate::execution) struct CheckTxExecutionEvent<'a> {
 pub(in crate::execution) fn state_transition_to_execution_event_for_check_tx<'a, C: CoreRPCLike>(
     platform: &'a PlatformRef<C>,
     state_transition: &StateTransition,
+    archive_bytes: ArchiveBytes,
     check_tx_level: CheckTxLevel,
     proof_verifier: &CheckTxProofVerifier,
     platform_version: &PlatformVersion,
@@ -55,13 +67,22 @@ pub(in crate::execution) fn state_transition_to_execution_event_for_check_tx<'a,
         0 => v0::state_transition_to_execution_event_for_check_tx_v0(
             platform,
             state_transition,
+            archive_bytes,
+            check_tx_level,
+            proof_verifier,
+            platform_version,
+        ),
+        1 => v1::state_transition_to_execution_event_for_check_tx_v1(
+            platform,
+            state_transition,
+            archive_bytes,
             check_tx_level,
             proof_verifier,
             platform_version,
         ),
         version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
             method: "state_transition_to_execution_event_for_check_tx".to_string(),
-            known_versions: vec![0],
+            known_versions: vec![0, 1],
             received: version,
         })),
     }

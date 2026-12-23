@@ -510,24 +510,38 @@ impl DataContractUpdateStateTransitionStateValidationV0 for DataContractUpdateTr
             validation_mode,
             platform_version,
         )
-        .and_then(|()| {
-            DataContractUpdateTransitionAction::try_from_borrowed_transition(
-                self,
-                block_info,
-                validation_mode.should_fully_validate_contract_on_transform_into_action(),
-                &mut validation_operations,
-                platform_version,
-            )
+        .and_then(|()| match validation_mode {
+            // A mempool builds the contract without validation, and stops once its document
+            // types compile past the cap a block holds it to, which a block refuses after
+            // building it whole. Edited in place: check_tx and recheck decide no block, and
+            // where a block holds no contract to a compiled size the build is whole, as before
+            ValidationMode::CheckTx | ValidationMode::RecheckTx => {
+                DataContractUpdateTransitionAction::try_from_borrowed_transition_for_mempool(
+                    self,
+                    block_info,
+                    &mut validation_operations,
+                    platform_version,
+                )
+            }
+            ValidationMode::Validator | ValidationMode::NoValidation => {
+                DataContractUpdateTransitionAction::try_from_borrowed_transition(
+                    self,
+                    block_info,
+                    validation_mode.should_fully_validate_contract_on_transform_into_action(),
+                    &mut validation_operations,
+                    platform_version,
+                )
+            }
         })
         .and_then(|action| {
-            // A parse that does not validate (check tx) skips the cap on a private type's
-            // entries, whose store the fee estimate prices for a type the update adds: held to
-            // it here, as an update in a block holds it. Edited in place: no type is private
-            // before protocol version 15, and a block's parse, which validates, refused any type
-            // over the cap already
+            // A parse that does not validate (check tx) skips the caps on a private type's
+            // entries and buckets, whose stores the fee estimate prices for a type the update
+            // adds: held to them here, as an update in a block holds them. Edited in place: no
+            // type is private before protocol version 15, none has more than one bucket before
+            // 16, and a block's parse, which validates, refused any type over a cap already
             action
                 .data_contract_ref()
-                .ensure_private_entry_sizes(platform_version)?;
+                .ensure_private_document_limits(platform_version)?;
             // As at registration, on the contract the update would store. Edited in place: the
             // method's gate, `validate_no_transient_summed_property`, is `None` before protocol
             // version 15, so it refuses nothing there
@@ -542,6 +556,22 @@ impl DataContractUpdateStateTransitionStateValidationV0 for DataContractUpdateTr
         // Return validation result if any consensus errors happened
         // during data contract validation
         match result {
+            // Refused by `check_tx` too, from the transition alone: a block holding it is
+            // refused, not paid for, so that no proposer is paid to include what every mempool
+            // refuses. Edited in place: the refusal exists from protocol version 16 alone,
+            // where a contract's document types are first held to what they expand to
+            Err(ProtocolError::ConsensusError(consensus_error))
+                if matches!(
+                    consensus_error.as_ref(),
+                    ConsensusError::BasicError(
+                        BasicError::DataContractExpandedDefinitionsSizeExceededError(_)
+                    )
+                ) =>
+            {
+                Ok(ConsensusValidationResult::new_with_errors(vec![
+                    *consensus_error,
+                ]))
+            }
             Err(ProtocolError::ConsensusError(consensus_error)) => {
                 let bump_action = StateTransitionAction::BumpIdentityDataContractNonceAction(
                     BumpIdentityDataContractNonceAction::from_borrowed_data_contract_update_transition(self),

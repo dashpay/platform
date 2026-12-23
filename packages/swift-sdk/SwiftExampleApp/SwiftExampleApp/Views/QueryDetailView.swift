@@ -297,6 +297,8 @@ struct QueryDetailView: View {
                         self.error = "Internal Error: \(message)"
                     case .stateTransitionResultUnconfirmed:
                         self.error = sdkError.localizedDescription
+                    case .identityCreateKeysRefused:
+                        self.error = sdkError.localizedDescription
                     case .consensusRejection(let consensus, let message):
                         self.error = "Rejected by Platform (code \(consensus.code)): \(message)"
                     case .unknown(let message):
@@ -449,8 +451,9 @@ struct QueryDetailView: View {
             let orderBy = queryInputs["orderBy"]
             let limitStr = queryInputs["limit"] ?? ""
             let limit = limitStr.isEmpty ? nil : UInt32(limitStr)
-            let startAfter = queryInputs["startAfter"]
-            let startAt = queryInputs["startAt"]
+            // A cleared field is no cursor, not an empty one
+            let startAfter = (queryInputs["startAfter"] ?? "").isEmpty ? nil : queryInputs["startAfter"]
+            let startAt = (queryInputs["startAt"] ?? "").isEmpty ? nil : queryInputs["startAt"]
 
             return try await sdk.documentList(
                 dataContractId: contractId,
@@ -793,15 +796,12 @@ struct QueryDetailView: View {
         case "getIdentityTokenInfos":
             let identityId = queryInputs["identityId"] ?? ""
             let tokenIds = queryInputs["tokenIds"]?.split(separator: ",").map { String($0.trimmingCharacters(in: .whitespaces)) }
-            let limitStr = queryInputs["limit"] ?? ""
-            let offsetStr = queryInputs["offset"] ?? ""
-            let limit = limitStr.isEmpty ? nil : UInt32(limitStr)
-            let offset = offsetStr.isEmpty ? nil : UInt32(offsetStr)
+            // Platform's query takes no page; the SDK refuses a limit or offset.
             return try await sdk.getIdentityTokenInfos(
                 identityId: identityId,
                 tokenIds: tokenIds,
-                limit: limit,
-                offset: offset
+                limit: nil,
+                offset: nil
             )
 
         case "getIdentitiesTokenInfos":
@@ -906,7 +906,11 @@ struct QueryDetailView: View {
 
         case "getPrefundedSpecializedBalance":
             let id = queryInputs["id"] ?? ""
-            return try await sdk.getPrefundedSpecializedBalance(id: id)
+            // nil: Platform holds no balance at this id
+            guard let balance = try await sdk.getPrefundedSpecializedBalance(id: id) else {
+                return "No balance at this id"
+            }
+            return balance
 
         case "runAllQueries":
             // This is handled by DiagnosticsView - should not reach here
@@ -1322,8 +1326,8 @@ struct QueryDetailView: View {
                 QueryInput(name: "whereClause", label: "Where Clause (JSON)", required: false, placeholder: "[{\"field\": \"field\", \"operator\": \"=\", \"value\": \"value\"}]"),
                 QueryInput(name: "orderBy", label: "Order By (JSON)", required: false, placeholder: "[{\"field\": \"$createdAt\", \"ascending\": false}]"),
                 QueryInput(name: "limit", label: "Limit", required: false),
-                QueryInput(name: "startAfter", label: "Start After (Document ID)", required: false, placeholder: "For pagination"),
-                QueryInput(name: "startAt", label: "Start At (Document ID)", required: false, placeholder: "For pagination (inclusive)")
+                QueryInput(name: "startAfter", label: "Start After (Document ID)", required: false, placeholder: "Last document ID of the previous page"),
+                QueryInput(name: "startAt", label: "Start At (Position)", required: false, placeholder: "Not supported by Platform; use Start After")
             ]
 
         case "getDocument":
@@ -1518,9 +1522,7 @@ struct QueryDetailView: View {
         case "getIdentityTokenInfos":
             return [
                 QueryInput(name: "identityId", label: "Identity ID", required: true),
-                QueryInput(name: "tokenIds", label: "Token IDs (comma-separated)", required: false),
-                QueryInput(name: "limit", label: "Limit", required: false),
-                QueryInput(name: "offset", label: "Offset", required: false)
+                QueryInput(name: "tokenIds", label: "Token IDs (comma-separated)", required: false)
             ]
 
         case "getIdentitiesTokenInfos":

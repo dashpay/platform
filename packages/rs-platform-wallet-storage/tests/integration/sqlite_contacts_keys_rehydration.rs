@@ -362,6 +362,28 @@ fn tc3c_established_contact_restores_its_shielded_address_beside_the_marker() {
     );
 }
 
+/// The shielded address is a 43-byte BLOB or nothing. A TEXT of 43 characters
+/// has the right length, so the CHECK names the storage class too.
+#[test]
+fn should_refuse_a_shielded_address_stored_as_text() {
+    let (persister, _tmp, _path) = fresh_persister();
+    let w = wid(0xC9);
+    ensure_wallet_meta(&persister, &w);
+    let conn = persister.lock_conn_for_test();
+    let insert = |address: rusqlite::types::Value| {
+        conn.execute(
+            "INSERT OR REPLACE INTO contacts \
+                (wallet_id, owner_id, contact_id, state, contact_shielded_address) \
+             VALUES (?1, ?2, ?3, 'established', ?4)",
+            rusqlite::params![w.as_slice(), [0x01u8; 32], [0x02u8; 32], address],
+        )
+    };
+
+    insert(vec![0x5A; 43].into()).expect("43 bytes are an address");
+    insert("a".repeat(43).into()).expect_err("43 characters are not");
+    insert(vec![0x5A; 42].into()).expect_err("42 bytes are not");
+}
+
 /// Pending sent and incoming requests restore with correct
 /// directionality and map keys.
 #[test]

@@ -63,7 +63,7 @@ struct UpdateContractView: View {
     /// refreshed afterwards: the lowest version the refresh accepts. Refresh
     /// Stored Contract then retries the refresh alone, and Update Contract
     /// stays off.
-    @State private var pendingRefreshFloor: Int?
+    @State private var pendingRefreshFloor: UInt32?
     /// Why the last refresh failed, shown on the retry row.
     @State private var refreshFailure: String?
     @State private var isRefreshing = false
@@ -542,7 +542,7 @@ struct UpdateContractView: View {
         isSubmitting = true
         defer { isSubmitting = false }
 
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: owner.network)
         do {
             let contractId = try await wallet.updateDataContract(
                 ownerIdentityId: owner.identityId,
@@ -561,7 +561,7 @@ struct UpdateContractView: View {
 
             // Platform holds at least the reviewed new version now, so an
             // older copy from a lagging node is not stored.
-            let newVersion = Int(review.preview.newVersion)
+            let newVersion = review.preview.newVersion
             let refreshFailure = await refreshStoredContract(minimumVersion: newVersion)
             // The confirmed update gave the contract the reviewed new
             // version. Read it from the review, not the stored row, which
@@ -597,7 +597,7 @@ struct UpdateContractView: View {
             // not known to be on chain, so it is not the floor.
             setReview(nil)
             unconfirmedUpdateSent = true
-            let currentVersion = Int(review.preview.currentVersion)
+            let currentVersion = review.preview.currentVersion
             let refreshFailure = await refreshStoredContract(minimumVersion: currentVersion)
             var message = "The update may have been sent, and its outcome is unknown: it may have executed, or may still. It was not retried, and this screen will not send another. Later, reopen it and review again: the review reads the live version. An unchanged version does not prove the first update failed, and a second update sent while the first is pending can be refused for a fee.\n\n\(detail)"
             if let refreshFailure {
@@ -642,18 +642,18 @@ struct UpdateContractView: View {
     }
 
     /// Bring the stored contract up to date with Platform, refusing a
-    /// fetched version below `minimumVersion` or the stored one. Returns why
-    /// it failed, or nil.
-    private func refreshStoredContract(minimumVersion: Int?) async -> String? {
+    /// fetched version below `minimumVersion`. A stored version newer than
+    /// the fetched one is kept, which is no failure. Returns why it failed,
+    /// or nil.
+    private func refreshStoredContract(minimumVersion: UInt32) async -> String? {
         guard let sdk = appState.sdk else {
             return "the SDK is not initialized"
         }
         do {
-            try await ContractDownloader.refreshPersistedContract(
-                contract,
-                sdk: sdk,
-                modelContext: modelContext,
-                minimumVersion: minimumVersion
+            _ = try await sdk.saveDataContract(
+                id: contract.idBase58,
+                minimumVersion: minimumVersion,
+                in: modelContext
             )
             return nil
         } catch {

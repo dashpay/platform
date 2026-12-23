@@ -22,6 +22,7 @@ public struct WalletDrainPreview: Sendable, Equatable {
     public let candidateBalanceDuffs: UInt64
     public let poolFeeCredits: UInt64
     public let estimatedL1FeeDuffs: UInt64?
+    /// Confirm this net amount as `minimumRecipientCredits` alongside the lock minimum.
     public let estimatedRecipientCredits: UInt64?
     /// The asset-lock value the drain would carry; pass it to
     /// `shieldedFundFromWalletDrain` as `minimumLockDuffs`. `nil` when the
@@ -301,13 +302,15 @@ extension PlatformWalletManager {
     /// operation and must never be replaced with a new UUID after an unknown result.
     /// The SDK determines the amount and durably associates the lock before dispatch.
     /// `minimumLockDuffs` is the lowest asset-lock value the caller accepts, normally
-    /// the preview's `estimatedLockDuffs`; a build below it is refused before dispatch.
+    /// the preview's `estimatedLockDuffs`. Pass `estimatedRecipientCredits` as
+    /// `minimumRecipientCredits` to refuse a lower net payout before dispatch.
     public func shieldedFundFromWalletDrain(
         walletId: Data,
         operationId: UUID,
         fundingAccountIndex: UInt32 = 0,
         recipientRaw43: Data,
-        minimumLockDuffs: UInt64? = nil
+        minimumLockDuffs: UInt64? = nil,
+        minimumRecipientCredits: UInt64? = nil
     ) async -> WalletDrainOutcome {
         do {
             try walletDrainReadPreflight(walletId: walletId)
@@ -347,9 +350,10 @@ extension PlatformWalletManager {
                         // Fail closed even if a future FFI returns before initializing it.
                         outcome.state = WalletDrainOutcome.State.pending.rawValue
                         let ffiResult = withExtendedLifetime(coreSigner) {
-                            platform_wallet_manager_shielded_fund_from_wallet_drain(
+                            platform_wallet_manager_shielded_fund_from_wallet_drain_v2(
                                 handle, walletPtr, operationPtr, fundingAccountIndex,
-                                recipientPtr, minimumLockDuffs ?? 0, coreSigner.handle, &outcome
+                                recipientPtr, minimumLockDuffs ?? 0, minimumRecipientCredits ?? 0,
+                                coreSigner.handle, &outcome
                             )
                         }
                         let result = PlatformWalletResult(ffiResult)

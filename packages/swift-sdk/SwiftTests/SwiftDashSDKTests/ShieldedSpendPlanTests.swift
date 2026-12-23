@@ -162,7 +162,7 @@ final class ShieldedSpendPlanTests: XCTestCase {
     func testShouldSendTheSwiftInputsToTheNativePlanner() async throws {
         let manager = makeManager()
         let recorder = PlanSpendRecorder()
-        manager.nativeShieldedSpendCalls = Self.recordingCalls(SpendLog()) {
+        manager.nativeShieldedSpendCalls = Self.recordingCalls(SpendLog(), planSpend: {
             _, walletId, account, kind, credits, sweepAll, coreFeePerByte, out in
             recorder.record(PlanSpendArguments(
                 walletId: walletId.map { Data(bytes: $0, count: 32) } ?? Data(), account: account,
@@ -171,7 +171,7 @@ final class ShieldedSpendPlanTests: XCTestCase {
             out?.pointee.core_fee_per_byte = coreFeePerByte
             return PlatformWalletFFIResult(
                 code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
-        }
+        })
         let kinds: [ShieldedSpendKind] = [.transfer, .unshield, .withdrawal, .identityTopUp]
         let amounts: [ShieldedSpendAmount] = [.exact(5), .sweepAll]
         var expected: [PlanSpendArguments] = []
@@ -211,6 +211,38 @@ final class ShieldedSpendPlanTests: XCTestCase {
                 }
             }
         }
+        await manager.shutdown()
+    }
+
+    func testShouldPassTheCoreAddressAndAmountToTheWithdrawalPlanner() async throws {
+        let manager = makeManager()
+        let recorder = PlanSpendRecorder()
+        manager.nativeShieldedSpendCalls = Self.recordingCalls(SpendLog(), planWithdrawal: {
+            _, walletId, account, address, credits, sweep, rate, out in
+            XCTAssertEqual(address.map { String(cString: $0) }, "destination")
+            recorder.record(PlanSpendArguments(
+                walletId: walletId.map { Data(bytes: $0, count: 32) } ?? Data(), account: account,
+                kind: 2, credits: credits, sweepAll: sweep, coreFeePerByte: rate))
+            out?.pointee.kind = 2
+            out?.pointee.core_fee_per_byte = rate
+            out?.pointee.fee = 123
+            return PlatformWalletFFIResult(
+                code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
+        })
+        for amount in [ShieldedSpendAmount.exact(5), .sweepAll] {
+            let plan = try await manager.shieldedPlanWithdrawal(
+                walletId: Self.walletId, account: 3, toCoreAddress: "destination",
+                amount: amount, coreFeePerByte: 8)
+            XCTAssertEqual(plan.kind, .withdrawal)
+            XCTAssertEqual(plan.coreFeePerByte, 8)
+            XCTAssertEqual(plan.fee, 123)
+        }
+        XCTAssertEqual(recorder.calls, [
+            PlanSpendArguments(walletId: Self.walletId, account: 3, kind: 2,
+                               credits: 5, sweepAll: false, coreFeePerByte: 8),
+            PlanSpendArguments(walletId: Self.walletId, account: 3, kind: 2,
+                               credits: 0, sweepAll: true, coreFeePerByte: 8)
+        ])
         await manager.shutdown()
     }
 
@@ -319,7 +351,8 @@ final class ShieldedSpendPlanTests: XCTestCase {
     /// the recording planner.
     private nonisolated static func recordingCalls(
         _ log: SpendLog,
-        planSpend: PlatformWalletNativeShieldedSpendCalls.PlanSpend? = nil
+        planSpend: PlatformWalletNativeShieldedSpendCalls.PlanSpend? = nil,
+        planWithdrawal: PlatformWalletNativeShieldedSpendCalls.PlanWithdrawal? = nil
     ) -> PlatformWalletNativeShieldedSpendCalls {
         @Sendable func ok() -> PlatformWalletFFIResult {
             PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
@@ -327,11 +360,17 @@ final class ShieldedSpendPlanTests: XCTestCase {
         return PlatformWalletNativeShieldedSpendCalls(
             planSpend: planSpend
                 ?? { _, _, _, _, _, _, _, _ in log.record("planSpend", nil); return ok() },
+            planWithdrawal: planWithdrawal
+                ?? { _, _, _, _, _, _, _, _ in log.record("planWithdrawal", nil); return ok() },
             transfer: { _, _, _, _, _, _, _ in log.record("transfer", nil); return ok() },
             transferWithPlan: { _, _, _, _, _, _, _, d in log.record("transferWithPlan", d); return ok() },
             shield: { _, _, _, _, _, _ in log.record("shield", nil); return ok() },
             shieldFromIdentity: { _, _, _, _, _, _, _ in log.record("shieldFromIdentity", nil); return ok() },
             shieldToRecipient: { _, _, _, _, _, _, _, _ in log.record("shieldToRecipient", nil); return ok() },
+            shieldWithP2pqkh: { _, _, _, _, _, _, _ in log.record("shieldWithP2pqkh", nil); return ok() },
+            shieldToRecipientWithP2pqkh: { _, _, _, _, _, _, _, _, _ in
+                log.record("shieldToRecipientWithP2pqkh", nil); return ok()
+            },
             unshield: { _, _, _, _, _, _ in log.record("unshield", nil); return ok() },
             unshieldWithPlan: { _, _, _, _, _, _, d in log.record("unshieldWithPlan", d); return ok() },
             identityTopUpFromPool: { _, _, _, _, _, _ in log.record("topUp", nil); return ok() },
@@ -345,7 +384,7 @@ final class ShieldedSpendPlanTests: XCTestCase {
             withdrawWithPlan: { _, _, _, _, _, _, rate, d in
                 log.record("withdrawWithPlan", d, rate: rate); return ok()
             },
-            identityCreateFromPool: { _, _, _, _, _, _, _, _, _, _, _ in
+            identityCreateFromPool: { _, _, _, _, _, _, _, _, _, _, _, _ in
                 log.record("identityCreateFromPool", nil); return ok()
             },
             abandonIdentityDebit: { _, _, _, _, _ in log.record("abandonIdentityDebit", nil); return ok() })

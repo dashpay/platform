@@ -2,10 +2,13 @@
 //! (`drive::drive::document::cost`) from the contract alone.
 
 use crate::error::WasmSdkError;
+use crate::queries::utils::refuse_unknown_keys;
 use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dash_sdk::dpp::identity::KeyType;
 use dash_sdk::dpp::version::PlatformVersion;
-use drive::drive::document::cost::{document_type_create_cost, CostAssumptions, FieldChoice};
+use drive::drive::document::cost::{
+    document_type_create_cost_with_archive, CostAssumptions, FieldChoice,
+};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -28,7 +31,7 @@ export interface DocumentCreateCostOptions {
   /** Documents of the type already stored, for the processing estimate (default 1000). */
   existingDocuments?: number;
   /** The type of the key the transition is signed with (default ECDSA_SECP256K1). */
-  signatureKeyType?: 'ECDSA_SECP256K1' | 'BLS12_381' | 'ECDSA_HASH160' | 'BIP13_SCRIPT_HASH' | 'EDDSA_25519_HASH160' | 'ML_DSA_65';
+  signatureKeyType?: 'ECDSA_SECP256K1' | 'BLS12_381' | 'ECDSA_HASH160' | 'BIP13_SCRIPT_HASH' | 'EDDSA_25519_HASH160' | 'ML_DSA_65' | 'SLH_DSA_SHA2_128S' | 'ML_DSA_65_HASH256' | 'ECDSA_P384' | 'ML_DSA_65_ECDSA_P384' | 'ML_DSA_44';
   /** The fee increase the transition asks for, in percent of the processing fee (default 0). */
   userFeeIncrease?: number;
   /** The epoch's fee multiplier in permille, for action fees priced by it (default 1000). */
@@ -97,9 +100,19 @@ export interface DocumentCreateCost {
     /** The type whose tree the element is in, when it is a preallocated index's. */
     referringType?: string;
   }>;
-  /** The processing fee, part by part; `exact: false` parts are estimated from the assumptions. */
+  /**
+   * The processing fee, part by part; `exact: false` parts are estimated from the assumptions.
+   * From protocol version 16 `signedBytesHash` is the exact charge for hashing the batch's
+   * signable bytes, which the node adds where it checks the identity signature.
+   */
   processing: Array<{ code: string; text: string; credits: DocumentCostScenarios; exact: boolean }>;
   processingCredits: DocumentCostScenarios;
+  /**
+   * Estimated archive fee for one signed legacy batch with one create, using the first
+   * contract nonce and key ID. It assumes required token payments use the identity balance.
+   * Zero when archive fees are disabled; undefined if the key type cannot sign.
+   */
+  archiveCredits?: number;
   contractCharges: Array<
     | { kind: 'actionFee'; pricing: 'feeMultiplier' | 'fixed'; declared: { owner: number; moderators: number }; charged: { owner: number; moderators: number } }
     | { kind: 'tokenCost'; tokenPosition: number; amount: number; effect: 'transferToContractOwner' | 'burn'; gasFeesPaidBy: string; optional: boolean; tokenContractId?: string }
@@ -108,7 +121,7 @@ export interface DocumentCreateCost {
   >;
   /** The storage fee a delete refunds, in the same epoch and a year later (nothing for a ttl type). */
   refund: { sameEpoch: DocumentCostScenarios; afterOneYear: DocumentCostScenarios };
-  /** Storage, processing and action fees; not a token cost or a contest fund. */
+  /** Storage, processing, any estimated archive fee, and action fees. */
   totalCredits: DocumentCostScenarios;
   /** How each field of the priced document was filled; a length only for a variable-size field. */
   fields: Array<{
@@ -150,25 +163,6 @@ struct FieldOption {
     length: Option<u32>,
 }
 
-/// Refuses a key of `object` that is not one of `known`: `serde_wasm_bindgen`
-/// reads only the keys a struct names, so a misspelled option would be
-/// silently ignored.
-fn refuse_unknown_keys(object: &JsValue, known: &[&str], what: &str) -> Result<(), WasmSdkError> {
-    let Some(object) = object.dyn_ref::<js_sys::Object>() else {
-        return Ok(());
-    };
-    for key in js_sys::Object::keys(object).iter() {
-        let key = key.as_string().unwrap_or_default();
-        if !known.contains(&key.as_str()) {
-            return Err(WasmSdkError::invalid_argument(format!(
-                "unknown {what} {key:?}; expected one of {}",
-                known.join(", ")
-            )));
-        }
-    }
-    Ok(())
-}
-
 fn key_type(name: &str) -> Result<KeyType, WasmSdkError> {
     Ok(match name {
         "ECDSA_SECP256K1" => KeyType::ECDSA_SECP256K1,
@@ -177,6 +171,11 @@ fn key_type(name: &str) -> Result<KeyType, WasmSdkError> {
         "BIP13_SCRIPT_HASH" => KeyType::BIP13_SCRIPT_HASH,
         "EDDSA_25519_HASH160" => KeyType::EDDSA_25519_HASH160,
         "ML_DSA_65" => KeyType::ML_DSA_65,
+        "SLH_DSA_SHA2_128S" => KeyType::SLH_DSA_SHA2_128S,
+        "ML_DSA_65_HASH256" => KeyType::ML_DSA_65_HASH256,
+        "ECDSA_P384" => KeyType::ECDSA_P384,
+        "ML_DSA_65_ECDSA_P384" => KeyType::ML_DSA_65_ECDSA_P384,
+        "ML_DSA_44" => KeyType::ML_DSA_44,
         other => {
             return Err(WasmSdkError::invalid_argument(format!(
                 "unknown signature key type {other:?}"
@@ -188,9 +187,10 @@ fn key_type(name: &str) -> Result<KeyType, WasmSdkError> {
 /// What creating a document of the type `documentTypeName` of `contract`
 /// costs: the storage every element it writes adds (exact, split by index
 /// into the layers an index shares with others and its own), the processing
-/// (the fixed charges of a signed batch, exact, and the writes' work,
-/// estimated), what the contract adds (action fees, a token cost, a
-/// contest's vote fund) and what a delete refunds.
+/// (the fixed charges of a signed batch, exact, including from protocol
+/// version 16 the hash of its signable bytes, and the writes' work,
+/// estimated), the signed batch's archive fee, what the contract adds (action
+/// fees, a token cost, a contest's vote fund) and what a delete refunds.
 ///
 /// The document is built from sizes, not values: each variable-size field
 /// at its middle size and each optional field present, unless `options`
@@ -273,7 +273,7 @@ pub fn document_create_cost(
         })
         .collect();
 
-    let cost = document_type_create_cost(
+    let cost = document_type_create_cost_with_archive(
         contract,
         document_type,
         &choices,

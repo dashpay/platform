@@ -69,10 +69,14 @@ internal object FundingNative {
      * built from the wallet balance (bridges
      * `platform_wallet_manager_shielded_fund_from_asset_lock`).
      * [recipientRaw43] is the 43-byte raw Orchard address; [surplusOutput]
-     * is the optional 21-byte remainder platform address (null = none);
-     * [coreSignerHandle] is the manager's `MnemonicResolverHandle`. Blocks
-     * for the ~30s Halo 2 proof; the note arrives on the next shielded sync.
+     * is the optional remainder platform address as its storage bytes (21 or
+     * 33, decoded by Rust; null = none);
+     * [coreSignerHandle] is the manager's `MnemonicResolverHandle`;
+     * [onAssetLockBuilt] (or null) receives the new lock's outpoint once, as
+     * [AssetLockBuiltBridge] describes. Blocks for the ~30s Halo 2 proof;
+     * the note arrives on the next shielded sync.
      */
+    @Suppress("LongParameterList")
     external fun shieldedFundFromAssetLock(
         managerHandle: Long,
         walletId: ByteArray,
@@ -81,6 +85,7 @@ internal object FundingNative {
         recipientRaw43: ByteArray,
         surplusOutput: ByteArray?,
         coreSignerHandle: Long,
+        onAssetLockBuilt: AssetLockBuiltBridge?,
     )
 
     /**
@@ -224,14 +229,16 @@ internal object FundingNative {
 
     /**
      * Create an identity funded from the shielded pool, Type 20 (bridges
-     * `platform_wallet_manager_shielded_identity_create_from_pool`). Spends a
+     * `platform_wallet_manager_shielded_identity_create_from_pool_typed`). Spends a
      * note of the fixed exit [denomination] (credits — a member of the
      * ACTIVE protocol version's on-chain set: 0.1/0.3/0.5/1.0 DASH through
      * PV12, 0.03/0.1/0.25/0.5/1.0 DASH from PV13) from the wallet's bound Orchard pool
      * ([account]) to fund a new identity at [identityIndex]. [pubkeysBlob] is
      * the same flat registration-key blob ID-08 uses; [fallbackAddress] is
-     * the REQUIRED 21-byte PlatformAddress that receives the value (minus a
-     * penalty) if creation fails a stateful check. [signerAddressHandle] is
+     * the REQUIRED PlatformAddress, as its storage bytes (21 or 33; see
+     * [org.dashfoundation.dashsdk.wallet.PlatformAddressDestination]), that
+     * receives the value (minus a penalty) if creation fails a stateful
+     * check. Rust decodes it with its length and refuses a malformed one. [signerAddressHandle] is
      * the Keystore identity signer. Blocks for the ~30s Halo 2 proof. Returns
      * a tagged array, the tag one byte: `0` and the new 32-byte identity id on
      * success; `1`, the 32-byte derived id and an optional UTF-8 diagnostic on
@@ -264,6 +271,17 @@ internal object FundingNative {
         resolverHandle: Long,
         identityId: ByteArray,
     ): ByteArray
+
+    // ── Shielded activity ─────────────────────────────────────────────
+
+    /**
+     * The text a shielded note memo carries, for display (bridges
+     * `platform_wallet_shielded_memo_text`, the rule in Rust). A pure read:
+     * no handle and no wallet. [memo] is the memo a shielded activity row
+     * stores, passed as stored. Returns null when Rust finds no text to show
+     * in it. Throws code 1 for a [memo] the JNI layer cannot read.
+     */
+    external fun shieldedMemoText(memo: ByteArray): String?
 
     // ── Shielded tips to a DashPay username ───────────────────────────
     //
@@ -355,7 +373,7 @@ internal object FundingNative {
      *
      * Code 1087 (`ErrorShieldedBalanceBusy`) means the read did not finish
      * within its wait budget (the wallet's state or its shielded store was
-     * held), or a shielded Clear was running: the only code of this read
+     * held): the only code of this read
      * that means read again later.
      */
     external fun shieldedIdentityBalance(
@@ -427,7 +445,8 @@ internal object FundingNative {
      * `platform_wallet_manager_shielded_withdraw`). [toCoreAddress] is a
      * Base58Check string; [amount] is in credits (converted to duffs at
      * 1000:1 by the network); [coreFeePerByte] is the L1 fee rate in
-     * duffs/byte (1 = the dashmate default).
+     * duffs/byte: a non-zero Fibonacci number, usually
+     * [org.dashfoundation.dashsdk.wallet.WithdrawalFees.defaultCoreFeePerByte].
      */
     external fun shieldedWithdraw(
         managerHandle: Long,

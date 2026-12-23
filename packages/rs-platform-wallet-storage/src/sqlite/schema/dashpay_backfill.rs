@@ -10,6 +10,7 @@
 
 use dpp::prelude::Identifier;
 use key_wallet::account::AccountType;
+use key_wallet::bip32::ChildIndex;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use platform_wallet::changeset::{DashPayBackfillCoveredContact, DashPayBackfillRecord};
@@ -48,7 +49,9 @@ pub fn apply(
     )?;
     let mut marked = 0;
     for entry in record.covered() {
-        let account = receiving_account(entry);
+        let Some(account) = receiving_account(entry) else {
+            continue;
+        };
         let (user_identity_id, friend_identity_id) = account_dashpay_ids(&account);
         marked += mark.execute(params![
             wallet_id.as_slice(),
@@ -142,11 +145,12 @@ pub fn load_for_wallet(
 }
 
 /// The receiving account a covered entry names, so its row is addressed
-/// through the same typed-column helpers the account writer binds.
-fn receiving_account(entry: &DashPayBackfillCoveredContact) -> AccountType {
-    AccountType::DashpayReceivingFunds {
-        index: entry.account_index,
+/// through the same typed-column helpers the account writer binds. `None` for
+/// an index no account can have, which therefore has no row to mark.
+fn receiving_account(entry: &DashPayBackfillCoveredContact) -> Option<AccountType> {
+    Some(AccountType::DashpayReceivingFunds {
+        index: ChildIndex::new(entry.account_index).ok()?,
         user_identity_id: entry.owner.to_buffer(),
         friend_identity_id: entry.contact.to_buffer(),
-    }
+    })
 }

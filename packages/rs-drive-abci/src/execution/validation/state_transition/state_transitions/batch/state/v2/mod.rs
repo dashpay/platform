@@ -1,6 +1,8 @@
+use crate::error::execution::ExecutionError;
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::state::identity::gas_sponsor_insufficient_balance_error::GasSponsorInsufficientBalanceError;
 use dpp::data_contract::document_type::action_fees::ActionFeePricing;
+use dpp::fee::Credits;
 use dpp::identifier::Identifier;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{PartialIdentity, Purpose};
@@ -16,13 +18,14 @@ use drive::state_transition_action::batch::{
     GasPayer, ResolvedContractGroupMemberships, ResolvedGasSponsor,
 };
 use drive::state_transition_action::StateTransitionAction;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::Error;
 use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
+use crate::execution::validation::state_transition::authorization::TransitionForm;
 use crate::execution::validation::state_transition::common::seated_moderation_charter::fetch_seated_moderation_charter;
 use crate::execution::validation::state_transition::state_transitions::batch::transformer::v0::BatchTransitionTransformerV0;
 use crate::platform_types::platform::PlatformStateRef;
@@ -45,11 +48,14 @@ use crate::platform_types::platform_state::PlatformStateV0Methods;
 /// carries its own) and is billed by the check that uses them.
 pub(in crate::execution::validation::state_transition::state_transitions::batch) trait DocumentsBatchStateTransitionStateValidationV2
 {
+    #[allow(clippy::too_many_arguments)]
     fn transform_into_action_v2(
         &self,
         platform: &PlatformStateRef,
         block_info: &BlockInfo,
         signer_identity: Option<&PartialIdentity>,
+        form: TransitionForm,
+        opening_balances: Option<&BTreeMap<Identifier, Credits>>,
         validate_against_state: bool,
         execution_context: &mut StateTransitionExecutionContext,
         tx: TransactionArg,
@@ -57,11 +63,14 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch)
 }
 
 impl DocumentsBatchStateTransitionStateValidationV2 for BatchTransition {
+    #[allow(clippy::too_many_arguments)]
     fn transform_into_action_v2(
         &self,
         platform: &PlatformStateRef,
         block_info: &BlockInfo,
         signer_identity: Option<&PartialIdentity>,
+        form: TransitionForm,
+        opening_balances: Option<&BTreeMap<Identifier, Credits>>,
         validate_against_state: bool,
         execution_context: &mut StateTransitionExecutionContext,
         tx: TransactionArg,
@@ -80,6 +89,7 @@ impl DocumentsBatchStateTransitionStateValidationV2 for BatchTransition {
         let mut validation_result = self.try_into_action_v0(
             platform,
             block_info,
+            form,
             validate_against_state,
             tx,
             execution_context,
@@ -136,16 +146,35 @@ impl DocumentsBatchStateTransitionStateValidationV2 for BatchTransition {
             {
                 if identity_id != self.owner_id() {
                     let platform_version = platform.state.current_platform_version()?;
-                    let (balance, fee) = platform.drive.fetch_identity_balance_with_costs(
-                        identity_id.to_buffer(),
-                        block_info,
-                        true,
-                        tx,
-                        platform_version,
-                    )?;
-                    execution_context
-                        .add_operation(ValidationOperation::PrecalculatedOperation(fee));
-                    let balance = balance.unwrap_or_default();
+                    // Generations through 2 meter a separate balance read per transition.
+                    // Only generation 3 can spend a batch's opening balance.
+                    let balance = match (
+                        platform_version
+                            .drive_abci
+                            .validation_and_processing
+                            .state_transitions
+                            .batch_state_transition
+                            .transform_into_action,
+                        opening_balances,
+                    ) {
+                        (3, Some(balances)) => *balances.get(&identity_id).ok_or(
+                            Error::Execution(ExecutionError::CorruptedCodeExecution(
+                                "missing opening gas sponsor balance",
+                            )),
+                        )?,
+                        _ => {
+                            let (balance, fee) = platform.drive.fetch_identity_balance_with_costs(
+                                identity_id.to_buffer(),
+                                block_info,
+                                true,
+                                tx,
+                                platform_version,
+                            )?;
+                            execution_context
+                                .add_operation(ValidationOperation::PrecalculatedOperation(fee));
+                            balance.unwrap_or_default()
+                        }
+                    };
                     action.set_gas_sponsor(Some(ResolvedGasSponsor {
                         identity_id,
                         balance,

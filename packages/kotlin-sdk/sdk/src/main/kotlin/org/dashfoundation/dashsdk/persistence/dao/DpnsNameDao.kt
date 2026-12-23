@@ -9,22 +9,44 @@ import org.dashfoundation.dashsdk.persistence.entities.DpnsNameEntity
 
 /**
  * Queries over [DpnsNameEntity], mirroring
- * `PersistentDPNSName.predicate(identityId:)` and the persister's
+ * `PersistentDPNSName.predicate(identityId:network:)` and the persister's
  * upsert by `(networkRaw, normalizedParentDomainName, normalizedLabel)`.
  */
 @Dao
 interface DpnsNameDao {
 
-    /** Mirror of `predicate(identityId:)` — labels owned by one identity. */
-    @Query("SELECT * FROM dpns_names WHERE identityId = :identityId AND isOwned = 1")
-    fun observeByIdentity(identityId: ByteArray): Flow<List<DpnsNameEntity>>
+    /**
+     * Mirror of Swift `PersistentDPNSName.predicate(identityId:network:)`: the labels one identity owns on one
+     * network. The database is shared by the managers of every network, and an identity row
+     * can be shared across them, so a caller passes its manager's `network.ffiValue` and
+     * never sees rows another network stored.
+     */
+    @Query(
+        "SELECT * FROM dpns_names WHERE identityId = :identityId AND networkRaw = :networkRaw " +
+            "AND isOwned = 1"
+    )
+    fun observeByIdentity(identityId: ByteArray, networkRaw: Int): Flow<List<DpnsNameEntity>>
 
-    /** Marketplace rows include retained sold/transferred history. */
-    @Query("SELECT * FROM dpns_names WHERE identityId = :identityId ORDER BY normalizedLabel")
-    fun observeMarketplaceByIdentity(identityId: ByteArray): Flow<List<DpnsNameEntity>>
+    /**
+     * Marketplace rows of one identity on one network, including retained sold/transferred
+     * history. Scoped to [networkRaw] as [observeByIdentity] is.
+     */
+    @Query(
+        "SELECT * FROM dpns_names WHERE identityId = :identityId AND networkRaw = :networkRaw " +
+            "ORDER BY normalizedLabel"
+    )
+    fun observeMarketplaceByIdentity(identityId: ByteArray, networkRaw: Int): Flow<List<DpnsNameEntity>>
 
     @Query("SELECT * FROM dpns_names WHERE identityId = :identityId")
     suspend fun getAllByIdentity(identityId: ByteArray): List<DpnsNameEntity>
+
+    /**
+     * Every row of one identity on one network, owned or retained as history. The
+     * persister's identity sweep reads this: a snapshot describes one network's names, so it
+     * must never touch the rows another network stored for an identity both share.
+     */
+    @Query("SELECT * FROM dpns_names WHERE identityId = :identityId AND networkRaw = :networkRaw")
+    suspend fun getAllByIdentityOnNetwork(identityId: ByteArray, networkRaw: Int): List<DpnsNameEntity>
 
     @Query("SELECT * FROM dpns_names WHERE documentId = :documentId LIMIT 1")
     suspend fun getByDocumentId(documentId: ByteArray): DpnsNameEntity?

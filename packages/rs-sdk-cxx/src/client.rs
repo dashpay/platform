@@ -27,7 +27,8 @@ use dash_sdk::platform::dashpay::{
     ContactRequestInput, EcdhProvider, RecipientIdentity, SendContactRequestInput,
 };
 use dash_sdk::platform::dpns_usernames::RegisterDpnsNameInput;
-use dash_sdk::platform::transition::put_identity::PutIdentity;
+use dash_sdk::platform::identity_keys::IdentityCreateKeysError;
+use dash_sdk::platform::transition::checked_identity_create::CheckedIdentityCreate;
 use dash_sdk::platform::transition::top_up_identity::TopUpIdentity;
 use dash_sdk::platform::types::identity::PublicKeyHash;
 use dash_sdk::platform::Fetch;
@@ -113,6 +114,32 @@ pub fn classify(error: &Error) -> Status {
         _ => StatusKind::Internal,
     };
     Status::new(kind, error.to_string())
+}
+
+/// How a new identity stopped before anything was signed or sent reads to the embedder: keys
+/// Platform would refuse (and charge the asset lock for), or a network version this build cannot
+/// check them at, are bad input (`Internal`); a network version that could not be proved reads
+/// as the failure that stopped the proof, which can pass.
+fn identity_keys_refusal(refusal: IdentityCreateKeysError) -> Status {
+    match refusal {
+        IdentityCreateKeysError::NetworkVersion(error) => {
+            let status = classify(&error);
+            Status {
+                message: format!(
+                    "could not prove the network's protocol version to check the identity keys, \
+                     so nothing was sent: {}",
+                    status.message
+                ),
+                ..status
+            }
+        }
+        IdentityCreateKeysError::UnknownProtocolVersion { .. }
+        | IdentityCreateKeysError::NotActive { .. }
+        | IdentityCreateKeysError::Refused { .. }
+        | IdentityCreateKeysError::Check(_) => {
+            Status::internal(format!("refused before anything was sent: {refusal}"))
+        }
+    }
 }
 
 /// One result struct per value type, each built from a call's outcome.
@@ -435,11 +462,15 @@ impl PlatformClient {
             async move {
                 // The id is derived from the asset lock when the transition is built.
                 let identity = bare_identity(Identifier::default(), public_keys?);
+                let proof = proof?;
                 let signer = WalletSigner::new(signer)?;
-                let created = identity
+                // Platform charges a refused key set to the asset lock, so refuse it unsent.
+                let checked = CheckedIdentityCreate::check_now(&sdk, &identity)
+                    .await
+                    .map_err(identity_keys_refusal)?;
+                let created = checked
                     .put_to_platform_and_wait_for_response_with_signer(
-                        &sdk,
-                        proof?,
+                        proof,
                         &DerivationPath::master(),
                         &signer.asset_lock(asset_lock_key_ref),
                         &signer,
@@ -729,6 +760,38 @@ mod tests {
         ] {
             assert_eq!(classify(&error).kind, kind, "{error}");
         }
+    }
+
+    /// A new identity's keys refused before anything was sent read as bad input, with no
+    /// consensus code of Platform's; a network version that could not be proved reads as the
+    /// failure that stopped the proof.
+    #[test]
+    fn should_report_identity_key_refusals_as_bad_input_before_sending() {
+        let status = identity_keys_refusal(IdentityCreateKeysError::NotActive {
+            active_from: 16,
+            network: 15,
+        });
+        assert_eq!(
+            (status.kind, status.consensus_code),
+            (StatusKind::Internal, 0)
+        );
+        assert!(
+            status
+                .message
+                .starts_with("refused before anything was sent: "),
+            "{}",
+            status.message
+        );
+
+        let status = identity_keys_refusal(IdentityCreateKeysError::NetworkVersion(Box::new(
+            Error::DapiClientError(DapiClientError::NoAvailableAddresses),
+        )));
+        assert_eq!(status.kind, StatusKind::Unavailable);
+        assert!(
+            status.message.contains("so nothing was sent"),
+            "{}",
+            status.message
+        );
     }
 
     /// Tor stream isolation; the C++ smoke covers the refusals.

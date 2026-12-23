@@ -3,15 +3,18 @@
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 
+use dash_sdk::dapi_grpc::platform::v0::get_documents_request::get_documents_request_v0::Start;
 use dash_sdk::dpp::document::Document;
+use dash_sdk::dpp::platform_value::string_encoding::Encoding;
 use dash_sdk::dpp::platform_value::Value;
-use dash_sdk::dpp::prelude::DataContract;
-use dash_sdk::dpp::serialization::ValueConvertible;
+use dash_sdk::dpp::prelude::{DataContract, Identifier};
 use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
 use dash_sdk::platform::{DocumentQuery, FetchMany};
+use drive_proof_verifier::types::Documents;
 use serde::{Deserialize, Serialize};
 use serde_json;
 
+use crate::document::document_to_json;
 use crate::sdk::SDKWrapper;
 use crate::types::{DataContractHandle, SDKHandle};
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult, FFIError};
@@ -29,8 +32,23 @@ pub struct DashSDKDocumentSearchParams {
     pub order_by_json: *const c_char,
     /// Limit number of results (0 = default)
     pub limit: u32,
-    /// Start from index (for pagination)
+    /// Not implemented: any value above 0 is refused. Page with
+    /// `start_after` instead.
     pub start_at: u32,
+    /// Base58 id of the last document of the previous page (optional). The
+    /// page starts after that document in the query's index order, so a
+    /// page can resume inside a run of documents that share the ordered
+    /// field's value. Null for the first page.
+    ///
+    /// Drive places the cursor at that document's current stored values. If
+    /// the document changes on an ordered field between pages, the next page
+    /// starts from its new position, without an error: moved forward, it
+    /// skips the documents in between; moved back, it repeats documents
+    /// already returned. If it is deleted, the search fails with "startAfter
+    /// document not found". Order by a field that never changes and that the
+    /// index supports, such as `$createdAt`, or restart from the first page
+    /// when the cursor is gone.
+    pub start_after: *const c_char,
 }
 
 /// JSON representation of a where clause
@@ -111,6 +129,28 @@ fn json_to_platform_value(json: serde_json::Value) -> Result<Value, FFIError> {
             Ok(Value::Map(pairs))
         }
     }
+}
+
+/// A search page as the JSON [`dash_sdk_document_search`] returns: the
+/// documents found, each in the shape [`document_to_json`] gives (every
+/// identifier, properties typed as identifiers included, as a base58
+/// string), and `total_count`.
+fn documents_to_json(documents: &Documents) -> Result<String, FFIError> {
+    let mut json_documents = Vec::new();
+    for document in documents.values().flatten() {
+        let json_value = document_to_json(document).map_err(|e| {
+            FFIError::InternalError(format!("Failed to convert document to JSON: {}", e))
+        })?;
+        json_documents.push(json_value);
+    }
+
+    let result = DocumentSearchResult {
+        documents: json_documents,
+        total_count: documents.len(),
+    };
+
+    serde_json::to_string(&result)
+        .map_err(|e| FFIError::InternalError(format!("Failed to serialize result: {}", e)))
 }
 
 /// Search for documents
@@ -203,12 +243,23 @@ pub unsafe extern "C" fn dash_sdk_document_search(
             query.limit = params.limit;
         }
 
-        // Note: start_at is currently not supported as it requires a document ID
-        // TODO: Implement proper pagination with document IDs
         if params.start_at > 0 {
-            return Err(FFIError::InternalError(
-                "start_at pagination is not yet implemented. Use limit instead.".to_string(),
+            return Err(FFIError::InvalidParameter(
+                "start_at pagination is not yet implemented. Use start_after with the last \
+                 document id of the previous page instead."
+                    .to_string(),
             ));
+        }
+
+        if !params.start_after.is_null() {
+            let start_after_str = CStr::from_ptr(params.start_after)
+                .to_str()
+                .map_err(FFIError::from)?;
+            let start_after =
+                Identifier::from_string(start_after_str, Encoding::Base58).map_err(|e| {
+                    FFIError::InvalidParameter(format!("Invalid start_after id: {}", e))
+                })?;
+            query.start = Some(Start::StartAfter(start_after.to_vec()));
         }
 
         // Execute the query
@@ -216,31 +267,7 @@ pub unsafe extern "C" fn dash_sdk_document_search(
             .await
             .map_err(|e| FFIError::InternalError(format!("Failed to fetch documents: {}", e)))?;
 
-        // Convert documents to JSON
-        let mut json_documents = Vec::new();
-        for (_, doc) in documents.iter() {
-            if let Some(document) = doc {
-                // Convert document to JSON using its to_object method
-                let doc_value = document.to_object().map_err(|e| {
-                    FFIError::InternalError(format!("Failed to convert document to JSON: {}", e))
-                })?;
-                // Convert platform value to serde_json::Value
-                let json_value = serde_json::to_value(&doc_value).map_err(|e| {
-                    FFIError::InternalError(format!("Failed to serialize document: {}", e))
-                })?;
-                json_documents.push(json_value);
-            }
-        }
-
-        // Create result
-        let result = DocumentSearchResult {
-            documents: json_documents,
-            total_count: documents.len(),
-        };
-
-        // Serialize result to JSON string
-        serde_json::to_string(&result)
-            .map_err(|e| FFIError::InternalError(format!("Failed to serialize result: {}", e)))
+        documents_to_json(&documents)
     });
 
     match result {
@@ -257,5 +284,192 @@ pub unsafe extern "C" fn dash_sdk_document_search(
             DashSDKResult::success_string(c_str.into_raw())
         }
         Err(e) => DashSDKResult::error(e.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The `start_after` cursor of [`dash_sdk_document_search`], run against
+    //! a mock SDK: the mock answers only the exact query it was given, so a
+    //! call that succeeds sent that query.
+
+    use super::*;
+    use crate::document::queries::sum::tests::{document_history_contract, json_of, DOCUMENT_TYPE};
+    use crate::test_utils::test_utils::destroy_mock_sdk_handle;
+    use crate::{dash_sdk_data_contract_destroy, dash_sdk_error_free};
+    use dash_sdk::dpp::document::DocumentV0;
+    use dash_sdk::dpp::version::PlatformVersion;
+    use dash_sdk::SdkBuilder;
+    use std::collections::BTreeMap;
+    use std::ptr;
+
+    /// The id the tests page after.
+    const LAST_ID: [u8; 32] = [0x42; 32];
+
+    /// A mock SDK handle that answers `query` with no documents.
+    fn mock_sdk_expecting(query: DocumentQuery) -> *mut SDKHandle {
+        let mut wrapper = SDKWrapper::new_mock();
+        wrapper.sdk = SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .expect("mock SDK");
+
+        // Registering expectations is async, and the FFI entry point spins
+        // up its own runtime and blocks on it, so this runtime must be gone
+        // by the time it runs.
+        let setup_runtime = tokio::runtime::Runtime::new().expect("create setup runtime");
+        setup_runtime.block_on(async {
+            wrapper
+                .sdk
+                .mock()
+                .expect_fetch_many::<_, Document, _, Documents>(query, Some(Documents::default()))
+                .await
+                .expect("register the search expectation");
+        });
+        drop(setup_runtime);
+
+        Box::into_raw(Box::new(wrapper)) as *mut SDKHandle
+    }
+
+    /// Calls [`dash_sdk_document_search`] for the document history
+    /// contract's `priceUpdate` type with limit 100 and the given cursors,
+    /// destroying both handles.
+    fn search(
+        sdk_handle: *mut SDKHandle,
+        start_at: u32,
+        start_after: Option<&str>,
+    ) -> DashSDKResult {
+        let contract_handle =
+            Box::into_raw(Box::new(document_history_contract())) as *mut DataContractHandle;
+        let document_type = CString::new(DOCUMENT_TYPE).expect("no NUL");
+        let start_after = start_after.map(|id| CString::new(id).expect("no NUL"));
+        let params = DashSDKDocumentSearchParams {
+            data_contract_handle: contract_handle,
+            document_type: document_type.as_ptr(),
+            where_json: ptr::null(),
+            order_by_json: ptr::null(),
+            limit: 100,
+            start_at,
+            start_after: start_after.as_ref().map_or(ptr::null(), |id| id.as_ptr()),
+        };
+        let result = unsafe { dash_sdk_document_search(sdk_handle, &params) };
+        unsafe { dash_sdk_data_contract_destroy(contract_handle) };
+        destroy_mock_sdk_handle(sdk_handle);
+        result
+    }
+
+    /// The message of a failed call, freeing the error.
+    fn error_of(result: DashSDKResult) -> (DashSDKErrorCode, String) {
+        assert!(result.data.is_null(), "the call must fail");
+        assert!(!result.error.is_null(), "a failed call carries an error");
+        unsafe {
+            let code = (*result.error).code;
+            let message = CStr::from_ptr((*result.error).message)
+                .to_string_lossy()
+                .into_owned();
+            dash_sdk_error_free(result.error);
+            (code, message)
+        }
+    }
+
+    fn query_with_start(start: Option<Start>) -> DocumentQuery {
+        let mut query =
+            DocumentQuery::new(document_history_contract(), DOCUMENT_TYPE).expect("query");
+        query.limit = 100;
+        query.start = start;
+        query
+    }
+
+    #[test]
+    fn should_send_start_after_as_the_query_cursor() {
+        let sdk = mock_sdk_expecting(query_with_start(Some(Start::StartAfter(LAST_ID.to_vec()))));
+        let last_id = bs58::encode(LAST_ID).into_string();
+
+        let json = unsafe { json_of(search(sdk, 0, Some(&last_id))) };
+
+        assert_eq!(
+            json,
+            serde_json::json!({ "documents": [], "total_count": 0 })
+        );
+    }
+
+    #[test]
+    fn should_send_no_cursor_when_start_after_is_null() {
+        let sdk = mock_sdk_expecting(query_with_start(None));
+
+        let json = unsafe { json_of(search(sdk, 0, None)) };
+
+        assert_eq!(
+            json,
+            serde_json::json!({ "documents": [], "total_count": 0 })
+        );
+    }
+
+    #[test]
+    fn should_refuse_a_start_after_that_is_not_a_base58_id() {
+        let sdk = mock_sdk_expecting(query_with_start(None));
+
+        let (code, message) = error_of(search(sdk, 0, Some("not-an-id")));
+
+        assert_eq!(code, DashSDKErrorCode::InvalidParameter, "{message}");
+        assert!(message.contains("Invalid start_after id"), "{message}");
+    }
+
+    #[test]
+    fn should_refuse_start_at_and_point_to_start_after() {
+        let sdk = mock_sdk_expecting(query_with_start(None));
+        let last_id = bs58::encode(LAST_ID).into_string();
+
+        let (code, message) = error_of(search(sdk, 1, Some(&last_id)));
+
+        assert_eq!(code, DashSDKErrorCode::InvalidParameter, "{message}");
+        assert!(message.contains("Use start_after"), "{message}");
+    }
+
+    /// A Keyword Search `contractKeywords` document as Drive decodes it:
+    /// `contractId` is typed as an identifier, so it holds
+    /// `Value::Identifier`.
+    fn keyword_document(id: [u8; 32], contract_id: [u8; 32]) -> Document {
+        let mut properties = BTreeMap::new();
+        properties.insert("contractId".to_string(), Value::Identifier(contract_id));
+        properties.insert("keyword".to_string(), Value::Text("qaios".to_string()));
+        Document::V0(DocumentV0 {
+            id: Identifier::from(id),
+            owner_id: Identifier::from([0x01; 32]),
+            properties,
+            ..Default::default()
+        })
+    }
+
+    /// The page writes a property typed as an identifier in base58, as it
+    /// writes `$id`, so the caller can pass it back as an id (a keyword
+    /// match's `contractId` to a contract fetch). The value form of a
+    /// document wrote it in base64, which no id argument accepts.
+    #[test]
+    fn should_return_identifier_properties_in_base58_like_the_document_id() {
+        const CONTRACT: [u8; 32] = [0x33; 32];
+        let mut documents = Documents::default();
+        documents.insert(
+            Identifier::from([0x0a; 32]),
+            Some(keyword_document([0x0a; 32], CONTRACT)),
+        );
+        documents.insert(Identifier::from([0x0b; 32]), None);
+
+        let json: serde_json::Value =
+            serde_json::from_str(&documents_to_json(&documents).expect("the page converts"))
+                .expect("the page is JSON");
+
+        let found = json["documents"].as_array().expect("a documents array");
+        assert_eq!(found.len(), 1, "an absent entry writes no document");
+        assert_eq!(
+            found[0]["contractId"],
+            serde_json::json!(bs58::encode(CONTRACT).into_string())
+        );
+        assert_eq!(
+            found[0]["$id"],
+            serde_json::json!(bs58::encode([0x0a; 32]).into_string())
+        );
+        assert_eq!(found[0]["keyword"], serde_json::json!("qaios"));
+        assert_eq!(json["total_count"], serde_json::json!(2));
     }
 }

@@ -180,7 +180,7 @@ let schema = """
                     "maxLength": 280
                 },
                 "timestamp": {
-                    "type": "integer"
+                    "type": "i64"
                 }
             },
             "required": ["content", "timestamp"],
@@ -262,6 +262,86 @@ if let document = swift_dash_document_fetch(
 }
 ```
 
+## Reading Core transaction history
+
+In a shared SwiftData store, one transaction can be outgoing for one wallet
+and incoming for another. Use `WalletTransaction` for amounts, fees and
+directions. The shared fields on `PersistentTransaction` are now internal.
+
+```swift
+let history = try WalletTransaction.fetch(for: walletId, in: context)
+for entry in history {
+    print(entry.record.txidHex, entry.displayDirection, entry.formattedAmount)
+}
+```
+
+For records already loaded by SwiftUI, use
+`WalletTransaction.history(for: walletId, from: records)`. Pass the same
+entry to the detail view. Its ID includes the wallet ID and transaction ID.
+Read it on the executor that owns the model context.
+
+After a store upgrade, a transaction may appear before the wallet has enough
+information to calculate its net amount and direction. Keep it visible and
+treat `nil` as unavailable. A known zero is valid. An incoming payment can
+have a known amount and no fee for the receiving wallet.
+
+## Event Subscriptions
+
+From protocol version 16, `SDK.subscribeToEvents(filters:fromBlockHeight:config:)` delivers
+committed state transitions that match any of up to 16 filters, as an `AsyncSequence` of
+`PlatformEvent`s (bindings over the Rust SDK's `StateTransitionSubscription`, which decides
+the sources, reconnects and proofs):
+
+```swift
+let subscription = try await sdk.subscribeToEvents(
+    filters: [
+        .documents(DocumentEventFilter(
+            dataContractId: contractId,
+            documentTypeName: "note",
+            actions: [DocumentEventActionMatch(
+                action: .create,
+                newDocumentWhereJSON: #"[{"field": "label", "operator": "==", "value": "a"}]"#)])),
+        .addresses(AddressEventFilter(addresses: ["tdash1..."], role: .recipient)),
+    ],
+    fromBlockHeight: savedResumeHeight  // nil starts live
+)
+
+for try await event in subscription {
+    switch event {
+    case .stateTransition(let transition):
+        // transition.blockHeight, .stateTransitionHash, .stateTransition (serialized bytes),
+        // .matchedFilters (the node's word, unproved); parsedStateTransition() decodes it.
+        handle(transition)
+    case .checkpoint:
+        // Every match through this height was delivered.
+        save(try subscription.resumeHeight)
+    case .interrupted:
+        // No source can stream: read what you watch another way until .resumed.
+        break
+    case .resumed:
+        break
+    }
+}
+```
+
+- Each element is one blocking `dash_sdk_subscription_next`, run on the subscription's own
+  serial queue, never on the cooperative pool. Nothing is read ahead, so a slow consumer slows
+  the read.
+- `subscription.cancel()`, cancelling the reading task, or leaving the loop early cancels the
+  subscription; the sequence then ends without an error. An error of the Rust SDK ends it by
+  throwing `SDKError` with its code kept: below protocol version 16 that is the Rust SDK's
+  `ProtocolVersionNotActive` refusal, `.protocolError` (code 5).
+- `subscription.resumeHeight` (the highest checkpoint + 1) is readable at any time, after a
+  cancel or an error included. Save it and pass it as `fromBlockHeight` after a restart.
+- Delivery is at least once, and a transition that failed is never delivered.
+- Where clauses (`newDocumentWhereJSON`, `originalDocumentWhereJSON`) and the price clause
+  (`priceJSON`) are JSON text in the form `documentCount(whereJSON:)` takes; they go into the
+  request as written. `PlatformEventSubscriptionConfig` changes only the settings it is given;
+  the others keep the Rust SDK's defaults.
+
+The wallet manager runs its own subscription to wake its sync coordinators; see "State
+transition watch" in `Sources/SwiftDashSDK/PlatformWallet/README.md`.
+
 ## Put Settings
 
 Configure how state transitions are submitted:
@@ -273,6 +353,7 @@ var settings = swift_dash_put_settings_default()
 settings.connect_timeout_ms = 30000      // Connection timeout
 settings.timeout_ms = 60000              // Request timeout
 settings.wait_timeout_ms = 120000        // Wait for confirmation timeout
+settings.skip_state_before_block = false // false (default): ask for the state before the block
 
 // Retry behavior
 settings.retries = 3                     // Number of retries

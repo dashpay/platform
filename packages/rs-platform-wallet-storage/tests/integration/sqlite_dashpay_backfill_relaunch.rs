@@ -26,6 +26,7 @@ use dashcore::Network;
 use dpp::identity::{Identity, IdentityV0};
 use dpp::prelude::Identifier;
 use key_wallet::account::account_collection::DashpayAccountKey;
+use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::mnemonic::Mnemonic;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
@@ -381,7 +382,7 @@ async fn should_resume_the_backfill_from_the_persisted_cursor_after_a_sqlite_rel
             .accounts
             .dashpay_receival_accounts
             .contains_key(&DashpayAccountKey {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: OWNER,
                 friend_identity_id: CONTACT,
             }),
@@ -645,7 +646,7 @@ async fn should_restore_the_outbound_account_marker_with_its_account_after_a_sql
     let owner = Identifier::from(OWNER);
     let contact = Identifier::from(CONTACT);
     let key = DashpayAccountKey {
-        index: 0,
+        index: ChildIndex::ZERO,
         user_identity_id: OWNER,
         friend_identity_id: CONTACT,
     };

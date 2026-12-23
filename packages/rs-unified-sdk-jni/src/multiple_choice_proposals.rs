@@ -21,10 +21,15 @@ use crate::decision_proposals::{
     read_key32_zeroizing, read_optional_cstring, string_or_null, take_wallet_json, to_unsigned,
 };
 use crate::results::take_error;
-use crate::support::{guard, net_from_ord, take_pwffi_error, throw_sdk_exception};
+use crate::support::{
+    guard, net_from_ord, paid_jstring, take_pwffi_error, throw_handback_failure,
+    throw_sdk_exception,
+};
+use crate::wait_result::WaitResultOut;
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jbyte, jint, jlong, jstring};
 use jni::JNIEnv;
+use platform_wallet_ffi::error::PlatformWalletFFIResultCode;
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::{
     platform_wallet_multiple_choice_proposal_create, platform_wallet_multiple_choice_proposal_edit,
@@ -32,8 +37,8 @@ use platform_wallet_ffi::{
     MultipleChoiceProposalEditFFI, MultipleChoiceProposalParamsFFI,
 };
 use rs_sdk_ffi::{
-    dash_sdk_multiple_choice_proposal_cast_vote,
-    dash_sdk_multiple_choice_proposal_cast_vote_with_signer,
+    dash_sdk_multiple_choice_proposal_cast_vote_with_signer_with_wait_result,
+    dash_sdk_multiple_choice_proposal_cast_vote_with_wait_result,
     dash_sdk_multiple_choice_proposal_fetch,
     dash_sdk_multiple_choice_proposal_get_choice_fund_to_join,
     dash_sdk_multiple_choice_proposal_get_kept_choice,
@@ -120,10 +125,9 @@ fn description_document_ptr(
 fn write_created_id(env: &mut JNIEnv, out_id: &JByteArray, id: [u8; 32], what: &str) -> bool {
     let id = id.map(|b| b as jbyte);
     if env.set_byte_array_region(out_id, 0, &id).is_err() {
-        let _ = env.exception_clear();
-        throw_sdk_exception(
+        throw_handback_failure(
             env,
-            99,
+            PlatformWalletFFIResultCode::ErrorSerialization,
             &format!("{what} was created, but its id could not be returned"),
         );
         return false;
@@ -224,9 +228,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MultipleChoiceProposa
         ) {
             return ptr::null_mut();
         }
-        env.new_string(json)
-            .map(|s| s.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_jstring(env, &json)
     })
 }
 
@@ -314,9 +316,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MultipleChoiceProposa
         else {
             return ptr::null_mut();
         };
-        env.new_string(json)
-            .map(|s| s.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_jstring(env, &json)
     })
 }
 
@@ -396,9 +396,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MultipleChoiceProposa
         if !write_created_id(env, &out_choice_id, choice_id, "the choice") {
             return ptr::null_mut();
         }
-        env.new_string(json)
-            .map(|s| s.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_jstring(env, &json)
     })
 }
 
@@ -632,26 +630,28 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MultipleChoiceProposa
     voter_pro_tx_hash: JByteArray,
     voting_private_key: JByteArray,
     network_ord: jint,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(id) = read_cstring(env, &proposal_id, "proposalId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(choice) = to_unsigned(env, vote_choice.into(), "voteChoice") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(choice_id) = read_optional_cstring(env, &choice_id, "choiceId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(pro_tx_hash) = read_bytes32(env, &voter_pro_tx_hash, "voterProTxHash") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(voting_key) = read_key32_zeroizing(env, &voting_private_key, "votingPrivateKey")
         else {
-            return;
+            return ptr::null_mut();
         };
+        let mut evidence = WaitResultOut::new();
         let result = unsafe {
-            dash_sdk_multiple_choice_proposal_cast_vote(
+            dash_sdk_multiple_choice_proposal_cast_vote_with_wait_result(
                 sdk as *const SDKHandle,
                 id.as_ptr(),
                 choice,
@@ -659,10 +659,14 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MultipleChoiceProposa
                 pro_tx_hash.as_ptr(),
                 voting_key.as_ptr(),
                 net_from_ord(network_ord),
+                evidence.slot(want_wait_result),
             )
         };
-        // Success carries no payload; take_error throws and frees on error.
-        unsafe { take_error(env, &result) };
+        // take_error throws and frees on error.
+        if unsafe { take_error(env, &result) } {
+            return ptr::null_mut();
+        }
+        evidence.to_jstring(env)
     })
 }
 
@@ -691,25 +695,27 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MultipleChoiceProposa
     voter_pro_tx_hash: JByteArray,
     voting_address: JByteArray,
     signer_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(id) = read_cstring(env, &proposal_id, "proposalId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(choice) = to_unsigned(env, vote_choice.into(), "voteChoice") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(choice_id) = read_optional_cstring(env, &choice_id, "choiceId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(pro_tx_hash) = read_bytes32(env, &voter_pro_tx_hash, "voterProTxHash") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(address) = read_fixed_bytes::<20>(env, &voting_address, "votingAddress") else {
-            return;
+            return ptr::null_mut();
         };
+        let mut evidence = WaitResultOut::new();
         let result = unsafe {
-            dash_sdk_multiple_choice_proposal_cast_vote_with_signer(
+            dash_sdk_multiple_choice_proposal_cast_vote_with_signer_with_wait_result(
                 sdk as *const SDKHandle,
                 id.as_ptr(),
                 choice,
@@ -717,10 +723,14 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MultipleChoiceProposa
                 pro_tx_hash.as_ptr(),
                 address.as_ptr(),
                 signer_handle as *const SignerHandle,
+                evidence.slot(want_wait_result),
             )
         };
-        // Success carries no payload; take_error throws and frees on error.
-        unsafe { take_error(env, &result) };
+        // take_error throws and frees on error.
+        if unsafe { take_error(env, &result) } {
+            return ptr::null_mut();
+        }
+        evidence.to_jstring(env)
     })
 }
 
@@ -819,8 +829,9 @@ mod tests {
                     "ByteArray", // voter_pro_tx_hash
                     "ByteArray", // voting_private_key
                     "Int",       // network_ord
+                    "Boolean",   // want_wait_result
                 ]),
-                "Unit".to_string()
+                "String?".to_string()
             )
         );
         assert_eq!(
@@ -834,8 +845,9 @@ mod tests {
                     "ByteArray", // voter_pro_tx_hash
                     "ByteArray", // voting_address
                     "Long",      // signer_handle
+                    "Boolean",   // want_wait_result
                 ]),
-                "Unit".to_string()
+                "String?".to_string()
             )
         );
     }

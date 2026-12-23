@@ -622,6 +622,18 @@ describe('assertPlatformCanStart', () => {
   });
 
   describe('a setup an update has to wait for', () => {
+    it('should allow the certificate check when apply will rerender a stale node key', async () => {
+      const config = setUp('testnet', { masternode: true });
+      renderNodeKey(config, {
+        id: config.get('platform.drive.tenderdash.node.id'),
+        key: generateTenderdashNodeKey(),
+      });
+
+      expect(await assertPlatformCanStart.findPendingSetup(config, { willRender: true })).to.be.null();
+      expect(await assertPlatformCanStart.findPendingSetup(config)).to.be.an.instanceOf(Error);
+      expect(await refusalOf(config)).to.be.an.instanceOf(Error);
+    });
+
     // A certificate obtained by update would make Platform setup refuse.
     it('should find an Evo fullnode reset with --hard', async () => {
       const config = await hardResetPlatform(setUp('testnet', { masternode: false }));

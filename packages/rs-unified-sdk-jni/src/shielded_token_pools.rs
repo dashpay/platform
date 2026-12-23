@@ -130,7 +130,7 @@ unsafe fn take_pool_balances(
 /// Read a raw 43-byte Orchard address; throws and returns `None` on JVM
 /// null, a JNI error or the wrong length. Whether the bytes are an Orchard
 /// address is the FFI's check.
-fn read_raw_43(env: &mut JNIEnv, arr: &JByteArray, field: &str) -> Option<[u8; 43]> {
+pub(crate) fn read_raw_43(env: &mut JNIEnv, arr: &JByteArray, field: &str) -> Option<[u8; 43]> {
     if arr.is_null() {
         throw_sdk_exception(env, 1, &format!("{field} byte[] was null"));
         return None;
@@ -158,7 +158,7 @@ fn read_raw_43(env: &mut JNIEnv, arr: &JByteArray, field: &str) -> Option<[u8; 4
 
 /// An Orchard account index as the `u32` the FFI takes; throws and returns
 /// `None` for a negative one.
-fn read_account(env: &mut JNIEnv, account: jint) -> Option<u32> {
+pub(crate) fn read_account(env: &mut JNIEnv, account: jint) -> Option<u32> {
     match u32::try_from(account) {
         Ok(account) => Some(account),
         Err(_) => {

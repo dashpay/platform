@@ -54,10 +54,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.dashfoundation.example.services.shielded.ShieldedIdentityPaymentCoordinator
 import org.dashfoundation.dashsdk.Sdk
-import org.dashfoundation.dashsdk.errors.DashSdkError
-import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.funding.ShieldedProver
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.dashfoundation.dashsdk.wallet.WithdrawalFees
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.QrScanner
@@ -157,7 +156,8 @@ private const val SHIELDED_SEND_ACCOUNT = 0
  * - **Shielded → Platform** (Type 17, SH-06) —
  *   `PlatformWalletManager.shieldedUnshield` (bech32m string parsed Rust-side).
  * - **Shielded → Core** (Type 19, SH-08) —
- *   `PlatformWalletManager.shieldedWithdraw` (`coreFeePerByte = 1`).
+ *   `PlatformWalletManager.shieldedWithdraw` at the SDK's default Core fee
+ *   rate (`WithdrawalFees.defaultCoreFeePerByte`).
  * - **Identity → Shielded** (Type 21, SH-21):
  *   `PlatformWalletManager.shieldedShieldFromIdentity`, signed with the
  *   identity's TRANSFER key, into this wallet's own shielded address. Rust
@@ -785,6 +785,20 @@ fun SendTransactionScreen(
                         "Halo 2 prover",
                         if (proverReady) "Ready" else "Preparing…",
                     )
+                    if (flow == SendFlow.SHIELDED_TO_CORE) {
+                        // ← SendTransactionView's shielded→Core "Core fee rate"
+                        // row: the SDK default Rust owns; from protocol
+                        // version 14 that Core fee comes out of the amount.
+                        LabeledContent(
+                            "Core fee rate",
+                            "${WithdrawalFees.defaultCoreFeePerByte} duffs/byte",
+                        )
+                        Text(
+                            "From protocol version 14 the Core fee comes out of the amount.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 } else {
                     // Static Core fee estimate (← SendFlow.coreToCore.estimatedFee).
                     LabeledContent("Estimated fee", formatDuffs(500_000))
@@ -953,7 +967,6 @@ fun SendTransactionScreen(
                                     walletId = walletId,
                                     toCoreAddress = trimmedRecipient,
                                     amount = credits,
-                                    coreFeePerByte = 1,
                                     account = SHIELDED_SEND_ACCOUNT,
                                 )
                                 successMessage = "Withdrawal submitted"
@@ -1134,25 +1147,3 @@ fun SendTransactionScreen(
  */
 internal fun sendPermittedAfter(failure: PaymentFailure?): Boolean = PaymentFailure.permitsFreshPayment(failure)
 
-/**
- * Whether a shielded operation's error means it may already be on chain, so
- * no retry is offered: the native wallet classed the payment as maybe sent
- * (a spend whose result is not proved, a state transition the SDK could not
- * confirm, any other verdict no proof backs) or as holding an asset lock.
- * Read from [DashSdkError.delivery], never from the error's type. The SDK's
- * own errors that carry no native class because no verdict was reached (a
- * timeout, a network error, rs-sdk-ffi's unconfirmed transition) are
- * unresolved, as on every payment screen
- * ([org.dashfoundation.example.util.PaymentRecovery.Unconfirmed]): they may
- * have gone through. A refusal keeps its own wording.
- * ← Swift `SendViewModel.mayHaveGoneThrough`, which reads only the wallet's
- * own errors.
- */
-internal fun shieldedOperationMayHaveGoneThrough(error: Throwable): Boolean =
-    when ((error as? DashSdkError)?.delivery) {
-        PaymentDelivery.MAYBE_SENT, PaymentDelivery.LOCK_HELD -> true
-        PaymentDelivery.NOT_SENT -> false
-        null -> error is DashSdkError.StateTransitionResultUnconfirmed ||
-            error is DashSdkError.Timeout ||
-            error is DashSdkError.NetworkError
-    }

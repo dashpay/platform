@@ -2,41 +2,32 @@
 //! reservations, activity writes) must not wait on the pass's network I/O,
 //! and a pass whose snapshot a concurrent writer invalidated must abandon
 //! its commit rather than write over that change.
-//!
-//! Every test drives `sync_notes_from_stream` with a hand-fed stream, so a
-//! pass can be held "mid-download" for as long as the test needs.
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use crate::test_support::prelude::*;
+use std::time::Instant;
 
 use dash_sdk::platform::shielded::notes_sync::types::{DecryptedNote, ShieldedChunkBatch};
 use drive_proof_verifier::types::ShieldedEncryptedNote;
-use futures::channel::mpsc;
-use futures::StreamExt;
+use futures::{channel::mpsc, StreamExt};
 use grovedb_commitment_tree::{ExtractedNoteCommitment, Note, NoteValue, RandomSeed, Rho};
-use rand::rngs::StdRng;
-use rand::{RngCore, SeedableRng};
-use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
-use tokio::task::JoinHandle;
+use rand::{rngs::StdRng, RngCore, SeedableRng};
+use tokio::{
+    sync::{RwLock, RwLockReadGuard, RwLockWriteGuard},
+    task::JoinHandle,
+};
 use tokio_util::sync::CancellationToken;
 
 use super::{sync_notes_from_stream, NoteSyncOutcome, StoreEpoch};
-use crate::error::PlatformWalletError;
-use crate::wallet::shielded::coordinator::ShieldedTreeProgressCallback;
-use crate::wallet::shielded::file_store::FileBackedShieldedStore;
-use crate::wallet::shielded::keys::OrchardKeySet;
-use crate::wallet::shielded::store::{ShieldedNote, ShieldedStore, SubwalletId};
+use crate::wallet::shielded::{
+    coordinator::ShieldedTreeProgressCallback,
+    file_store::FileBackedShieldedStore,
+    keys::OrchardKeySet,
+    store::{ShieldedNote, ShieldedStore, SubwalletId},
+};
 
-/// How long the fake network withholds the next batch.
 const STREAM_STALL: Duration = Duration::from_millis(1500);
-/// Bound on a store-lock wait while the pass is stalled on the network.
-/// Before the fix the wait was the whole stall.
 const LOCK_WAIT_BOUND: Duration = Duration::from_millis(250);
 
-/// Bound on taking the store lock while a pass is parked on the network,
-/// where the lock should be free. A pass holding it across `stream.next()`
-/// would otherwise deadlock the test feeding that stream instead of failing.
 const MID_PASS_LOCK_BOUND: Duration = Duration::from_secs(5);
 
 type Store = Arc<RwLock<FileBackedShieldedStore>>;
@@ -54,7 +45,7 @@ async fn mid_pass_read(store: &Store) -> RwLockReadGuard<'_, FileBackedShieldedS
 }
 
 type BatchSender = mpsc::UnboundedSender<Result<ShieldedChunkBatch, dash_sdk::Error>>;
-type PassHandle = JoinHandle<Result<NoteSyncOutcome, PlatformWalletError>>;
+type PassHandle = JoinHandle<WalletResult<NoteSyncOutcome>>;
 
 const WALLET: [u8; 32] = [0x5A; 32];
 
@@ -79,8 +70,6 @@ impl Drop for TempTree {
     }
 }
 
-/// A fresh file-backed store plus the epoch its passes watch. Keep the
-/// `TempTree` alive for the whole test.
 fn open_store(
     tag: &str,
 ) -> (
@@ -89,7 +78,7 @@ fn open_store(
     TempTree,
 ) {
     let path = temp_tree_path(tag);
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let store = fixtures::open_store(&path);
     (
         Arc::new(RwLock::new(store)),
         Arc::new(StoreEpoch::default()),
@@ -97,17 +86,12 @@ fn open_store(
     )
 }
 
-/// A canonical (small) Pallas base-field element per tree position, so the
-/// commitment is a valid `ExtractedNoteCommitment` and witnesses can be
-/// turned into roots.
 fn cmx(position: u64) -> [u8; 32] {
     let mut c = [0u8; 32];
     c[..8].copy_from_slice(&(position + 1).to_le_bytes());
     c
 }
 
-/// A batch of `len` undecryptable notes at `start_index..`, each carrying a
-/// distinct nullifier, as the SDK stream would yield it.
 fn batch(start_index: u64, len: u64) -> ShieldedChunkBatch {
     ShieldedChunkBatch {
         start_index,
@@ -130,11 +114,6 @@ fn batch(start_index: u64, len: u64) -> ShieldedChunkBatch {
     }
 }
 
-/// Start a pass over `store` fed by the returned sender. The returned
-/// receiver yields the tree-progress numerator once per batch, right after
-/// the batch's commitments are appended; on the current-thread test runtime
-/// the pass then finishes the batch (trial decryption) and parks on the
-/// "network" before the test task runs again.
 fn start_pass(
     store: &Arc<RwLock<FileBackedShieldedStore>>,
     epoch: &Arc<StoreEpoch>,
@@ -142,15 +121,12 @@ fn start_pass(
     start_cancellable_pass(store, epoch, CancellationToken::new())
 }
 
-/// [`start_pass`] under a caller-held cancellation token.
 fn start_cancellable_pass(
     store: &Arc<RwLock<FileBackedShieldedStore>>,
     epoch: &Arc<StoreEpoch>,
     cancel: CancellationToken,
 ) -> (BatchSender, mpsc::UnboundedReceiver<u64>, PassHandle) {
-    let views = OrchardKeySet::from_seed(&[0x42; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42; 64], 0).viewing_keys();
     let subwallets = vec![(subwallet(), views)];
     let (tx, rx) = mpsc::unbounded();
     let (progress_tx, progress_rx) = mpsc::unbounded();
@@ -182,23 +158,13 @@ fn expect_completed(outcome: NoteSyncOutcome) -> super::MultiSyncNotesResult {
 }
 
 fn expect_cancelled(outcome: NoteSyncOutcome) {
-    assert!(
-        matches!(outcome, NoteSyncOutcome::Cancelled),
-        "pass should have been cancelled, got {outcome:?}"
-    );
+    assert_matches!(outcome, NoteSyncOutcome::Cancelled);
 }
 
 fn expect_superseded(outcome: NoteSyncOutcome) {
-    assert!(
-        matches!(outcome, NoteSyncOutcome::Superseded),
-        "pass should have been superseded, got {outcome:?}"
-    );
+    assert_matches!(outcome, NoteSyncOutcome::Superseded);
 }
 
-/// The latency regression: a send's store work — reserving notes, probing
-/// the anchor/witnesses — must not wait for a sync pass's next network
-/// batch. Before the fix the pass held the store write lock across
-/// `stream.next().await`, so this wait equalled the whole network stall.
 #[tokio::test]
 async fn should_not_hold_store_lock_while_sync_waits_for_network() {
     let (store, epoch, _tree) = open_store("contention");
@@ -207,7 +173,6 @@ async fn should_not_hold_store_lock_while_sync_waits_for_network() {
     tx.unbounded_send(Ok(batch(0, 2048))).unwrap();
     assert_eq!(progress.next().await, Some(2048));
 
-    // The "network" now stalls before the next batch.
     let release = tokio::spawn(async move {
         tokio::time::sleep(STREAM_STALL).await;
         tx.unbounded_send(Ok(batch(2048, 100))).unwrap();
@@ -215,7 +180,6 @@ async fn should_not_hold_store_lock_while_sync_waits_for_network() {
 
     let started = Instant::now();
     {
-        // A send reserving its notes (operations.rs `reserve_notes`).
         let mut guard = store.write().await;
         let waited = started.elapsed();
         guard.mark_pending(subwallet(), &[1; 32]).unwrap();
@@ -227,8 +191,6 @@ async fn should_not_hold_store_lock_while_sync_waits_for_network() {
     }
     let started = Instant::now();
     {
-        // A send's anchor/witness probe (operations.rs
-        // `extract_spends_and_anchor`).
         let guard = store.read().await;
         let waited = started.elapsed();
         guard.tree_size().unwrap();
@@ -239,32 +201,20 @@ async fn should_not_hold_store_lock_while_sync_waits_for_network() {
     release.await.unwrap();
     assert_eq!(progress.next().await, Some(2148));
     drop(progress);
-    // `release` dropped the sender, ending the stream.
     let result = expect_completed(pass.await.unwrap().unwrap());
     assert_eq!(result.total_scanned, 2148);
 
     let store = store.read().await;
     assert_eq!(store.tree_size().unwrap(), 2148);
     assert_eq!(store.last_synced_note_index(subwallet()).unwrap(), 2148);
-    assert!(
-        store.witness_at_depth(2147, 0).unwrap().is_some(),
-        "the pass checkpoints the tree at its final size on commit"
-    );
+    assert!(store.witness_at_depth(2147, 0).unwrap().is_some());
 }
 
-/// The worst-case store-lock wait a send sees while a pass ingests a large
-/// catch-up batch: bounded by one `APPEND_SLICE` of appends, not by the
-/// batch (let alone the download).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_bound_store_lock_hold_while_appending_a_large_batch() {
     let (store, epoch, _tree) = open_store("append_slices");
     let (tx, mut progress, pass) = start_pass(&store, &epoch);
 
-    // The prober queues for the store lock back to back from its own OS
-    // thread, so it is always holding the lock or waiting for it, whatever
-    // the async scheduler does. tokio's RwLock is fair: a prober waiting
-    // while the pass holds one slice's lock gets it before the pass's next
-    // slice, and records the partly appended tree it sees there.
     let done = StopOnDrop(Arc::new(std::sync::atomic::AtomicBool::new(false)));
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     let prober = {
@@ -285,9 +235,7 @@ async fn should_bound_store_lock_hold_while_appending_a_large_batch() {
             probes
         })
     };
-    ready_rx
-        .recv_timeout(MID_PASS_LOCK_BOUND)
-        .expect("lock prober could not acquire the store before the first batch");
+    ready_rx.recv_timeout(MID_PASS_LOCK_BOUND).unwrap();
 
     let batch_started = Instant::now();
     tx.unbounded_send(Ok(batch(0, 4 * 2048))).unwrap();
@@ -303,9 +251,6 @@ async fn should_bound_store_lock_hold_while_appending_a_large_batch() {
         .map(|(_, size)| *size)
         .filter(|size| (1..4 * 2048).contains(size))
         .collect();
-    // The batch spans 32 append slices. A hold per batch would leave the
-    // tree empty or full at every probe; a hold per handful of slices would
-    // show only a few distinct sizes.
     assert!(
         mid_ingest.len() >= 8,
         "probes saw only {mid_ingest:?} mid-ingest: {probes:?}"
@@ -333,12 +278,6 @@ impl Drop for StopOnDrop {
     }
 }
 
-/// Appends a pass makes between lock holds are invisible to a send: the
-/// spend path witnesses only at checkpoints, and shardtree computes a
-/// checkpoint-depth witness as of that checkpoint's position. So a send
-/// that probes mid-pass gets exactly the anchor it would have got before
-/// the pass started, and after the pass commits that anchor is still
-/// reachable one checkpoint deeper.
 #[tokio::test]
 async fn should_keep_spend_witnesses_stable_while_a_pass_is_mid_download() {
     let (store, epoch, _tree) = open_store("witness_stable");
@@ -364,17 +303,13 @@ async fn should_keep_spend_witnesses_stable_while_a_pass_is_mid_download() {
     assert_eq!(progress.next().await, Some(2048));
     {
         let guard = mid_pass_read(&store).await;
-        assert_eq!(guard.tree_size().unwrap(), 2048, "batch appended mid-pass");
+        assert_eq!(guard.tree_size().unwrap(), 2048);
         let mid_pass = guard
             .witness_at_depth(0, 0)
             .unwrap()
             .unwrap()
             .root(note_cmx);
-        assert_eq!(
-            mid_pass.to_bytes(),
-            root_before.to_bytes(),
-            "uncheckpointed mid-pass appends must not move the depth-0 anchor"
-        );
+        assert_eq!(mid_pass.to_bytes(), root_before.to_bytes());
     }
 
     drop(tx);
@@ -394,10 +329,6 @@ async fn should_keep_spend_witnesses_stable_while_a_pass_is_mid_download() {
     assert_eq!(depth1.to_bytes(), root_before.to_bytes());
 }
 
-/// A lifecycle change landing mid-download (here `unregister_wallet`'s
-/// purge, which bumps the epoch under its store guard) supersedes the
-/// pass: it appends nothing more and commits no watermark — which would
-/// otherwise resurrect sync state for the wallet that was just removed.
 #[tokio::test]
 async fn should_supersede_pass_when_a_lifecycle_change_lands_mid_download() {
     let (store, epoch, _tree) = open_store("superseded_purge");
@@ -415,28 +346,14 @@ async fn should_supersede_pass_when_a_lifecycle_change_lands_mid_download() {
 
     expect_superseded(pass.await.unwrap().unwrap());
     let guard = store.read().await;
-    assert_eq!(
-        guard.tree_size().unwrap(),
-        2048,
-        "no append after the change"
-    );
-    assert_eq!(
-        guard.last_synced_note_index(subwallet()).unwrap(),
-        0,
-        "the purged wallet's watermark must not be resurrected"
-    );
-    assert!(
-        guard.witness_at_depth(0, 0).unwrap().is_none(),
-        "a superseded pass must not checkpoint"
-    );
+    assert_eq!(guard.tree_size().unwrap(), 2048);
+    assert_eq!(guard.last_synced_note_index(subwallet()).unwrap(), 0);
+    assert!(guard.witness_at_depth(0, 0).unwrap().is_none());
 }
 
-/// Clear resets the tree mid-download; the pass must not commit (or append)
-/// on top of the emptied tree even when the change lands after the last
-/// batch, right before the final commit.
 #[tokio::test]
 async fn should_supersede_pass_when_tree_is_reset_before_commit() {
-    let (store, epoch, _tree) = open_store("superseded_clear");
+    let (store, epoch, _tree) = open_store("superseded_restart");
     let (tx, mut progress, pass) = start_pass(&store, &epoch);
     tx.unbounded_send(Ok(batch(0, 2048))).unwrap();
     assert_eq!(progress.next().await, Some(2048));
@@ -445,7 +362,7 @@ async fn should_supersede_pass_when_tree_is_reset_before_commit() {
         let mut guard = mid_pass_write(&store).await;
         epoch.bump_all(&mut guard);
         guard.reset_commitment_tree().unwrap();
-        guard.purge_all_subwallets().unwrap();
+        guard.rewind_scan_positions();
     }
     drop(tx);
 
@@ -455,18 +372,13 @@ async fn should_supersede_pass_when_tree_is_reset_before_commit() {
     assert_eq!(guard.last_synced_note_index(subwallet()).unwrap(), 0);
 }
 
-/// Clear compacts the per-wallet and per-subwallet generations without
-/// letting a watch from before it look current again, even once a wallet's
-/// counter restarts from 0.
 #[tokio::test]
-async fn should_compact_generations_on_clear_without_reviving_older_watches() {
-    let (store, epoch, _tree) = open_store("compact_on_clear");
-    let views = OrchardKeySet::from_seed(&[0x42; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+async fn should_keep_purges_on_a_restart_without_reviving_older_watches() {
+    let (store, epoch, _tree) = open_store("purges_on_restart");
+    let views = fixtures::orchard_keys(&[0x42; 64], 0).viewing_keys();
     let subwallets = vec![(subwallet(), views)];
 
-    let before_clear = epoch.watch();
+    let before_restart = epoch.watch();
     {
         let mut guard = store.write().await;
         epoch.bump_wallet(&mut guard, WALLET);
@@ -475,25 +387,19 @@ async fn should_compact_generations_on_clear_without_reviving_older_watches() {
     }
     {
         let generations = epoch.lock();
-        assert!(generations.wallets.is_empty() && generations.purges.is_empty());
+        assert!(generations.wallets.is_empty());
     }
-    assert!(!before_clear.still_current(&subwallets));
-    assert!(!before_clear.state_kept(&subwallet()));
+    assert!(!before_restart.still_current(&subwallets));
+    assert!(!before_restart.state_kept(&subwallet()));
+    assert!(!before_restart.not_purged(&subwallet()));
 
-    let after_clear = epoch.watch();
-    assert!(after_clear.still_current(&subwallets));
+    let after_restart = epoch.watch();
+    assert!(after_restart.still_current(&subwallets));
     epoch.bump_wallet(&mut store.write().await, WALLET);
-    assert!(!after_clear.still_current(&subwallets));
-    assert!(
-        !before_clear.still_current(&subwallets),
-        "a restarted counter must not match a watch from before the Clear"
-    );
+    assert!(!after_restart.still_current(&subwallets));
+    assert!(!before_restart.still_current(&subwallets));
 }
 
-/// Backstop for writers that don't bump the epoch: if the tree's leaf count
-/// is not exactly what the pass itself appended, the pass stops before
-/// appending at positions that are no longer the ones it fetched (which
-/// would duplicate or misplace leaves and corrupt every later witness).
 #[tokio::test]
 async fn should_supersede_pass_when_another_writer_moves_the_tree() {
     let (store, epoch, _tree) = open_store("superseded_foreign");
@@ -510,12 +416,10 @@ async fn should_supersede_pass_when_another_writer_moves_the_tree() {
 
     expect_superseded(pass.await.unwrap().unwrap());
     let guard = store.read().await;
-    assert_eq!(guard.tree_size().unwrap(), 2049, "no append after the move");
+    assert_eq!(guard.tree_size().unwrap(), 2049);
     assert_eq!(guard.last_synced_note_index(subwallet()).unwrap(), 0);
 }
 
-/// A change scoped to another wallet (its restore, removal, or account
-/// purge) does not supersede a pass that isn't scanning that wallet.
 #[tokio::test]
 async fn should_not_supersede_pass_for_another_wallets_lifecycle_change() {
     let (store, epoch, _tree) = open_store("unrelated_wallet");
@@ -540,11 +444,6 @@ async fn should_not_supersede_pass_for_another_wallets_lifecycle_change() {
     );
 }
 
-/// A superseded pass leaves only uncheckpointed leaves behind — the state an
-/// interrupted pass always could. The retry resumes from the unchanged
-/// watermark and gate-skips those leaves; even when the chain has not moved
-/// (so the retry appends nothing itself) it must checkpoint them, or the
-/// notes it saves there would be unwitnessable at spend time.
 #[tokio::test]
 async fn should_checkpoint_leaves_left_by_a_superseded_pass_on_retry() {
     let (store, epoch, _tree) = open_store("retry");
@@ -552,59 +451,40 @@ async fn should_checkpoint_leaves_left_by_a_superseded_pass_on_retry() {
     tx.unbounded_send(Ok(batch(0, 2048))).unwrap();
     assert_eq!(progress.next().await, Some(2048));
     {
-        // E.g. a host snapshot restore of the wallet being scanned.
         let mut guard = mid_pass_write(&store).await;
         epoch.bump_wallet(&mut guard, WALLET);
     }
     drop(tx);
     expect_superseded(pass.await.unwrap().unwrap());
-    assert!(
-        store.read().await.witness_at_depth(0, 0).unwrap().is_none(),
-        "superseded pass left its leaves uncheckpointed"
-    );
+    assert!(store.read().await.witness_at_depth(0, 0).unwrap().is_none());
 
-    // Retry over an unchanged chain: the same 2048 leaves, nothing new.
     let (tx, mut progress, pass) = start_pass(&store, &epoch);
     tx.unbounded_send(Ok(batch(0, 2048))).unwrap();
     drop(tx);
-    assert_eq!(
-        progress.next().await,
-        Some(2048),
-        "re-fetched leaves skipped"
-    );
+    assert_eq!(progress.next().await, Some(2048));
     expect_completed(pass.await.unwrap().unwrap());
 
     let guard = store.read().await;
-    assert_eq!(guard.tree_size().unwrap(), 2048, "no leaf duplicated");
+    assert_eq!(guard.tree_size().unwrap(), 2048);
     assert_eq!(guard.last_synced_note_index(subwallet()).unwrap(), 2048);
-    let first = guard.witness_at_depth(0, 0).unwrap().expect("witnessable");
-    let last = guard
-        .witness_at_depth(2047, 0)
-        .unwrap()
-        .expect("witnessable");
+    let first = guard.witness_at_depth(0, 0).unwrap().unwrap();
+    let last = guard.witness_at_depth(2047, 0).unwrap().unwrap();
     let cmx_at = |p| ExtractedNoteCommitment::from_bytes(&cmx(p)).unwrap();
     assert_eq!(
         first.root(cmx_at(0)).to_bytes(),
-        last.root(cmx_at(2047)).to_bytes(),
-        "every position witnesses against the same committed root"
+        last.root(cmx_at(2047)).to_bytes()
     );
     drop(guard);
 
-    // A further caught-up pass re-checkpoints at the same size: a no-op.
     let (tx, mut progress, pass) = start_pass(&store, &epoch);
     tx.unbounded_send(Ok(batch(0, 2048))).unwrap();
     drop(tx);
     assert_eq!(progress.next().await, Some(2048));
     expect_completed(pass.await.unwrap().unwrap());
     let guard = store.read().await;
-    assert!(
-        guard.witness_at_depth(0, 1).unwrap().is_none(),
-        "an unchanged tree must not gain a second checkpoint"
-    );
+    assert!(guard.witness_at_depth(0, 1).unwrap().is_none());
 }
 
-/// A real Orchard note to `keys`' default address, plus its nullifier.
-/// Deterministic per `value`.
 fn owned_note(keys: &OrchardKeySet, value: u64) -> (Note, [u8; 32]) {
     let mut rng = StdRng::seed_from_u64(value);
     let rho = loop {
@@ -623,19 +503,15 @@ fn owned_note(keys: &OrchardKeySet, value: u64) -> (Note, [u8; 32]) {
     };
     let note = Note::from_parts(keys.address_at(0), NoteValue::from_raw(value), rho, rseed)
         .into_option()
-        .expect("valid note parts");
+        .unwrap();
     let nullifier = note.nullifier(&keys.full_viewing_key).to_bytes();
     (note, nullifier)
 }
 
-/// A send can confirm a note spent while a pass is downloading. When the
-/// pass re-scans that note (here: a restored notes-only snapshot left the
-/// watermark at 0) from scan data older than the spend, committing the
-/// receipt must keep it spent, not resurrect it as selectable balance.
 #[tokio::test]
 async fn should_keep_a_spend_confirmed_mid_download_when_rescanning_its_note() {
     let (store, epoch, _tree) = open_store("rescan_spent");
-    let keys = OrchardKeySet::from_seed(&[0x42; 64], dashcore::Network::Testnet, 0).unwrap();
+    let keys = fixtures::orchard_keys(&[0x42; 64], 0);
     let (note, nullifier) = owned_note(&keys, 1_000);
     let position = 5;
     let note_cmx = ExtractedNoteCommitment::from(note.commitment()).to_bytes();
@@ -669,7 +545,6 @@ async fn should_keep_a_spend_confirmed_mid_download_when_rescanning_its_note() {
     assert_eq!(progress.next().await, Some(2048));
 
     {
-        // The send's reservation and its confirmation (`mark_notes_spent`).
         let mut guard = mid_pass_write(&store).await;
         guard.mark_pending(subwallet(), &nullifier).unwrap();
         assert!(guard.mark_spent(subwallet(), &nullifier).unwrap());
@@ -680,21 +555,15 @@ async fn should_keep_a_spend_confirmed_mid_download_when_rescanning_its_note() {
     let guard = store.read().await;
     let stored = guard.get_all_notes(subwallet()).unwrap();
     assert_eq!(stored.len(), 1);
-    assert!(stored[0].is_spent, "the confirmed spend was overwritten");
+    assert!(stored[0].is_spent);
     assert!(guard.get_unspent_notes(subwallet()).unwrap().is_empty());
     assert_eq!(guard.spendable_balance(subwallet()).unwrap(), 0);
     let emitted = &result.changeset.notes_saved[&subwallet()];
-    assert!(
-        emitted
-            .iter()
-            .all(|n| n.nullifier != nullifier || n.is_spent),
-        "the changeset must not persist an unspent replacement"
-    );
+    assert!(emitted
+        .iter()
+        .all(|n| n.nullifier != nullifier || n.is_spent));
 }
 
-/// A stop must not queue behind a writer holding the store: the pass returns
-/// while the guard is still held, leaving its appended leaves for the next
-/// completed pass to checkpoint.
 #[tokio::test]
 async fn should_return_promptly_when_cancelled_while_a_writer_holds_the_store() {
     let (store, epoch, _tree) = open_store("cancel_held");
@@ -709,7 +578,7 @@ async fn should_return_promptly_when_cancelled_while_a_writer_holds_the_store() 
     cancel.cancel();
     let outcome = tokio::time::timeout(MID_PASS_LOCK_BOUND, pass)
         .await
-        .expect("a cancelled pass must not wait for the held store lock")
+        .unwrap()
         .unwrap()
         .unwrap();
     expect_cancelled(outcome);
@@ -717,12 +586,9 @@ async fn should_return_promptly_when_cancelled_while_a_writer_holds_the_store() 
 
     {
         let guard = store.read().await;
-        assert_eq!(guard.tree_size().unwrap(), 2048, "no append after the stop");
+        assert_eq!(guard.tree_size().unwrap(), 2048);
         assert_eq!(guard.last_synced_note_index(subwallet()).unwrap(), 0);
-        assert!(
-            guard.witness_at_depth(0, 0).unwrap().is_none(),
-            "the busy store left the leaves uncheckpointed"
-        );
+        assert!(guard.witness_at_depth(0, 0).unwrap().is_none());
     }
 
     let (tx, _progress, pass) = start_pass(&store, &epoch);
@@ -731,17 +597,10 @@ async fn should_return_promptly_when_cancelled_while_a_writer_holds_the_store() 
     drop(tx);
     expect_completed(pass.await.unwrap().unwrap());
     let guard = store.read().await;
-    assert_eq!(guard.tree_size().unwrap(), 2148, "no leaf duplicated");
-    assert!(
-        guard.witness_at_depth(0, 0).unwrap().is_some(),
-        "the next completed pass checkpoints the stopped pass's leaves"
-    );
+    assert_eq!(guard.tree_size().unwrap(), 2148);
+    assert!(guard.witness_at_depth(0, 0).unwrap().is_some());
 }
 
-/// A stop after a lifecycle change invalidated the snapshot reports
-/// `Cancelled` — the coordinator must not retry a stopped pass, nor report
-/// it failed once retries run out — and checkpoints nothing on the stale
-/// snapshot.
 #[tokio::test]
 async fn should_report_cancelled_when_stopped_after_a_supersession() {
     let (store, epoch, _tree) = open_store("cancel_superseded");
@@ -759,8 +618,5 @@ async fn should_report_cancelled_when_stopped_after_a_supersession() {
     drop(tx);
     let guard = store.read().await;
     assert_eq!(guard.last_synced_note_index(subwallet()).unwrap(), 0);
-    assert!(
-        guard.witness_at_depth(0, 0).unwrap().is_none(),
-        "a stale snapshot must not checkpoint"
-    );
+    assert!(guard.witness_at_depth(0, 0).unwrap().is_none());
 }

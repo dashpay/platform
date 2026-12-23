@@ -1,5 +1,6 @@
 //! Definitions of errors
 use crate::platform::encrypted_for::EncryptedForError;
+use crate::platform::transition::batch::VerifiedTransactionReceipt;
 use dapi_grpc::platform::v0::StateTransitionBroadcastError as StateTransitionBroadcastErrorProto;
 use dapi_grpc::tonic::Code;
 pub use dash_context_provider::ContextProviderError;
@@ -16,7 +17,7 @@ use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersionError;
 use dpp::{dashcore_rpc, ProtocolError};
 use rs_dapi_client::transport::TransportError;
-use rs_dapi_client::{CanRetry, DapiClientError, ExecutionError};
+use rs_dapi_client::{CanRetry, DapiClientError, ExecutionError, TenderdashErrorCode};
 use std::fmt::Debug;
 use std::time::Duration;
 
@@ -63,11 +64,9 @@ pub enum Error {
     /// Invalid Proved Response error
     #[error("Invalid Proved Response error: {0}")]
     InvalidProvedResponse(String),
-    /// The proof authenticated only the state the transition affects (a
-    /// height-pinned snapshot), while the caller required evidence that this
-    /// specific transition executed. Use the `*_affected_state` wait APIs to
-    /// accept snapshot outcomes explicitly.
-    #[error("proof authenticates the transition's affected state only, not its execution: {0}")]
+    /// A snapshot alone or an unverified batch refusal leaves execution
+    /// unresolved. Check the original transition before resubmitting.
+    #[error("state transition execution was not proved: {0}")]
     ExecutionNotProved(String),
     /// A state transition may have been submitted but its outcome is unresolved.
     /// The cause is diagnostic, not permission to create a replacement operation.
@@ -226,6 +225,78 @@ fn describe_proven_protocol_version(
 }
 
 impl Error {
+    pub(crate) fn transport_error(&self) -> Option<&TransportError> {
+        let transport = match self {
+            Self::DapiClientError(DapiClientError::Transport(error)) => error,
+            Self::DapiClientError(DapiClientError::NoAvailableAddressesToRetry(error)) => {
+                error.as_ref()
+            }
+            Self::NoAvailableAddressesToRetry(error)
+            | Self::StateTransitionResultUnconfirmed(error) => return error.transport_error(),
+            Self::DapiClientError(..)
+            | Self::Config(..)
+            | Self::InvalidRequest(..)
+            | Self::Drive(..)
+            | Self::DriveProofError(..)
+            | Self::Protocol(..)
+            | Self::Proof(..)
+            | Self::InvalidProvedResponse(..)
+            | Self::ExecutionNotProved(..)
+            | Self::DapiMocksError(..)
+            | Self::CoreError(..)
+            | Self::MerkleBlockError(..)
+            | Self::CoreClientError(..)
+            | Self::MissingDependency(..)
+            | Self::TotalCreditsNotFound
+            | Self::EpochNotFound
+            | Self::TimeoutReached(..)
+            | Self::AlreadyExists(..)
+            | Self::InvalidCreditTransfer(..)
+            | Self::NonceOverflow(..)
+            | Self::IdentityNonceNotFound(..)
+            | Self::DriveInternalError(..)
+            | Self::Generic(..)
+            | Self::ContextProviderError(..)
+            | Self::Cancelled(..)
+            | Self::StaleNode(..)
+            | Self::StateTransitionBroadcastError(..)
+            | Self::EncryptedFor(..)
+            | Self::ProtocolVersionNotActive { .. } => return None,
+        };
+        Some(transport)
+    }
+
+    fn has_consensus_metadata(&self) -> bool {
+        self.transport_error()
+            .is_some_and(|TransportError::Grpc(status)| {
+                status
+                    .metadata()
+                    .contains_key("dash-serialized-consensus-error-bin")
+            })
+    }
+
+    /// Stop relaying on a definite CheckTx refusal, even when the original
+    /// status is retained for its batch item index. This does not prove failure.
+    pub fn is_definite_consensus_refusal(&self) -> bool {
+        !self.is_state_transition_result_unconfirmed()
+            && (self.consensus_error().is_some() || self.has_consensus_metadata())
+    }
+
+    /// The typed node hint, including a hint inside a retry or uncertainty envelope.
+    pub fn tenderdash_code(&self) -> Option<TenderdashErrorCode> {
+        if self.has_consensus_metadata() {
+            return None;
+        }
+        self.transport_error()?.tenderdash_code()
+    }
+
+    /// Only a definite refusal permits a new signature. A previous dispatch
+    /// may have reached a node even if the last one rejected witnesses.
+    pub fn is_witnesses_forbidden(&self) -> bool {
+        !self.is_state_transition_result_unconfirmed()
+            && self.tenderdash_code() == Some(TenderdashErrorCode::WitnessesForbidden)
+    }
+
     /// Whether an unresolved submission must be reconciled before replacement.
     pub fn is_state_transition_result_unconfirmed(&self) -> bool {
         match self {
@@ -435,8 +506,23 @@ impl From<dash_platform_queries::Error> for Error {
     }
 }
 
+/// A refusal from a versioned wait. Only the receipt is authenticated.
+/// Keep the hints alongside it until the caller selects its error type.
+#[derive(Debug)]
+pub(crate) struct WaitRefusal {
+    pub error: StateTransitionBroadcastError,
+    pub item_index: Option<u32>,
+    pub receipt: Option<VerifiedTransactionReceipt>,
+}
+
+impl From<WaitRefusal> for Error {
+    fn from(refusal: WaitRefusal) -> Self {
+        refusal.error.into()
+    }
+}
+
 /// State transition broadcast error
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 #[error("state transition broadcast error: {message}")]
 pub struct StateTransitionBroadcastError {
     /// Error code

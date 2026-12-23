@@ -3,7 +3,7 @@ use dapi_grpc::platform::v0::get_documents_request::{
     DocumentFieldValue as ProtoDocumentFieldValue, WhereClause as ProtoWhereClause,
     WhereOperator as ProtoWhereOperator,
 };
-use dapi_grpc::platform::v0::subscribe_to_state_transitions_request::{
+use dapi_grpc::platform::v0::subscribe_to_events_request::{
     document_filter, state_transition_filter, DocumentFilter as ProtoDocumentFilter,
     StateTransitionFilter as ProtoStateTransitionFilter, Version,
 };
@@ -47,11 +47,12 @@ use dpp::state_transition::shield_from_asset_lock_transition::v1::ShieldFromAsse
 use dpp::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
 use dpp::state_transition::shield_transition::v0::ShieldTransitionV0;
 use dpp::state_transition::shield_transition::ShieldTransition;
+use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::unshield_transition::v0::UnshieldTransitionV0;
 use dpp::state_transition::unshield_transition::UnshieldTransition;
 use dpp::state_transition::StateTransition;
 use dpp::tests::fixtures::get_data_contract_fixture;
-use dpp::version::PlatformVersion;
+use dpp::version::{FeatureVersionBounds, PlatformVersion};
 use drive::query::{ValueClause, WhereClause, WhereOperator};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -1088,9 +1089,63 @@ fn should_match_a_u16_array_against_a_list_given_as_bytes_after_the_wire() {
     }
 }
 
+#[test]
+fn should_match_a_committed_split_batch_in_a_subscription_block() {
+    let contract = contract();
+    let mut transition = batch(id(1), vec![create_document(&contract, 10, "alice")]);
+    transition.set_signature(vec![7; 65].into());
+    let mut version = PlatformVersion::latest().clone();
+    version.consensus.segregated_witness_active = true;
+    let serialization = &mut version.dpp.state_transition_serialization_versions;
+    serialization.split_form = Some(FeatureVersionBounds {
+        min_version: 0,
+        max_version: 0,
+        default_current_version: 0,
+    });
+    let raw = RawStateTransition::split(&transition, None, &version).unwrap();
+    let filters = resolve(
+        vec![nice_documents(
+            &contract,
+            DocumentActionMatch::new(DocumentAction::Create)
+                .with_new_document_where(name_equals("alice")),
+        )],
+        &contract,
+    )
+    .unwrap();
+    let bytes = raw.transaction;
+    assert!(decode_committed_state_transition(&bytes, PlatformVersion::get(15).unwrap()).is_err());
+    let mut padded = bytes.clone();
+    padded.push(0);
+    for generation in [0, 1, 2] {
+        version
+            .drive_abci
+            .methods
+            .state_transition_processing
+            .decode_raw_state_transitions = generation;
+        let decoded = decode_committed_state_transition(&bytes, &version).unwrap();
+        assert_eq!(
+            filters.matches(&decoded, &version),
+            Some(FilterMatch {
+                matched_filters: vec![0],
+                matched_batch_positions: vec![0],
+            })
+        );
+        assert!(decode_committed_state_transition(&padded, &version).is_err());
+    }
+    version
+        .drive_abci
+        .methods
+        .state_transition_processing
+        .decode_raw_state_transitions = 3;
+    assert!(matches!(
+        decode_committed_state_transition(&bytes, &version),
+        Err(ProtocolError::UnknownVersionMismatch { received: 3, .. })
+    ));
+}
+
 /// A committed transition decodes as its block's protocol version decoded it: bytes left over
-/// after it are ignored by the first generation of the raw transition decoder and refused by
-/// the second. A generation this build does not know has rules it does not know either, so it
+/// after it are ignored by generation 0 of the raw transition decoder and refused by
+/// generations 1 and 2. A generation this build does not know has rules it does not know either, so it
 /// is refused, as execution refuses it, and not read with today's.
 #[test]
 fn should_decode_a_committed_transition_by_the_generation_its_block_decoded_with() {
@@ -1110,7 +1165,7 @@ fn should_decode_a_committed_transition_by_the_generation_its_block_decoded_with
         version
     };
 
-    for generation in [0, 1] {
+    for generation in [0, 1, 2] {
         let version = with_generation(generation);
         assert!(
             decode_committed_state_transition(&exact, &version).is_ok(),
@@ -1118,11 +1173,13 @@ fn should_decode_a_committed_transition_by_the_generation_its_block_decoded_with
         );
     }
     assert!(decode_committed_state_transition(&padded, &with_generation(0)).is_ok());
-    assert!(decode_committed_state_transition(&padded, &with_generation(1)).is_err());
+    for generation in [1, 2] {
+        assert!(decode_committed_state_transition(&padded, &with_generation(generation)).is_err());
+    }
     for bytes in [&exact, &padded] {
         assert!(matches!(
-            decode_committed_state_transition(bytes, &with_generation(2)),
-            Err(ProtocolError::UnknownVersionMismatch { received: 2, .. })
+            decode_committed_state_transition(bytes, &with_generation(3)),
+            Err(ProtocolError::UnknownVersionMismatch { received: 3, .. })
         ));
     }
 }

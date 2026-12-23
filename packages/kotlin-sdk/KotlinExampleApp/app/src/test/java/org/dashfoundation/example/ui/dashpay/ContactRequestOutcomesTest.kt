@@ -6,7 +6,7 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.tokens.Dashpay
-import org.dashfoundation.example.ui.wallet.shieldedOperationMayHaveGoneThrough
+import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -57,9 +57,9 @@ class ContactRequestOutcomesTest {
         val sdk = DashSdkError.StateTransitionResultUnconfirmed("result could not be confirmed")
         assertEquals(ContactRequestSubmissionOutcome.MayHaveGoneThrough, ContactRequestSubmissionOutcome.of(wallet))
         assertEquals(ContactRequestSubmissionOutcome.MayHaveGoneThrough, ContactRequestSubmissionOutcome.of(sdk))
-        assertTrue(shieldedOperationMayHaveGoneThrough(wallet))
+        assertTrue(paymentMayHaveGoneThrough(wallet))
         assertTrue(
-            shieldedOperationMayHaveGoneThrough(
+            paymentMayHaveGoneThrough(
                 DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed(
                     "not proved",
                     classed(PaymentDelivery.MAYBE_SENT),
@@ -67,7 +67,7 @@ class ContactRequestOutcomesTest {
             ),
         )
         assertFalse(
-            shieldedOperationMayHaveGoneThrough(
+            paymentMayHaveGoneThrough(
                 DashSdkError.PlatformWallet.ShieldedBroadcastFailed(
                     "never sent",
                     classed(PaymentDelivery.NOT_SENT),
@@ -93,16 +93,16 @@ class ContactRequestOutcomesTest {
             "never sent",
             classed(PaymentDelivery.NOT_SENT),
         )
-        assertTrue(shieldedOperationMayHaveGoneThrough(maybeSent))
-        assertTrue(shieldedOperationMayHaveGoneThrough(lockHeld))
-        assertFalse(shieldedOperationMayHaveGoneThrough(notSent))
+        assertTrue(paymentMayHaveGoneThrough(maybeSent))
+        assertTrue(paymentMayHaveGoneThrough(lockHeld))
+        assertFalse(paymentMayHaveGoneThrough(notSent))
         // An SDK error with no class (a timeout, a network error) is
         // unresolved, as on every payment screen: it may have gone through.
         // Only a throwable that is not an SDK error (the screen's own check)
         // did not.
-        assertTrue(shieldedOperationMayHaveGoneThrough(DashSdkError.Timeout("proof wait timed out")))
-        assertTrue(shieldedOperationMayHaveGoneThrough(DashSdkError.NetworkError("connection reset")))
-        assertFalse(shieldedOperationMayHaveGoneThrough(IllegalArgumentException("amount is zero")))
+        assertTrue(paymentMayHaveGoneThrough(DashSdkError.Timeout("proof wait timed out")))
+        assertTrue(paymentMayHaveGoneThrough(DashSdkError.NetworkError("connection reset")))
+        assertFalse(paymentMayHaveGoneThrough(IllegalArgumentException("amount is zero")))
         assertEquals(ContactRequestSubmissionOutcome.MayHaveGoneThrough, ContactRequestSubmissionOutcome.of(maybeSent))
         assertEquals(ContactRequestSubmissionOutcome.MayHaveGoneThrough, ContactRequestSubmissionOutcome.of(lockHeld))
         assertEquals(ContactRequestSubmissionOutcome.Failed(notSent.message!!), ContactRequestSubmissionOutcome.of(notSent))
