@@ -7865,7 +7865,7 @@
           "host": "shared",
           "kind": "unit",
           "file": "packages/rs-platform-wallet/src/wallet/shielded/operations/token_shielded_transfer_tests.rs",
-          "id": "should_refuse_a_zero_token_transfer_before_any_request",
+          "id": "should_refuse_a_zero_token_spend_as_not_sent_before_any_request",
           "command": "cargo test -p platform-wallet --features shielded --lib wallet::shielded::operations::token_shielded_transfer_tests",
           "covers_restart": false
         },
