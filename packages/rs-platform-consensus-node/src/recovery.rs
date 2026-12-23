@@ -80,6 +80,13 @@ pub(crate) fn synchronize(
     if last_block == state.next_height() {
         let committed = (app_height == last_block).then_some(info.app_hash.as_slice());
         let stored = load(store, bls, &state.chain_id, &state.validators, last_block)?;
+        // Leaving them out is for blocks this node was told to trust.
+        if matches!(stored.witnesses, Witnesses::Omitted) && committed.is_none() {
+            let meta = store.meta(last_block).map_err(halt)?;
+            if !meta.is_some_and(|meta| meta.omits_witnesses) {
+                return Err(halt("the witnesses of the last block are missing"));
+            }
+        }
         state = finish(app, store, bls, &state, &stored, committed)?;
     } else if info.app_hash != state.last_app_hash {
         return Err(halt(

@@ -129,6 +129,17 @@ fn should_keep_the_same_entries_on_disk_as_in_memory() {
                 .expect("it reads")
         };
         assert_eq!(scan(&disk), scan(&memory), "{from} to {to}");
+        let scan_back = |database: &dyn Database| {
+            database
+                .scan_back(from.as_bytes(), to.as_bytes(), limit)
+                .expect("it reads")
+        };
+        assert_eq!(scan_back(&disk), scan_back(&memory), "{from} to {to}");
+        if limit == 9 {
+            let mut all = scan_back(&disk);
+            all.reverse();
+            assert_eq!(all, scan(&disk));
+        }
     }
     assert_eq!(disk.get(b"b").expect("it reads"), Some(b"b".to_vec()));
     assert_eq!(disk.get(b"c").expect("it reads"), None);

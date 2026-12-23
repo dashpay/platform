@@ -215,6 +215,10 @@ fn differ(step: usize, input: &str, ours: &StepResult, theirs: &Theirs) -> Optio
     }
     let mut lines = Vec::new();
     compare_lines("request", &ours.requests, &theirs.requests, &mut lines);
+    if !lines.is_empty() && !ours.halt.is_empty() {
+        lines.push(format!("engine halts: {}", ours.halt));
+        lines.push(format!("Tenderdash halts: {}", theirs.halt));
+    }
     for group in [
         "own",
         "schedule",

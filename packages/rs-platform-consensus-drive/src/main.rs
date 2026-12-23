@@ -121,8 +121,9 @@ fn replay(mut follower: Follower, arguments: &ReplayArguments) -> Result<(), Box
             if height > until {
                 return Ok(());
             }
+            let witnesses = Some(record.witnesses.as_slice()).filter(|bytes| !bytes.is_empty());
             follower
-                .apply(&record.block, &record.commit, None)
+                .apply(&record.block, &record.commit, witnesses)
                 .map_err(|error| format!("height {height}: {error}"))?;
             run += 1;
             let answer = follower.store().response(height)?.ok_or("no answer")?;

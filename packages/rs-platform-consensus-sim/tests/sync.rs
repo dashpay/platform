@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use platform_consensus::proto::blocksync::{BlockRequest, BlockResponse, StatusResponse};
 use platform_consensus::proto::p2p::envelope::Sum;
-use platform_consensus::{Block, Commit, PartSet};
+use platform_consensus::{Block, Commit, PartSet, Time, SECOND};
 use platform_consensus_node::{BlockSync, MemoryDatabase, Store, SyncState, SyncWire};
 use platform_consensus_sim::corpus;
 use platform_consensus_sim::world::genesis_params;
@@ -60,6 +60,8 @@ impl SyncWire for Sent {
 }
 
 const OWN: u64 = 1;
+/// Long after every block.
+const LATER: Time = Time(i64::MAX as i128);
 
 /// Lets a node fetch from others until it is done. Gives the blocks it applied, the peers it
 /// condemned and how it ended.
@@ -75,7 +77,7 @@ fn fetch(
         sync.peer_up(number, &mut wire).expect("no damage");
     }
     let mut now = 0;
-    while sync.state(now) == SyncState::Behind {
+    while sync.state(now, LATER) == SyncState::Behind {
         now += 100;
         sync.tick(now, &mut wire).expect("no damage");
         for (peer, id, is_answer, message) in std::mem::take(&mut wire.messages) {
@@ -96,7 +98,7 @@ fn fetch(
         while let Some(block) = sync.next_block() {
             if is_good(&block.block) {
                 applied.push(block.height);
-                sync.applied(&genesis_params(1), now);
+                sync.applied(&genesis_params(1), Time(0), now);
             } else {
                 sync.refused("a bad block");
             }
@@ -106,7 +108,7 @@ fn fetch(
             condemned.push(peer);
         }
     }
-    (applied, condemned, sync.state(now))
+    (applied, condemned, sync.state(now, LATER))
 }
 
 fn serving(blocks: usize) -> BlockSync {
@@ -161,6 +163,60 @@ fn should_give_up_when_nobody_has_the_next_block() {
     };
     let (applied, _, state) = fetch(&mut peers, change, |_| true);
     assert_eq!((applied, state), (Vec::new(), SyncState::Stalled));
+}
+
+/// A node that fetches the tenth block, whose last one has this time, from a peer with these
+/// blocks.
+fn at_ten(time: Time, (base, height): (i64, i64)) -> (BlockSync, Sent) {
+    let mut sync = BlockSync::new(stored(0), None, 0);
+    sync.begin(10, &genesis_params(3), time, 0);
+    let mut wire = Sent::default();
+    sync.peer_up(OWN, &mut wire).expect("no damage");
+    let status = Sum::StatusResponse(StatusResponse {
+        base,
+        height,
+        witness_base: 0,
+    });
+    sync.receive(OWN, None, None, status, &mut wire)
+        .expect("no damage");
+    (sync, wire)
+}
+
+#[test]
+fn should_take_part_at_the_tip_without_a_block_that_peers_only_claim() {
+    let after = |seconds: i64| Time(LATER.0 + i128::from(seconds * SECOND));
+    // The chain goes on without this node, and the next block does not come.
+    let (mut sync, _) = at_ten(LATER, (1, 1000));
+    assert_eq!(sync.state(119_000, after(119)), SyncState::Behind);
+    assert_eq!(sync.state(121_000, after(121)), SyncState::AtTip);
+
+    // Far back a node keeps asking for a block that somebody has.
+    let (mut sync, _) = at_ten(Time(0), (1, 1000));
+    assert_eq!(sync.state(3_600_000, after(3600)), SyncState::Behind);
+    let (mut sync, _) = at_ten(Time(0), (1, 15));
+    assert_eq!(sync.state(599_000, after(599)), SyncState::Behind);
+    assert_eq!(sync.state(601_000, after(601)), SyncState::Stalled);
+}
+
+#[test]
+fn should_leave_missing_witnesses_to_peers_that_take_part_only_at_the_tip() {
+    for (time, expected) in [(LATER, SyncState::CaughtUp), (Time(0), SyncState::Behind)] {
+        let (mut sync, mut wire) = at_ten(time, (1, 10));
+        sync.tick(1, &mut wire).expect("no damage");
+        let asked = wire.messages.drain(..).find_map(|(_, id, _, message)| {
+            matches!(message, Sum::BlockRequest(BlockRequest { height: 10 })).then_some(id)
+        });
+        let answer = Sum::BlockResponse(BlockResponse {
+            block: b"a block".to_vec(),
+            commit: Some(Default::default()),
+        });
+        let id = asked.expect("a request");
+        sync.receive(OWN, None, Some(&id), answer, &mut wire)
+            .expect("no damage");
+        assert_eq!(sync.next_block().expect("the block").height, 10);
+        sync.needs_witnesses(false);
+        assert_eq!(sync.state(2, LATER), expected);
+    }
 }
 
 #[test]

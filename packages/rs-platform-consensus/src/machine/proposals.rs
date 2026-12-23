@@ -57,7 +57,8 @@ impl Machine {
         }
         let is_signed = self.verify_proposal(&proposal)?;
         if self.state.proposal_parts.is_none() {
-            self.state.retarget(&proposal.block_id);
+            let header = proposal.block_id.part_set_header.clone();
+            self.state.proposal_parts = Some(Arc::new(PartSet::from_header(header)));
         }
         if let Some(header) = proposal.witnesses.as_ref().filter(|_| is_signed) {
             self.state

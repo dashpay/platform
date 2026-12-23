@@ -188,14 +188,14 @@ impl ValidatorSet {
             {
                 let key = key_bytes(key)?;
                 let quorum_hash = hash32(&update.quorum_hash)?;
+                if !members.is_empty() && quorum_hash == self.quorum_hash {
+                    return self.change_same_quorum(bls, members, key, params);
+                }
                 if !members.is_empty() {
-                    if quorum_hash != self.quorum_hash {
-                        next.has_public_keys =
-                            members.iter().all(|member| member.public_key.is_some());
-                        next.validators.clear();
-                        next.voting_power_threshold = 0;
-                    }
-                    next.change_members(members, quorum_hash == self.quorum_hash)?;
+                    next.validators.clear();
+                    next.voting_power_threshold = 0;
+                    next.change_members(members, false, false)?;
+                    next.has_public_keys = next.has_all_keys();
                     next.quorum_hash = quorum_hash;
                 } else if quorum_hash != [0; 32] {
                     next.quorum_hash = quorum_hash;
@@ -208,6 +208,46 @@ impl ValidatorSet {
         }
         next.validate(bls)?;
         Ok(next)
+    }
+
+    /// The set after changes to the members of its quorum. A member without a key keeps the one it
+    /// had, and a set that lacked keys can have them all now.
+    fn change_same_quorum(
+        &self,
+        bls: &dyn SignatureScheme,
+        members: Vec<Validator>,
+        threshold_public_key: Vec<u8>,
+        params: &ConsensusParams,
+    ) -> Result<Self, ConsensusError> {
+        let mut next = self.clone();
+        let is_same_key = threshold_public_key == self.threshold_public_key;
+        let new_keys = members
+            .iter()
+            .filter(|member| member.voting_power > 0 && member.public_key.is_some())
+            .count();
+        next.change_members(members, true, self.has_public_keys && is_same_key)?;
+        next.threshold_public_key = threshold_public_key;
+        next.has_public_keys = next.has_all_keys();
+        if let Some(threshold) = params.voting_power_threshold {
+            next.voting_power_threshold = threshold;
+        }
+        if self.has_public_keys && !next.has_public_keys {
+            return Err(malformed("an update takes keys away"));
+        }
+        if self.has_public_keys || !next.has_public_keys || new_keys == next.validators.len() {
+            next.validate(bls)?;
+            return Ok(next);
+        }
+        // The keys that were there already may never have been checked.
+        next.has_public_keys = false;
+        next.validate(bls)?;
+        next.has_public_keys = next.validate_public_keys(bls).is_ok();
+        Ok(next)
+    }
+
+    fn has_all_keys(&self) -> bool {
+        let mut members = self.validators.iter();
+        !self.validators.is_empty() && members.all(|member| member.public_key.is_some())
     }
 
     fn check_update(
@@ -249,6 +289,7 @@ impl ValidatorSet {
         &mut self,
         mut changes: Vec<Validator>,
         allow_removals: bool,
+        keeps_keys: bool,
     ) -> Result<(), ConsensusError> {
         changes.sort_by_key(|change| change.pro_tx_hash);
         if changes
@@ -257,7 +298,7 @@ impl ValidatorSet {
         {
             return Err(malformed("the same member twice"));
         }
-        for change in changes {
+        for mut change in changes {
             let position = self
                 .validators
                 .binary_search_by(|validator| validator.pro_tx_hash.cmp(&change.pro_tx_hash));
@@ -266,7 +307,13 @@ impl ValidatorSet {
                     self.validators.remove(index);
                 }
                 (0, _) => return Err(malformed("a member that is not there is removed")),
-                (VALIDATOR_POWER, Ok(index)) => self.validators[index] = change,
+                (VALIDATOR_POWER, Ok(index)) => {
+                    let member = &mut self.validators[index];
+                    if keeps_keys && change.public_key.is_none() {
+                        change.public_key = member.public_key.take();
+                    }
+                    *member = change;
+                }
                 (VALIDATOR_POWER, Err(index)) => self.validators.insert(index, change),
                 _ => return Err(malformed("a voting power other than 0 or 100")),
             }

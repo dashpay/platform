@@ -644,14 +644,18 @@ impl Store {
     /// as many blocks as the parameters asked for at any height since.
     pub fn witness_window(&self, height: i64) -> io::Result<i64> {
         let first = self.range()?.map_or(1, |(first, _)| first);
-        let changes = self.database.scan(
+        let changes = self.database.scan_back(
             &[PARAMS_CHANGE],
             &key(PARAMS_CHANGE, height + 2),
             MAX_CHANGES,
         )?;
+        if changes.len() == MAX_CHANGES {
+            // Nobody can tell what the older ones asked for.
+            return Ok(first);
+        }
         let mut start = height + 1;
         let mut until = height + 1;
-        for (change, digest) in changes.iter().rev() {
+        for (change, digest) in &changes {
             let from = height_in(change).ok_or_else(|| damaged("parameters", "an odd key"))?;
             let params: pb::ConsensusParams = self.shared(digest, "consensus parameters")?;
             let retention = params.block.map_or(0, |block| block.witness_retention);

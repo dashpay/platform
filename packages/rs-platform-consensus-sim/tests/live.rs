@@ -203,6 +203,18 @@ async fn should_go_on_while_nodes_crash_and_come_back() {
     assert_eq!(network.transactions(0).len(), 5);
 }
 
+/// Waits until a node that started later has the headers since the first one.
+async fn first_header(network: &LiveNetwork, node: usize) {
+    let store = network.node(node).expect("it runs").store().clone();
+    let headers = async {
+        while store.meta(1).expect("no damage").is_none() {
+            time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let result = time::timeout(PATIENCE, headers).await;
+    result.expect("the first header");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn should_start_from_a_snapshot_or_from_what_the_application_has() {
     let mut network = network(5, 1, 2, LateStart::Snapshot).await;
@@ -219,14 +231,7 @@ async fn should_start_from_a_snapshot_or_from_what_the_application_has() {
 
     // Its headers come to go back to the first one, for evidence.
     let store = network.node(5).expect("it runs").store().clone();
-    let headers = async {
-        while store.meta(1).expect("no damage").is_none() {
-            time::sleep(Duration::from_millis(100)).await;
-        }
-    };
-    time::timeout(PATIENCE, headers)
-        .await
-        .expect("the first header");
+    first_header(&network, 5).await;
     assert!(store.block(1).expect("no damage").is_none());
 
     // It loses its blocks and its state, but the application goes on, first where the others
@@ -239,6 +244,7 @@ async fn should_start_from_a_snapshot_or_from_what_the_application_has() {
         network.start(5).await.expect("the node starts");
         let height = height + 5;
         network.reach(height, PATIENCE).await.expect("blocks");
+        first_header(&network, 5).await;
     }
     network.check().expect("one chain");
 }

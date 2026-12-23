@@ -56,4 +56,24 @@ impl Database for RocksDatabase {
         }
         Ok(entries)
     }
+
+    fn scan_back(
+        &self,
+        from: &[u8],
+        to: &[u8],
+        limit: usize,
+    ) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        let mut entries = Vec::new();
+        for entry in self.0.iterator(IteratorMode::From(to, Direction::Reverse)) {
+            let (key, value) = entry.map_err(io::Error::other)?;
+            if key.as_ref() < from || entries.len() >= limit {
+                break;
+            }
+            // It starts at the end, which does not belong to it.
+            if key.as_ref() < to {
+                entries.push((key.into_vec(), value.into_vec()));
+            }
+        }
+        Ok(entries)
+    }
 }

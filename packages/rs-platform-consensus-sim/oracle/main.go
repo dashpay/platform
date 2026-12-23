@@ -32,6 +32,7 @@ const (
 	tagResponse       = 4
 	tagValidatorSet   = 5
 	tagParams         = 6
+	tagWitnesses      = 7
 	tagHeaderHash     = 16
 	tagPartSetHeader  = 17
 	tagStateID        = 18
@@ -128,6 +129,9 @@ func (d *dumper) dump(from, to int64, out string) {
 			raw = append(raw, d.bs.LoadBlockPart(h, i).Bytes...)
 		}
 		r.put(tagBlock, raw)
+		if witnesses := d.bs.LoadWitnessData(h); witnesses != nil {
+			r.put(tagWitnesses, witnesses)
+		}
 		block := d.bs.LoadBlock(h)
 		commit := d.bs.LoadBlockCommit(h)
 		if h == d.bs.Height() {

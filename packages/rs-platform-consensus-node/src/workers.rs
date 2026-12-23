@@ -130,12 +130,14 @@ impl Workers {
             inbox,
         });
         let threads = thread::available_parallelism().map_or(1, usize::from);
-        for number in 0..threads.min(MAX_THREADS) {
+        let started = (0..threads.min(MAX_THREADS)).filter(|number| {
             let shared = shared.clone();
-            // With fewer threads, or none, everything takes the way without them.
-            let _ = thread::Builder::new()
-                .name(format!("verify-{number}"))
-                .spawn(move || shared.work());
+            let thread = thread::Builder::new().name(format!("verify-{number}"));
+            thread.spawn(move || shared.work()).is_ok()
+        });
+        if started.count() == 0 {
+            // Everything takes the way without them.
+            shared.state().is_closed = true;
         }
         Self(shared)
     }

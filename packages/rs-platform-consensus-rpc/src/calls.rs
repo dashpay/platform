@@ -108,7 +108,9 @@ impl From<SubmitError> for RpcError {
             SubmitError::Known | SubmitError::Dropped(Dropped::Known) => {
                 Self::new(-32000, "Tx already exists in cache", error)
             }
-            SubmitError::Committed(height) => Self::new(-32006, "Tx already committed", height),
+            SubmitError::Committed(height) | SubmitError::Dropped(Dropped::Committed(height)) => {
+                Self::new(-32006, "Tx already committed", height)
+            }
             SubmitError::Dropped(Dropped::SameSender) => Self::new(
                 -32010,
                 "Tx from the same sender already exists in mempool",

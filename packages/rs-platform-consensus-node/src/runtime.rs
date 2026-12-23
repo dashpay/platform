@@ -44,7 +44,7 @@ use crate::services::{
     address_channel, evidence_channel, run_addresses, run_evidence, run_transactions,
     transaction_channel, TransactionGate,
 };
-use crate::statesync::{StateSync, StateSyncSettings};
+use crate::statesync::{StateSync, StateSyncSettings, SyncPeers};
 use crate::store::Store;
 use crate::sync::{BlockSync, FetchedBlock, SyncState, SyncWire, BLOCK_CHANNEL};
 use crate::workers::{Parcel, Workers};
@@ -381,19 +381,19 @@ pub fn start(
                 let mut events = start_events;
                 let begun = origin.begin(&runtime, place, &genesis, &mut events, &inbox);
                 let result = begun.and_then(|follower| {
-                    let Some(mut follower) = follower else {
+                    let Some((mut follower, peers)) = follower else {
                         return Ok(());
                     };
                     if let Some(trusted) = trusted {
                         follower = follower.trusting(trusted)?;
                     }
-                    let older = OlderHeaders::default();
+                    let older = OlderHeaders::missing_in(&store)?;
                     if let Some(settings) = state_sync {
                         let threshold = follower.chain().params.voting_power_threshold;
                         older.fetch(
                             (settings, genesis.clone(), store.clone(), bls.clone()),
                             threshold,
-                            events,
+                            (events, peers),
                             (runtime.clone(), inbox.clone()),
                         )?;
                     }
@@ -410,7 +410,8 @@ pub fn start(
                         });
                     }
                     height_sender.send_replace(height);
-                    lock(&blocks).begin(next, &follower.chain().params, stopwatch.now());
+                    let time = Time::from(follower.chain().last_block_time);
+                    lock(&blocks).begin(next, &follower.chain().params, time, stopwatch.now());
                     let patience = patience(&follower, own, has_peers);
                     let app = catch_up(
                         follower,
@@ -519,7 +520,8 @@ impl Origin {
         })
     }
 
-    /// Finds the state to go on from. Gives nothing when the node is to stop.
+    /// Finds the state to go on from. Gives nothing when the node is to stop. The peers that
+    /// connected meanwhile come with it.
     fn begin(
         self,
         runtime: &Handle,
@@ -527,18 +529,17 @@ impl Origin {
         genesis: &Genesis,
         events: &mut mpsc::UnboundedReceiver<Event>,
         inbox: &Inbox,
-    ) -> Result<Option<Follower>, NodeError> {
+    ) -> Result<Option<(Follower, SyncPeers)>, NodeError> {
         let (mut app, settings, threshold) = match self {
-            Self::Blocks(follower) => return Ok(Some(follower)),
+            Self::Blocks(follower) => return Ok(Some((follower, SyncPeers::new()))),
             Self::Middle {
                 app,
                 settings,
                 threshold,
             } => (app, settings, threshold),
         };
+        let mut sync = StateSync::new(&settings, genesis, &store, bls.as_ref(), threshold, events);
         let begun = async {
-            let mut sync =
-                StateSync::new(&settings, genesis, &store, bls.as_ref(), threshold, events);
             if app.info().map_err(failed)?.height > 0 {
                 return sync.adopt(app.as_mut()).await;
             }
@@ -557,7 +558,9 @@ impl Origin {
         if !is_done {
             return Ok(None);
         }
-        Follower::open(app, store, bls, genesis).map(Some)
+        let peers = sync.into_peers();
+        let follower = Follower::open(app, store, bls, genesis)?;
+        Ok(Some((follower, peers)))
     }
 }
 
@@ -572,39 +575,56 @@ async fn inbox_closes(inbox: &Inbox) {
 #[derive(Clone, Default)]
 struct OlderHeaders {
     are_missing: Arc<AtomicBool>,
+    /// Whether to wait for them. Without peers that have them the node goes on.
+    are_awaited: Arc<AtomicBool>,
 }
 
 type HeaderParts = (StateSyncSettings, Genesis, Store, Arc<dyn SignatureScheme>);
 
 impl OlderHeaders {
+    fn missing_in(store: &Store) -> Result<Self, NodeError> {
+        let are_missing = store.missing_headers().map_err(failed)?.is_some();
+        Ok(Self {
+            are_missing: Arc::new(are_missing.into()),
+            are_awaited: Arc::default(),
+        })
+    }
+
     /// Fetches those that are missing, if there are any.
     fn fetch(
         &self,
         (settings, genesis, store, bls): HeaderParts,
         threshold: Option<u64>,
-        mut events: mpsc::UnboundedReceiver<Event>,
+        (mut events, peers): (mpsc::UnboundedReceiver<Event>, SyncPeers),
         (runtime, inbox): (Handle, Arc<Inbox>),
     ) -> Result<(), NodeError> {
-        if store.missing_headers().map_err(failed)?.is_none() {
+        if !self.are_missing() {
             return Ok(());
         }
-        self.are_missing.store(true, Ordering::Release);
-        let are_missing = self.are_missing.clone();
+        self.are_awaited.store(true, Ordering::Release);
+        let Self {
+            are_missing,
+            are_awaited,
+        } = self.clone();
         let fetcher = thread::Builder::new().name("headers".to_string());
         fetcher
             .spawn(move || {
                 let (bls, events) = (bls.as_ref(), &mut events);
                 let mut sync = StateSync::new(&settings, &genesis, &store, bls, threshold, events);
+                sync.meet(peers);
+                let give_up = || are_awaited.store(false, Ordering::Release);
                 let result = runtime.block_on(async {
                     tokio::select! {
-                        result = sync.fetch_older() => result,
-                        () = inbox_closes(&inbox) => Ok(()),
+                        result = sync.fetch_older(give_up) => Some(result),
+                        () = inbox_closes(&inbox) => None,
                     }
                 });
-                if let Err(error) = result {
-                    warn!(%error, "cannot fetch older headers");
+                match result {
+                    None => {}
+                    Some(Ok(())) => are_missing.store(false, Ordering::Release),
+                    Some(Err(error)) => warn!(%error, "cannot fetch older headers"),
                 }
-                are_missing.store(false, Ordering::Release);
+                give_up();
             })
             .map(drop)
             .map_err(failed)
@@ -612,6 +632,10 @@ impl OlderHeaders {
 
     fn are_missing(&self) -> bool {
         self.are_missing.load(Ordering::Acquire)
+    }
+
+    fn are_awaited(&self) -> bool {
+        self.are_awaited.load(Ordering::Acquire)
     }
 }
 
@@ -659,7 +683,7 @@ fn catch_up(
             let mut blocks = lock(blocks);
             (
                 blocks.next_block(),
-                blocks.state(stopwatch.now()),
+                blocks.state(stopwatch.now(), clock()),
                 blocks.commits_after(prepared),
             )
         };
@@ -675,13 +699,14 @@ fn catch_up(
             ..
         }) = block
         else {
-            if state == SyncState::Behind || older.are_missing() {
+            if state == SyncState::Behind || older.are_awaited() {
                 thread::sleep(Duration::from_millis(5));
                 continue;
             }
             match state {
                 SyncState::Behind => continue,
                 SyncState::CaughtUp => info!("no peer has more blocks"),
+                SyncState::AtTip => warn!("the last block is young, whatever peers claim"),
                 SyncState::Stalled => warn!("nobody gives the next block"),
             }
             lock(blocks).stop();
@@ -694,7 +719,9 @@ fn catch_up(
                 }
                 stored.send_replace(height);
                 news.tell_of_evidence(follower.take_validated());
-                lock(blocks).applied(&follower.chain().params, stopwatch.now());
+                let chain = follower.chain();
+                let time = Time::from(chain.last_block_time);
+                lock(blocks).applied(&chain.params, time, stopwatch.now());
             }
             Err(ApplyError::NeedsWitnesses) => lock(blocks).needs_witnesses(false),
             Err(ApplyError::WrongWitnesses) => lock(blocks).needs_witnesses(true),

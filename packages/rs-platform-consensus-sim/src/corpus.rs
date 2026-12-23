@@ -52,6 +52,8 @@ fields! {
     validator_set = 5,
     /// The consensus parameters of the first height in a file.
     params = 6,
+    /// The bytes of the witnesses, when the block has any and the node had them.
+    witnesses = 7,
     header_hash = 16,
     part_set_header = 17,
     state_id = 18,

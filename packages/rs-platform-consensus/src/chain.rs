@@ -97,6 +97,9 @@ impl ChainState {
         block: &[u8],
         commit: &[u8],
     ) -> Result<VerifiedBlock, ConsensusError> {
+        if self.params.commits_to_all() && block.len() as i64 > self.params.block_max_bytes {
+            return Err(ConsensusError::Refused("block", "it is too large"));
+        }
         let block = Block::decode_at(block, &self.params)?;
         let commit = Commit::decode(commit)?;
         self.validators

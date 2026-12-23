@@ -104,9 +104,13 @@ const HEADERS_AT_A_TIME: i64 = 1000;
 const MAX_MISSED: usize = 3;
 /// How long to wait before asking again for a block that nobody has yet.
 const PAUSE: Duration = Duration::from_secs(2);
+const LONG_PAUSE: Duration = Duration::from_secs(30);
 
 /// How long to wait before sending to a peer whose connection is full.
 const SHORT_PAUSE: Duration = Duration::from_millis(200);
+
+/// The connected peers by their numbers.
+pub(crate) type SyncPeers = BTreeMap<u64, Peer>;
 
 /// Why a snapshot was not restored.
 enum Failure {
@@ -433,6 +437,15 @@ impl<'a> StateSync<'a> {
             },
             quorum: None,
         }
+    }
+
+    /// Takes over peers that connected before this could hear of it.
+    pub(crate) fn meet(&mut self, peers: SyncPeers) {
+        self.mailbox.peers.extend(peers);
+    }
+
+    pub(crate) fn into_peers(self) -> SyncPeers {
+        self.mailbox.peers
     }
 
     /// Restores a snapshot into the application. Gives `false` when no peer has a good one. The
@@ -890,8 +903,9 @@ impl<'a> StateSync<'a> {
     }
 
     /// Fetches the headers that evidence may refer to, from the newest to the oldest. It goes on
-    /// where an earlier start stopped.
-    pub(crate) async fn fetch_older(&mut self) -> Result<(), NodeError> {
+    /// where an earlier start stopped. It tells when nobody seems to have the next one, and goes
+    /// on asking, but not as often.
+    pub(crate) async fn fetch_older(&mut self, give_up: impl Fn()) -> Result<(), NodeError> {
         let Some(mut missing) = self.store.missing_headers().map_err(halt)? else {
             return Ok(());
         };
@@ -909,9 +923,13 @@ impl<'a> StateSync<'a> {
                             "no peer has this header, so this node may refuse evidence that \
                              others take"
                         );
-                        break;
+                        give_up();
                     }
-                    self.mailbox.listen(Instant::now() + PAUSE).await?;
+                    let pause = match failures < MAX_ATTEMPTS {
+                        true => PAUSE,
+                        false => LONG_PAUSE,
+                    };
+                    self.mailbox.listen(Instant::now() + pause).await?;
                 }
             }
             if missing.oldest != oldest {

@@ -11,10 +11,11 @@ use platform_consensus::{
 };
 use platform_consensus_node::{
     ApplyError, EvidencePool, Follower, Genesis, MemoryDatabase, MemoryLogs, MemoryPool, Node,
-    NodeError, Parts, Store, Verdict,
+    NodeError, Parts, Store, TrustAnchor, Verdict,
 };
 use platform_consensus_sim::history;
 use platform_consensus_sim::recorded::{RecordedApp, RecordedChain};
+use platform_consensus_sim::world::genesis_params;
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 
@@ -151,6 +152,35 @@ fn should_follow_the_chain_by_its_blocks() {
     let blocks = history.chain.records.len();
     assert_eq!(app.height(), blocks);
     open(&history, history.genesis(), database, blocks).expect("the node takes over");
+}
+
+#[test]
+fn should_refuse_blocks_that_are_larger_than_the_parameters_allow() {
+    let mut chain = History::read().states[2].clone();
+    chain.params = genesis_params(3);
+    chain.params.block_max_bytes = 1000;
+    let refusal = |size| {
+        let refused = chain.verify(&Bls, &vec![0; size], &[]);
+        refused.expect_err("no block").to_string()
+    };
+    assert!(refusal(1001).contains("it is too large"));
+    assert!(!refusal(1000).contains("it is too large"));
+}
+
+#[test]
+fn should_not_trust_a_block_before_the_first_one() {
+    let history = Arc::new(History::read());
+    let trusting = |height| {
+        let app = RecordedApp::new(history.chain.clone(), 0);
+        let store = Store::new(Arc::new(MemoryDatabase::default()));
+        let genesis = history.genesis();
+        let follower = Follower::open(Box::new(app), store, Arc::new(Bls), &genesis);
+        let hash = vec![1; 32];
+        let follower = follower.expect("it starts");
+        follower.trusting(TrustAnchor { height, hash }).is_ok()
+    };
+    assert!(trusting(1));
+    assert!(!trusting(0));
 }
 
 #[test]

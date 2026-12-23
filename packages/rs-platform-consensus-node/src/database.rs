@@ -28,6 +28,14 @@ pub trait Database: Send + Sync {
 
     /// Up to `limit` entries with keys from `from` up to, but not including, `to`.
     fn scan(&self, from: &[u8], to: &[u8], limit: usize) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>>;
+
+    /// The same entries from the last one on.
+    fn scan_back(
+        &self,
+        from: &[u8],
+        to: &[u8],
+        limit: usize,
+    ) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>>;
 }
 
 type Entries = BTreeMap<Vec<u8>, Vec<u8>>;
@@ -105,6 +113,25 @@ impl Database for MemoryDatabase {
             .state()
             .entries
             .range::<[u8], _>((Bound::Included(from), Bound::Excluded(to)))
+            .take(limit)
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect())
+    }
+
+    fn scan_back(
+        &self,
+        from: &[u8],
+        to: &[u8],
+        limit: usize,
+    ) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        if from >= to {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .state()
+            .entries
+            .range::<[u8], _>((Bound::Included(from), Bound::Excluded(to)))
+            .rev()
             .take(limit)
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect())

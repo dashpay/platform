@@ -130,6 +130,15 @@ impl Database for Disks {
     fn scan(&self, from: &[u8], to: &[u8], limit: usize) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
         self.disk.database.scan(from, to, limit)
     }
+
+    fn scan_back(
+        &self,
+        from: &[u8],
+        to: &[u8],
+        limit: usize,
+    ) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        self.disk.database.scan_back(from, to, limit)
+    }
 }
 
 impl LogStore for Disks {

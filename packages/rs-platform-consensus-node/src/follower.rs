@@ -82,6 +82,11 @@ impl Follower {
     /// Runs the blocks up to a trusted one without their witnesses.
     pub fn trusting(mut self, anchor: TrustAnchor) -> Result<Self, NodeError> {
         let halt = |error: std::io::Error| NodeError(Halt(error.to_string()));
+        if anchor.height < self.chain.initial_height {
+            return Err(NodeError(Halt(
+                "the block to trust is before the first one of the chain".to_string(),
+            )));
+        }
         if anchor.height <= self.chain.last_height {
             let meta = self.store.meta(anchor.height).map_err(halt)?;
             let known = meta.and_then(|meta| meta.block_id);

@@ -12,7 +12,7 @@ use platform_consensus::proto::blocksync::{
     WitnessRequest, WitnessResponse,
 };
 use platform_consensus::proto::p2p::envelope::Sum;
-use platform_consensus::{Block, ConsensusParams};
+use platform_consensus::{Block, ConsensusParams, Time, MILLISECOND, SECOND};
 use prost::Message;
 use tracing::warn;
 
@@ -36,6 +36,16 @@ const ANSWER_TIME: i64 = 10_000;
 const STATUS_INTERVAL: i64 = 10_000;
 /// How long to wait for someone to have the next block.
 const PATIENCE: i64 = 60_000;
+/// How long to wait for a block that somebody has, when there are few more after it.
+const LONG_PATIENCE: i64 = 600_000;
+const FEW_BLOCKS: i64 = 10;
+/// A node whose last block is this young is at the tip of the chain, whatever its peers claim. It
+/// takes part once that holds for a while in which it does not come closer.
+const TIP_AGE: i64 = 300 * SECOND;
+const TIP_GRACE: i64 = 2 * PATIENCE;
+const TIP_GAIN: i64 = 30 * SECOND;
+/// Only far back in the chain it matters how many blocks are missing.
+const OLD_AGE: i64 = 86_400 * SECOND;
 
 /// The way to the peers of the block channel.
 pub trait SyncWire {
@@ -139,6 +149,8 @@ pub enum SyncState {
     Behind,
     /// No peer has more blocks.
     CaughtUp,
+    /// The last block is young, although peers claim to have more.
+    AtTip,
     /// Nobody gives the next block.
     Stalled,
 }
@@ -168,6 +180,10 @@ pub struct BlockSync {
     next_status: i64,
     /// When the last block was applied, or fetching began.
     advanced: i64,
+    /// The time of the last block, and how far clocks may be apart.
+    last_block: (Time, i64),
+    /// Since when this node is at the tip, and the last block's age then.
+    at_tip: (i64, i128),
 }
 
 impl BlockSync {
@@ -188,6 +204,8 @@ impl BlockSync {
             count: 0,
             next_status: now,
             advanced: now,
+            last_block: (Time(0), 0),
+            at_tip: (now, 0),
         }
     }
 
@@ -617,9 +635,10 @@ impl BlockSync {
         (last, commits.collect())
     }
 
-    /// The block was applied, and these parameters hold for the next one.
-    pub fn applied(&mut self, params: &ConsensusParams, now: i64) {
+    /// The block was applied. It has this time, and these parameters hold for the next one.
+    pub fn applied(&mut self, params: &ConsensusParams, time: Time, now: i64) {
         self.follow_params(params);
+        self.last_block = (time, params.clock_precision());
         if let Some(held) = self.applying.take() {
             self.next = Some(held.block.height + 1);
             self.advanced = now;
@@ -675,8 +694,8 @@ impl BlockSync {
         ranges.map(|(_, last)| last).max()
     }
 
-    /// Whether to go on fetching.
-    pub fn state(&self, now: i64) -> SyncState {
+    /// Whether to go on fetching, when it is `time`.
+    pub fn state(&mut self, now: i64, time: Time) -> SyncState {
         let Some(next) = self.next else {
             return SyncState::CaughtUp;
         };
@@ -684,22 +703,50 @@ impl BlockSync {
             .fetched
             .get(&next)
             .is_some_and(|held| held.is_checked && held.lacks_witnesses());
-        // The next block is known, or the one to trust was not seen yet: taking part is no help.
-        if next <= self.trusted || is_waiting {
+        let (last_time, precision) = self.last_block;
+        let age = time.0 - last_time.0;
+        let is_younger =
+            |age: i128, limit: i64| age <= limit.into() && age >= -i128::from(precision);
+        let is_recent = is_younger(age, TIP_AGE);
+        if !is_recent || self.at_tip.1 - age > TIP_GAIN.into() {
+            self.at_tip = (now, age);
+        }
+        // Without the block to trust, taking part is no help.
+        if next <= self.trusted || self.applying.is_some() {
             return SyncState::Behind;
         }
-        if self.applying.is_none() && self.highest().is_some_and(|highest| highest < next) {
+        // Peers that take part can have the witnesses that those here lack.
+        if self.highest().is_some_and(|highest| match is_waiting {
+            true => highest <= next && is_recent,
+            false => highest < next,
+        }) {
             return SyncState::CaughtUp;
         }
-        if self.applying.is_none() && now - self.advanced > PATIENCE {
-            return SyncState::Stalled;
+        if now - self.at_tip.0 > TIP_GRACE {
+            return SyncState::AtTip;
         }
-        SyncState::Behind
+        let stalled = now - self.advanced;
+        if is_waiting || stalled <= PATIENCE {
+            return SyncState::Behind;
+        }
+        let ranges = self.peers.values().filter_map(|peer| peer.range);
+        let servable = ranges.filter(|(first, last)| (*first..=*last).contains(&next));
+        let Some(last) = servable.map(|(_, last)| last).max() else {
+            return SyncState::Stalled;
+        };
+        // A stall does not make a chain that stopped old.
+        let was = age - i128::from(stalled) * i128::from(MILLISECOND);
+        let is_near = is_younger(was, OLD_AGE) || last - next <= FEW_BLOCKS;
+        match stalled > LONG_PATIENCE && is_near {
+            true => SyncState::Stalled,
+            false => SyncState::Behind,
+        }
     }
 
-    /// Fetches the blocks from a height on.
-    pub fn begin(&mut self, next: i64, params: &ConsensusParams, now: i64) {
+    /// Fetches the blocks from a height on, after a block of this time.
+    pub fn begin(&mut self, next: i64, params: &ConsensusParams, time: Time, now: i64) {
         self.follow_params(params);
+        self.last_block = (time, params.clock_precision());
         self.next = Some(next);
         self.advanced = now;
         self.next_status = now;

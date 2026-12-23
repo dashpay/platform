@@ -137,6 +137,9 @@ pub enum Dropped {
     /// It waits already.
     #[error("tx already exists in cache")]
     Known,
+    /// A block of this height has it.
+    #[error("tx already committed at height {0}")]
+    Committed(i64),
     /// Its sender has another one that waits.
     #[error("tx from the same sender already exists in mempool")]
     SameSender,
@@ -375,8 +378,8 @@ impl Mempool {
             }
             return Err(Dropped::Known);
         }
-        if state.committed.contains_key(&hash) {
-            return Err(Dropped::Known);
+        if let Some(height) = state.committed.get(&hash) {
+            return Err(Dropped::Committed(*height));
         }
         if !answer.sender.is_empty() && state.by_sender.contains_key(&answer.sender) {
             state.forget(&hash);
@@ -737,6 +740,11 @@ mod tests {
             insert(b"c", answer(0)),
             Err(Dropped::Full { count: 1, .. })
         ));
+        // A block takes it while the application looks at it.
+        assert_eq!(mempool.admit(&plain(b"d"), None), Admission::Check);
+        let mut pool = mempool.clone();
+        pool.decided(5, &[b"d".to_vec()], &[ExecTxResult::default()]);
+        assert_eq!(insert(b"d", answer(0)), Err(Dropped::Committed(5)));
         // They can come again.
         assert_eq!(mempool.admit(&plain(b"b"), None), Admission::Check);
         assert_eq!(mempool.admit(&plain(b"c"), None), Admission::Check);

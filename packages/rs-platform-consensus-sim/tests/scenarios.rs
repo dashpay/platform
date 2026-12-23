@@ -91,7 +91,7 @@ struct Outside {
     saved: Vec<(Block, Commit)>,
     saved_witnesses: Vec<Option<PartSetHeader>>,
     /// The inputs it was given to log.
-    logged: usize,
+    logged: Vec<Input>,
 }
 
 fn broken(error: ConsensusError) -> Halt {
@@ -111,8 +111,8 @@ impl Env for Outside {
         Ok(self.now)
     }
 
-    fn log(&mut self, _: &Input) -> Result<(), Halt> {
-        self.logged += 1;
+    fn log(&mut self, input: &Input) -> Result<(), Halt> {
+        self.logged.push(input.clone());
         Ok(())
     }
 
@@ -383,7 +383,7 @@ impl Network {
             finalized: Vec::new(),
             saved: Vec::new(),
             saved_witnesses: Vec::new(),
-            logged: 0,
+            logged: Vec::new(),
         };
         Node::new(self.config, outside, Arc::new(chain), None)
     }
@@ -3169,13 +3169,28 @@ fn should_log_nothing_that_it_has_already() {
     let (mut node, block, witnesses) = proposed_with_witness(3, &with_witness(b"small"));
     let vote = node.make_vote(OTHERS[0], VoteType::Prevote, 1, block.id(), &[]);
     let send = |node: &mut Node| {
+        let before = node.outside.logged.len();
         node.deliver_parts(&block);
         node.deliver(witness_part(&witnesses));
         node.deliver(Message::Vote(vote.clone()));
-        node.outside.logged
+        node.outside.logged.len() - before
     };
-    let logged = send(&mut node);
-    assert_eq!(send(&mut node), logged);
+    // The block, its witnesses and the vote, and this node's own prevote.
+    assert_eq!(send(&mut node), 4);
+    assert_eq!(send(&mut node), 0);
+
+    // The log alone leads to the same state.
+    let mut again = Network {
+        params: genesis_params(3),
+        ..network(4)
+    }
+    .node();
+    again.outside.now = node.outside.now;
+    for input in &node.outside.logged {
+        let result = again.machine.step(input.clone(), &mut again.outside);
+        result.expect("the node goes on");
+    }
+    assert_eq!(again.state(), node.state());
 }
 
 #[test]
