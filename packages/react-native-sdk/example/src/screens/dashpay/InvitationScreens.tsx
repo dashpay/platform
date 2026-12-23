@@ -41,6 +41,7 @@ import { useNavigation } from '../../navigation/Navigator';
 import type { ScreenProps } from '../../navigation/types';
 import { useScoped } from '../../scoped';
 import { useSession } from '../../session';
+import { StartSpv } from '../sync/StartSpv';
 import { QrCode } from '../wallet/QrCode';
 import { keyTypeName, purposeName, securityLevelName } from '../identities/format';
 import {
@@ -72,6 +73,11 @@ export function CreateInvitationScreen() {
   const [nowUnix, setNowUnix] = useState(nowUnixSeconds);
   const [link, setLink] = useScoped<string>(`${managerId}\n${walletId}`);
   const [qrShown, setQrShown] = useState(false);
+  if (link === null && qrShown) {
+    // Hidden again with its wallet: going back to it does not draw the
+    // voucher's key without another press.
+    setQrShown(false);
+  }
 
   return (
     <>
@@ -94,6 +100,8 @@ export function CreateInvitationScreen() {
           }
         }}
       />
+      <StartSpv name="dashpay-create-invitation" managerId={managerId} />
+
       <Action
         call="createInvitation"
         secret

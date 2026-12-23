@@ -9,8 +9,10 @@
  * write sends each kind's action with those bytes. "Use this wallet's Core
  * address", as in both apps, takes the wallet's next receive address
  * (`nextCoreReceiveAddress`) and turns it into bytes the same way. That call
- * advances the receive pool, so the address is asked for once per wallet
- * while the screen is open and used again for later presses. The identity's
+ * advances the receive pool, so the address is asked for once per identity
+ * while the screen is open and used again for later presses. Changing the
+ * session's manager, wallet or identity puts every address back to `keep`, so
+ * an address set for one identity is never published for another. The identity's
  * shielded address comes from `prepareShieldedIdentityAddress` (Wallets >
  * Shielded); paste it here. The "Add me" link also shows as a QR code.
  */
@@ -48,6 +50,17 @@ function addressUpdate(action: AddressAction, bytes: string): PaymentAddressUpda
   return action === 'set' ? { action, bytes } : { action };
 }
 
+const KEEP_ALL: Record<PaymentAddressKind, AddressAction> = {
+  core: 'keep',
+  platform: 'keep',
+  shielded: 'keep',
+};
+const NO_BYTES: Record<PaymentAddressKind, string> = {
+  core: '',
+  platform: '',
+  shielded: '',
+};
+
 export function YourProfileScreen() {
   const { managerId, walletId, identityId, managerNetworks } = useSession();
 
@@ -63,28 +76,28 @@ export function YourProfileScreen() {
   const [publicMessage, setPublicMessage] = useState('');
   const [avatarUrl, setAvatarUrl] = useState('');
   const [avatarBytes, setAvatarBytes] = useState('');
-  const [actions, setActions] = useState<Record<PaymentAddressKind, AddressAction>>({
-    core: 'keep',
-    platform: 'keep',
-    shielded: 'keep',
-  });
-  const [bytes, setBytes] = useState<Record<PaymentAddressKind, string>>({
-    core: '',
-    platform: '',
-    shielded: '',
-  });
+  const [actions, setActions] = useState(KEEP_ALL);
+  const [bytes, setBytes] = useState(NO_BYTES);
 
   const [qrUsername, setQrUsername] = useState('');
-  const [addMeLink, setAddMeLink] = useScoped<string>(
-    `${managerId}\n${walletId}\n${identityId}`,
-  );
+  const handles = `${managerId}\n${walletId}\n${identityId}`;
+  const [addMeLink, setAddMeLink] = useScoped<string>(handles);
 
-  // The Core address handed out per manager and wallet while this screen is
-  // open: each `nextCoreReceiveAddress` gives another one.
-  const coreAddresses = useRef<Record<string, Promise<string>>>({});
-  const handles = `${managerId}\n${walletId}`;
+  // The addresses are for the profile of these handles only.
+  const [addressesFor, setAddressesFor] = useState(handles);
+  if (addressesFor !== handles) {
+    setAddressesFor(handles);
+    setActions(KEEP_ALL);
+    setBytes(NO_BYTES);
+    setBytesText('');
+  }
+  // The handles as of the last render, read when an address arrives.
   const currentHandles = useRef(handles);
   currentHandles.current = handles;
+
+  // The Core address handed out per identity while this screen is open: each
+  // `nextCoreReceiveAddress` gives another one.
+  const coreAddresses = useRef<Record<string, Promise<string>>>({});
 
   const takeWalletCoreAddress = async () => {
     const network = managerNetworks[managerId] ?? bytesNetwork;
@@ -99,7 +112,7 @@ export function YourProfileScreen() {
     });
     const stored = await paymentAddressBytes('core', address, network);
     if (currentHandles.current !== handles) {
-      throw new Error('the wallet changed while its address was read: press again');
+      throw new Error('the wallet or identity changed while the address was read: press again');
     }
     setBytesKind('core');
     setBytesText(address);
@@ -140,7 +153,7 @@ export function YourProfileScreen() {
         note="Needs no manager. Puts the bytes in the field of the chosen kind and sets its action to set."
         run={() => paymentAddressBytes(bytesKind, bytesText, bytesNetwork)}
         onSuccess={value => {
-          if (typeof value === 'string') {
+          if (typeof value === 'string' && currentHandles.current === handles) {
             setBytes(current => ({ ...current, [bytesKind]: value }));
             setActions(current => ({ ...current, [bytesKind]: 'set' }));
           }
@@ -170,7 +183,7 @@ export function YourProfileScreen() {
 
       <Section
         title="This wallet's Core address"
-        note="Uses managerId and walletId. Puts the next Core receive address in the core field below and sets its action to set. The SDK gives a new address each time it is asked, so one is taken per wallet while this screen is open."
+        note="Uses managerId and walletId. Puts the next Core receive address in the core field below and sets its action to set. The SDK gives a new address each time it is asked, so one is taken per identity while this screen is open."
       >
         <Flow
           name="profile-walletCoreAddress"

@@ -27,6 +27,7 @@ import { ChoiceField, Section, TextField } from '../../components/fields';
 import { optionalText, withoutOmitted } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
+import { StartSpv } from '../sync/StartSpv';
 import { Rows } from './Rows';
 
 const DIRECTIONS = ['sent', 'received'];
@@ -142,6 +143,8 @@ export function ContactDetailScreen({ params }: ScreenProps) {
         note="Uses managerId and walletId. What a payment can be funded from, in duffs, before the fee."
         run={() => contactPaymentSpendableBalance(managerId, walletId)}
       />
+
+      <StartSpv name="dashpay-contact" managerId={managerId} />
 
       <Action
         call="sendDashPayPayment"

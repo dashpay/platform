@@ -376,6 +376,14 @@ describe('DashPay links and addresses', () => {
     expect(qrLabel('createInvitation-qr')).toBe(
       'QR code of the invitation link',
     );
+    // Another wallet has no code, and going back shows none by itself.
+    await type('session-walletId-input', W2);
+    expect(shown('createInvitation-qr')).toBe(false);
+    await type('session-walletId-input', W);
+    expect(shown('createInvitation-qr-button')).toBe(true);
+    expect(shown('createInvitation-qr')).toBe(false);
+    await press('createInvitation-qr-button');
+    expect(shown('createInvitation-qr')).toBe(true);
     // A new voucher's code is hidden again.
     await press('createInvitation-button');
     expect(shown('createInvitation-qr')).toBe(false);
@@ -419,6 +427,50 @@ describe('DashPay links and addresses', () => {
     await type('session-walletId-input', W2);
     await press('profile-walletCoreAddress-button');
     expect(callsOf('nextCoreReceiveAddress')[2]).toStrictEqual(['m', W2, 0]);
+  });
+});
+
+describe("a profile's addresses after the session changes", () => {
+  test.each([
+    ['identity', 'session-identityId-input'],
+    ['wallet', 'session-walletId-input'],
+  ])(
+    'should not publish an address set before the %s changed',
+    async (_what, handle) => {
+      nativeModule.nextCoreReceiveAddress.mockResolvedValue('yFirst');
+      nativeModule.paymentAddressBytes.mockResolvedValue('8c11');
+      await open('dashpay-profile');
+      await press('profile-walletCoreAddress-button');
+      await type('profile-platform-bytes-input', '00');
+      await press('profile-platform-action-set');
+      await type(handle, W2);
+
+      expect(inputValue('profile-core-bytes-input')).toBe('');
+      expect(inputValue('paymentAddressBytes-text-input')).toBe('');
+      await press('updateProfile-button');
+      expect(callsOf('updateProfile')[0][2]).toMatchObject({
+        corePaymentAddress: { action: 'keep' },
+        platformPaymentAddress: { action: 'keep' },
+        shieldedAddress: { action: 'keep' },
+      });
+    },
+  );
+
+  test('should drop an address whose bytes arrive after the identity changed', async () => {
+    const answers: ((bytes: string) => void)[] = [];
+    nativeModule.nextCoreReceiveAddress.mockResolvedValue('yFirst');
+    nativeModule.paymentAddressBytes.mockImplementation(
+      () => new Promise(resolve => answers.push(resolve)),
+    );
+    await open('dashpay-profile');
+    await press('paymentAddressBytes-button');
+    await press('profile-walletCoreAddress-button');
+    await type('session-identityId-input', W2);
+    await settle(() => answers.forEach(answer => answer('8c11')));
+
+    expect(answers).toHaveLength(2);
+    expect(inputValue('profile-core-bytes-input')).toBe('');
+    expect(refusal('profile-walletCoreAddress')).toContain('press again');
   });
 });
 
@@ -552,6 +604,8 @@ describe('the SPV shortcut', () => {
     ['shieldedSeed', 'shieldedSeed'],
     ['identity-create', 'identity-create'],
     ['identity-top-up', 'identity-top-up'],
+    ['dashpay-contact', 'dashpay-contact'],
+    ['dashpay-create-invitation', 'dashpay-create-invitation'],
   ])('should be on the screen %s', async (screenKey, name) => {
     await open(screenKey);
     expect(shown(`${name}-startSpv-button`)).toBe(true);
@@ -590,6 +644,18 @@ describe('top-up inputs', () => {
     expect(callsOf('topUpIdentityFromAddresses')).toStrictEqual([
       ['m', W, I, [{ addressType: 0, hash: 'large', credits: '7' }]],
     ]);
+  });
+
+  test('should drop picked inputs when the wallet changes', async () => {
+    nativeModule.platformAddressBalances.mockResolvedValue(balances);
+    await open('identity-top-up');
+    await type('identity-top-up-pick-credits-input', '7');
+    await press('identity-top-up-pick-button');
+    expect(inputValue('topUpIdentityFromAddresses-inputs-input')).toContain(
+      'large',
+    );
+    await type('session-walletId-input', W2);
+    expect(inputValue('topUpIdentityFromAddresses-inputs-input')).toBe('');
   });
 
   test("should not fill one wallet's inputs for another", async () => {

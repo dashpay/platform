@@ -23,6 +23,7 @@ import { Action } from '../../components/Action';
 import { ChoiceField, Section, TextField } from '../../components/fields';
 import { jsonArg, requiredNumberArg } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
+import { useScoped } from '../../scoped';
 import { useSession } from '../../session';
 import { StartSpv } from '../sync/StartSpv';
 import { Flow, rowsOf } from '../wallet/parts';
@@ -33,10 +34,13 @@ export function TopUpScreen({ params }: ScreenProps) {
   const managerId = params.managerId ?? session.managerId;
   const walletId = params.walletId ?? session.walletId;
   const [identityId, setIdentityId] = useState(params.identityId ?? session.identityId);
-  const [inputs, setInputs] = useState('');
+  const handles = `${managerId}\n${walletId}`;
+  const currentHandles = useRef(handles);
+  currentHandles.current = handles;
+  // One wallet's addresses cannot pay from another.
+  const [scopedInputs, setInputs] = useScoped<string>(handles);
+  const inputs = scopedInputs ?? '';
   const [amountCredits, setAmountCredits] = useState('');
-  const handles = useRef('');
-  handles.current = `${managerId}\n${walletId}`;
   const [amountDuffs, setAmountDuffs] = useState('');
   const [accountIndex, setAccountIndex] = useState('0');
   const [txid, setTxid] = useState(params.outPointTxid ?? '');
@@ -67,11 +71,10 @@ export function TopUpScreen({ params }: ScreenProps) {
             if (!/^[0-9]+$/.test(amountCredits)) {
               throw new Error('type the amount as a whole number of credits');
             }
-            const read = handles.current;
             const balances = rowsOf<PlatformAddressBalance>(
               await platformAddressBalances(managerId, walletId),
             );
-            if (handles.current !== read) {
+            if (currentHandles.current !== handles) {
               throw new Error('the wallet changed while its balances were read: pick again');
             }
             const picked = topUpInputs(balances, BigInt(amountCredits));
