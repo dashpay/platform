@@ -144,7 +144,12 @@ impl Node {
                     self.own.pop_front();
                 }
             }
+            let left = self.host.left_to_replay();
             self.step(input)?;
+            if self.host.left_to_replay() == left {
+                // The state machine had it already, so it did not ask for it to be logged.
+                self.host.pass_over();
+            }
         }
         self.host.go_live()?;
         let mut outputs = self.machine.restart_timers();

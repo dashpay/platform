@@ -6,16 +6,17 @@ use std::sync::Arc;
 use platform_consensus::machine::Config;
 use platform_consensus::proto::abci::ResponseProcessProposal;
 use platform_consensus::{
-    duplicate_vote_evidence, Block, BlockId, Bls, ChainState, Commit, ConsensusParams, PartSet,
-    QuorumKey, Time, Vote, VoteType,
+    duplicate_vote_evidence, Block, BlockId, Bls, ChainState, Commit, ConsensusParams,
+    Message as ConsensusMessage, PartSet, QuorumKey, Time, Vote, VoteType,
 };
 use platform_consensus_node::{
-    ApplyError, EvidencePool, Follower, Genesis, MemoryDatabase, MemoryLogs, MemoryPool, Node,
-    NodeError, Parts, Store, TrustAnchor, Verdict,
+    describe_log, ApplyError, EvidencePool, Follower, Genesis, LogStore, MemoryDatabase,
+    MemoryLogs, MemoryPool, Node, NodeError, Parts, Store, TrustAnchor, Verdict,
 };
 use platform_consensus_sim::history;
 use platform_consensus_sim::recorded::{RecordedApp, RecordedChain};
 use platform_consensus_sim::world::genesis_params;
+use prost::Message;
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 
@@ -86,6 +87,15 @@ fn open(
     database: Arc<MemoryDatabase>,
     app: usize,
 ) -> Result<(Node, usize), NodeError> {
+    open_with(history, genesis, (database, MemoryLogs::default()), app)
+}
+
+fn open_with(
+    history: &Arc<History>,
+    genesis: Genesis,
+    (database, logs): (Arc<MemoryDatabase>, MemoryLogs),
+    app: usize,
+) -> Result<(Node, usize), NodeError> {
     let app = RecordedApp::new(history.chain.clone(), app);
     let (node, outputs) = Node::open(Parts {
         config: Config {
@@ -96,7 +106,7 @@ fn open(
         genesis,
         app: Box::new(app.clone()),
         store: Store::new(database),
-        logs: Box::new(MemoryLogs::default()),
+        logs: Box::new(logs),
         validator: None,
         transactions: Box::new(MemoryPool::default()),
         bls: Arc::new(Bls),
@@ -122,6 +132,74 @@ fn should_bring_application_blocks_and_state_together() {
             }
         }
     }
+}
+
+/// A message as the log keeps it.
+#[derive(Clone, PartialEq, Message)]
+struct LoggedMessage {
+    #[prost(uint32, tag = "1")]
+    kind: u32,
+    #[prost(bytes = "vec", tag = "2")]
+    message: Vec<u8>,
+    #[prost(string, optional, tag = "3")]
+    peer: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct LogEntry {
+    #[prost(message, optional, tag = "2")]
+    input: Option<LoggedMessage>,
+}
+
+#[test]
+fn should_replay_a_log_that_holds_what_the_node_had_already() {
+    let history = Arc::new(History::read());
+    let (database, mut logs) = (history.store(4, 4), MemoryLogs::default());
+    let restart = |logs: &MemoryLogs| {
+        let on_disk = (database.clone(), logs.clone());
+        let opened = open_with(&history, history.genesis(), on_disk, 4);
+        opened.expect("the node starts").0.machine().state().clone()
+    };
+    let before = restart(&logs);
+
+    // Earlier versions logged votes of other heights, too.
+    let vote = Vote {
+        vote_type: VoteType::Prevote,
+        height: 1,
+        round: 0,
+        block_id: BlockId::default(),
+        pro_tx_hash: [1; 32],
+        index: 0,
+        signature: vec![1; 96],
+        extensions: Vec::new(),
+    };
+    let entry = LogEntry {
+        input: Some(LoggedMessage {
+            kind: 3,
+            message: ConsensusMessage::Vote(Arc::new(vote))
+                .to_proto()
+                .encode_to_vec(),
+            peer: Some("peer".to_string()),
+        }),
+    };
+    let content = entry.encode_to_vec();
+    let length = content.len() as u32;
+    let checksum = crc32fast::hash(&content);
+    let frame = [
+        &checksum.to_le_bytes(),
+        &length.to_le_bytes(),
+        content.as_slice(),
+    ]
+    .concat();
+    let log = logs.read(5).expect("no damage").expect("a log");
+    logs.resume(5, log.len()).expect("it goes on");
+    logs.append(&frame).expect("it writes");
+    logs.sync().expect("it writes");
+    assert_eq!(
+        describe_log(&logs.read(5).expect("no damage").expect("a log")).len(),
+        describe_log(&log).len() + 1
+    );
+    assert_eq!(restart(&logs), before);
 }
 
 #[test]

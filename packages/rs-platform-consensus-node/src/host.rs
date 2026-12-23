@@ -167,6 +167,22 @@ impl Host {
         }
     }
 
+    /// How many entries of the log are still to be replayed.
+    pub(crate) fn left_to_replay(&self) -> usize {
+        self.replay
+            .as_ref()
+            .map_or(0, |replay| replay.entries.len())
+    }
+
+    /// Leaves the next entry of the log behind.
+    pub(crate) fn pass_over(&mut self) {
+        if let Some(replay) = &mut self.replay {
+            if let Some((_, end)) = replay.entries.pop_front() {
+                replay.used = end;
+            }
+        }
+    }
+
     pub(crate) fn is_replaying(&self) -> bool {
         self.replay.is_some()
     }
@@ -357,11 +373,7 @@ impl Env for Host {
             return Ok(());
         }
         if self.next_input().as_ref() == Some(input) {
-            if let Some(replay) = &mut self.replay {
-                if let Some((_, end)) = replay.entries.pop_front() {
-                    replay.used = end;
-                }
-            }
+            self.pass_over();
             return Ok(());
         }
         self.go_live()?;
