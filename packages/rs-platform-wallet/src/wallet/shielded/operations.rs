@@ -2949,7 +2949,50 @@ async fn broadcast_identity_create(
     .await
 }
 
+/// [`read_created_identity`], for the identity this create made only: one that does not hold
+/// each of the submitted keys was made by another transition.
+///
+/// The id commits to the spent nullifiers, not to the keys. A bundle of two or more notes has
+/// no padding, so another device with the same seed that spends the same notes makes the same
+/// id, for its own identity slot and keys. When its create executes first, this one's wait
+/// returns that identity. Recorded at this create's slot, the slot's keys cannot sign for it,
+/// and the slot whose keys it holds looks free.
+///
+/// The create reads as unconfirmed: its notes and record stay for the scan, which settles
+/// them, and an identity discovery finds the identity at its own slot.
 async fn await_identity_create(
+    sdk: &Arc<dash_sdk::Sdk>,
+    endpoint: Option<&dash_sdk::sdk::Address>,
+    st: &StateTransition,
+    identity_id: Identifier,
+    submitted_public_keys: BTreeMap<u32, IdentityPublicKey>,
+) -> Result<(Identifier, Identity), SpendFailure> {
+    let submitted = submitted_public_keys.clone();
+    let (id, identity) =
+        read_created_identity(sdk, endpoint, st, identity_id, submitted_public_keys).await?;
+    let own = submitted.iter().all(|(key_id, key)| {
+        (identity.public_keys().get(key_id))
+            .is_some_and(|held| held.key_type() == key.key_type() && held.data() == key.data())
+    });
+    if own {
+        return Ok((id, identity));
+    }
+    warn!(
+        derived_id = %identity_id,
+        "IdentityCreateFromShieldedPool: the identity on chain holds other keys than the ones \
+         submitted; another transition spending the same notes created it"
+    );
+    Err(SpendFailure::from(
+        PlatformWalletError::ShieldedBroadcastUnconfirmed {
+            identity_id,
+            reason: "the identity holds other keys than the ones submitted: another transition \
+                     spending the same notes created it"
+                .to_string(),
+        },
+    ))
+}
+
+async fn read_created_identity(
     sdk: &Arc<dash_sdk::Sdk>,
     endpoint: Option<&dash_sdk::sdk::Address>,
     st: &StateTransition,
