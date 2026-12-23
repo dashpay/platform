@@ -224,6 +224,10 @@ func main() {
 		judge()
 		return
 	}
+	if len(os.Args) == 2 && os.Args[1] == "decode" {
+		decode()
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "steps" {
 		must(consensus.RunSteps(os.Stdin, os.Stdout))
 		return

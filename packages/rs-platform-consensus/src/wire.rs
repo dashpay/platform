@@ -3,22 +3,24 @@
 //! The two decoders agree on every message an honest node sends. They differ on odd encodings
 //! that nobody has a reason to send: `prost` refuses a varint with bits beyond the 64th, or a
 //! field number beyond the 32nd, where Go drops the bits; and it merges a repeated time or a
-//! repeated member of a `oneof`, where Go takes the last one; and it wants text to be UTF-8. One
-//! such field in a block would be enough to part this engine from the network, so odd bytes are
+//! repeated member of a `oneof`, where Go takes the last one, also when they are in two copies of
+//! the message around them; and it wants text to be UTF-8. One such field in a block would be enough to part this engine from the network, so odd bytes are
 //! first rewritten to what Go reads.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use prost::encoding::{encode_varint, encoded_len_varint};
 use prost::{Message, Name};
 use prost_types::field_descriptor_proto::{Label, Type};
-use prost_types::{DescriptorProto, FileDescriptorSet, Timestamp};
+use prost_types::{DescriptorProto, Duration, FileDescriptorSet, Timestamp};
 
 use crate::block::check_timestamp;
-use crate::ConsensusError;
+use crate::{ConsensusError, SECOND};
 
 const TIMESTAMP: &str = "google.protobuf.Timestamp";
+const DURATION: &str = "google.protobuf.Duration";
 
 /// Decodes a message, accepting and reading exactly what Tenderdash does.
 pub fn decode<M: Message + Name + Default>(bytes: &[u8]) -> Result<M, ConsensusError> {
@@ -192,8 +194,8 @@ impl<'a> Reader<'a> {
 /// is damaged.
 fn is_ordinary(bytes: &[u8], schema: &Schema, unknown: i32) -> Option<bool> {
     let mut reader = Reader { bytes, at: 0 };
-    // The `oneof`s and the times there were, by their numbers.
-    let (mut oneofs, mut times) = (0_u64, 0_u64);
+    // The `oneof`s and the messages there were that belong there once, by their numbers.
+    let (mut oneofs, mut messages) = (0_u64, 0_u64);
     let is_second = |seen: &mut u64, number: i32| {
         let Some(bit) = u32::try_from(number)
             .ok()
@@ -232,14 +234,12 @@ fn is_ordinary(bytes: &[u8], schema: &Schema, unknown: i32) -> Option<bool> {
                 let content = reader.take(length).ok()?;
                 let is_ordinary = match &field.kind {
                     Kind::Text => std::str::from_utf8(content).is_ok(),
-                    Kind::Message(name) if name == TIMESTAMP => {
-                        let is_repeated = !field.is_repeated && is_second(&mut times, number);
-                        let time = Timestamp::decode(content).ok()?;
+                    Kind::Message(name) => {
+                        let is_repeated = !field.is_repeated && is_second(&mut messages, number);
                         !is_repeated
-                            && check_timestamp(&time).is_ok()
+                            && (!is_time(name) || is_in_range(name, content))
                             && is_ordinary(content, SCHEMAS.get(name)?, 0)?
                     }
-                    Kind::Message(name) => is_ordinary(content, SCHEMAS.get(name)?, 0)?,
                     _ => true,
                 };
                 if !is_ordinary {
@@ -255,9 +255,13 @@ fn is_ordinary(bytes: &[u8], schema: &Schema, unknown: i32) -> Option<bool> {
 /// A message in the form `prost` reads as Go reads the original.
 fn rewrite(bytes: &[u8], schema: &Schema, unknown: i32) -> Result<Vec<u8>, &'static str> {
     let mut reader = Reader { bytes, at: 0 };
-    let mut fields: Vec<Vec<u8>> = Vec::new();
-    // Where the last field of each kind is that a later one takes the place of.
-    let mut replaced: HashMap<Replaces, usize> = HashMap::new();
+    let mut written = Vec::with_capacity(bytes.len());
+    // Where the last field of each kind is that a later one takes the place of, and those that
+    // gave way to later ones.
+    let mut replaced: HashMap<Replaces, Range<usize>> = HashMap::new();
+    let mut gone: Vec<Range<usize>> = Vec::new();
+    // The contents of messages that belong there once.
+    let mut messages: BTreeMap<i32, Vec<&[u8]>> = BTreeMap::new();
     while !reader.is_done() {
         let tag = reader.varint()?;
         let (number, wire_type) = ((tag >> 3) as i32, tag & 7);
@@ -271,21 +275,95 @@ fn rewrite(bytes: &[u8], schema: &Schema, unknown: i32) -> Result<Vec<u8>, &'sta
             reader.skip(wire_type)?;
             continue;
         };
-        let written = rewrite_field(&mut reader, number, wire_type, field)?;
         let replaces = match (&field.kind, field.oneof) {
             (_, Some(oneof)) => Some(Replaces::Oneof(oneof)),
-            (Kind::Message(name), _) if name == TIMESTAMP && !field.is_repeated => {
-                Some(Replaces::Field(number))
+            (Kind::Message(_), _) if field.is_repeated => None,
+            (Kind::Message(name), _) if is_time(name) => Some(Replaces::Field(number)),
+            (Kind::Message(_), _) if wire_type == 2 => {
+                let length = reader.length()?;
+                let contents = messages.entry(number).or_default();
+                contents.push(reader.take(length)?);
+                continue;
             }
             _ => None,
         };
-        let earlier = replaces.and_then(|replaces| replaced.insert(replaces, fields.len()));
-        if let Some(earlier) = earlier.and_then(|earlier| fields.get_mut(earlier)) {
-            earlier.clear();
-        }
-        fields.push(written);
+        let start = written.len();
+        rewrite_field(&mut reader, number, wire_type, field, &mut written)?;
+        let earlier = replaces.and_then(|replaces| replaced.insert(replaces, start..written.len()));
+        gone.extend(earlier);
     }
-    Ok(fields.concat())
+    if !gone.is_empty() {
+        gone.sort_unstable_by_key(|range| range.start);
+        let mut kept = Vec::with_capacity(written.len());
+        let mut at = 0;
+        for range in gone {
+            kept.extend_from_slice(&written[at..range.start]);
+            at = range.end;
+        }
+        kept.extend_from_slice(&written[at..]);
+        written = kept;
+    }
+    for (number, contents) in messages {
+        let Some(Kind::Message(name)) = schema.get(&number).map(|field| &field.kind) else {
+            continue;
+        };
+        // Go reads a second one into what it read from the first.
+        match contents[..] {
+            [content] => rewrite_message(number, name, content, &mut written)?,
+            _ => {
+                contents
+                    .iter()
+                    .try_for_each(|content| check_ends(content))?;
+                rewrite_message(number, name, &contents.concat(), &mut written)?;
+            }
+        }
+    }
+    Ok(written)
+}
+
+/// Whether Go keeps a type of its own for a message, which it does not merge.
+fn is_time(name: &str) -> bool {
+    name == TIMESTAMP || name == DURATION
+}
+
+/// Checks that a message ends where its last field does.
+fn check_ends(bytes: &[u8]) -> Result<(), &'static str> {
+    let mut reader = Reader { bytes, at: 0 };
+    while !reader.is_done() {
+        let wire_type = reader.varint()? & 7;
+        reader.skip(wire_type)?;
+    }
+    Ok(())
+}
+
+fn rewrite_message(
+    number: i32,
+    name: &str,
+    content: &[u8],
+    written: &mut Vec<u8>,
+) -> Result<(), &'static str> {
+    let schema = SCHEMAS.get(name).ok_or("an unknown message")?;
+    let content = rewrite(content, schema, 0)?;
+    if is_time(name) && !is_in_range(name, &content) {
+        return Err("a time is out of range");
+    }
+    encode_varint((number as u64) << 3 | 2, written);
+    encode_varint(content.len() as u64, written);
+    written.extend(content);
+    Ok(())
+}
+
+/// Whether Go takes a time or a duration.
+fn is_in_range(name: &str, content: &[u8]) -> bool {
+    if name == TIMESTAMP {
+        return Timestamp::decode(content).is_ok_and(|time| check_timestamp(&time).is_ok());
+    }
+    Duration::decode(content).is_ok_and(|Duration { seconds, nanos }| {
+        let total = i128::from(seconds) * i128::from(SECOND) + i128::from(nanos);
+        nanos.abs() < 1_000_000_000
+            && (seconds == 0 || nanos == 0 || (seconds < 0) == (nanos < 0))
+            && i64::try_from(total).is_ok()
+    })
 }
 
 /// What a later field takes the place of.
@@ -300,9 +378,9 @@ fn rewrite_field(
     number: i32,
     wire_type: u64,
     field: &Field,
-) -> Result<Vec<u8>, &'static str> {
+    written: &mut Vec<u8>,
+) -> Result<(), &'static str> {
     const WRONG_TYPE: &str = "a wrong wire type";
-    let mut written = Vec::new();
     let tag = |wire_type: u64| (number as u64) << 3 | wire_type;
     match &field.kind {
         Kind::Varint { bits, signed } => {
@@ -312,8 +390,8 @@ fn rewrite_field(
                     (32, false) => value as u32 as u64,
                     _ => value,
                 };
-                encode_varint(tag(0), &mut written);
-                encode_varint(value, &mut written);
+                encode_varint(tag(0), written);
+                encode_varint(value, written);
             };
             match wire_type {
                 0 => write(reader.varint()?),
@@ -336,7 +414,7 @@ fn rewrite_field(
             if wire_type != fixed {
                 return Err(WRONG_TYPE);
             }
-            encode_varint(tag(fixed), &mut written);
+            encode_varint(tag(fixed), written);
             written.extend(reader.take(*size)?);
         }
         Kind::Bytes | Kind::Text | Kind::Message(_) => {
@@ -345,33 +423,21 @@ fn rewrite_field(
             }
             let length = reader.length()?;
             let content = reader.take(length)?;
-            encode_varint(tag(2), &mut written);
-            match &field.kind {
-                Kind::Message(name) => {
-                    let schema = SCHEMAS.get(name).ok_or("an unknown message")?;
-                    let content = rewrite(content, schema, 0)?;
-                    if name == TIMESTAMP {
-                        let time = Timestamp::decode(content.as_slice());
-                        if !time.is_ok_and(|time| check_timestamp(&time).is_ok()) {
-                            return Err("a time is out of range");
-                        }
-                    }
-                    encode_varint(content.len() as u64, &mut written);
-                    written.extend(content);
-                }
+            let text;
+            let content = match &field.kind {
+                Kind::Message(name) => return rewrite_message(number, name, content, written),
                 Kind::Text => {
-                    let text = String::from_utf8_lossy(content);
-                    encode_varint(text.len() as u64, &mut written);
-                    written.extend(text.as_bytes());
+                    text = String::from_utf8_lossy(content);
+                    text.as_bytes()
                 }
-                _ => {
-                    encode_varint(content.len() as u64, &mut written);
-                    written.extend(content);
-                }
-            }
+                _ => content,
+            };
+            encode_varint(tag(2), written);
+            encode_varint(content.len() as u64, written);
+            written.extend(content);
         }
     }
-    Ok(written)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -397,13 +463,52 @@ mod tests {
 
     #[test]
     fn should_read_many_repeated_fields_in_little_time() {
-        // Without the field at the end, nothing would have to be rewritten.
+        let start = std::time::Instant::now();
+        // An unknown field at the end, so that they have to be rewritten.
         let mut message = [0x08, 2].repeat(500_000);
         message.extend([0x08, 1, 0x7a, 0]);
-        let start = std::time::Instant::now();
-        let vote: Result<pb::Vote, _> = decode(&message);
-        assert!(start.elapsed() < std::time::Duration::from_secs(10));
-        assert_eq!(vote.map(|vote| vote.r#type), Ok(1));
+        let vote: pb::Vote = decode(&message).unwrap();
+        assert_eq!(vote.r#type, 1);
+        // Members of a `oneof`, times, and copies of one message.
+        let mut message = [0x0a, 0].repeat(500_000);
+        message.extend([0x12, 0]);
+        let read: pbc::Message = decode(&message).unwrap();
+        assert!(matches!(
+            read.sum,
+            Some(pbc::message::Sum::NewValidBlock(_))
+        ));
+        let message = [0x22, 2, 0x08, 5].repeat(300_000);
+        let header: pb::Header = decode(&message).unwrap();
+        assert_eq!(header.time.unwrap().seconds, 5);
+        let message = [0x0a, 2, 0x18, 7].repeat(300_000);
+        let block: pb::Block = decode(&message).unwrap();
+        assert_eq!(block.header.unwrap().height, 7);
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+    }
+
+    #[test]
+    fn should_read_a_second_copy_of_a_message_into_the_first() {
+        let header = |time, height| pb::Header {
+            time,
+            height,
+            ..Default::default()
+        };
+        let time = |seconds, nanos| Some(Timestamp { seconds, nanos });
+        let first = pb::Block {
+            header: Some(header(time(9, 123_000_000), 4)),
+            ..Default::default()
+        };
+        let second = pb::Block {
+            header: Some(header(time(9, 0), 0)),
+            ..Default::default()
+        };
+        let both = [first.encode_to_vec(), second.encode_to_vec()].concat();
+        let block: pb::Block = decode(&both).unwrap();
+        assert_eq!(block.header, Some(header(time(9, 0), 4)));
+
+        // One that is cut short does not go on in the next.
+        let cut = [0x0a, 2, 0x22, 2, 0x0a, 2, 0x08, 5];
+        assert!(decode::<pb::Block>(&cut).is_err());
     }
 
     #[test]

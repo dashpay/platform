@@ -10,6 +10,9 @@ and consensus parameter hashes, the hashes the quorum signed, and the proposer o
 **Rejection:** the fraction of damaged blocks, commits and application answers Tenderdash refuses that the engine also
 refuses, with no false rejections.
 
+**Decoding:** the fraction of oddly encoded messages, such as with fields twice, in parts or with needless bytes, that the
+engine reads as Tenderdash's own code does, or refuses as it does. One block that the two read differently would part them.
+
 **Steps:** the fraction of made-up runs in which the engine's state machine and Tenderdash's do the same after every
 input: the requests to the application, the signer and the stores, the messages and timeouts, the events for
 subscribers, and the state with all its votes. The runs mix what an honest network sends with forged and damaged
@@ -60,6 +63,7 @@ Then score:
 cargo run --release -p platform-consensus-sim --bin score -- /tmp/corpus/testnet --tip "$TIP_HEIGHT"
 cargo run --release -p platform-consensus-sim --bin reject -- /tmp/corpus/testnet --oracle /tmp/rce-oracle
 cargo run --release -p platform-consensus-sim --bin steps -- --oracle /tmp/rce-oracle --runs 1000
+cargo run --release -p platform-consensus-sim --bin decode -- /tmp/corpus/testnet | /tmp/rce-oracle decode
 cargo run --release -p platform-consensus-sim --bin simulate -- --runs 1000
 cargo run --release -p platform-consensus-sim --bin mixed -- --tenderdash "$(which tenderdash)" --directory /tmp/mixed
 ```
