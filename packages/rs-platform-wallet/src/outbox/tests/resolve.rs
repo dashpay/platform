@@ -802,6 +802,8 @@ struct AttemptReads {
     /// The height and the result code of the block result of each attempt
     /// a block holds.
     in_block: Vec<([u8; 32], u64, u32)>,
+    /// The attempts whose lookup gives no answer.
+    unanswered: Vec<[u8; 32]>,
     /// The hashes asked about, in order.
     asked: Mutex<Vec<[u8; 32]>>,
 }
@@ -810,6 +812,12 @@ impl AttemptReads {
     /// Reads under which a block at `height` holds `attempt` with `code`.
     fn holding(mut self, attempt: &Attempt, height: u64, code: u32) -> Self {
         self.in_block.push((attempt.hash, height, code));
+        self
+    }
+
+    /// Reads under which the lookup of `attempt` gives no answer.
+    fn not_answering(mut self, attempt: &Attempt) -> Self {
+        self.unanswered.push(attempt.hash);
         self
     }
 
@@ -825,6 +833,9 @@ impl OutcomeSource for AttemptReads {
     ) -> Result<Option<VerifiedTransactionReceipt>, dash_sdk::Error> {
         let hash = raw.id();
         self.asked.lock().expect("asked").push(hash);
+        if self.unanswered.contains(&hash) {
+            return unreachable_read();
+        }
         Ok(self
             .in_block
             .iter()
@@ -1071,4 +1082,44 @@ async fn should_resume_an_operation_with_two_attempts_after_a_restart_and_close_
     restarted
         .ensure_gates_free(fixture.wallet_id, &[out_point_gate(1)])
         .expect("the outpoint is free");
+}
+
+/// A lookup that gave no answer may be of the attempt that executed, so a
+/// paid failure of another attempt does not close the operation on it.
+#[tokio::test]
+async fn should_not_close_as_failed_and_paid_while_the_lookup_of_another_attempt_gave_no_answer() {
+    let fixture = Fixture::new().await;
+    let (id, [earlier, later]) = fixture.dispatched_with_two_attempts(Attribution::Unknown);
+    let reads = AttemptReads::default()
+        .holding(&earlier, 30, 1_005)
+        .not_answering(&later);
+
+    let resolution = fixture
+        .outbox
+        .resolve(&reads, &fixture.wallet, id, None)
+        .await
+        .expect("resolved");
+
+    assert!(
+        matches!(resolution, Resolution::StillPossible),
+        "{resolution:?}"
+    );
+    let record = stored(&*fixture.store, id);
+    assert!(record.state == OperationState::Dispatched && record.is_open());
+    assert!(!fixture.out_point_is_free());
+
+    // Asked again, the lookup answers: the later attempt executed.
+    let reads = AttemptReads::default()
+        .holding(&earlier, 30, 1_005)
+        .holding(&later, 40, 0);
+    let landed = OperationState::Landed {
+        height: 40,
+        by: LandedBy::Hash,
+    };
+    let resolution = fixture
+        .outbox
+        .resolve(&reads, &fixture.wallet, id, None)
+        .await
+        .expect("resolved");
+    assert!(matches!(resolution, Resolution::Closed(outcome) if outcome == landed));
 }

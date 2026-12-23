@@ -894,9 +894,23 @@ impl Outbox {
         // From here the bytes may be on the network. The record is already
         // dispatched, which is what a restart needs; this says the same of
         // the attempt.
-        self.store
-            .note_delivery(id, DispatchState::MaybeSent)
-            .map_err(FurtherAttemptError::Store)?;
+        if let Err(refused) = self.store.note_delivery(id, DispatchState::MaybeSent) {
+            // What is noted of a delivery is noted of the latest attempt, so
+            // an earlier send that ended just now may have noted its own
+            // admission on this one; noting less is then refused. The
+            // attempt is marked as sent all the same, and it is dispatched.
+            let marked = matches!(refused, OutboxStoreError::NotAllowed { .. })
+                && self.store.get(id).ok().flatten().is_some_and(|record| {
+                    record.state == OperationState::Dispatched
+                        && record.attempts.last().is_some_and(|latest| {
+                            latest.hash == submission.hash
+                                && latest.dispatch != DispatchState::NotYet
+                        })
+                });
+            if !marked {
+                return Err(FurtherAttemptError::Store(refused));
+            }
+        }
         self.reached(Stage::DispatchClaimed);
         drop(recording);
 

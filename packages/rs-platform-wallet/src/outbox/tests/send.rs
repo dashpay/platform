@@ -744,3 +744,31 @@ async fn should_send_no_further_attempt_for_another_wallet_or_a_removed_one() {
     assert_eq!(stored(&*store, id).attempts.len(), 1);
     assert_eq!(stored(&*store, others).attempts.len(), 1);
 }
+
+/// The first send may still be waiting for its node when the operation is
+/// signed again. Its admission is then noted on the latest attempt, which
+/// is the further one, and the further attempt is sent all the same.
+#[tokio::test]
+async fn should_send_a_further_attempt_an_earlier_sends_admission_was_noted_on() {
+    let (outbox, store) = engine();
+    let Registered {
+        manager: _manager,
+        wallet,
+    } = registered().await;
+    let (sdk, _port) = sdk_refusing_connections();
+    let id = dispatched_asset_lock_operation(&store, wallet.wallet_id());
+    store.after_record_attempt(move |store| {
+        store
+            .note_delivery(id, DispatchState::Admitted)
+            .expect("the first send's admission");
+    });
+
+    let sent = send_further(&outbox, &sdk, &wallet, id, 1)
+        .await
+        .expect("sent");
+
+    assert!(matches!(sent.delivery, SentDelivery::MaybeDelivered(_)));
+    let record = stored(&*store, id);
+    assert_eq!(record.attempts.len(), 2);
+    assert_eq!(record.attempts[1].dispatch, DispatchState::Admitted);
+}
