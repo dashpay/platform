@@ -180,6 +180,7 @@ fun AppNavHost(
         composable<WalletTransactionDetail> { entry ->
             val route = entry.toRoute<WalletTransactionDetail>()
             TransactionDetailScreen(
+                route.walletIdHex,
                 route.txidHex,
                 navController,
                 assetLockAmountDuffs = route.assetLockAmountDuffs

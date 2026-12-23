@@ -10,9 +10,12 @@ use std::sync::Mutex;
 use dash_sdk::{
     dapi_client::{mock::MockResult, transport::TransportRequest, DumpData, ExecutionResponse},
     dapi_grpc::platform::v0::{
+        wait_for_state_transition_result_request::Version as WaitRequestVersion,
         wait_for_state_transition_result_response::{
             wait_for_state_transition_result_response_v0::Result as WaitResult,
+            wait_for_state_transition_result_response_v1::Result as WaitResultV1,
             Version as WaitVersion, WaitForStateTransitionResultResponseV0,
+            WaitForStateTransitionResultResponseV1,
         },
         BroadcastStateTransitionRequest, BroadcastStateTransitionResponse, Proof, ResponseMetadata,
         WaitForStateTransitionResultRequest, WaitForStateTransitionResultResponse,
@@ -20,6 +23,7 @@ use dash_sdk::{
     platform::transition::{
         asset_lock_submission::as_state_transition_max_size_exceeded,
         batch::VerifiedTransactionReceipt,
+        broadcast::default_wait_request,
         broadcast_request::BroadcastRequestForStateTransition,
         outcome::{CannotExecuteReason, TransitionOutcome},
         put_settings::PutSettings,
@@ -40,6 +44,7 @@ use dpp::{
         split_form::{sign::AddressInput, RawStateTransition},
         StateTransition,
     },
+    version::feature_initial_protocol_versions::POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION,
     ProtocolError,
 };
 use key_wallet::account::account_collection::PlatformPaymentAccountKey;
@@ -237,9 +242,27 @@ impl Fixture {
             }
         };
         let broadcast = transition.broadcast_request_for_state_transition().unwrap();
-        let wait = transition
-            .wait_for_state_transition_result_request()
-            .unwrap();
+        // The wait the SDK sends at this version, answered in the same wire version
+        let wait = default_wait_request(transition.id(), version);
+        let metadata = Some(ResponseMetadata {
+            protocol_version: version.protocol_version,
+            ..Default::default()
+        });
+        let answer = match &wait.version {
+            Some(WaitRequestVersion::V1(_)) => {
+                WaitVersion::V1(WaitForStateTransitionResultResponseV1 {
+                    result: Some(WaitResultV1::Proof(Proof::default())),
+                    metadata,
+                    ..Default::default()
+                })
+            }
+            _ => WaitVersion::V0(WaitForStateTransitionResultResponseV0 {
+                result: Some(WaitResult::Proof(Proof::default())),
+                metadata,
+                state_before_block: None,
+                transaction_receipt: None,
+            }),
+        };
         let directory = tempfile::tempdir().unwrap();
         save(
             &directory,
@@ -250,15 +273,7 @@ impl Fixture {
             &directory,
             &wait,
             &Ok(response(WaitForStateTransitionResultResponse {
-                version: Some(WaitVersion::V0(WaitForStateTransitionResultResponseV0 {
-                    result: Some(WaitResult::Proof(Proof::default())),
-                    metadata: Some(ResponseMetadata {
-                        protocol_version: version.protocol_version,
-                        ..Default::default()
-                    }),
-                    state_before_block: None,
-                    transaction_receipt: None,
-                })),
+                version: Some(answer),
             })),
         );
         sdk.mock().load_expectations_sync(directory.path()).unwrap();
@@ -404,9 +419,7 @@ impl Fixture {
         .await
         .unwrap();
         let broadcast = transition.broadcast_request_for_state_transition().unwrap();
-        let wait = transition
-            .wait_for_state_transition_result_request()
-            .unwrap();
+        let wait = default_wait_request(transition.transaction_id().unwrap(), self.sdk.version());
         let broadcasts = self.sdk.mock().request_count(&broadcast).await;
         let waits = self.sdk.mock().request_count(&wait).await;
         (broadcasts, waits)
@@ -1163,9 +1176,8 @@ async fn should_refuse_an_oversized_top_up_as_not_sent_on_every_route() {
         .await
         .unwrap();
         let broadcast = transition.broadcast_request_for_state_transition().unwrap();
-        let wait = transition
-            .wait_for_state_transition_result_request()
-            .unwrap();
+        let wait =
+            default_wait_request(transition.transaction_id().unwrap(), fixture.sdk.version());
         let broadcasts = fixture.sdk.mock().request_count(&broadcast).await;
         let waits = fixture.sdk.mock().request_count(&wait).await;
         assert_eq!((broadcasts, waits), (0, 0), "managed {managed}");
@@ -1848,6 +1860,13 @@ async fn should_refuse_a_spend_from_an_address_a_pending_top_up_holds() {
     let operation = dispatched_top_up(&wallet, Identifier::from([9; 32]), held);
     let signer = AddressSigner::default();
     let other = PlatformAddress::P2pkh([8; 20]);
+    // The destination must still be creditable for the transfer to reach the pending input check.
+    wallet
+        .sdk()
+        .mock_verified_protocol_version(
+            POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION - 1,
+        )
+        .expect("a mock SDK accepts the network version");
 
     let transfer = wallet
         .platform()

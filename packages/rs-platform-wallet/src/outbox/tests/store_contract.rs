@@ -12,7 +12,9 @@ use crate::outbox::record::{LandedBy, OperationState};
 use crate::outbox::row::{HostOutboxStore, MemoryRows, OperationRowStore};
 use crate::outbox::store::{InMemoryOutboxStore, InsertOutcome, OutboxStore};
 use crate::outbox::store::{OutboxStoreError, CLOSED_RETENTION};
-use crate::outbox::store_contract::{attempt, dispatched, gate, operation, probe, stored, WALLET};
+use crate::outbox::store_contract::{
+    attempt, dispatched, gate, operation, probe, stored, OTHER_WALLET, WALLET,
+};
 use crate::outbox::view::{PendingOperationInfo, PendingOperationStatus};
 
 mod in_memory {
@@ -148,12 +150,173 @@ fn should_answer_unreadable_for_a_row_whose_attempt_does_not_hash_to_its_bytes()
     ));
 }
 
-/// An open row whose body cannot be framed says neither its id nor what it
-/// holds. The wallet's listings fail instead of showing its resources as
-/// free; a closed one holds nothing and is left out; removing the wallet
-/// removes the row.
+/// A row a later build wrote in a layout this build has no decoder for
+/// holds its own intent key and gates and no more: the wallet's other
+/// operations are recorded, and the row is listed as one the user can give
+/// up on.
 #[test]
-fn should_fail_the_listings_of_a_wallet_with_an_open_row_it_cannot_frame() {
+fn should_keep_recording_beside_an_open_row_of_a_version_it_does_not_read() {
+    let rows = Arc::new(MemoryRows::default());
+    let store = HostOutboxStore::new(Arc::clone(&rows) as Arc<dyn OperationRowStore>);
+    let id = dispatched(&store, WALLET, probe(Attribution::Unknown));
+
+    rows.set_unknown_version(id.0);
+
+    assert!(matches!(store.get(id), Err(OutboxStoreError::Unreadable(unread)) if unread == id));
+    assert!(store.open_operations(WALLET).expect("listed").is_empty());
+    let summaries = store.summaries(WALLET).expect("listed");
+    assert_eq!(summaries.len(), 1);
+    assert_eq!((summaries[0].id, summaries[0].wallet_id), (id, WALLET));
+    assert!(summaries[0].open && !summaries[0].readable);
+    let shown = PendingOperationInfo::of(&summaries[0], &ResumePolicy::DEFAULT);
+    assert_eq!(shown.status, PendingOperationStatus::Unreadable);
+    assert!(shown.is_open && shown.can_abandon && !shown.is_stalled);
+
+    // Its own intent key and its own gate are still held, by the host's
+    // plain fields.
+    assert!(matches!(
+        store.insert(operation(WALLET, "intent", &[gate(2)])),
+        Ok(InsertOutcome::IntentHeld { by }) if by == id
+    ));
+    assert!(matches!(
+        store.insert(operation(WALLET, "other", &[gate(1)])),
+        Ok(InsertOutcome::GateHeld { by, .. }) if by == id
+    ));
+    // Anything else of the wallet is recorded, and listed after it.
+    let InsertOutcome::Inserted(other) = store
+        .insert(operation(WALLET, "other", &[gate(2)]))
+        .expect("insert")
+    else {
+        panic!("an operation that collides with nothing was refused");
+    };
+    let listed: Vec<_> = store
+        .summaries(WALLET)
+        .expect("listed")
+        .iter()
+        .map(|summary| summary.id)
+        .collect();
+    assert_eq!(listed, vec![id, other]);
+}
+
+/// The gates of a row whose body does not decode are known to the host
+/// alone, so a question about a gate no readable operation holds is
+/// refused, naming that row, rather than answered as free.
+#[test]
+fn should_refuse_a_gate_question_beside_an_open_row_it_cannot_decode() {
+    let rows = Arc::new(MemoryRows::default());
+    let store = HostOutboxStore::new(Arc::clone(&rows) as Arc<dyn OperationRowStore>);
+    let id = dispatched(&store, WALLET, probe(Attribution::Unknown));
+    let InsertOutcome::Inserted(readable) = store
+        .insert(operation(WALLET, "other", &[gate(5)]))
+        .expect("insert")
+    else {
+        panic!("an operation that collides with nothing was refused");
+    };
+
+    rows.set_unknown_version(id.0);
+
+    // A gate a readable operation holds is answered with its real holder.
+    assert_eq!(
+        store.gate_holder(WALLET, &[gate(5)]).expect("holder"),
+        Some((gate(5), readable))
+    );
+    assert!(matches!(
+        store.gate_holder(WALLET, &[gate(9), gate(1)]),
+        Err(OutboxStoreError::Unreadable(unread)) if unread == id
+    ));
+    assert_eq!(store.gate_holder(WALLET, &[]).expect("holder"), None);
+    assert_eq!(
+        store.gate_holder(OTHER_WALLET, &[gate(1)]).expect("holder"),
+        None
+    );
+}
+
+/// Giving up on a row whose body does not decode removes it: there is no
+/// layout to write it back closed in. What it held is free afterwards.
+#[test]
+fn should_remove_an_open_row_it_cannot_decode_when_it_is_abandoned() {
+    let rows = Arc::new(MemoryRows::default());
+    let store = HostOutboxStore::new(Arc::clone(&rows) as Arc<dyn OperationRowStore>);
+    let id = dispatched(&store, WALLET, probe(Attribution::Unknown));
+    let closed = dispatched(&store, OTHER_WALLET, probe(Attribution::Unknown));
+    store.abandon(OTHER_WALLET, closed, now()).expect("closed");
+
+    rows.set_unknown_version(id.0);
+    rows.set_unknown_version(closed.0);
+
+    // Another wallet's, and one that is already closed, are left alone.
+    assert!(matches!(
+        store.abandon(OTHER_WALLET, id, now()),
+        Err(OutboxStoreError::NotFound(_))
+    ));
+    assert!(matches!(
+        store.abandon(OTHER_WALLET, closed, now()),
+        Err(OutboxStoreError::Unreadable(_))
+    ));
+    assert_eq!(rows.snapshot_rows().len(), 2);
+
+    store.abandon(WALLET, id, now()).expect("abandoned");
+
+    assert!(store.summaries(WALLET).expect("listed").is_empty());
+    assert_eq!(store.gate_holder(WALLET, &[gate(1)]).expect("holder"), None);
+    assert!(matches!(
+        store.insert(operation(WALLET, "intent", &[gate(1)])),
+        Ok(InsertOutcome::Inserted(_))
+    ));
+    assert!(matches!(
+        store.abandon(WALLET, id, now()),
+        Err(OutboxStoreError::NotFound(_))
+    ));
+}
+
+/// A damaged body can name another row, or another wallet, in its header.
+/// The header is believed only when the host's row under that id holds the
+/// same body, so the row it names is never listed or abandoned in its
+/// place: the damaged row is one that cannot be named.
+#[test]
+fn should_not_name_a_row_by_a_header_that_names_another_row_or_wallet() {
+    for names_another_wallet in [false, true] {
+        let rows = Arc::new(MemoryRows::default());
+        let store = HostOutboxStore::new(Arc::clone(&rows) as Arc<dyn OperationRowStore>);
+        let damaged = dispatched(&store, WALLET, probe(Attribution::Unknown));
+        let InsertOutcome::Inserted(other) = store
+            .insert(operation(WALLET, "other", &[gate(5)]))
+            .expect("insert")
+        else {
+            panic!("an operation that collides with nothing was refused");
+        };
+
+        rows.damage_body(damaged.0, |body| {
+            body[0] = 200;
+            if names_another_wallet {
+                body[17..49].copy_from_slice(&OTHER_WALLET);
+            } else {
+                body[1..17].copy_from_slice(&other.0);
+            }
+        });
+
+        assert!(matches!(
+            store.summaries(WALLET),
+            Err(OutboxStoreError::Storage(_))
+        ));
+        assert!(matches!(
+            store.gate_holder(WALLET, &[gate(9)]),
+            Err(OutboxStoreError::Storage(_))
+        ));
+        // Neither the damaged row nor the one its header names is taken.
+        assert!(store.abandon(WALLET, damaged, now()).is_err());
+        assert!(store.abandon(OTHER_WALLET, damaged, now()).is_err());
+        assert_eq!(rows.snapshot_rows().len(), 2);
+        assert_eq!(stored(&store, other).state, OperationState::Recorded);
+    }
+}
+
+/// An open row whose body is too short to say which row it is cannot be
+/// listed or given up on. It still holds only its own intent key and gates
+/// for an insert; the list and a question about a gate fail instead of
+/// leaving it out; removing the wallet removes the row.
+#[test]
+fn should_keep_recording_beside_an_open_row_whose_body_names_no_row() {
     let rows = Arc::new(MemoryRows::default());
     let store = HostOutboxStore::new(Arc::clone(&rows) as Arc<dyn OperationRowStore>);
     let id = dispatched(&store, WALLET, probe(Attribution::Unknown));
@@ -161,23 +324,32 @@ fn should_fail_the_listings_of_a_wallet_with_an_open_row_it_cannot_frame() {
     rows.truncate_body(id.0);
 
     assert!(matches!(
+        store.summaries(WALLET),
+        Err(OutboxStoreError::Storage(_))
+    ));
+    assert!(store.open_operations(WALLET).expect("listed").is_empty());
+    assert!(matches!(
         store.gate_holder(WALLET, &[gate(1)]),
         Err(OutboxStoreError::Storage(_))
     ));
     assert!(matches!(
-        store.summaries(WALLET),
-        Err(OutboxStoreError::Storage(_))
+        store.abandon(WALLET, id, now()),
+        Err(OutboxStoreError::Unreadable(_))
     ));
     assert!(matches!(
-        store.open_operations(WALLET),
-        Err(OutboxStoreError::Storage(_))
+        store.insert(operation(WALLET, "intent", &[gate(2)])),
+        Ok(InsertOutcome::IntentHeld { by }) if by == id
     ));
-    assert_eq!(store.purge_wallet(WALLET).expect("purged"), 1);
+    assert!(matches!(
+        store.insert(operation(WALLET, "other", &[gate(2)])),
+        Ok(InsertOutcome::Inserted(_))
+    ));
+    assert_eq!(store.purge_wallet(WALLET).expect("purged"), 2);
     assert_eq!(store.gate_holder(WALLET, &[gate(1)]).expect("holder"), None);
 }
 
 #[test]
-fn should_leave_out_a_closed_row_it_cannot_frame() {
+fn should_leave_out_a_closed_row_it_cannot_decode() {
     let rows = Arc::new(MemoryRows::default());
     let store = HostOutboxStore::new(Arc::clone(&rows) as Arc<dyn OperationRowStore>);
     let id = dispatched(&store, WALLET, probe(Attribution::Unknown));

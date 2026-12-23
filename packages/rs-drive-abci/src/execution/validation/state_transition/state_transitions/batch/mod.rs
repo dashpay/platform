@@ -27,6 +27,8 @@ pub(in crate::execution::validation::state_transition) use action_validation::do
 // Check tx reserves, for an erase it does not validate the state of, the work its refunds cause
 // for other identities, which the block's state validation bills.
 pub(in crate::execution::validation::state_transition) use action_validation::document::document_erase_transition_action::erase_refund_recipient_reservation;
+// And, for a transfer, the read of whether its recipient is an identity (protocol version 16).
+pub(in crate::execution::validation::state_transition) use action_validation::document::document_transfer_transition_action::transfer_recipient_reservation;
 // And what the block's permission decisions may bill it: the role leaves they read for the
 // actor and the totals their rules' conditions read (protocol version 16).
 pub(in crate::execution::validation::state_transition) use action_validation::document::document_permissions::permission_reservation::permission_reservation;
@@ -215,8 +217,9 @@ pub(in crate::execution) fn transform_batch<C: CoreRPCLike>(
 /// Check tx only: transforms the batch validating it against the state, as a block would,
 /// whatever the validation mode says. The mode names where validation runs, and check tx leaves
 /// the state checks of the transformer to the block; check tx asks for them here for a batch
-/// whose signer relies on a gas sponsor (`relies_on_gas_sponsor_to_pay`), because nobody could
-/// be charged for its failure in a block.
+/// whose signer relies on a gas sponsor (`relies_on_gas_sponsor_to_pay`) or could not pay for a
+/// refusal of it (`validate_state_unless_signer_covers_a_refusal`), because nobody could be
+/// charged for its failure in a block.
 pub(in crate::execution::validation::state_transition) trait BatchTransitionCheckTxStateValidatingTransformer
 {
     /// Gas sponsorship starts with transformer v2, so earlier versions have no such batch and

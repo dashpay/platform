@@ -75,6 +75,7 @@ pub(crate) use register_from_addresses::{
 mod registration;
 pub use crate::wallet::asset_lock::min_top_up_duffs;
 mod state_transition_summary;
+mod temporary_key_bounds;
 mod top_up;
 mod top_up_from_addresses;
 pub(crate) use top_up_from_addresses::{
@@ -98,6 +99,8 @@ pub(crate) use key_selection::{
 mod withdrawal;
 pub(crate) use withdrawal::{
     check_withdrawal_destination, select_owner_withdrawal_key, select_transfer_withdrawal_key,
+    unconfirmed as unconfirmed_withdrawal, withdrawal_failure, withdrawal_intent_key,
+    SentWithdrawal,
 };
 
 mod contact_claim;
@@ -108,8 +111,9 @@ mod contacts;
 mod dashpay_view;
 mod invitation;
 pub use invitation::{
-    invitation_minimum_duffs, parse_invitation_link_for_claim, Invitation, InvitationClaimStatus,
-    MAX_INVITATION_DUFFS, MAX_INVITATION_TTL_SECS, MIN_INVITATION_DUFFS,
+    invitation_amount_check, invitation_minimum_duffs, parse_invitation_link_for_claim, Invitation,
+    InvitationAmountCheck, InvitationClaimStatus, MAX_INVITATION_DUFFS, MAX_INVITATION_TTL_SECS,
+    MIN_INVITATION_DUFFS,
 };
 // Private key exchanges: found in the key exchange contract's buckets, kept, and opened in
 // the signer.
@@ -205,6 +209,7 @@ pub use state_transition_summary::{
     BatchedTransitionSummary, BatchedTransitionTarget, DataContractSummary, StateTransitionSummary,
     StateTransitionSummaryKind,
 };
+pub use temporary_key_bounds::TemporaryClassicalKeyBounds;
 
 pub(crate) fn dashpay_contract(
 ) -> Result<std::sync::Arc<dpp::prelude::DataContract>, crate::error::PlatformWalletError> {

@@ -18,7 +18,6 @@ use tokio_util::sync::CancellationToken;
 use super::{
     balance::{ShieldedBalanceUpdate, ShieldedLocalBalanceState},
     balance_emitter::spawn_balance_emitter,
-    balance_tests::clear_failing_at_the_purge,
     cancelled_scan_tests::{chunked_pool, coordinator_over, note_to, opaque_note, WALLET},
     operations::mark_notes_pending,
     NetworkShieldedCoordinator, OrchardKeySet, ShieldedNote, ShieldedStore, SubwalletId,
@@ -511,70 +510,6 @@ async fn should_emit_unbound_when_a_wallet_is_unregistered() {
     let rebound = emitter.next().await;
     assert_eq!(rebound.revision, 3);
     assert_eq!(rebound.state, ShieldedLocalBalanceState::RestoreIncomplete);
-    emitter.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn should_emit_unbound_after_a_successful_clear() {
-    let coordinator = coordinator(&tree_path());
-    let wallet = [5; 32];
-    register(&coordinator, wallet, &[0]).await;
-    coordinator.mark_hydrated(wallet, true).await;
-    let mut emitter = Emitter::start(&coordinator);
-    assert_eq!(ordinary_credits(&emitter.next().await), 0);
-
-    coordinator.clear().await.unwrap();
-    let update = emitter.next().await;
-    assert_eq!(update.state, ShieldedLocalBalanceState::Unbound);
-    emitter.assert_quiet().await;
-    emitter.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn should_emit_restore_incomplete_after_a_clear_that_fails() {
-    let path = tree_path();
-    let coordinator = coordinator(&path);
-    let wallet = [6; 32];
-    register(&coordinator, wallet, &[0]).await;
-    coordinator.mark_hydrated(wallet, true).await;
-    coordinator
-        .store()
-        .write()
-        .await
-        .save_note(SubwalletId::new(wallet, 0), &note(1, 900))
-        .unwrap();
-    let mut emitter = Emitter::start(&coordinator);
-    assert_eq!(ordinary_credits(&emitter.next().await), 900);
-
-    clear_failing_at_the_purge(&coordinator, &path).await;
-
-    let update = emitter.next().await;
-    assert_eq!(update.revision, 2);
-    assert_eq!(update.state, ShieldedLocalBalanceState::RestoreIncomplete);
-    emitter.assert_quiet().await;
-    emitter.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn should_emit_restore_incomplete_after_a_failed_clear_of_a_scanned_wallet() {
-    let path = tree_path();
-    let coordinator = coordinator(&path);
-    let wallet = [13; 32];
-    let id = SubwalletId::new(wallet, 0);
-    register(&coordinator, wallet, &[0]).await;
-    {
-        let mut store = coordinator.store().write().await;
-        store.save_note(id, &note(1, 900)).unwrap();
-        store.set_last_synced_note_index(id, 1).unwrap();
-    }
-    let mut emitter = Emitter::start(&coordinator);
-    assert_eq!(ordinary_credits(&emitter.next().await), 900);
-
-    clear_failing_at_the_purge(&coordinator, &path).await;
-
-    let update = emitter.next().await;
-    assert_eq!(update.state, ShieldedLocalBalanceState::RestoreIncomplete);
-    emitter.assert_quiet().await;
     emitter.stop().await;
 }
 

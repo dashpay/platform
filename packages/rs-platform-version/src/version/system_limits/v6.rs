@@ -63,6 +63,14 @@ use crate::version::system_limits::SystemLimits;
 ///   `None` before), which bounds what admitting a contract builds: about 30 bytes of a
 ///   contract declare a type of 256 buckets, so the size of a contract alone would let one
 ///   carry over 500,000 stores.
+/// * Private document targets: one `PrivateDocumentCreateFromShieldedPool` of version 1 may
+///   append to up to 4 stores (`max_private_document_targets_per_transition`, `None` before),
+///   each a bucket of a private type of a contract, under one bundle. Entries that belong
+///   together, such as a key exchange and the first document keyed by it, then pay for one
+///   proof and one bundle and land in one block. A node reads a contract and a store for each
+///   target before the transition is paid for, which is why the number is small, and the
+///   entries of all targets together stay within
+///   `max_private_document_entries_per_transition` (16).
 /// * Merged batch proof keys (`max_batch_proof_keys`, zero before): 46 covers 16 nullifiers,
 ///   two signer branches for that bundle, nine more grouped items of three keys each and
 ///   the batch signer's balance. The item cap remains one.
@@ -88,6 +96,7 @@ pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
     max_private_document_entry_size: Some(16_384), // changed: a private document type's entries take at most 16,384 bytes, four times protocol version 15's 4096
     max_private_document_buckets: Some(256), // changed: a private document type holds its entries in up to 256 buckets
     max_private_document_stores_per_contract: Some(1024), // changed: the private types of one contract hold at most 1024 stores together
+    max_private_document_targets_per_transition: Some(4), // changed: one private document create appends to up to 4 stores, of one contract or of several
     max_transitions_in_documents_batch: 1,
     max_paid_rewinds_per_block: Some(4),
     ..SYSTEM_LIMITS_V5

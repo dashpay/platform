@@ -12,10 +12,6 @@ struct CoreContentView: View {
     @EnvironmentObject var appUIState: AppUIState
     @EnvironmentObject var platformBalanceSyncService: PlatformBalanceSyncService
     @EnvironmentObject var shieldedService: ShieldedService
-    /// Threaded into `ShieldedService.clearLocalState(modelContext:)`
-    /// so the Clear button can scope its delete-by-predicate to
-    /// the bound wallet's persisted rows.
-    @Environment(\.modelContext) private var modelContext
     @State private var showProofDetail = false
     @State private var masternodesEnabled: Bool = true
     @State private var platformSyncExpanded: Bool = false
@@ -29,6 +25,8 @@ struct CoreContentView: View {
     /// custom-height alert + its numeric field. The arm outcome is
     /// logged to the console, matching Start/Clear — no UI surface.
     @State private var showRescanDialog = false
+    @State private var isResyncing = false
+    @State private var resyncOutcome: String?
     @State private var showCustomHeightAlert = false
     @State private var customHeightText = ""
 
@@ -120,6 +118,37 @@ struct CoreContentView: View {
 
 var body: some View {
     List {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Reads the chain again for every wallet on this network, for when "
+                        + "balances or history look wrong. Nothing is deleted.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    if let resyncOutcome {
+                        Text(resyncOutcome)
+                            .font(.caption)
+                            .accessibilityIdentifier("sync.resyncState")
+                    }
+                    HStack {
+                        Spacer()
+                        Button {
+                            Task { await resyncWallets() }
+                        } label: {
+                            Text(isResyncing ? "Restarting…" : "Resync Wallets")
+                                .font(.caption)
+                                .fontWeight(.medium)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.mini)
+                        .disabled(isResyncing || walletManager.wallets.isEmpty)
+                        .accessibilityIdentifier("sync.resync")
+                    }
+                }
+                .padding(.vertical, 4)
+            } header: {
+                Text("Resync")
+            }
+
             // Section 1: Core Sync Status (compact)
             Section {
                 VStack(spacing: 8) {
@@ -427,36 +456,7 @@ var body: some View {
                         .buttonStyle(.borderedProminent)
                         .tint(.blue)
                         .controlSize(.mini)
-                        // Also block Sync Now while a Clear is running so
-                        // it can't interleave with the Rust reset +
-                        // SwiftData wipe.
-                        .disabled(
-                            platformBalanceSyncService.isSyncing
-                                || platformBalanceSyncService.isClearing
-                        )
-
-                        Button {
-                            Task {
-                                await platformBalanceSyncService.clearLocalState(
-                                    modelContext: modelContext,
-                                    network: platformState.currentNetwork,
-                                    walletIdsOnNetwork: walletIdsOnNetwork
-                                )
-                            }
-                        } label: {
-                            Text("Clear")
-                                .font(.caption)
-                                .fontWeight(.medium)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.red)
-                        .controlSize(.mini)
-                        // Clear is fire-and-forget; gate it against a
-                        // concurrent sync and against a second Clear.
-                        .disabled(
-                            platformBalanceSyncService.isSyncing
-                                || platformBalanceSyncService.isClearing
-                        )
+                        .disabled(platformBalanceSyncService.isSyncing)
                     }
                 }
                 .padding(.vertical, 4)
@@ -725,62 +725,8 @@ var body: some View {
                         .controlSize(.mini)
                         // Disabled while a sync is in flight, and
                         // pre-first-bind when there are no stashed
-                        // credentials to resume from. Post-Clear
-                        // is *not* disabled — `manualSync` rebinds
-                        // on demand from the credentials kept by
-                        // `clearLocalState`, so the user has a
-                        // path back to a synced state without
-                        // having to navigate away.
+                        // credentials to bind from.
                         .disabled(shieldedService.isSyncing || !shieldedService.canResume)
-
-                        Button {
-                            // Stop the manager-wide shielded sync
-                            // loop, then wipe every wallet's
-                            // persisted shielded rows (notes +
-                            // sync state). The Swift mirror zeros
-                            // out and the service goes unbound,
-                            // but the bind credentials are kept
-                            // so the user can tap Sync Now to
-                            // self-rebind from this screen — no
-                            // navigation detour required. The
-                            // on-disk SQLite tree is intentionally
-                            // NOT deleted (Rust still holds its
-                            // handle open via FileBackedShieldedStore;
-                            // see clearLocalState's doc).
-                            Task {
-                                await shieldedService.clearLocalState(
-                                    modelContext: modelContext
-                                )
-                            }
-                        } label: {
-                            Text("Clear")
-                                .font(.caption)
-                                .fontWeight(.medium)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.red)
-                        .controlSize(.mini)
-                        // Gated on `isSyncing` to avoid starting a
-                        // redundant Clear while a pass is active.
-                        // `clearLocalState` asks Rust to quiesce and
-                        // reset first, then wipes SwiftData only if
-                        // that reset succeeds.
-                        .disabled(shieldedService.isSyncing)
-                        // A refused Clear gets its own alert rather than
-                        // the inline `lastError` line: sync keeps running
-                        // after a refusal and a completed pass clears
-                        // `lastError`, which would hide the instruction.
-                        .alert(
-                            "Clear Not Done",
-                            isPresented: Binding(
-                                get: { shieldedService.clearRefusalNotice != nil },
-                                set: { if !$0 { shieldedService.clearRefusalNotice = nil } }
-                            )
-                        ) {
-                            Button("OK") { shieldedService.clearRefusalNotice = nil }
-                        } message: {
-                            Text(shieldedService.clearRefusalNotice ?? "")
-                        }
                     }
                 }
                 .padding(.vertical, 4)
@@ -883,6 +829,28 @@ var body: some View {
         } catch {
             print("❌ Failed to clear SPV storage: \(error)")
         }
+    }
+
+    /// Restart sync for every wallet of the network. One tap reports one
+    /// outcome; a wallet that failed can be tried again with the rest.
+    private func resyncWallets() async {
+        isResyncing = true
+        defer { isResyncing = false }
+        resyncOutcome = nil
+        let walletIds = Array(walletManager.wallets.keys)
+        var failures: [String] = []
+        for walletId in walletIds {
+            do {
+                try await walletManager.resyncWallet(walletId: walletId)
+            } catch {
+                failures.append(error.localizedDescription)
+            }
+        }
+        resyncOutcome = failures.isEmpty
+            ? "Wallets restarted: \(walletIds.count). Running syncs start "
+                + "over on their next pass; Core sync starts over once it runs."
+            : "Could not restart \(failures.count) of \(walletIds.count) wallets: "
+                + failures.joined(separator: "; ")
     }
 
     // MARK: - Rescan

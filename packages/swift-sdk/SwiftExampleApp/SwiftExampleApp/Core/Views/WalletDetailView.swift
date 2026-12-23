@@ -1153,6 +1153,16 @@ struct BalanceCardView: View {
 
     @Query private var addressBalances: [PersistentPlatformAddress]
     @Query private var syncStates: [PersistentPlatformAddressesSyncState]
+    // Observe writes even when a short sync passes between polls of isSyncing.
+    // Rust still supplies both the proven sum and its completeness.
+    @Query private var postQuantumAddresses: [PersistentPlatformP2pqkhAddress]
+    private struct BalanceRead: Equatable {
+        let walletId: Data
+        let updates: [Date]
+        let isSyncing: Bool
+    }
+    @State private var lastRead: BalanceRead?
+    @State private var lastBalance: ManagedPlatformAddressWallet.P2pqkhBalance?
     @Query private var shieldedNotes: [PersistentShieldedNote]
 
     init(
@@ -1177,8 +1187,13 @@ struct BalanceCardView: View {
         _addressBalances = Query(
             filter: #Predicate<PersistentPlatformAddress> { $0.walletId == walletId }
         )
+        _postQuantumAddresses = Query(
+            filter: #Predicate<PersistentPlatformP2pqkhAddress> {
+                $0.walletId == walletId && $0.networkRaw == walletNetworkRaw
+            }
+        )
         _syncStates = Query(
-            filter: #Predicate<PersistentPlatformAddressesSyncState> { $0.networkRaw == walletNetworkRaw }
+            filter: #Predicate<PersistentPlatformAddressesSyncState> { $0.walletId == walletId }
         )
         _shieldedNotes = Query(
             filter: PersistentShieldedNote.unspentPredicate(walletId: walletId)
@@ -1216,9 +1231,7 @@ struct BalanceCardView: View {
     /// `BackingData.swift:866: This model instance was invalidated…`.
     var platformBalance: UInt64 {
         let blastBalance = addressBalances.reduce(0) { $0 + $1.balance }
-        let hasSynced = syncStates.first.map { $0.syncHeight > 0 || $0.syncTimestamp > 0 }
-            ?? false
-        if blastBalance > 0 || hasSynced {
+        if blastBalance > 0 || !syncStates.isEmpty {
             return blastBalance
         }
         // Fall back to summing credits across the wallet's
@@ -1295,6 +1308,15 @@ struct BalanceCardView: View {
 
     var body: some View {
         let core = coreBalance
+        let read = BalanceRead(
+            walletId: wallet.walletId,
+            updates: postQuantumAddresses.map(\.lastUpdated),
+            isSyncing: platformBalanceSyncService.isSyncing
+        )
+        let balance = lastRead == read ? lastBalance : nil
+        let postQuantum = WalletBalanceCardState.PostQuantum(
+            proven: balance?.proven, unprovenAddresses: balance?.unprovenAddresses
+        )
         // A wallet holding any unspent shielded note row is not empty even
         // when its shielded balance is 0 (for example all its notes sit in
         // identity accounts), and a wallet whose shielded balance is not
@@ -1306,7 +1328,7 @@ struct BalanceCardView: View {
             immatureCore: core.immature,
             platform: platformBalance,
             shielded: shieldedBalance
-        ) && shieldedNotes.isEmpty
+        ) && shieldedNotes.isEmpty && postQuantum.isKnownZero
 
         VStack(spacing: 12) {
             if allZero {
@@ -1324,17 +1346,13 @@ struct BalanceCardView: View {
                     .accessibilityIdentifier("balanceCard.platform.history")
                 }
                 // A new wallet receives its first credits at one of these
-                // (ADDR-13). The card's balances leave them out, so it stays
-                // here with credits only at such an address, and says so.
+                // (ADDR-13). Keep the receive action on the empty card.
                 if let postQuantum = onPostQuantumAddresses {
                     Button(action: postQuantum) {
                         Label("Post-Quantum Addresses", systemImage: "lock.shield")
                             .font(.subheadline)
                     }
                     .accessibilityIdentifier("balanceCard.platform.postQuantum")
-                    Text("Credits at post-quantum addresses are not counted here.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
                 }
             } else {
                 // Core Balance row
@@ -1379,6 +1397,24 @@ struct BalanceCardView: View {
                         )
                 )
 
+                // Credits at the wallet's post-quantum addresses, shown
+                // apart: the send screens do not spend from them, so they
+                // are not part of the Platform Balance above.
+                if !postQuantum.isKnownZero {
+                    WalletBalanceRow(
+                        label: "Post-Quantum Addresses",
+                        amount: postQuantum.amount,
+                        color: .teal,
+                        unit: .credits
+                    )
+                    .accessibilityIdentifier("balanceCard.postQuantumBalance")
+                    Text(postQuantum.isComplete
+                         ? "These credits are separate from the spendable Platform Balance."
+                         : "Some balances are unknown. Only proven credits are shown, separately from the spendable Platform Balance.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+
                 // Shielded Balance row — mirrors the Platform
                 // Balance row's trailing `+` affordance. When
                 // `onFundShielded` is wired the user can open the
@@ -1405,6 +1441,12 @@ struct BalanceCardView: View {
         .padding()
         .background(Color(UIColor.secondarySystemBackground))
         .cornerRadius(12)
+        .task(id: read) {
+            guard !Task.isCancelled else { return }
+            lastBalance = try? walletManager.wallet(for: read.walletId)?
+                .platformAddressWallet().p2pqkhBalance()
+            lastRead = read
+        }
     }
 }
 
@@ -1418,6 +1460,17 @@ struct WalletCoreBalance {
 /// the empty-state decision here prevents a future UI refactor from silently
 /// dropping non-spendable-but-owned Core value such as immature coinbase funds.
 enum WalletBalanceCardState {
+    struct PostQuantum {
+        let proven: UInt64?
+        let unprovenAddresses: UInt64?
+
+        var isComplete: Bool { proven != nil && unprovenAddresses == 0 }
+        var isKnownZero: Bool { isComplete && proven == 0 }
+
+        /// A partial positive sum is useful, but a partial zero is unknown.
+        var amount: UInt64? { proven == 0 && !isComplete ? nil : proven }
+    }
+
     static func isEmpty(
         confirmedCore: UInt64,
         unconfirmedCore: UInt64,

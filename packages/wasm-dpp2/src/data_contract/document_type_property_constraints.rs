@@ -599,10 +599,11 @@ pub(crate) fn property_constraints_for_document_type(
 /// are unknown until the block, so a rule reading one is not judged, and so is
 /// a rule reading a `countOf` or `sumOf` total, or a value of a referenced
 /// document, which no client reads from state here, or a stored version or
-/// revision it is not given. `$actorId` is the identity the transition
-/// builders sign the write as, told `signer`
-/// (`StateTransitionCreationOptions::write_signer_id`): the owner of
-/// `document` on a create, and `signer` or that owner on any other write, where
+/// revision it is not given. `$actorId` is the identity that signs the write:
+/// on a create the owner of `document`, whatever `signer` says, since only its
+/// owner signs a create and the builders refuse one naming another; on any
+/// other write `signer` or that owner, as the transition builders sign it
+/// (`StateTransitionCreationOptions::write_signer_id`), where
 /// a `signer` other than the owner needs `document_type` to declare permissions
 /// and no one is judged as acting without them. Not told which write it is, it
 /// is judged only when both would sign as the same identity, while `$ownerId`
@@ -652,7 +653,7 @@ fn system_values_for_write(
     };
     let (create, stored_write) = (DocumentWriteKind::Create, DocumentWriteKind::StoredDocument);
     let actor_id = match &stored {
-        Some(StoredVersion::Absent) => signer_as(create),
+        Some(StoredVersion::Absent) => values.actor_id,
         Some(StoredVersion::Present(_)) => signer_as(stored_write),
         None => signer_as(create)
             .filter(|create_signer| Some(*create_signer) == signer_as(stored_write)),

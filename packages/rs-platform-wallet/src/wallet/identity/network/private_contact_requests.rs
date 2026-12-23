@@ -1138,6 +1138,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         F: FnOnce(BinaryData, PaymentStarted) -> Fut + Send,
         Fut: Future<Output = WalletResult<ResponseMetadata>> + Send,
     {
+        // Before the provider is asked for a key and before anything is signed, sealed or
+        // paid. The entry is built against the DashPay this build bundles, which says nothing
+        // of what the network takes.
+        self.refuse_dashpay_type_closed_to_new_documents(
+            PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
+        )
+        .await?;
         let PreparedContactRequest {
             sender_identity,
             sender_key_index,
@@ -1299,10 +1306,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         //
         // Nothing is held across this call, and nothing may be: a payment
         // from the shielded pool (`PlatformWallet::pay_private_contact_request`)
-        // takes the wallet generation's lifecycle gate and the shielded
-        // coordinator's operation admission itself, in the order a shielded
-        // bind takes them, before the shielded store and the wallet manager
-        // lock. The gate is write-preferring and not reentrant, so holding
+        // takes the wallet generation's lifecycle gate itself, before the
+        // shielded store and the wallet manager lock. The gate is write-preferring and not reentrant, so holding
         // it here would deadlock with a removal queued between the two
         // acquisitions; holding the wallet manager lock here would reverse a
         // bind's order. The sections of this send that take either have

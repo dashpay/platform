@@ -884,7 +884,7 @@ struct CreateIdentityView: View {
         Section {
             if knownPoolBalance == nil {
                 // The balance went out of the cache after the option was
-                // picked (for example a Clear or a failed bind): say so
+                // picked (for example a failed bind): say so
                 // rather than advising to shield more on an assumed zero.
                 Text("The shielded balance is not known yet.")
                     .font(.caption)

@@ -2,6 +2,29 @@
 
 ### Changed
 
+- **dpp, drive, drive-abci (breaking, protocol version 16):** one
+  `PrivateDocumentCreateFromShieldedPool` of version 1 appends to up to 4
+  stores under one bundle (`max_private_document_targets_per_transition`).
+  Version 1 holds `targets: Vec<PrivateDocumentEntriesTarget>` (each a
+  contract, a private type, a bucket and its entries) in place of one
+  contract, type, bucket and entry list, and its sighash binds every target in
+  order (`private_document_create_targets_extra_sighash_data`, which replaces
+  `private_document_create_in_bucket_extra_sighash_data`). Its fee is the
+  bundle once plus each target's entries at their own size
+  (`compute_private_document_create_targets_fee`). A key exchange and the
+  first contact request under it then cost 194,940,600 credits before the
+  archive fee, where two transitions cost 309,080,600. New basic errors:
+  `InvalidPrivateDocumentTargetCountError` (10433) and
+  `DuplicatePrivateDocumentTargetError` (10434). Version 0 and protocol
+  version 15 are unchanged.
+- **dpp (breaking Rust API):** the transition's accessors
+  `data_contract_id`, `document_type_name`, `bucket`, `entries` and their
+  setters are replaced by `targets()`, which answers for both versions, and
+  `try_from_bundle_in_bucket` by `try_from_bundle_with_targets`. New builders
+  `build_private_document_create_from_shielded_pool_transition_for_targets`
+  and its split form; the `_in_bucket` builders keep their signatures. The
+  action holds `targets` too. In `wasm-dpp2` the transition's `dataContractId`,
+  `documentTypeName`, `bucket` and `entries` getters become `targets`.
 - **platform-encryption, sdk, platform-wallet (breaking, protocol version 16):**
   a key exchange entry is 1,371 bytes (was 5,120): it carries a 96 byte
   ECDSA P-384 signature in place of the composite one and no padding.
@@ -32,6 +55,15 @@
   read of the send (`KeyExchangeSigningCutOffStale`, retryable; the SDK's new
   `Sdk::last_seen_height` gives the latest block it has accepted). A pause of
   the switch refuses nothing.
+- **drive, sdk (protocol version 16):** a proved delete of a document is
+  reported as `AffectedState` on every document type, as it already was on a
+  type with permissions. Its proof is the document's absence, which is there too
+  when the document never existed or something else removed it. A strict wait
+  (`broadcast_and_wait`, `wait_for_response`, `broadcastAndWait`,
+  `waitForResponse`) accepts a delete only with the verified receipt of its
+  execution, and returns `ExecutionNotProved` when the node sent none. The typed
+  deletes (`Sdk::document_delete`, `documents.delete`) are unchanged, and so is
+  every wait below protocol version 16.
 - **dpp, platform-wallet:** a private key signs for a standalone `ECDSA_P384`
   identity key. `KeyType::signs_with_private_key` answers true for it,
   `KeyType::sign_with_private_key` signs with its 48 byte scalar, and

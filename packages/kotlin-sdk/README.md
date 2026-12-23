@@ -53,6 +53,9 @@ Read `outcome.items` in signing order and `outcome.batchEntries` as the final
 snapshot at `outcome.metadata.height`. Only the separate receipt proves
 execution (code zero) or a paid refusal (nonzero). A missing receipt leaves
 execution unproved. The refusal's index and explanation are unverified node hints.
+`outcome.stateBeforeBlock` is what the same keys held at the block before
+(`StateBeforeBlockVerification.Verified`, from protocol version 16), or
+`NotInResponse` when the node did not prove it, which is an ordinary result.
 
 **Do not re-sign the batch or any of its items while its outcome is unknown.**
 For a `BatchException`, inspect `error.intent?.state` even after a timeout or
@@ -76,6 +79,32 @@ Pass the hex `intentId` from the list. `Included` carries a verified receipt.
 which transition consumed the nonce. `Unresolved` keeps the reservation.
 On failure inspect `BatchException.mayStillExecute` and `underlying`. An
 unreadable report or missing recovery record cannot rule out execution.
+
+## Reading Core transaction history
+
+In a store shared by several wallets, one transaction can be outgoing for one
+wallet and incoming for another. Read amounts, directions and fees through
+`WalletTransaction`, which takes the wallet id. The shared values on
+`TransactionEntity` are internal.
+
+```kotlin
+database.transactionDao().observeWalletTransactions(walletId).collect { history ->
+    for (entry in history) {
+        println("${entry.record.context} ${entry.direction} ${entry.netAmount} ${entry.fee}")
+    }
+}
+```
+
+`observeWalletTransaction(walletId, txid)` reads one transaction and
+`getWalletTransactions(walletId, txids)` a list of any length; both leave out a
+transaction the wallet has no part in.
+
+`netAmount` and `direction` are null while Rust has not worked out this
+wallet's side: after an upgrade from a store without per-wallet accounting,
+until the next `loadPersistedWallets()`, or while a funding transaction is
+missing. Keep the transaction visible and show null as unavailable. A known
+zero is `0`. `fee` is also null for a payment the wallet received or did not
+fund alone.
 
 ## Event subscriptions
 
@@ -211,8 +240,7 @@ proves the identity's account in this session, `Unavailable(account)` while the
 account's ledger is not established (not known, which is not zero), and
 `Available(account, credits)`. The read is local and is given 100 ms as a
 whole. `ShieldedBalanceBusy` means it did not finish in that time (the wallet's
-state or its shielded store was held), or a shielded Clear was running: it is
-the only error that means keep the last state and read again later. Any other
+state or its shielded store was held): it is the only error that means keep the last state and read again later. Any other
 error is a failure to show.
 
 ## Identity-funded shield recovery

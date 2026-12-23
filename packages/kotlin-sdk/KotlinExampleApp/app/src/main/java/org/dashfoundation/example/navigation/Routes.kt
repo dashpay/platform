@@ -59,7 +59,8 @@ import kotlinx.serialization.Serializable
 @Serializable data class PendingOperations(val walletIdHex: String)
 
 /**
- * One transaction's fields (← `TransactionDetailView.swift`).
+ * One transaction as the wallet [walletIdHex] sees it
+ * (← `TransactionDetailView.swift`).
  *
  * [assetLockAmountDuffs] carries the linked asset-lock burn amount from the
  * list row (← the iOS view's `assetLockAmountDuffs` init parameter) — nav
@@ -67,6 +68,7 @@ import kotlinx.serialization.Serializable
  * "none/unknown".
  */
 @Serializable data class WalletTransactionDetail(
+    val walletIdHex: String,
     val txidHex: String,
     val assetLockAmountDuffs: Long = AMOUNT_ABSENT,
 ) {

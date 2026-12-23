@@ -66,6 +66,7 @@ struct WithdrawCreditsView: View {
 
     private struct SubmitError: Identifiable {
         let id = UUID()
+        var title = "Withdrawal failed"
         let message: String
     }
 
@@ -91,7 +92,7 @@ struct WithdrawCreditsView: View {
             }
             .alert(item: $submitError) { err in
                 Alert(
-                    title: Text("Withdrawal failed"),
+                    title: Text(err.title),
                     message: Text(err.message),
                     dismissButton: .default(Text("OK"))
                 )
@@ -360,7 +361,15 @@ struct WithdrawCreditsView: View {
             } catch {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
-                    self.submitError = .init(message: error.localizedDescription)
+                    // Rust's class of the error says whether anything was
+                    // sent. A withdrawal that may have been sent stays in
+                    // the wallet's pending operations, and the wallet
+                    // refuses a second one until it is settled.
+                    if let failure = PaymentFailure.ofPayment(error) {
+                        self.submitError = .init(title: failure.title, message: failure.message)
+                    } else {
+                        self.submitError = .init(message: error.localizedDescription)
+                    }
                     self.isSubmitting = false
                 }
             }

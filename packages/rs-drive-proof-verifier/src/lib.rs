@@ -96,8 +96,9 @@ pub use proof::document_sum::{
 pub use drive::query::drive_document_average_query::AverageEntry;
 pub use drive::query::SumEntry;
 pub use proof::state_before_block::{
-    verify_state_transition_result_around_block, StateBeforeBlock, StateBeforeBlockVerification,
-    StateTransitionResultAroundBlock,
+    verify_state_transition_result_around_block,
+    verify_state_transition_result_around_verified_inclusion, StateBeforeBlock,
+    StateBeforeBlockVerification, StateTransitionResultAroundBlock,
 };
 pub use proof::wait_receipt::{
     verify_wait_inclusion, verify_wait_transaction_receipt, VerifiedTransactionReceipt,
