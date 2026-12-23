@@ -7,6 +7,7 @@ use crate::WalletResult;
 
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::config::v2::DataContractConfigGettersV2;
+use dpp::data_contract::config::v3::DataContractConfigGettersV3;
 use dpp::data_contract::config::{property as config_property, DataContractConfig};
 use dpp::data_contract::document_type::permissions::{
     registers_document_permissions, PERMISSIONS as DOCUMENT_PERMISSIONS,
@@ -401,11 +402,11 @@ impl IdentityWallet {
     ///
     /// # JSON shapes
     ///
-    /// Identical to `create_data_contract_with_signer`, but every section is *additive / overlay*:
-    /// an empty `documents_schema_json` (`"{}"`) or a `None` for an optional section preserves
-    /// whatever is already on-chain rather than clearing it. Because the payload is seeded from the
-    /// fetched V1 contract, the config keeps its on-chain `$formatVersion` automatically; a
-    /// caller-supplied `config_json` is only used to override it.
+    /// The sections take the same shapes as `create_data_contract_with_signer`. Document schemas,
+    /// tokens and groups are merged by key, and omitted sections keep their on-chain values.
+    /// A supplied `config_json` replaces the config, carrying over the stored `$formatVersion`
+    /// and shared `roles` when their keys are omitted. Explicit shared roles must match the
+    /// stored declaration.
     #[allow(clippy::too_many_arguments)]
     pub async fn update_data_contract_with_signer<S>(
         &self,
@@ -622,26 +623,56 @@ impl IdentityWallet {
         let platform_version = self.core.sdk.version();
         let base_value = contract_format_json(&existing, "existing", platform_version)?;
 
+        let documents = parse_required_json("documents_schema_json", documents_schema_json)?;
+        let tokens = parse_optional_json("tokens_schema_json", tokens_schema_json)?;
+        let groups = parse_optional_json("groups_schema_json", groups_schema_json)?;
+        let keywords = parse_optional_json("keywords_json", keywords_json)?;
+        let config = parse_optional_json("config_json", config_json)?;
+        let stored_config = existing.config();
+        let inherited_roles = config
+            .as_ref()
+            .filter(|config| config.get(config_property::ROLES).is_none())
+            .and(stored_config.roles());
+
         let merged_value = merge_contract_update_payload(
             base_value,
             new_version,
-            parse_required_json("documents_schema_json", documents_schema_json)?,
-            parse_optional_json("tokens_schema_json", tokens_schema_json)?,
-            parse_optional_json("groups_schema_json", groups_schema_json)?,
-            parse_optional_json("keywords_json", keywords_json)?,
+            documents,
+            tokens,
+            groups,
+            keywords,
             description.filter(|s| !s.is_empty()),
-            parse_optional_json("config_json", config_json)?,
+            config,
         )?;
 
         let serialized = serde_json::to_string_pretty(&merged_value).map_err(
             PlatformWalletError::identity_failure("Failed to serialize updated contract format"),
         )?;
-        let format: DataContractInSerializationFormat =
+        let mut format: DataContractInSerializationFormat =
             serde_json::from_str(&serialized).map_err(|e| {
                 PlatformWalletError::InvalidIdentityData(format!(
                     "Failed to assemble updated contract format: {e}\n\nAssembled JSON:\n{serialized}"
                 ))
             })?;
+
+        // The JSON update uses the schema form (V1 for contracts with roles). Restore the typed
+        // declarations before DPP builds document types that can refer to them.
+        if let (Some(roles), DataContractInSerializationFormat::V1(format)) =
+            (inherited_roles, &mut format)
+        {
+            if let DataContractConfig::V3(config) = &mut format.config {
+                config.roles.clone_from(roles);
+            }
+        }
+
+        if stored_config.roles().is_some() || format.config().roles().is_some() {
+            let validation = stored_config
+                .validate_update(format.config(), existing.id(), platform_version)
+                .map_err(|error| PlatformWalletError::Sdk(error.into()))?;
+            if let Some(error) = validation.errors.into_iter().next() {
+                return Err(PlatformWalletError::Sdk(ProtocolError::from(error).into()));
+            }
+        }
 
         let mut errors = vec![];
         let updated =
