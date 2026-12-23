@@ -11,8 +11,8 @@
 //! the platform OS keyring. The internal SPI is
 //! `keyring_core::api::CredentialStoreApi`
 //! ([`secrets::EncryptedFileStore`], [`secrets::default_credential_store`]).
-//! See [`SECRETS.md`](../SECRETS.md) for the full key shape,
-//! memory-hygiene contract, and audit hooks.
+//! See [`SECRETS.md`](../SECRETS.md) for the threat model, the
+//! key shape and what it asks of the host binary.
 //!
 //! ## Canonical type paths
 //!

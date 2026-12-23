@@ -398,6 +398,23 @@ describe('DocumentsFacade', () => {
 
       expect(documentTransferStub).to.be.calledOnceWithExactly(options);
     });
+
+    it('should pass a recipient equal to the owner through unchanged', async () => {
+      const ownerId = '6o4vL6YpPjamqnnPNpwNSspYJdhPpzYbXvAJ4PYH7Ack';
+      const ownedDocument = Object.create(wasmSDKPackage.Document.prototype);
+      Object.defineProperty(ownedDocument, 'ownerId', { value: ownerId });
+      const options = {
+        document: ownedDocument,
+        recipientId: ownerId,
+        identityKey,
+        signer,
+      };
+
+      await client.documents.transfer(options);
+
+      expect(documentTransferStub).to.be.calledOnceWithExactly(options);
+      expect(documentTransferStub.firstCall.args[0].recipientId).to.equal(ownedDocument.ownerId);
+    });
   });
 
   describe('purchase()', () => {

@@ -3,7 +3,8 @@ import DashSDKFFI
 
 // MARK: - Typed result code
 
-/// Swift mirror of the Rust `PlatformWalletFFIResultCode` enum.
+/// Swift mirror of the Rust `PlatformWalletFFIResultCode` enum, whose doc comment in
+/// `packages/rs-platform-wallet-ffi/src/error.rs` has the rules for adding a code.
 public enum PlatformWalletResultCode: Int32, Sendable {
     case success = 0
     case errorInvalidHandle = 1
@@ -65,7 +66,6 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// running or masternode sync incomplete), so a list-backed query such
     /// as `locateMasternode` has nothing to search. Transient: retry once
     /// `spvProgress.masternodes` reports the list synced.
-    /// (46 — 43/44/45 are held by the shielded-invite error trio, #4313.)
     case errorMasternodeListUnavailable = 46
     /// Address-nonce race: Platform rejected an address-funds transition (a
     /// transfer or withdrawal from Platform addresses, or an identity
@@ -133,18 +133,6 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// wallet does not own — or owns only watch-only, a DashPay *external*
     /// account holding a contact's addresses.
     case errorSigningKeyUnavailable = 31
-    // Codes 27-33 are claimed outside this PR — except 29, mirrored above —
-    // and must not be reused here: 27 errorShutdownIncomplete
-    // (dashpay/platform#4268, merged), 29 errorAssetLockInsufficientFunds
-    // (claimed by #4184, which was closed unmerged along with its successor
-    // #4316; this PR salvages the code at its reserved number, so the mirror
-    // above matches the Rust discriminant rather than trailing it), 31
-    // errorSigningKeyUnavailable (#4183/#4259), 32 errorTransactionBuild
-    // (#4247/#4256), 33 errorTransactionSigning (#4256); 28 and 30 are free.
-    // The deferred-token trio therefore occupies the contiguous block 34-36.
-    // These raw values MUST match `PlatformWalletFFIResultCode` in
-    // packages/rs-platform-wallet-ffi/src/error.rs — there is no compile-time
-    // check across the ABI. See ERROR_CODE_REGISTRY.md (#4261).
     /// A deferred (BIP70/BIP270) reservation token has outlived its funding
     /// reservation's lifetime: key-wallet's TTL may already have swept and
     /// re-selected the inputs, so acting on it could touch a newer, unrelated
@@ -561,6 +549,19 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// reported with its own payment class. Not retryable with the same
     /// keys. The message names the version and Platform's reason.
     case errorNewIdentityKeysRefused = 117
+    /// The data contract the network holds closes the document type to new
+    /// documents, so the create was refused before anything was signed, paid
+    /// or sent. From protocol version 16 DashPay closes `contactRequest` and
+    /// `privateContactRequest`: it comes from sending or accepting a public
+    /// or a version 1 private contact request. Not retryable. The message
+    /// names the document type and the contract.
+    case errorDocumentTypeClosedToNewDocuments = 118
+    /// Platform's rules for an identity's keys, at the protocol version the
+    /// network runs, refuse a key an identity update adds or the limits a key
+    /// limits update would leave a key with. Refused before anything was
+    /// signed or sent. Not retryable as it is. The message names the key and
+    /// the reason.
+    case errorIdentityKeysUpdateRefused = 119
 
     init(ffi: PlatformWalletFFIResultCode) {
         switch ffi {
@@ -770,6 +771,10 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorAddressFeeAboveLimit
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_NEW_IDENTITY_KEYS_REFUSED:
             self = .errorNewIdentityKeysRefused
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_DOCUMENT_TYPE_CLOSED_TO_NEW_DOCUMENTS:
+            self = .errorDocumentTypeClosedToNewDocuments
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_KEYS_UPDATE_REFUSED:
+            self = .errorIdentityKeysUpdateRefused
         default:
             self = .errorUnknown
         }
@@ -1213,6 +1218,24 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// to offer. The same keys meet the
     /// same refusal. The message names the version and the reason.
     case newIdentityKeysRefused(String, payment: PlatformPaymentClass? = nil)
+    /// The data contract the network holds closes the document type to new
+    /// documents (code 118), and Rust refused the create before anything was
+    /// signed, paid or sent: `payment` is `.notSent` and nothing was charged.
+    /// From protocol version 16 DashPay closes `contactRequest` and
+    /// `privateContactRequest`, so sending or accepting a public or a
+    /// version 1 private contact request ends here. The same send meets the
+    /// same refusal. The message names the document type and the contract.
+    case documentTypeClosedToNewDocuments(String, payment: PlatformPaymentClass? = nil)
+    /// Platform's rules for an identity's keys, at the protocol version the
+    /// network runs, refuse a key an identity update adds or the limits a key
+    /// limits update would leave a key with (code 119): a key type that may
+    /// no longer be added, or a temporary key with a budget or an expiry
+    /// beyond what such a key may carry. Rust refused before anything was
+    /// signed or sent: `payment` is `.notSent` and nothing was charged.
+    /// Change the key or the limits; an expiry refused for the age of the
+    /// last proved block time passes once the identity is refreshed. The
+    /// message names the key and the reason.
+    case identityKeysUpdateRefused(String, payment: PlatformPaymentClass? = nil)
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than
     /// the one the tracked lock recorded when it was built. Nothing was
@@ -1763,6 +1786,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .identityKeysNotDerivedAtSlot(_, _, _, let payment),
              .addressFeeAboveLimit(_, _, let payment),
              .newIdentityKeysRefused(_, let payment),
+             .documentTypeClosedToNewDocuments(_, let payment),
+             .identityKeysUpdateRefused(_, let payment),
              .assetLockRecipientMismatch(_, let payment),
              .assetLockNotChainLocked(_, let payment),
              .invitationKeysAlreadyRegistered(_, _, let payment),
@@ -1899,6 +1924,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .identityKeysNotDerivedAtSlot: return .errorIdentityKeysNotDerivedAtSlot
         case .addressFeeAboveLimit: return .errorAddressFeeAboveLimit
         case .newIdentityKeysRefused: return .errorNewIdentityKeysRefused
+        case .documentTypeClosedToNewDocuments: return .errorDocumentTypeClosedToNewDocuments
+        case .identityKeysUpdateRefused: return .errorIdentityKeysUpdateRefused
         case .assetLockRecipientMismatch: return .errorAssetLockRecipientMismatch
         case .assetLockRecipientUnknown: return .errorAssetLockRecipientUnknown
         case .assetLockConsumptionUnknown: return .errorAssetLockConsumptionUnknown
@@ -1995,6 +2022,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .privateContactRecoveryUnsupported(let m, _),
              .privateContactStoreNotRead(let m, _), .sdkPinnedBelowProtocolVersion(let m, _),
              .newIdentityKeysRefused(let m, _),
+             .documentTypeClosedToNewDocuments(let m, _),
+             .identityKeysUpdateRefused(let m, _),
              .publicContactRequestUnconfirmed(let m, _), .shieldedPlanChanged(let m, _),
              .shieldedSpendTooManyNotes(let m, _), .shieldedWithdrawalAmountOutOfRange(let m, _),
              .networkProtocolVersionUnsupported(let m, _),
@@ -2289,6 +2318,10 @@ public enum PlatformWalletError: LocalizedError, Equatable {
             }
         case .errorNewIdentityKeysRefused:
             self = .newIdentityKeysRefused(detail, payment: payment)
+        case .errorDocumentTypeClosedToNewDocuments:
+            self = .documentTypeClosedToNewDocuments(detail, payment: payment)
+        case .errorIdentityKeysUpdateRefused:
+            self = .identityKeysUpdateRefused(detail, payment: payment)
         case .errorAssetLockRecipientMismatch:
             self = .assetLockRecipientMismatch(detail, payment: payment)
         case .errorAssetLockNotChainLocked:

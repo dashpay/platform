@@ -28,6 +28,14 @@ export type NativeDataContractWithSerialization = {
   serialization: string | null;
 };
 
+/** Plain shape of `SavedDataContract`; `change` is a `DataContractSaveChange`. */
+export type NativeSavedDataContract = {
+  contractId: string;
+  name: string;
+  version: number;
+  change: string;
+};
+
 /** Plain shape of `PropertyConstraintRead`. */
 export type NativePropertyConstraintRead = {
   path: string;
@@ -386,6 +394,11 @@ export interface Spec extends TurboModule {
     contractId: string,
   ): Promise<NativeDataContractWithSerialization | null>;
   loadKnownContracts(managerId: string, contracts: Array<CodegenTypes.UnsafeObject>): Promise<void>;
+  saveDataContract(
+    managerId: string,
+    contractId: string,
+    options: CodegenTypes.UnsafeObject | null,
+  ): Promise<NativeSavedDataContract>;
   fetchDataContractHistory(
     managerId: string,
     contractId: string,

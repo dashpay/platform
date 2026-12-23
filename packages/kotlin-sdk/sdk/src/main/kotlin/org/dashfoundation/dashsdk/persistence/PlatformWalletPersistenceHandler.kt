@@ -66,6 +66,7 @@ import org.dashfoundation.dashsdk.persistence.UInt64Value
 import org.dashfoundation.dashsdk.persistence.entities.PendingInputEntity
 import org.dashfoundation.dashsdk.persistence.entities.TransactionEntity
 import org.dashfoundation.dashsdk.persistence.entities.TransactionAccountInvolvementEntity
+import org.dashfoundation.dashsdk.persistence.entities.TransactionAccountingEntity
 import org.dashfoundation.dashsdk.persistence.entities.TxoEntity
 import org.dashfoundation.dashsdk.persistence.entities.WalletEntity
 import java.util.concurrent.Executors
@@ -111,7 +112,6 @@ import java.util.concurrent.Executors
  * as [DashSdkError.PlatformWallet.PersisterLoadFatal]. Degrading to an
  * empty result would report a successful restore of nothing, which Rust
  * reads as a fresh device — a store fault would masquerade as data loss.
- * [onGetCoreTxRecord] is the sole exception, by FFI contract; see its doc.
  *
  * @param database the Room database to persist into.
  * @param dispatcher single-thread dispatcher confining all callback work;
@@ -1355,6 +1355,8 @@ class PlatformWalletPersistenceHandler(
                     blockTimestamp = blockTimestamp,
                     blockPosition = blockPosition,
                     hasBlockPosition = hasBlockPosition,
+                    // The shared last-writer scalars. The wallet's own values
+                    // arrive through [onPersistTransactionAccounting].
                     direction = direction,
                     transactionType = transactionType.ifEmpty { "Standard" },
                     transactionTypeKind = transactionTypeKind,
@@ -1366,29 +1368,34 @@ class PlatformWalletPersistenceHandler(
                     lastUpdated = now(),
                 ),
             )
-            // The JNI trampoline forwards the full enclosing account tuple.
-            // Only provider-key accounts (AccountTypeTagFFI 8…11) can own
-            // provider-special payload involvement. A provider-kind record
-            // merely observed by a Standard account must not leak into an
-            // unrelated provider account's restore set.
+            // Record the account Rust attributed this record to, as Swift
+            // does for `involvedAccounts`. For an asset lock crediting one of
+            // this wallet's identity keys but funded by another wallet it is
+            // the only trace of the wallet's part. The account row is the one
+            // `onWalletChangesetAccountBegin` upserted earlier in this round.
+            // The provider restore set filters on the account type itself, so
+            // a provider-kind record seen by a Standard account does not reach
+            // a provider account's set.
             val accountType = accountTypeTag.toInt() and 0xFF
-            val isProviderAccount = accountType in 8..11
-            val isProviderTransaction = transactionTypeKind in 2..5
-            if (isProviderAccount && isProviderTransaction) {
-                val account = fetchAccount(
-                    db,
-                    walletId,
-                    accountType,
-                    accountIndex,
-                    accountStandardTag.toInt() and 0xFF,
-                    accountRegistrationIndex,
-                    accountKeyClass,
-                    accountUserIdentityId,
-                    accountFriendIdentityId,
-                ) ?: error("transaction callback account tuple was not persisted")
+            val account = fetchAccount(
+                db,
+                walletId,
+                accountType,
+                accountIndex,
+                accountStandardTag.toInt() and 0xFF,
+                accountRegistrationIndex,
+                accountKeyClass,
+                accountUserIdentityId,
+                accountFriendIdentityId,
+            )
+            if (account != null) {
                 db.transactionDao().upsertInvolvement(
                     TransactionAccountInvolvementEntity(txid, account.id),
                 )
+            } else if (accountType in 8..11 && transactionTypeKind in 2..5) {
+                // A provider transaction may have no other link to its wallet,
+                // and a restore without it loses the masternode.
+                error("transaction callback account tuple was not persisted")
             }
             // Reconcile every spent input outpoint against our TXOs — a port
             // of Swift `resolveInputOutpoint`
@@ -1546,6 +1553,79 @@ class PlatformWalletPersistenceHandler(
         }
         0
     }
+
+    /**
+     * Port of `PlatformWalletPersistenceHandler.swift`'s
+     * `persistTransactionAccounting`: upsert one wallet's Rust-emitted
+     * accounting rows, keyed by (wallet, txid), in the round they came with.
+     * A wallet deleted meanwhile gets none, and a transaction this store does
+     * not hold has nothing to attach a row to. A failed read fails the round:
+     * read as a miss, the backfill would record completion over a row it
+     * never wrote.
+     */
+    @Suppress("LongParameterList")
+    override fun onPersistTransactionAccounting(
+        walletId: ByteArray,
+        txids: ByteArray,
+        netAmounts: LongArray,
+        directions: IntArray,
+        fees: LongArray,
+        hasFees: BooleanArray,
+        count: Int,
+    ): Int = guarded {
+        val ids = unpackFixed(txids, count, TXID_BYTES, "transaction accounting txids")
+        require(listOf(netAmounts.size, directions.size, fees.size, hasFees.size).all { it == count }) {
+            "transaction accounting columns do not match their count ($count)"
+        }
+        stage(walletId) { db ->
+            // Drop stale post-deletion callbacks (can't resurrect a wallet).
+            db.walletDao().getByWalletId(walletId) ?: return@stage
+            val stored = chunkedFlatMap(ids) { db.transactionDao().getExistingTxids(it) }
+                .mapTo(HashSet()) { it.toHex() }
+            val updated = now()
+            db.transactionDao().upsertAccounting(
+                ids.indices.filter { ids[it].toHex() in stored }.map { i ->
+                    TransactionAccountingEntity(
+                        walletId = walletId,
+                        txid = ids[i],
+                        netAmount = netAmounts[i],
+                        direction = directions[i],
+                        fee = if (hasFees[i]) fees[i] else null,
+                        lastUpdated = updated,
+                    )
+                },
+            )
+        }
+        0
+    }
+
+    /**
+     * Port of Swift `persistCoreHistoryAccounted`: Rust's accounting backfill
+     * covered this wallet's stored history. Staged into the backfill's round
+     * after its rows, so both commit or neither does.
+     */
+    override fun onPersistCoreHistoryAccounted(walletId: ByteArray): Int = guarded {
+        stage(walletId) { db -> db.walletDao().markTransactionAccountingBackfilled(walletId) }
+        0
+    }
+
+    /**
+     * Port of Swift `loadCoreHistoryForAccounting`: null once the wallet's
+     * marker is set (or its row is gone), one indexed read; otherwise the
+     * bodies of its stored transactions without its accounting row. Rust
+     * fetches any funding transaction it needs itself ([onGetCoreTxRecord]).
+     */
+    override fun onLoadCoreHistoryForAccounting(walletId: ByteArray): Array<ByteArray>? =
+        loadOrThrow {
+            runBlockingResult {
+                val wallet = database.walletDao().getByWalletId(walletId)
+                if (wallet == null || wallet.transactionAccountingBackfilled) {
+                    null
+                } else {
+                    database.transactionDao().getUnaccountedBodies(walletId).toTypedArray()
+                }
+            }
+        }
 
     override fun onWalletChangesetUtxoAdded(
         walletId: ByteArray,
@@ -5084,15 +5164,16 @@ class PlatformWalletPersistenceHandler(
         }
 
     /**
-     * The one load slot allowed to contain its own failure: the FFI
-     * defines a non-zero return here as a transient miss surfaced to the
-     * asset-lock proof flow as `None`, which is exactly what a `null`
-     * answer produces. Both paths fall through to the SPV-event wait, so
-     * reporting a miss hides nothing (see `on_get_core_tx_record_fn` in
+     * The stored transaction [txid], or null when this store holds none it
+     * can hand over. A failed read throws, as in Swift: Rust's asset-lock
+     * proof flow reads the failure as a miss and waits for the SPV event, but
+     * its accounting backfill must tell the two apart, since a wallet input
+     * whose funding transaction reads as missing could pass for a foreign one
+     * (see `get_core_transaction` in
      * `rs-platform-wallet-ffi/src/persistence.rs`).
      */
     override fun onGetCoreTxRecord(walletId: ByteArray, txid: ByteArray): CoreTxRecordData? =
-        guardedLoad(null) {
+        loadOrThrow {
             runBlockingResult {
                 // walletId unused — txid is globally unique.
                 val tx = database.transactionDao().getByTxid(txid) ?: return@runBlockingResult null
@@ -5807,7 +5888,7 @@ class PlatformWalletPersistenceHandler(
      * SQLite cascades cleanly in one pass (unlike SwiftData, which fatals
      * nullifying a non-optional inverse mid-save and forces the Swift
      * multi-phase delete), so the wallet-owned CASCADE children — accounts
-     * → core/platform addresses, and every identity's public keys / DPNS
+     * → core/platform addresses, transaction accounting rows, and every identity's public keys / DPNS
      * names / DashPay profile / contact requests / contact profiles /
      * payments / ignored senders — drop when their parent row is deleted.
      * The rows this delete must handle explicitly are:
@@ -7017,22 +7098,6 @@ class PlatformWalletPersistenceHandler(
             throw t
         }
 
-    /**
-     * Load-callback variant for the ONE slot whose failure and whose
-     * empty answer are equivalent by contract: [onGetCoreTxRecord]. The
-     * FFI documents a non-zero return there as a transient backend miss
-     * surfaced to the proof flow as `None` — the same outcome [fallback]
-     * produces — so containing the fault here hides nothing. Every other
-     * load uses [loadOrThrow].
-     */
-    private fun <T> guardedLoad(fallback: T, body: () -> T): T =
-        try {
-            runBlocking { callbackExclusion.withLock { body() } }
-        } catch (t: Throwable) {
-            Log.e(TAG, "persistence record lookup failed; reporting a miss", t)
-            fallback
-        }
-
     private fun runBlockingCatching(block: suspend () -> Unit) {
         runBlocking(dispatcher) { block() }
     }
@@ -7045,6 +7110,9 @@ class PlatformWalletPersistenceHandler(
          *  the vout as a little-endian `Int`. Also the wire format of the
          *  reconcile's outpoint-classification batch. */
         internal const val OUTPOINT_BYTES = 36
+
+        /** Bytes of a `transactions.txid`. */
+        private const val TXID_BYTES = 32
 
         /** `UTXO_CREDIT_VERDICT_*` codes of the credit-verdict slot
          *  (rs-platform-wallet-ffi `core_wallet_types.rs`). Observed spent:
