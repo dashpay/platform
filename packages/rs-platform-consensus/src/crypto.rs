@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use blst::min_pk::{PublicKey, Signature};
+use blst::{MultiPoint, BLST_ERROR};
 use dashcore_crypto::dash_pkc::bls::{
     BlsPkShare, BlsPublicKey, BlsScIetf, BlsSecretKey, BlsShareId, BlsSigShare, BlsSignature,
 };
@@ -16,6 +18,13 @@ pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
 pub trait SignatureScheme: Send + Sync {
     /// Whether a signature over a sign hash is the key's.
     fn verify(&self, public_key: &[u8], sign_hash: &[u8; 32], signature: &[u8]) -> bool;
+
+    /// Whether signatures over one sign hash, each after its key, are all their keys'.
+    fn verify_all(&self, sign_hash: &[u8; 32], signatures: &[(&[u8], &[u8])]) -> bool {
+        signatures
+            .iter()
+            .all(|(public_key, signature)| self.verify(public_key, sign_hash, signature))
+    }
 
     /// Recovers a quorum's signature from its members' shares.
     fn recover_signature(
@@ -37,6 +46,14 @@ pub struct Bls;
 impl SignatureScheme for Bls {
     fn verify(&self, public_key: &[u8], sign_hash: &[u8; 32], signature: &[u8]) -> bool {
         verify_signature(public_key, sign_hash, signature)
+    }
+
+    fn verify_all(&self, sign_hash: &[u8; 32], signatures: &[(&[u8], &[u8])]) -> bool {
+        match signatures {
+            [] => true,
+            [(public_key, signature)] => verify_signature(public_key, sign_hash, signature),
+            _ => verify_together(sign_hash, signatures).unwrap_or(false),
+        }
     }
 
     fn recover_signature(
@@ -75,31 +92,70 @@ impl Remembering {
     }
 }
 
+impl Remembering {
+    /// Whether signatures that are known to be good include this one.
+    fn remembers(&self, digest: &[u8; 32]) -> bool {
+        let good = self.good.lock().unwrap_or_else(PoisonError::into_inner);
+        good.iter().any(|good| good.contains(digest))
+    }
+
+    fn remember(&self, digests: impl IntoIterator<Item = [u8; 32]>) {
+        let mut good = self.good.lock().unwrap_or_else(PoisonError::into_inner);
+        good[0].extend(digests);
+        if good[0].len() >= REMEMBERED {
+            good.swap(0, 1);
+            good[0].clear();
+        }
+    }
+}
+
+fn signature_digest(public_key: &[u8], sign_hash: &[u8; 32], signature: &[u8]) -> [u8; 32] {
+    Sha256::new()
+        .chain_update((public_key.len() as u64).to_le_bytes())
+        .chain_update(public_key)
+        .chain_update(sign_hash)
+        .chain_update(signature)
+        .finalize()
+        .into()
+}
+
 impl SignatureScheme for Remembering {
     fn verify(&self, public_key: &[u8], sign_hash: &[u8; 32], signature: &[u8]) -> bool {
-        let digest = Sha256::new()
-            .chain_update((public_key.len() as u64).to_le_bytes())
-            .chain_update(public_key)
-            .chain_update(sign_hash)
-            .chain_update(signature)
-            .finalize()
-            .into();
-        {
-            let good = self.good.lock().unwrap_or_else(PoisonError::into_inner);
-            if good.iter().any(|good| good.contains(&digest)) {
-                return true;
-            }
+        let digest = signature_digest(public_key, sign_hash, signature);
+        if self.remembers(&digest) {
+            return true;
         }
         let is_good = self.scheme.verify(public_key, sign_hash, signature);
         if is_good {
-            let mut good = self.good.lock().unwrap_or_else(PoisonError::into_inner);
-            good[0].insert(digest);
-            if good[0].len() >= REMEMBERED {
-                good.swap(0, 1);
-                good[0].clear();
-            }
+            self.remember([digest]);
         }
         is_good
+    }
+
+    /// Finds out which ones are good when not all of them are.
+    fn verify_all(&self, sign_hash: &[u8; 32], signatures: &[(&[u8], &[u8])]) -> bool {
+        let (digests, unknown): (Vec<_>, Vec<_>) = signatures
+            .iter()
+            .map(|(key, signature)| {
+                (
+                    signature_digest(key, sign_hash, signature),
+                    (*key, *signature),
+                )
+            })
+            .filter(|(digest, _)| !self.remembers(digest))
+            .unzip();
+        if self.scheme.verify_all(sign_hash, &unknown) {
+            self.remember(digests);
+            return true;
+        }
+        if let [_] = unknown[..] {
+            return false;
+        }
+        let mut are_good = true;
+        for (public_key, signature) in unknown {
+            are_good &= self.verify(public_key, sign_hash, signature);
+        }
+        are_good
     }
 
     fn recover_signature(
@@ -133,6 +189,39 @@ pub fn verify_signature(public_key: &[u8], sign_hash: &[u8; 32], signature: &[u8
         return false;
     };
     public_key.verify_digest(sign_hash, &signature).is_ok()
+}
+
+/// The domain of the signatures quorums make, as Tenderdash and Dash Core use it.
+const DOMAIN: &[u8] = b"BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_NUL_";
+const WEIGHT_BYTES: usize = 16;
+
+/// Verifies signatures over one sign hash with a single pairing check: their sum, each times a
+/// weight, against the same sum of their keys. The weights depend on all of the signatures, so
+/// bad ones cannot be made to cancel each other out.
+fn verify_together(sign_hash: &[u8; 32], signatures: &[(&[u8], &[u8])]) -> Option<bool> {
+    let mut seed = Sha256::new().chain_update(sign_hash);
+    let mut keys = Vec::with_capacity(signatures.len());
+    let mut points = Vec::with_capacity(signatures.len());
+    for (key, signature) in signatures {
+        let key = <&[u8; 48]>::try_from(*key).ok()?;
+        let signature = <&[u8; 96]>::try_from(*signature).ok()?;
+        seed.update(key);
+        seed.update(signature);
+        keys.push(PublicKey::key_validate(key).ok()?);
+        points.push(Signature::sig_validate(signature, true).ok()?);
+    }
+    let seed = seed.finalize();
+    let mut weights = Vec::with_capacity(signatures.len() * WEIGHT_BYTES);
+    for index in 0..signatures.len() as u64 {
+        let weight = Sha256::new()
+            .chain_update(seed)
+            .chain_update(index.to_le_bytes())
+            .finalize();
+        weights.extend(&weight[..WEIGHT_BYTES]);
+    }
+    let key = keys.mult(&weights, WEIGHT_BYTES * 8).to_public_key();
+    let signature = points.mult(&weights, WEIGHT_BYTES * 8).to_signature();
+    Some(signature.verify(false, sign_hash, DOMAIN, &[], &key, false) == BLST_ERROR::BLST_SUCCESS)
 }
 
 /// Recovers a quorum's signature from its members' shares, each with its member's proTxHash as
@@ -251,5 +340,109 @@ impl QuorumKey {
     /// Signs a sign hash as the quorum's members together would.
     pub fn sign(&self, sign_hash: &[u8; 32]) -> [u8; 96] {
         self.0.sign_digest(sign_hash).to_bytes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HASH: [u8; 32] = [9; 32];
+
+    /// The keys of a quorum's members, and their signatures over the hash.
+    fn quorum(size: u8) -> Vec<([u8; 48], [u8; 96])> {
+        let members: Vec<_> = (0..size).map(|index| sha256(&[index])).collect();
+        let (_, shares) = QuorumKey::split(&[7; 32], usize::from(size), &members).unwrap();
+        let signed = shares.iter().map(|key| (key.public_key(), key.sign(&HASH)));
+        signed.collect()
+    }
+
+    fn slices(signatures: &[([u8; 48], [u8; 96])]) -> Vec<(&[u8], &[u8])> {
+        let slices = signatures
+            .iter()
+            .map(|(key, signature)| (&key[..], &signature[..]));
+        slices.collect()
+    }
+
+    fn sum(signatures: [&[u8; 96]; 2]) -> [u8; 96] {
+        let signatures =
+            signatures.map(|bytes| BlsSignature::<BlsScIetf>::from_bytes(bytes).unwrap());
+        BlsSignature::aggregate(&[&signatures[0], &signatures[1]])
+            .unwrap()
+            .to_bytes()
+    }
+
+    #[test]
+    fn should_verify_signatures_together_as_it_does_one_by_one() {
+        let good = quorum(12);
+        for count in 0..=good.len() {
+            assert!(Bls.verify_all(&HASH, &slices(&good[..count])), "{count}");
+        }
+        assert!(!Bls.verify_all(&[8; 32], &slices(&good)));
+
+        let infinity = |length| {
+            let mut point = vec![0; length];
+            point[0] = 0xc0;
+            point
+        };
+        let (no_key, no_signature) = (infinity(48), infinity(96));
+        for (key, signature) in [
+            (&good[0].0[..], &good[1].1[..]),
+            (&good[0].0[..], &no_signature[..]),
+            (&no_key[..], &good[0].1[..]),
+            (&no_key[..], &no_signature[..]),
+            (&good[0].0[..47], &good[0].1[..]),
+            (&good[0].0[..], &[][..]),
+            (&[0xff; 48][..], &good[0].1[..]),
+        ] {
+            assert!(!Bls.verify(key, &HASH, signature));
+            for place in [0, 5, 11] {
+                let mut signatures = slices(&good);
+                signatures[place] = (key, signature);
+                assert!(!Bls.verify_all(&HASH, &signatures));
+            }
+        }
+    }
+
+    #[test]
+    fn should_not_let_bad_signatures_cancel_each_other_out() {
+        let good = quorum(4);
+        let shift = &good[3].1;
+        let negated = BlsSignature::<BlsScIetf>::from_bytes(&good[1].1)
+            .and_then(|signature| signature.sub_insecure(&BlsSignature::from_bytes(shift)?))
+            .unwrap()
+            .to_bytes();
+        let bad = [
+            (good[0].0, sum([&good[0].1, shift])),
+            (good[1].0, negated),
+            good[2],
+        ];
+        let sum_of = |signatures: &[([u8; 48], [u8; 96])]| {
+            sum([&sum([&signatures[0].1, &signatures[1].1]), &signatures[2].1])
+        };
+        assert_eq!(sum_of(&bad), sum_of(&good));
+
+        assert!(!Bls.verify_all(&HASH, &slices(&bad)));
+
+        let remembering = Remembering::new(Arc::new(Bls));
+        assert!(!remembering.verify_all(&HASH, &slices(&bad)));
+        let known = |(key, signature): (&[u8], &[u8])| {
+            remembering.remembers(&signature_digest(key, &HASH, signature))
+        };
+        assert_eq!(
+            slices(&bad).into_iter().map(known).collect::<Vec<_>>(),
+            [false, false, true]
+        );
+    }
+
+    #[test]
+    fn should_remember_what_it_verified_together() {
+        let good = quorum(5);
+        let remembering = Remembering::new(Arc::new(Bls));
+        assert!(remembering.verify_all(&HASH, &slices(&good)));
+        for (key, signature) in &good {
+            assert!(remembering.remembers(&signature_digest(key, &HASH, signature)));
+            assert!(!remembering.remembers(&signature_digest(key, &[8; 32], signature)));
+        }
     }
 }

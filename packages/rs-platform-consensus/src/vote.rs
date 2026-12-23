@@ -1,3 +1,5 @@
+use std::iter;
+
 use crate::proto::types as pb;
 use crate::proto::types::{SignedMsgType, VoteExtensionType};
 
@@ -132,6 +134,28 @@ impl Vote {
         extension_sign_items(chain_id, self.height, self.round, &self.extensions)
     }
 
+    /// The validator's signatures, over the block and then the extensions, each after the hash it
+    /// signs.
+    pub fn signatures(
+        &self,
+        chain_id: &str,
+        validators: &ValidatorSet,
+    ) -> Result<Vec<([u8; 32], &[u8])>, ConsensusError> {
+        let items = self.extension_sign_items(chain_id)?;
+        let extensions = items.iter().zip(self.recoverable_extensions());
+        let block = (
+            validators.sign_hash(&self.sign_item(chain_id)),
+            &self.signature[..],
+        );
+        Ok(iter::once(block)
+            .chain(
+                extensions.map(|(item, extension)| {
+                    (validators.sign_hash(item), &extension.signature[..])
+                }),
+            )
+            .collect())
+    }
+
     /// Checks the validator's signatures over the block and the extensions.
     pub fn verify(
         &self,
@@ -140,25 +164,20 @@ impl Vote {
         validators: &ValidatorSet,
         public_key: Option<&[u8]>,
     ) -> Result<(), ConsensusError> {
-        let items = self.extension_sign_items(chain_id)?;
+        let signatures = self.signatures(chain_id, validators)?;
         let Some(public_key) = public_key else {
             return Err(ConsensusError::Refused(
                 "vote",
                 "the voter's key is unknown",
             ));
         };
-        let verify = |item: &SignItem, signature: &[u8]| {
-            bls.verify(public_key, &validators.sign_hash(item), signature)
-        };
-        if !verify(&self.sign_item(chain_id), &self.signature) {
-            return Err(ConsensusError::Signature("vote"));
+        let is_good =
+            |(hash, signature): &([u8; 32], &[u8])| bls.verify(public_key, hash, signature);
+        match signatures.iter().position(|signature| !is_good(signature)) {
+            None => Ok(()),
+            Some(0) => Err(ConsensusError::Signature("vote")),
+            Some(_) => Err(ConsensusError::Signature("vote extension")),
         }
-        for (item, extension) in items.iter().zip(self.recoverable_extensions()) {
-            if !verify(item, &extension.signature) {
-                return Err(ConsensusError::Signature("vote extension"));
-            }
-        }
-        Ok(())
     }
 
     /// What tells apart the votes for a block whose extensions can be recovered together.

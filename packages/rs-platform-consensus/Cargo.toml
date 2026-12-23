@@ -8,6 +8,7 @@ description = "Exploratory Rust implementation of the Tenderdash consensus proto
 publish = false
 
 [dependencies]
+blst = "0.3.17"
 dashcore-crypto = { workspace = true, features = ["bls"] }
 prost = { version = "0.14", default-features = false, features = ["derive", "std"] }
 prost-types = { version = "0.14", default-features = false, features = ["std"] }

@@ -15,6 +15,8 @@ use crate::inbox::{Inbox, Item};
 /// How many tasks wait at most. Beyond that the thread that needs them verifies them itself.
 const MAX_WAITING: usize = 4096;
 const MAX_THREADS: usize = 16;
+/// How many votes a thread takes at most. Together they cost much less than one by one.
+const MAX_TOGETHER: usize = 64;
 
 /// A message that waits until its signatures are verified.
 pub(crate) struct Parcel {
@@ -41,6 +43,7 @@ struct State {
 struct Shared {
     state: Mutex<State>,
     news: Condvar,
+    threads: usize,
     bls: Arc<dyn SignatureScheme>,
     inbox: Arc<Inbox>,
 }
@@ -53,14 +56,18 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn next(&self) -> Option<Task> {
+    /// The next task, and an even share of the votes that wait when it is a vote.
+    fn next(&self) -> Option<Vec<Task>> {
         let mut state = self.state();
         loop {
             if state.is_closed {
                 return None;
             }
-            if let Some(task) = state.tasks.pop_front() {
-                return Some(task);
+            if !state.tasks.is_empty() {
+                let is_vote = |task: &&Task| matches!(task, Task::Vote(..));
+                let votes = state.tasks.iter().take_while(is_vote).count();
+                let share = votes.div_ceil(self.threads).clamp(1, MAX_TOGETHER);
+                return Some(state.tasks.drain(..share).collect());
             }
             state = self
                 .news
@@ -70,34 +77,44 @@ impl Shared {
     }
 
     fn work(&self) {
-        while let Some(task) = self.next() {
-            match task {
-                Task::Vote(vote, chain) => {
-                    self.verify_vote(&vote, &chain);
-                    let parcels = self.state().parcels.remove(&vote.signature);
-                    for parcel in parcels.into_iter().flatten() {
-                        self.deliver(parcel);
+        while let Some(tasks) = self.next() {
+            self.verify_votes(&tasks);
+            for task in tasks {
+                match task {
+                    Task::Vote(vote, _) => {
+                        let parcels = self.state().parcels.remove(&vote.signature);
+                        for parcel in parcels.into_iter().flatten() {
+                            self.deliver(parcel);
+                        }
                     }
+                    Task::Commit(commit, chain) => self.verify_commit(&commit, &chain),
                 }
-                Task::Commit(commit, chain) => self.verify_commit(&commit, &chain),
             }
         }
     }
 
-    fn verify_vote(&self, vote: &Vote, chain: &ChainState) {
-        let validators = &chain.validators;
-        let voter = usize::try_from(vote.index)
-            .ok()
-            .and_then(|index| validators.validators.get(index))
-            .filter(|voter| voter.pro_tx_hash == vote.pro_tx_hash);
-        if let Some(voter) = voter {
-            // Whoever handles the vote finds out what is wrong with it.
-            let _ = vote.verify(
-                self.bls.as_ref(),
-                &chain.chain_id,
-                validators,
-                voter.public_key.as_deref(),
-            );
+    /// Verifies the votes that sign the same together. Whoever handles a vote finds out what is
+    /// wrong with it.
+    fn verify_votes(&self, tasks: &[Task]) {
+        let mut signatures: HashMap<_, Vec<_>> = HashMap::new();
+        for task in tasks {
+            let Task::Vote(vote, chain) = task else {
+                continue;
+            };
+            let validators = &chain.validators;
+            let key = usize::try_from(vote.index)
+                .ok()
+                .and_then(|index| validators.validators.get(index))
+                .filter(|voter| voter.pro_tx_hash == vote.pro_tx_hash)
+                .and_then(|voter| voter.public_key.as_deref());
+            let Some(key) = key else { continue };
+            let signed = vote.signatures(&chain.chain_id, validators);
+            for (hash, signature) in signed.into_iter().flatten() {
+                signatures.entry(hash).or_default().push((key, signature));
+            }
+        }
+        for (hash, signatures) in signatures {
+            self.bls.verify_all(&hash, &signatures);
         }
     }
 
@@ -123,14 +140,16 @@ impl Shared {
 impl Workers {
     /// Starts the threads. What they verify is remembered by `bls`.
     pub(crate) fn start(bls: Arc<dyn SignatureScheme>, inbox: Arc<Inbox>) -> Self {
+        let threads = thread::available_parallelism().map_or(1, usize::from);
+        let threads = threads.min(MAX_THREADS);
         let shared = Arc::new(Shared {
             state: Mutex::default(),
             news: Condvar::new(),
+            threads,
             bls,
             inbox,
         });
-        let threads = thread::available_parallelism().map_or(1, usize::from);
-        let started = (0..threads.min(MAX_THREADS)).filter(|number| {
+        let started = (0..threads).filter(|number| {
             let shared = shared.clone();
             let thread = thread::Builder::new().name(format!("verify-{number}"));
             thread.spawn(move || shared.work()).is_ok()
