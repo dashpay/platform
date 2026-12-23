@@ -50,7 +50,7 @@ use dpp::state_transition::data_contract_update_transition::methods::DataContrac
 use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
 use dpp::state_transition::StateTransition;
 use dpp::tests::fixtures::document_permissions::{
-    as_operand, club, grants, versioned_role, worked_examples,
+    as_operand, club, grants, role_classification_at_step_bound, versioned_role, worked_examples,
 };
 use platform_version::version::PlatformVersion;
 use platform_version::DefaultForPlatformVersion;
@@ -430,6 +430,22 @@ async fn should_update_a_contract_only_keeping_its_permissions() {
     // The refused update spent nonce 2
     let outcome = process_update(&owner, updated, 3).await;
     assert_executed(&outcome, "the update adding a type with permissions");
+}
+
+/// The contract whose role classification takes every step the bound allows is within every
+/// limit of a contract create: it registers through `check_tx` and the block.
+#[tokio::test]
+async fn should_register_a_contract_whose_role_classification_reaches_the_step_bound() {
+    let platform_version = PlatformVersion::latest();
+    let owner = owner_at(platform_version.protocol_version);
+    let (state_transition, _) = create_transition(
+        &owner,
+        parsed(&role_classification_at_step_bound()),
+        platform_version,
+    )
+    .await;
+    let outcome = process_create(&owner, bytes_of(&state_transition), platform_version);
+    assert_executed(&outcome, "the contract at the step bound");
 }
 
 /// The updates one worked example is sent, and what each of its types with permissions takes.
