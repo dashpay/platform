@@ -42,7 +42,7 @@ use super::store::{
     StalePendingSpend, SubwalletId,
 };
 
-use super::sync::{EpochWatch, NoteSyncOutcome, StoreEpoch};
+use super::sync::{EpochWatch, MultiSyncNotesResult, NoteSyncOutcome, StoreEpoch};
 use super::token_pool::{
     sync_token_pools, ShieldedTokenPoolBalance, ShieldedTokenPoolWatch, TokenPoolConnection,
 };
@@ -1221,7 +1221,7 @@ impl NetworkShieldedCoordinator {
             // seen (the cold-start case, where this set is empty).
             let known_nullifiers: std::collections::BTreeSet<[u8; 32]> = store
                 .get_all_notes(*id)
-                .map_err(|e| crate::error::PlatformWalletError::ShieldedStoreError(e.to_string()))?
+                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?
                 .into_iter()
                 .map(|n| n.nullifier)
                 .collect();
@@ -1229,19 +1229,19 @@ impl NetworkShieldedCoordinator {
                 if known_nullifiers.contains(&note.nullifier) {
                     continue;
                 }
-                store.save_note(*id, note).map_err(|e| {
-                    crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                })?;
+                store
+                    .save_note(*id, note)
+                    .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
                 if note.is_spent {
-                    store.mark_spent(*id, &note.nullifier).map_err(|e| {
-                        crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                    })?;
+                    store
+                        .mark_spent(*id, &note.nullifier)
+                        .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
                 }
             }
             for out in &sub.outgoing_notes {
-                store.record_outgoing_note(*id, out).map_err(|e| {
-                    crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                })?;
+                store
+                    .record_outgoing_note(*id, out)
+                    .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
             }
             let abandoned: HashSet<_> = store
                 .pending_redrives(*id)
@@ -1257,9 +1257,9 @@ impl NetworkShieldedCoordinator {
                 {
                     entry.status = ShieldedActivityStatus::Unknown;
                 }
-                store.save_activity(*id, &entry).map_err(|e| {
-                    crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                })?;
+                store
+                    .save_activity(*id, &entry)
+                    .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
             }
             store
                 .restore_balance_metadata(
@@ -2284,7 +2284,7 @@ impl NetworkShieldedCoordinator {
     /// removed-bump cannot have them put back.
     pub(super) fn record_sightings(
         &self,
-        notes: &super::sync::MultiSyncNotesResult,
+        notes: &MultiSyncNotesResult,
         scanned_before: &BTreeSet<SubwalletId>,
         epoch: &EpochWatch<'_>,
     ) -> BTreeMap<SubwalletId, Vec<FirstSeen>> {
@@ -2336,7 +2336,7 @@ impl NetworkShieldedCoordinator {
         subwallets: &[(SubwalletId, AccountViewingKeys)],
         first_seen: &BTreeMap<SubwalletId, Vec<FirstSeen>>,
         received_memos: &BTreeMap<SubwalletId, BTreeMap<[u8; 32], Vec<u8>>>,
-        changeset: &mut crate::changeset::ShieldedChangeSet,
+        changeset: &mut ShieldedChangeSet,
     ) -> BTreeSet<SubwalletId> {
         let mut saved = BTreeSet::new();
         for (id, views) in subwallets {
@@ -2387,7 +2387,7 @@ impl NetworkShieldedCoordinator {
         views: &AccountViewingKeys,
         first_seen: Vec<FirstSeen>,
         received_memos: Option<&BTreeMap<[u8; 32], Vec<u8>>>,
-        changeset: &mut crate::changeset::ShieldedChangeSet,
+        changeset: &mut ShieldedChangeSet,
     ) -> WalletResult<SubwalletDerivation> {
         use super::activity::{derive_activity_with_sightings, ScanDeriveInput};
 
@@ -2419,12 +2419,12 @@ impl NetworkShieldedCoordinator {
         }
         let (input, existing_cmxs, redrives) = {
             let store = self.store.read().await;
-            let notes = store.get_all_notes(*id).map_err(|e| {
-                crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-            })?;
-            let outgoing = store.get_outgoing_notes(*id).map_err(|e| {
-                crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-            })?;
+            let notes = store
+                .get_all_notes(*id)
+                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+            let outgoing = store
+                .get_outgoing_notes(*id)
+                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
             if notes.is_empty() && outgoing.is_empty() {
                 return Ok(SubwalletDerivation::Saved);
             }
@@ -2437,7 +2437,7 @@ impl NetworkShieldedCoordinator {
 
             let existing_cmxs: BTreeMap<[u8; 32], [u8; 32]> = store
                 .get_activity(*id, 0, usize::MAX)
-                .map_err(|e| crate::error::PlatformWalletError::ShieldedStoreError(e.to_string()))?
+                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?
                 .into_iter()
                 .flat_map(|entry| entry.note_cmxs.into_iter().map(move |c| (c, entry.id)))
                 .collect();
@@ -2450,9 +2450,9 @@ impl NetworkShieldedCoordinator {
                     received_memos: received_memos.cloned().unwrap_or_default(),
                 },
                 existing_cmxs,
-                store.pending_redrives(*id).map_err(|e| {
-                    crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                })?,
+                store
+                    .pending_redrives(*id)
+                    .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?,
             )
         };
 
@@ -2507,7 +2507,7 @@ impl NetworkShieldedCoordinator {
         }
         let current_cmxs: BTreeMap<[u8; 32], [u8; 32]> = store
             .get_activity(*id, 0, usize::MAX)
-            .map_err(|e| crate::error::PlatformWalletError::ShieldedStoreError(e.to_string()))?
+            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?
             .into_iter()
             .flat_map(|entry| entry.note_cmxs.into_iter().map(move |c| (c, entry.id)))
             .collect();
@@ -2541,7 +2541,7 @@ impl NetworkShieldedCoordinator {
             }
             let owners: Vec<SubwalletId> = store
                 .pending_redrives_for_wallet(id.wallet_id)
-                .map_err(|e| crate::error::PlatformWalletError::ShieldedStoreError(e.to_string()))?
+                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?
                 .into_iter()
                 .filter_map(|(owner, redrive)| {
                     (!redrive.nullifiers.is_empty() && redrive.activity_id == entry.id)
@@ -2559,17 +2559,15 @@ impl NetworkShieldedCoordinator {
                 unsaved = true;
                 continue;
             }
-            store.save_activity(*id, &entry).map_err(|e| {
-                crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-            })?;
+            store
+                .save_activity(*id, &entry)
+                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
             changeset.record_activity_entry(*id, entry);
         }
         for (entry_id, height) in confirmations {
             let stored = store
                 .get_activity_by_entry_id(*id, &entry_id)
-                .map_err(|e| {
-                    crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                })?;
+                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
             if unretired_debits.contains(&entry_id)
                 || stored.as_ref().is_some_and(|stored| {
                     stored
@@ -2588,19 +2586,15 @@ impl NetworkShieldedCoordinator {
             // Never stamp an undated scan-derived row (`created_at_ms == 0`) with the scan tip: its
             // actual inclusion height is unknown.
             let is_scan_derived = stored.created_at_ms == 0;
-            let needs_upgrade = stored.status == super::activity::ShieldedActivityStatus::Pending
+            let needs_upgrade = stored.status == ShieldedActivityStatus::Pending
                 || (stored.block_height.is_none() && !is_scan_derived);
             if !needs_upgrade {
                 continue;
             }
-            let upgraded = super::activity_recorder::with_status(
-                &stored,
-                super::activity::ShieldedActivityStatus::Confirmed,
-                Some(height),
-            );
+            let upgraded = with_status(&stored, ShieldedActivityStatus::Confirmed, Some(height));
             let owners: Vec<SubwalletId> = store
                 .pending_redrives_for_wallet(id.wallet_id)
-                .map_err(|e| crate::error::PlatformWalletError::ShieldedStoreError(e.to_string()))?
+                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?
                 .into_iter()
                 .filter_map(|(owner, redrive)| {
                     (!redrive.nullifiers.is_empty() && redrive.activity_id == entry_id)
@@ -2615,9 +2609,9 @@ impl NetworkShieldedCoordinator {
                 unsaved = true;
                 continue;
             }
-            store.save_activity(*id, &upgraded).map_err(|e| {
-                crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-            })?;
+            store
+                .save_activity(*id, &upgraded)
+                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
             changeset.record_activity_entry(*id, upgraded);
         }
         Ok(if raced {
@@ -2662,7 +2656,7 @@ impl NetworkShieldedCoordinator {
 
 fn build_per_wallet_summary(
     subwallets: &[(SubwalletId, AccountViewingKeys)],
-    notes: &super::sync::MultiSyncNotesResult,
+    notes: &MultiSyncNotesResult,
     newly_spent_per_sub: &BTreeMap<SubwalletId, usize>,
     balances_per_sub: &BTreeMap<SubwalletId, u64>,
 ) -> ShieldedSyncPassSummary {

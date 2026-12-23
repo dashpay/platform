@@ -18,7 +18,7 @@ use tokio::sync::{RwLock, RwLockWriteGuard};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
-use super::activity::{non_zero_memo, ShieldedActivityStatus};
+use super::activity::{non_zero_memo, ShieldedActivityEntry, ShieldedActivityStatus};
 use super::activity_recorder::with_status;
 use super::keys::AccountViewingKeys;
 use super::operations::shielded_actions;
@@ -786,7 +786,7 @@ where
             .map_err(PlatformWalletError::shielded_store)?;
         changeset.record_synced_index(*id, advanced);
     }
-    let committed_at_ms = super::activity::ShieldedActivityEntry::now_ms();
+    let committed_at_ms = ShieldedActivityEntry::now_ms();
     drop(store);
 
     info!(
