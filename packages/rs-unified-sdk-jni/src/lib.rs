@@ -17,6 +17,7 @@
 mod address_history;
 mod address_private_key;
 mod address_public_keys;
+mod app_transition;
 mod batch;
 mod contract_moderation;
 mod contract_moderation_wallet;
@@ -43,6 +44,7 @@ mod identity_public_keys;
 mod identity_removal;
 mod identity_token_sync;
 mod identity_withdrawals;
+mod keywallet;
 mod manager_snapshots;
 mod masternode_vote;
 mod masternode_voting_key;
@@ -63,6 +65,8 @@ mod pubkey_rows;
 mod queries;
 mod results;
 mod sdk;
+#[cfg(all(feature = "test-hooks", feature = "shielded"))]
+mod shielded_plan_test_hook;
 mod shielded_token_identity;
 mod shielded_token_pools;
 mod shielded_token_purchase;

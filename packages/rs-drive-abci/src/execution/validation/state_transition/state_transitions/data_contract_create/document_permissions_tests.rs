@@ -3,6 +3,8 @@
 //! version and are refused at protocol version 15, which admits neither `permissions` nor
 //! `config.roles`.
 
+mod find_by_index;
+
 use crate::execution::validation::state_transition::state_transitions::data_contract_common::contract_structure_test_harness::{
     assert_paid_contract_structure_error, assert_paid_contract_structure_error_in_block,
     assert_refused_unpaid_as_not_active, check_and_process, resign_with_contract, Outcome,
@@ -69,6 +71,7 @@ fn owner_at(protocol_version: u32) -> Owner {
     let mut platform = TestPlatformBuilder::new()
         .with_initial_protocol_version(protocol_version)
         .build_with_mock_rpc()
+        .with_no_core_masternodes()
         .set_genesis_state();
     let (identity, signer, key) = setup_identity(&mut platform, 6431, dash_to_credits!(10.0));
     Owner {
@@ -94,9 +97,18 @@ async fn create_transition(
     contract: DataContract,
     built_at: &PlatformVersion,
 ) -> (StateTransition, Identifier) {
+    create_at_nonce(owner, contract, 1, built_at).await
+}
+
+async fn create_at_nonce(
+    owner: &Owner,
+    contract: DataContract,
+    nonce: u64,
+    built_at: &PlatformVersion,
+) -> (StateTransition, Identifier) {
     let state_transition = DataContractCreateTransition::new_from_data_contract(
         contract,
-        1,
+        nonce,
         &owner.identity.clone().into_partial_identity_info(),
         owner.key.id(),
         &owner.signer,
@@ -455,10 +467,10 @@ struct ExampleUpdates {
     extended: &'static str,
     /// The type the next version adds a second one of, under the name `sequel`.
     copied: &'static str,
-    /// The types whose rules name their fields and leave a required property added later
-    /// uncovered.
+    /// Types whose rules leave a new required property uncovered or whose moderators
+    /// change fields and cannot supply it on older documents.
     refusing: &'static [&'static str],
-    /// The types whose rules cover a required property added later.
+    /// Types that can gain a required property.
     covering: &'static [&'static str],
 }
 
@@ -467,8 +479,9 @@ const EXAMPLE_UPDATES: [ExampleUpdates; 8] = [
         example: "forum",
         extended: "posts",
         copied: "posts",
-        refusing: &["members", "posts"],
-        covering: &["report"],
+        // The report's create rule covers every field, but moderators change status and resolution.
+        refusing: &["members", "posts", "report"],
+        covering: &[],
     },
     ExampleUpdates {
         example: "grants",
@@ -573,8 +586,8 @@ fn stored_version_and_types(owner: &Owner, id: Identifier) -> (u32, Vec<String>)
 
 /// Each worked example registers and is then updated as a contract is in use: a type gains an
 /// optional property and a type naming the same roles is added. A required property is refused,
-/// paid, on a type whose rules leave it uncovered, and taken by every other type with
-/// permissions.
+/// paid, on a type whose rules leave it uncovered or whose moderators change fields, and
+/// taken by every other type with permissions.
 #[tokio::test]
 async fn should_update_every_worked_example() {
     for (name, example) in worked_examples() {
@@ -651,6 +664,9 @@ async fn should_update_every_worked_example() {
             "{name}"
         );
 
+        if update.covering.is_empty() {
+            continue;
+        }
         let mut requiring = extended;
         requiring["version"] = json!(3);
         for type_name in update.covering {
@@ -744,22 +760,7 @@ async fn create_transition_with_nonce(
     contract: DataContract,
     nonce: u64,
 ) -> (StateTransition, Identifier) {
-    let state_transition = DataContractCreateTransition::new_from_data_contract(
-        contract,
-        nonce,
-        &owner.identity.clone().into_partial_identity_info(),
-        owner.key.id(),
-        &owner.signer,
-        PlatformVersion::latest(),
-        None,
-    )
-    .await
-    .expect("the create transition is built");
-    let StateTransition::DataContractCreate(create) = &state_transition else {
-        panic!("expected a contract create transition");
-    };
-    let id = create.data_contract().id();
-    (state_transition, id)
+    create_at_nonce(owner, contract, nonce, PlatformVersion::latest()).await
 }
 
 /// Another contract the club's roles may name: profiles one per owner, badges whose holder may

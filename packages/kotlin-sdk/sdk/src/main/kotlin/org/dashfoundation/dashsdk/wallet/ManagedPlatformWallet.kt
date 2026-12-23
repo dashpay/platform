@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
+import org.dashfoundation.dashsdk.ffi.AddressPrivateKeyNative
 import org.dashfoundation.dashsdk.ffi.AssetLockBuiltBridge
 import org.dashfoundation.dashsdk.ffi.NativeCleaner
 import org.dashfoundation.dashsdk.ffi.TokensNative
@@ -648,6 +649,35 @@ class ManagedPlatformWallet internal constructor(
         } finally {
             java.lang.ref.Reference.reachabilityFence(payment)
         }
+    }
+
+    /**
+     * The derivation path of [address] within Rust's BIP-44 account 0 scan,
+     * such as `m/44'/5'/0'/0/7`, or null when the scan does not reach it.
+     * Port of Swift's `ManagedPlatformWallet.findBIP44AddressPath(address:)`
+     * (`SwiftDashSDK/PlatformWallet/ManagedPlatformWallet.swift`), bridging
+     * `platform_wallet_find_bip44_address_path`. How far the scan goes is
+     * Rust's decision.
+     *
+     * @throws org.dashfoundation.dashsdk.errors.DashSdkError when [address]
+     *   is not valid on this wallet's network, or (`NotFound`) when the wallet
+     *   has no BIP-44 account 0, so the scan could not run.
+     */
+    suspend fun findBip44AddressPath(address: String): String? = withContext(Dispatchers.IO) {
+        mapNativeErrors { AddressPrivateKeyNative.findBip44AddressPath(handle, address) }
+    }
+
+    /**
+     * The extended public key of BIP-44 account 0, as an `xpub…` or `tpub…`
+     * string. Port of Swift's `ManagedPlatformWallet.bip44AccountXpub()`
+     * (`SwiftDashSDK/PlatformWallet/ManagedPlatformWallet.swift`), bridging
+     * `platform_wallet_bip44_account_xpub`.
+     *
+     * @throws org.dashfoundation.dashsdk.errors.DashSdkError (`NotFound`) when
+     *   the wallet has no BIP-44 account 0.
+     */
+    suspend fun bip44AccountXpub(): String = withContext(Dispatchers.IO) {
+        mapNativeErrors { AddressPrivateKeyNative.bip44AccountXpub(handle) }
     }
 
     /**

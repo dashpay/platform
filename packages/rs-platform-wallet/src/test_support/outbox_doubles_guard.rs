@@ -27,8 +27,10 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ),
     (
         "src/outbox/tests/resolve.rs",
-        1,
-        "answers through closures, counts the reads and checks they ask for the stored transition",
+        2,
+        "one answers through closures, counts the reads and checks they ask for the stored \
+         transition; one answers for each attempt of an operation by its hash and keeps the order \
+         they were asked in",
     ),
     (
         "src/outbox/tests/resume.rs",

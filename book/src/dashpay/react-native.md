@@ -389,12 +389,13 @@ The three calls of
 import { parseShieldedTipAmount, reviewShieldedTip, sendShieldedTip } from '@dashevo/react-native-sdk';
 
 const amount = await parseShieldedTipAmount(manager, typedText); // DASH as typed, to credits
-const review = await reviewShieldedTip(manager, walletId, 'alice');
+const source = { kind: 'account', account: 0 } as const; // or { kind: 'identity', identityId }
+const review = await reviewShieldedTip(manager, walletId, source, 'alice');
 // Show amount, review.recipient and review.change, and wait for the user to confirm.
 
 await sendShieldedTip(manager, {
   walletId,
-  source: { kind: 'account', account: 0 }, // or { kind: 'identity', identityId }
+  source, // the payer the review read
   username: 'alice',
   expectedRecipient: review.recipient, // unchanged
   amount,
@@ -403,14 +404,17 @@ await sendShieldedTip(manager, {
 ```
 
 - Show the parsed amount in the confirmation, not the typed text.
+- Review from the payer that will send: each payer (account, or the identity's own account)
+  has its own history of recipients, so a review from another payer reads the wrong one.
 - `review.recipient` is the identity id and the 43-byte address. `review.change.kind` is
-  `new`, `unchanged`, or `changed` with the `previous` recipient. Show a change plainly.
-  `unchanged` does not mean the name was paid before: the SDK records the recipient when a
-  send starts.
+  `new`, `unchanged`, `changed` with the `previous` recipient, or `maybePaid` with the
+  `recipient` an earlier tip from this payer may have paid. Show a change plainly; for
+  `maybePaid`, show that the earlier tip may have gone and send only on the user's
+  confirmation. A recipient is confirmed once a tip to it executed.
 - `review.unresolved` is `true` when a saved payment to this recipient may still execute, so
   a send now would be refused. `false` does not mean an earlier payment failed.
 - For a tip that starts from a saved contact, pass the contact's identity id to both calls:
-  as the fourth argument of `reviewShieldedTip` and as `contactIdentityId` of
+  as the fifth argument of `reviewShieldedTip` and as `contactIdentityId` of
   `sendShieldedTip`.
 - `sendShieldedTip` resolves the name once more and refuses when the recipient differs from
   `expectedRecipient`.
