@@ -22,15 +22,11 @@ on:
         description: Whether doc comments with code examples have changed
         type: boolean
         default: false
-      shielded-changed:
-        # Computed by the `changes` job in tests.yml (see the
-        # "Check for shielded-relevant changes" step there for the heuristic
-        # and its safety net). When false, the shielded test phase is skipped.
-        # Defaults to true so any caller that doesn't compute the heuristic
-        # gets the full suite.
-        description: Whether shielded code (or anything affecting the shielded suite) changed
-        type: boolean
-        default: true
+      base:
+        # On a push: the last commit of the branch whose run passed.
+        description: Commit a push is compared with; every test runs if empty
+        type: string
+        default: ''
       coverage:
         # Code coverage is collected on the nightly schedule only (tests.yml
         # sets this on `schedule`, and on `workflow_dispatch` when asked). PR
@@ -89,7 +85,9 @@ jobs:
       github.event_name != 'pull_request'
       || github.event.pull_request.head.repo.full_name == github.repository
       || github.event.pull_request.head.repo.owner.login == 'thepastaclaw'
-    timeout-minutes: 90
+    # A full run takes about 45 minutes on the Linux hosts, but the VMs on Macs
+    # need two to three times as long and were often cut off at 90 minutes.
+    timeout-minutes: 120
     defaults:
       run:
         # Self-hosted macOS runners may keep their work directory on a volume
@@ -210,6 +208,36 @@ jobs:
           cache: false
           components: llvm-tools, rustfmt, clippy
 
+      # A pull request or push runs only the tests its changes can affect:
+      # those of the changed crates and of every crate built on them. The
+      # pull_request checkout is the merge commit, whose first parent is the
+      # base-branch tip the merge was built on, so diffing against it yields
+      # exactly the pull request's changes. This works over git transport alone:
+      # api.github.com has repeatedly been unreachable from a runner while git
+      # fetches worked. The nightly run tests the whole workspace, which is what
+      # catches a mistake in the scope.
+      - name: Work out which Rust tests the change can affect
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BASE: ${{ inputs.base }}
+        run: |
+          if [ "$EVENT_NAME" = pull_request ]; then
+            BASE_PARENT=$(git cat-file commit HEAD | awk '/^parent /{print $2; exit}')
+            if [ -z "$BASE_PARENT" ]; then
+              echo "::error::Could not determine the merge commit's base parent"
+              exit 1
+            fi
+            git fetch --depth=1 origin "$BASE_PARENT"
+            echo "base=$BASE_PARENT" >> "$GITHUB_OUTPUT"
+            python3 .github/scripts/rust-test-scope.py --base "$BASE_PARENT" --shielded-if-mentioned
+          elif [ "$EVENT_NAME" = push ] && [ -n "$PUSH_BASE" ]; then
+            git fetch --depth=1 origin "$PUSH_BASE"
+            python3 .github/scripts/rust-test-scope.py --base "$PUSH_BASE"
+          else
+            python3 .github/scripts/rust-test-scope.py
+          fi
+
       # These helpers are part of the pinned runner image. Version checks make
       # image drift fail before the test phase instead of installing tools from
       # a job or silently swallowing a failed installation. Coverage tooling
@@ -249,8 +277,12 @@ jobs:
             --all-features \
             --locked \
             -- --no-deps -D warnings
-          # Kept out of `--all-targets` by `test = false`; see "Test dpp without
-          # its validation feature" below.
+
+      # Kept out of `--all-targets` by `test = false`; see "Test dpp without
+      # its validation feature" below.
+      - name: Clippy lints of the dpp feature tests
+        if: steps.scope.outputs.full == 'true' || contains(steps.scope.outputs.crates, '|dpp-default-features-tests|')
+        run: |
           cargo clippy \
             -p dpp-default-features-tests \
             --test untrusted_decoder \
@@ -274,7 +306,13 @@ jobs:
       # unification hides regressions in whole-workspace builds, so check the
       # standalone graphs and assert the networking stack stays out of the
       # proof-verification tree (native) and out of wasm builds.
-      - name: Check transport-free feature cuts
+      - name: Build the transport-free feature cuts
+        if: >-
+          steps.scope.outputs.full == 'true'
+          || contains(steps.scope.outputs.crates, '|dapi-grpc|')
+          || contains(steps.scope.outputs.crates, '|dash-core-proof|')
+          || contains(steps.scope.outputs.crates, '|drive-proof-verifier|')
+          || contains(steps.scope.outputs.crates, '|wasm-sdk|')
         run: |
           cargo check -p dapi-grpc --no-default-features --features core,platform,client --locked
           cargo check -p drive-proof-verifier --locked
@@ -283,6 +321,9 @@ jobs:
           # Selecting dash-sdk turns on its default mocks but not wasm-sdk's, so
           # wasm-sdk must still map every SdkError variant with its mocks off.
           cargo check -p wasm-sdk -p dash-sdk --lib --locked
+
+      - name: Check the dependency graphs of the feature cuts
+        run: |
           # Native graphs: assert the networking transport stack stays out.
           # `tonic` itself is present (dapi-grpc's generated client types) but
           # without its transport feature — which is exactly what the absence
@@ -377,24 +418,14 @@ jobs:
       # The Rust tests cannot see a broken header layout: link and run the
       # C++ side from the staged headers and archive alone.
       - name: Link dash-sdk-cxx from C++
+        if: steps.scope.outputs.full == 'true' || contains(steps.scope.outputs.crates, '|dash-sdk-cxx|')
         run: packages/rs-sdk-cxx/scripts/cxx-smoke.sh
 
       - name: Detect immutable structure changes
         if: github.event_name == 'pull_request'
+        env:
+          BASE_PARENT: ${{ steps.scope.outputs.base }}
         run: |
-          # Work entirely over git transport: the pull_request checkout is
-          # the PR merge commit, whose first parent is the base-branch tip
-          # the merge was built on, so diffing against it yields exactly the
-          # PR's changes. The previous `gh pr view` call needed
-          # api.github.com, which has repeatedly been unreachable from a
-          # runner while git fetches to github.com kept working — and it
-          # failed the whole job before any test ran.
-          BASE_PARENT=$(git cat-file commit HEAD | awk '/^parent /{print $2; exit}')
-          if [ -z "$BASE_PARENT" ]; then
-            echo "::error::Could not determine the merge commit's base parent"
-            exit 1
-          fi
-          git fetch --depth=1 origin "$BASE_PARENT"
           CHANGED_RS=$(git diff --no-renames --name-only "$BASE_PARENT" HEAD -- '*.rs')
           if [ -z "$CHANGED_RS" ]; then
             echo "No .rs files changed — skipping"
@@ -530,16 +561,12 @@ jobs:
         run: rm -f lcov.info lcov-nonshielded.info lcov-strategy.info lcov-shielded.info
 
       # The drive-abci chain-simulation suite (strategy_tests, ~90
-      # multi-second whole-chain simulations that dominate the test phase's
-      # wall time) is reduced here to the single comprehensive simulation —
-      # see the doc comment on
+      # multi-second whole-chain simulations) is reduced here to the single
+      # comprehensive simulation — see the doc comment on
       # run_chain_comprehensive_mixed_operations_with_epoch_change_and_quorum_rotation
       # for what it covers — plus the process_proposal collision module,
       # which pins a consensus-halt regression and runs in under a second
-      # combined. The remaining simulations run in their own phase
-      # below on push and nightly only, so a regression in one of them is
-      # caught minutes after merge — the same safety-net pattern as the
-      # shielded phase.
+      # combined. The remaining simulations run in their own phase below.
       #
       # Every test phase runs under cargo-llvm-cov only when `coverage` is
       # set (the nightly); otherwise it is a plain nextest run of the very
@@ -547,21 +574,23 @@ jobs:
       # modes select identical tests.
       #
       # `not test(~shield)` leaves the Orchard-heavy tests of dpp, drive,
-      # drive-abci and dash-sdk to the shielded phase below. That phase does
-      # not build platform-wallet-storage, so this phase also selects that
-      # crate's tests with "shield" in their name (SQLite viewing-key rows,
-      # no proving), by the wallet fast path's own rule
-      # (tests-rs-wallet.yml): everything outside `wallet::shielded::`. Nor
-      # does that phase build rs-unified-sdk-jni, whose tests with "shield" in
-      # their name only marshal values, so all of that crate's tests run here.
+      # drive-abci and dash-sdk to the shielded phase below. That phase builds
+      # none of the crates named here, so this one also selects their tests
+      # with "shield" in the name, by the wallet fast path's own rule
+      # (tests-rs-wallet.yml): everything outside `wallet::shielded::`.
+      # All of rs-unified-sdk-jni's tests run here: they only marshal values.
       - name: Run non-shielded tests with nextest (parallel, compiles all packages)
-        if: steps.coverage-cache.outputs.reuse == 'false'
+        # `||` is an empty scope: no Rust crate is affected.
+        if: steps.coverage-cache.outputs.reuse == 'false' && steps.scope.outputs.crates != '||'
         run: |
           if [ "${{ inputs.coverage }}" = "true" ]; then
             RUN=(cargo llvm-cov nextest --no-report)
           else
             RUN=(cargo nextest run)
           fi
+          # Every package is selected whatever the scope, and the filterset picks
+          # the tests: a shorter package list would change the features cargo
+          # unifies, and so rebuild the dependencies.
           "${RUN[@]}" \
             --package drive \
             --package dpp \
@@ -602,15 +631,24 @@ jobs:
             --package key-exchange-contract \
             --all-features \
             --locked \
-            -E '(not test(~shield) or package(=rs-unified-sdk-jni) or (package(=platform-wallet-storage) and not test(~wallet::shielded::))) and (not binary_id(=drive-abci::strategy_tests) or test(~comprehensive_mixed_operations) or test(~process_proposal_collision))'
+            --no-tests "$NO_TESTS" \
+            -E "($SCOPE) and (not test(~shield) or package(=rs-unified-sdk-jni) or ((package(=rs-dapi) or package(=dash-platform-queries) or package(=platform-wallet) or package(=platform-wallet-ffi) or package(=platform-wallet-storage)) and not test(~wallet::shielded::))) and (not binary_id(=drive-abci::strategy_tests) or test(~comprehensive_mixed_operations) or test(~process_proposal_collision))"
         env:
+          SCOPE: ${{ steps.scope.outputs.filter }}
+          # A pull request may affect only crates that have no tests here.
+          NO_TESTS: ${{ steps.scope.outputs.full == 'true' && 'fail' || 'pass' }}
           RUST_MIN_STACK: 4194304
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_DEV_CODEGEN_UNITS: "256"
 
       - name: Run native WASM SDK regression tests
-        if: steps.coverage-cache.outputs.reuse == 'false'
+        if: >-
+          steps.coverage-cache.outputs.reuse == 'false'
+          && (steps.scope.outputs.full == 'true' || contains(steps.scope.outputs.crates, '|wasm-sdk|'))
         run: cargo test -p wasm-sdk --lib --locked -j 2
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_DEV_CODEGEN_UNITS: "256"
 
       # dpp's own tests always build it with `validation` (its dev-dependency
       # on itself turns the feature on), and so does every invocation above,
@@ -622,7 +660,9 @@ jobs:
       # fails the step rather than testing the wrong build. Its target has
       # `test = false`, which keeps it out of the workspace runs above.
       - name: Test dpp without its validation feature
-        if: steps.coverage-cache.outputs.reuse == 'false'
+        if: >-
+          steps.coverage-cache.outputs.reuse == 'false'
+          && (steps.scope.outputs.full == 'true' || contains(steps.scope.outputs.crates, '|dpp-default-features-tests|'))
         run: |
           if [ "${{ inputs.coverage }}" = "true" ]; then
             RUN=(cargo llvm-cov test --no-report)
@@ -647,13 +687,15 @@ jobs:
           cargo llvm-cov report --lcov --output-path lcov-nonshielded.info
           cargo llvm-cov clean --profraw-only
 
-      # The chain simulations excluded from the phase above. PR runs skip
-      # them; push, nightly, and dispatch runs execute them all.
-      - name: Run full chain-simulation suite (push and nightly only)
+      # The chain simulations excluded from the phase above. They reuse its
+      # build and take about three minutes, so a pull request that affects
+      # drive-abci runs them too. When only the runs after a merge had them, a broken
+      # simulation kept v5.1-dev red from 2026-10-30 to 2026-11-03.
+      - name: Run full chain-simulation suite
         id: strategy-tests
         if: >-
           steps.coverage-cache.outputs.reuse == 'false'
-          && github.event_name != 'pull_request'
+          && (steps.scope.outputs.full == 'true' || contains(steps.scope.outputs.crates, '|drive-abci|'))
         run: |
           if [ "${{ inputs.coverage }}" = "true" ]; then
             RUN=(cargo llvm-cov nextest --no-report)
@@ -676,13 +718,14 @@ jobs:
           cargo llvm-cov report --lcov --output-path lcov-strategy.info
           cargo llvm-cov clean --profraw-only
 
-      # When nothing shielded-relevant changed, the phase is skipped (see the
-      # `shielded-changed` input).
+      # Skipped when none of the crates it tests is affected, and on a pull
+      # request also when nothing shielded-relevant changed: see `shielded` in
+      # .github/scripts/rust-test-scope.py.
       - name: Run shielded tests with cargo test (shared process for VK reuse)
         id: shielded-tests
         if: >-
           steps.coverage-cache.outputs.reuse == 'false'
-          && inputs.shielded-changed
+          && steps.scope.outputs.shielded == 'true'
         run: |
           # `--tests` selects every test target except doctests, which have
           # their own gated step at the end of the job. cargo-llvm-cov adds
@@ -714,8 +757,9 @@ jobs:
         run: cargo llvm-cov report --lcov --output-path lcov-shielded.info
 
       # The marker means "this exact tree passed the COMPLETE suite in a
-      # plain run", so it is written only when both skippable phases (chain
-      # simulations and shielded) actually ran and succeeded. A PR fast-path
+      # plain run", so it is written only when the scope was the whole
+      # workspace and both skippable phases (chain simulations and shielded)
+      # actually ran and succeeded. A PR fast-path
       # run must not write it: the post-merge push commonly has the same
       # tree as the PR merge ref, and on the same runner the marker would
       # let the reuse check skip the push run's full phases — the safety net
@@ -726,6 +770,7 @@ jobs:
         if: >-
           ${{ !inputs.coverage
           && steps.coverage-cache.outputs.reuse == 'false'
+          && steps.scope.outputs.full == 'true'
           && steps.strategy-tests.outcome == 'success'
           && steps.shielded-tests.outcome == 'success' }}
         run: git rev-parse 'HEAD^{tree}' > target/tests-tree-hash
