@@ -15,6 +15,8 @@ use crate::inbox::{Inbox, Item};
 /// How many tasks wait at most. Beyond that the thread that needs them verifies them itself.
 const MAX_WAITING: usize = 4096;
 const MAX_THREADS: usize = 16;
+/// So few votes that one thread takes them all: together they take little longer than one.
+const FEW: usize = 8;
 /// How many votes a thread takes at most. Together they cost much less than one by one.
 const MAX_TOGETHER: usize = 64;
 
@@ -67,7 +69,7 @@ impl Shared {
                 let is_vote = |task: &&Task| matches!(task, Task::Vote(..));
                 let waiting = state.tasks.iter().take(self.threads * MAX_TOGETHER);
                 let votes = waiting.take_while(is_vote).count();
-                let share = votes.div_ceil(self.threads).max(1);
+                let share = votes.div_ceil(self.threads).max(votes.min(FEW)).max(1);
                 return Some(state.tasks.drain(..share).collect());
             }
             state = self
