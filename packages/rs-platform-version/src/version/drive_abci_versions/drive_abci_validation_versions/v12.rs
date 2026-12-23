@@ -66,12 +66,12 @@ use super::{
 ///   past its `ttl` does not hold, whether or not the block-end cleanup has removed it.
 /// - the batch `transform_into_action`, 3 rather than 2: each document transition is transformed
 ///   by the per-document generation 1. On a document type with `permissions` a replace is not
-///   held to the stored owner: it is written in the stored owner's name, its storage with
-///   whoever holds it, carries what the permission decision reads, and is refused before any
+///   held to the stored owner: it is written in the stored owner's name, carries who holds the
+///   document's storage and what the permission decision reads, and is refused before any
 ///   read when no rule could permit it; a create carries its change set; a delete no rule
 ///   could permit whoever owns the document is refused before any read; a delete carries the
 ///   bar contract moderation let it through under; a transfer and a price update are not held
-///   to the stored owner, a price update keeps the document's storage with whoever holds it,
+///   to the stored owner, a price update carries who holds the document's storage,
 ///   and a transfer, a price update and a purchase no rule could permit are refused before
 ///   any read and carry the stored document. Every replace names its stored owner. Every
 ///   other type is transformed as before.
