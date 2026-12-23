@@ -30,7 +30,9 @@
 //! The `when` of a rule is one `propertyConstraints` condition that may also compare
 //! `$actorId` ([`ACTOR_ID`]), the identity that signs the transition.
 
-use crate::data_contract::document_type::property_constraints::PropertyConstraint;
+use crate::data_contract::document_type::property_constraints::{
+    ConstraintComparison, PropertyConstraint,
+};
 use crate::data_contract::document_type::v0::DocumentTypeV0;
 use crate::data_contract::document_type::v1::DocumentTypeV1;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
@@ -237,8 +239,9 @@ impl PermissionRule {
 
     /// Whether the rule covers every one of the top-level properties `fields`, on a type whose
     /// moderators change `moderator_fields`: what a create it grants sets, or a replace changes.
-    /// Rules never combine, so a write needs one rule covering all of them. Never for a rule
-    /// granting neither action.
+    /// Rules never combine, so a write needs one rule covering all of them. A rule that has
+    /// `fields` covers a write setting none. The actions are not read: the caller passes a rule
+    /// granting the action it judges ([`DocumentPermissions::rules_granting`]).
     pub fn covers<'a>(
         &self,
         fields: impl IntoIterator<Item = &'a str>,
@@ -282,6 +285,26 @@ impl DocumentPermissions {
         self.rules
             .iter()
             .filter(move |(_, rule)| rule.grants(action))
+    }
+}
+
+/// Whether `condition` is the equality of `$actorId` and `owner` (`$old.$ownerId` or
+/// `$ownerId`), either way round: the owner check, which says who acts and nothing of the
+/// document.
+pub(in crate::data_contract) fn is_owner_check(
+    condition: &PropertyConstraint,
+    owner: &str,
+) -> bool {
+    match condition {
+        PropertyConstraint::IdentifierCompareProperties {
+            comparison,
+            left,
+            right,
+        } => {
+            *comparison == ConstraintComparison::Equal
+                && ((left == ACTOR_ID && right == owner) || (left == owner && right == ACTOR_ID))
+        }
+        _ => false,
     }
 }
 

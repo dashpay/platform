@@ -136,7 +136,7 @@ All refusals are `InvalidContractStructure` (10231).
 
 The rules are fixed when the type is created, but its properties are not: an update may still add some. So decide at creation which rules cover what comes later.
 
-**Which rules cover an addition.** Only the `fields` of a rule count:
+**Which rules cover an addition.** The `fields` of a rule say so:
 
 | The update adds | Covered by |
 |---|---|
@@ -150,12 +150,17 @@ The rules are fixed when the type is created, but its properties are not: an upd
 
 What a required addition needs, for each of the two actions:
 
-- **`replace`**: one rule that covers everything the next replace of a stored document has to set. That is each top-level property the update adds as required, and each object that gains a required member. Rules never combine, so what the update adds needs one rule together, and so does what earlier updates added to other objects, since a document may be older than all of them. A required [`transient`](transient.md) property, which every replace sends, counts too. One such rule is enough: once its holder has set the property on a stored document, the other rules work on that document again. Until then a grantee whose rule names other fields cannot replace it.
+- **`replace`**: one rule without a `when` that covers everything the next replace of a stored document has to set.
+  - That is each top-level property the update adds as required, and each object that gains a required member. A required [`transient`](transient.md) property, which every replace sends, counts too.
+  - Rules never combine, so one rule has to cover all of it together. What earlier updates added to other objects counts as well, since a document may be older than all of them.
+  - Once the rule's holder has set the property on a stored document, the other rules work on that document again. Until then a grantee whose rule names other fields cannot replace it.
+  - A rule with a `when` does not do, since the condition may never hold for some of the stored documents. The owner check `{ "equal": ["$actorId", "$old.$ownerId"] }`, as the whole `when`, is no obstacle: it says who acts, not on what.
+  - Without such a rule the update is still accepted if every replace rule covers all of it, conditions or not: each then still permits what it did.
 - **`create`**: every rule that grants it, since each create has to set a required top-level property. A create rule that does not cover it would never permit a create again, so the update is refused even where another create rule has `["*"]`. A member added inside an object asks nothing more of a create.
 
 An action no rule grants is not judged, since the update takes nothing away: a locked type (`{}`) gains any property, and a type no rule replaces needs only its create rules to cover it. Nor is a create rule that already leaves out a required property. Documents stored before stay valid without the new one.
 
-Who holds the covering rule, and its `when`, are not judged, so give the `["*"]` replace rule to someone who will act.
+Who holds the covering rule is not judged, so give the `["*"]` replace rule to someone who will act.
 
 The fields the type's moderators change (`moderatorAbilities.changeFields`) are covered by no rule, and none of them can become required: the list is fixed, it names only optional properties, and in a type declaring one an object gains members only as optional.
 
@@ -175,9 +180,9 @@ can never gain a required `category`: no replace rule covers it, so the update i
 "contractOwnerMaintains": { "roles": "$contractOwner", "actions": ["replace"], "fields": ["*"] }
 ```
 
-the update would be accepted. The contract owner sets `category` on each item stored before, and from then on the owner and the editors edit that item as they did. A `when` can keep such a rule off fields it should leave alone: with `"when": { "equal": ["title", "$old.title"] }` it changes anything but the title.
+the update would be accepted. The contract owner sets `category` on each item stored before, and from then on the owner and the editors edit that item as they did.
 
-**If a type may ever need a new required property**, create it with a `["*"]` replace rule for a subject you trust, and with `["*"]` in every create rule, using a `when` to hold what a creator may set. Otherwise add the property as optional where a rule covers it, or add a new document type.
+**If a type may ever need a new required property**, create it with a `["*"]` replace rule without a `when` for a subject you trust, and with `["*"]` in every create rule. A create rule may have a `when` to hold what a creator sets. Otherwise add the property as optional where a rule covers it, or add a new document type.
 
 ## `config.roles`
 
@@ -452,7 +457,7 @@ Anyone lists an item, curators the contract owner appoints review it, and an ite
 - `curatorsReview` lets curators set `curation` on items they do not own. Owning an item alone does not permit changing its `curation`: no owner rule covers it. A curator who sets it on someone else's item leaves the item with its owner and is recorded as its `$editorId`.
 - `ownerReprices` conditions the repricing itself: only the owner reprices, and only a cleared item.
 - "Changes hands only when cleared" binds everyone, the owner who transfers and the buyer who purchases alike, so it is a `propertyConstraints` rule on the change of owner, not a `when`. The `$old.$revision` guard keeps it off creates. A create has no stored version: `$old.$ownerId` equals no identifier, so the `notEqual` holds on every create, while `$old.$revision` reads 0. Without the guard every create would need `curation` to be `cleared`, which `anyoneLists` refuses, and no item could ever be listed.
-- Both replace rules name their fields, so no update can ever add a required property to `item`, and an optional one can be set only when an item is listed. A marketplace that expects to need more adds a `["*"]` replace rule for someone it trusts when it creates the type ([Updating a type with permissions](#updating-a-type-with-permissions)). The same holds for the club's `member` and the forge's `issue` below.
+- Both replace rules name their fields, so no update can ever add a required property to `item`, and an optional one can be set only when an item is listed. A marketplace that expects to need more adds a `["*"]` replace rule without a `when`, for someone it trusts, when it creates the type ([Updating a type with permissions](#updating-a-type-with-permissions)). The same holds for the club's `member` and the forge's `issue` below.
 
 ### A club: admins enrol members
 

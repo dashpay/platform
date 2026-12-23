@@ -122,7 +122,10 @@ fn assert_refused(old: &Value, new: &Value, path: &str, uncovered: &str, because
         "Document type item".to_string(),
         format!("new required field '{path}' can not be added"),
         match uncovered {
-            "replace" => "no single rule of the type's permissions granting replace".to_string(),
+            "replace" => {
+                "no single rule of the type's permissions granting replace without a condition"
+                    .to_string()
+            }
             rule => format!("the rule \"{rule}\" of the type's permissions grants create"),
         },
         "Add it as optional".to_string(),
@@ -193,6 +196,66 @@ fn should_need_all_fields_rules_to_add_a_required_property() {
         match uncovered {
             Some(uncovered) => assert_refused(&old, &new, "category", uncovered, &because),
             None => assert_accepted(&old, &new, &because),
+        }
+    }
+}
+
+/// A `when` may never hold for some of the stored documents, so a rule with one does not vouch for
+/// them: a document it leaves out, which another rule could replace, could never be replaced
+/// again. The owner check says who acts and not on what, and where every rule covers the property
+/// each still permits what it did.
+#[test]
+fn should_not_take_a_conditional_replace_rule_for_every_stored_document() {
+    let when = |mut rule: Value, when: Value| {
+        rule["when"] = when;
+        rule
+    };
+    let any = || rule("$owner", "replace", &["*"]);
+    let named = || rule("$contractOwner", "replace", &["title"]);
+    let titled = json!({ "equal": ["$old.title", { "const": "draft" }] });
+    let owner_check = json!({ "equal": ["$actorId", "$old.$ownerId"] });
+    let owner_check_reversed = json!({ "equal": ["$old.$ownerId", "$actorId"] });
+    for (permissions, refused) in [
+        (
+            json!({ "edit": when(any(), titled.clone()), "title": named() }),
+            true,
+        ),
+        // What a condition means is not judged, though every document has a replace meeting this one
+        (
+            json!({ "edit": when(any(), json!({ "equal": ["title", "$old.title"] })), "title": named() }),
+            true,
+        ),
+        (
+            json!({ "edit": when(any(), json!({ "allOf": [owner_check, titled] })), "title": named() }),
+            true,
+        ),
+        (
+            json!({ "edit": when(any(), owner_check.clone()), "title": named() }),
+            false,
+        ),
+        (
+            json!({ "edit": when(any(), owner_check_reversed), "title": named() }),
+            false,
+        ),
+        (
+            json!({ "edit": when(any(), titled.clone()), "keep": any(), "title": named() }),
+            false,
+        ),
+        (json!({ "edit": when(any(), titled.clone()) }), false),
+        (
+            json!({
+                "edit": when(any(), titled.clone()),
+                "other": when(any(), json!({ "notEqual": ["$old.title", { "const": "draft" }] }))
+            }),
+            false,
+        ),
+    ] {
+        let (old, new) = category_added(&permissions);
+        let because = permissions.to_string();
+        if refused {
+            assert_refused(&old, &new, "category", "replace", &because);
+        } else {
+            assert_accepted(&old, &new, &because);
         }
     }
 }

@@ -229,18 +229,54 @@ async fn should_refuse_an_update_requiring_a_property_no_replace_rule_covers() {
     assert_successful(&result, "the editor still reviews the item");
 }
 
-/// The owner's `["*"]` covers the property added later, so the update is taken, and its `when`
-/// still keeps it off the curation. An editor whose rule names its fields can not write an item
-/// stored before until the owner has set the property on it, and can again after.
+/// A rule covering the property only for some of the stored items leaves the others behind: the
+/// owner may edit an item that is not new, while the contract owner may retitle any. The update is
+/// refused, and an item the owner's rule leaves out is still written.
 #[tokio::test]
-async fn should_take_an_update_requiring_a_property_an_all_fields_rule_covers() {
-    let all_fields = items(json!({
+async fn should_refuse_an_update_requiring_a_property_covered_only_under_a_condition() {
+    let conditional = items(json!({
         "ownerEdits": {
             "roles": "$owner",
             "actions": ["replace"],
             "fields": ["*"],
-            "when": { "equal": ["curation", "$old.curation"] }
+            "when": { "notEqual": ["$old.curation", { "const": "new" }] }
         },
+        "contractOwnerRetitles": {
+            "roles": "$contractOwner",
+            "actions": ["replace"],
+            "fields": ["title"]
+        }
+    }));
+    let mut setup = Setup::with_contract(conditional.clone()).await;
+    let item = setup.author_item().await;
+    let result = setup
+        .update(updated(conditional, requiring_a_category))
+        .await;
+    assert_refused_with(
+        &result,
+        10276,
+        "granting replace without a condition",
+        "the owner's rule does not cover a new item",
+    );
+
+    let title = [("title", Value::from("Gold ring"))];
+    let result = setup.edit(Who::Author, &item, &title).await;
+    assert_not_permitted(
+        &result,
+        DocumentActionRefusal::NotPermitted,
+        "the owner's rule leaves out a new item",
+    );
+    let result = setup.edit(Who::ContractOwner, &item, &title).await;
+    assert_successful(&result, "the contract owner still retitles it");
+}
+
+/// The owner's `["*"]` covers the property added later, so the update is taken. An editor whose
+/// rule names its fields can not write an item stored before until the owner has set the property
+/// on it, and can again after.
+#[tokio::test]
+async fn should_take_an_update_requiring_a_property_an_all_fields_rule_covers() {
+    let all_fields = items(json!({
+        "ownerEdits": { "roles": "$owner", "actions": ["replace"], "fields": ["*"] },
         "editorsReview": { "roles": "@editors", "actions": ["replace"], "fields": ["curation"] }
     }));
     let mut setup = Setup::with_contract(all_fields.clone()).await;
@@ -267,16 +303,9 @@ async fn should_take_an_update_requiring_a_property_an_all_fields_rule_covers() 
         "the only rule covering the category is the owner's",
     );
 
-    let category = ("category", Value::from("jewels"));
     let result = setup
-        .edit(Who::Author, &item, &[review.clone(), category.clone()])
+        .edit(Who::Author, &item, &[("category", "jewels".into())])
         .await;
-    assert_not_permitted(
-        &result,
-        DocumentActionRefusal::NotPermitted,
-        "the owner's rule holds only while the curation stays",
-    );
-    let result = setup.edit(Who::Author, &item, &[category]).await;
     assert_successful(&result, "the owner sets the category");
     let result = setup.edit(Who::Editor, &item, &[review]).await;
     assert_successful(&result, "the editor reviews the item again");

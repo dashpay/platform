@@ -22,8 +22,12 @@
 //!   top-level property the update adds as required, and to change every object the document
 //!   holds that gains a required member. A document may be older than earlier updates too, so
 //!   what those added counts with it. Beside that it sends every required `transient` property,
-//!   which always counts as changed. One rule covering all of it is enough: once its holder has
-//!   set the property on a stored document, every other rule works on that document again;
+//!   which always counts as changed. One rule covering all of it is enough, once its holder has
+//!   set the property on a stored document, since every other rule works on that document again.
+//!   But a `when` may never hold for some of the stored documents, so that rule needs to have
+//!   none, or one that is the owner check, which says who acts and not on what. Without such a
+//!   rule, every rule that could permit a replace has to cover all of it: then each still permits
+//!   what it did, since no `when` reads a property added after it;
 //! * **create**: every create has to set the top-level properties the update adds as required, so
 //!   every rule that could permit a create has to cover them. One that does not would never
 //!   permit a create again, whatever the other rules cover. A member added inside an object
@@ -33,25 +37,25 @@
 //! nothing from its holders, and neither is an action no rule grants: a locked type
 //! (`permissions: {}`), or a type no rule replaces.
 //!
-//! Only `fields` are judged, not who holds a rule or its `when`.
+//! Who holds a rule is not judged.
 
 use crate::consensus::basic::data_contract::DataContractInvalidRequiredFieldsUpdateError;
 use crate::data_contract::document_type::accessors::{
     DocumentTypeV0Getters, DocumentTypeV2Getters,
 };
 use crate::data_contract::document_type::permissions::{
-    DocumentAction, DocumentPermissions, DocumentTypePermissionsGetters,
+    is_owner_check, DocumentAction, DocumentPermissions, DocumentTypePermissionsGetters,
+    PermissionRule,
 };
 use crate::data_contract::document_type::property::{
     top_level_property, DocumentProperty, DocumentPropertyType,
 };
+use crate::data_contract::document_type::property_constraints::STORED_OWNER_ID;
 use crate::data_contract::document_type::DocumentTypeRef;
+use crate::data_contract::INITIAL_DATA_CONTRACT_VERSION;
 use crate::validation::SimpleConsensusValidationResult;
 use indexmap::IndexMap;
 use std::collections::BTreeSet;
-
-/// The version a contract is created at: a `requiredSince` above it may be an update's.
-const FIRST_CONTRACT_VERSION: u32 = 1;
 
 impl DocumentTypeRef<'_> {
     /// Refuses an update that requires of a write what the type's rules do not cover, as the
@@ -86,7 +90,7 @@ impl DocumentTypeRef<'_> {
     }
 }
 
-/// Why no replace could write a document stored before the update any more, if so. One property
+/// Why some document stored before the update could never be replaced again, if so. One property
 /// is named and not all of them, since a client reads no error above 2,000 bytes.
 fn uncovered_replace(
     permissions: &DocumentPermissions,
@@ -95,10 +99,8 @@ fn uncovered_replace(
     members: &[AddedRequirement],
     moderator_fields: &BTreeSet<String>,
 ) -> Option<String> {
-    let is_covered = |fields: &BTreeSet<&str>| {
-        permissions
-            .rules_granting(DocumentAction::Replace)
-            .any(|(_, rule)| rule.covers(fields.iter().copied(), moderator_fields))
+    let covers = |rule: &PermissionRule, fields: &BTreeSet<&str>| {
+        rule.covers(fields.iter().copied(), moderator_fields)
     };
     let added = || properties.iter().chain(members);
     let first = added().next()?;
@@ -109,19 +111,39 @@ fn uncovered_replace(
         .chain(set_for_earlier_updates(old))
         .chain(added().flat_map(|added| added.fields.iter().copied()))
         .collect();
-    if !is_covered(&sent_by_every_replace) || is_covered(&set_by_the_next_replace) {
+    // The rules that could permit a replace before the update; `all` holds where there are none
+    let rules: Vec<&PermissionRule> = permissions
+        .rules_granting(DocumentAction::Replace)
+        .map(|(_, rule)| rule)
+        .filter(|rule| covers(rule, &sent_by_every_replace))
+        .collect();
+    if rules
+        .iter()
+        .any(|rule| grants_for_every_document(rule) && covers(rule, &set_by_the_next_replace))
+        || rules
+            .iter()
+            .all(|rule| covers(rule, &set_by_the_next_replace))
+    {
         return None;
     }
     // The one no rule covers even by itself, or the first where only together none does
     let path = &added()
-        .find(|added| !is_covered(&added.fields))
+        .find(|added| !rules.iter().any(|rule| covers(rule, &added.fields)))
         .unwrap_or(first)
         .path;
     Some(format!(
         "new required field '{path}' can not be added: no single rule of the type's permissions \
-         granting replace covers everything a replace of a document stored before would have to \
-         set"
+         granting replace without a condition covers everything a replace of a document stored \
+         before would have to set"
     ))
+}
+
+/// Whether the replaces `rule` grants do not depend on the stored document: it has no `when`, or
+/// one that is the owner check alone, which a rule naming an open role has to carry.
+fn grants_for_every_document(rule: &PermissionRule) -> bool {
+    rule.when
+        .as_ref()
+        .is_none_or(|when| is_owner_check(when, STORED_OWNER_ID))
 }
 
 /// The first rule, in name order, that could permit a create and never could again, if any.
@@ -235,11 +257,12 @@ fn holds_a_member_required_later(object: &IndexMap<String, DocumentProperty>) ->
     })
 }
 
-/// Whether `property` is required from a version above the one a contract is created at.
+/// Whether `property` is required from a version above the one a contract is created at, which
+/// only an update's is.
 fn is_required_later(property: &DocumentProperty) -> bool {
     property
         .required_since
-        .is_some_and(|version| version > FIRST_CONTRACT_VERSION)
+        .is_some_and(|version| version > INITIAL_DATA_CONTRACT_VERSION)
 }
 
 /// The top-level properties every replace changes: the required `transient` ones, which it has

@@ -12,16 +12,14 @@ use crate::data_contract::document_type::class_methods::try_from_schema::{
     aggregate_state_reads, validate_property_constraint_reads,
 };
 use crate::data_contract::document_type::permissions::{
-    DocumentAction, PermissionFields, PermissionSubject, ACTOR_ID, PERMISSIONS, RULE_FIELDS,
-    RULE_WHEN,
+    is_owner_check, DocumentAction, PermissionFields, PermissionSubject, ACTOR_ID, PERMISSIONS,
+    RULE_FIELDS, RULE_WHEN,
 };
 use crate::data_contract::document_type::property::{
     DocumentPropertyReferenceTarget, LookupKeyParam, LookupKeySource, WhereCondition,
     WhereContainsBound, WhereNotEqualBound,
 };
-use crate::data_contract::document_type::property_constraints::{
-    ConstraintComparison, PropertyConstraint,
-};
+use crate::data_contract::document_type::property_constraints::PropertyConstraint;
 use crate::data_contract::document_type::restricted_creation::CreationRestrictionMode;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::{property_names, DocumentTypeRef};
@@ -428,21 +426,12 @@ fn membership_leaf(
 /// Whether `condition` is, or holds as a direct child of a top-level `allOf`, the equality
 /// of `$actorId` and `owner` (`$old.$ownerId` or `$ownerId`), either way round.
 pub(super) fn carries_owner_check(condition: Option<&PropertyConstraint>, owner: &str) -> bool {
-    let is_check = |condition: &PropertyConstraint| match condition {
-        PropertyConstraint::IdentifierCompareProperties {
-            comparison,
-            left,
-            right,
-        } => {
-            *comparison == ConstraintComparison::Equal
-                && ((left == ACTOR_ID && right == owner) || (left == owner && right == ACTOR_ID))
-        }
-        _ => false,
-    };
     match condition {
         None => false,
-        Some(PropertyConstraint::AllOf(conditions)) => conditions.iter().any(is_check),
-        Some(condition) => is_check(condition),
+        Some(PropertyConstraint::AllOf(conditions)) => conditions
+            .iter()
+            .any(|condition| is_owner_check(condition, owner)),
+        Some(condition) => is_owner_check(condition, owner),
     }
 }
 
