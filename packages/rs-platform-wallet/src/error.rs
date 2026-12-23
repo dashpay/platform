@@ -1151,6 +1151,19 @@ pub enum PlatformWalletError {
         active_from: u32,
     },
 
+    /// Platform's rules for the keys of a new identity, at the protocol version the network
+    /// runs, refuse these keys: a key type the network does not admit yet, or a key structure
+    /// its check refuses. The message names the version and Platform's reason. A fresh create
+    /// is refused before anything is funded or sent, so nothing was charged. A create whose
+    /// asset lock was already funded (a resumed lock, or one whose wait for its proof crossed
+    /// a protocol upgrade) is refused by the check made again before submitting, and is
+    /// reported with that lock's class: `LockHeld` with the lock while it can still fund a
+    /// registration, which the host resumes with another set of keys, and `MaybeSent` with no
+    /// lock otherwise, where the host reconciles the payment it has. Neither is a reason to
+    /// fund a second lock. A retry of the same keys meets the same refusal.
+    #[error("{0}")]
+    NewIdentityKeysRefused(String),
+
     /// The keys of a new identity include the classical DashPay pair (`key_ids`): an
     /// `ECDSA_SECP256K1` ENCRYPTION or DECRYPTION key bound to DashPay's `contactRequest`
     /// documents, which a new identity no longer registers where the network has the key
@@ -2179,6 +2192,7 @@ impl PlatformWalletError {
             | Self::NetworkProtocolVersionUnsupported { .. }
             | Self::IdentityKeysNeedNewerSdkVersion { .. }
             | Self::NewIdentityClassicalDashPayKeys { .. }
+            | Self::NewIdentityKeysRefused(_)
             | Self::IdentityFundingBelowMinimum { .. }
             | Self::WalletRemovedBeforeKeysStored(_)
             | Self::P2pqkhAddressStorageUnsupported
@@ -2515,6 +2529,7 @@ impl PlatformWalletError {
                 | Self::NetworkProtocolVersionUnsupported { .. }
                 | Self::IdentityKeysNeedNewerSdkVersion { .. }
                 | Self::NewIdentityClassicalDashPayKeys { .. }
+                | Self::NewIdentityKeysRefused(_)
                 | Self::IdentityFundingBelowMinimum { .. }
                 | Self::WalletRemovedBeforeKeysStored(_)
                 // A storage backend to change.

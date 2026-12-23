@@ -1722,6 +1722,9 @@ fn map_identity_create_result(
         // DashPay pair on a network with key exchanges. It keeps its own code (105) and its
         // key ids and protocol version, as on every other identity create.
         Err(e @ PlatformWalletError::NewIdentityClassicalDashPayKeys { .. }) => e.into(),
+        // Keys Platform's own rules refuse at the network's version keep their code (117)
+        // too, as on every other identity create.
+        Err(e @ PlatformWalletError::NewIdentityKeysRefused(_)) => e.into(),
         // Everything else is a note spend's outcome like any other, so it
         // takes the spend contract's codes and messages.
         Err(e) => map_spend_result(Err(e), IDENTITY_CREATE_FROM_POOL_OPERATION),
@@ -6888,6 +6891,25 @@ mod tests {
             message_of(&refused),
             r#"{"keyIds":[4,5],"networkVersion":16}"#
         );
+    }
+
+    /// A set of keys the network would refuse keeps its own code and message on an identity
+    /// create from the pool, as on the other creates, and says nothing was sent.
+    #[test]
+    fn should_keep_the_refused_keys_result_on_an_identity_create_from_the_pool() {
+        let (refused, written) = map_identity_create_result(Err(
+            PlatformWalletError::NewIdentityKeysRefused("key 3 is refused".to_string()),
+        ));
+        assert_eq!(
+            refused.code,
+            PlatformWalletFFIResultCode::ErrorNewIdentityKeysRefused
+        );
+        assert_eq!(
+            refused.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert_eq!(written, None);
+        assert_eq!(message_of(&refused), "key 3 is refused");
     }
 
     /// A key-unavailable signer completion preserved under `Sdk` by the wallet

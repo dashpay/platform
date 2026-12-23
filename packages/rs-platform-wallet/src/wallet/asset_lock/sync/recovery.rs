@@ -203,6 +203,7 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::NetworkProtocolVersionUnsupported { .. }
             | PlatformWalletError::IdentityKeysNeedNewerSdkVersion { .. }
             | PlatformWalletError::NewIdentityClassicalDashPayKeys { .. }
+            | PlatformWalletError::NewIdentityKeysRefused(_)
             | PlatformWalletError::IdentityFundingBelowMinimum { .. }
             | PlatformWalletError::WalletRemovedBeforeKeysStored(..)
             | PlatformWalletError::P2pqkhAddressStorageUnsupported
