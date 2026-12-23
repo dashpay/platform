@@ -255,7 +255,7 @@ Every element a test drives has a stable `testID`, the same on iOS
 | A call | `<call>-button`, `<call>-status` (`idle`, `running`, `ok`, `error`), `<call>-output`; `<call>-reveal-button` for a call whose result is a secret |
 | A call's field | `<call>-<field>-input`, for example `createWallet-mnemonic-input` |
 | A call's choice | `<call>-<field>-<option>`, for example `openManager-network-mainnet` or `sendShieldedTip-sourceKind-identity` |
-| Events | `events-subscribe-button`, `events-unsubscribe-button`, `events-clear-button`, `events-status` (`subscriptions: <n>`), `events-count` (`received: <n>`), `events-output` |
+| Events | `events-subscribe-button`, `events-unsubscribe-button`, `events-clear-button`, `events-status` (`subscriptions: <n>`), `events-count` (`received: <n>`), `events-types` (`types: <type> <n>, ...`), `events-output` |
 
 `<call>` is the package's function name, such as `openManager`. Each call on
 a screen is an `Action` (`src/components/Action.tsx`), which gives it these
