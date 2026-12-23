@@ -3,7 +3,8 @@ import DashSDKFFI
 
 // MARK: - Typed result code
 
-/// Swift mirror of the Rust `PlatformWalletFFIResultCode` enum.
+/// Swift mirror of the Rust `PlatformWalletFFIResultCode` enum, whose doc comment in
+/// `packages/rs-platform-wallet-ffi/src/error.rs` has the rules for adding a code.
 public enum PlatformWalletResultCode: Int32, Sendable {
     case success = 0
     case errorInvalidHandle = 1

@@ -1553,6 +1553,9 @@ sealed class DashSdkError(
          * applied to the dedicated retry-semantics types, so those are
          * never overridden; mixed old-native/new-Kotlin artifacts are
          * unsupported — see [PlatformWallet.SigningKeyUnavailable.MESSAGE_MARKER]).
+         *
+         * The enum's doc comment in `packages/rs-platform-wallet-ffi/src/error.rs`
+         * has the rules for adding a code.
          */
         private fun fromPlatformWalletNative(
             code: Int,
