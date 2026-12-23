@@ -337,9 +337,12 @@ impl OperationKind {
     /// whose transitions all spend one asset lock outpoint may: Platform
     /// consumes the outpoint for one of them, so the attempts exclude each
     /// other. A proved paid failure of one attempt closes the operation
-    /// without waiting for the others, so such a kind must also sign every
-    /// attempt so that what fails one fails them all (the same keys, for an
-    /// identity registration). No kind does yet.
+    /// without waiting for the others, so such a kind may opt in only once
+    /// it is shown that a paid failure of one attempt rules the others out.
+    /// The same identity keys in every attempt are needed for that and may
+    /// not be enough: a check that depends on the block, such as a key's
+    /// expiry against the block time, can fail one attempt and pass a later
+    /// one. No kind does yet.
     pub fn allows_further_attempts(&self) -> bool {
         match self {
             OperationKind::IdentityTopUpFromAddresses(_)

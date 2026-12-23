@@ -7,12 +7,13 @@ use dpp::serialization::PlatformSerializable;
 
 use super::{
     asset_lock_attempt, asset_lock_transition, attempt, dispatched_on_asset_lock, further_probe,
-    gate, out_point_gate, probe, stored, transition, ScriptedStore, OTHER_WALLET, WALLET,
+    gate, inserted, operation, out_point_gate, probe, stored, transition, ScriptedStore,
+    OTHER_WALLET, WALLET,
 };
 use crate::broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses};
 use crate::outbox::kind::Attribution;
 use crate::outbox::record::{
-    Attempt, DispatchState, IntentKey, LandedBy, OperationId, OperationState,
+    Attempt, DispatchState, IntentKey, LandedBy, NewOperation, OperationId, OperationState,
 };
 use crate::outbox::store::{InMemoryOutboxStore, OutboxStore, OutboxStoreError};
 use crate::outbox::{
@@ -644,6 +645,17 @@ async fn should_send_nothing_of_a_further_attempt_the_record_refuses() {
     let id = dispatched_on_asset_lock(&*store, wallet_id, probe(Attribution::Unknown), 1);
     assert!(refused(send_further(&outbox, &sdk, &wallet, id, 1).await));
     assert_eq!(stored(&*store, id).attempts.len(), 1);
+
+    // It is still a reservation: its first send claims the dispatch.
+    let id = inserted(
+        &*store,
+        NewOperation {
+            kind: further_probe(Attribution::Unknown),
+            ..operation(wallet_id, "reserved", &[out_point_gate(3)])
+        },
+    );
+    assert!(refused(send_further(&outbox, &sdk, &wallet, id, 3).await));
+    assert!(stored(&*store, id).attempts.is_empty());
 
     // Refused before the claim, so before any dispatch.
     assert!(!store.calls().contains(&"note_delivery"));

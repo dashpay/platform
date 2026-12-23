@@ -374,11 +374,10 @@ impl Outbox {
         // paid failure closes the operation: its attempts differ in their
         // proof or their fee and not in what they ask for, so another would
         // fail the same way and pay again, and closing stops the wallet
-        // from sending it. Not while the lookup of another attempt gave no
-        // answer, though: that one may be the attempt that executed, and a
-        // later resolution asks again.
+        // from sending it. That holds whatever the lookups of the other
+        // attempts answered: an operation kept open for one that gave no
+        // answer would have that attempt sent again, to pay again.
         let mut failed_paid = None;
-        let mut unanswered = false;
         for attempt in &record.attempts {
             // A block may contain split transactions, including ones whose
             // witnesses have been pruned. Match the transaction leaf directly.
@@ -406,7 +405,6 @@ impl Outbox {
                 // A network that does not serve the lookup yet, or a node
                 // that did not answer: the inputs still decide.
                 Err(error) => {
-                    unanswered = true;
                     tracing::debug!(
                         operation = %record.id,
                         %error,
@@ -415,7 +413,7 @@ impl Outbox {
                 }
             }
         }
-        if let (Some(outcome), false) = (failed_paid, unanswered) {
+        if let Some(outcome) = failed_paid {
             return Ok(Finding::Outcome(outcome));
         }
 

@@ -1087,12 +1087,16 @@ async fn should_resume_an_operation_with_two_attempts_after_a_restart_and_close_
 /// A lookup that gave no answer may be of the attempt that executed, so a
 /// paid failure of another attempt does not close the operation on it.
 #[tokio::test]
-async fn should_not_close_as_failed_and_paid_while_the_lookup_of_another_attempt_gave_no_answer() {
+async fn should_close_as_failed_and_paid_though_the_lookup_of_another_attempt_gave_no_answer() {
     let fixture = Fixture::new().await;
     let (id, [earlier, later]) = fixture.dispatched_with_two_attempts(Attribution::Unknown);
     let reads = AttemptReads::default()
         .holding(&earlier, 30, 1_005)
         .not_answering(&later);
+    let failed_paid = OperationState::FailedPaid {
+        height: 30,
+        code: 1_005,
+    };
 
     let resolution = fixture
         .outbox
@@ -1100,26 +1104,12 @@ async fn should_not_close_as_failed_and_paid_while_the_lookup_of_another_attempt
         .await
         .expect("resolved");
 
+    // Kept open, the attempt that gave no answer would be sent again and
+    // pay again.
     assert!(
-        matches!(resolution, Resolution::StillPossible),
+        matches!(resolution, Resolution::Closed(outcome) if outcome == failed_paid),
         "{resolution:?}"
     );
-    let record = stored(&*fixture.store, id);
-    assert!(record.state == OperationState::Dispatched && record.is_open());
-    assert!(!fixture.out_point_is_free());
-
-    // Asked again, the lookup answers: the later attempt executed.
-    let reads = AttemptReads::default()
-        .holding(&earlier, 30, 1_005)
-        .holding(&later, 40, 0);
-    let landed = OperationState::Landed {
-        height: 40,
-        by: LandedBy::Hash,
-    };
-    let resolution = fixture
-        .outbox
-        .resolve(&reads, &fixture.wallet, id, None)
-        .await
-        .expect("resolved");
-    assert!(matches!(resolution, Resolution::Closed(outcome) if outcome == landed));
+    assert_eq!(reads.asked(), [earlier.hash, later.hash]);
+    assert!(fixture.out_point_is_free());
 }

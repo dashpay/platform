@@ -883,6 +883,16 @@ impl Outbox {
         if record.wallet_id != wallet.wallet_id() {
             return Err(FurtherAttemptError::OtherWallet);
         }
+        // A reservation is sent by `send_recorded`, which claims its first
+        // dispatch; an attempt added here would be claimed in place of the
+        // one that sender broadcasts.
+        if record.state != OperationState::Dispatched {
+            return Err(FurtherAttemptError::Store(OutboxStoreError::NotAllowed {
+                id,
+                action: "sending a further attempt of an operation that is not dispatched",
+                state: record.state,
+            }));
+        }
         let submission = Submission::of(signed, version).map_err(|error| match error {
             NotSubmittable::Refused(error) => FurtherAttemptError::Refused(error),
             NotSubmittable::NotReplayable => FurtherAttemptError::NotReplayable,
