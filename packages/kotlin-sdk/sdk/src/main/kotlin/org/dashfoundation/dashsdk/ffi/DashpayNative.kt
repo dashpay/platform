@@ -58,6 +58,41 @@ internal object DashpayNative {
     external fun searchDpnsNames(walletHandle: Long, prefix: String, limit: Int): String?
 
     /**
+     * Resolve a DPNS name (`"alice"` or `"alice.dash"`) to the 32-byte
+     * identity id that owns it, wallet-scoped; null when the name is
+     * unregistered. Blocking (network). Bridges
+     * `platform_wallet_resolve_dpns_name`.
+     * ← Swift `ManagedPlatformWallet.resolveDpnsName(_:)`.
+     */
+    external fun resolveDpnsName(walletHandle: Long, name: String): ByteArray?
+
+    /**
+     * Reserve a fresh Core payout address of the established contact
+     * [toContactIdentityId] for [fromIdentityId]; the wallet persists the
+     * reservation before returning, so each successful call consumes an
+     * address. [coreSignerHandle] is the manager's `MnemonicResolverHandle`.
+     * Returns the address string; throws on failure. Bridges
+     * `platform_wallet_reserve_dashpay_payment_address`.
+     * ← Swift `ManagedPlatformWallet.reserveDashPayPaymentAddress(fromIdentityId:toContactIdentityId:)`.
+     */
+    external fun reservePaymentAddress(
+        walletHandle: Long,
+        fromIdentityId: ByteArray,
+        toContactIdentityId: ByteArray,
+        coreSignerHandle: Long,
+    ): String?
+
+    /**
+     * The DashPay profile [identityId] publishes on Platform now, fetched
+     * with proof through the manager's SDK (no wallet needed). Same JSON
+     * shape as [TokensNative.getDashPayProfile], or null when the identity
+     * has no profile. Blocking (network). Bridges
+     * `platform_wallet_manager_fetch_dashpay_profile`.
+     * ← Swift `PlatformWalletManager.fetchDashPayProfile(identityId:)`.
+     */
+    external fun walletManagerFetchDashPayProfile(managerHandle: Long, identityId: ByteArray): String?
+
+    /**
      * Per-account balance snapshot for [walletId] off the manager
      * handle. Returns a JSON array — per account: `typeTag`,
      * `standardTag`, `index`, `registrationIndex`, `keyClass`,
@@ -278,6 +313,30 @@ internal object DashpayNative {
      * ← Swift `ManagedPlatformWallet.parseInvitation`.
      */
     external fun parseInvitation(uri: String): String?
+
+    /**
+     * What an invitation holds and whether it was claimed, without claiming
+     * it. JNI descriptor `(JLjava/lang/String;)Ljava/lang/String;`; thin
+     * marshaler over `platform_wallet_invitation_claim_status_for_identity`.
+     * Returns a JSON object: `prospectiveIdentityId` (lower-hex 32 bytes),
+     * `amountDuffs`, `isInstant`, `isChainLocked`, `alreadyClaimed`,
+     * `claimedByThisWallet` (true, false, or null when unknown). Blocks on
+     * the network (up to ~12 s of retries). The [uri] is a bearer credential:
+     * never log it. Throws [DashSDKException] with the platform-wallet code
+     * offset by 1000.
+     * ← Swift `ManagedPlatformWallet.invitationClaimStatusForThisWallet(uri:)`.
+     */
+    external fun invitationClaimStatusForThisWallet(walletHandle: Long, uri: String): String?
+
+    /**
+     * Whether an invitation holding [amountDuffs] looks large enough to claim
+     * now. JNI descriptor `(JJ)Ljava/lang/String;`; thin marshaler over
+     * `platform_wallet_invitation_amount_check`. Returns a JSON object:
+     * `estimatedDuffs`, `mayBeTooSmall`. Blocks on the network. Throws
+     * [DashSDKException] with the platform-wallet code offset by 1000.
+     * ← Swift `ManagedPlatformWallet.invitationAmountCheck(amountDuffs:)`.
+     */
+    external fun invitationAmountCheck(walletHandle: Long, amountDuffs: Long): String?
 
     /**
      * Create a DashPay invitation voucher and return the shareable

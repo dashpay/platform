@@ -688,9 +688,10 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
         // pre-PR exactly.
         //
         // The per-document generation 1 (`transform_into_action` 3, protocol version 16)
-        // writes a replace on a type with `permissions` in the stored owner's name, its storage
-        // with whoever holds it: on such a type each document is fetched by id with its storage
-        // flags, which name the holder, instead. Every earlier version fetches as before.
+        // writes a replace on a type with `permissions` in the stored owner's name, and one not
+        // signed by the owner leaves the storage with whoever holds it: on such a type each
+        // document is fetched by id with its storage flags, which name the holder, instead.
+        // Every earlier version fetches as before.
         let per_document_generation = platform_version
             .drive_abci
             .validation_and_processing

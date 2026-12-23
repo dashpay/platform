@@ -1,5 +1,7 @@
 use super::*;
-use crate::test_support::{prelude::*, test_platform_wallet_manager};
+use crate::test_support::{
+    prelude::*, test_platform_wallet_manager, test_platform_wallet_manager_with, RecordingPersister,
+};
 use key_wallet::wallet::balance::WalletCoreBalance;
 
 use crate::test_support::NoopTestPersister;
@@ -8,7 +10,10 @@ use std::sync::OnceLock;
 use dash_async::WorkerStatus;
 
 #[cfg(feature = "shielded")]
-use crate::wallet::shielded::store::ShieldedStore;
+use crate::{
+    changeset::ShieldedSubwalletStartState,
+    wallet::shielded::{store::ShieldedStore, SubwalletId},
+};
 use crate::{
     changeset::{flush_ledger::FlushLedgers, FlushLedger},
     events::EventHandler,
@@ -434,7 +439,7 @@ async fn timed_out_drain_latches_gate_closed_until_a_successful_drain() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn reopen_if_drained_keeps_latch_while_pass_in_flight_and_clears_it_after() {
+async fn clear_latch_if_drained_keeps_latch_while_pass_in_flight_and_clears_it_after() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     let gate = QuiesceGate::default();
@@ -447,14 +452,14 @@ async fn reopen_if_drained_keeps_latch_while_pass_in_flight_and_clears_it_after(
     );
     assert!(gate.is_closed());
 
-    assert!(!gate.reopen_if_drained(&is_syncing));
+    assert!(!gate.clear_latch_if_drained(&is_syncing));
     assert!(gate.is_closed());
 
     is_syncing.store(false, Ordering::Release);
-    assert!(gate.reopen_if_drained(&is_syncing));
+    assert!(gate.clear_latch_if_drained(&is_syncing));
     assert!(!gate.is_closed());
 
-    assert!(gate.reopen_if_drained(&is_syncing));
+    assert!(gate.clear_latch_if_drained(&is_syncing));
     assert!(!gate.is_closed());
 
     is_syncing.store(true, Ordering::Release);
@@ -465,13 +470,13 @@ async fn reopen_if_drained_keeps_latch_while_pass_in_flight_and_clears_it_after(
     );
     is_syncing.store(false, Ordering::Release);
     let hold = gate.hold();
-    assert!(gate.reopen_if_drained(&is_syncing));
+    assert!(gate.clear_latch_if_drained(&is_syncing));
     assert!(gate.is_closed());
     drop(hold);
     assert!(!gate.is_closed());
 
     gate.seal();
-    assert!(gate.reopen_if_drained(&is_syncing));
+    assert!(gate.clear_latch_if_drained(&is_syncing));
     assert!(gate.is_closed());
 }
 
@@ -537,13 +542,176 @@ async fn balance_snapshot_survives_wallets_map_write_contention() {
     writer.join().unwrap();
 }
 
+#[tokio::test]
+async fn should_refuse_to_resync_a_wallet_it_does_not_manage() {
+    let manager = make_manager();
+    assert_matches!(
+        manager.resync_wallet(&[0x77; 32]).await,
+        Err(PlatformWalletError::WalletNotFound(_))
+    );
+}
+
+async fn synced_height<P: PlatformWalletPersistence + 'static>(
+    manager: &PlatformWalletManager<P>,
+    wallet_id: &WalletId,
+) -> u32 {
+    let wallet = manager.registered_wallet(wallet_id).await;
+    let ledger = wallet.core().ledger().read().await.unwrap();
+    ledger.core_wallet.synced_height()
+}
+
+/// A manager with one wallet scanned past its birth height, and the height a resync goes back to.
+async fn manager_with_a_scanned_wallet() -> (
+    Arc<PlatformWalletManager<RecordingPersister>>,
+    Arc<RecordingPersister>,
+    WalletId,
+    u32,
+) {
+    let persister = Arc::new(RecordingPersister::new());
+    let (manager, wallet_id) = test_platform_wallet_manager_with(Arc::clone(&persister)).await;
+    let before_birth = {
+        let wallet = manager.registered_wallet(&wallet_id).await;
+        let mut ledger = wallet.core().ledger().write().await.unwrap();
+        let birth_height = ledger.core_wallet.birth_height();
+        ledger.core_wallet.update_synced_height(birth_height + 500);
+        birth_height.saturating_sub(1)
+    };
+    persister.clear_stored();
+    (manager, persister, wallet_id, before_birth)
+}
+
+fn stored_core_rewinds(persister: &RecordingPersister) -> Vec<Option<u32>> {
+    persister
+        .stored_changesets()
+        .into_iter()
+        .filter_map(|changeset| changeset.core)
+        .filter(|core| core.synced_height_is_rewind)
+        .map(|core| core.synced_height)
+        .collect()
+}
+
+#[tokio::test]
+async fn should_rewind_and_store_the_core_and_address_positions_on_resync() {
+    let (manager, persister, wallet_id, before_birth) = manager_with_a_scanned_wallet().await;
+
+    manager.resync_wallet(&wallet_id).await.unwrap();
+
+    assert_eq!(synced_height(&manager, &wallet_id).await, before_birth);
+    assert_eq!(stored_core_rewinds(&persister), vec![Some(before_birth)]);
+    assert!(
+        persister.buffered(&wallet_id).is_empty(),
+        "every rewind is committed when the resync returns"
+    );
+    let positions: Vec<_> = persister
+        .stored_changesets()
+        .into_iter()
+        .filter_map(|changeset| changeset.platform_addresses)
+        .map(|addresses| {
+            (
+                addresses.sync_height,
+                addresses.sync_timestamp,
+                addresses.last_known_recent_block,
+                addresses.addresses.len(),
+            )
+        })
+        .collect();
+    assert_eq!(positions, vec![(Some(0), Some(0), Some(0), 0)]);
+
+    manager.resync_wallet(&wallet_id).await.unwrap();
+    assert_eq!(
+        stored_core_rewinds(&persister),
+        vec![Some(before_birth); 2],
+        "a repeated resync stores the position again"
+    );
+}
+
+#[tokio::test]
+async fn should_restart_the_other_scans_when_one_cannot_be_stored_on_resync() {
+    let (manager, persister, wallet_id, before_birth) = manager_with_a_scanned_wallet().await;
+    persister.fail_next_store(PersistenceErrorKind::Transient);
+
+    manager.resync_wallet(&wallet_id).await.unwrap_err();
+
+    assert_eq!(synced_height(&manager, &wallet_id).await, before_birth);
+    assert!(persister
+        .stored_changesets()
+        .iter()
+        .any(|changeset| changeset.platform_addresses.is_some()));
+}
+
+/// The host holds the position of an account no coordinator has bound, as before the first bind.
 #[cfg(feature = "shielded")]
-const REFUSAL_WAIT: Duration = Duration::from_secs(10);
+#[tokio::test]
+async fn should_rewind_a_shielded_account_that_is_not_bound_on_resync() {
+    let resynced: Arc<OnceLock<WalletId>> = Arc::default();
+    let other_wallet: WalletId = [0x5A; 32];
+    let host_wallet = Arc::clone(&resynced);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.sqlite");
+    let is_restart_due = {
+        let path = path.clone();
+        move || {
+            rusqlite::Connection::open(&path)
+                .unwrap()
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM shielded_store_meta WHERE key = 'restart_due')",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )
+                .unwrap()
+        }
+    };
+    let is_due_at_load = is_restart_due.clone();
+    let persister = Arc::new(RecordingPersister::new().loading(move || {
+        let mut start = ClientStartState::default();
+        if host_wallet.get().is_some() {
+            assert!(is_due_at_load(), "due before a position is rewound");
+        }
+        for wallet_id in host_wallet.get().into_iter().chain([&other_wallet]) {
+            start.shielded.per_subwallet.insert(
+                SubwalletId::new(*wallet_id, 3),
+                ShieldedSubwalletStartState {
+                    has_sync_state: true,
+                    last_synced_index: 4096,
+                    ..Default::default()
+                },
+            );
+        }
+        start
+    }));
+    let (manager, wallet_id) = test_platform_wallet_manager_with(Arc::clone(&persister)).await;
+    manager.configure_shielded(&path).await.unwrap();
+    let coordinator = manager.shielded_coordinator().await.unwrap();
+    coordinator
+        .store()
+        .write()
+        .await
+        .append_commitment(&[7u8; 32], true)
+        .unwrap();
+    resynced.set(wallet_id).unwrap();
+
+    persister.fail_next_load(PersistenceErrorKind::Transient);
+    assert!(manager.resync_wallet(&wallet_id).await.is_err());
+    assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 1);
+    assert!(is_restart_due());
+
+    manager.resync_wallet(&wallet_id).await.unwrap();
+
+    assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 0);
+    assert!(!is_restart_due());
+    let rewound: Vec<_> = persister
+        .committed(&wallet_id)
+        .into_iter()
+        .filter_map(|changeset| changeset.shielded)
+        .flat_map(|shielded| shielded.synced_indices)
+        .collect();
+    assert_eq!(rewound, vec![(SubwalletId::new(wallet_id, 3), 0)]);
+}
 
 #[cfg(feature = "shielded")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn should_refuse_a_shielded_clear_and_keep_the_sync_loop_while_an_operation_is_admitted() {
-    let manager = make_manager();
+async fn should_empty_the_shielded_tree_and_keep_its_loop_running_on_resync() {
+    let (manager, _persister, wallet_id, _) = manager_with_a_scanned_wallet().await;
     let dir = tempfile::tempdir().unwrap();
     manager
         .configure_shielded(dir.path().join("tree.sqlite"))
@@ -557,23 +725,12 @@ async fn should_refuse_a_shielded_clear_and_keep_the_sync_loop_while_an_operatio
         .append_commitment(&[7u8; 32], true)
         .unwrap();
     manager.shielded_sync_arc().start();
-    assert!(manager.shielded_sync().is_running());
 
-    let operation = coordinator.operation_guard().await;
-    let refused = tokio::time::timeout(REFUSAL_WAIT, manager.clear_shielded())
-        .await
-        .expect("a refused Clear returns without waiting for the operation");
-    assert_matches!(
-        refused,
-        Err(PlatformWalletError::ShieldedOperationInProgress)
-    );
-    assert!(manager.shielded_sync().is_running());
-    assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 1);
+    manager.resync_wallet(&wallet_id).await.unwrap();
 
-    drop(operation);
-    manager.clear_shielded().await.unwrap();
-    assert!(!manager.shielded_sync().is_running());
+    assert!(manager.shielded_sync().is_running());
     assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 0);
+    manager.shielded_sync().stop();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -599,6 +756,24 @@ async fn should_deliver_a_balance_event_through_the_manager_fanout_to_a_live_wal
         });
 
     assert_eq!(wallet.balance().confirmed(), snapshot.confirmed());
+}
+
+#[tokio::test]
+async fn should_rejoin_the_adapter_after_a_cancelled_shutdown() {
+    let (release, blocked) = tokio::sync::oneshot::channel();
+    let mut slot = Some(tokio::spawn(async move { blocked.await.unwrap() }));
+    let worker = WalletWorker::EventAdapter;
+    {
+        let mut drain = Box::pin(join_worker(&mut slot, EVENT_ADAPTER_JOIN_BUDGET, worker));
+        assert!(futures::poll!(drain.as_mut()).is_pending());
+    }
+    assert!(slot.is_some());
+    release.send(()).unwrap();
+    assert_matches!(
+        join_worker(&mut slot, EVENT_ADAPTER_JOIN_BUDGET, worker).await,
+        WorkerStatus::Ok
+    );
+    assert!(slot.is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -36,7 +36,7 @@ use dpp::state_transition::batch_transition::{
     BatchTransition, BatchTransitionV0, BatchTransitionV1,
 };
 use dpp::state_transition::proof_result::StateTransitionProofResult;
-use dpp::state_transition::proof_result::{CellState, StateValue};
+use dpp::state_transition::proof_result::{EntryState, StateValue};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -664,7 +664,7 @@ fn should_read_the_stored_owner_and_price_in_a_merged_grantee_proof() {
     else {
         panic!("expected snapshot")
     };
-    let CellState::Value(StateValue::Document(doc)) = &snapshot.items[0].cells[0].state else {
+    let EntryState::Value(StateValue::Document(doc)) = &snapshot.items[0].entries[0].state else {
         panic!("expected the stored document")
     };
     assert_eq!(doc.owner_id(), fixture.owner.id());
@@ -673,5 +673,5 @@ fn should_read_the_stored_owner_and_price_in_a_merged_grantee_proof() {
         doc.properties().get("text"),
         Some(&Value::Text("edited".into()))
     );
-    assert_eq!(snapshot.items[1].cells[0].state, CellState::Absent);
+    assert_eq!(snapshot.items[1].entries[0].state, EntryState::Absent);
 }

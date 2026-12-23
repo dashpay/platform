@@ -123,8 +123,8 @@ async fn wallet_storing_to<P: PlatformWalletPersistence + 'static>(
 }
 
 async fn cached(wallet: &IdentityWallet) -> Identity {
-    let wm = wallet.wallet_manager.read().await;
-    wm.info(&wallet.wallet_id)
+    let wm = wallet.core.wallet_manager.read().await;
+    wm.info(&wallet.core.wallet_id)
         .identity_manager
         .identity(&Identifier::default())
         .unwrap()
@@ -155,9 +155,9 @@ async fn land_update(
 }
 
 async fn balance_read_after_update(wallet: &IdentityWallet) {
-    let mut wm = wallet.wallet_manager.write().await;
+    let mut wm = wallet.core.wallet_manager.write().await;
     let managed = wm
-        .info_mut(&wallet.wallet_id)
+        .info_mut(&wallet.core.wallet_id)
         .identity_manager
         .managed_identity_mut(&Identifier::default())
         .unwrap();
@@ -268,8 +268,8 @@ async fn should_keep_a_second_disable_when_two_lagging_fetches_answer_older() {
         let wallet = wallet_on(sdk_answering(fetch, identity_at_revision_2()).await).await;
         let wallet = wallet.identity();
         {
-            let mut wm = wallet.wallet_manager.write().await;
-            wm.info_mut(&wallet.wallet_id)
+            let mut wm = wallet.core.wallet_manager.write().await;
+            wm.info_mut(&wallet.core.wallet_id)
                 .identity_manager
                 .managed_identity_mut(&Identifier::default())
                 .unwrap()
@@ -307,16 +307,16 @@ async fn should_keep_raised_key_limits_when_a_lagging_fetch_answers_older() {
         let wallet = wallet_on(sdk_answering(fetch, before.clone()).await).await;
         let wallet = wallet.identity();
         {
-            let mut wm = wallet.wallet_manager.write().await;
-            wm.info_mut(&wallet.wallet_id)
+            let mut wm = wallet.core.wallet_manager.write().await;
+            wm.info_mut(&wallet.core.wallet_id)
                 .identity_manager
                 .managed_identity_mut(&Identifier::default())
                 .unwrap()
                 .identity = before.clone();
         }
         {
-            let mut wm = wallet.wallet_manager.write().await;
-            wm.info_mut(&wallet.wallet_id)
+            let mut wm = wallet.core.wallet_manager.write().await;
+            wm.info_mut(&wallet.core.wallet_id)
                 .identity_manager
                 .managed_identity_mut(&Identifier::default())
                 .unwrap()
@@ -650,6 +650,7 @@ async fn should_refuse_an_update_before_signing_when_the_refresh_fails() {
         assert_eq!(cached(wallet).await, before);
         assert_eq!(
             wallet
+                .core
                 .sdk
                 .get_identity_nonce(Identifier::default(), false, None)
                 .await
@@ -719,6 +720,7 @@ async fn should_abort_an_update_before_selecting_keys_when_refresh_persistence_f
     assert!(signer.signed.lock().unwrap().is_empty());
     assert_eq!(
         wallet
+            .core
             .sdk
             .get_identity_nonce(Identifier::default(), false, None)
             .await

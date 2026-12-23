@@ -2,7 +2,7 @@ use crate::version::drive_versions::drive_verify_method_versions::v4::DRIVE_VERI
 use crate::version::drive_versions::drive_verify_method_versions::{
     DriveVerifyAddressFundsMethodVersions, DriveVerifyIdentityMethodVersions,
     DriveVerifyMethodVersions, DriveVerifyStateTransitionMethodVersions,
-    DriveVerifySystemMethodVersions, DriveVerifyVoteMethodVersions,
+    DriveVerifySystemMethodVersions, DriveVerifyTokenMethodVersions, DriveVerifyVoteMethodVersions,
 };
 
 /// Version 5 of the Drive verify method versions, introduced in protocol version 16 with the
@@ -15,11 +15,23 @@ use crate::version::drive_versions::drive_verify_method_versions::{
 /// `Some(0)` (`None` in every earlier table), and with document permissions:
 /// `state_transition.verify_state_transition_was_executed_with_proof` is 2, which on a document
 /// type with permissions takes the owner and the price of a replaced document from the proof
-/// and reports a replace or a price update as the affected state. Generation 2 also
+/// and reports a replace or a price update as the affected state. On every document type it
+/// reports a delete as the affected state. Generation 2 also
 /// verifies a merged V1 batch as affected state when the producer admits multiple items, and
 /// on every document type compares the document any other create or replace describes with
 /// the proved one as the type stores each property.
 /// System epoch proofs use the bounded ranges of generation 1.
+/// `state_transition.verify_state_transition_prior_state_with_proof` is `Some(0)`, where every
+/// earlier table has `None`: it reads the state before every kind whose proof names keys that
+/// can be listed. A credit transfer, a top-up and a credit withdrawal are read as their
+/// balances, a batch of document and token items as each key of each item, and the other
+/// kinds as entries, each key a value or absent, with the credit balance of the transition's
+/// owner when the proof carries it. A batch of several items is read from a producer whose
+/// merged prover (`prove_batch_state_transition`) takes it. A node proves the state before its
+/// block for the kinds its own generation reads, so only from this table on.
+/// `token.verify_token_pre_programmed_distributions` is 1: it verifies the proof of a token's
+/// schedule against the same query as generation 0 and leaves out the token's last claims,
+/// which that proof carries once a recipient has claimed and generation 0 refused.
 /// Everything else matches `DRIVE_VERIFY_METHOD_VERSIONS_V4`.
 pub const DRIVE_VERIFY_METHOD_VERSIONS_V5: DriveVerifyMethodVersions = DriveVerifyMethodVersions {
     system: DriveVerifySystemMethodVersions {
@@ -43,7 +55,11 @@ pub const DRIVE_VERIFY_METHOD_VERSIONS_V5: DriveVerifyMethodVersions = DriveVeri
     },
     state_transition: DriveVerifyStateTransitionMethodVersions {
         verify_state_transition_was_executed_with_proof: 2,
-        ..DRIVE_VERIFY_METHOD_VERSIONS_V4.state_transition
+        verify_state_transition_prior_state_with_proof: Some(0),
+    },
+    token: DriveVerifyTokenMethodVersions {
+        verify_token_pre_programmed_distributions: 1,
+        ..DRIVE_VERIFY_METHOD_VERSIONS_V4.token
     },
     ..DRIVE_VERIFY_METHOD_VERSIONS_V4
 };

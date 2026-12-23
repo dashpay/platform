@@ -1,59 +1,25 @@
 //! Transfer identity credits to platform addresses.
 
+use super::signing_key::SignerRef;
 use std::collections::BTreeMap;
 use std::future::ready;
 
-use async_trait::async_trait;
-use dpp::address_funds::AddressWitness;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
-use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
-use dpp::ProtocolError;
 
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::transfer_to_addresses::TransferToAddressesWithMetadata;
 
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
+use dpp::state_transition::StateTransitionType;
 
 use crate::error::PlatformWalletError;
-use crate::BlockTime;
+use crate::wallet::asset_lock::orchestration::refuse_uncreditable_addresses;
 
 use super::signing_key::{wallet_credit_signing_key, SigningAttempts};
 use super::*;
-
-// Borrowed-signer adapter — see `dpns.rs` for the pattern.
-struct SignerRef<'a, S: ?Sized>(&'a S);
-
-impl<'a, S: ?Sized> std::fmt::Debug for SignerRef<'a, S> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("SignerRef")
-    }
-}
-
-#[async_trait]
-impl<'a, K, S> Signer<K> for SignerRef<'a, S>
-where
-    K: Send + Sync,
-    S: Signer<K> + ?Sized + Send + Sync,
-{
-    async fn sign(&self, key: &K, data: &[u8]) -> Result<BinaryData, ProtocolError> {
-        self.0.sign(key, data).await
-    }
-
-    async fn sign_create_witness(
-        &self,
-        key: &K,
-        data: &[u8],
-    ) -> Result<AddressWitness, ProtocolError> {
-        self.0.sign_create_witness(key, data).await
-    }
-
-    fn can_sign_with(&self, key: &K) -> bool {
-        self.0.can_sign_with(key)
-    }
-}
 
 impl IdentityWallet {
     /// Transfer credits from an identity to multiple platform
@@ -68,24 +34,29 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let identity = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
-                crate::error::PlatformWalletError::WalletNotFound(
-                    "Wallet info not found in wallet manager".to_string(),
-                )
-            })?;
-            let manager = &info.identity_manager;
-            manager
-                .identity(identity_id)
-                .map(|m| m.identity.clone())
-                .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
-        };
+        let identity = self.identity_snapshot(identity_id).await?;
+
+        // A recipient of a type that is no longer credited is refused here, before a key is
+        // chosen or the signer asked, with the consensus error a node gives the transfer and
+        // marked as not sent. It is judged at this SDK's version and at the version the network
+        // runs now (one proved query): an SDK that has not learned the network's version yet, or
+        // is pinned below it, would otherwise sign and send what the network refuses, and one at
+        // that version would refuse it itself only after the signature, as possibly sent.
+        let credited: Vec<&PlatformAddress> = recipient_addresses.keys().collect();
+        refuse_uncreditable_addresses(
+            &credited,
+            StateTransitionType::IdentityCreditTransferToAddresses,
+            self.core.sdk.version(),
+            true,
+            || self.core.sdk.network_protocol_version_now(),
+        )
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
 
         let signer = &SigningAttempts::new(signer);
         let (identity, recipient_addresses) = (&identity, &recipient_addresses);
-        let stopped = &self.sdk.stopped_key_types();
-        let (address_infos, mut new_balance, metadata) = signer
+        let stopped = &self.core.sdk.stopped_key_types();
+        let (address_infos, new_balance, metadata) = signer
             .sign_with_a_usable_key(
                 || {
                     ready(
@@ -101,7 +72,7 @@ impl IdentityWallet {
                 |signing_key| async move {
                     identity
                         .transfer_credits_to_addresses_with_metadata(
-                            &self.sdk,
+                            &self.core.sdk,
                             recipient_addresses.clone(),
                             Some(&signing_key),
                             &SignerRef(signer),
@@ -109,17 +80,12 @@ impl IdentityWallet {
                         )
                         .await
                         .map_err(|e| {
-                            // A balance refusal stays typed (FFI code 39) so the host can
-                            // word it; a structured key-unavailable signer failure is
-                            // preserved so the FFI boundary can still restore code 31;
-                            // only other failures get stringified into
-                            // `InvalidIdentityData`.
-                            crate::error::promote_identity_insufficient_balance_or(e, |e| {
-                                PlatformWalletError::InvalidIdentityData(format!(
-                                    "Failed to transfer credits to addresses: {}",
-                                    e
-                                ))
-                            })
+                            crate::error::promote_identity_insufficient_balance_or(
+                                e,
+                                PlatformWalletError::identity_failure(
+                                    "Failed to transfer credits to addresses",
+                                ),
+                            )
                         })
                 },
             )
@@ -127,25 +93,13 @@ impl IdentityWallet {
 
         let proof_height = metadata.height;
 
-        {
-            let mut wm = self.wallet_manager.write().await;
-            let info_guard = wm.get_wallet_info_mut(&self.wallet_id).ok_or_else(|| {
-                crate::error::PlatformWalletError::WalletNotFound(
-                    "Wallet info not found in wallet manager".to_string(),
-                )
-            })?;
-            if let Some(managed) = info_guard
-                .identity_manager
-                .managed_identity_mut(identity_id)
-            {
-                new_balance = managed.persist_confirmed_balance(
-                    new_balance,
-                    BlockTime::from(metadata),
-                    &self.persister,
-                );
-            }
-        }
+        let new_balance = self
+            .record_credit_balance(identity_id, new_balance, metadata)
+            .await?;
 
         Ok((address_infos, new_balance, proof_height))
     }
 }
+
+#[cfg(test)]
+mod tests;

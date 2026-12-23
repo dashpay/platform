@@ -1,6 +1,7 @@
 //! Shielded tips to a DashPay username: an ordinary shielded transfer to the
 //! shielded address the name's profile publishes.
 
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::Arc;
@@ -62,9 +63,8 @@ pub enum ShieldedTipSource {
 /// back another tip to the name ([`ShieldedTipReview::unresolved`]), and a
 /// tip proven unable to execute (never delivered, its anchor pruned, its notes
 /// spent by another transfer) leaves the recipient on file as it was. A tip
-/// whose saved transfer is gone without either being proven (a shielded
-/// Clear, a bind that dropped its account) is
-/// [`MaybePaid`](Self::MaybePaid).
+/// whose saved transfer is gone without either being proven (its notes seen
+/// spent before its own transition was read) is [`MaybePaid`](Self::MaybePaid).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShieldedTipRecipientChange {
     /// No recipient was confirmed for the name from this payer before, and no
@@ -126,7 +126,7 @@ pub enum ShieldedIdentityBalance {
     /// identity's.
     Unverified,
     /// The account is proved, but its ledger is not established: it is not
-    /// restored or scanned yet, as after a shielded Clear.
+    /// restored or scanned yet.
     Unavailable {
         /// The identity's shielded account.
         account: u32,
@@ -156,7 +156,7 @@ const DASH_DECIMALS: usize = 11;
 /// credits, and nonzero digits finer than one credit (extra trailing zeros
 /// are exact and allowed). A host shows the parsed amount in its
 /// confirmation, not the typed text: `1,000` is one DASH.
-pub fn parse_shielded_tip_amount(text: &str) -> Result<u64, PlatformWalletError> {
+pub fn parse_shielded_tip_amount(text: &str) -> WalletResult<u64> {
     let invalid =
         || PlatformWalletError::InvalidParameter(format!("Invalid DASH amount: {text:?}"));
     let trimmed = text.trim();
@@ -251,7 +251,7 @@ pub(super) fn tip_name_on_file(
     label: &str,
     keys: &BTreeMap<u32, AccountViewingKeys>,
     recipient: &ShieldedTipRecipient,
-) -> Result<TipNameOnFile, PlatformWalletError> {
+) -> WalletResult<TipNameOnFile> {
     let previous = store
         .confirmed_tip_recipient(wallet_id, payer, label)?
         .map(tip_recipient_of);
@@ -292,7 +292,7 @@ pub(super) fn unresolved_transfer_recipients(
     store: &FileBackedShieldedStore,
     wallet_id: WalletId,
     keys: &BTreeMap<u32, AccountViewingKeys>,
-) -> Result<BTreeSet<[u8; 43]>, PlatformWalletError> {
+) -> WalletResult<BTreeSet<[u8; 43]>> {
     if store.has_unloaded_note_spends(wallet_id) {
         return Err(PlatformWalletError::ShieldedRecoveryCorrupted {
             account_index: None,
@@ -356,7 +356,7 @@ pub(super) fn unresolved_transfer_recipients(
 pub(super) fn ensure_recipient_unchanged(
     current: &ShieldedTipRecipient,
     reviewed: &ShieldedTipRecipient,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     if current != reviewed {
         return Err(PlatformWalletError::InvalidIdentityData(
             "The tip recipient changed; review and confirm the payment again".to_string(),
@@ -368,7 +368,7 @@ pub(super) fn ensure_recipient_unchanged(
 pub(super) fn ensure_expected_identity(
     expected: Option<&Identifier>,
     resolved: &Identifier,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     match expected {
         Some(expected) if expected != resolved => {
             Err(PlatformWalletError::ShieldedTipRecipientMismatch {
@@ -385,12 +385,12 @@ pub(super) async fn resolve_recipient<N, NFut, A, AFut>(
     expected_identity: Option<&Identifier>,
     name: N,
     published_address: A,
-) -> Result<ShieldedTipRecipient, PlatformWalletError>
+) -> WalletResult<ShieldedTipRecipient>
 where
     N: FnOnce() -> NFut,
-    NFut: Future<Output = Result<Option<Identifier>, PlatformWalletError>>,
+    NFut: Future<Output = WalletResult<Option<Identifier>>>,
     A: FnOnce(Identifier) -> AFut,
-    AFut: Future<Output = Result<Option<[u8; 43]>, PlatformWalletError>>,
+    AFut: Future<Output = WalletResult<Option<[u8; 43]>>>,
 {
     let identity_id = name().await?.ok_or_else(|| {
         PlatformWalletError::InvalidIdentityData(format!("The username '{username}' was not found"))
@@ -430,10 +430,7 @@ impl PlatformWallet {
     /// that does not exist and for a profile that publishes no valid
     /// shielded address. The profile does not prove its owner can spend
     /// from the address.
-    pub async fn resolve_shielded_tip(
-        &self,
-        username: &str,
-    ) -> Result<ShieldedTipRecipient, PlatformWalletError> {
+    pub async fn resolve_shielded_tip(&self, username: &str) -> WalletResult<ShieldedTipRecipient> {
         self.resolve_tip_recipient(username, None).await
     }
 
@@ -441,19 +438,19 @@ impl PlatformWallet {
         &self,
         username: &str,
         expected_identity: Option<&Identifier>,
-    ) -> Result<ShieldedTipRecipient, PlatformWalletError> {
+    ) -> WalletResult<ShieldedTipRecipient> {
         let username = username.trim();
         resolve_recipient(
             username,
             expected_identity,
             || async {
-                self.sdk
+                self.sdk()
                     .resolve_dpns_name(username)
                     .await
                     .map_err(PlatformWalletError::Sdk)
             },
             |identity_id| async move {
-                self.identity
+                self.identity()
                     .dashpay()
                     .published_shielded_address(&identity_id)
                     .await
@@ -474,7 +471,7 @@ impl PlatformWallet {
         source: ShieldedTipSource,
         username: &str,
         expected_identity: Option<&Identifier>,
-    ) -> Result<ShieldedTipReview, PlatformWalletError> {
+    ) -> WalletResult<ShieldedTipReview> {
         self.ensure_shielded_bound_on(coordinator)?;
         let recipient = self
             .resolve_tip_recipient(username, expected_identity)
@@ -498,15 +495,12 @@ impl PlatformWallet {
         source: ShieldedTipSource,
         label: &str,
         recipient: ShieldedTipRecipient,
-    ) -> Result<ShieldedTipReview, PlatformWalletError> {
+    ) -> WalletResult<ShieldedTipReview> {
         let payer = self.tip_payer_key(source).await?;
         let keys = self.bound_shielded_keys().await?;
         let store = coordinator.store().read().await;
         let keys = self.bound_shielded_keys_now().unwrap_or(keys);
         let on_file = tip_name_on_file(&store, self.wallet_id(), &payer, label, &keys, &recipient)?;
-        if coordinator.clear_in_progress() {
-            return Err(PlatformWalletError::ShieldedNotBound);
-        }
         self.ensure_shielded_bound_on(coordinator)?;
         self.ensure_shielded_attached()?;
         Ok(ShieldedTipReview {
@@ -545,7 +539,7 @@ impl PlatformWallet {
         amount: u64,
         memo: [u8; 36],
         prover: P,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         self.send_shielded_tip_body(
             admission,
             coordinator,
@@ -593,7 +587,7 @@ impl PlatformWallet {
         memo: [u8; 36],
         prover: P,
         expected_plan: &[u8; 32],
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         self.send_shielded_tip_body(
             admission,
             coordinator,
@@ -627,28 +621,22 @@ impl PlatformWallet {
         memo: [u8; 36],
         prover: P,
         expected_plan: Option<&[u8; 32]>,
-    ) -> Result<(), PlatformWalletError> {
-        let (_sending, _lifecycle, _operation, _config, account, current) = async {
+    ) -> WalletResult<()> {
+        let (_sending, _lifecycle, _config, account, current) = async {
             ensure_expected_identity(expected_identity, &expected_recipient.identity_id)?;
             if !Arc::ptr_eq(
                 OwnedMutexGuard::mutex(&admission.0),
-                &self.tip_send_in_progress,
+                &self.shielded().tip_send,
             ) {
                 return Err(PlatformWalletError::InvalidParameter(
                     "the shielded tip admission was taken on another wallet".to_string(),
                 ));
             }
-            let lifecycle = self.core().generation_payment_guard().await;
-            if !self.core().is_current_generation().await {
-                return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
-                    self.wallet_id(),
-                )));
-            }
-            coordinator.ensure_network(self.sdk.network)?;
-            let operation = coordinator.operation_guard().await;
+            let lifecycle = self.admit_current_generation().await?;
+            coordinator.ensure_network(self.sdk().network)?;
             // A bind that dropped the paying account would purge the notes the
             // tip reserves, and its saved record with them.
-            let config = self.shielded_config_lock.lock().await;
+            let config = self.shielded().config.lock().await;
             self.ensure_shielded_bound_on(coordinator)?;
             let account = self.tip_source_account(seed, source).await?;
             let current = self
@@ -657,7 +645,7 @@ impl PlatformWallet {
             ensure_recipient_unchanged(&current, expected_recipient)?;
             self.ensure_tip_source_selects(seed, source, account)
                 .await?;
-            Ok((admission, lifecycle, operation, config, account, current))
+            Ok((admission, lifecycle, config, account, current))
         }
         .await
         .map_err(PlatformWalletError::before_dispatch)?;
@@ -703,7 +691,7 @@ impl PlatformWallet {
         memo: [u8; 36],
         prover: P,
         expected_plan: Option<&[u8; 32]>,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let (keyset, stage) = async {
             // Refused before anything is read: the transfer would refuse it
             // only after its notes are claimed.
@@ -775,8 +763,8 @@ impl PlatformWallet {
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
         stage: &TipStage,
-        result: Result<(), PlatformWalletError>,
-    ) -> Result<(), PlatformWalletError> {
+        result: WalletResult<()>,
+    ) -> WalletResult<()> {
         result?;
         let mut store = coordinator.store().write().await;
         // Confirmed already, with the record's delete: nothing left to write,
@@ -817,7 +805,7 @@ impl PlatformWallet {
         seed: &[u8],
         source: ShieldedTipSource,
         account: u32,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         if self.tip_source_account(seed, source).await? == account {
             Ok(())
         } else {
@@ -843,18 +831,16 @@ impl PlatformWallet {
     /// - [`ShieldedIdentityBalance::Available`] with its spendable credits.
     ///
     /// A host shows these states and does not add up stored notes, which cannot tell an empty
-    /// account from one whose ledger was cleared. Reads local state only. Fails with
-    /// [`PlatformWalletError::IdentityNotFound`] for an identity this wallet does not hold, with
+    /// account from one whose ledger is not established. Reads local state only. Fails with
+    /// [`PlatformWalletError::IdentityNotFound`] for an identity this wallet does not hold, and with
     /// [`PlatformWalletError::ShieldedNotBound`] for a `coordinator` other than the one the proved
-    /// account is bound on, and with [`PlatformWalletError::ShieldedBalanceBusy`] while a shielded
-    /// Clear is admitted and has not finished: the caller keeps the state it last read and reads
-    /// again. An identity whose account is not proved is `Unverified` whichever coordinator is
+    /// account is bound on. An identity whose account is not proved is `Unverified` whichever coordinator is
     /// passed.
     pub async fn shielded_identity_balance(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
         identity_id: &Identifier,
-    ) -> Result<ShieldedIdentityBalance, PlatformWalletError> {
+    ) -> WalletResult<ShieldedIdentityBalance> {
         self.ensure_wallet_identity(identity_id).await?;
         let Some(account) = self.prepared_shielded_identity_account(identity_id).await else {
             return Ok(ShieldedIdentityBalance::Unverified);
@@ -870,12 +856,8 @@ impl PlatformWallet {
                 None
             }
         };
-        let clearing = coordinator.clear_in_progress();
         if self.prepared_shielded_identity_account(identity_id).await != Some(account) {
             return Ok(ShieldedIdentityBalance::Unverified);
-        }
-        if clearing {
-            return Err(PlatformWalletError::ShieldedBalanceBusy);
         }
         Ok(match established {
             Some(credits) => ShieldedIdentityBalance::Available { account, credits },
@@ -887,14 +869,13 @@ impl PlatformWallet {
     /// balance): the whole read is given [`SHIELDED_IDENTITY_BALANCE_WAIT`], and fails with
     /// [`PlatformWalletError::ShieldedBalanceBusy`] when it has not finished by then. What it waits
     /// for is the wallet's own state and the shielded store, which a scan or a spend can hold for
-    /// minutes; the error does not say which was held, nor whether it was a Clear in progress
-    /// instead. It is the one error of this read that means keep the state last read and read
+    /// minutes; the error does not say which was held. It is the one error of this read that means keep the state last read and read
     /// again; every other one is a failure.
     pub async fn shielded_identity_balance_now(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
         identity_id: &Identifier,
-    ) -> Result<ShieldedIdentityBalance, PlatformWalletError> {
+    ) -> WalletResult<ShieldedIdentityBalance> {
         tokio::time::timeout(
             SHIELDED_IDENTITY_BALANCE_WAIT,
             self.shielded_identity_balance(coordinator, identity_id),
@@ -912,8 +893,8 @@ impl PlatformWallet {
     /// take time, resolving the seed above all (a host may prompt for it),
     /// and pass it to [`Self::send_shielded_tip`]. Dropping it unused admits
     /// the next tip.
-    pub fn admit_shielded_tip(&self) -> Result<ShieldedTipAdmission, PlatformWalletError> {
-        Arc::clone(&self.tip_send_in_progress)
+    pub fn admit_shielded_tip(&self) -> WalletResult<ShieldedTipAdmission> {
+        Arc::clone(&self.shielded().tip_send)
             .try_lock_owned()
             .map(ShieldedTipAdmission)
             .map_err(|_| PlatformWalletError::ShieldedTipPending)
@@ -923,7 +904,7 @@ impl PlatformWallet {
         &self,
         seed: &[u8],
         source: ShieldedTipSource,
-    ) -> Result<u32, PlatformWalletError> {
+    ) -> WalletResult<u32> {
         match source {
             ShieldedTipSource::Identity(identity_id) => {
                 self.verified_identity_account(seed, &identity_id).await
@@ -943,17 +924,11 @@ impl PlatformWallet {
     /// The identity of this wallet whose own shielded account `account` is,
     /// or `None` for an ordinary account and for the identity account of a
     /// slot that holds no identity.
-    async fn identity_account_occupant(
-        &self,
-        account: u32,
-    ) -> Result<Option<Identifier>, PlatformWalletError> {
+    async fn identity_account_occupant(&self, account: u32) -> WalletResult<Option<Identifier>> {
         if !is_shielded_identity_account(account) {
             return Ok(None);
         }
-        let wm = self.wallet_manager.read().await;
-        let info = wm
-            .get_wallet_info(&self.wallet_id())
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id())))?;
+        let info = self.ledger().read().await?;
         Ok(info
             .identity_manager
             .wallet_identities
@@ -968,10 +943,7 @@ impl PlatformWallet {
     /// identity ([`ShieldedTipSource::Identity`]), however the caller named
     /// it; every other account by its number. Reads wallet state only, no
     /// seed: a review needs it too.
-    pub(crate) async fn tip_payer_key(
-        &self,
-        source: ShieldedTipSource,
-    ) -> Result<Vec<u8>, PlatformWalletError> {
+    pub(crate) async fn tip_payer_key(&self, source: ShieldedTipSource) -> WalletResult<Vec<u8>> {
         let canonical = match source {
             ShieldedTipSource::Account(account) => {
                 match self.identity_account_occupant(account).await? {
@@ -986,10 +958,9 @@ impl PlatformWallet {
 
     /// The viewing keys of the wallet's bound shielded accounts, or
     /// [`PlatformWalletError::ShieldedNotBound`].
-    async fn bound_shielded_keys(
-        &self,
-    ) -> Result<BTreeMap<u32, AccountViewingKeys>, PlatformWalletError> {
-        self.shielded_keys
+    async fn bound_shielded_keys(&self) -> WalletResult<BTreeMap<u32, AccountViewingKeys>> {
+        self.shielded()
+            .keys
             .read()
             .await
             .clone()
@@ -997,18 +968,15 @@ impl PlatformWallet {
     }
 
     fn bound_shielded_keys_now(&self) -> Option<BTreeMap<u32, AccountViewingKeys>> {
-        self.shielded_keys.try_read().ok()?.clone()
+        self.shielded().keys.try_read().ok()?.clone()
     }
 
     /// [`PlatformWalletError::IdentityNotFound`] unless this wallet holds
     /// `identity_id` as one of its own.
-    async fn ensure_wallet_identity(
-        &self,
-        identity_id: &Identifier,
-    ) -> Result<(), PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
-        wm.get_wallet_info(&self.wallet_id())
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id())))?
+    async fn ensure_wallet_identity(&self, identity_id: &Identifier) -> WalletResult<()> {
+        self.ledger()
+            .read()
+            .await?
             .identity_manager
             .managed_identity(identity_id)
             .filter(|identity| identity.wallet_id == Some(self.wallet_id()))

@@ -2,7 +2,8 @@ package org.dashfoundation.dashsdk.ffi
 
 /**
  * JNI transport for `ShieldedSpendPlanFFI`, built by the native
- * `FundingNative.shieldedPlanSpend` with descriptor `(IIJJJJJI[B)V`.
+ * `FundingNative.shieldedPlanSpend` and `shieldedPlanWithdrawal` with
+ * descriptor `(IIJJJJJI[B)V`.
  * Unsigned integers keep their native bit patterns.
  */
 internal class ShieldedSpendPlanData(

@@ -20,7 +20,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 169;
+const VARIANT_COUNT: usize = 180;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -146,7 +146,7 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::TokenConfigurationUnavailable { .. } => 118,
         E::TokenShieldedInsufficientBalance { .. } => 119,
         E::TokenShieldedPoolSpendPending { .. } => 120,
-        E::ShieldedOperationInProgress => 121,
+        E::KeyExchangeSigningCutOffStale { .. } => 121,
         E::InvitationClaimedByThisWallet { .. } => 122,
         E::InvitationAlreadyClaimed { .. } => 123,
         E::InvitationKeysAlreadyRegistered { .. } => 124,
@@ -194,10 +194,23 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::AssetLockIdentityNotLoaded { .. } => 166,
         E::PendingBatchStoreUnavailable => 167,
         E::PendingOperationStore(_) => 168,
+        E::PendingBatchResolution(_) => 169,
+        E::PendingOperationInProgress { .. } => 170,
+        E::EarlierOperationExecuted { .. } => 171,
+        E::AssetLockRegistrationSlotMismatch { .. } => 172,
+        E::IdentityKeysNotDerivedAtSlot { .. } => 173,
+        E::PendingOperationNotAbandoned { .. } => 174,
+        E::AddressFeeAboveLimit { .. } => 175,
+        E::KeyExchangeSigningTurnedOff { .. } => 176,
+        E::InvitationVoucherTooSmall { .. } => 177,
+        E::NewIdentityKeysRefused(_) => 178,
+        E::DocumentTypeClosedToNewDocuments { .. } => 179,
     }
 }
 
-fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
+/// One row at least for every variant, with the delivery class it has. The tests of the other
+/// per-variant answers (resume refusal, catch-up report) run over the same rows.
+pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
     use PaymentDelivery::{LockHeld, MaybeSent, NotSent};
     use PlatformWalletError as E;
 
@@ -223,6 +236,15 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::WalletRemovedBeforeKeysStored(s()), NotSent),
         (E::P2pqkhAddressStorageUnsupported, NotSent),
         (E::PendingOperationStore(s()), NotSent),
+        (E::PendingOperationInProgress { operation: s() }, NotSent),
+        (E::EarlierOperationExecuted { operation: s() }, NotSent),
+        (
+            E::PendingOperationNotAbandoned {
+                operation: s(),
+                reason: s(),
+            },
+            NotSent,
+        ),
         (
             E::IdentityUpdateKeysAlreadyHeld {
                 identity_id: Identifier::default(),
@@ -238,6 +260,14 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             },
             NotSent,
         ),
+        (E::NewIdentityKeysRefused(s()), NotSent),
+        (
+            E::DocumentTypeClosedToNewDocuments {
+                contract_id: id(),
+                document_type_name: s(),
+            },
+            NotSent,
+        ),
         (
             E::NewIdentityClassicalDashPayKeys {
                 key_ids: vec![4, 5],
@@ -249,6 +279,22 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             E::IdentityFundingBelowMinimum {
                 funding_duffs: 1,
                 minimum_duffs: 2,
+            },
+            NotSent,
+        ),
+        (
+            E::AssetLockRegistrationSlotMismatch {
+                out_point: out_point(),
+                recorded_identity_index: 0,
+                requested_identity_index: 1,
+            },
+            NotSent,
+        ),
+        (
+            E::IdentityKeysNotDerivedAtSlot {
+                out_point: out_point(),
+                identity_index: 0,
+                key_ids: vec![1],
             },
             NotSent,
         ),
@@ -415,6 +461,13 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             E::AssetLockFeeAboveCeiling {
                 fee_duffs: 2,
                 max_fee_duffs: 1,
+            },
+            NotSent,
+        ),
+        (
+            E::AddressFeeAboveLimit {
+                fee_credits: 2,
+                max_fee_credits: 1,
             },
             NotSent,
         ),
@@ -743,6 +796,10 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::ShieldedKeyDerivation(s()), NotSent),
         (E::ShieldedNotBound, NotSent),
         (E::PendingBatchStoreUnavailable, NotSent),
+        (
+            E::PendingBatchResolution(Box::new(E::PendingBatchStoreUnavailable)),
+            MaybeSent,
+        ),
         (E::DocumentEraseBusy, NotSent),
         (E::ContractNotFound { contract_id: id() }, NotSent),
         (
@@ -824,7 +881,6 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             NotSent,
         ),
         (E::TokenShieldedPoolSpendPending { token_id: id() }, NotSent),
-        (E::ShieldedOperationInProgress, NotSent),
         (
             E::InvitationClaimedByThisWallet { identity_id: id() },
             MaybeSent,
@@ -841,6 +897,14 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             E::InvitationKeysAlreadyRegistered {
                 identity_id: None,
                 rejection: Some(dash_sdk::Error::Generic(s())),
+            },
+            MaybeSent,
+        ),
+        (
+            E::InvitationVoucherTooSmall {
+                amount_duffs: 1,
+                required_duffs: 2,
+                rejection: dash_sdk::Error::Generic(s()),
             },
             MaybeSent,
         ),
@@ -894,6 +958,14 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::KeyExchangeScanBehind { entries_left: 1 }, NotSent),
         (E::KeyExchangeNotSealed("no".into()), NotSent),
         (E::KeyExchangeSigningKeyNotHeld { identity: id() }, NotSent),
+        (E::KeyExchangeSigningTurnedOff { off_since_ms: 1 }, NotSent),
+        (
+            E::KeyExchangeSigningCutOffStale {
+                proved_at_height: 1,
+                needed_height: 2,
+            },
+            NotSent,
+        ),
         (
             E::KeyExchangeShieldedBalanceNotKnown { account: 0 },
             NotSent,
@@ -980,7 +1052,6 @@ fn retryable_when_not_sent(error: &PlatformWalletError) -> bool {
             | PlatformWalletError::BalanceHistoryInconsistentHeights { .. }
             | PlatformWalletError::ShieldedBalanceBusy
             | PlatformWalletError::PlatformAddressStateBusy
-            | PlatformWalletError::ShieldedOperationInProgress
             | PlatformWalletError::TokenConfigurationUnavailable { .. }
             | PlatformWalletError::ShieldedSpendNotExecuted { .. }
             // A key exchange's reads: a node that was behind, buckets not
@@ -992,6 +1063,8 @@ fn retryable_when_not_sent(error: &PlatformWalletError) -> bool {
             // A paying account no scan of this process has read yet.
             | PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { .. }
             | PlatformWalletError::KeyExchangeKeyNoLongerInForce { .. }
+            // A node behind on the switch: the next send reads it again.
+            | PlatformWalletError::KeyExchangeSigningCutOffStale { .. }
             | PlatformWalletError::KeyExchangeRecipientKeysUnsettled {
                 more_keys: false,
                 ..
@@ -1162,6 +1235,56 @@ fn should_report_a_refusal_proven_before_dispatch_as_not_sent() {
     );
 }
 
+/// The errors whose retry answer comes from their data, in the shape that allows the retry.
+fn retryable_by_data() -> Vec<PlatformWalletError> {
+    use crate::changeset::PersistenceErrorKind as Kind;
+    use PlatformWalletError as E;
+
+    let transient =
+        || PersistenceError::backend_with_kind(Kind::Transient, std::io::Error::other("db"));
+    vec![
+        E::PersisterLoad(transient()),
+        E::PersisterStore(transient()),
+        E::AssetLockAbandonedBeforeSend {
+            out_point: out_point(),
+            reason: "row not durable".into(),
+            retryable: true,
+        },
+    ]
+}
+
+/// A retry is offered only where the payment never left the wallet: no variant, no data in one,
+/// and no payment-class wrapper around one makes a possibly sent or lock-holding failure
+/// retryable.
+#[test]
+fn should_never_allow_a_retry_unless_the_payment_was_not_sent() {
+    type Wrap = fn(PlatformWalletError) -> PlatformWalletError;
+    let wraps: [Wrap; 4] = [
+        |error| error,
+        PlatformWalletError::before_dispatch,
+        PlatformWalletError::after_dispatch,
+        PlatformWalletError::without_held_lock,
+    ];
+    let mut retryable = 0;
+    for wrap in wraps {
+        let errors = table()
+            .into_iter()
+            .map(|(error, _)| error)
+            .chain(retryable_by_data());
+        for error in errors.map(wrap) {
+            if error.is_retryable() {
+                retryable += 1;
+                assert_eq!(
+                    error.payment_delivery(),
+                    PaymentDelivery::NotSent,
+                    "{error:?}"
+                );
+            }
+        }
+    }
+    assert!(retryable > 0);
+}
+
 #[test]
 fn should_retry_a_persister_failure_only_when_the_store_calls_it_transient() {
     use crate::changeset::PersistenceErrorKind as Kind;
@@ -1207,5 +1330,13 @@ fn should_class_a_panicked_payment_as_maybe_sent_and_not_retryable() {
     assert_eq!(
         panicked_payment_class(),
         (unconfirmed.payment_delivery(), unconfirmed.is_retryable())
+    );
+}
+
+#[test]
+fn should_class_every_failed_pending_batch_recovery_as_maybe_sent() {
+    assert_eq!(
+        pending_batch_recovery_failure_payment_class(),
+        (PaymentDelivery::MaybeSent, false)
     );
 }

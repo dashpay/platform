@@ -63,6 +63,53 @@ fn should_refuse_a_key_type_that_does_not_exist_yet_at_the_networks_version() {
 }
 
 #[test]
+fn should_name_each_refusal_of_a_new_identitys_keys_by_its_own_error() {
+    use dpp::consensus::basic::UnsupportedProtocolVersionError;
+
+    let refusal = |error| identity_create_keys_refusal(error);
+
+    let not_active = refusal(IdentityCreateKeysError::NotActive {
+        active_from: 16,
+        network: 15,
+    });
+    assert_matches!(
+        not_active.dispatched_source(),
+        PlatformWalletError::NewIdentityKeysRefused(message) if message.contains("active from")
+    );
+    let refused = refusal(IdentityCreateKeysError::Refused {
+        network: 16,
+        error: Box::new(UnsupportedProtocolVersionError::new(1, 16).into()),
+    });
+    assert_matches!(
+        refused.dispatched_source(),
+        PlatformWalletError::NewIdentityKeysRefused(message) if message.contains("would refuse")
+    );
+    // A check that failed is no verdict on the keys.
+    let failed = refusal(IdentityCreateKeysError::Check(Box::new(
+        dpp::ProtocolError::Generic("tables".into()),
+    )));
+    assert_matches!(
+        failed.dispatched_source(),
+        PlatformWalletError::InvalidIdentityData(message) if message.contains("could not check")
+    );
+    let unknown = refusal(IdentityCreateKeysError::UnknownProtocolVersion {
+        network: 99,
+        latest_supported: 16,
+    });
+    assert_matches!(
+        unknown.dispatched_source(),
+        PlatformWalletError::NetworkProtocolVersionUnsupported { network: 99, .. }
+    );
+    let unproved = refusal(IdentityCreateKeysError::NetworkVersion(Box::new(
+        dash_sdk::Error::Generic("offline".into()),
+    )));
+    assert_matches!(unproved.dispatched_source(), PlatformWalletError::Sdk(_));
+    for error in [not_active, refused, failed, unknown, unproved] {
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    }
+}
+
+#[test]
 fn should_refuse_a_network_version_this_build_does_not_know() {
     let refused = refuse_keys_the_network_refuses(u32::MAX, [&secp256k1_master()]);
     assert_matches!(

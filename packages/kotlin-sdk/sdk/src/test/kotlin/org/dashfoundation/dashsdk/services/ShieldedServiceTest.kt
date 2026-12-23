@@ -1,16 +1,11 @@
 package org.dashfoundation.dashsdk.services
 
-import androidx.test.core.app.ApplicationProvider
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
-import org.dashfoundation.dashsdk.errors.DashSdkError
-import org.dashfoundation.dashsdk.persistence.DashDatabase
-import org.dashfoundation.dashsdk.persistence.entities.ShieldedNoteEntity
 import org.dashfoundation.dashsdk.wallet.ShieldedBalanceSource
 import org.dashfoundation.dashsdk.wallet.ShieldedBalanceUpdate
 import org.dashfoundation.dashsdk.wallet.ShieldedLocalAccountBalance
@@ -29,15 +24,13 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 /**
- * Reduction, cumulative counters, balance summing, and clear-local-state
- * for [ShieldedService]. Reduction is exercised directly (bind() is gated on
- * the native `hasShielded()` probe, which is unavailable under Robolectric);
- * balance and teardown use an in-memory [DashDatabase].
+ * Reduction, cumulative counters, balances and binding turns of
+ * [ShieldedService]. Reduction is exercised directly (bind() is gated on the
+ * native `hasShielded()` probe, which is unavailable under Robolectric).
  */
 @RunWith(RobolectricTestRunner::class)
 class ShieldedServiceTest {
 
-    private lateinit var db: DashDatabase
     private lateinit var service: ShieldedService
 
     private val walletId = ByteArray(32) { 7 }
@@ -45,28 +38,13 @@ class ShieldedServiceTest {
 
     @Before
     fun setUp() {
-        db = DashDatabase.createInMemory(ApplicationProvider.getApplicationContext())
-        service = ShieldedService(db)
+        service = ShieldedService()
     }
 
     @After
     fun tearDown() {
         service.close()
-        db.close()
     }
-
-    private fun note(n: Byte, value: Long, spent: Boolean, wallet: ByteArray = walletId) =
-        ShieldedNoteEntity(
-            nullifier = ByteArray(32) { n },
-            walletId = wallet,
-            accountIndex = 0,
-            position = n.toLong(),
-            cmx = ByteArray(32) { (n + 1).toByte() },
-            blockHeight = 100,
-            isSpent = spent,
-            value = value,
-            noteData = ByteArray(115),
-        )
 
     @Test
     fun successfulResultAccumulatesCounters() {
@@ -156,20 +134,6 @@ class ShieldedServiceTest {
         assertEquals(1_000L, service.state.value.treeTotalTarget)
     }
 
-    @Test
-    fun unspentBalanceFlowSumsWalletScopedNotes() = runTest {
-        db.shieldedDao().upsertNote(note(1, 1_000, spent = false))
-        db.shieldedDao().upsertNote(note(2, 2_000, spent = false))
-        db.shieldedDao().upsertNote(note(3, 4_000, spent = true)) // spent — excluded
-        db.shieldedDao().upsertNote(note(4, 8_000, spent = false, wallet = otherWallet)) // other wallet
-
-        val balance = db.shieldedDao()
-            .observeUnspentNotesByWallet(walletId)
-            .first()
-            .sumOf { it.value }
-        assertEquals(3_000L, balance)
-    }
-
     private fun update(
         revision: Long,
         ordinary: Long,
@@ -210,7 +174,6 @@ class ShieldedServiceTest {
         val identityAccount = 0x4000_0000
         // Rust's total leaves the identity account out; the service shows
         // that number as it is, not a sum over the accounts or the notes.
-        db.shieldedDao().upsertNote(note(1, 1_050, spent = false))
         announce(update(1, 150, accounts = arrayOf(0 to 100, 1 to 50, identityAccount to 900)))
         assertEquals(150L, service.ordinaryBalance(walletId).first())
         assertEquals(100L, service.accountBalance(walletId, 0).first())
@@ -254,14 +217,14 @@ class ShieldedServiceTest {
 
     @Test
     fun shouldNotLetABindThatWasOvertakenFinish() {
-        // Clear's re-bind of the old manager starts and suspends in native
-        // code; a switch to another manager binds meanwhile; Clear's bind
-        // resumes and must not attach its subscriptions.
+        // A re-bind of the old manager starts and suspends in native code; a
+        // switch to another manager binds meanwhile; the first bind resumes
+        // and must not attach its subscriptions.
         val turns = BindingTurns()
         val log = mutableListOf<String>()
-        val clearsBind = turns.begin { log += "old manager installed" }
+        val overtaken = turns.begin { log += "old manager installed" }
         val switch = turns.begin { log += "new manager installed" }
-        assertFalse(turns.finish(clearsBind) { log += "old manager attached" })
+        assertFalse(turns.finish(overtaken) { log += "old manager attached" })
         assertTrue(turns.finish(switch) { log += "new manager attached" })
         assertEquals(
             listOf("old manager installed", "new manager installed", "new manager attached"),
@@ -278,127 +241,6 @@ class ShieldedServiceTest {
         val alone = turns.begin { }
         assertTrue(turns.finish(alone) { log += "attached" })
         assertEquals("attached", log.last())
-    }
-
-    @Test
-    fun shouldNotStartClearsRebindOnceAnotherManagerIsBound() {
-        // Clear captured the old manager, then a switch bound the new one.
-        // Clear's re-bind checks the bound manager under the lock that
-        // would start it, so it takes no turn and installs nothing.
-        val turns = BindingTurns()
-        var boundManager = "old"
-        val switch = turns.begin { boundManager = "new" }
-        val clearsBind = turns.beginIf({ boundManager == "old" }) { boundManager = "old" }
-        assertNull(clearsBind)
-        assertEquals("new", boundManager)
-        assertTrue(turns.isLatest(switch))
-
-        // While the cleared manager is still the bound one, the re-bind
-        // starts, and it stops being the latest once another turn begins,
-        // which is what ends Clear's fleet recovery and sync restart.
-        val rebind = turns.beginIf({ boundManager == "new" }) { }
-        assertTrue(rebind != null && turns.isLatest(rebind))
-        turns.begin { }
-        assertFalse(turns.isLatest(rebind!!))
-    }
-
-    @Test
-    fun shouldRebindTheWalletMirroredNowNotTheOneClearStartedWith() {
-        // Clear reads its binding (wallet A on the manager) with its turn.
-        val turns = BindingTurns()
-        var mirror = "manager" to "A"
-        turns.begin { mirror = "manager" to "A" }
-        val (startTurn, cleared) = turns.read { mirror }
-        assertEquals("manager" to "A", cleared)
-
-        // While Clear is suspended, wallet B is bound on the same manager.
-        turns.begin { mirror = "manager" to "B" }
-
-        // Clear does not reset the counters, which are B's now.
-        var countersReset = false
-        assertFalse(turns.finish(startTurn) { countersReset = true })
-        assertFalse(countersReset)
-
-        // Its reset dropped B's registration too, so Clear re-binds what is
-        // mirrored now. Binding A again would take the mirror back from B.
-        val (_, current) = turns.read { mirror }
-        assertEquals("manager" to "B", current)
-        assertNull(turns.beginIf({ mirror == cleared }) { mirror = cleared })
-        assertTrue(turns.beginIf({ mirror == current }) { mirror = current } != null)
-        assertEquals("manager" to "B", mirror)
-
-        // A switch between that read and the bind stops it: nothing is
-        // installed over the newer binding.
-        val (_, beforeSwitch) = turns.read { mirror }
-        turns.begin { mirror = "other manager" to "C" }
-        assertNull(turns.beginIf({ mirror == beforeSwitch }) { mirror = beforeSwitch })
-        assertEquals("other manager" to "C", mirror)
-    }
-
-    @Test
-    fun shouldMakeABindWaitForAClearsResetAndWipe() = runTest {
-        val order = mutableListOf<String>()
-        val resetDone = CompletableDeferred<Unit>()
-        val wipeMayFinish = CompletableDeferred<Unit>()
-        // A Clear: the Rust reset is done, the Room wipe is still running.
-        val clear = launch(UnconfinedTestDispatcher(testScheduler)) {
-            service.withLedgerLifecycleForClear {
-                order += "reset"
-                resetDone.complete(Unit)
-                wipeMayFinish.await()
-                order += "wiped"
-            }
-        }
-        resetDone.await()
-        // A bind arrives in between. Its native calls would restore the
-        // rows the wipe is about to delete.
-        val bind = launch(UnconfinedTestDispatcher(testScheduler)) {
-            service.withLedgerLifecycle { order += "bind restores" }
-        }
-        assertEquals(listOf("reset"), order)
-        wipeMayFinish.complete(Unit)
-        clear.join()
-        bind.join()
-        assertEquals(listOf("reset", "wiped", "bind restores"), order)
-    }
-
-    @Test
-    fun shouldRefuseAClearWhileABindHoldsTheLedgerAndRunItAfterwards() = runTest {
-        val bindRunning = CompletableDeferred<Unit>()
-        val bindMayFinish = CompletableDeferred<Unit>()
-        // A bind is inside its native calls.
-        val bind = launch(UnconfinedTestDispatcher(testScheduler)) {
-            service.withLedgerLifecycle {
-                bindRunning.complete(Unit)
-                bindMayFinish.await()
-            }
-        }
-        bindRunning.await()
-
-        // A Clear tapped now does not queue behind the bind: it is refused
-        // and neither resets nor wipes.
-        var cleared = false
-        val refused = runCatching {
-            service.withLedgerLifecycleForClear { cleared = true }
-        }.exceptionOrNull()
-        assertTrue(
-            "expected the typed refusal, got $refused",
-            refused is DashSdkError.PlatformWallet.ShieldedOperationInProgress,
-        )
-        // Raised by the host, not by Rust: no payment class, no retry decision.
-        val hostRefusal = refused as DashSdkError.PlatformWallet
-        assertNull("no native class on a host refusal", hostRefusal.delivery)
-        assertFalse("retry is Rust's to grant", hostRefusal.isRetryable)
-        assertFalse(cleared)
-
-        // The bind finishing does not run the refused Clear after all.
-        bindMayFinish.complete(Unit)
-        bind.join()
-        assertFalse(cleared)
-
-        // Tapped again, it goes through.
-        service.withLedgerLifecycleForClear { cleared = true }
-        assertTrue(cleared)
     }
 
     @Test
@@ -432,15 +274,15 @@ class ShieldedServiceTest {
     }
 
     @Test
-    fun shouldNotLetAnOvertakenBindTouchTheNativeRegistration() = runTest {
+    fun shouldNotLetAnOvertakenBindTouchTheNativeRegistration() {
         // Two binds of one wallet: [0] takes its turn first but reaches the
-        // ledger step second. The later bind's accounts must stand.
+        // native calls second. The later bind's accounts must stand.
         val turns = BindingTurns()
         val registered = mutableListOf<String>()
         val older = turns.begin { }
         val newer = turns.begin { }
-        service.withLedgerLifecycle { if (turns.isLatest(newer)) registered += "[1]" }
-        service.withLedgerLifecycle { if (turns.isLatest(older)) registered += "[0]" }
+        if (turns.isLatest(newer)) registered += "[1]"
+        if (turns.isLatest(older)) registered += "[0]"
         assertEquals(listOf("[1]"), registered)
     }
 
@@ -466,53 +308,6 @@ class ShieldedServiceTest {
         assertEquals("jobs started", done.last())
     }
 
-    private suspend fun failsWithIllegalState(block: suspend () -> Unit): Boolean =
-        try {
-            block()
-            false
-        } catch (e: IllegalStateException) {
-            true
-        }
-
-    @Test
-    fun shouldRestoreNothingWhileAClearsWipeIsStillOwed() = runTest {
-        // The Rust reset went through and the Room wipe failed.
-        val pending = PendingHostWipe()
-        var wipeFails = true
-        var wiped = 0
-        pending.owe {
-            if (wipeFails) error("disk full")
-            wiped += 1
-        }
-        assertTrue(failsWithIllegalState { pending.commit() })
-        assertTrue(pending.isOwed)
-
-        // A bind commits the owed wipe before it restores. While the wipe
-        // keeps failing the bind fails and restores nothing.
-        val restored = mutableListOf<String>()
-        assertTrue(
-            failsWithIllegalState {
-                service.withLedgerLifecycle {
-                    pending.commit()
-                    restored += "stale rows"
-                }
-            },
-        )
-        assertTrue(restored.isEmpty())
-
-        // Once the wipe goes through, the bind restores from the wiped
-        // tables, and the wipe is not run a second time.
-        wipeFails = false
-        service.withLedgerLifecycle {
-            pending.commit()
-            restored += "wiped tables"
-        }
-        pending.commit()
-        assertEquals(listOf("wiped tables"), restored)
-        assertEquals(1, wiped)
-        assertFalse(pending.isOwed)
-    }
-
     @Test
     fun shouldShowNoBalanceAfterUnbind() = runTest {
         announce(update(1, 150, accounts = arrayOf(0 to 150)))
@@ -534,18 +329,6 @@ class ShieldedServiceTest {
     }
 
     @Test
-    fun clearLocalStateDeletesBoundWalletRows() = runTest {
-        // Simulate bind by hand (native bind is unavailable under Robolectric):
-        // populate rows, drive reduce, then clear.
-        db.shieldedDao().upsertNote(note(1, 1_000, spent = false))
-        db.shieldedDao().upsertNote(note(2, 2_000, spent = false, wallet = otherWallet))
-
-        // Clear is a no-op while unbound (nothing to scope to).
-        service.clearLocalState(db)
-        assertEquals(2, db.shieldedDao().getAllNotes().size)
-    }
-
-    @Test
     fun unbindResetsState() {
         service.reduce(
             walletId,
@@ -563,8 +346,7 @@ class ShieldedServiceTest {
         assertEquals(false, service.isBound.value)
         assertEquals(false, service.canResume.value)
         // A hard unbind (network-switch path) must drive both back to false so
-        // the Clear button's `canResume` gate disables when there is nothing
-        // to resume to.
+        // a retry is not offered when there is nothing to resume to.
         service.unbind()
         assertEquals(false, service.isBound.value)
         assertEquals(false, service.canResume.value)

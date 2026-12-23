@@ -116,8 +116,8 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransitionV1 {
         platform_version: &PlatformVersion,
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError> {
-        let owner_id = document.owner_id();
         let resolved_options = options.unwrap_or_default();
+        let owner_id = resolved_options.create_batch_owner_id(document.owner_id())?;
         let create_transition = DocumentCreateTransition::from_document(
             document,
             document_type,

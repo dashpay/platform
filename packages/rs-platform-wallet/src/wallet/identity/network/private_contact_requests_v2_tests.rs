@@ -422,7 +422,7 @@ async fn should_read_for_an_identity_only_once_its_exchanges_are_read() {
         .await
         .expect("synced");
     {
-        let mut wm = wallet.identity().wallet_manager.write().await;
+        let mut wm = wallet.identity().core.wallet_manager.write().await;
         let info = wm.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
         info.identity_manager
             .add_identity(
@@ -657,11 +657,12 @@ async fn should_not_mark_a_book_loaded_again_during_the_sync_as_read() {
         let identity = alice.identity();
         Box::new(move || {
             let handle = wallet.identity();
-            let mut wm = handle
-                .wallet_manager
+            let mut info = handle
+                .core
+                .ledger()
                 .try_write()
-                .expect("not held while a page is read");
-            let info = handle.current_wallet_info_mut(&mut wm).unwrap();
+                .expect("not held while a page is read")
+                .unwrap();
             info.identity_manager
                 .remove_identity(&identity.id(), &handle.persister)
                 .expect("removed");
@@ -819,8 +820,7 @@ async fn should_mark_an_identity_read_whatever_another_left_in_a_shared_bucket()
     // Bob joins; his exchange cannot be wrapped while the store is locked
     {
         let handle = wallet.identity();
-        let mut wm = handle.wallet_manager.write().await;
-        let info = handle.current_wallet_info_mut(&mut wm).unwrap();
+        let mut info = handle.core.ledger().write().await.unwrap();
         info.identity_manager
             .add_identity(bob.identity(), 1, wallet.wallet_id(), &handle.persister)
             .unwrap();
@@ -865,14 +865,15 @@ async fn should_keep_a_request_past_the_lookahead_when_another_read_kept_the_one
         let entries = entries.clone();
         Box::new(move || {
             let handle = wallet.identity();
-            let mut wm = handle
-                .wallet_manager
+            let mut info = handle
+                .core
+                .ledger()
                 .try_write()
-                .expect("not held while a page is read");
-            let info = handle.current_wallet_info_mut(&mut wm).unwrap();
+                .expect("not held while a page is read")
+                .unwrap();
             let book = info
                 .identity_manager
-                .wallet_identity_mut(&handle.wallet_id, &alice)
+                .wallet_identity_mut(&handle.core.wallet_id, &alice)
                 .expect("held")
                 .key_exchanges_mut();
             for (counter, entry) in entries
@@ -932,11 +933,12 @@ async fn should_read_no_further_bucket_for_an_identity_removed_while_it_was_read
         let alice = fixture.alice.id;
         Box::new(move || {
             let handle = wallet.identity();
-            let mut wm = handle
-                .wallet_manager
+            let mut info = handle
+                .core
+                .ledger()
                 .try_write()
-                .expect("not held while a page is read");
-            let info = handle.current_wallet_info_mut(&mut wm).unwrap();
+                .expect("not held while a page is read")
+                .unwrap();
             info.identity_manager
                 .remove_identity(&alice, &handle.persister)
                 .expect("removed");

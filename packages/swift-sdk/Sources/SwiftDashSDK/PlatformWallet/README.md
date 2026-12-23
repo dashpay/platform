@@ -596,7 +596,7 @@ do {
 ## Shielded balances pushed by Rust
 
 Rust reads each wallet's shielded balance state at points such as a first
-bind, a scan ending (also when it fails), a spend, a rebind, a Clear or
+bind, a scan ending (also when it fails), a spend, a rebind or
 unregister, and emits an update when what it read differs from what it last
 emitted. Rust counts an update as emitted once it has called the host
 callback; it does not know whether the host accepted it, and it does not
@@ -622,8 +622,7 @@ snapshot accounts.
   one account shows this.
 - `unbound` means Rust read nothing for the wallet; it is not a known zero.
 
-Stopping shielded sync and Clear do not touch the dictionary (Clear's outcome
-arrives as an update). Shutdown empties it and drops any update still queued.
+Stopping shielded sync does not touch the dictionary. Shutdown empties it and drops any update still queued.
 
 ## Local shielded balance snapshots
 
@@ -637,8 +636,8 @@ provenance. A `noHistory` zero does not establish that the wallet has no funds.
 If a successful bind overlaps Swift delivery, the call throws
 `ShieldedLocalBalanceReadError.bindingChanged`. The host owns whether and when
 to request another snapshot, including its launch retry budget. This error is
-specific to a read and does not report a failed transaction. Clear, stop,
-failed bind, and task cancellation discard obsolete delivery with
+specific to a read and does not report a failed transaction. A stop, a
+failed bind and task cancellation discard obsolete delivery with
 `CancellationError`; native failures retain their existing error mapping.
 Retain the last usable amount when a read fails. Starting shutdown rejects
 new reads, including caller-requested retries, and drains admitted reads before
@@ -677,7 +676,7 @@ publishes. Rust decides everything; the screen only shows what it returns.
    `.changed(previous:)` when the name now pays another identity or address,
    or `.maybePaid(recipient:)` when an earlier tip from this payer to the name
    may have been paid and the wallet can no longer tell (its saved transfer is
-   gone, as after a shielded Clear): show that the earlier tip may have gone,
+   gone without its outcome being known): show that the earlier tip may have gone,
    and send again only if the user confirms. A recipient is confirmed once a
    tip to it executed; a tip proven unable to execute leaves the recipient on
    file as it was. `unresolved` means an earlier payment to the recipient may
@@ -724,9 +723,9 @@ state instead of summing notes: `.unverified` until
 `.unavailable(account:)` while the account's ledger is not established (not
 known, which is not zero), and `.available(account:credits:)`. The read is
 local and is given 100 ms as a whole. `shieldedBalanceBusy` means it did not
-finish in that time (the wallet's state or its shielded store was held), or a
-shielded Clear was running: it is the only error that means keep the last state
-and read again later. Any other error is a failure to show.
+finish in that time (the wallet's state or its shielded store was held): it
+is the only error that means keep the last state and read again later. Any other
+error is a failure to show.
 
 ## Identity-funded shield recovery
 
@@ -853,6 +852,30 @@ instead of deriving the keys of the wallet without it. Signing that needs
 such a derivation fails; an identity private key already stored in the
 Keychain still signs. Which passphrases are accepted (fewer than 1024 UTF-8
 bytes) is checked in Rust.
+
+## State transition watch
+
+The manager runs an event subscription of its own (protocol version 16), the state transition
+watch, that wakes the platform address and DashPay sync coordinators on a match, so their
+timers are only a backstop while it streams. Rust decides what it subscribes to and when it
+runs; the coordinators start it when their loops start.
+
+- `try manager.isStateTransitionWatchRunning()`: whether the watch's thread runs.
+- `try manager.isStateTransitionWatchStreaming()`: whether a working stream covers at least
+  one running coordinator.
+- `try manager.setStreamPlatformAddresses(_:)` and `try manager.streamsPlatformAddresses()`:
+  whether the watch streams the wallets' platform addresses too, so platform address sync runs
+  on a match. Off by default on every new manager: an app that keeps the choice sets it again
+  each time it creates one (SwiftExampleApp does this in `WalletManagerStore.activate`).
+
+Privacy: with platform addresses streamed, the subscription names every address a wallet has
+derived, used or not, in one request to each node it streams from, for as long as it runs, so
+those nodes learn which addresses belong together. Platform address sync on its own reads
+balances in chunks of the address tree that hide each address among others. A transition that
+failed is never streamed, though it can still change a balance; the backstop pass shows it.
+
+For subscriptions of an app's own, see "Event Subscriptions" in the package README
+(`SDK.subscribeToEvents`).
 
 ## See Also
 

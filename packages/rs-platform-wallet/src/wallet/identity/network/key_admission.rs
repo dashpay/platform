@@ -6,6 +6,7 @@
 //! ([`refuse_classical_dashpay_keys`]). Platform still admits the pair; DashPay contacts move to
 //! key exchanges there.
 
+use crate::WalletResult;
 use dash_sdk::platform::identity_keys::{
     check_identity_create_keys, has_key_exchange_contract, IdentityCreateKeysError,
 };
@@ -109,10 +110,15 @@ pub(crate) async fn refuse_classical_dashpay_keys_now<'a>(
 pub(crate) fn refuse_keys_the_network_refuses<'a>(
     network_version: u32,
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     check_identity_create_keys(network_version, keys).map_err(identity_create_keys_refusal)
 }
 
+/// The wallet's error for the SDK's refusal of a new identity's keys, marked as made before
+/// anything was dispatched: a network version this build has no tables for and a version that
+/// could not be proved keep their own errors, a check that failed stays the general
+/// [`PlatformWalletError::InvalidIdentityData`], and a refusal of the keys themselves is
+/// [`PlatformWalletError::NewIdentityKeysRefused`].
 pub(crate) fn identity_create_keys_refusal(error: IdentityCreateKeysError) -> PlatformWalletError {
     match error {
         IdentityCreateKeysError::UnknownProtocolVersion {
@@ -123,7 +129,14 @@ pub(crate) fn identity_create_keys_refusal(error: IdentityCreateKeysError) -> Pl
             latest_supported,
         },
         IdentityCreateKeysError::NetworkVersion(error) => PlatformWalletError::Sdk(*error),
-        other => PlatformWalletError::InvalidIdentityData(other.to_string()),
+        refused @ (IdentityCreateKeysError::NotActive { .. }
+        | IdentityCreateKeysError::Refused { .. }) => {
+            PlatformWalletError::NewIdentityKeysRefused(refused.to_string())
+        }
+        // The check itself failed: no verdict on the keys, so no advice to change them.
+        failed @ IdentityCreateKeysError::Check(_) => {
+            PlatformWalletError::InvalidIdentityData(failed.to_string())
+        }
     }
     .before_dispatch()
 }
@@ -140,7 +153,7 @@ pub(crate) fn refuse_keys_the_sdk_cannot_build<'a>(
     sdk_version: u32,
     network_version: u32,
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let keys: Vec<IdentityPublicKeyInCreation> = keys
         .into_iter()
         .map(IdentityPublicKeyInCreation::from)
@@ -167,7 +180,7 @@ pub(crate) fn refuse_keys_the_sdk_cannot_build<'a>(
 pub(crate) async fn refuse_keys_the_network_refuses_now<'a>(
     sdk: &Sdk,
     keys: impl IntoIterator<Item = &'a IdentityPublicKey> + Clone,
-) -> Result<u32, PlatformWalletError> {
+) -> WalletResult<u32> {
     let network_version = sdk.network_protocol_version_now().await.map_err(|error| {
         identity_create_keys_refusal(IdentityCreateKeysError::NetworkVersion(Box::new(error)))
     })?;

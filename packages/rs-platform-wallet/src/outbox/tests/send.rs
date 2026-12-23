@@ -64,7 +64,14 @@ async fn should_send_nothing_when_the_attempt_cannot_be_stored() {
     store.fail("record_attempt");
 
     let sent = outbox
-        .send_recorded(&sdk, &wallet, reservation, &transition(), None)
+        .send_recorded(
+            &sdk,
+            &wallet,
+            reservation,
+            &transition(),
+            None,
+            sdk.version(),
+        )
         .await;
 
     assert!(matches!(sent, Err(SendError::Store(_))), "{sent:?}");
@@ -84,7 +91,14 @@ async fn should_withdraw_the_operation_when_no_dispatch_was_sent() {
     let reservation = reserve(&outbox, wallet_id).expect("reserve");
 
     let sent = outbox
-        .send_recorded(&sdk, &wallet, reservation, &transition(), None)
+        .send_recorded(
+            &sdk,
+            &wallet,
+            reservation,
+            &transition(),
+            None,
+            sdk.version(),
+        )
         .await;
 
     assert!(matches!(sent, Err(SendError::NeverSent(_))), "{sent:?}");
@@ -103,7 +117,14 @@ async fn should_keep_the_operation_dispatched_when_a_dispatch_may_have_been_deli
     let reservation = reserve(&outbox, wallet_id).expect("reserve");
 
     let sent = outbox
-        .send_recorded(&sdk, &wallet, reservation, &transition(), None)
+        .send_recorded(
+            &sdk,
+            &wallet,
+            reservation,
+            &transition(),
+            None,
+            sdk.version(),
+        )
         .await
         .expect("sent");
 
@@ -143,7 +164,14 @@ async fn should_claim_the_dispatch_durably_before_the_first_dispatch() {
     let reservation = reserve(&outbox, wallet_id).expect("reserve");
 
     outbox
-        .send_recorded(&sdk, &wallet, reservation, &transition(), None)
+        .send_recorded(
+            &sdk,
+            &wallet,
+            reservation,
+            &transition(),
+            None,
+            sdk.version(),
+        )
         .await
         .expect("sent");
 
@@ -172,7 +200,14 @@ async fn should_stop_before_dispatching_when_the_claim_fails_with_nothing_sent()
     store.fail("claim_dispatch");
 
     let sent = outbox
-        .send_recorded(&sdk, &wallet, reservation, &transition(), None)
+        .send_recorded(
+            &sdk,
+            &wallet,
+            reservation,
+            &transition(),
+            None,
+            sdk.version(),
+        )
         .await;
 
     // Refused at the first dispatch, so nothing was sent: a store failure
@@ -196,7 +231,14 @@ async fn should_say_the_record_stays_when_an_unsent_operation_cannot_be_withdraw
     store.fail("withdraw");
 
     let sent = outbox
-        .send_recorded(&sdk, &wallet, reservation, &transition(), None)
+        .send_recorded(
+            &sdk,
+            &wallet,
+            reservation,
+            &transition(),
+            None,
+            sdk.version(),
+        )
         .await;
 
     // Marked dispatched and still stored: a later rebroadcast would send it,
@@ -221,7 +263,14 @@ async fn should_send_nothing_for_a_wallet_whose_records_were_purged() {
     outbox.purge_wallet(wallet_id).expect("purge");
 
     let sent = outbox
-        .send_recorded(&sdk, &wallet, reservation, &transition(), None)
+        .send_recorded(
+            &sdk,
+            &wallet,
+            reservation,
+            &transition(),
+            None,
+            sdk.version(),
+        )
         .await;
 
     assert!(matches!(sent, Err(SendError::WalletRemoved)), "{sent:?}");
@@ -268,7 +317,14 @@ async fn should_keep_the_operation_dispatched_when_the_send_is_cancelled_mid_dis
     let id = reservation.id();
     {
         let state_transition = transition();
-        let send = outbox.send_recorded(&sdk, &wallet, reservation, &state_transition, None);
+        let send = outbox.send_recorded(
+            &sdk,
+            &wallet,
+            reservation,
+            &state_transition,
+            None,
+            sdk.version(),
+        );
         tokio::pin!(send);
         loop {
             assert!(
@@ -324,7 +380,14 @@ async fn should_send_nothing_for_an_operation_reserved_after_the_wallet_was_remo
     // the record is there to be found.
     let reservation = reserve(&outbox, wallet_id).expect("reserve");
     let sent = outbox
-        .send_recorded(&sdk, &wallet, reservation, &transition(), None)
+        .send_recorded(
+            &sdk,
+            &wallet,
+            reservation,
+            &transition(),
+            None,
+            sdk.version(),
+        )
         .await;
 
     assert!(matches!(sent, Err(SendError::WalletRemoved)), "{sent:?}");
@@ -347,7 +410,14 @@ async fn should_write_and_send_nothing_while_the_wallet_is_being_removed() {
     // What a removal holds from before its purge until it is done.
     let teardown = wallet.generation().teardown_guard().await;
 
-    let send = outbox.send_recorded(&sdk, &wallet, reservation, &state_transition, None);
+    let send = outbox.send_recorded(
+        &sdk,
+        &wallet,
+        reservation,
+        &state_transition,
+        None,
+        sdk.version(),
+    );
     tokio::pin!(send);
     for _ in 0..8 {
         assert!(futures::poll!(send.as_mut()).is_pending());
@@ -371,9 +441,46 @@ async fn should_send_nothing_for_an_operation_of_another_wallet() {
     let reservation = reserve(&outbox, OTHER_WALLET).expect("reserve");
 
     let sent = outbox
-        .send_recorded(&sdk, &wallet, reservation, &transition(), None)
+        .send_recorded(
+            &sdk,
+            &wallet,
+            reservation,
+            &transition(),
+            None,
+            sdk.version(),
+        )
         .await;
 
     assert!(matches!(sent, Err(SendError::OtherWallet)), "{sent:?}");
     assert!(nothing_is_left(&outbox, &store, OTHER_WALLET));
+}
+
+/// A reservation dropped while the store fails leaves its record behind,
+/// holding the request and its gate. The engine withdraws it before the
+/// next reservation, once the store works again.
+#[test]
+fn should_withdraw_a_reservation_the_store_failed_to_withdraw_before_the_next_one() {
+    let (outbox, store) = engine();
+    let abandoned_by_its_signer = reserve(&outbox, WALLET).expect("reserved");
+    let left = abandoned_by_its_signer.id();
+    store.fail("withdraw");
+    drop(abandoned_by_its_signer);
+    assert!(store.get(left).expect("get").is_some());
+
+    // Still failing: it stays in the way, and is kept for the next try.
+    assert!(matches!(
+        reserve(&outbox, WALLET),
+        Err(ReserveError::InProgress { by }) if by == left
+    ));
+    store.heal();
+    // What a request does before it reserves: it lists the open operations
+    // to settle the earlier ones, and must not meet this one.
+    assert!(outbox.open_operations(WALLET).expect("listed").is_empty());
+    outbox
+        .ensure_gates_free(WALLET, &[gate(1)])
+        .expect("the gate is free");
+    let next = reserve(&outbox, WALLET).expect("reserved once the store works");
+
+    assert_ne!(next.id(), left);
+    assert_eq!(store.get(left).expect("get"), None);
 }

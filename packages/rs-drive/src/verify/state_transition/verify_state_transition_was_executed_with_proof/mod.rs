@@ -11,10 +11,11 @@ use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 
+// Its fixture is also the one the reader of the state before a batch is tested with
 #[cfg(all(test, feature = "full"))]
-mod multi_item_tests;
+pub(in crate::verify::state_transition) mod multi_item_tests;
 mod v0;
-mod v2;
+pub(in crate::verify::state_transition) mod v2;
 
 use v0::{written_document_as_stored, written_document_by_value};
 
@@ -28,9 +29,11 @@ impl Drive {
     /// families whose proof format cannot establish request-specific
     /// completion (balance top-ups, credit transfers and withdrawals,
     /// address funds movements, shields, no-history token
-    /// burn/mint/transfer, contract updates, and contract creates carrying
+    /// burn/mint/transfer, contract updates, contract creates carrying
     /// typed definitions, which a create of the same id carrying schemas
-    /// before protocol version 16 leaves the same contract as), the proof
+    /// before protocol version 16 leaves the same contract as, and from
+    /// protocol version 16 document deletes, whose proof is the document's
+    /// absence, whatever removed it and whether it ever existed), the proof
     /// only authenticates the affected keys'
     /// state at the committed block, and the outcome is
     /// [`StateTransitionProofOutcome::AffectedState`]: a height-pinned
@@ -140,6 +143,7 @@ impl Drive {
                 proof,
                 known_contracts_provider_fn,
                 Self::proof_carries_owner_balance(query_platform_version)?,
+                Self::proof_names_identity_keys(query_platform_version)?,
                 Self::proof_document_history_layout(query_platform_version)?,
                 Self::producer_registers_contracts_from_definitions(query_platform_version)?,
                 Self::producer_writes_in_the_owners_name(query_platform_version)?,
@@ -152,8 +156,10 @@ impl Drive {
             // taken from the proof, a document older than the revision a transfer, a price update
             // or a purchase gave it is refused, the document each write leaves at its revision,
             // its `$editorId` included, is checked, and every write but a create is proved as the
-            // affected state only. A V1 batch of several items, when the producer proves one,
-            // is verified as the final state each item leaves. On every document type, the
+            // affected state only. A delete on any document type is proved as the affected state
+            // only: its proof is the document's absence, which does not say what removed it. A V1
+            // batch of several items, when the producer proves one, is verified as the final state
+            // each item leaves. On every document type, the
             // document any other create or replace describes is compared with the proved one as
             // the type stores each property, so an integer a `number` property stores as the
             // same float matches it and a negative zero does not match zero
@@ -178,6 +184,7 @@ impl Drive {
                     proof,
                     known_contracts_provider_fn,
                     carries_owner_balance,
+                    Self::proof_names_identity_keys(query_platform_version)?,
                     Self::proof_document_history_layout(query_platform_version)?,
                     Self::producer_registers_contracts_from_definitions(query_platform_version)?,
                     // Every generation knows how the producer writes a replace, though this one
@@ -346,7 +353,7 @@ impl Drive {
     }
 
     /// The producer's document history storage layout, restricted to supported layouts.
-    fn proof_document_history_layout(
+    pub(in crate::verify::state_transition) fn proof_document_history_layout(
         query_platform_version: &PlatformVersion,
     ) -> Result<u16, Error> {
         match query_platform_version
@@ -365,9 +372,9 @@ impl Drive {
     }
 
     /// Whether a producer at `query_platform_version` proves an owned, fee-paying
-    /// transition together with its owner's credit balance: generation 1 of
-    /// `prove_state_transition` does, generation 0 does not.
-    fn proof_carries_owner_balance(
+    /// transition together with its owner's credit balance: generations 1 and 2 of
+    /// `prove_state_transition` do, generation 0 does not.
+    pub(in crate::verify::state_transition) fn proof_carries_owner_balance(
         query_platform_version: &PlatformVersion,
     ) -> Result<bool, Error> {
         match query_platform_version
@@ -377,10 +384,33 @@ impl Drive {
             .prove_state_transition
         {
             0 => Ok(false),
-            1 => Ok(true),
+            1 | 2 => Ok(true),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "prove_state_transition".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
+                received: version,
+            })),
+        }
+    }
+
+    /// Whether a producer at `query_platform_version` proves a transition that creates,
+    /// updates or tops up an identity as the keys the transition names, with the identity's
+    /// balance and revision where it changes them: generation 2 of `prove_state_transition`
+    /// does, generations 0 and 1 prove every key the identity holds.
+    pub(in crate::verify::state_transition) fn proof_names_identity_keys(
+        query_platform_version: &PlatformVersion,
+    ) -> Result<bool, Error> {
+        match query_platform_version
+            .drive
+            .methods
+            .prove
+            .prove_state_transition
+        {
+            0 | 1 => Ok(false),
+            2 => Ok(true),
+            version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                method: "prove_state_transition".to_string(),
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }

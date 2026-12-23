@@ -2,9 +2,10 @@ use super::verify_state_transition_proof_outcome_for_query_version;
 use crate::block_proof::fixtures::{
     header_of, owner_answer_of, quorum_public_key, signed_proof, QUORUM_HASH,
 };
-use crate::block_proof::{header_time_ms, proof_parts};
+use crate::block_proof::{header_time_ms, proof_parts, BlockProofError};
 use crate::proof::state_before_block::{
-    verify_state_transition_result_around_block, StateBeforeBlockVerification,
+    verify_state_before_block_for_query_version, verify_state_transition_result_around_block,
+    StateBeforeBlockVerification,
 };
 use crate::{ContextProvider, ContextProviderError, Error, FromProof};
 use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
@@ -37,12 +38,13 @@ use dpp::state_transition::batch_transition::token_base_transition::v0::TokenBas
 use dpp::state_transition::batch_transition::token_base_transition::TokenBaseTransition;
 use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
 use dpp::state_transition::proof_result::{
-    BatchItemKind, CellState, StateKey, StateTransitionProofOutcome, StateTransitionProofResult,
+    BatchItemKind, EntryState, StateKey, StateTransitionProofOutcome, StateTransitionProofResult,
     StateValue,
 };
+use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::StateTransition;
 use dpp::tokens::calculate_token_id;
-use dpp::version::{PlatformVersion, LATEST_VERSION};
+use dpp::version::{FeatureVersionBounds, PlatformVersion, LATEST_VERSION};
 use drive::drive::tokens::paths::TOKEN_BALANCES_KEY;
 use drive::drive::{Drive, RootTree};
 use drive::grovedb::operations::proof::{GroveDBProof, GroveDBProofV1, LayerProof, ProofBytes};
@@ -468,6 +470,7 @@ fn should_refuse_a_multi_item_proof_from_an_unknown_producer_version() {
     let (_contract, token_id) = token_contract();
     let multi = multi_item_batch(token_id);
     let multi_request = BroadcastStateTransitionRequest {
+        witness: Vec::new(),
         state_transition: multi.serialize_to_bytes().expect("serialize multi batch"),
     };
 
@@ -501,6 +504,7 @@ fn should_refuse_a_multi_item_proof_from_an_unknown_producer_version() {
                 result: Some(V0Result::Proof(Proof::default())),
                 metadata: Some(test_metadata(unknown_version)),
                 state_before_block: None,
+                transaction_receipt: None,
             })),
         };
         let err = StateTransitionProofOutcome::maybe_from_proof_with_metadata(
@@ -521,6 +525,7 @@ fn should_refuse_a_multi_item_proof_from_an_unknown_producer_version() {
     // versions newer than `LATEST_VERSION` (both V0 and V1 `Proof`).
     let single = single_item_batch(token_id);
     let single_request = BroadcastStateTransitionRequest {
+        witness: Vec::new(),
         state_transition: single.serialize_to_bytes().expect("serialize single batch"),
     };
     for response in [
@@ -529,6 +534,7 @@ fn should_refuse_a_multi_item_proof_from_an_unknown_producer_version() {
                 result: Some(V0Result::Proof(Proof::default())),
                 metadata: Some(test_metadata(LATEST_VERSION + 1)),
                 state_before_block: None,
+                transaction_receipt: None,
             })),
         },
         WaitForStateTransitionResultResponse {
@@ -612,31 +618,31 @@ fn should_verify_a_signed_multi_item_batch_proof_round_trip() {
     assert_eq!(final_state.items[0].item_index, 0);
     assert_eq!(final_state.items[0].kind, BatchItemKind::TokenMint);
     assert_eq!(
-        final_state.items[0].cells[0].key,
+        final_state.items[0].entries[0].key,
         StateKey::TokenBalance {
             token_id,
             identity_id: RECIPIENT_A,
         }
     );
     assert_eq!(
-        final_state.items[0].cells[0].state,
-        CellState::Value(StateValue::TokenAmount(RECIPIENT_A_BALANCE))
+        final_state.items[0].entries[0].state,
+        EntryState::Value(StateValue::TokenAmount(RECIPIENT_A_BALANCE))
     );
     assert_eq!(final_state.items[1].item_index, 1);
     assert_eq!(final_state.items[1].kind, BatchItemKind::TokenMint);
     assert_eq!(
-        final_state.items[1].cells[0].key,
+        final_state.items[1].entries[0].key,
         StateKey::TokenBalance {
             token_id,
             identity_id: RECIPIENT_B,
         }
     );
     assert_eq!(
-        final_state.items[1].cells[0].state,
-        CellState::Value(StateValue::TokenAmount(RECIPIENT_B_BALANCE))
+        final_state.items[1].entries[0].state,
+        EntryState::Value(StateValue::TokenAmount(RECIPIENT_B_BALANCE))
     );
     assert_eq!(outcome.owner_balance(), Some(OWNER_BALANCE));
-    assert!(final_state.batch_cells.is_empty());
+    assert!(final_state.batch_entries.is_empty());
 }
 
 fn single_item_proof(token_id: Identifier, version: &PlatformVersion) -> (Vec<u8>, [u8; 32]) {
@@ -691,16 +697,11 @@ fn signed_snapshot(
     (proof, metadata)
 }
 
-#[test]
-fn should_verify_a_receipt_with_state_at_execution_or_a_later_height() {
-    let version = PlatformVersion::latest();
-    let (contract, token_id) = token_contract();
-    let provider = TestProvider::new(contract, quorum_public_key(QUORUM_HASH));
-    let request = BroadcastStateTransitionRequest {
-        state_transition: single_item_batch(token_id).serialize_to_bytes().unwrap(),
-    };
-    let (grovedb_proof, root) = single_item_proof(token_id, version);
-    let transactions = [(request.state_transition.clone(), 0, vec![], 456)];
+fn execution_receipt(
+    transaction: Vec<u8>,
+    root: [u8; 32],
+) -> (TransactionReceipt, TenderdashBlockProof) {
+    let transactions = [(transaction, 0, vec![], 456)];
     let mut header = header_of(42, &transactions);
     header.app_hash = root.to_vec();
     let mut answer = owner_answer_of(header, &transactions, &[0]);
@@ -713,6 +714,102 @@ fn should_verify_a_receipt_with_state_at_execution_or_a_later_height() {
         transaction_proof: tx.proof,
         block_proof: Some(execution.clone()),
     };
+    (receipt, execution)
+}
+
+fn assert_split_wait_proof(
+    verify: impl Fn(
+        BroadcastStateTransitionRequest,
+        WaitForStateTransitionResultResponse,
+        &TestProvider,
+        &PlatformVersion,
+    ) -> Result<StateTransitionProofOutcome, Error>,
+) {
+    let mut version = PlatformVersion::latest().clone();
+    version.consensus.segregated_witness_active = true;
+    let serialization = &mut version.dpp.state_transition_serialization_versions;
+    serialization.split_form = Some(FeatureVersionBounds {
+        min_version: 0,
+        max_version: 0,
+        default_current_version: 0,
+    });
+    let (contract, token_id) = token_contract();
+    let provider = TestProvider::new(contract, quorum_public_key(QUORUM_HASH));
+    let request_for = |signature_byte| {
+        let mut batch = single_item_batch(token_id);
+        batch.set_signature(vec![signature_byte; 65].into());
+        let raw = RawStateTransition::split(&batch, None, &version).unwrap();
+        BroadcastStateTransitionRequest {
+            state_transition: raw.transaction,
+            witness: raw.witness.unwrap_or_default(),
+        }
+    };
+    let request = request_for(7);
+    let (grovedb_proof, root) = single_item_proof(token_id, &version);
+    let (receipt, execution) = execution_receipt(request.state_transition.clone(), root);
+    let (proof, metadata) = signed_snapshot(&execution, grovedb_proof);
+    let response: WaitForStateTransitionResultResponse = WaitForStateTransitionResultResponseV1 {
+        transaction_receipt: Some(receipt),
+        result: Some(V1Result::Proof(proof)),
+        metadata: Some(metadata),
+        state_before_block: None,
+    }
+    .into();
+
+    let outcome = verify(request.clone(), response.clone(), &provider, &version).unwrap();
+    assert_eq!(
+        outcome.result(),
+        &StateTransitionProofResult::VerifiedTokenBalance(RECIPIENT_A, RECIPIENT_A_BALANCE)
+    );
+    assert_eq!(outcome.owner_balance(), Some(OWNER_BALANCE));
+
+    // The same batch with a different witness has a different committed hash.
+    assert!(matches!(
+        verify(request_for(8), response.clone(), &provider, &version),
+        Err(Error::InvalidBlockProof(
+            BlockProofError::TransactionNotInBlock { .. }
+        ))
+    ));
+    version.consensus.segregated_witness_active = false;
+    assert!(matches!(
+        verify(request, response, &provider, &version),
+        Err(Error::ProtocolError { .. })
+    ));
+}
+
+#[test]
+fn should_verify_a_split_wait_proof_from_a_broadcast_request() {
+    assert_split_wait_proof(|request, response, provider, version| {
+        StateTransitionProofOutcome::maybe_from_proof_with_metadata(
+            request,
+            response,
+            Network::Testnet,
+            version,
+            provider,
+        )
+        .map(|(outcome, _, _)| outcome.unwrap())
+    });
+}
+
+#[test]
+fn should_verify_a_split_wait_proof_around_the_block() {
+    assert_split_wait_proof(|request, response, provider, version| {
+        verify_state_transition_result_around_block(request, response, provider, version)
+            .map(|around| around.outcome)
+    });
+}
+
+#[test]
+fn should_verify_a_receipt_with_state_at_execution_or_a_later_height() {
+    let version = PlatformVersion::latest();
+    let (contract, token_id) = token_contract();
+    let provider = TestProvider::new(contract, quorum_public_key(QUORUM_HASH));
+    let request = BroadcastStateTransitionRequest {
+        state_transition: single_item_batch(token_id).serialize_to_bytes().unwrap(),
+        witness: Vec::new(),
+    };
+    let (grovedb_proof, root) = single_item_proof(token_id, version);
+    let (receipt, execution) = execution_receipt(request.state_transition.clone(), root);
 
     // A later block leaves both proved balances unchanged.
     let mut later = header_of(43, &[]);
@@ -770,6 +867,7 @@ fn should_verify_a_signed_single_item_batch_proof_in_v1_proof() {
     let provider = TestProvider::new(contract, pubkey);
 
     let request = BroadcastStateTransitionRequest {
+        witness: Vec::new(),
         state_transition: single.serialize_to_bytes().expect("serialize single batch"),
     };
     let v1_response = WaitForStateTransitionResultResponse {
@@ -892,6 +990,7 @@ fn should_reject_tampered_root_v0_multi_item_and_state_before_block() {
             result: Some(V0Result::Proof(valid_proof.clone())),
             metadata: Some(metadata.clone()),
             state_before_block: None,
+            transaction_receipt: None,
         })),
     };
     let err = verify_state_transition_proof_outcome_for_query_version(
@@ -907,53 +1006,59 @@ fn should_reject_tampered_root_v0_multi_item_and_state_before_block() {
         "expected ResponseDecodeError requiring v1, got {err:?}"
     );
 
-    // 3. Multi-item batch V1 `Proof` carrying `state_before_block` is rejected
-    // both by `FromProof` and by `verify_state_transition_result_around_block`.
+    // 3. A multi-item batch V1 `Proof` carrying `state_before_block` has its
+    // prior-state metadata checked against the response's (chain ID and adjacent
+    // height) before either proof is read, as for any other kind.
     let request = BroadcastStateTransitionRequest {
+        witness: Vec::new(),
         state_transition: batch.serialize_to_bytes().expect("serialize batch"),
     };
-    let response_with_before = WaitForStateTransitionResultResponse {
-        version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
-            transaction_receipt: None,
-            result: Some(V1Result::Proof(valid_proof)),
-            metadata: Some(metadata.clone()),
-            state_before_block: Some(StateBeforeBlockProto {
-                proof: Some(Proof::default()),
-                metadata: Some(ResponseMetadata {
-                    height: metadata.height - 1,
-                    ..metadata.clone()
+    for (before_metadata, expected) in [
+        (
+            ResponseMetadata {
+                height: metadata.height - 2,
+                ..metadata.clone()
+            },
+            "not the block before block",
+        ),
+        (
+            ResponseMetadata {
+                height: metadata.height - 1,
+                chain_id: "other-chain".to_owned(),
+                ..metadata.clone()
+            },
+            "chain",
+        ),
+    ] {
+        let response_with_before = WaitForStateTransitionResultResponse {
+            version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
+                transaction_receipt: None,
+                result: Some(V1Result::Proof(valid_proof.clone())),
+                metadata: Some(metadata.clone()),
+                state_before_block: Some(StateBeforeBlockProto {
+                    proof: Some(Proof::default()),
+                    metadata: Some(before_metadata),
                 }),
-            }),
-        })),
-    };
-    let err = StateTransitionProofOutcome::maybe_from_proof_with_metadata(
-        request.clone(),
-        response_with_before.clone(),
-        Network::Testnet,
-        PlatformVersion::latest(),
-        &UnreachableProvider,
-    )
-    .expect_err("multi-item batch V1 Proof with state_before_block must fail FromProof");
-    assert!(
-        matches!(&err, Error::ResponseDecodeError { error } if error.contains("state_before_block")),
-        "got {err:?}"
-    );
-    let err = verify_state_transition_result_around_block(
-        request,
-        response_with_before,
-        &UnreachableProvider,
-        PlatformVersion::latest(),
-    )
-    .expect_err("multi-item batch V1 Proof with state_before_block must fail around-block check");
-    assert!(
-        matches!(&err, Error::ResponseDecodeError { error } if error.contains("state_before_block")),
-        "got {err:?}"
-    );
+            })),
+        };
+        let err = verify_state_transition_result_around_block(
+            request.clone(),
+            response_with_before,
+            &UnreachableProvider,
+            PlatformVersion::latest(),
+        )
+        .expect_err("a state before the block of another block or chain must be refused");
+        assert!(
+            matches!(&err, Error::ResponseDecodeError { error } if error.contains(expected)),
+            "expected a refusal naming {expected:?}, got {err:?}"
+        );
+    }
 
     // 4. Single-item V1 `Proof` with `state_before_block` validates prior-state
     // metadata against V1 response metadata (chain ID and adjacent height).
     let single = single_item_batch(token_id);
     let single_request = BroadcastStateTransitionRequest {
+        witness: Vec::new(),
         state_transition: single.serialize_to_bytes().expect("serialize single"),
     };
     let mut wrong_chain_before = metadata.clone();
@@ -1006,6 +1111,279 @@ fn should_reject_tampered_root_v0_multi_item_and_state_before_block() {
         matches!(&err, Error::ResponseDecodeError { error } if error.contains("not the block before block")),
         "expected height mismatch ResponseDecodeError, got {err:?}"
     );
+}
+
+/// The root a proof of the batch's keys verifies to, read from the owner's balance alone.
+fn root_of(batch: &StateTransition, grovedb_proof: &[u8], version: &PlatformVersion) -> [u8; 32] {
+    Drive::verify_state_transition_proof_root_before_contract_build(
+        batch,
+        grovedb_proof,
+        version,
+        version,
+    )
+    .expect("preliminary root check")
+    .expect("merged batch returns a preliminary root")
+}
+
+/// The pair a node makes of a batch of two mints, each side signed for its own block: at the
+/// block before, the second recipient holds no tokens; at the batch's block, both do.
+struct Pair {
+    batch: StateTransition,
+    version: PlatformVersion,
+    provider: TestProvider,
+    secret_key: bls::SecretKey,
+    token_id: Identifier,
+    before: (Proof, ResponseMetadata),
+    after: (Proof, ResponseMetadata),
+}
+
+fn pair() -> Pair {
+    let (contract, token_id) = token_contract();
+    let version = active_multi_item_version();
+    let batch = multi_item_batch(token_id);
+    let (secret_key, pubkey) = test_quorum_key();
+
+    let after_metadata = test_metadata(version.protocol_version);
+    let after_bytes = build_grovedb_proof(token_id, SecondRecipient::Revealed, &version);
+    let after_root = root_of(&batch, &after_bytes, &version);
+    let after = sign_proof(&secret_key, &after_metadata, after_bytes, after_root);
+
+    let before_metadata = ResponseMetadata {
+        height: after_metadata.height - 1,
+        time_ms: after_metadata.time_ms - 3_000,
+        ..after_metadata.clone()
+    };
+    let before_bytes = build_grovedb_proof(token_id, SecondRecipient::Absent, &version);
+    let before_root = root_of(&batch, &before_bytes, &version);
+    assert_ne!(before_root, after_root);
+    let before = sign_proof(&secret_key, &before_metadata, before_bytes, before_root);
+
+    Pair {
+        batch,
+        version,
+        provider: TestProvider::new(contract, pubkey),
+        secret_key,
+        token_id,
+        before: (before, before_metadata),
+        after: (after, after_metadata),
+    }
+}
+
+impl Pair {
+    /// What a client makes of `before` as the state before the batch's block, with the
+    /// producer's version already resolved to the one that takes several items.
+    fn read_before(
+        &self,
+        before: (Proof, ResponseMetadata),
+    ) -> Result<StateBeforeBlockVerification, Error> {
+        verify_state_before_block_for_query_version(
+            &self.batch,
+            before.0,
+            before.1,
+            &self.after.1,
+            &self.provider,
+            &self.version,
+            &self.version,
+        )
+    }
+
+    /// The token balance each item's one key holds in a verified batch result, `None` for a
+    /// key proved absent.
+    fn balances(&self, result: &StateTransitionProofResult) -> Vec<(Identifier, Option<u64>)> {
+        let StateTransitionProofResult::VerifiedBatchFinalState(state) = result else {
+            panic!("expected VerifiedBatchFinalState, got {result:?}");
+        };
+        assert!(state.batch_entries.is_empty());
+        state
+            .items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                assert_eq!(usize::from(item.item_index), index);
+                assert_eq!(item.kind, BatchItemKind::TokenMint);
+                let [entry] = item.entries.as_slice() else {
+                    panic!("expected one key per mint, got {:?}", item.entries);
+                };
+                let StateKey::TokenBalance {
+                    token_id,
+                    identity_id,
+                } = entry.key
+                else {
+                    panic!("expected a token balance, got {:?}", entry.key);
+                };
+                assert_eq!(token_id, self.token_id);
+                let held = match &entry.state {
+                    EntryState::Absent => None,
+                    EntryState::Value(StateValue::TokenAmount(amount)) => Some(*amount),
+                    state => panic!("expected a token amount or an absence, got {state:?}"),
+                };
+                (identity_id, held)
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn should_verify_the_state_before_and_after_the_block_of_a_multi_item_batch() {
+    let pair = pair();
+    let response = WaitForStateTransitionResultResponse {
+        version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
+            transaction_receipt: None,
+            result: Some(V1Result::Proof(pair.after.0.clone())),
+            metadata: Some(pair.after.1.clone()),
+            state_before_block: Some(StateBeforeBlockProto {
+                proof: Some(pair.before.0.clone()),
+                metadata: Some(pair.before.1.clone()),
+            }),
+        })),
+    };
+
+    // The response's own proof is read with the state before its block beside it
+    let (outcome, metadata, _) = verify_state_transition_proof_outcome_for_query_version(
+        &pair.batch,
+        &response,
+        &pair.provider,
+        &pair.version,
+        &pair.version,
+    )
+    .expect("the proof of a multi-item batch beside a state before its block should verify");
+    assert_eq!(metadata.height, pair.after.1.height);
+    assert_eq!(outcome.owner_balance(), Some(OWNER_BALANCE));
+    assert_eq!(
+        pair.balances(outcome.result()),
+        vec![
+            (RECIPIENT_A, Some(RECIPIENT_A_BALANCE)),
+            (RECIPIENT_B, Some(RECIPIENT_B_BALANCE)),
+        ]
+    );
+
+    // The state before it: the same keys in the same shape, of the block before
+    let StateBeforeBlockVerification::Verified(before) = pair
+        .read_before(pair.before.clone())
+        .expect("the state before the block should verify")
+    else {
+        panic!("expected the state before the block to be read");
+    };
+    assert_eq!(before.metadata.height, pair.after.1.height - 1);
+    assert_eq!(before.owner_balance, Some(OWNER_BALANCE));
+    assert_eq!(
+        pair.balances(&before.state),
+        vec![
+            (RECIPIENT_A, Some(RECIPIENT_A_BALANCE)),
+            (RECIPIENT_B, None)
+        ]
+    );
+
+    // The public entry point resolves the producer's version from the signed metadata, and
+    // the newest protocol version takes one item per batch, so it cannot read this pair yet:
+    // it refuses the batch at the response's own proof. When a protocol version opens the
+    // cap, this is the assertion to turn into a read of both sides through that entry point.
+    let request = BroadcastStateTransitionRequest {
+        witness: Vec::new(),
+        state_transition: pair
+            .batch
+            .serialize_to_bytes()
+            .expect("serialize the batch"),
+    };
+    let refused = verify_state_transition_result_around_block(
+        request,
+        response,
+        &pair.provider,
+        PlatformVersion::latest(),
+    )
+    .expect_err("the newest protocol version proves no batch of several items");
+    assert!(
+        matches!(&refused, Error::DriveError { error } if error.contains("merged batch proof is not active")),
+        "expected the batch to be refused as one no node proves, got {refused:?}"
+    );
+}
+
+#[test]
+fn should_refuse_a_state_before_a_multi_item_batch_its_block_did_not_sign_or_of_other_keys() {
+    let pair = pair();
+    let (before_proof, before_metadata) = pair.before.clone();
+
+    // The proof of the state after the block in place of the one before it, under the
+    // signature of the block before: that block signed another root
+    let mut swapped = before_proof.clone();
+    swapped.grovedb_proof = pair.after.0.grovedb_proof.clone();
+    let error = pair
+        .read_before((swapped, before_metadata.clone()))
+        .expect_err("a proof the block before did not sign must be refused");
+    assert!(
+        matches!(error, Error::InvalidSignature { .. }),
+        "expected InvalidSignature, got {error:?}"
+    );
+
+    // The genuine proof, said to be of another height than the one its block signed
+    let error = pair
+        .read_before((
+            before_proof.clone(),
+            ResponseMetadata {
+                height: before_metadata.height - 1,
+                ..before_metadata.clone()
+            },
+        ))
+        .expect_err("a proof signed for another height must be refused");
+    assert!(
+        matches!(error, Error::InvalidSignature { .. }),
+        "expected InvalidSignature, got {error:?}"
+    );
+
+    // A proof of the first item's key alone, genuinely signed: the tree holds more than that
+    // key and the proof leaves the rest opaque, so it says nothing of the second item's key
+    let of_one_item = build_grovedb_proof(pair.token_id, SecondRecipient::Pruned, &pair.version);
+    let (root, balance) = Drive::verify_token_balance_for_identity_id(
+        &of_one_item,
+        pair.token_id.into_buffer(),
+        RECIPIENT_A.into_buffer(),
+        true,
+        &pair.version,
+    )
+    .expect("the proof verifies as one of a single key");
+    assert_eq!(balance, Some(RECIPIENT_A_BALANCE));
+    let signed = sign_proof(&pair.secret_key, &before_metadata, of_one_item, root);
+    let lookups = pair.provider.contract_lookups.load(Ordering::SeqCst);
+    let error = pair
+        .read_before((signed, before_metadata))
+        .expect_err("a proof of other keys than the batch's must be refused");
+    assert!(
+        matches!(error, Error::GroveDBError { .. }),
+        "expected GroveDBError, got {error:?}"
+    );
+    // The batch's contract was looked up to list its keys, and nothing else was
+    assert_eq!(
+        pair.provider.contract_lookups.load(Ordering::SeqCst),
+        lookups + 1
+    );
+}
+
+#[test]
+fn should_not_read_the_state_before_a_multi_item_batch_from_a_node_that_proves_none() {
+    let pair = pair();
+    // The network's version takes one item per batch, and protocol version 15 proves no state
+    // before a block: a node at either makes no proof of the state before such a batch, so
+    // nothing of one said to come from it is read, and no contract or quorum is looked up
+    for producer in [
+        PlatformVersion::latest(),
+        PlatformVersion::get(15).expect("protocol version 15 exists"),
+    ] {
+        let verification = verify_state_before_block_for_query_version(
+            &pair.batch,
+            pair.before.0.clone(),
+            pair.before.1.clone(),
+            &pair.after.1,
+            &UnreachableProvider,
+            producer,
+            &pair.version,
+        )
+        .expect("expected an answer without verifying a proof");
+        assert!(
+            matches!(verification, StateBeforeBlockVerification::NotReadable),
+            "producer at protocol version {}: {verification:?}",
+            producer.protocol_version
+        );
+    }
 }
 
 #[test]
@@ -1089,6 +1467,7 @@ fn should_fail_strictly_when_a_node_returns_the_other_layout() {
         })),
     };
     let single_request = BroadcastStateTransitionRequest {
+        witness: Vec::new(),
         state_transition: single.serialize_to_bytes().expect("serialize single"),
     };
     let err = StateTransitionProofOutcome::maybe_from_proof_with_metadata(

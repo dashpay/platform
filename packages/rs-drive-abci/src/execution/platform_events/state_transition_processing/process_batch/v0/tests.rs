@@ -16,6 +16,7 @@ use crate::execution::validation::state_transition::tests::{
 };
 use crate::platform_types::event_execution_result::EventExecutionResult;
 use crate::rpc::core::MockCoreRPCLike;
+use crate::test::helpers::contract_groups::{register_group, single_owner_info};
 use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
 use dpp::consensus::signature::SignatureError;
 use dpp::consensus::state::state_error::StateError;
@@ -29,7 +30,9 @@ use dpp::data_contract::associated_token::token_configuration_item::TokenConfigu
 use dpp::data_contract::change_control_rules::{
     authorized_action_takers::AuthorizedActionTakers, v0::ChangeControlRulesV0, ChangeControlRules,
 };
+use dpp::data_contract::DataContract;
 use dpp::decision_proposal::multiple_choice_proposal_processing_fee;
+use dpp::document::{Document, DocumentV0};
 use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
 use dpp::fee::epoch::GENESIS_EPOCH_INDEX;
 use dpp::fee::fee_result::FeeResult;
@@ -44,13 +47,15 @@ use dpp::identity::{
     SecurityLevel,
 };
 use dpp::platform_value::string_encoding::{decode, Encoding};
+use dpp::platform_value::Value;
 use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::batch_transition::batched_transition::{
     document_transition::DocumentTransitionV0Methods, BatchedTransition,
 };
 use dpp::state_transition::batch_transition::document_base_transition::v1::v1_methods::DocumentBaseTransitionV1Methods;
 use dpp::state_transition::batch_transition::{
-    methods::v1::DocumentsBatchTransitionMethodsV1, BatchTransition,
+    methods::{v0::DocumentsBatchTransitionMethodsV0, v1::DocumentsBatchTransitionMethodsV1},
+    BatchTransition,
 };
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
@@ -58,12 +63,17 @@ use dpp::tokens::token_payment_info::{v0::TokenPaymentInfoV0, TokenPaymentInfo};
 use dpp::version::TryIntoPlatformVersioned;
 use drive::query::DriveDocumentQuery;
 use drive::state_transition_action::batch::ResolvedGasSponsor;
+use drive::util::object_size_info::{DocumentInfo::DocumentRefInfo, OwnedDocumentInfo};
+use drive::util::storage_flags::StorageFlags;
+use drive::util::test_helpers::setup_contract;
 use platform_version::version::fee::v4::FEE_VERSION4;
 use platform_version::version::fee::v5::FEE_VERSION5;
 use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
 use rand::{rngs::StdRng, SeedableRng};
 use simple_signer::signer::SimpleSigner;
+use std::borrow::Cow;
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use tenderdash_abci::proto::abci::ExecTxResult;
 
 thread_local! {
@@ -106,14 +116,37 @@ impl Fixture {
     }
 
     fn limited(balance: u64, budget: Option<u64>, expiry: Option<u64>) -> Self {
+        Self::with_key(balance, budget, expiry, None)
+    }
+
+    fn with_key(
+        balance: u64,
+        budget: Option<u64>,
+        expiry: Option<u64>,
+        group: Option<Identifier>,
+    ) -> Self {
         let mut platform = TestPlatformBuilder::new()
             .with_latest_protocol_version()
             .build_with_mock_rpc()
             .set_genesis_state();
         let (mut identity, signer, key) = setup_identity_without_adding_it(721, balance);
-        if budget.is_some() || expiry.is_some() {
-            identity.add_public_key(key.clone().with_limits(budget, expiry));
+        let mut stored = key.clone();
+        if let Some(id) = group {
+            register_group(
+                &platform,
+                id,
+                &single_owner_info(identity.id(), None, None),
+                PlatformVersion::latest(),
+            );
+            let IdentityPublicKey::V0(ref mut inner) = stored else {
+                panic!()
+            };
+            inner.contract_bounds = Some(ContractBounds::ContractGroup { id });
         }
+        if budget.is_some() || expiry.is_some() {
+            stored = stored.with_limits(budget, expiry);
+        }
+        identity.add_public_key(stored);
         platform
             .drive
             .add_new_identity(
@@ -604,6 +637,76 @@ async fn should_abort_the_block_on_a_failed_journal_rewind() {
         ));
         assert_eq!(REWINDS.get(), 1);
     }
+}
+
+#[tokio::test]
+async fn should_filter_unregistered_storage_refunds_before_settling_a_batch_item() {
+    let f = Fixture::new();
+    let v = version();
+    let drive = &f.platform.drive;
+    let contract = setup_contract(
+        drive,
+        "tests/supporting_files/contract/delete-constraints/delete-constraints-billing-plain.json",
+        None,
+        Some(f.owner.to_buffer()),
+        None::<fn(&mut DataContract)>,
+        None,
+        Some(&v),
+    );
+    let holder = [42; 32];
+    let document = Document::V0(DocumentV0 {
+        id: Identifier::new([43; 32]),
+        owner_id: f.owner,
+        properties: BTreeMap::from([("level".into(), Value::U8(0))]),
+        ..Default::default()
+    });
+    drive
+        .add_document(
+            OwnedDocumentInfo {
+                document_info: DocumentRefInfo((
+                    &document,
+                    Some(Cow::Owned(StorageFlags::new_single_epoch(0, Some(holder)))),
+                )),
+                owner_id: Some(f.owner.to_buffer()),
+            },
+            contract.id(),
+            "entry",
+            false,
+            &BlockInfo::default(),
+            true,
+            None,
+            &v,
+        )
+        .unwrap();
+    let delete = BatchTransition::new_document_deletion_transition_from_document(
+        document,
+        contract.document_type_for_name("entry").unwrap(),
+        &f.key,
+        1,
+        0,
+        None,
+        &f.signer,
+        &v,
+        None,
+    )
+    .await
+    .unwrap();
+    let batch = f
+        .pair(f.transfer(27, 2).await, delete)
+        .await
+        .serialize_to_bytes()
+        .unwrap();
+    let tx = drive.grove.start_transaction();
+    let results = f.run(&[batch], &tx, false.into(), &v).unwrap();
+    let [Outcome::SuccessfulExecution { fee_result, .. }] = results.as_slice() else {
+        panic!("expected a successful batch, got {results:?}");
+    };
+    assert!(fee_result.fee_refunds.0.is_empty());
+    assert_eq!(
+        drive.fetch_identity_balance(holder, Some(&tx), &v).unwrap(),
+        None
+    );
+    assert_eq!(f.received(&tx), 27);
 }
 
 #[tokio::test]
@@ -1115,17 +1218,13 @@ async fn should_apply_the_fee_increase_once_to_each_batch_total() {
     assert_eq!(prices[1], (prices[0].0 * 2, prices[0].1 * 2));
 }
 
-#[tokio::test]
-async fn should_reserve_the_flat_proposal_fee_once_for_two_sponsored_items() {
-    let f = Fixture::new();
-    let v = version();
-    let block = BlockInfo::default();
-    let fixed = multiple_choice_proposal_processing_fee(&v);
-    assert!(fixed > 0);
-    let sponsor = f.recipient;
-    // Isolate the reservation from storage estimates with a known metered cost per item.
-    let metered = 100;
-    let item = |balance, additional_fixed_fee_cost| ExecutionEvent::Paid {
+fn sponsored_item(
+    f: &Fixture,
+    balance: u64,
+    metered: u64,
+    additional_fixed_fee_cost: Option<u64>,
+) -> ExecutionEvent<'static> {
+    ExecutionEvent::Paid {
         archive_fee: 0,
         identity: PartialIdentity {
             id: f.owner,
@@ -1144,12 +1243,115 @@ async fn should_reserve_the_flat_proposal_fee_once_for_two_sponsored_items() {
         user_fee_increase: 0,
         signing_key_limits: None,
         gas_sponsor: Some(ResolvedGasSponsor {
-            identity_id: sponsor,
+            identity_id: f.recipient,
             balance,
             strict: true,
         }),
         action_fees: vec![],
+    }
+}
+
+#[tokio::test]
+async fn should_charge_shared_overhead_to_a_sole_sponsor_only_when_fully_covered() {
+    let f = Fixture::new();
+    let v = version();
+    let block = BlockInfo::default();
+    let StateTransition::Batch(mut batch) =
+        f.pair(f.transfer(1, 2).await, f.transfer(1, 3).await).await
+    else {
+        panic!()
     };
+    let bytes = ArchiveBytes::legacy(200);
+    let processing = 300;
+    let archive = archive_fee(bytes, &v).unwrap();
+    assert!(archive > 0);
+    let overhead = processing + archive;
+    let metered = 100;
+    for (shortfall, increase) in [(0, 0), (1, 0), (0, 100)] {
+        let BatchTransition::V1(inner) = &mut batch else {
+            panic!()
+        };
+        inner.user_fee_increase = increase;
+        let bid = if increase == 0 {
+            0
+        } else {
+            2 * metered + processing
+        };
+        let opening = 2 * metered + overhead - shortfall;
+        let tx = f.platform.drive.grove.start_transaction();
+        let mut trial = Trial {
+            tx: &tx,
+            drive: &f.platform.drive,
+            proposer: false,
+            witness_budget_exceeded: false,
+            owner: f.owner,
+            paid_limit: v.system_limits.max_paid_rewinds_per_block.unwrap(),
+            rewinds: &mut BatchRewinds::default(),
+            inner: false,
+            clean: true,
+        };
+        let mut context =
+            StateTransitionExecutionContext::default_for_platform_version(&v).unwrap();
+        context.set_archive_bytes(bytes);
+        context.add_operation(ValidationOperation::PrecalculatedOperation(
+            FeeResult::new_from_processing_fee(processing),
+        ));
+        let first = sponsored_item(&f, opening, metered, None);
+        let ExecutionEvent::Paid { identity, .. } = &first else {
+            panic!()
+        };
+        let mut settlement = Settlement::new(
+            [(f.recipient, opening)].into(),
+            &batch,
+            TransitionForm::Legacy,
+            identity,
+            &block.epoch,
+            context,
+            trial.drive,
+            Some(trial.tx),
+            &block,
+            &v,
+        )
+        .unwrap();
+        for event in [first, sponsored_item(&f, opening - metered, metered, None)] {
+            assert_eq!(
+                settlement
+                    .apply(&f.platform, event, &mut trial, &block, &v)
+                    .unwrap(),
+                None
+            );
+        }
+        let Outcome::SuccessfulExecution { fee_result, .. } =
+            settlement.success(&f.platform, &trial, &block, &v).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(fee_result.archive_fee, archive);
+        assert_eq!(fee_result.processing_fee, 2 * metered + processing + bid);
+        let signer_cost = if shortfall == 0 { bid } else { overhead + bid };
+        assert_eq!(f.balance(&tx) as u64, 100_000_000_000 - signer_cost);
+        assert_eq!(
+            f.platform
+                .drive
+                .fetch_identity_balance(f.recipient.to_buffer(), Some(&tx), &v)
+                .unwrap(),
+            Some(100_000_000_000 - (2 * metered + overhead + bid - signer_cost))
+        );
+        trial.finish().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn should_reserve_the_flat_proposal_fee_once_for_two_sponsored_items() {
+    let f = Fixture::new();
+    let v = version();
+    let block = BlockInfo::default();
+    let fixed = multiple_choice_proposal_processing_fee(&v);
+    assert!(fixed > 0);
+    let sponsor = f.recipient;
+    // Isolate the reservation from storage estimates with a known metered cost per item.
+    let metered = 100;
+    let item = |balance, fixed| sponsored_item(&f, balance, metered, fixed);
     let StateTransition::Batch(mut batch) =
         f.pair(f.transfer(1, 2).await, f.transfer(1, 3).await).await
     else {
@@ -1458,7 +1660,7 @@ async fn should_charge_only_a_rewound_prefix_the_flat_fee_and_raise_it_once() {
 }
 
 #[tokio::test]
-async fn should_bill_the_witness_byte_charge_in_the_batchs_own_operations() {
+async fn should_bill_witness_bytes_only_at_the_unscaled_archive_rate() {
     let f = Fixture::funded(100_000_000_000, Some(100_000_000_000));
     for (first, second) in [(1, 1), (100_001, 1), (1, 100_001)] {
         let mut st = f
@@ -1471,16 +1673,16 @@ async fn should_bill_the_witness_byte_charge_in_the_batchs_own_operations() {
         let signed = sign(st, &f.signer, &f.key).await;
         let raw = RawStateTransition::split(&signed, None, &version()).unwrap();
         let mut v = version();
-        let expected_archive = archive_fee(
-            ArchiveBytes {
-                tx_bytes: raw.transaction.len() as u64,
-                declared_witness_bytes: 66,
-            },
-            &v,
-        )
-        .unwrap();
         let prices = [0, 13].map(|rate| {
-            v.fee_version.batch_witness_byte_fee = rate;
+            v.fee_version.archive.witness_credit_per_byte = rate;
+            let expected_archive = archive_fee(
+                ArchiveBytes {
+                    tx_bytes: raw.transaction.len() as u64,
+                    declared_witness_bytes: 66,
+                },
+                &v,
+            )
+            .unwrap();
             let tx = f.platform.drive.grove.start_transaction();
             let result = f
                 .run(
@@ -1503,9 +1705,9 @@ async fn should_bill_the_witness_byte_charge_in_the_batchs_own_operations() {
             let debit = fees.checked_total_fee().unwrap();
             assert_eq!(f.balance(&tx) as u64, 100_000_000_000 - debit);
             assert_eq!(f.budget(&tx), 100_000_000_000 - debit);
-            fees.processing_fee
+            debit
         });
-        assert_eq!(prices[1] - prices[0], 66 * 13 * 2);
+        assert_eq!(prices[1] - prices[0], 66 * 13);
     }
 }
 

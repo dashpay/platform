@@ -15,15 +15,14 @@
 //! its note spent by another transition) drops its staged row and leaves the
 //! confirmed one as it was. A note merely seen spent (a scan, a restored
 //! snapshot) proves neither: the record goes and the row stays undecided. A
-//! staged row whose record is gone without being decided (that, a shielded
-//! Clear, a bind that dropped its account) is a payment that may have been
-//! made: a review reports it.
+//! staged row whose record is gone that way, without being decided, is a
+//! payment that may have been made: a review reports it.
 //!
 //! The confirmed rows are keyed by wallet, payer and normalized DPNS label; the
 //! staged rows by wallet and spend, read by wallet, payer and label. All of
 //! them live in the shielded store's recovery connection, beside the records.
-//! A shielded Clear keeps them (they describe what the user paid, not scanned
-//! state); removing the wallet drops them.
+//! A resync keeps them (they describe what the user paid, not scanned state);
+//! removing the wallet drops them.
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 

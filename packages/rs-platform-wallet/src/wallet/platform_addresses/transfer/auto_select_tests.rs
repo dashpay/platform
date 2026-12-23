@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_support::fixtures;
+use crate::wallet::core::WalletGeneration;
 use dpp::{
     address_funds::AddressWitness,
     state_transition::{
@@ -167,8 +168,8 @@ fn fee_headroom_violation_errors() {
     let pv = LATEST_PLATFORM_VERSION;
 
     let total_output = 30_000_000u64;
-    let addr_b_balance = 35_000_000u64;
-    let addr_tiny_balance = 6_000_000u64;
+    let addr_b_balance = 40_000_000u64;
+    let addr_tiny_balance = 13_000_000u64;
     let outputs = outputs_for(target, total_output);
     let candidates = vec![(addr_tiny, addr_tiny_balance), (addr_b, addr_b_balance)];
     let fee_strategy = vec![AddressFundsFeeStrategyStep::DeductFromInput(0)];
@@ -199,10 +200,10 @@ fn non_fee_target_below_min_input_redistributes() {
     let pv = LATEST_PLATFORM_VERSION;
     let min_input = pv.dpp.state_transitions.address_funds.min_input_amount;
 
-    let total_output = 4_000_000u64;
-    let addr_x_balance = 10_000_000u64;
+    let total_output = 30_000_000u64;
+    let addr_x_balance = 45_000_000u64;
     let addr_y_balance = 80_000u64; // below min_input_amount (100_000)
-    let addr_z_balance = 2_000_000u64;
+    let addr_z_balance = 10_000_000u64;
     let outputs = outputs_for(target, total_output);
     let candidates = vec![
         (addr_x, addr_x_balance),
@@ -240,11 +241,11 @@ fn fee_recompute_after_residue_fold_succeeds() {
     let pv = LATEST_PLATFORM_VERSION;
     let min_input = pv.dpp.state_transitions.address_funds.min_input_amount;
 
-    let total_output = 4_000_000u64;
+    let total_output = 30_000_000u64;
     let candidates = vec![
-        (addr_x, 10_000_000u64),
+        (addr_x, 45_000_000u64),
         (addr_y, 80_000u64), // < min_input → folds into fee target
-        (addr_z, 2_000_000u64),
+        (addr_z, 10_000_000u64),
     ];
     let outputs = outputs_for(target, total_output);
     let fee_strategy = vec![AddressFundsFeeStrategyStep::DeductFromInput(0)];
@@ -368,7 +369,7 @@ fn total_output_below_min_input_amount_errors() {
 fn reduce_output_happy_path_single_input() {
     let addr = p2pkh(0x11);
     let target = p2pqkh(0x22);
-    let total_output = 10_000_000u64;
+    let total_output = 50_000_000u64;
     let outputs = outputs_for(target, total_output);
     let candidates = vec![(addr, 100_000_000u64)];
     let fee_strategy = vec![AddressFundsFeeStrategyStep::ReduceOutput(0)];
@@ -658,7 +659,6 @@ fn build_short_circuit_wallet() -> crate::wallet::platform_addresses::PlatformAd
     use crate::events::PlatformEventManager;
     use crate::spv::SpvRuntime;
     use crate::wallet::asset_lock::manager::AssetLockManager;
-    use crate::wallet::core::WalletGeneration;
     use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
     use crate::wallet::platform_addresses::PlatformAddressWallet;
     use std::sync::Arc;
@@ -1007,4 +1007,33 @@ async fn transfer_with_change_address_rejects_sub_fee_reduce_output_target() {
         }
         other => panic!("expected AddressOperation, got {other:?}"),
     }
+}
+
+/// The network asks the output that pays the whole fee for more than the minimum fee: at
+/// least its estimate of what the rows of the transfer take to store.
+#[tokio::test]
+async fn should_refuse_a_named_transfer_whose_output_holds_the_minimum_fee_and_not_the_storage() {
+    let wallet = build_short_circuit_wallet();
+    let version = wallet.sdk.version();
+    let (input, target) = (p2pkh(0x11), p2pkh(0x77));
+    let minimum = AddressFundsTransferTransition::estimate_min_fee(1, 1, version);
+    let storage = transfer_storage_estimate([&input, &target], version);
+    assert!(minimum < storage - 1);
+
+    let error = wallet
+        .transfer_with_change_address(
+            0,
+            InputSelection::Explicit(BTreeMap::from([(input, storage - 1)])),
+            outputs_for(target, storage - 1),
+            None,
+            FeeStrategyByAddress::reduce_output(target),
+            None,
+            &NullSigner,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("cannot absorb estimated fee"),
+        "{error}"
+    );
 }

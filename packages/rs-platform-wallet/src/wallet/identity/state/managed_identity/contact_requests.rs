@@ -918,17 +918,16 @@ impl ManagedIdentity {
         Some(attempt)
     }
 
-    /// Release the claim `attempt` took ([`Self::claim_public_contact_request`]);
-    /// a claim another attempt took on the pair since stays.
-    pub(crate) fn release_public_contact_request(&mut self, recipient: &Identifier, attempt: u64) {
-        if self
-            .dashpay
-            .public_contact_request_claims
-            .get(recipient)
-            .is_some_and(|claimed| *claimed == attempt)
-        {
-            self.dashpay.public_contact_request_claims.remove(recipient);
+    pub(crate) fn release_public_contact_request(
+        &mut self,
+        recipient: &Identifier,
+        attempt: u64,
+    ) -> bool {
+        if self.dashpay.public_contact_request_claims.get(recipient) != Some(&attempt) {
+            return false;
         }
+        self.dashpay.public_contact_request_claims.remove(recipient);
+        true
     }
 
     pub(crate) fn hold_unconfirmed_public_request(

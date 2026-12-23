@@ -234,11 +234,14 @@ class DocumentTransactions internal constructor(
      * was created with them, in the create's format. A type whose entries commit to `$createdAt`
      * also needs that timestamp as a `"$createdAt"` number of milliseconds in the same object;
      * no other `$` field and no property the type does not declare is accepted. Rust decides all
-     * of it. Its refusals arrive as a [org.dashfoundation.dashsdk.errors.DashSdkError] whose
-     * delivery is "may have been sent", like a failed broadcast: platform-wallet raises both as
-     * the same error, so a caller cannot yet tell a refusal before signing from a delete that
-     * may have reached Platform, and should read the document's state before trying again
-     * (dashpay/platform#6977).
+     * of it. A refusal made before anything is signed (a contract or document type it cannot
+     * read, a type that is not `indexOnly`, values it does not accept) arrives as a
+     * [org.dashfoundation.dashsdk.errors.DashSdkError] whose `delivery` is
+     * [org.dashfoundation.dashsdk.errors.PaymentDelivery.NOT_SENT]: nothing was sent. Only a
+     * failure from signing onward can be
+     * [org.dashfoundation.dashsdk.errors.PaymentDelivery.MAYBE_SENT]: the delete may then have
+     * reached Platform, so read the document's state before trying again. A refusal by Platform
+     * carries its consensus code in `consensusError`.
      *
      * A delete whose proof came back is returned even when the caller is cancelled while the
      * native call finishes, so a caller never mistakes a completed delete for a cancelled one.

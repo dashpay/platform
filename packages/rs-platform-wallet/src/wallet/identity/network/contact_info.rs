@@ -1,5 +1,6 @@
 //! DashPay `contactInfo` document sync + publish.
 
+use crate::WalletResult;
 use dpp::document::{Document, DocumentV0};
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
@@ -23,7 +24,7 @@ pub(super) fn contact_info_docs_query(
     start: Option<
         dash_sdk::dapi_grpc::platform::v0::get_documents_request::get_documents_request_v0::Start,
     >,
-) -> Result<dash_sdk::platform::DocumentQuery, PlatformWalletError> {
+) -> WalletResult<dash_sdk::platform::DocumentQuery> {
     use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
     use dpp::platform_value::platform_value;
 
@@ -89,8 +90,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     pub(super) async fn fetch_contact_info_docs(
         &self,
         identity_id: &Identifier,
-    ) -> Result<(Vec<RawContactInfoDoc>, std::collections::BTreeMap<u32, u32>), PlatformWalletError>
-    {
+    ) -> WalletResult<(Vec<RawContactInfoDoc>, std::collections::BTreeMap<u32, u32>)> {
         use dash_sdk::dapi_grpc::platform::v0::get_documents_request::get_documents_request_v0::Start;
         use dash_sdk::platform::FetchMany;
         use dpp::document::DocumentV0Getters;
@@ -100,7 +100,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         loop {
             let query = contact_info_docs_query(identity_id, start.clone())?;
 
-            let page = Document::fetch_many(&self.sdk, query)
+            let page = Document::fetch_many(&self.core.sdk, query)
                 .await
                 .map_err(PlatformWalletError::Sdk)?;
             let page_len = page.len();
@@ -173,20 +173,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     async fn fetch_decrypted_contact_infos(
         &self,
         identity_id: &Identifier,
-    ) -> Result<
-        (
-            Vec<DecryptedContactInfo>,
-            std::collections::BTreeMap<u32, u32>,
-        ),
-        PlatformWalletError,
-    > {
+    ) -> WalletResult<(
+        Vec<DecryptedContactInfo>,
+        std::collections::BTreeMap<u32, u32>,
+    )> {
         let (raw_docs, high_water) = self.fetch_contact_info_docs(identity_id).await?;
 
         let (identity_index, wallet_snapshot) = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm
-                .get_wallet_info(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            let info = self.core.ledger().read().await?;
             let managed = info
                 .identity_manager
                 .managed_identity(identity_id)
@@ -194,17 +188,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             let Some(identity_index) = managed.identity_index else {
                 return Ok((Vec::new(), high_water));
             };
-            let wallet = wm
-                .get_wallet(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
-            (identity_index, wallet.clone())
+            (identity_index, info.wallet().clone())
         };
 
         let mut out = Vec::new();
         for raw in &raw_docs {
             let keys = match derive_contact_info_keys(
                 &wallet_snapshot,
-                self.sdk.network,
+                self.core.sdk.network,
                 identity_index,
                 raw.root_index,
                 raw.derivation_index,
@@ -224,9 +215,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 &keys.private_data_key,
                 &raw.private_data,
             )
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("privateData decrypt: {e}"))
-            })
+            .map_err(PlatformWalletError::identity_failure("privateData decrypt"))
             .and_then(|plain| decode_private_data(&plain))
             {
                 Ok(d) => d,
@@ -241,17 +230,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         Ok((out, high_water))
     }
 
-    /// Sync `contactInfo` documents for every wallet-owned identity:
-    /// fetch, decrypt, and apply alias/note/hidden onto the matching
-    /// established contacts. Remote state wins — local edits publish
-    /// immediately (see [`Self::set_contact_info_with_external_signer`]),
-    /// so convergence is last-writer through Platform.
-    ///
-    /// Returns the number of contacts whose metadata was applied.
-    pub async fn sync_contact_infos(&self) -> Result<u32, PlatformWalletError> {
+    /// Sync `contactInfo` documents for every wallet-owned identity: fetch, decrypt, and apply
+    /// alias/note/hidden onto the matching established contacts.
+    pub async fn sync_contact_infos(&self) -> WalletResult<u32> {
         let (identity_ids, has_resident_keys): (Vec<Identifier>, bool) = {
-            let wm = self.wallet_manager.read().await;
-            let Some(info) = wm.get_wallet_info(&self.wallet_id) else {
+            let Ok(info) = self.core.ledger().read().await else {
                 return Ok(0);
             };
             let ids = info
@@ -260,10 +243,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .values()
                 .flat_map(|inner| inner.values().map(|m| m.id()))
                 .collect();
-            let has_resident_keys = wm
-                .get_wallet(&self.wallet_id)
-                .map(|w| w.has_seed())
-                .unwrap_or(false);
+            let has_resident_keys = info.wallet().has_seed();
             (ids, has_resident_keys)
         };
 
@@ -287,8 +267,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             if infos.is_empty() {
                 continue;
             }
-            let mut wm = self.wallet_manager.write().await;
-            let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
+            let Ok(mut info) = self.core.ledger().write().await else {
                 continue;
             };
             let Some(managed) = info.identity_manager.managed_identity_mut(&identity_id) else {
@@ -297,11 +276,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             for decrypted in infos {
                 if managed
                     .set_contact_metadata(&decrypted.contact_id, decrypted.data, &self.persister)
-                    .map_err(|e| {
-                        PlatformWalletError::Persistence(format!(
-                            "contactInfo metadata not persisted: {e}"
-                        ))
-                    })?
+                    .map_err(PlatformWalletError::persistence_failure(
+                        "contactInfo metadata not persisted",
+                    ))?
                 {
                     applied += 1;
                 }
@@ -327,9 +304,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             op: PendingContactCryptoOp::ContactInfoDecrypt,
             enqueued_at_ms,
         };
-        // Serialize the queue write with identity removal under the same guard.
-        let mut wm = self.wallet_manager.write().await;
-        let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
+        let Ok(mut info) = self.core.ledger().write().await else {
             return;
         };
         let Some(managed) = info.identity_manager.managed_identity_mut(owner_id) else {
@@ -356,10 +331,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         owner_id: &Identifier,
         crypto: &C,
-    ) -> Result<usize, PlatformWalletError> {
+    ) -> WalletResult<usize> {
         let identity_index = {
-            let wm = self.wallet_manager.read().await;
-            wm.get_wallet_info(&self.wallet_id)
+            let state = self.core.ledger().read().await;
+            state
+                .as_deref()
+                .ok()
                 .and_then(|info| info.identity_manager.managed_identity(owner_id))
                 .and_then(|m| m.identity_index)
                 .ok_or_else(|| {
@@ -374,7 +351,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let mut decoded: Vec<(Identifier, ContactInfoPrivateData)> = Vec::new();
         for raw in &raw_docs {
             let root_path = super::identity_auth_derivation_path_for_type(
-                self.sdk.network,
+                self.core.sdk.network,
                 key_wallet::bip32::KeyDerivationType::ECDSA,
                 identity_index,
                 raw.root_index,
@@ -396,19 +373,18 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
 
         let mut applied = 0usize;
-        let mut wm = self.wallet_manager.write().await;
-        if let Some(managed) = wm
-            .get_wallet_info_mut(&self.wallet_id)
+        let mut state = self.core.ledger().write().await;
+        if let Some(managed) = state
+            .as_deref_mut()
+            .ok()
             .and_then(|info| info.identity_manager.managed_identity_mut(owner_id))
         {
             for (contact_id, data) in decoded {
                 if managed
                     .set_contact_metadata(&contact_id, data, &self.persister)
-                    .map_err(|e| {
-                        PlatformWalletError::Persistence(format!(
-                            "contactInfo metadata not persisted: {e}"
-                        ))
-                    })?
+                    .map_err(PlatformWalletError::persistence_failure(
+                        "contactInfo metadata not persisted",
+                    ))?
                 {
                     applied += 1;
                 }
@@ -438,7 +414,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         display_hidden: bool,
         signer: &S,
         crypto: &C,
-    ) -> Result<ContactInfoPublishOutcome, PlatformWalletError>
+    ) -> WalletResult<ContactInfoPublishOutcome>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: super::ContactCryptoProvider + Sync,
@@ -458,21 +434,16 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let dashpay_contract = super::dashpay_contract()?;
 
         let (established_count, identity_index, root_key_id) = {
-            let mut wm = self.wallet_manager.write().await;
-            let info = wm
-                .get_wallet_info_mut(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            let mut info = self.core.ledger().write().await?;
             let managed = info
                 .identity_manager
                 .managed_identity_mut(identity_id)
                 .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
             if !managed
                 .set_contact_metadata(contact_id, metadata.clone(), &self.persister)
-                .map_err(|e| {
-                    PlatformWalletError::Persistence(format!(
-                        "contactInfo metadata not persisted: {e}"
-                    ))
-                })?
+                .map_err(PlatformWalletError::persistence_failure(
+                    "contactInfo metadata not persisted",
+                ))?
             {
                 return Err(PlatformWalletError::InvalidIdentityData(format!(
                     "Contact {contact_id} is not established for identity {identity_id}"
@@ -520,7 +491,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 "contactInfo",
                 &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
                 &WALLET_SIGNING_KEY_TYPES,
-                &self.sdk.stopped_key_types(),
+                &self.core.sdk.stopped_key_types(),
             )?
             .cloned()
             .ok_or_else(|| {
@@ -543,7 +514,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let mut existing: Option<(Identifier, u64, u32, u32)> = None;
         for raw in &raw_docs {
             let raw_root_path = super::identity_auth_derivation_path_for_type(
-                self.sdk.network,
+                self.core.sdk.network,
                 key_wallet::bip32::KeyDerivationType::ECDSA,
                 identity_index,
                 raw.root_index,
@@ -587,7 +558,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         };
 
         let root_path = super::identity_auth_derivation_path_for_type(
-            self.sdk.network,
+            self.core.sdk.network,
             key_wallet::bip32::KeyDerivationType::ECDSA,
             identity_index,
             write_root_id,
@@ -645,23 +616,20 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         let document_type = dashpay_contract
             .document_type_for_name("contactInfo")
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to get contactInfo document type: {e}"
-                ))
-            })?
+            .map_err(PlatformWalletError::identity_failure(
+                "Failed to get contactInfo document type",
+            ))?
             .to_owned_document_type();
 
         let (document, document_type) = (&document, &document_type);
         let (_document, owner_balance, metadata) = attempts
             .sign_with_a_usable_key_after(signing_key, select_signing_key, |signing_public_key| {
-                self.sdk_writer
-                    .put_document(super::sdk_writer::PutDocumentParams {
-                        document: document.clone(),
-                        document_type: document_type.clone(),
-                        signing_public_key,
-                        signer: &attempts as &(dyn Signer<IdentityPublicKey> + Send + Sync),
-                    })
+                self.put_document(super::sdk_writer::PutDocumentParams {
+                    document: document.clone(),
+                    document_type: document_type.clone(),
+                    signing_public_key,
+                    signer: &attempts as &(dyn Signer<IdentityPublicKey> + Send + Sync),
+                })
             })
             .await?;
         self.persist_proven_owner_balance(identity_id, owner_balance, metadata)

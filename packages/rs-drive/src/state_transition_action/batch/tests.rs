@@ -3790,10 +3790,10 @@ const SIGNER: Identifier = Identifier::new([0x51; 32]);
 const STORED_OWNER: Identifier = Identifier::new([0x52; 32]);
 const STORAGE_HOLDER: Identifier = Identifier::new([0x53; 32]);
 
-/// A replace or a price update by the owner, the only writer before document permissions,
-/// carries no stored owner or storage holder: the conversions of protocol version 16 write
-/// exactly what their predecessors write for it, with and without a token cost, and with the
-/// pricing history record the domain type keeps.
+/// A replace or a price update by the owner, the only writer before document permissions, is
+/// written by the conversions of protocol version 16 exactly as their predecessors write it,
+/// with and without a token cost, and with the pricing history record the domain type keeps.
+/// That hands the owner the storage another identity, a gas sponsor, held until then.
 #[test]
 fn should_write_an_owners_replace_and_price_update_as_the_previous_generations_do() {
     use dpp::tokens::token_amount_on_contract_token::DocumentActionTokenEffect;
@@ -3818,8 +3818,10 @@ fn should_write_an_owners_replace_and_price_update_as_the_previous_generations_d
         let shipped = DocumentTransitionAction::ReplaceAction(DocumentReplaceTransitionAction::V0(
             replaced.clone(),
         ));
-        // Protocol version 16 names the stored owner on every replace it judges: here the signer
+        // Protocol version 16 names the stored owner on every replace it judges: here the
+        // signer. On a type with permissions it also names who held the storage
         replaced.stored_owner_id = Some(SIGNER);
+        replaced.storage_holder_id = Some(STORAGE_HOLDER);
         let judged =
             DocumentTransitionAction::ReplaceAction(DocumentReplaceTransitionAction::V0(replaced));
         assert_eq!(
@@ -3834,6 +3836,7 @@ fn should_write_an_owners_replace_and_price_update_as_the_previous_generations_d
             properties: BTreeMap::from([("$price".to_string(), Value::U64(100))]),
             ..DocumentV0::default()
         });
+        priced.storage_holder_id = Some(STORAGE_HOLDER);
         let update_price = DocumentTransitionAction::UpdatePriceAction(
             DocumentUpdatePriceTransitionAction::V0(priced),
         );
@@ -3858,6 +3861,7 @@ fn should_write_an_owners_replace_and_price_update_as_the_previous_generations_d
     }
     let mut owners_replace = make_replace_v0();
     owners_replace.stored_owner_id = Some(SIGNER);
+    owners_replace.storage_holder_id = Some(STORAGE_HOLDER);
     assert_eq!(
         written_in_the_owners_name(&converted(
             DocumentTransitionAction::ReplaceAction(DocumentReplaceTransitionAction::V0(

@@ -131,10 +131,7 @@ pub fn batch_error_to_dash_sdk_error(error: BatchError, owner_id: Identifier) ->
         BatchError::Sdk(sdk) => match *sdk {
             dash_sdk::Error::ExecutionNotProved(message) => DashSDKError::new(
                 DashSDKErrorCode::InvalidParameter,
-                format!(
-                    "proof authenticates the transition's affected state only, not its \
-                     execution: {message}"
-                ),
+                format!("state transition execution was not proved: {message}"),
             ),
             sdk => FFIError::SDKError(sdk).into(),
         },

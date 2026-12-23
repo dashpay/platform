@@ -3,13 +3,14 @@ mod batch_transition_tests {
     use crate::address_funds::AddressWitness;
     use crate::fee::archive_fee::{archive_fee, ArchiveBytes};
     use crate::tokens::gas_fees_paid_by::GasFeesPaidBy;
-    use crate::serialization::{PlatformDeserializableUntrusted, PlatformSerializableWithPlatformVersion, Signable};
+    use crate::serialization::{PlatformDeserializableUntrusted, PlatformSerializable, PlatformSerializableWithPlatformVersion, Signable};
     use crate::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
     use crate::consensus::basic::BasicError;
     use crate::consensus::codes::ErrorWithCode;
     use crate::consensus::ConsensusError;
     use crate::state_transition::batch_transition::document_index_only_delete_transition::DocumentIndexOnlyDeleteTransitionV0;
     use crate::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
+    use crate::state_transition::batch_transition::token_claim_to_pool_transition::TokenClaimToPoolTransitionV0;
     use crate::state_transition::batch_transition::token_mint_transition::TokenMintTransitionV0;
     use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
     use crate::state_transition::split_form::{DecodedStateTransition, SplitStateTransition, verify_identity_key_entry, StateTransitionForm};
@@ -216,10 +217,39 @@ mod batch_transition_tests {
     }
 
     #[test]
+    fn should_measure_a_legacy_batch_with_a_v0_claim_before_proving() {
+        let batch = |proof, signature| {
+            let claim = TokenClaimToPoolTransitionV0 {
+                base: make_token_base(2),
+                actions: vec![make_pool_action([1; 32]), make_pool_action([2; 32])],
+                proof,
+                ..Default::default()
+            };
+            let mut batch = make_batch_v1(vec![
+                BatchedTransition::Token(make_token_transfer_transition(1)),
+                BatchedTransition::Token(TokenTransition::ClaimToPool(
+                    TokenClaimToPoolTransition::V0(claim),
+                )),
+            ]);
+            batch.signature = signature;
+            BatchTransition::V1(batch)
+        };
+        let unsigned = batch(vec![], BinaryData::default());
+        let estimate = unsigned
+            .legacy_archive_bytes(KeyType::ECDSA_SECP256K1)
+            .unwrap();
+        let signed = StateTransition::Batch(batch(vec![1; 2720 + 2272 * 2], vec![2; 65].into()));
+        assert_eq!(
+            estimate.tx_bytes,
+            signed.serialize_to_bytes().unwrap().len() as u64
+        );
+        assert_eq!(estimate.declared_witness_bytes, 0);
+    }
+
+    #[test]
     fn should_hold_a_sponsored_batch_with_a_bundle_to_the_unsponsored_floor() {
         let mut v = PlatformVersion::latest().clone();
         v.fee_version.batch_rewind_fee = 101;
-        v.fee_version.batch_witness_byte_fee = 3;
         let bytes = ArchiveBytes {
             tx_bytes: 200,
             declared_witness_bytes: 5191,
@@ -255,8 +285,7 @@ mod batch_transition_tests {
             .fee_version
             .state_transition_min_fees
             .document_batch_sub_transition
-            + 62_000_000
-            + 3 * 5191;
+            + 62_000_000;
         let required = raw + raw * 17 / 100 + 101 + archive_fee(bytes, &v).unwrap();
         for balance in [0, required - 1, required] {
             assert_eq!(

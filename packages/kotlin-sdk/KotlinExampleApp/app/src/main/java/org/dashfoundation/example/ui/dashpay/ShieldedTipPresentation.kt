@@ -42,12 +42,14 @@ internal enum class ShieldedTipSourceChoice(val label: String, val tag: String) 
 
 /**
  * What the user reviewed: the amount the wallet parsed from the typed text,
- * the name as it was reviewed, and the wallet's review of it. The send takes
- * all three back unchanged.
+ * the name as it was reviewed, the payer it was reviewed for, and the
+ * wallet's review of it. The send takes all four back unchanged: a review is
+ * read for its payer, so it is never sent from another one.
  */
 internal data class ReviewedShieldedTip(
     val username: String,
     val credits: Long,
+    val source: ShieldedTipSourceChoice,
     val review: ShieldedTipReview,
 )
 
@@ -79,8 +81,12 @@ internal data class ShieldedIdentityBalanceRead(
         get() = failure?.let { "Could not read: $it" } ?: ShieldedTipMessages.identityBalanceText(balance)
 }
 
-/** The fields a review reads, as they were when it started. */
-internal data class ShieldedTipDraft(val username: String, val amountText: String)
+/** The fields a review reads, as they were when it started: the name, the amount and the payer. */
+internal data class ShieldedTipDraft(
+    val username: String,
+    val amountText: String,
+    val source: ShieldedTipSourceChoice,
+)
 
 /** What the screen does with a review the wallet returned. */
 internal sealed interface ShieldedTipReviewStep {

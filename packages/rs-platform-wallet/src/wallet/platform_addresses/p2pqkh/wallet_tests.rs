@@ -612,6 +612,9 @@ async fn should_not_send_a_spend_of_a_wallet_removed_while_the_host_signs() {
         (0, true, true),
     ] {
         let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+        // A transfer asks which version the network runs before it pays to an address.
+        sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+            .expect("a mock SDK takes a verified version");
         let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
         let manager = Arc::new(PlatformWalletManager::new(
             sdk,
@@ -776,6 +779,32 @@ async fn should_not_need_the_seed_on_a_network_below_the_address_type() {
         let needed = platform.withdrawal_needs_p2pqkh_seed(0, &selection).await;
         assert!(!matches!(needed, Ok(true)), "{needed:?}");
     }
+}
+
+/// Funding an identity with the wallet choosing the inputs needs the seed when the account
+/// holds a `P2pqkh` address and the network has the address type, and not below it.
+#[tokio::test]
+async fn should_say_whether_funding_an_identity_needs_the_seed() {
+    let (wallet, _persister) = registered_wallet().await;
+    for (account_index, needed) in [(0, true), (1, false)] {
+        assert_eq!(
+            wallet
+                .platform()
+                .identity_funding_needs_p2pqkh_seed(account_index)
+                .await
+                .unwrap(),
+            needed
+        );
+    }
+
+    let since = PlatformAddress::P2pqkh([0; 32]).initial_protocol_version();
+    let sdk = pinned_mock_sdk_on_network_at(since - 1);
+    let (wallet, _persister) = registered_wallet_with(sdk, RecordingPersister::default()).await;
+    let needed = wallet
+        .platform()
+        .identity_funding_needs_p2pqkh_seed(0)
+        .await;
+    assert!(matches!(needed, Ok(false)), "{needed:?}");
 }
 
 #[tokio::test]
@@ -988,6 +1017,25 @@ async fn should_reset_in_memory_alone_on_a_backend_that_keeps_the_default() {
     assert_eq!(platform.p2pqkh_balance().proven, 0);
     assert_eq!(platform.total_credits().await, 0);
     assert_eq!(platform.sync_watermark().await, None);
+}
+
+#[tokio::test]
+async fn should_scan_every_address_again_and_keep_the_balances_on_a_restarted_scan() {
+    let (wallet, persister) = funded_wallet_on(RecordingPersister::default()).await;
+    let platform = wallet.platform();
+
+    persister.refuse_stores(true);
+    assert_matches!(
+        platform.restart_scan().await,
+        Err(PlatformWalletError::PersisterStore(_))
+    );
+    assert_eq!(platform.sync_watermark().await, Some(490));
+
+    persister.refuse_stores(false);
+    platform.restart_scan().await.unwrap();
+    assert_eq!(platform.sync_watermark().await, None);
+    assert_eq!(platform.p2pqkh_balance().proven, 10);
+    assert_eq!(platform.total_credits().await, 10);
 }
 
 #[tokio::test]
@@ -1404,9 +1452,17 @@ async fn should_offer_no_p2pqkh_receive_address_until_the_network_has_the_addres
         .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
         .await
         .expect_err("no address is offered");
+    // Told apart from a wallet that holds no unused address (`AddressNotFound`), which
+    // deriving more lifts: this one lifts when the network reaches the version.
     assert!(
-        matches!(&refusal, PlatformWalletError::AddressOperation(message)
-            if message.contains(&format!("protocol version {since}"))),
+        matches!(
+            &refusal,
+            PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive {
+                required,
+                pinned: false,
+                ..
+            }) if *required == since
+        ),
         "{refusal:?}"
     );
 
@@ -1442,7 +1498,10 @@ async fn should_look_up_no_p2pqkh_address_until_the_network_has_the_address_type
         .await
         .expect_err("no address is looked up");
     assert!(
-        matches!(refusal, PlatformWalletError::AddressOperation(_)),
+        matches!(
+            refusal,
+            PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive { .. })
+        ),
         "{refusal:?}"
     );
     assert!(platform.p2pqkh_addresses_awaiting_storage().is_empty());
@@ -1480,7 +1539,9 @@ async fn should_tell_a_removed_wallet_it_is_gone_before_asking_whether_the_netwo
     assert!(matches!(
         kept.p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
             .await,
-        Err(PlatformWalletError::AddressOperation(_))
+        Err(PlatformWalletError::Sdk(
+            dash_sdk::Error::ProtocolVersionNotActive { .. }
+        ))
     ));
 
     manager

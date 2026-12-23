@@ -1,5 +1,6 @@
 //! Register a new identity funded by platform addresses.
 
+use crate::WalletResult;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -22,12 +23,14 @@ use dpp::state_transition::identity_create_from_addresses_transition::v0::Identi
 use dpp::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
 use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Setters;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
-use dpp::state_transition::StateTransition;
+use dpp::state_transition::{StateTransition, StateTransitionType};
 use dpp::util::{ecdsa_p384, ml_dsa_44, ml_dsa_65, ml_dsa_65_ecdsa_p384, slh_dsa_sha2_128s};
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 
 use crate::error::PlatformWalletError;
+use crate::outbox::record::Gate;
+use crate::wallet::asset_lock::orchestration::refuse_uncreditable_addresses;
 use crate::wallet::identity::network::key_admission::refuse_keys_the_network_refuses_now;
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
 
@@ -62,7 +65,7 @@ pub(crate) fn identity_funding_fee_for_inputs<'a>(
     has_output: bool,
     user_fee_increase: UserFeeIncrease,
     network_version: u32,
-) -> Result<impl Fn(usize) -> Credits, PlatformWalletError> {
+) -> WalletResult<impl Fn(usize) -> Credits> {
     let platform_version = PlatformVersion::get(network_version).map_err(|_| {
         PlatformWalletError::NetworkProtocolVersionUnsupported {
             network: network_version,
@@ -122,7 +125,7 @@ pub(crate) fn identity_create_size_for_inputs<'a>(
 ) -> impl Fn(
     &BTreeMap<PlatformAddress, Credits>,
     &BTreeMap<PlatformAddress, KeyType>,
-) -> Result<usize, PlatformWalletError> {
+) -> WalletResult<usize> {
     let public_keys: Vec<IdentityPublicKeyInCreation> = keys
         .into_iter()
         .map(|key| {
@@ -236,6 +239,30 @@ pub(crate) fn stored_input_key_refusal() -> PlatformWalletError {
     .before_dispatch()
 }
 
+/// Refuses the output of an address-funded identity registration when its address is of a type
+/// that is no longer credited, with the consensus error a node gives the registration and marked
+/// as made before anything was dispatched. It is judged at `sdk_version` and at
+/// `network_version`, the version the network was just proved to run: an SDK pinned below the
+/// network's version would otherwise sign and send what the network refuses, and one at that
+/// version would refuse it itself only after both signers signed, as possibly sent. The inputs
+/// are not checked: an address of any type stays spendable.
+pub(crate) async fn refuse_uncreditable_output(
+    output: Option<&(PlatformAddress, Credits)>,
+    sdk_version: &PlatformVersion,
+    network_version: u32,
+) -> WalletResult<()> {
+    let credited: Vec<&PlatformAddress> = output.iter().map(|(address, _)| address).collect();
+    refuse_uncreditable_addresses(
+        &credited,
+        StateTransitionType::IdentityCreateFromAddresses,
+        sdk_version,
+        true,
+        || std::future::ready(Ok(network_version)),
+    )
+    .await
+    .map_err(PlatformWalletError::before_dispatch)
+}
+
 impl IdentityWallet {
     /// Register a new identity funded by Platform-address balances.
     ///
@@ -297,21 +324,32 @@ impl IdentityWallet {
         identity_signer: &IS,
         input_address_signer: &AS,
         settings: Option<PutSettings>,
-    ) -> Result<(Identity, dash_sdk::query_types::AddressInfos, u64), PlatformWalletError> {
+    ) -> WalletResult<(Identity, dash_sdk::query_types::AddressInfos, u64)> {
         if inputs.is_empty() {
             return Err(PlatformWalletError::InvalidIdentityData(
                 "At least one input address is required".to_string(),
             ));
         }
 
-        // Platform's admission rules for the keys at the protocol version the network proves
-        // now, before the inputs are spent: a registration whose keys it refuses is charged to
-        // them. From protocol version 16 it refuses a lasting classical master key.
-        refuse_keys_the_network_refuses_now(&self.sdk, identity.public_keys().values()).await?;
+        let network_version =
+            refuse_keys_the_network_refuses_now(&self.core.sdk, identity.public_keys().values())
+                .await?;
+        refuse_uncreditable_output(output.as_ref(), self.core.sdk.version(), network_version)
+            .await?;
+
+        // An operation sent with an unknown outcome may still spend from these addresses, with
+        // the nonce this registration would sign.
+        let gates: Vec<Gate> = inputs
+            .keys()
+            .map(|address| Gate::PlatformAddress(*address))
+            .collect();
+        self.core
+            .outbox
+            .ensure_gates_free(self.core.wallet_id, &gates)?;
 
         let (mut registered_identity, address_infos, proof_height) = identity
             .put_with_address_funding_fetching_nonces(
-                &self.sdk,
+                &self.core.sdk,
                 inputs,
                 output,
                 identity_signer,
@@ -338,17 +376,16 @@ impl IdentityWallet {
         // Platform already accepted the identity. Log local registration failures but return the
         // identity and address proofs so the caller can reconcile spent balances.
         {
-            let mut wm = self.wallet_manager.write().await;
-            match wm.get_wallet_info_mut(&self.wallet_id) {
-                Some(info) => info.identity_manager.record_new_identity(
+            match self.core.ledger().write().await {
+                Ok(mut info) => info.identity_manager.record_new_identity(
                     identity.clone(),
                     identity_index,
-                    self.wallet_id,
+                    self.core.wallet_id,
                     NewIdentityKeyOrigin::unrecorded(),
                     "register_from_addresses",
                     &self.persister,
                 ),
-                None => {
+                Err(_) => {
                     tracing::warn!(
                         identity_id = %identity.id(),
                         "register_from_addresses: identity registered on Platform but wallet \
@@ -366,6 +403,9 @@ impl IdentityWallet {
 mod tests {
     use super::*;
     use crate::PaymentDelivery;
+    use dpp::consensus::basic::BasicError;
+    use dpp::consensus::ConsensusError;
+    use std::assert_matches;
 
     /// An address signer that makes every witness a `P2pqkh` one, storing its public key or
     /// not.
@@ -424,7 +464,7 @@ mod tests {
         let witness = guarded
             .sign_create_witness(&address, b"signable")
             .await
-            .expect("a witness that stores nothing");
+            .unwrap();
         assert_eq!(witness.public_key_to_store(), None);
         assert!(!guarded.refused_a_stored_key());
         assert!(guarded.can_sign_with(&address));
@@ -432,6 +472,81 @@ mod tests {
         let refusal = stored_input_key_refusal();
         assert_eq!(refusal.payment_delivery(), PaymentDelivery::NotSent);
         assert!(!refusal.is_retryable());
+    }
+
+    #[tokio::test]
+    async fn should_refuse_an_output_of_a_type_no_longer_credited_as_not_sent() {
+        let latest = PlatformVersion::latest();
+        let before =
+            PlatformVersion::get(PlatformAddress::P2pqkh([0; 32]).initial_protocol_version() - 1)
+                .unwrap();
+        for address in [
+            PlatformAddress::P2pkh([1; 20]),
+            PlatformAddress::P2sh([2; 20]),
+        ] {
+            // Whichever of the two is ahead, the SDK or the network it is pinned below.
+            for sdk_version in [latest, before] {
+                let refusal = refuse_uncreditable_output(
+                    Some(&(address, 1_000_000)),
+                    sdk_version,
+                    latest.protocol_version,
+                )
+                .await
+                .unwrap_err();
+
+                assert_matches!(
+                    refusal.consensus_error(),
+                    Some(ConsensusError::BasicError(
+                        BasicError::DeprecatedPlatformAddressTypeError(refused)
+                    )) if refused.address() == &address,
+                    "{address}: {refusal:?}"
+                );
+                assert_eq!(refusal.payment_delivery(), PaymentDelivery::NotSent);
+                assert!(!refusal.is_retryable());
+            }
+
+            refuse_uncreditable_output(
+                Some(&(address, 1_000_000)),
+                before,
+                before.protocol_version,
+            )
+            .await
+            .unwrap_or_else(|refusal| panic!("{address} is credited there: {refusal:?}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn should_let_a_registration_with_a_credited_output_or_none_through() {
+        let latest = PlatformVersion::latest();
+        for output in [
+            None,
+            Some((PlatformAddress::P2pqkh([3; 32]), 1_000_000)),
+            Some((PlatformAddress::P2pqsh([4; 32]), 1_000_000)),
+        ] {
+            refuse_uncreditable_output(output.as_ref(), latest, latest.protocol_version)
+                .await
+                .unwrap_or_else(|refusal| panic!("{output:?}: {refusal:?}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn should_refuse_a_post_quantum_output_the_network_does_not_have_yet_as_not_sent() {
+        let output = (PlatformAddress::P2pqkh([3; 32]), 1_000_000);
+        let from = output.0.initial_protocol_version();
+
+        let refusal =
+            refuse_uncreditable_output(Some(&output), PlatformVersion::latest(), from - 1)
+                .await
+                .unwrap_err();
+
+        assert_matches!(
+            refusal.consensus_error(),
+            Some(ConsensusError::BasicError(
+                BasicError::StateTransitionNotActiveError(_)
+            )),
+            "{refusal:?}"
+        );
+        assert_eq!(refusal.payment_delivery(), PaymentDelivery::NotSent);
     }
 
     #[test]
@@ -442,7 +557,7 @@ mod tests {
             if key_type.is_unique_key_type() && key_type.signs_with_private_key() {
                 let signature = key_type
                     .sign_with_private_key(&vec![5; key_type.private_key_size()], b"signable bytes")
-                    .expect("a signature");
+                    .unwrap();
                 assert_eq!(size, signature.len(), "{key_type}");
             }
         }

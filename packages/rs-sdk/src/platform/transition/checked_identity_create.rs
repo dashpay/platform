@@ -30,7 +30,8 @@ use dpp::prelude::{AddressNonce, AssetLockProof, Identity};
 use dpp::state_transition::StateTransition;
 use drive_proof_verifier::types::AddressInfos;
 
-use super::put_identity::PutIdentity;
+use super::broadcast::TypedWaitResult;
+use super::put_identity::{PutIdentity, PutIdentityWithWaitResult};
 use super::put_settings::PutSettings;
 use crate::platform::identity_keys::{check_identity_create_keys_now, IdentityCreateKeysError};
 use crate::{Error, Sdk};
@@ -112,8 +113,30 @@ impl<'a> CheckedIdentityCreate<'a> {
         signer: &IS,
         settings: Option<PutSettings>,
     ) -> Result<Identity, Error> {
+        self.put_to_platform_and_wait_for_response_with_private_key_with_wait_result(
+            asset_lock_proof,
+            asset_lock_proof_private_key,
+            signer,
+            settings,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+
+    /// [`PutIdentityWithWaitResult::put_to_platform_and_wait_for_response_with_private_key_with_wait_result`]:
+    /// [`Self::put_to_platform_and_wait_for_response_with_private_key`] that returns the proved
+    /// identity with what the wait established.
+    pub async fn put_to_platform_and_wait_for_response_with_private_key_with_wait_result<
+        IS: Signer<IdentityPublicKey>,
+    >(
+        &self,
+        asset_lock_proof: AssetLockProof,
+        asset_lock_proof_private_key: &PrivateKey,
+        signer: &IS,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Identity>, Error> {
         self.identity
-            .put_to_platform_and_wait_for_response_with_private_key(
+            .put_to_platform_and_wait_for_response_with_private_key_with_wait_result(
                 self.sdk,
                 asset_lock_proof,
                 asset_lock_proof_private_key,
@@ -166,8 +189,35 @@ impl<'a> CheckedIdentityCreate<'a> {
         IS: Signer<IdentityPublicKey>,
         AS: AssetLockSigner + Send + Sync,
     {
+        self.put_to_platform_and_wait_for_response_with_signer_with_wait_result(
+            asset_lock_proof,
+            asset_lock_proof_path,
+            asset_lock_signer,
+            identity_signer,
+            settings,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+
+    /// [`PutIdentityWithWaitResult::put_to_platform_and_wait_for_response_with_signer_with_wait_result`]:
+    /// [`Self::put_to_platform_and_wait_for_response_with_signer`] that returns the proved
+    /// identity with what the wait established.
+    #[cfg(feature = "core_key_wallet")]
+    pub async fn put_to_platform_and_wait_for_response_with_signer_with_wait_result<IS, AS>(
+        &self,
+        asset_lock_proof: AssetLockProof,
+        asset_lock_proof_path: &DerivationPath,
+        asset_lock_signer: &AS,
+        identity_signer: &IS,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Identity>, Error>
+    where
+        IS: Signer<IdentityPublicKey>,
+        AS: AssetLockSigner + Send + Sync,
+    {
         self.identity
-            .put_to_platform_and_wait_for_response_with_signer(
+            .put_to_platform_and_wait_for_response_with_signer_with_wait_result(
                 self.sdk,
                 asset_lock_proof,
                 asset_lock_proof_path,
@@ -192,8 +242,34 @@ impl<'a> CheckedIdentityCreate<'a> {
         IS: Signer<IdentityPublicKey>,
         AS: Signer<PlatformAddress> + Send + Sync,
     {
+        self.put_with_address_funding_with_wait_result(
+            inputs_with_nonce,
+            output,
+            identity_signer,
+            input_address_signer,
+            settings,
+        )
+        .await
+        .map(|waited| (waited.value.0, waited.value.1, waited.metadata.height))
+    }
+
+    /// [`PutIdentityWithWaitResult::put_with_address_funding_with_wait_result`]:
+    /// [`Self::put_with_address_funding`] that returns the proved identity and addresses with what the wait
+    /// established. The height [`Self::put_with_address_funding`] returns is `metadata.height`.
+    pub async fn put_with_address_funding_with_wait_result<IS, AS>(
+        &self,
+        inputs_with_nonce: BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
+        output: Option<(PlatformAddress, Credits)>,
+        identity_signer: &IS,
+        input_address_signer: &AS,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<(Identity, AddressInfos)>, Error>
+    where
+        IS: Signer<IdentityPublicKey>,
+        AS: Signer<PlatformAddress> + Send + Sync,
+    {
         self.identity
-            .put_with_address_funding(
+            .put_with_address_funding_with_wait_result(
                 self.sdk,
                 inputs_with_nonce,
                 output,
@@ -219,8 +295,34 @@ impl<'a> CheckedIdentityCreate<'a> {
         IS: Signer<IdentityPublicKey>,
         AS: Signer<PlatformAddress> + Send + Sync,
     {
+        self.put_with_address_funding_fetching_nonces_with_wait_result(
+            inputs,
+            output,
+            identity_signer,
+            input_address_signer,
+            settings,
+        )
+        .await
+        .map(|waited| (waited.value.0, waited.value.1, waited.metadata.height))
+    }
+
+    /// [`PutIdentityWithWaitResult::put_with_address_funding_fetching_nonces_with_wait_result`]:
+    /// [`Self::put_with_address_funding_fetching_nonces`] that returns the proved identity and addresses with what the wait
+    /// established. The height [`Self::put_with_address_funding_fetching_nonces`] returns is `metadata.height`.
+    pub async fn put_with_address_funding_fetching_nonces_with_wait_result<IS, AS>(
+        &self,
+        inputs: BTreeMap<PlatformAddress, Credits>,
+        output: Option<(PlatformAddress, Credits)>,
+        identity_signer: &IS,
+        input_address_signer: &AS,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<(Identity, AddressInfos)>, Error>
+    where
+        IS: Signer<IdentityPublicKey>,
+        AS: Signer<PlatformAddress> + Send + Sync,
+    {
         self.identity
-            .put_with_address_funding_fetching_nonces(
+            .put_with_address_funding_fetching_nonces_with_wait_result(
                 self.sdk,
                 inputs,
                 output,
