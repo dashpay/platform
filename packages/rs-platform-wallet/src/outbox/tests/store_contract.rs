@@ -7,13 +7,13 @@ use crate::outbox::conformance::check_operation_row_store;
 use crate::outbox::kind::Attribution;
 use crate::outbox::now;
 use crate::outbox::policy::ResumePolicy;
-use crate::outbox::record::Attempt;
-use crate::outbox::record::{LandedBy, OperationState};
+use crate::outbox::record::{Attempt, DispatchState, LandedBy, OperationState};
 use crate::outbox::row::{HostOutboxStore, MemoryRows, OperationRowStore};
 use crate::outbox::store::{InMemoryOutboxStore, InsertOutcome, OutboxStore};
 use crate::outbox::store::{OutboxStoreError, CLOSED_RETENTION};
 use crate::outbox::store_contract::{
-    attempt, dispatched, gate, operation, probe, stored, OTHER_WALLET, WALLET,
+    asset_lock_attempt, attempt, dispatched, dispatched_on_asset_lock, further_probe, gate,
+    operation, out_point, out_point_gate, probe, stored, OTHER_WALLET, WALLET,
 };
 use crate::outbox::view::{PendingOperationInfo, PendingOperationStatus};
 
@@ -359,4 +359,106 @@ fn should_leave_out_a_closed_row_it_cannot_decode() {
 
     assert!(store.summaries(WALLET).expect("listed").is_empty());
     assert_eq!(store.gate_holder(WALLET, &[gate(1)]).expect("holder"), None);
+}
+
+/// The key a host keeps for the gate on the asset lock outpoint numbered
+/// `n`: the gate's tag, then its 36 bytes.
+fn out_point_gate_key(n: u8) -> Vec<u8> {
+    let mut key = vec![2];
+    key.extend_from_slice(&<[u8; 36]>::from(out_point(n)));
+    key
+}
+
+/// An outpoint gate is one more tag in the gate list, and a further attempt
+/// one more entry in the attempt list, so the body's layout is the one
+/// version 3 has, the host's row needs no new field, and a store opened
+/// over the rows after a restart reads the record back whole, still holding
+/// its outpoint.
+#[test]
+fn should_keep_the_body_at_version_3_after_a_further_attempt_and_read_it_back_after_a_restart() {
+    let rows = Arc::new(MemoryRows::default());
+    let store = HostOutboxStore::new(Arc::clone(&rows) as Arc<dyn OperationRowStore>);
+    let id = dispatched_on_asset_lock(&store, WALLET, further_probe(Attribution::Unknown), 1);
+    store
+        .record_attempt(id, asset_lock_attempt(1, 1))
+        .expect("a further attempt");
+
+    let held = rows.snapshot_rows();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].body[0], 3);
+    assert_eq!(held[0].gate_keys, vec![out_point_gate_key(1)]);
+
+    let reopened = HostOutboxStore::new(Arc::new(rows.snapshot()));
+    let record = stored(&reopened, id);
+    assert_eq!(record, stored(&store, id));
+    assert_eq!(record.state, OperationState::Dispatched);
+    assert_eq!(
+        record.attempts,
+        vec![
+            Attempt {
+                dispatch: DispatchState::MaybeSent,
+                ..asset_lock_attempt(1, 0)
+            },
+            asset_lock_attempt(1, 1),
+        ]
+    );
+    assert_eq!(
+        reopened
+            .insert(operation(WALLET, "another intent", &[out_point_gate(1)]))
+            .expect("insert"),
+        InsertOutcome::GateHeld {
+            gate: out_point_gate(1),
+            by: id
+        }
+    );
+}
+
+/// A row that holds a resource this build has no name for (a later build
+/// wrote it; to a build from before the outpoint gate, a row that holds an
+/// outpoint is one) decodes, and is not read: it is listed as unreadable
+/// and can be given up on. What it holds stays the host's to compare, by
+/// the gate keys as they were stored.
+#[test]
+fn should_not_read_a_row_whose_gate_kind_it_does_not_know_and_leave_its_gate_keys_to_the_host() {
+    let rows = Arc::new(MemoryRows::default());
+    let store = HostOutboxStore::new(Arc::clone(&rows) as Arc<dyn OperationRowStore>);
+    let id = dispatched_on_asset_lock(&store, WALLET, probe(Attribution::Unknown), 1);
+
+    rows.set_unknown_gate_kind(id.0);
+
+    assert!(matches!(store.get(id), Err(OutboxStoreError::Unreadable(unread)) if unread == id));
+    assert!(store.open_operations(WALLET).expect("listed").is_empty());
+    let summaries = store.summaries(WALLET).expect("listed");
+    assert_eq!(summaries.len(), 1);
+    assert!(summaries[0].open && !summaries[0].readable);
+    assert_eq!(summaries[0].kind, Some(probe(Attribution::Unknown)));
+    let shown = PendingOperationInfo::of(&summaries[0], &ResumePolicy::DEFAULT);
+    assert_eq!(shown.status, PendingOperationStatus::Unreadable);
+    assert!(shown.is_open && shown.can_abandon && !shown.is_stalled);
+
+    // The host still holds the key as it was stored, and the intent key.
+    let mut unknown_key = out_point_gate_key(1);
+    unknown_key[0] = 200;
+    assert_eq!(rows.snapshot_rows()[0].gate_keys, vec![unknown_key]);
+    assert!(matches!(
+        store.insert(operation(WALLET, "intent", &[gate(2)])),
+        Ok(InsertOutcome::IntentHeld { by }) if by == id
+    ));
+    // A resource of another kind is another resource: a gate this build
+    // knows is not held by it.
+    assert_eq!(
+        store
+            .gate_holder(WALLET, &[out_point_gate(1)])
+            .expect("holder"),
+        None
+    );
+
+    store.abandon(WALLET, id, now()).expect("given up on");
+
+    let held = rows.snapshot_rows();
+    assert!(!held[0].is_open && held[0].gate_keys.is_empty());
+    assert!(matches!(
+        store.insert(operation(WALLET, "intent", &[gate(2)])),
+        Ok(InsertOutcome::Inserted(_))
+    ));
 }
