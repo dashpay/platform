@@ -1,0 +1,44 @@
+name: "Nightly: other development branches"
+
+# GitHub runs a schedule on the default branch only. This starts the same nightly
+# runs on master and every other vX.Y-dev branch that got a commit in the last day.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 23 * * *" # with the Tests workflow's own nightly run
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  start:
+    name: Start nightly runs
+    if: github.repository == 'dashpay/platform'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Start the runs on branches that changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          # Schedules start a few minutes late, by a different amount each day.
+          since=$(date -u -d '26 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          branches=$(gh api --paginate "repos/$GH_REPO/git/matching-refs/heads/v" --jq '.[].ref | ltrimstr("refs/heads/")')
+          failed=0
+          for branch in master $(grep -E '^v[0-9]+\.[0-9]+-dev$' <<< "$branches"); do
+            [ "$branch" = "$DEFAULT_BRANCH" ] && continue
+            commits=$(gh api "repos/$GH_REPO/commits?sha=$branch&since=$since&per_page=1" --jq length)
+            [ "$commits" = 0 ] && continue
+            echo "Starting the nightly runs on $branch"
+            for workflow in tests.yml kotlin-sdk-build.yml; do
+              if ! gh workflow run "$workflow" --ref "$branch"; then
+                echo "::error::Could not start $workflow on $branch"
+                failed=1
+              fi
+            done
+          done
+          exit "$failed"

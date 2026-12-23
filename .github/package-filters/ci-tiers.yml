@@ -1,0 +1,157 @@
+# What starts each job of tests.yml on a pull request (and, for the Rust and
+# Swift filters, after a merge). `.github/scripts/ci-tier.py plan` maps these to
+# jobs. The nightly run starts every job whatever changed.
+#
+# A filter names what the job is there to test, not everything it compiles: a
+# Rust change that breaks a consumer's build fails the Rust workspace job, which
+# compiles every crate. Before widening one, check that the job finds problems
+# the Rust job does not. No `!path` patterns here: paths-filter ORs them with the
+# others, so each would match nearly every file.
+
+# What rust-test-scope.py answers with a full run, and the fixtures of other
+# packages that Rust tests read. The crates themselves are in
+# rs-packages-no-workflows.yml.
+rust-inputs:
+  - Cargo.lock
+  - Cargo.toml
+  - rust-toolchain.toml
+  - .cargo/**
+  - packages/swift-sdk/SwiftTests/SwiftDashSDKTests/Fixtures/ContractModeration/**
+  - packages/swift-sdk/SwiftTests/SwiftDashSDKTests/Fixtures/StateTransitions/**
+  - .github/workflows/tests-rs-workspace.yml
+  - .github/workflows/tests-rs-wallet.yml
+  - .github/workflows/tests.yml
+  - .github/scripts/check-wallet-closure.py
+  - .github/scripts/check-crypto-wrappers.py
+  - .github/scripts/rust-test-scope.py
+  - .github/runner-requirements.json
+  - .github/runner-requirements.arm64.json
+  - .github/scripts/runner-image.py
+  - .github/actions/rust/**
+
+# Code that only compiles for wasm32, which the workspace job never reaches, and
+# its tests.
+rust-wasm:
+  - packages/wasm-sdk/**
+  - packages/wasm-drive-verify/**
+  - packages/rs-sdk-trusted-context-provider/**
+  - packages/rs-dapi-client/**
+  - .github/workflows/tests-rs-wasm.yml
+  - .github/workflows/tests.yml
+  - .github/actions/rust/**
+
+# Other crates with code for wasm32 alone: that it compiles is checked, which
+# takes about a third of the job's time.
+rust-wasm-check:
+  - packages/rs-sdk/**
+  - packages/rs-dash-async/**
+  - packages/dapi-grpc/build.rs
+
+# The C headers come from the FFI crates.
+swift-sdk:
+  - packages/swift-sdk/**
+  - packages/rs-sdk-ffi/**
+  - packages/rs-platform-wallet-ffi/**
+  - packages/rs-unified-sdk-ffi/**
+  - .github/workflows/swift-sdk-build.yml
+  - .github/workflows/tests.yml
+
+# The stored models, their frozen copies and fixtures, and the sources that the
+# scripts' own tests compile.
+swift-schema:
+  - packages/swift-sdk/scripts/**
+  - packages/swift-sdk/run_tests.sh
+  - packages/swift-sdk/schema-*.json
+  - packages/swift-sdk/Sources/SwiftDashSDK/Persistence/**
+  - packages/swift-sdk/SwiftTests/SwiftDashSDKTests/DashReleasedSchemaRegistry.generated.swift
+  - packages/swift-sdk/SwiftTests/SwiftDashSDKTests/Fixtures/SchemaStores/**
+  - packages/swift-sdk/SwiftExampleApp/SwiftExampleApp/Views/DocumentsView.swift
+  - packages/swift-sdk/SwiftExampleApp/SwiftExampleApp/Views/TransitionDetailView.swift
+  - .github/workflows/swift-sdk-freeze-release.yml
+  - .github/workflows/swift-sdk-schema-freeze-guard.yml
+  - .github/workflows/tests.yml
+
+# JS sources, and the crates and contracts published as JS packages. When one
+# changes, js-packages.py tests every package its own filters select.
+js:
+  - packages/js-*/**
+  - packages/wasm-*/**
+  - packages/scripts/**
+  - packages/dapi/**
+  - packages/dapi-grpc/**
+  - packages/dash-spv/**
+  - packages/dashmate/**
+  - packages/platform-test-suite/**
+  - packages/wallet-lib/**
+  - packages/*-contract/**
+
+# A change to how every package is installed, built or tested tests them all.
+js-everything:
+  - yarn.lock
+  - .pnp.cjs
+  - .yarnrc.yml
+  - .github/workflows/tests-build-js.yml
+  - .github/workflows/tests-js-package.yml
+  - .github/scripts/js-packages.py
+  - .github/actions/nodejs/**
+
+js-dependencies:
+  - package.json
+  - packages/*/package.json
+  - yarn.lock
+  - .yarnrc.yml
+  - .yarn/**
+  - yarn.config.cjs
+
+# What the end-to-end test suite drives the network with.
+legacy-js-sdk:
+  - packages/js-dapi-client/**
+  - packages/js-dash-sdk/**
+  - packages/js-grpc-common/**
+  - packages/dash-spv/**
+  - packages/wallet-lib/**
+  - packages/wasm-dpp/**
+
+test-suite:
+  - packages/platform-test-suite/**
+  - .github/workflows/tests-test-suite.yml
+
+# What the local network is made of. The rest of dashmate has its unit and
+# integration tests: in the 60 days to 2026-12-22 the network test failed 109
+# times, each time on a timeout or an image pull.
+dashmate-network:
+  - packages/dashmate/docker-compose*.yml
+  - packages/dashmate/docker/**
+  - packages/dashmate/templates/**
+  - packages/dashmate/configs/**
+  - packages/dashmate/test/e2e/**
+
+# How the images are built and the local network is started.
+e2e:
+  - Dockerfile
+  - packages/dapi/.env.example
+  - packages/rs-drive-abci/.env.local
+  - scripts/setup_local_network.sh
+  - scripts/configure_test_suite.sh
+  - scripts/configure_dotenv.sh
+  - scripts/dashmate/volumes/**
+  - .github/actions/docker/**
+  - .github/actions/ghcr_login/**
+  - .github/actions/local-network/**
+  - .github/workflows/tests.yml
+  - .github/workflows/tests-build-image.yml
+  - .github/workflows/tests-dashmate.yml
+  - .github/workflows/tests-packges-functional.yml
+
+# What .github/scripts/tests/release covers.
+release-scripts:
+  - .github/scripts/tests/release/**
+  - .github/workflows/release*.yml
+  - .github/workflows/pr.yml
+  - .github/workflows/tests.yml
+  - .github/actions/macos-sign-notarize/**
+  - packages/dashmate/deb/**
+  - packages/dashmate/scripts/**
+  - packages/dashmate/package.json
+  - scripts/pack_dashmate.sh
+  - scripts/release/**

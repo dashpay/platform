@@ -112,8 +112,8 @@ Parity status lives in `docs/sdk/sdk-parity-manifest.json`. After a
 capability changes, edit the manifest and run
 `python3 scripts/check_sdk_parity_manifest.py`; CI runs the same check and
 rejects an invalid manifest. The rendered summary is not committed, so parallel
-PRs touch only the manifest: read it in the job summary of the "Build and test
-Kotlin SDK" CI run, or render it locally with `--print-summary` (stdout) or
+PRs touch only the manifest: read it in the job summary of the "Determine
+changed packages" job of the Tests CI run, or render it locally with `--print-summary` (stdout) or
 `--write-summary` (writes the git-ignored
 `packages/kotlin-sdk/PARITY_SUMMARY.md`). Never hand-edit counts in
 `PARITY.md`. The rules the manifest encodes:

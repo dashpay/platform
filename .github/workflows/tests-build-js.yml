@@ -1,5 +1,10 @@
 on:
   workflow_call:
+    inputs:
+      filter:
+        description: ultra filter of the packages to build, such as +packages/@(dashmate); every package if empty
+        type: string
+        default: ''
 
 jobs:
   build-js:
@@ -63,7 +68,14 @@ jobs:
         if: ${{ steps.check-artifact.outputs.exists != 'true' }}
 
       - name: Build JS packages
-        run: yarn build
+        env:
+          FILTER: ${{ inputs.filter }}
+        run: |
+          if [ -n "$FILTER" ]; then
+            yarn run ultra --recursive --filter "$FILTER" --build
+          else
+            yarn build
+          fi
         if: ${{ steps.check-artifact.outputs.exists != 'true' }}
 
       - name: Ignore only already cached artifacts
