@@ -144,19 +144,25 @@ impl CoreRpc {
     pub fn masternode(&self) -> Result<[u8; 32], String> {
         let mut is_told = false;
         loop {
-            let status: MasternodeStatus =
-                self.call("masternode", &json!(["status"]), LOOK_UP_TIME)?;
-            match status.state.as_str() {
-                "READY" => return hash(&status.pro_tx_hash),
-                "WAITING_FOR_PROTX" => {
-                    if !is_told {
-                        warn!("waiting until the masternode is registered");
-                        is_told = true;
-                    }
-                    sleep(Duration::from_secs(1));
-                }
-                state => return Err(format!("the masternode's state is {state}")),
+            if let Some(pro_tx_hash) = self.registered_masternode()? {
+                return Ok(pro_tx_hash);
             }
+            if !is_told {
+                warn!("waiting until the masternode is registered");
+                is_told = true;
+            }
+            sleep(Duration::from_secs(1));
+        }
+    }
+
+    /// The proTxHash of the masternode that Dash Core runs, or nothing when it is not registered
+    /// yet.
+    pub fn registered_masternode(&self) -> Result<Option<[u8; 32]>, String> {
+        let status: MasternodeStatus = self.call("masternode", &json!(["status"]), LOOK_UP_TIME)?;
+        match status.state.as_str() {
+            "READY" => hash(&status.pro_tx_hash).map(Some),
+            "WAITING_FOR_PROTX" => Ok(None),
+            state => Err(format!("the masternode's state is {state}")),
         }
     }
 

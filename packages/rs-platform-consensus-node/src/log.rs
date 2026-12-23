@@ -28,6 +28,11 @@ pub trait LogStore: Send {
     fn sync(&mut self) -> io::Result<()>;
     /// Deletes the files of the heights below one.
     fn remove_below(&mut self, height: i64) -> io::Result<()>;
+    /// What another program that ran this node before was told at a height, in the form of
+    /// [`write_log`].
+    fn handover(&mut self, _height: i64) -> io::Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
 }
 
 /// One thing in the log.
@@ -53,6 +58,16 @@ pub(crate) struct Answer {
     /// The answer, in the form the kind of request gives it.
     #[prost(bytes = "vec", repeated, tag = "3")]
     pub(crate) parts: Vec<Vec<u8>>,
+}
+
+/// The kind of a request for a signature.
+pub(crate) const SIGN: u32 = 2;
+
+impl Answer {
+    /// Whether the signer was asked and gave nothing. When the guard refused, there is no part.
+    fn is_unsigned(&self) -> bool {
+        self.kind == SIGN && self.parts.first().is_some_and(Vec::is_empty)
+    }
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -318,6 +333,35 @@ pub(crate) fn read_entries(bytes: &[u8]) -> Vec<(Entry, usize)> {
         at = end;
     }
     entries
+}
+
+/// Something in the log that matters to another program that goes on from here.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Logged {
+    /// An input.
+    Input(Box<Input>),
+    /// The signer was asked for a signature, and gave none.
+    NotSigned,
+}
+
+/// Reads what is in the log of a height, as far as it is whole.
+pub fn read_log(bytes: &[u8]) -> Vec<Logged> {
+    read_entries(bytes)
+        .into_iter()
+        .filter_map(|(entry, _)| match entry {
+            Entry::Input(input) => Some(Logged::Input(Box::new(input))),
+            Entry::Answer(answer) if answer.is_unsigned() => Some(Logged::NotSigned),
+            Entry::Beginning(_) | Entry::Answer(_) => None,
+        })
+        .collect()
+}
+
+/// Writes inputs as the log holds them.
+pub fn write_log(inputs: &[Input]) -> Vec<u8> {
+    let frames = inputs
+        .iter()
+        .map(|input| Entry::Input(input.clone()).frame());
+    frames.flatten().collect()
 }
 
 /// Describes the entries of a file, one a line, for people who look into a fault.

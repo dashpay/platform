@@ -115,7 +115,7 @@ pub(crate) fn run_engine(
                 outputs = Vec::new();
                 continue;
             }
-            Err(Closed) => return Ok(()),
+            Err(Closed) => return node.close(),
             Ok(None) => {
                 others = 0;
                 let now = Instant::now();

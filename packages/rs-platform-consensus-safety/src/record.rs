@@ -47,7 +47,8 @@ pub struct Lock {
 }
 
 impl Lock {
-    pub(crate) fn new(round: i32, block_id: &BlockId) -> Self {
+    /// A lock on a block since a round.
+    pub fn new(round: i32, block_id: &BlockId) -> Self {
         Self {
             round,
             hash: block_id.hash.clone(),

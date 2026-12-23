@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use platform_consensus::machine::{Beginning, Config, Env, Halt, Input, Machine, Output, Step};
 use platform_consensus::proto::types::DuplicateVoteEvidence;
-use platform_consensus::{Commit, Message, Proposal, SignatureScheme, Time};
+use platform_consensus::{Commit, Message, Proposal, SignatureScheme, Time, VoteType};
 use platform_consensus_safety::{Quorum, RecordStep};
 
 use crate::app::{Application, Genesis};
@@ -156,6 +156,10 @@ impl Node {
         if self.machine.must_start() {
             outputs.extend(self.step(Input::Start)?);
         }
+        // What is known already changes nothing. The guard has a record of what was signed then.
+        for input in self.host.handover()? {
+            outputs.extend(self.step(input)?);
+        }
         if let Some(input) = self.missing_signatures() {
             outputs.extend(self.step(input)?);
         }
@@ -189,10 +193,32 @@ impl Node {
             RecordStep::Precommit => Step::Precommit,
         };
         let is_behind = (state.round, state.step) < (position.round, step);
-        (is_behind || !knows_lock).then_some(Input::Signed {
+        // Nobody may ever see that vote, and with too few of them no timer runs.
+        let is_lost = (state.round, state.step) == (position.round, step)
+            && matches!(step, Step::Prevote | Step::Precommit)
+            && !self.has_own_vote(position.round, step);
+        (is_behind || is_lost || !knows_lock).then_some(Input::Signed {
             round: position.round,
             lock,
         })
+    }
+
+    /// Whether this validator's vote of a round is known, or about to be handled.
+    fn has_own_vote(&self, round: i32, step: Step) -> bool {
+        let vote_type = match step {
+            Step::Prevote => VoteType::Prevote,
+            _ => VoteType::Precommit,
+        };
+        let is_queued = self.own.iter().any(|message| {
+            matches!(message, Message::Vote(vote) if vote.round == round && vote.vote_type == vote_type)
+        });
+        let own = self.host.validator.as_ref().map(|own| own.pro_tx_hash);
+        let index = own.and_then(|own| self.host.chain.validators.index_of(&own));
+        let votes = self.machine.votes().get(round, vote_type);
+        is_queued
+            || index
+                .zip(votes)
+                .is_some_and(|(index, votes)| votes.get(index).is_some())
     }
 
     /// Handles an input and the messages of this validator's own that follow from it. Gives what
@@ -211,6 +237,20 @@ impl Node {
     /// Handles this validator's own messages.
     pub fn go_on(&mut self) -> Result<Vec<Output>, NodeError> {
         Ok(self.handle_own()?)
+    }
+
+    /// Logs this validator's own messages that it did not handle yet, for the last time: the log
+    /// then has everything it signed. The next start handles them.
+    pub(crate) fn close(&mut self) -> Result<(), NodeError> {
+        let received = (self.host.clock)().canonical();
+        for message in std::mem::take(&mut self.own) {
+            self.host.log(&Input::Message {
+                message,
+                from: None,
+                received,
+            })?;
+        }
+        Ok(())
     }
 
     /// Handles own messages until there are none or a height is decided. A network's only

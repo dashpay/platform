@@ -7,6 +7,7 @@ use platform_consensus::{
     Time, Vote, VoteType, SECOND,
 };
 use sha2::{Digest, Sha256};
+use tracing::debug;
 
 use crate::record::{Lock, Position, Record, RecordStep, RecordStore};
 
@@ -278,7 +279,9 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
             Permission::Recorded(record) => {
                 position > record.position
                     || (position == record.position
-                        && vote_digest(quorum, vote).is_ok_and(|digest| digest != record.digest))
+                        && quorum
+                            .vote_digest(vote)
+                            .is_ok_and(|digest| digest != record.digest))
             }
             Permission::Waiting { from, .. } => from.is_some_and(|from| vote.height >= from),
         };
@@ -325,11 +328,13 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
             Ok(plan) => plan,
             Err(refusal) => return Ok(Err(refusal)),
         };
+        let (position, digest) = (record.position, record.digest);
         // The record goes first. A signature that then fails can be asked for again, as the same
         // request gives the same signature.
         if self.record() != Some(&record) {
             self.keep(record)?;
         }
+        debug!(?position, digest = hex::encode(digest), "signing");
         Ok(self.ask(bls, quorum, &requests, timeout))
     }
 
@@ -478,6 +483,16 @@ impl Quorum {
         }
     }
 
+    /// What a [`Record`] has as the digest of a proposal.
+    pub fn proposal_digest(&self, proposal: &Proposal) -> [u8; 32] {
+        digest(&[self.request(proposal.sign_item(&self.chain_id))])
+    }
+
+    /// What a [`Record`] has as the digest of a vote.
+    pub fn vote_digest(&self, vote: &Vote) -> Result<[u8; 32], ConsensusError> {
+        Ok(digest(&vote_requests(self, vote)?))
+    }
+
     /// Signs a heartbeat. It needs no record: heartbeats say nothing that can conflict, and
     /// nobody can take one for a vote.
     pub fn sign_heartbeat(
@@ -537,10 +552,6 @@ fn vote_requests(quorum: &Quorum, vote: &Vote) -> Result<Vec<SigningRequest>, Co
     let items = vote.extension_sign_items(&quorum.chain_id)?;
     requests.extend(items.into_iter().map(|item| quorum.request(item)));
     Ok(requests)
-}
-
-fn vote_digest(quorum: &Quorum, vote: &Vote) -> Result<[u8; 32], ConsensusError> {
-    Ok(digest(&vote_requests(quorum, vote)?))
 }
 
 /// What tells apart everything signed at one position.

@@ -21,6 +21,7 @@ mod mempool;
 mod neighbours;
 mod news;
 mod node;
+mod past;
 mod pool;
 mod recovery;
 #[cfg(feature = "rocksdb")]
@@ -39,7 +40,7 @@ pub use archive::{
     SNAPSHOT_CHANNEL,
 };
 pub use database::{Batch, Database, MemoryDatabase, Write};
-pub use evidence::{EvidencePool, Verdict};
+pub use evidence::{CommittedEvidence, EvidencePool, Verdict};
 pub use files::FileLogs;
 pub use follower::{ApplyError, Follower, TrustAnchor};
 pub use gossip::{
@@ -47,10 +48,11 @@ pub use gossip::{
     VOTE_CHANNEL, VOTE_SET_CHANNEL,
 };
 pub use host::Validator;
-pub use log::{describe_log, LogStore, MemoryLogs};
+pub use log::{describe_log, read_log, write_log, LogStore, Logged, MemoryLogs};
 pub use mempool::{Admission, Checker, Dropped, Mempool, MempoolSettings, WitnessError};
 pub use news::News;
 pub use node::{Node, NodeError, Parts};
+pub use past::{Digests, Past, PastBlock};
 pub use pool::{MemoryPool, Transactions};
 #[cfg(feature = "rocksdb")]
 pub use rocks::RocksDatabase;

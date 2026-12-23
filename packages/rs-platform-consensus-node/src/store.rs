@@ -128,7 +128,7 @@ fn damaged(what: &str, reason: impl ToString) -> io::Error {
     )
 }
 
-fn key(kind: u8, height: i64) -> Vec<u8> {
+pub(crate) fn key(kind: u8, height: i64) -> Vec<u8> {
     let mut key = vec![kind];
     key.extend((height as u64).to_be_bytes());
     key
@@ -150,29 +150,29 @@ const STATE: &[u8] = b"S";
 /// The key of the last block meta.
 const LAST: &[u8] = b"L";
 /// The first height a node that started in the middle of the chain has a block of.
-const FIRST: &[u8] = b"F";
+pub(crate) const FIRST: &[u8] = b"F";
 const MISSING_HEADERS: &[u8] = b"O";
-const META: u8 = b'm';
+pub(crate) const META: u8 = b'm';
 const PART: u8 = b'p';
 /// The commit the next block holds, and the one this node saw itself.
 const COMMIT: u8 = b'c';
 const SEEN_COMMIT: u8 = b's';
 /// The digests of the validator set and the parameters that hold for a height.
-const VALIDATORS: u8 = b'v';
-const PARAMS: u8 = b'k';
+pub(crate) const VALIDATORS: u8 = b'v';
+pub(crate) const PARAMS: u8 = b'k';
 /// The digest of the parameters, only at the heights where others took over.
-const PARAMS_CHANGE: u8 = b'K';
+pub(crate) const PARAMS_CHANGE: u8 = b'K';
 /// The most changes of the parameters to look at. Each takes an upgrade of the network.
 const MAX_CHANGES: usize = 10_000;
 /// A validator set or parameters, by their digest.
-const SHARED: u8 = b'd';
+pub(crate) const SHARED: u8 = b'd';
 /// The last height that a validator set decided before another one took over, by its digest.
 const LAST_USE: u8 = b'u';
 const WITNESS_PART: u8 = b'w';
 /// The first height from which on all witnesses are here, or were all checked.
-const WITNESSES_HELD: &[u8] = b"H";
+pub(crate) const WITNESSES_HELD: &[u8] = b"H";
 const WITNESSES_VALIDATED: &[u8] = b"V";
-const RESPONSE: u8 = b'r';
+pub(crate) const RESPONSE: u8 = b'r';
 const HASH: u8 = b'h';
 /// How many heights are deleted at a time.
 const PRUNE_BATCH: usize = 500;
@@ -239,8 +239,9 @@ impl Store {
         commit: &Commit,
         witnesses: Option<&PartSet>,
     ) -> io::Result<()> {
+        let omits = witnesses.is_none();
         self.database
-            .write(block_batch(block, parts, commit, witnesses)?, false)
+            .write(block_batch(block, parts, commit, witnesses, omits)?, false)
     }
 
     /// Stores a decided block with what the application answered to it. It is on disk when this
@@ -253,7 +254,7 @@ impl Store {
         witnesses: Option<&PartSet>,
         response: &ResponseProcessProposal,
     ) -> io::Result<()> {
-        let mut batch = block_batch(block, parts, commit, witnesses)?;
+        let mut batch = block_batch(block, parts, commit, witnesses, witnesses.is_none())?;
         batch.push(response_entry(block.height(), response));
         self.database.write(batch, true)
     }
@@ -284,8 +285,11 @@ impl Store {
 
     /// Adds something that many heights share to a batch, unless it is there already. Gives its
     /// digest.
-    fn share(&self, message: &impl Message, batch: &mut Batch) -> io::Result<Vec<u8>> {
-        let bytes = message.encode_to_vec();
+    pub(crate) fn share(&self, message: &impl Message, batch: &mut Batch) -> io::Result<Vec<u8>> {
+        self.share_encoded(message.encode_to_vec(), batch)
+    }
+
+    pub(crate) fn share_encoded(&self, bytes: Vec<u8>, batch: &mut Batch) -> io::Result<Vec<u8>> {
         let digest = Sha256::digest(&bytes).to_vec();
         let key = shared_key(SHARED, &digest);
         if self.database.get(&key)?.is_none() {
@@ -493,7 +497,7 @@ impl Store {
     }
 
     /// The validators that decide a height, as they are stored.
-    pub(crate) fn stored_validators(&self, height: i64) -> io::Result<Option<pb::ValidatorSet>> {
+    pub fn stored_validators(&self, height: i64) -> io::Result<Option<pb::ValidatorSet>> {
         self.shared_at(VALIDATORS, height, "validator set")
     }
 
@@ -755,14 +759,16 @@ impl Store {
     }
 }
 
-fn block_batch(
+/// What to write for a block. `omits` says that this node ran it without witnesses, if it has some.
+pub(crate) fn block_batch(
     block: &Block,
     parts: &PartSet,
     commit: &Commit,
     witnesses: Option<&PartSet>,
+    omits: bool,
 ) -> io::Result<Batch> {
     let height = block.height();
-    let is_without = block.witnesses.is_some() && witnesses.is_none();
+    let is_without = block.witnesses.is_some() && omits;
     let meta = BlockMeta {
         block_id: Some(block.id.to_proto()),
         header: Some(block.header.clone()),
@@ -814,11 +820,11 @@ fn response_entry(height: i64, response: &ResponseProcessProposal) -> Write {
     Write::Put(key(RESPONSE, height), kept.encode_to_vec())
 }
 
-fn shared_key(kind: u8, digest: &[u8]) -> Vec<u8> {
+pub(crate) fn shared_key(kind: u8, digest: &[u8]) -> Vec<u8> {
     [&[kind], digest].concat()
 }
 
-fn last_use_entry(digest: &[u8], height: i64) -> Write {
+pub(crate) fn last_use_entry(digest: &[u8], height: i64) -> Write {
     Write::Put(shared_key(LAST_USE, digest), key(META, height))
 }
 

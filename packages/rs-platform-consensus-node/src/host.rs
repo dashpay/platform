@@ -20,14 +20,14 @@ use platform_consensus::proto::types::{DuplicateVoteEvidence, Evidence, Evidence
 use platform_consensus::{
     Block, ChainState, Commit, Message as ConsensusMessage, PartSet, SignatureScheme, Time,
 };
-use platform_consensus_safety::{Guard, Quorum, QuorumSigner, RecordStore};
+use platform_consensus_safety::{Guard, Quorum, QuorumSigner, RecordStore, Refusal};
 use prost::Message;
 use sha2::{Digest, Sha256};
 use tracing::warn;
 
 use crate::app::Application;
 use crate::evidence::EvidencePool;
-use crate::log::{is_logged, read_entries, Answer, Entry, LogStore};
+use crate::log::{is_logged, read_entries, read_log, Answer, Entry, LogStore, Logged, SIGN};
 use crate::pool::Transactions;
 use crate::store::Store;
 
@@ -44,7 +44,7 @@ pub struct Validator {
 #[repr(u32)]
 enum Kind {
     Now = 1,
-    Sign = 2,
+    Sign = SIGN,
     PendingEvidence = 3,
     CheckEvidence = 4,
     Transactions = 5,
@@ -136,6 +136,20 @@ impl Host {
             proposals: Vec::new(),
         });
         Ok(Some(beginning))
+    }
+
+    /// What this node was told at the current height when another program ran it.
+    pub(crate) fn handover(&mut self) -> Result<Vec<Input>, Halt> {
+        let height = self.chain.next_height();
+        let content = self.logs.handover(height).map_err(failed("the log"))?;
+        let entries = read_log(&content.unwrap_or_default());
+        Ok(entries
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Logged::Input(input) => Some(*input),
+                Logged::NotSigned => None,
+            })
+            .collect())
     }
 
     /// Starts the log of the current height over.
@@ -289,24 +303,32 @@ impl Host {
         })
     }
 
-    fn sign_live(
-        &mut self,
-        request: SignRequest<'_>,
-        timeout: i64,
-    ) -> Result<Option<Signatures>, Halt> {
+    fn sign_live(&mut self, request: SignRequest<'_>, timeout: i64) -> Result<Vec<Vec<u8>>, Halt> {
         // The extensions of a precommit are not on disk yet.
         self.sync()?;
         let quorum = self.quorum();
         let Some((validator, quorum)) = self.validator.as_mut().zip(quorum) else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         let signed = validator
             .guard
             .sign(self.bls.as_ref(), &quorum, request, timeout)
             .map_err(|error| Halt(error.to_string()))?;
-        Ok(signed
-            .inspect_err(|error| warn!(%error, "this node does not sign"))
-            .ok())
+        Ok(match signed {
+            Ok(signatures) => {
+                let mut parts = vec![signatures.signature];
+                parts.extend(signatures.extensions);
+                parts
+            }
+            Err(error) => {
+                warn!(%error, "this node does not sign");
+                // The signer may have signed all the same, which the log has to tell.
+                match error {
+                    Refusal::Signer(_) => vec![Vec::new()],
+                    _ => Vec::new(),
+                }
+            }
+        })
     }
 }
 
@@ -399,14 +421,9 @@ impl Env for Host {
     fn sign(&mut self, request: SignRequest<'_>, timeout: i64) -> Result<Option<Signatures>, Halt> {
         let encoded = encode_request(&request);
         let mut parts = self.answer(Kind::Sign, &encoded, |host| {
-            let signatures = host.sign_live(request, timeout)?;
-            Ok(signatures.map_or_else(Vec::new, |signatures| {
-                let mut parts = vec![signatures.signature];
-                parts.extend(signatures.extensions);
-                parts
-            }))
+            host.sign_live(request, timeout)
         })?;
-        if parts.is_empty() {
+        if parts.first().is_none_or(Vec::is_empty) {
             return Ok(None);
         }
         Ok(Some(Signatures {

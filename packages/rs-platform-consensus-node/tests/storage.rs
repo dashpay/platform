@@ -144,3 +144,16 @@ fn should_keep_the_same_entries_on_disk_as_in_memory() {
     assert_eq!(disk.get(b"b").expect("it reads"), Some(b"b".to_vec()));
     assert_eq!(disk.get(b"c").expect("it reads"), None);
 }
+
+#[test]
+fn should_keep_what_was_handed_over_until_its_height_is_over() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let mut logs = FileLogs::open(directory.path()).expect("the log opens");
+    fs::write(FileLogs::handover_path(directory.path(), 7), "told").expect("it writes");
+    assert_eq!(logs.handover(6).expect("it reads"), None);
+    logs.create(7).expect("a file is made");
+    logs.remove_below(7).expect("old files go");
+    assert_eq!(logs.handover(7).expect("it reads"), Some(b"told".to_vec()));
+    logs.remove_below(8).expect("old files go");
+    assert_eq!(logs.handover(7).expect("it reads"), None);
+}

@@ -26,15 +26,28 @@ impl FileLogs {
     fn path(&self, height: i64) -> PathBuf {
         self.directory.join(format!("{height:020}.log"))
     }
+
+    /// Where the log of a directory looks for [`LogStore::handover`].
+    pub fn handover_path(directory: &Path, height: i64) -> PathBuf {
+        directory.join(format!("{height:020}.handover"))
+    }
+}
+
+fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 impl LogStore for FileLogs {
     fn read(&mut self, height: i64) -> io::Result<Option<Vec<u8>>> {
-        match fs::read(self.path(height)) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        }
+        read(&self.path(height))
+    }
+
+    fn handover(&mut self, height: i64) -> io::Result<Option<Vec<u8>>> {
+        read(&Self::handover_path(&self.directory, height))
     }
 
     fn create(&mut self, height: i64) -> io::Result<()> {
@@ -74,8 +87,9 @@ impl LogStore for FileLogs {
             let number = path
                 .file_name()
                 .and_then(|name| name.to_str())
-                .and_then(|name| name.strip_suffix(".log"))
-                .and_then(|name| name.parse::<i64>().ok());
+                .and_then(|name| name.split_once('.'))
+                .filter(|(_, extension)| ["log", "handover"].contains(extension))
+                .and_then(|(name, _)| name.parse::<i64>().ok());
             if number.is_some_and(|number| number < height) {
                 fs::remove_file(path)?;
             }

@@ -60,10 +60,52 @@ pub(crate) fn height_of(evidence: &DuplicateVoteEvidence) -> i64 {
 }
 
 fn key(prefix: &[u8], evidence: &DuplicateVoteEvidence) -> Vec<u8> {
-    let mut key = prefix.to_vec();
-    key.extend((height_of(evidence) as u64).to_be_bytes());
-    key.extend(Sha256::digest(evidence.encode_to_vec()));
-    key
+    let hash = Sha256::digest(evidence.encode_to_vec());
+    key_of(prefix, height_of(evidence), &hash)
+}
+
+fn key_of(prefix: &[u8], height: i64, hash: &[u8]) -> Vec<u8> {
+    [prefix, &(height as u64).to_be_bytes(), hash].concat()
+}
+
+pub(crate) fn committed_key(height: i64, hash: &[u8]) -> Vec<u8> {
+    key_of(COMMITTED, height, hash)
+}
+
+pub(crate) fn all_keys() -> Write {
+    Write::DeleteRange(COMMITTED.to_vec(), end(PENDING))
+}
+
+pub(crate) fn pending_entry(evidence: &DuplicateVoteEvidence) -> Write {
+    Write::Put(key(PENDING, evidence), evidence.encode_to_vec())
+}
+
+/// Evidence that is in a block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommittedEvidence {
+    /// The height it is about.
+    pub height: i64,
+    /// Its hash.
+    pub hash: Vec<u8>,
+    /// A note of whoever stored it, or nothing.
+    pub note: Vec<u8>,
+}
+
+/// The evidence in blocks.
+pub(crate) fn committed_evidence(store: &Store) -> io::Result<Vec<CommittedEvidence>> {
+    let found = store
+        .database()
+        .scan(COMMITTED, &end(COMMITTED), usize::MAX)?;
+    let read = |(key, note): (Vec<u8>, Vec<u8>)| {
+        let (height, hash) = key.get(COMMITTED.len()..)?.split_at_checked(8)?;
+        let height = u64::from_be_bytes(height.try_into().ok()?) as i64;
+        Some(CommittedEvidence {
+            height,
+            hash: hash.to_vec(),
+            note,
+        })
+    };
+    Ok(found.into_iter().filter_map(read).collect())
 }
 
 /// The end of the keys with a prefix.
@@ -293,7 +335,7 @@ impl EvidencePool {
         if !self.is_enabled() || is_held(&self.store, evidence)? {
             return Ok(());
         }
-        let entry = Write::Put(key(PENDING, evidence), evidence.encode_to_vec());
+        let entry = pending_entry(evidence);
         self.store.database().write(vec![entry], false)?;
         self.validated.push(evidence.clone());
         Ok(())
