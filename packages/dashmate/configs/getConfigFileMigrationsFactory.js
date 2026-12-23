@@ -2027,11 +2027,12 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
       // Re-render bootstrap peers even for configurations with current stock seeds.
       '5.1.1': (configFile) => configFile,
       '5.1.3-rc.1': (configFile) => {
+        const stockTenderdash20Images = ['dashpay/tenderdash:2.0', 'dashpay/tenderdash:2.0.0-dev.2'];
         Object.entries(configFile.configs)
           .forEach(([, options]) => {
             const tenderdash = options.platform?.drive?.tenderdash;
 
-            if (tenderdash?.docker) {
+            if (tenderdash?.docker && stockTenderdash20Images.includes(tenderdash.docker.image)) {
               tenderdash.docker.image = 'dashpay/tenderdash:2.1';
             }
           });

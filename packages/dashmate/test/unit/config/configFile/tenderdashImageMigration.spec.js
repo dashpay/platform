@@ -59,6 +59,35 @@ describe('Tenderdash image migration', () => {
     });
   }
 
+  it('should preserve custom and digest-pinned Tenderdash images on 5.1.3 migration', () => {
+    const customImage = 'registry.example.org/custom/tenderdash:patched';
+    const localImage = 'dashpay/tenderdash:2.0-local';
+    const digestImage = 'dashpay/tenderdash:2.0@sha256:702848f38ac47bf02dced560c747cbabf617f2e9cf7760f758996105fb961b05';
+    const configFileData = {
+      configFormatVersion: '5.1.2',
+      configs: {
+        stock: { platform: { drive: { tenderdash: { docker: { image: 'dashpay/tenderdash:2.0' } } } } },
+        stockDev: { platform: { drive: { tenderdash: { docker: { image: 'dashpay/tenderdash:2.0.0-dev.2' } } } } },
+        custom: { platform: { drive: { tenderdash: { docker: { image: customImage } } } } },
+        local: { platform: { drive: { tenderdash: { docker: { image: localImage } } } } },
+        digest: { platform: { drive: { tenderdash: { docker: { image: digestImage } } } } },
+      },
+    };
+
+    const migrated = migrateConfigFile(configFileData, '5.1.2', version);
+
+    expect(migrated.configs.stock.platform.drive.tenderdash.docker.image)
+      .to.equal('dashpay/tenderdash:2.1');
+    expect(migrated.configs.stockDev.platform.drive.tenderdash.docker.image)
+      .to.equal('dashpay/tenderdash:2.1');
+    expect(migrated.configs.custom.platform.drive.tenderdash.docker.image)
+      .to.equal(customImage);
+    expect(migrated.configs.local.platform.drive.tenderdash.docker.image)
+      .to.equal(localImage);
+    expect(migrated.configs.digest.platform.drive.tenderdash.docker.image)
+      .to.equal(digestImage);
+  });
+
   describe('P2P settings Tenderdash 2.0 refuses to start with', () => {
     function migrateP2p(configs) {
       return migrateConfigFile({ configFormatVersion: '5.1.0-dev.1', configs }, '5.1.0-dev.1', version).configs;
