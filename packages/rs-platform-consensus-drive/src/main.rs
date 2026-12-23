@@ -11,14 +11,16 @@ use drive_abci::config::PlatformConfig;
 use mimalloc::MiMalloc;
 use platform_consensus::proto::abci::ResponseProcessProposal;
 use platform_consensus::{decode, Bls, Time};
-use platform_consensus_cli::{read_genesis, run, told_to_stop, AppParts, Home, MoveCommand};
+use platform_consensus_cli::{
+    read_genesis, run, take_over, told_to_stop, AppParts, Home, MoveCommand,
+};
 use platform_consensus_drive::{read_config, rotate_logs, start_logs, stop_on_panic, Drive};
 use platform_consensus_node::{Follower, Genesis, NoSnapshots, RocksDatabase, Store};
 use platform_consensus_sim::corpus;
 use tokio::runtime::{Builder, Handle};
 use tokio::task::spawn_blocking;
 use tokio_util::sync::CancellationToken;
-use tracing::error;
+use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
 /// Drive copies its state for each block in many small pieces, which this is much faster at.
@@ -68,6 +70,9 @@ struct NodeArguments {
     /// has no blocks goes on from the state that Drive has.
     #[arg(long)]
     home: PathBuf,
+    /// Takes over first what Tenderdash stored here since the engine last ran, if there is any.
+    #[arg(long)]
+    import: bool,
     /// Says that this masternode never voted on this chain.
     #[arg(long)]
     new_chain: bool,
@@ -173,6 +178,14 @@ async fn run_node(node: &NodeArguments, config: PlatformConfig) -> Result<(), Bo
     let Some(drive) = opened.await?? else {
         return Ok(());
     };
+    if node.import {
+        // Dash Core is there by now, and says which masternode this is.
+        let (home, chain) = (home.clone(), genesis.chain.clone());
+        let taking = spawn_blocking(move || {
+            take_over(&home, &chain, false).map_err(|error| error.to_string())
+        });
+        info!("{}", taking.await??);
+    }
     drive.answer_queries(&Handle::current(), cancel.clone());
     let parts = AppParts {
         app: Box::new(drive.application()),

@@ -4,12 +4,11 @@ import { Listr } from 'listr2';
 import isEmbeddedConsensus, { getEmbeddedConsensusImage } from '../../../config/isEmbeddedConsensus.js';
 
 const HOST_MARKER_FILENAME = '.embedded-consensus-used';
-const VOLUME_MARKER_PATH = '/tenderdash/data/.dashmate-consensus-engine';
 
 /**
- * Host marker recorded once a config starts with the embedded consensus engine,
- * so switching back to Tenderdash runs `export` once while ordinary Tenderdash
- * nodes pay zero container startup overhead.
+ * File on the host that says that a config may have consensus data of the embedded engine, and the
+ * image to export it with. It is there from before the engine first starts until an export has
+ * given everything back to Tenderdash.
  *
  * @param {HomeDir} homeDir
  * @param {Config} config
@@ -25,60 +24,36 @@ export function getHostEmbeddedMarkerPath(homeDir, config) {
   );
 }
 
+const SHARE_DATA = [
+  // Tenderdash and the engine run as different users of one group.
+  'mkdir -p /tenderdash/data',
+  'chgrp -R 1000 /tenderdash/data',
+  'chmod -R g+rwX /tenderdash/data',
+  'chgrp 1000 /tenderdash',
+  'chmod g+rwx /tenderdash',
+];
+
 /**
- * Shell script run inside the embedded-engine image to import Tenderdash data
- * once when switching to the embedded consensus engine.
+ * Shell script that lets the embedded engine use Tenderdash's data. The engine takes it over when
+ * it starts, as it needs Core for that.
  *
  * @return {string}
  */
-export function buildImportScript() {
-  return [
-    `marker=${VOLUME_MARKER_PATH}`,
-    'if [ -f "$marker" ] && [ "$(cat "$marker")" = "embedded" ]; then',
-    '  exit 0',
-    'fi',
-    'chgrp 1000 /tenderdash',
-    'chmod g+rwx /tenderdash',
-    'if [ -e /tenderdash/data/blockstore.db ] || [ -e /tenderdash/data/state.db ]; then',
-    '  chgrp -R 1000 /tenderdash/data',
-    '  chmod -R g+rwX /tenderdash/data',
-    '  su -s /bin/sh dash -c \'/usr/bin/platform-consensus-drive import --home /tenderdash\'',
-    'else',
-    '  mkdir -p /tenderdash/data',
-    '  chgrp 1000 /tenderdash/data',
-    '  chmod 0775 /tenderdash/data',
-    'fi',
-    'printf \'embedded\\n\' > "$marker"',
-    'chown 1000:1000 "$marker"',
-    'chmod 0664 "$marker"',
-  ].join('\n');
+export function buildShareScript() {
+  return SHARE_DATA.join('\n');
 }
 
 /**
- * Shell script run inside the embedded-engine image to export engine data back
- * to Tenderdash once when switching back from embedded to Tenderdash.
+ * Shell script that gives the embedded engine's data back to Tenderdash. It can run again after it
+ * was interrupted, and does nothing when Tenderdash has everything.
  *
  * @return {string}
  */
 export function buildExportScript() {
   return [
-    `marker=${VOLUME_MARKER_PATH}`,
-    'if [ -f "$marker" ] && [ "$(cat "$marker")" = "tenderdash" ]; then',
-    '  exit 0',
-    'fi',
-    'chgrp 1000 /tenderdash',
-    'chmod g+rwx /tenderdash',
-    'if [ -d /tenderdash/data/engine ]; then',
-    '  chgrp -R 1000 /tenderdash/data',
-    '  chmod -R g+rwX /tenderdash/data',
-    '  su -s /bin/sh dash -c \'/usr/bin/platform-consensus-drive export --home /tenderdash\'',
-    '  chgrp -R 1000 /tenderdash/data',
-    '  chmod -R g+rwX /tenderdash/data',
-    'fi',
-    'mkdir -p /tenderdash/data',
-    'printf \'tenderdash\\n\' > "$marker"',
-    'chgrp 1000 "$marker"',
-    'chmod 0664 "$marker"',
+    ...SHARE_DATA,
+    'su -s /bin/sh dash -c \'/usr/bin/platform-consensus-drive export --home /tenderdash\'',
+    ...SHARE_DATA,
   ].join('\n');
 }
 
@@ -90,7 +65,7 @@ export function buildExportScript() {
  */
 export default function syncConsensusEngineDataTaskFactory(docker, generateEnvs, homeDir) {
   /**
-   * Whether this config needs consensus store import/export checked before start.
+   * Whether the consensus data has to be shared or given back before start.
    *
    * @param {Config} config
    * @return {boolean}
@@ -111,10 +86,9 @@ export default function syncConsensusEngineDataTaskFactory(docker, generateEnvs,
    * @param {string} image
    * @param {string} script
    * @param {string[]} binds
-   * @param {string} actionLabel
    * @return {Promise<void>}
    */
-  async function runOneShotMigration(image, script, binds, actionLabel) {
+  async function runOneShotMigration(image, script, binds) {
     const container = await docker.createContainer({
       Image: image,
       User: '0:0',
@@ -135,7 +109,7 @@ export default function syncConsensusEngineDataTaskFactory(docker, generateEnvs,
         const output = Buffer.isBuffer(rawLogs) ? rawLogs.toString('utf8').trim() : String(rawLogs).trim();
         const details = output ? `\n${output}` : '';
 
-        throw new Error(`Consensus data ${actionLabel} failed with exit code ${statusCode}${details}`);
+        throw new Error(`Moving the consensus data failed with exit code ${statusCode}${details}`);
       }
     } finally {
       await container.remove({ force: true }).catch(() => {});
@@ -149,16 +123,24 @@ export default function syncConsensusEngineDataTaskFactory(docker, generateEnvs,
    */
   function syncConsensusEngineDataTask(config) {
     const embedded = isEmbeddedConsensus(config);
-    const direction = embedded ? 'import' : 'export';
 
     return new Listr([
       {
         title: embedded
-          ? 'Sync Tenderdash data for embedded consensus engine'
+          ? 'Share Tenderdash data with the embedded consensus engine'
           : 'Export embedded consensus data back to Tenderdash',
         enabled: () => isSyncNeeded(config),
         task: async () => {
           const hostMarkerPath = getHostEmbeddedMarkerPath(homeDir, config);
+          const image = embedded || !fs.existsSync(hostMarkerPath)
+            ? getEmbeddedConsensusImage(config)
+            : fs.readFileSync(hostMarkerPath, 'utf8').trim() || getEmbeddedConsensusImage(config);
+
+          if (embedded) {
+            fs.mkdirSync(path.dirname(hostMarkerPath), { recursive: true });
+            fs.writeFileSync(hostMarkerPath, `${image}\n`, 'utf8');
+          }
+
           const envs = generateEnvs(config);
           const volumeName = `${envs.COMPOSE_PROJECT_NAME}_drive_tenderdash`;
 
@@ -166,53 +148,25 @@ export default function syncConsensusEngineDataTaskFactory(docker, generateEnvs,
           try {
             await docker.getVolume(volumeName).inspect();
           } catch (e) {
-            if (e.statusCode === 404) {
-              volumeExists = false;
-            } else {
+            if (e.statusCode !== 404) {
               throw e;
             }
+
+            volumeExists = false;
           }
 
-          if (!volumeExists) {
-            if (embedded) {
-              const image = getEmbeddedConsensusImage(config);
-              fs.mkdirSync(path.dirname(hostMarkerPath), { recursive: true });
-              fs.writeFileSync(hostMarkerPath, `${image}\n`, 'utf8');
-            } else {
-              fs.rmSync(hostMarkerPath, { force: true });
-            }
-
-            return;
+          if (volumeExists) {
+            await runOneShotMigration(
+              image,
+              embedded ? buildShareScript() : buildExportScript(),
+              [
+                `${volumeName}:/tenderdash`,
+                `${homeDir.joinPath(config.getName(), 'platform', 'drive', 'tenderdash')}:/tenderdash/config:ro`,
+              ],
+            );
           }
 
-          const tenderdashConfigDir = homeDir.joinPath(
-            config.getName(),
-            'platform',
-            'drive',
-            'tenderdash',
-          );
-          const recordedImage = !embedded && fs.existsSync(hostMarkerPath)
-            ? fs.readFileSync(hostMarkerPath, 'utf8').trim()
-            : '';
-          const image = embedded
-            ? getEmbeddedConsensusImage(config)
-            : (recordedImage || getEmbeddedConsensusImage(config));
-          const script = embedded ? buildImportScript() : buildExportScript();
-
-          await runOneShotMigration(
-            image,
-            script,
-            [
-              `${volumeName}:/tenderdash`,
-              `${tenderdashConfigDir}:/tenderdash/config:ro`,
-            ],
-            direction,
-          );
-
-          if (embedded) {
-            fs.mkdirSync(path.dirname(hostMarkerPath), { recursive: true });
-            fs.writeFileSync(hostMarkerPath, `${image}\n`, 'utf8');
-          } else {
+          if (!embedded) {
             fs.rmSync(hostMarkerPath, { force: true });
           }
         },

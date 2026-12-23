@@ -27,7 +27,7 @@ Because the embedded engine is exploratory, dashmate refuses to start a masterno
 
 The `platform-consensus-drive` image is not published by CI by default. Build it locally from the repository root (`docker build --target platform-consensus-drive -t platform-consensus-drive:local .`), enable source builds (`dashmate config set platform.drive.abci.docker.build.enabled true`), or point `platform.drive.abci.docker.image` at a custom image.
 
-All consensus data stays in the existing `drive_tenderdash` volume (the embedded engine keeps its files in `data/engine` inside that volume). Switching an existing node to `embedded` runs `platform-consensus-drive import --home /tenderdash` once before starting; switching back to `tenderdash` runs `platform-consensus-drive export --home /tenderdash` once before Tenderdash starts.
+All consensus data stays in the existing `drive_tenderdash` volume (the embedded engine keeps its files in `data/engine` inside that volume). After a switch to `embedded` the engine takes over what Tenderdash stored when it starts, which takes minutes on a long chain. After a switch back to `tenderdash`, `dashmate start` runs `platform-consensus-drive export --home /tenderdash` before it starts Tenderdash. Always switch with `dashmate`: a Tenderdash that starts from its old data without that export can sign twice. The export refuses while Tenderdash could not know what the engine signed last. Switch to `embedded` again then, let the node run for a block, and switch back.
 
 ## Docker
 

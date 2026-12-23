@@ -68,7 +68,7 @@ describe('syncConsensusEngineDataTaskFactory', () => {
     expect(fs.existsSync(getHostEmbeddedMarkerPath(homeDir, config))).to.be.true();
   });
 
-  it('should run import once when switching to embedded consensus with an existing tenderdash volume', async () => {
+  it('should let the engine use an existing tenderdash volume and leave the import to it', async () => {
     config.set('platform.drive.tenderdash.engine', CONSENSUS_ENGINE_EMBEDDED);
 
     await syncConsensusEngineDataTask(config).run();
@@ -78,7 +78,8 @@ describe('syncConsensusEngineDataTaskFactory', () => {
 
     const createOpts = docker.createContainer.firstCall.firstArg;
     expect(createOpts.Image).to.equal(EMBEDDED_CONSENSUS_DOCKER_IMAGE);
-    expect(createOpts.Cmd[0]).to.include('/usr/bin/platform-consensus-drive import --home /tenderdash');
+    expect(createOpts.Cmd[0]).to.include('chmod -R g+rwX /tenderdash/data');
+    expect(createOpts.Cmd[0]).to.not.include('platform-consensus-drive');
     expect(createOpts.HostConfig.Binds).to.include('dashmate_local_drive_tenderdash:/tenderdash');
     expect(container.start).to.have.been.calledOnce();
     expect(container.wait).to.have.been.calledOnce();
@@ -112,15 +113,28 @@ describe('syncConsensusEngineDataTaskFactory', () => {
     expect(syncConsensusEngineDataTask.isSyncNeeded(config)).to.be.false();
   });
 
-  it('should keep the host marker untouched and report container output when migration fails', async () => {
+  it('should keep asking for an export until one succeeds, and report why it did not', async () => {
     config.set('platform.drive.tenderdash.engine', CONSENSUS_ENGINE_EMBEDDED);
+    await syncConsensusEngineDataTask(config).run();
+
+    config.set('platform.drive.tenderdash.engine', CONSENSUS_ENGINE_TENDERDASH);
     container.wait.resolves({ StatusCode: 1 });
-    container.logs.resolves(Buffer.from('corrupt blockstore'));
+    container.logs.resolves(Buffer.from('stop it after the next block'));
 
     await expect(syncConsensusEngineDataTask(config).run())
-      .to.be.rejectedWith(/Consensus data import failed with exit code 1[\s\S]*corrupt blockstore/);
+      .to.be.rejectedWith(/failed with exit code 1[\s\S]*stop it after the next block/);
 
-    expect(container.remove).to.have.been.calledOnceWithExactly({ force: true });
-    expect(fs.existsSync(getHostEmbeddedMarkerPath(homeDir, config))).to.be.false();
+    expect(container.remove).to.have.been.calledTwice();
+    expect(syncConsensusEngineDataTask.isSyncNeeded(config)).to.be.true();
+  });
+
+  it('should remember that the engine may have data before it starts', async () => {
+    config.set('platform.drive.tenderdash.engine', CONSENSUS_ENGINE_EMBEDDED);
+    container.wait.resolves({ StatusCode: 1 });
+
+    await expect(syncConsensusEngineDataTask(config).run()).to.be.rejected();
+
+    config.set('platform.drive.tenderdash.engine', CONSENSUS_ENGINE_TENDERDASH);
+    expect(syncConsensusEngineDataTask.isSyncNeeded(config)).to.be.true();
   });
 });

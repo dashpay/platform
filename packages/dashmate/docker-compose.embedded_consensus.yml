@@ -4,6 +4,8 @@ services:
   drive_abci:
     labels:
       org.dashmate.service.title: "Drive (Embedded Consensus)"
+    # Takes over what Tenderdash stored, once Core can say which masternode this is
+    command: ["node", "--home", "/tenderdash", "--import"]
     networks:
       default:
         aliases:

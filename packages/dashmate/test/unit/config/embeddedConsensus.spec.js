@@ -172,6 +172,7 @@ describe('embedded consensus engine configuration and compose wiring', () => {
     expect(overlay.services.drive_abci.networks.default.aliases).to.deep.equal(['drive_tenderdash']);
     expect(overlay.services.drive_abci.volumes).to.include('drive_tenderdash:/tenderdash');
     expect(overlay.services.drive_abci.ports).to.have.length(3);
+    expect(overlay.services.drive_abci.command).to.deep.equal(['node', '--home', '/tenderdash', '--import']);
   });
 
   it('should emit --new-chain in dynamic-compose.yml only for embedded local and devnet validators', () => {
@@ -183,7 +184,7 @@ describe('embedded consensus engine configuration and compose wiring', () => {
 
       const parsed = yaml.load(renderServiceTemplates(validator)['dynamic-compose.yml']);
       expect(parsed.services.drive_abci.command, network).to.deep.equal([
-        'node', '--home', '/tenderdash', '--new-chain',
+        'node', '--home', '/tenderdash', '--import', '--new-chain',
       ]);
 
       const fullNode = getLocalConfig();

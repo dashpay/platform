@@ -13,5 +13,5 @@ mod program;
 pub use abci::{read_frame, SharedApp, SocketApp};
 pub use home::{Home, Mode, SignerSettings};
 pub use keys::FileSigner;
-pub use moving::{MoveCommand, MoveHome};
+pub use moving::{take_over, MoveCommand, MoveHome};
 pub use program::{read_genesis, run, told_to_stop, AppParts};

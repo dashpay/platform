@@ -2,7 +2,8 @@ use std::error::Error;
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
-use platform_consensus_move::{export, import, Node};
+use platform_consensus_move::{export, import, Imported, MoveError, Node};
+use platform_consensus_node::Chain;
 use platform_consensus_safety::CoreRpc;
 use tracing_subscriber::EnvFilter;
 
@@ -18,7 +19,7 @@ pub enum MoveCommand {
     Import {
         #[command(flatten)]
         home: MoveHome,
-        /// Also checks the quorums' signatures of all blocks, which takes much longer.
+        /// Also checks the quorums' signatures of the blocks it takes, which takes much longer.
         #[arg(long)]
         verify_commits: bool,
     },
@@ -54,6 +55,26 @@ impl SignerSettings {
     }
 }
 
+/// Does something with the node of a home.
+fn with_node<T>(
+    home: &Home,
+    chain: &Chain,
+    what: impl FnOnce(&Node<'_>) -> Result<T, MoveError>,
+) -> Result<T, MoveError> {
+    let voter = || home.signer.masternode();
+    what(&Node {
+        places: &home.places,
+        chain_id: &chain.chain_id,
+        initial_height: chain.initial_height,
+        voter: (home.mode == Mode::Validator).then_some(&voter),
+    })
+}
+
+/// Takes over what a stopped Tenderdash stored, as `import` does.
+pub fn take_over(home: &Home, chain: &Chain, verify_commits: bool) -> Result<Imported, MoveError> {
+    with_node(home, chain, |node| import(node, verify_commits))
+}
+
 impl MoveCommand {
     /// Does it, and prints what became of it.
     pub fn run(&self) -> Result<(), Box<dyn Error>> {
@@ -65,17 +86,12 @@ impl MoveCommand {
         let place = home.home.display();
         let home = Home::read(&home.home)
             .map_err(|error| format!("cannot read the settings of the node in {place}: {error}"))?;
-        let genesis = read_genesis(&home)?;
-        let voter = || home.signer.masternode();
-        let node = Node {
-            places: &home.places,
-            chain_id: &genesis.chain.chain_id,
-            initial_height: genesis.chain.initial_height,
-            voter: (home.mode == Mode::Validator).then_some(&voter),
-        };
+        let chain = read_genesis(&home)?.chain;
         match self {
-            Self::Import { verify_commits, .. } => println!("{}", import(&node, *verify_commits)?),
-            Self::Export(_) => println!("{}", export(&node)?),
+            Self::Import { verify_commits, .. } => {
+                println!("{}", take_over(&home, &chain, *verify_commits)?);
+            }
+            Self::Export(_) => println!("{}", with_node(&home, &chain, export)?),
         }
         Ok(())
     }
