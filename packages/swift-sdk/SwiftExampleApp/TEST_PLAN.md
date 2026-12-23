@@ -517,7 +517,7 @@ Each row's **primary home** is its §4 section, but a few rows are cross-cutting
 - **Address** (DIP-17 platform addresses): `ADDR-01..16`, `ID-06`, `ID-08`, `ID-11`
 - **DPNS** — `DPNS-01..15`
 - **Voting** — `VOTE-01..13`, `DPNS-05`
-- **Contract** — `DC-01..13`
+- **Contract** — `DC-01..13`, `ACL-18`, `ACL-20`, `ACL-26`
 - **Document** — `DOC-01..26`
 - **Token** — `TOK-01..29`
 - **Shielded** — `SH-01..35`, `CORE-21`, `DOC-19`
@@ -535,7 +535,7 @@ Each row's **primary home** is its §4 section, but a few rows are cross-cutting
 - **freeze** — `TOK-08`, `TOK-09`
 - **distribution** — `TOK-07`, `TOK-29`
 - **masternode** — `CORE-25`, `CORE-26`, `CORE-30`, `CORE-31`, `VOTE-01`, `VOTE-08`, `VOTE-09`, `VOTE-10`, `VOTE-12`
-- **regression** — `ID-18`, `ID-22`, `ID-24`, `ID-35`, `ID-36`, `ID-38`, `TOK-17`, `ADDR-09`, `DP-10`
+- **regression** — `ID-18`, `ID-22`, `ID-24`, `ID-35`, `ID-36`, `ID-38`, `TOK-17`, `ADDR-09`, `ACL-26`, `DP-10`
 - **restart** (the flow is killed mid-way and must recover after relaunch): `ID-22`, `ID-35`, `SH-19`, `SH-20`, `SH-23`, `SH-28`, `DP-29`, `DP-35`, `DOC-21`, `ADDR-14`, `SYS-15`, `SYS-17`
 - **post-quantum**: `ID-26`, `ID-31`, `ID-32`
 - **signing**: `CORE-29`, `ID-31`, `ID-32`
