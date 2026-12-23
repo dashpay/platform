@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use tokio::task::spawn_blocking;
+use tokio::time;
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -216,9 +217,16 @@ async fn should_start_from_a_snapshot_or_from_what_the_application_has() {
     let (first, _) = blocks.expect("no damage").expect("some blocks");
     assert!(first > 1, "it fetched the first blocks");
 
-    // Its headers go back to the first one, for evidence.
+    // Its headers come to go back to the first one, for evidence.
     let store = network.node(5).expect("it runs").store().clone();
-    assert!(store.meta(1).expect("no damage").is_some());
+    let headers = async {
+        while store.meta(1).expect("no damage").is_none() {
+            time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    time::timeout(PATIENCE, headers)
+        .await
+        .expect("the first header");
     assert!(store.block(1).expect("no damage").is_none());
 
     // It loses its blocks and its state, but the application goes on, first where the others
