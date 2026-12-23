@@ -5,11 +5,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Parser;
+use mimalloc::MiMalloc;
 use platform_consensus_cli::{
     read_genesis, run, told_to_stop, AppParts, Home, Mode, SharedApp, SocketApp,
 };
 use tracing::error;
 use tracing_subscriber::EnvFilter;
+
+/// Transactions come and go in many small pieces, which this is faster at than the system's.
+#[global_allocator]
+static ALLOCATOR: MiMalloc = MiMalloc;
 
 #[derive(Parser)]
 #[command(about)]

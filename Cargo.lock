@@ -5675,6 +5675,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "hex",
+ "mimalloc",
  "platform-consensus",
  "platform-consensus-node",
  "platform-consensus-p2p",

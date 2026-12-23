@@ -15,6 +15,7 @@ path = "src/main.rs"
 base64 = "0.22.1"
 clap = { version = "4.4.10", features = ["derive"] }
 hex = "0.4"
+mimalloc = { version = "0.1.48", default-features = false }
 platform-consensus = { path = "../rs-platform-consensus" }
 platform-consensus-node = { path = "../rs-platform-consensus-node", features = ["rocksdb"] }
 platform-consensus-p2p = { path = "../rs-platform-consensus-p2p" }

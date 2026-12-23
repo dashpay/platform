@@ -10,6 +10,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use platform_consensus::decode;
 use platform_consensus::proto::p2p::{envelope, Envelope, NodeInfo as NodeInfoMessage, PeerInfo};
 use prost::Message;
+use tokio::io::BufReader;
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
@@ -22,7 +24,7 @@ use crate::connection::{send_all, Channel, ConnectionSettings, Inbox, Outbox, Pu
 use crate::identity::{NodeId, NodeKey};
 use crate::info::NodeInfo;
 use crate::peers::{Dial, Direction, PeerSettings, Peers};
-use crate::secret::{broken, shake_hands, ConnectionError};
+use crate::secret::{broken, shake_hands, ConnectionError, SecretReader, SecretWriter};
 
 const MAX_NODE_INFO: usize = 10_240;
 const MAX_ATTRIBUTES: usize = 8;
@@ -57,6 +59,9 @@ impl Default for RouterSettings {
         }
     }
 }
+
+/// A frame is small, and one call for each costs more than what is in it.
+const READ_AT_ONCE: usize = 32 << 10;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 const DIAL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -555,8 +560,8 @@ async fn call(router: Arc<Shared>, address: NodeAddress) {
 
 struct Greeted {
     info: NodeInfo,
-    reader: crate::secret::SecretReader<tokio::net::tcp::OwnedReadHalf>,
-    writer: crate::secret::SecretWriter<tokio::net::tcp::OwnedWriteHalf>,
+    reader: SecretReader<BufReader<OwnedReadHalf>>,
+    writer: SecretWriter<OwnedWriteHalf>,
 }
 
 async fn greet(
@@ -566,6 +571,7 @@ async fn greet(
 ) -> Result<Greeted, ConnectionError> {
     stream.set_nodelay(true)?;
     let (reader, writer) = stream.into_split();
+    let reader = BufReader::with_capacity(READ_AT_ONCE, reader);
     let (mut reader, mut writer, key) = shake_hands(reader, writer, &router.key).await?;
     let own = lock(&router.info).clone();
     writer.write_message(&own.to_proto()).await?;

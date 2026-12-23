@@ -3,13 +3,14 @@
 //! The two decoders agree on every message an honest node sends. They differ on odd encodings
 //! that nobody has a reason to send: `prost` refuses a varint with bits beyond the 64th, or a
 //! field number beyond the 32nd, where Go drops the bits; and it merges a repeated time or a
-//! repeated member of a `oneof`, where Go takes the last one; and it wants text to be UTF-8. One such field in a block would be
-//! enough to part this engine from the network, so bytes are first rewritten to what Go reads.
+//! repeated member of a `oneof`, where Go takes the last one; and it wants text to be UTF-8. One
+//! such field in a block would be enough to part this engine from the network, so odd bytes are
+//! first rewritten to what Go reads.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use prost::encoding::encode_varint;
+use prost::encoding::{encode_varint, encoded_len_varint};
 use prost::{Message, Name};
 use prost_types::field_descriptor_proto::{Label, Type};
 use prost_types::{DescriptorProto, FileDescriptorSet, Timestamp};
@@ -33,6 +34,9 @@ pub(crate) fn decode_without<M: Message + Name + Default>(
     let schema = SCHEMAS
         .get(M::full_name().as_str())
         .ok_or_else(|| failed("an unknown message".to_string()))?;
+    if is_ordinary(bytes, schema, unknown) == Some(true) {
+        return M::decode(bytes).map_err(|error| failed(error.to_string()));
+    }
     let rewritten = rewrite(bytes, schema, unknown).map_err(|reason| failed(reason.to_string()))?;
     M::decode(rewritten.as_slice()).map_err(|error| failed(error.to_string()))
 }
@@ -135,6 +139,18 @@ impl<'a> Reader<'a> {
         Err("a varint is too long")
     }
 
+    /// A varint without needless bytes or bits.
+    fn shortest_varint(&mut self) -> Option<u64> {
+        let start = self.at;
+        let value = self.varint().ok()?;
+        let has_all_bits = self.at - start < 10 || self.bytes[self.at - 1] == 1;
+        (has_all_bits && self.at - start == encoded_len_varint(value)).then_some(value)
+    }
+
+    fn shortest_length(&mut self) -> Option<usize> {
+        usize::try_from(self.shortest_varint()? as i64).ok()
+    }
+
     fn take(&mut self, length: usize) -> Result<&'a [u8], &'static str> {
         let end = self.at.checked_add(length).ok_or(CUT_SHORT)?;
         let taken = self.bytes.get(self.at..end).ok_or(CUT_SHORT)?;
@@ -172,7 +188,71 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// One field in the form `prost` reads as Go reads the original.
+/// Whether nothing in a message is odd, so that `prost` reads it as Go does. Gives nothing when it
+/// is damaged.
+fn is_ordinary(bytes: &[u8], schema: &Schema, unknown: i32) -> Option<bool> {
+    let mut reader = Reader { bytes, at: 0 };
+    // The `oneof`s and the times there were, by their numbers.
+    let (mut oneofs, mut times) = (0_u64, 0_u64);
+    let is_second = |seen: &mut u64, number: i32| {
+        let Some(bit) = u32::try_from(number)
+            .ok()
+            .and_then(|n| 1_u64.checked_shl(n))
+        else {
+            return true;
+        };
+        let was_there = *seen & bit != 0;
+        *seen |= bit;
+        was_there
+    };
+    while !reader.is_done() {
+        let tag = u32::try_from(reader.shortest_varint()?).ok()?;
+        let (number, wire_type) = ((tag >> 3) as i32, u64::from(tag & 7));
+        let field = schema.get(&number).filter(|_| number != unknown)?;
+        if field
+            .oneof
+            .is_some_and(|oneof| is_second(&mut oneofs, oneof))
+        {
+            return Some(false);
+        }
+        match &field.kind {
+            Kind::Varint { .. } if wire_type == 0 => drop(reader.shortest_varint()?),
+            Kind::Varint { .. } if wire_type == 2 && field.is_repeated => {
+                let length = reader.shortest_length()?;
+                let bytes = reader.take(length).ok()?;
+                let mut list = Reader { bytes, at: 0 };
+                while !list.is_done() {
+                    list.shortest_varint()?;
+                }
+            }
+            Kind::Fixed(size @ 8) if wire_type == 1 => drop(reader.take(*size).ok()?),
+            Kind::Fixed(size @ 4) if wire_type == 5 => drop(reader.take(*size).ok()?),
+            Kind::Bytes | Kind::Text | Kind::Message(_) if wire_type == 2 => {
+                let length = reader.shortest_length()?;
+                let content = reader.take(length).ok()?;
+                let is_ordinary = match &field.kind {
+                    Kind::Text => std::str::from_utf8(content).is_ok(),
+                    Kind::Message(name) if name == TIMESTAMP => {
+                        let is_repeated = !field.is_repeated && is_second(&mut times, number);
+                        let time = Timestamp::decode(content).ok()?;
+                        !is_repeated
+                            && check_timestamp(&time).is_ok()
+                            && is_ordinary(content, SCHEMAS.get(name)?, 0)?
+                    }
+                    Kind::Message(name) => is_ordinary(content, SCHEMAS.get(name)?, 0)?,
+                    _ => true,
+                };
+                if !is_ordinary {
+                    return Some(false);
+                }
+            }
+            _ => return Some(false),
+        }
+    }
+    Some(true)
+}
+
+/// A message in the form `prost` reads as Go reads the original.
 fn rewrite(bytes: &[u8], schema: &Schema, unknown: i32) -> Result<Vec<u8>, &'static str> {
     let mut reader = Reader { bytes, at: 0 };
     let mut fields: Vec<(Option<Replaces>, Vec<u8>)> = Vec::new();
@@ -310,6 +390,47 @@ mod tests {
         };
         let read: pb::Header = decode(&header.encode_to_vec()).unwrap();
         assert_eq!(read, header);
+    }
+
+    #[test]
+    fn should_read_a_damaged_message_the_same_with_and_without_rewriting_it() {
+        let vote = pb::Vote {
+            r#type: 2,
+            height: 300,
+            round: -1,
+            block_id: Some(pb::BlockId {
+                hash: vec![7; 4],
+                ..Default::default()
+            }),
+            vote_extensions: vec![pb::VoteExtension::default(); 2],
+            ..Default::default()
+        };
+        let message = pbc::Message {
+            sum: Some(pbc::message::Sum::Vote(pbc::Vote { vote: Some(vote) })),
+        }
+        .encode_to_vec();
+        let schema = &SCHEMAS[&pbc::Message::full_name()];
+        let (mut ordinary, mut odd) = (0, 0);
+        for at in 0..message.len() {
+            for byte in 0..=u8::MAX {
+                let mut replaced = message.clone();
+                replaced[at] = byte;
+                let mut inserted = message.clone();
+                inserted.insert(at, byte);
+                let doubled = [&message[..at], message.as_slice()].concat();
+                for bytes in [replaced, inserted, doubled] {
+                    let rewritten = rewrite(&bytes, schema, 0);
+                    let theirs = rewritten.ok().map(|bytes| pbc::Message::decode(&*bytes));
+                    let ours = decode::<pbc::Message>(&bytes).ok();
+                    assert_eq!(ours, theirs.and_then(Result::ok), "{bytes:?}");
+                    match is_ordinary(&bytes, schema, 0) {
+                        Some(true) => ordinary += 1,
+                        _ => odd += 1,
+                    }
+                }
+            }
+        }
+        assert!(ordinary > 1000 && odd > 1000, "{ordinary} and {odd}");
     }
 
     #[test]

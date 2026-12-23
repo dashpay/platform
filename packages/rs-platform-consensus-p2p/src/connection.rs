@@ -9,6 +9,7 @@ use platform_consensus::proto::p2p::{packet, Packet, PacketMsg, PacketPing, Pack
 use prost::Message;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Notify;
+use tokio::task::yield_now;
 use tokio::time::{interval_at, sleep, timeout, Instant, MissedTickBehavior};
 
 use crate::assembly::{Assembly, Loan, SharedMemory};
@@ -332,7 +333,8 @@ pub(crate) async fn send_all<W: AsyncWrite + Unpin>(
     loop {
         let mut must_ping = false;
         tokio::select! {
-            () = outbox.work.notified() => {}
+            // Whoever queued this may be about to queue more, which then goes out with it.
+            () = outbox.work.notified() => yield_now().await,
             _ = ping.tick() => must_ping = true,
             _ = age.tick() => {
                 outbox.age();
