@@ -385,9 +385,9 @@ export default function getPlatformScopeFactory(
       if (process.env.DEBUG) {
         // eslint-disable-next-line no-console
         console.error('Platform is not supported for this node type and network');
-
-        return scope;
       }
+
+      return scope;
     }
 
     let coreInfo;

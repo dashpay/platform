@@ -146,11 +146,6 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "refuses only identity rows",
     ),
     (
-        "src/wallet/identity/network/signing_key/tests.rs",
-        1,
-        "a recorder with identity key lookups, shared by five test modules",
-    ),
-    (
         "src/wallet/identity/state/manager/lifecycle/tests.rs",
         1,
         "fails a set number of stores after a set number of successes",
@@ -248,36 +243,36 @@ fn without_line_comments(source: &str) -> String {
         .join("\n")
 }
 
-/// Whether `token` is the trait's name, with or without a path before it.
-fn names_the_trait(token: &str) -> bool {
-    token == TRAIT_NAME
+/// Whether `token` is the name `trait_name`, with or without a path before it.
+fn names_the_trait(token: &str, trait_name: &str) -> bool {
+    token == trait_name
         || token
-            .strip_suffix(TRAIT_NAME)
+            .strip_suffix(trait_name)
             .is_some_and(|path| path.ends_with("::"))
 }
 
-/// How many times `source` implements the trait. Counted over the tokens that
+/// How many times `source` implements `trait_name`. Counted over the tokens that
 /// whitespace separates, line comments removed, so that neither the layout of
 /// an `impl` header nor a path before the trait's name changes the count.
 ///
 /// An implementation inside a block comment or a string literal is counted
 /// too. That errs towards a failure the author sees; taking those out without
 /// a lexer could hide an implementation behind a `/*` in a string.
-fn implementations(source: &str) -> usize {
+fn implementations(source: &str, trait_name: &str) -> usize {
     let code = without_line_comments(source);
     let tokens: Vec<&str> = code.split_whitespace().collect();
     tokens
         .windows(2)
-        .filter(|pair| names_the_trait(pair[0]) && pair[1] == "for")
+        .filter(|pair| names_the_trait(pair[0], trait_name) && pair[1] == "for")
         .count()
 }
 
-/// How many times `source` imports the trait under another name, which would
+/// How many times `source` imports `trait_name` under another name, which would
 /// let an implementation go uncounted. `as _` names nothing and is left out.
 ///
 /// Counted over identifiers, not over the tokens that whitespace separates:
 /// in `{Trait as Name, Other}` the brace is written against the trait's name.
-fn renamed_imports(source: &str) -> usize {
+fn renamed_imports(source: &str, trait_name: &str) -> usize {
     let code = without_line_comments(source);
     let identifiers: Vec<&str> = code
         .split(|character: char| !character.is_alphanumeric() && character != '_')
@@ -285,7 +280,7 @@ fn renamed_imports(source: &str) -> usize {
         .collect();
     identifiers
         .windows(3)
-        .filter(|triple| triple[0] == TRAIT_NAME && triple[1] == "as" && triple[2] != "_")
+        .filter(|triple| triple[0] == trait_name && triple[1] == "as" && triple[2] != "_")
         .count()
 }
 
@@ -297,11 +292,11 @@ fn should_count_an_implementation_however_it_is_written() {
     let commented = format!("/// An `impl {TRAIT_NAME} for Example` in a comment.");
     let bound = format!("fn take<P: {TRAIT_NAME}>(persister: P) {{ for _ in 0..1 {{}} }}");
 
-    assert_eq!(implementations(&header), 1);
-    assert_eq!(implementations(&qualified), 1);
-    assert_eq!(implementations(&generic), 1);
-    assert_eq!(implementations(&commented), 0);
-    assert_eq!(implementations(&bound), 0);
+    assert_eq!(implementations(&header, TRAIT_NAME), 1);
+    assert_eq!(implementations(&qualified, TRAIT_NAME), 1);
+    assert_eq!(implementations(&generic, TRAIT_NAME), 1);
+    assert_eq!(implementations(&commented, TRAIT_NAME), 0);
+    assert_eq!(implementations(&bound, TRAIT_NAME), 0);
 }
 
 #[test]
@@ -315,18 +310,22 @@ fn should_count_an_import_that_renames_the_trait() {
     let cast = format!("<P as {TRAIT_NAME}>::store(&persister, id, changeset)");
     let plain = format!("use crate::changeset::{TRAIT_NAME};");
 
-    assert_eq!(renamed_imports(&renamed), 1);
-    assert_eq!(renamed_imports(&grouped), 1);
-    assert_eq!(renamed_imports(&leading), 1);
-    assert_eq!(renamed_imports(&nested), 1);
-    assert_eq!(renamed_imports(&anonymous), 0);
-    assert_eq!(renamed_imports(&grouped_anonymous), 0);
-    assert_eq!(renamed_imports(&cast), 0);
-    assert_eq!(renamed_imports(&plain), 0);
+    assert_eq!(renamed_imports(&renamed, TRAIT_NAME), 1);
+    assert_eq!(renamed_imports(&grouped, TRAIT_NAME), 1);
+    assert_eq!(renamed_imports(&leading, TRAIT_NAME), 1);
+    assert_eq!(renamed_imports(&nested, TRAIT_NAME), 1);
+    assert_eq!(renamed_imports(&anonymous, TRAIT_NAME), 0);
+    assert_eq!(renamed_imports(&grouped_anonymous, TRAIT_NAME), 0);
+    assert_eq!(renamed_imports(&cast, TRAIT_NAME), 0);
+    assert_eq!(renamed_imports(&plain, TRAIT_NAME), 0);
 }
 
-#[test]
-fn should_implement_the_persistence_trait_only_in_the_allowed_files() {
+/// What is wrong with where `trait_name` is implemented: a file that implements it and is not
+/// in `allowed`, a count that differs from the allowed one, or an import that hides one.
+pub(super) fn problems_with(
+    trait_name: &str,
+    allowed_files: &[(&str, usize, &str)],
+) -> Vec<String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     rust_files(&root.join("src"), &mut files);
@@ -344,40 +343,46 @@ fn should_implement_the_persistence_trait_only_in_the_allowed_files() {
             .map(|component| component.as_os_str().to_string_lossy())
             .collect::<Vec<_>>()
             .join("/");
-        if renamed_imports(&source) > 0 {
+        if renamed_imports(&source, trait_name) > 0 {
             problems.push(format!(
-                "{name} imports {TRAIT_NAME} under another name, which hides an implementation \
+                "{name} imports {trait_name} under another name, which hides an implementation \
                  from this count: import it by its own name"
             ));
         }
-        let count = implementations(&source);
+        let count = implementations(&source, trait_name);
         if count > 0 {
             found.insert(name, count);
         }
     }
 
     for (file, count) in &found {
-        match ALLOWED.iter().find(|(allowed, _, _)| allowed == file) {
+        match allowed_files.iter().find(|(allowed, _, _)| allowed == file) {
             None => problems.push(format!(
-                "{file} implements {TRAIT_NAME} {count} time(s) and is not in the list"
+                "{file} implements {trait_name} {count} time(s) and is not in the list"
             )),
             Some((_, allowed, _)) if count > allowed => problems.push(format!(
-                "{file} implements {TRAIT_NAME} {count} times, and the list allows {allowed}"
+                "{file} implements {trait_name} {count} times, and the list allows {allowed}"
             )),
             Some((_, allowed, _)) if count < allowed => problems.push(format!(
-                "{file} implements {TRAIT_NAME} {count} time(s) now: lower its number in the \
+                "{file} implements {trait_name} {count} time(s) now: lower its number in the \
                  list from {allowed}"
             )),
             Some(_) => {}
         }
     }
-    for (file, _, _) in ALLOWED {
+    for (file, _, _) in allowed_files {
         if !found.contains_key(*file) {
             problems.push(format!(
-                "{file} no longer implements {TRAIT_NAME}: remove it from the list"
+                "{file} no longer implements {trait_name}: remove it from the list"
             ));
         }
     }
+    problems
+}
+
+#[test]
+fn should_implement_the_persistence_trait_only_in_the_allowed_files() {
+    let problems = problems_with(TRAIT_NAME, ALLOWED);
 
     assert!(
         problems.is_empty(),

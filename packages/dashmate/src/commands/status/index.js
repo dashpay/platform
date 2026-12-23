@@ -131,6 +131,7 @@ export default class StatusCommand extends ConfigBaseCommand {
         const platformStatus = platform.tenderdash.serviceStatus !== ServiceStatusEnum.up
           ? platform.tenderdash.serviceStatus
           : platform.drive.serviceStatus;
+
         plain['Platform Status'] = colors.status(platformStatus)(platformStatus) || 'n/a';
 
         if (platform.tenderdash.serviceStatus === ServiceStatusEnum.up) {
@@ -143,12 +144,14 @@ export default class StatusCommand extends ConfigBaseCommand {
         Object.assign(plain, emergencySwitchStatusRows(platform.emergencySwitches));
       }
 
-      plain['Auto-update'] = describeAutoUpdate(autoUpdate);
-      if (autoUpdate.mode !== 'off' && autoUpdate.lastTickAt === null) {
-        try {
-          plain['Auto-update'] += ` · ${await getAutoUpdateActivation(homeDir)}`;
-        } catch (error) {
-          plain['Auto-update'] += ` · ${error.message}`;
+      if (autoUpdate) {
+        plain['Auto-update'] = describeAutoUpdate(autoUpdate);
+        if (autoUpdate.mode !== 'off' && autoUpdate.lastTickAt === null) {
+          try {
+            plain['Auto-update'] += ` · ${await getAutoUpdateActivation(homeDir)}`;
+          } catch (error) {
+            plain['Auto-update'] += ` · ${error.message}`;
+          }
         }
       }
       return printObject(plain, flags.format);

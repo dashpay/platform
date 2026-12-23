@@ -149611,6 +149611,253 @@ $root.org = (function() {
                             return AddressFilter;
                         })();
 
+                        SubscribeToEventsRequest.IdentityFilter = (function() {
+
+                            /**
+                             * Properties of an IdentityFilter.
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest
+                             * @interface IIdentityFilter
+                             * @property {Array.<Uint8Array>|null} [identityIds] IdentityFilter identityIds
+                             * @property {org.dash.platform.dapi.v0.SubscribeToEventsRequest.Role|null} [role] IdentityFilter role
+                             */
+
+                            /**
+                             * Constructs a new IdentityFilter.
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest
+                             * @classdesc Represents an IdentityFilter.
+                             * @implements IIdentityFilter
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IIdentityFilter=} [properties] Properties to set
+                             */
+                            function IdentityFilter(properties) {
+                                this.identityIds = [];
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * IdentityFilter identityIds.
+                             * @member {Array.<Uint8Array>} identityIds
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.IdentityFilter
+                             * @instance
+                             */
+                            IdentityFilter.prototype.identityIds = $util.emptyArray;
+
+                            /**
+                             * IdentityFilter role.
+                             * @member {org.dash.platform.dapi.v0.SubscribeToEventsRequest.Role} role
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.IdentityFilter
+                             * @instance
+                             */
+                            IdentityFilter.prototype.role = 0;
+
+                            /**
+                             * Creates a new IdentityFilter instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.IdentityFilter
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IIdentityFilter=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IdentityFilter} IdentityFilter instance
+                             */
+                            IdentityFilter.create = function create(properties) {
+                                return new IdentityFilter(properties);
+                            };
+
+                            /**
+                             * Encodes the specified IdentityFilter message. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToEventsRequest.IdentityFilter.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.IdentityFilter
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IIdentityFilter} message IdentityFilter message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            IdentityFilter.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.identityIds != null && message.identityIds.length)
+                                    for (var i = 0; i < message.identityIds.length; ++i)
+                                        writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.identityIds[i]);
+                                if (message.role != null && Object.hasOwnProperty.call(message, "role"))
+                                    writer.uint32(/* id 2, wireType 0 =*/16).int32(message.role);
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified IdentityFilter message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToEventsRequest.IdentityFilter.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.IdentityFilter
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IIdentityFilter} message IdentityFilter message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            IdentityFilter.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes an IdentityFilter message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.IdentityFilter
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IdentityFilter} IdentityFilter
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            IdentityFilter.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.IdentityFilter();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        if (!(message.identityIds && message.identityIds.length))
+                                            message.identityIds = [];
+                                        message.identityIds.push(reader.bytes());
+                                        break;
+                                    case 2:
+                                        message.role = reader.int32();
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes an IdentityFilter message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.IdentityFilter
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IdentityFilter} IdentityFilter
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            IdentityFilter.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies an IdentityFilter message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.IdentityFilter
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            IdentityFilter.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                if (message.identityIds != null && message.hasOwnProperty("identityIds")) {
+                                    if (!Array.isArray(message.identityIds))
+                                        return "identityIds: array expected";
+                                    for (var i = 0; i < message.identityIds.length; ++i)
+                                        if (!(message.identityIds[i] && typeof message.identityIds[i].length === "number" || $util.isString(message.identityIds[i])))
+                                            return "identityIds: buffer[] expected";
+                                }
+                                if (message.role != null && message.hasOwnProperty("role"))
+                                    switch (message.role) {
+                                    default:
+                                        return "role: enum value expected";
+                                    case 0:
+                                    case 1:
+                                    case 2:
+                                        break;
+                                    }
+                                return null;
+                            };
+
+                            /**
+                             * Creates an IdentityFilter message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.IdentityFilter
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IdentityFilter} IdentityFilter
+                             */
+                            IdentityFilter.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.IdentityFilter)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.IdentityFilter();
+                                if (object.identityIds) {
+                                    if (!Array.isArray(object.identityIds))
+                                        throw TypeError(".org.dash.platform.dapi.v0.SubscribeToEventsRequest.IdentityFilter.identityIds: array expected");
+                                    message.identityIds = [];
+                                    for (var i = 0; i < object.identityIds.length; ++i)
+                                        if (typeof object.identityIds[i] === "string")
+                                            $util.base64.decode(object.identityIds[i], message.identityIds[i] = $util.newBuffer($util.base64.length(object.identityIds[i])), 0);
+                                        else if (object.identityIds[i].length >= 0)
+                                            message.identityIds[i] = object.identityIds[i];
+                                }
+                                switch (object.role) {
+                                case "ANY":
+                                case 0:
+                                    message.role = 0;
+                                    break;
+                                case "SENDER":
+                                case 1:
+                                    message.role = 1;
+                                    break;
+                                case "RECIPIENT":
+                                case 2:
+                                    message.role = 2;
+                                    break;
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from an IdentityFilter message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.IdentityFilter
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IdentityFilter} message IdentityFilter
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            IdentityFilter.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.arrays || options.defaults)
+                                    object.identityIds = [];
+                                if (options.defaults)
+                                    object.role = options.enums === String ? "ANY" : 0;
+                                if (message.identityIds && message.identityIds.length) {
+                                    object.identityIds = [];
+                                    for (var j = 0; j < message.identityIds.length; ++j)
+                                        object.identityIds[j] = options.bytes === String ? $util.base64.encode(message.identityIds[j], 0, message.identityIds[j].length) : options.bytes === Array ? Array.prototype.slice.call(message.identityIds[j]) : message.identityIds[j];
+                                }
+                                if (message.role != null && message.hasOwnProperty("role"))
+                                    object.role = options.enums === String ? $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.Role[message.role] : message.role;
+                                return object;
+                            };
+
+                            /**
+                             * Converts this IdentityFilter to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.IdentityFilter
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            IdentityFilter.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return IdentityFilter;
+                        })();
+
                         SubscribeToEventsRequest.StateTransitionFilter = (function() {
 
                             /**
@@ -149619,6 +149866,7 @@ $root.org = (function() {
                              * @interface IStateTransitionFilter
                              * @property {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IDocumentFilter|null} [documents] StateTransitionFilter documents
                              * @property {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IAddressFilter|null} [addresses] StateTransitionFilter addresses
+                             * @property {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IIdentityFilter|null} [identities] StateTransitionFilter identities
                              */
 
                             /**
@@ -149652,17 +149900,25 @@ $root.org = (function() {
                              */
                             StateTransitionFilter.prototype.addresses = null;
 
+                            /**
+                             * StateTransitionFilter identities.
+                             * @member {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IIdentityFilter|null|undefined} identities
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter
+                             * @instance
+                             */
+                            StateTransitionFilter.prototype.identities = null;
+
                             // OneOf field names bound to virtual getters and setters
                             var $oneOfFields;
 
                             /**
                              * StateTransitionFilter filter.
-                             * @member {"documents"|"addresses"|undefined} filter
+                             * @member {"documents"|"addresses"|"identities"|undefined} filter
                              * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter
                              * @instance
                              */
                             Object.defineProperty(StateTransitionFilter.prototype, "filter", {
-                                get: $util.oneOfGetter($oneOfFields = ["documents", "addresses"]),
+                                get: $util.oneOfGetter($oneOfFields = ["documents", "addresses", "identities"]),
                                 set: $util.oneOfSetter($oneOfFields)
                             });
 
@@ -149694,6 +149950,8 @@ $root.org = (function() {
                                     $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.encode(message.documents, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
                                 if (message.addresses != null && Object.hasOwnProperty.call(message, "addresses"))
                                     $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.encode(message.addresses, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                                if (message.identities != null && Object.hasOwnProperty.call(message, "identities"))
+                                    $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.IdentityFilter.encode(message.identities, writer.uint32(/* id 3, wireType 2 =*/26).fork()).ldelim();
                                 return writer;
                             };
 
@@ -149733,6 +149991,9 @@ $root.org = (function() {
                                         break;
                                     case 2:
                                         message.addresses = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.decode(reader, reader.uint32());
+                                        break;
+                                    case 3:
+                                        message.identities = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.IdentityFilter.decode(reader, reader.uint32());
                                         break;
                                     default:
                                         reader.skipType(tag & 7);
@@ -149788,6 +150049,16 @@ $root.org = (function() {
                                             return "addresses." + error;
                                     }
                                 }
+                                if (message.identities != null && message.hasOwnProperty("identities")) {
+                                    if (properties.filter === 1)
+                                        return "filter: multiple values";
+                                    properties.filter = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.IdentityFilter.verify(message.identities);
+                                        if (error)
+                                            return "identities." + error;
+                                    }
+                                }
                                 return null;
                             };
 
@@ -149812,6 +150083,11 @@ $root.org = (function() {
                                     if (typeof object.addresses !== "object")
                                         throw TypeError(".org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.addresses: object expected");
                                     message.addresses = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.fromObject(object.addresses);
+                                }
+                                if (object.identities != null) {
+                                    if (typeof object.identities !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.identities: object expected");
+                                    message.identities = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.IdentityFilter.fromObject(object.identities);
                                 }
                                 return message;
                             };
@@ -149838,6 +150114,11 @@ $root.org = (function() {
                                     object.addresses = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.toObject(message.addresses, options);
                                     if (options.oneofs)
                                         object.filter = "addresses";
+                                }
+                                if (message.identities != null && message.hasOwnProperty("identities")) {
+                                    object.identities = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.IdentityFilter.toObject(message.identities, options);
+                                    if (options.oneofs)
+                                        object.filter = "identities";
                                 }
                                 return object;
                             };

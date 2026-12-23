@@ -73,22 +73,9 @@ where
             ))
         })?;
     if add_budget.is_some() || expires_at.is_some() {
-        if let Some(proved_time) = proved_time {
-            let resulting = key.clone().with_limits(
-                new_total_budget.or(key.total_budget()),
-                new_expires_at.or(key.expires_at()),
-            );
-            if resulting.is_expired_at(proved_time) {
-                return Err(PlatformWalletError::IdentityKeysUpdateRefused(format!(
-                    "key {key_id} would still be expired after this update: its expiry is not \
-                     later than the block time {proved_time} the wallet already proved; \
-                     extend it past that"
-                )));
-            }
-        }
-        refuse_outside_temporary_classical_key_bounds(
+        refuse_limits_the_network_refuses(
             key,
-            new_total_budget.or(key.total_budget()),
+            new_total_budget,
             new_expires_at,
             proved_time,
             platform_version,
@@ -106,6 +93,41 @@ where
         new_total_budget,
         new_expires_at,
     })
+}
+
+/// Refuses a key limits update that would leave `key` expired at `proved_time`, the last block
+/// time the wallet proved, or outside the bounds of a temporary classical key
+/// ([`refuse_outside_temporary_classical_key_bounds`]), as
+/// [`PlatformWalletError::IdentityKeysUpdateRefused`]. `new_total_budget` and `new_expires_at`
+/// are the limits the update sets, `None` for one it leaves as it is.
+pub(super) fn refuse_limits_the_network_refuses(
+    key: &IdentityPublicKey,
+    new_total_budget: Option<Credits>,
+    new_expires_at: Option<TimestampMillis>,
+    proved_time: Option<TimestampMillis>,
+    platform_version: &PlatformVersion,
+) -> WalletResult<()> {
+    let key_id = key.id();
+    let total_budget = new_total_budget.or(key.total_budget());
+    if let Some(proved_time) = proved_time {
+        let resulting = key
+            .clone()
+            .with_limits(total_budget, new_expires_at.or(key.expires_at()));
+        if resulting.is_expired_at(proved_time) {
+            return Err(PlatformWalletError::IdentityKeysUpdateRefused(format!(
+                "key {key_id} would still be expired after this update: its expiry is not \
+                 later than the block time {proved_time} the wallet already proved; \
+                 extend it past that"
+            )));
+        }
+    }
+    refuse_outside_temporary_classical_key_bounds(
+        key,
+        total_budget,
+        new_expires_at,
+        proved_time,
+        platform_version,
+    )
 }
 
 /// Refuses a change that would leave `key` outside the bounds the network holds a temporary

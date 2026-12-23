@@ -4,8 +4,8 @@ mod give_up;
 use crate::{wallet::asset_lock::manager::AssetLockManager, CoreWallet};
 use tokio::sync::Notify;
 
-use super::super::signing_key::tests::{identity, lock_checking_signer, KeyFilter};
 use super::*;
+use crate::test_support::signing::{identity, lock_checking_signer, KeyFilter};
 use crate::{error::SIGNER_KEY_UNAVAILABLE_PREFIX, wallet::core::WalletGeneration};
 use dpp::{
     data_contract::accessors::v0::DataContractV0Getters,

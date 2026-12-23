@@ -857,7 +857,7 @@ async fn should_take_an_identity_found_though_other_lookups_went_unanswered() {
 #[tokio::test]
 async fn should_not_write_a_scan_into_a_wallet_recreated_under_the_same_id() {
     use crate::events::{EventHandler, PlatformEventHandler};
-    use crate::wallet::identity::network::signing_key::tests::CapturingStore;
+    use crate::test_support::signing::CapturingStore;
     use crate::PlatformWalletManager;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use std::sync::Arc;

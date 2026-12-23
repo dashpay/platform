@@ -1170,6 +1170,13 @@ class PlatformWalletManager(
         org.dashfoundation.dashsdk.identity.IdentityUpdates(teardownGate) { signerHandle }
 
     /**
+     * Review, sign and submit a state transition an app built (App Connect
+     * `dashpay://sign`), signed by this manager's signer. ← `AppTransition.swift`.
+     */
+    val appTransitions: org.dashfoundation.dashsdk.identity.AppTransitions =
+        org.dashfoundation.dashsdk.identity.AppTransitions(teardownGate) { signerHandle }
+
+    /**
      * Document purchase + set-price bridge — the document state-transition
      * slice of `ManagedPlatformWallet.swift` (driven by Swift
      * `DocumentWithPriceView`). Stateless; callers thread the wallet handle +
@@ -3208,11 +3215,14 @@ class PlatformWalletManager(
 
     /**
      * Resolve [username] for the user to confirm a shielded tip from
-     * [walletId]: whom it pays now (the identity the DPNS name resolves to
-     * and the shielded address its DashPay profile publishes, both fetched
-     * with proof), how that compares with the recipient this wallet last
-     * confirmed for the name, and whether an earlier shielded payment to
-     * that recipient is still unresolved. Port of Swift's
+     * [walletId], paid from [source]: whom it pays now (the identity the DPNS
+     * name resolves to and the shielded address its DashPay profile
+     * publishes, both fetched with proof), how that compares with the
+     * recipient [source] last confirmed for the name or may have paid
+     * ([ShieldedTipRecipientChange.MaybePaid]), and whether an earlier
+     * shielded payment to that recipient is still unresolved. Pass the
+     * [source] the send will pay from: the review only reads what is on file
+     * for it. Port of Swift's
      * `PlatformWalletManager.reviewShieldedTip`. Changes nothing and moves
      * no funds. Accepts `alice` and `alice.dash`.
      *
@@ -3238,14 +3248,18 @@ class PlatformWalletManager(
      */
     suspend fun reviewShieldedTip(
         walletId: ByteArray,
+        source: ShieldedTipSource,
         username: String,
         contactIdentityId: ByteArray? = null,
     ): ShieldedTipReview = teardownGate.op {
+        val (sourceIdentityId, sourceAccount) = source.nativeArguments()
         decodeShieldedTipReview(
             mapNativeErrors {
                 FundingNative.reviewShieldedTip(
                     managerHandle,
                     walletId,
+                    sourceIdentityId,
+                    sourceAccount,
                     username,
                     contactIdentityId,
                 )
@@ -3313,35 +3327,84 @@ class PlatformWalletManager(
         amount: Long,
         memo: String? = null,
         contactIdentityId: ByteArray? = null,
+    ): Unit = sendShieldedTipBody(
+        walletId, source, username, expectedRecipient, amount, memo, contactIdentityId, plan = null,
+    )
+
+    /**
+     * [sendShieldedTip] against [plan], a [ShieldedSpendKind.Transfer] plan
+     * of the paying account from [shieldedPlanSpend] whose amount and fee the
+     * user confirmed; pass the plan's [ShieldedSpendPlan.amount] as [amount].
+     * Port of Swift's `sendShieldedTip(…, plan:)`
+     * (`PlatformWalletManagerShieldedTips.swift`).
+     *
+     * Rust spends exactly the plan's notes for its fee, or throws
+     * [DashSdkError.PlatformWallet.ShieldedPlanChanged] with nothing reserved
+     * or sent when the plan no longer holds (the notes, the fee or the
+     * network's protocol version moved, or the plan is for another account,
+     * amount or kind): plan again and have the user confirm the new fee.
+     * That refusal leaves the recipient on file for the name as it was.
+     * Every other error is the one [sendShieldedTip] throws for the same
+     * call, and a caller cancelled while the native call runs still gets its
+     * outcome, as there.
+     */
+    suspend fun sendShieldedTip(
+        walletId: ByteArray,
+        source: ShieldedTipSource,
+        username: String,
+        expectedRecipient: ShieldedTipRecipient,
+        amount: Long,
+        memo: String? = null,
+        contactIdentityId: ByteArray? = null,
+        plan: ShieldedSpendPlan,
+    ): Unit = sendShieldedTipBody(
+        walletId, source, username, expectedRecipient, amount, memo, contactIdentityId, plan,
+    )
+
+    /** The send behind both [sendShieldedTip] overloads. */
+    @Suppress("LongParameterList")
+    private suspend fun sendShieldedTipBody(
+        walletId: ByteArray,
+        source: ShieldedTipSource,
+        username: String,
+        expectedRecipient: ShieldedTipRecipient,
+        amount: Long,
+        memo: String?,
+        contactIdentityId: ByteArray?,
+        plan: ShieldedSpendPlan?,
     ): Unit = teardownGate.opReturningCompletedResult {
-        // The C call takes the source as a nullable identity id beside an
-        // account number that it ignores when the id is present.
-        val sourceIdentityId: ByteArray?
-        val sourceAccount: Int
-        when (source) {
-            is ShieldedTipSource.Identity -> {
-                sourceIdentityId = source.identityId
-                sourceAccount = 0
-            }
-            is ShieldedTipSource.Account -> {
-                sourceIdentityId = null
-                sourceAccount = source.account
-            }
-        }
+        val (sourceIdentityId, sourceAccount) = source.nativeArguments()
         mapNativeErrors {
-            FundingNative.sendShieldedTip(
-                managerHandle,
-                walletId,
-                mnemonicResolver.nativeHandle,
-                sourceIdentityId,
-                sourceAccount,
-                username,
-                expectedRecipient.identityId,
-                expectedRecipient.address,
-                contactIdentityId,
-                amount,
-                memo,
-            )
+            if (plan == null) {
+                FundingNative.sendShieldedTip(
+                    managerHandle,
+                    walletId,
+                    mnemonicResolver.nativeHandle,
+                    sourceIdentityId,
+                    sourceAccount,
+                    username,
+                    expectedRecipient.identityId,
+                    expectedRecipient.address,
+                    contactIdentityId,
+                    amount,
+                    memo,
+                )
+            } else {
+                FundingNative.sendShieldedTipWithPlan(
+                    managerHandle,
+                    walletId,
+                    mnemonicResolver.nativeHandle,
+                    sourceIdentityId,
+                    sourceAccount,
+                    username,
+                    expectedRecipient.identityId,
+                    expectedRecipient.address,
+                    contactIdentityId,
+                    amount,
+                    memo,
+                    plan.nativeDigest,
+                )
+            }
         }
     }
 

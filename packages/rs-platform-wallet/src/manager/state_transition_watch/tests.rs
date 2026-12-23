@@ -123,7 +123,7 @@ fn should_put_addresses_after_contact_requests_256_per_filter() {
                 assert_eq!(*role, Role::Any);
                 addresses.len()
             }
-            StateTransitionFilter::Documents(_) => 0,
+            StateTransitionFilter::Documents(_) | StateTransitionFilter::IdentityRecipients(_) => 0,
         })
         .sum();
     assert_eq!(watched_addresses, 300);

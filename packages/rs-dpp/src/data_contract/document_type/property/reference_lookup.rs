@@ -334,9 +334,51 @@ impl DocumentReferenceLookup {
             .join(", ")
     }
 
+    /// At registration from protocol version 16, require an exact index and
+    /// a stored value for every key. The first index found by [`Self::resolve_index`]
+    /// may repeat a property, even when another index covers all keys.
+    pub fn index_coverage_error(&self, referenced: DocumentTypeRef) -> Option<String> {
+        let index_name = match self.resolve_index(referenced) {
+            Ok(name) => name,
+            Err(reason) => return Some(reason),
+        };
+        let covers_all_keys = referenced.indexes().values().any(|index| {
+            index.unique
+                && index.bucketing().is_none()
+                && index.properties.len() == self.keys.len()
+                && self.keys.keys().all(|key| {
+                    index
+                        .properties
+                        .iter()
+                        .any(|property| property.name == *key)
+                })
+        });
+        if !covers_all_keys {
+            return Some(format!(
+                "\"{}\" has no unique index over exactly ({}): index \"{index_name}\" \
+                 repeats a property and leaves a key out",
+                referenced.name(),
+                self.find_by_names()
+            ));
+        }
+        // A stored type can predate the ban on transient index properties.
+        // Check the keys themselves, including any the first index omitted.
+        self.keys
+            .keys()
+            .find(|key| is_transient(referenced, key))
+            .map(|key| {
+                format!(
+                    "findBy names \"{key}\" of \"{}\", which is transient or inside a transient \
+                     object: its value is never stored, so findBy could never find a document",
+                    referenced.name()
+                )
+            })
+    }
+
     /// The name of the unique index of `referenced` this lookup finds its
-    /// document through: one whose properties are exactly the ones `keys`
-    /// fills, in any order, and that does not bucket its first property
+    /// document through. It has as many properties as there are keys, each
+    /// property named by a key. [`Self::index_coverage_error`] checks the reverse
+    /// at registration from protocol version 16. The index cannot bucket its first property
     /// (`timeRange`, `integerRange`), whose first key part is a window start no
     /// referring value names. Two unique indexes over the same properties find
     /// the same document, so the first by name is taken. A type's indexes never
@@ -746,8 +788,9 @@ impl DocumentReferenceLookup {
     /// `reference_property`, `None` for its owner or creator reference),
     /// cannot resolve in `referenced`, the referenced document type; `None`
     /// when it can. The
-    /// properties `findBy` names must be exactly those of a unique index that
-    /// does not bucket its first property ([`Self::resolve_index`]), so the key
+    /// lookup must resolve through a unique index that does not bucket its first
+    /// property ([`Self::resolve_index`], with [`Self::index_coverage_error`]
+    /// checked separately at registration from protocol version 16), so the key
     /// finds at most one document; the referenced type may not be `indexOnly`;
     /// no index property may be transient, a value no stored document holds;
     /// and each source must hold the same kind of value as the index property
@@ -1355,7 +1398,15 @@ mod tests {
     }
 
     fn document_type(name: &str, schema: Value) -> DocumentType {
-        let platform_version = PlatformVersion::latest();
+        document_type_at(name, schema, false, PlatformVersion::latest())
+    }
+
+    fn document_type_at(
+        name: &str,
+        schema: Value,
+        full_validation: bool,
+        platform_version: &PlatformVersion,
+    ) -> DocumentType {
         let config =
             DataContractConfig::default_for_version(platform_version).expect("config should build");
         DocumentType::try_from_schema(
@@ -1367,7 +1418,7 @@ mod tests {
             None,
             &BTreeMap::new(),
             &config,
-            false,
+            full_validation,
             &mut vec![],
             platform_version,
         )
@@ -1378,6 +1429,10 @@ mod tests {
     /// and a non-unique `byNote` index, immutable and not transferable, with
     /// `extra` merged into its schema.
     fn join_request_with(extra: Value) -> DocumentType {
+        document_type("joinRequest", join_request_schema(extra))
+    }
+
+    fn join_request_schema(extra: Value) -> Value {
         let mut schema = platform_value!({
             "type": "object",
             "canBeDeleted": false,
@@ -1398,7 +1453,7 @@ mod tests {
             "additionalProperties": false
         });
         merge_keywords(&mut schema, extra);
-        document_type("joinRequest", schema)
+        schema
     }
 
     /// Merges the top-level keywords of `extra` into `schema`.
@@ -1494,6 +1549,103 @@ mod tests {
                 Ok("bySubmittedCharter".to_string())
             );
         }
+    }
+
+    #[test]
+    fn should_check_coverage_only_against_unique_unbucketed_indexes() {
+        let lookup = lookup(&[("submittedCharterId", "."), ("$createdAt", "created")]);
+        for exact in [
+            platform_value!({
+                "name": "byDate",
+                "properties": [{ "$createdAt": "asc" }, { "submittedCharterId": "asc" }],
+                "unique": false
+            }),
+            platform_value!({
+                "name": "byDay",
+                "properties": [{ "$createdAt": "asc" }, { "submittedCharterId": "asc" }],
+                "unique": true,
+                "timeRange": { "on": "$createdAt", "range": 86400, "step": 86400 }
+            }),
+        ] {
+            let referenced = join_request_with(platform_value!({
+                "required": ["submittedCharterId", "$createdAt"],
+                "indices": [
+                    {
+                        "name": "byCharter",
+                        "properties": [{ "submittedCharterId": "asc" }, { "submittedCharterId": "asc" }],
+                        "unique": true
+                    },
+                    exact
+                ]
+            }));
+            assert_eq!(
+                lookup.resolve_index(referenced.as_ref()).as_deref(),
+                Ok("byCharter")
+            );
+            let reason = lookup
+                .index_coverage_error(referenced.as_ref())
+                .expect("no exact usable index");
+            assert!(reason.contains("repeats"), "{reason}");
+        }
+    }
+
+    #[test]
+    fn should_check_coverage_without_assuming_an_index_resolved() {
+        let lookup = lookup(&[("note", ".")]);
+        let referenced = join_request();
+        let reason = lookup
+            .resolve_index(referenced.as_ref())
+            .expect_err("byNote is not unique");
+        assert_eq!(
+            lookup.index_coverage_error(referenced.as_ref()),
+            Some(reason)
+        );
+    }
+
+    /// Protocol version 13 could register a type with a transient index property.
+    #[test]
+    fn should_check_coverage_for_a_transient_key_omitted_by_the_first_index() {
+        let lookup = lookup(&[("submittedCharterId", "."), ("note", "note")]);
+        let schema = join_request_schema(platform_value!({
+            "transient": ["submittedCharterId"],
+            "indices": [
+                {
+                    "name": "byNote",
+                    "properties": [{ "note": "asc" }, { "note": "asc" }],
+                    "unique": true
+                },
+                {
+                    "name": "byNoteAndCharter",
+                    "properties": [{ "note": "asc" }, { "submittedCharterId": "asc" }],
+                    "unique": true
+                }
+            ]
+        }));
+        let referenced = document_type_at(
+            "joinRequest",
+            schema,
+            true,
+            PlatformVersion::get(13).unwrap(),
+        );
+        assert_eq!(
+            lookup.resolve_index(referenced.as_ref()).as_deref(),
+            Ok("byNote")
+        );
+        assert_eq!(
+            lookup.referenced_side_error(
+                elected_charter().as_ref(),
+                Some("memberId"),
+                referenced.as_ref()
+            ),
+            None
+        );
+        let reason = lookup
+            .index_coverage_error(referenced.as_ref())
+            .expect("the omitted key is transient");
+        assert!(
+            reason.contains("submittedCharterId") && reason.contains("transient"),
+            "{reason}"
+        );
     }
 
     #[test]

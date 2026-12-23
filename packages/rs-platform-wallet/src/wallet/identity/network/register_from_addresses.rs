@@ -33,6 +33,7 @@ use crate::outbox::record::Gate;
 use crate::wallet::asset_lock::orchestration::refuse_uncreditable_addresses;
 use crate::wallet::identity::network::key_admission::refuse_keys_the_network_refuses_now;
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
+use crate::wallet::platform_addresses::{archive_fee_of_size, ArchiveReserve};
 
 use super::*;
 
@@ -46,7 +47,8 @@ pub enum IdentityFundingInputs {
     /// The wallet picks the inputs among the platform addresses of `account_index`: they give
     /// the new identity `amount` credits (and the output, when there is one, its credits), and
     /// the first of them keeps enough to pay the fee Drive takes from it, by the estimate for
-    /// the identity's keys at the network's protocol version.
+    /// the identity's keys at the network's protocol version, and the archive fee of the
+    /// registration's bytes where that version charges one.
     Auto {
         /// The platform-payment account whose addresses fund the identity.
         account_index: u32,
@@ -66,13 +68,7 @@ pub(crate) fn identity_funding_fee_for_inputs<'a>(
     user_fee_increase: UserFeeIncrease,
     network_version: u32,
 ) -> WalletResult<impl Fn(usize) -> Credits> {
-    let platform_version = PlatformVersion::get(network_version).map_err(|_| {
-        PlatformWalletError::NetworkProtocolVersionUnsupported {
-            network: network_version,
-            latest_supported: PlatformVersion::latest().protocol_version,
-        }
-        .before_dispatch()
-    })?;
+    let platform_version = known_network_version(network_version)?;
     let keys: Vec<&IdentityPublicKey> = keys.into_iter().collect();
     let max_inputs = usize::from(platform_version.dpp.state_transitions.max_address_inputs);
     let fees = (0..=max_inputs)
@@ -93,6 +89,83 @@ pub(crate) fn identity_funding_fee_for_inputs<'a>(
             .before_dispatch()
         })?;
     Ok(move |input_count: usize| fees.get(input_count).copied().unwrap_or(Credits::MAX))
+}
+
+/// The archive fee the estimate of [`identity_funding_fee_for_inputs`] already counts for each
+/// number of inputs, at the network's protocol version `network_version`: that of the
+/// transaction bytes `IdentityCreateFromAddressesTransition::estimated_transaction_bytes_for_keys`
+/// gives for `keys`, which take each input as a P2PKH one.
+pub(crate) fn identity_funding_counted_archive_for_inputs<'a>(
+    keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
+    network_version: u32,
+) -> WalletResult<impl Fn(usize) -> Credits> {
+    let platform_version = known_network_version(network_version)?;
+    let keys: Vec<&IdentityPublicKey> = keys.into_iter().collect();
+    let max_inputs = usize::from(platform_version.dpp.state_transitions.max_address_inputs);
+    let counted = (0..=max_inputs)
+        .map(|input_count| {
+            IdentityCreateFromAddressesTransition::estimated_transaction_bytes_for_keys(
+                keys.iter().copied(),
+                input_count,
+            )
+            .map(|bytes| archive_fee_of_size(bytes, platform_version))
+        })
+        .collect::<Result<Vec<Credits>, _>>()
+        .map_err(|e| {
+            PlatformWalletError::InvalidIdentityData(format!(
+                "could not estimate the fee of the identity's registration: {e}"
+            ))
+            .before_dispatch()
+        })?;
+    Ok(move |input_count: usize| counted.get(input_count).copied().unwrap_or(0))
+}
+
+/// The size of an address-funded identity create spending the inputs it is given, with the key
+/// type of each `P2pqkh` one ([`identity_create_size_for_inputs`]).
+type IdentityCreateSize<'a> = dyn Fn(
+        &BTreeMap<PlatformAddress, Credits>,
+        &BTreeMap<PlatformAddress, KeyType>,
+    ) -> WalletResult<usize>
+    + 'a;
+
+/// What the first input of an address-funded identity create keeps for a selection of
+/// `candidates`: `fee_for_inputs` for its number of inputs, and the archive fee at
+/// `network_version` of its bytes as `create_size` measures them, beyond the part of it
+/// `counted_archive` says the estimate already counts. Only inputs with witnesses larger than a
+/// P2PKH one (`P2pqkh`) leave anything beyond it.
+pub(crate) fn identity_funding_fee_for_selection<F, A>(
+    fee_for_inputs: F,
+    counted_archive: A,
+    create_size: &IdentityCreateSize<'_>,
+    candidates: &[(PlatformAddress, Credits)],
+    p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
+    network_version: u32,
+) -> WalletResult<impl Fn(&Vec<(PlatformAddress, Credits)>) -> Credits + use<F, A>>
+where
+    F: Fn(usize) -> Credits,
+    A: Fn(usize) -> Credits,
+{
+    let archive = ArchiveReserve::new(
+        candidates,
+        |inputs| create_size(inputs, p2pqkh_key_types),
+        known_network_version(network_version)?,
+    )?;
+    Ok(move |inputs: &Vec<(PlatformAddress, Credits)>| {
+        let uncounted = archive
+            .for_inputs(inputs)
+            .saturating_sub(counted_archive(inputs.len()));
+        fee_for_inputs(inputs.len()).saturating_add(uncounted)
+    })
+}
+
+fn known_network_version(network_version: u32) -> WalletResult<&'static PlatformVersion> {
+    PlatformVersion::get(network_version).map_err(|_| {
+        PlatformWalletError::NetworkProtocolVersionUnsupported {
+            network: network_version,
+            latest_supported: PlatformVersion::latest().protocol_version,
+        }
+        .before_dispatch()
+    })
 }
 
 const SECP256K1_SIGNATURE_SIZE: usize = AddressWitness::P2PKH_SIGNATURE_SIZE;

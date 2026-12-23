@@ -42,12 +42,14 @@ internal enum class ShieldedTipSourceChoice(val label: String, val tag: String) 
 
 /**
  * What the user reviewed: the amount the wallet parsed from the typed text,
- * the name as it was reviewed, and the wallet's review of it. The send takes
- * all three back unchanged.
+ * the name as it was reviewed, the payer it was reviewed for, and the
+ * wallet's review of it. The send takes all four back unchanged: a review is
+ * read for its payer, so it is never sent from another one.
  */
 internal data class ReviewedShieldedTip(
     val username: String,
     val credits: Long,
+    val source: ShieldedTipSourceChoice,
     val review: ShieldedTipReview,
 )
 
@@ -79,8 +81,12 @@ internal data class ShieldedIdentityBalanceRead(
         get() = failure?.let { "Could not read: $it" } ?: ShieldedTipMessages.identityBalanceText(balance)
 }
 
-/** The fields a review reads, as they were when it started. */
-internal data class ShieldedTipDraft(val username: String, val amountText: String)
+/** The fields a review reads, as they were when it started: the name, the amount and the payer. */
+internal data class ShieldedTipDraft(
+    val username: String,
+    val amountText: String,
+    val source: ShieldedTipSourceChoice,
+)
 
 /** What the screen does with a review the wallet returned. */
 internal sealed interface ShieldedTipReviewStep {
@@ -151,8 +157,8 @@ internal object ShieldedTipMessages {
 
     const val RECIPIENT_CHANGED =
         "This username now pays a different identity or shielded address than the " +
-            "recipient this wallet last confirmed for it. Check the change with the " +
-            "recipient before you send."
+            "recipient this wallet last confirmed, or may have paid, for it. Check the " +
+            "change with the recipient before you send."
 
     const val NO_USERNAME =
         "No DashPay username is known for this contact. A tip is paid to the shielded " +
@@ -179,10 +185,9 @@ internal object ShieldedTipMessages {
             "to this recipient, and the refusal ending does not mean the tip failed."
 
     /**
-     * The review line for how the recipient compares with the one this
-     * wallet last confirmed for the name. A recipient is confirmed when a
-     * send to it is admitted, before anything is built, so none of these
-     * says a tip was paid.
+     * The review line for how the recipient compares with the one the paying
+     * identity last confirmed for the name, or one an earlier tip may have
+     * paid. A recipient is confirmed once a tip to it executed.
      */
     fun changeText(change: ShieldedTipRecipientChange): String = when (change) {
         ShieldedTipRecipientChange.New ->
@@ -190,8 +195,19 @@ internal object ShieldedTipMessages {
         ShieldedTipRecipientChange.Unchanged ->
             "Same recipient as the one last confirmed for this username."
         is ShieldedTipRecipientChange.Changed ->
-            "Differs from the recipient last confirmed for this username. Previously: " +
+            "Differs from the recipient last confirmed, or possibly paid, for this username. " +
+                "Previously: " +
                 "identity ${change.previous.identityId.toBase58Short()}."
+        is ShieldedTipRecipientChange.MaybePaid ->
+            "An earlier tip to this username may already have been paid, to identity " +
+                "${change.recipient.identityId.toBase58Short()}, and the wallet can no longer " +
+                "tell whether it was. Check shielded activity before sending again."
+    }
+
+    /** Whether the review line is shown as a warning. */
+    fun changeIsWarning(change: ShieldedTipRecipientChange): Boolean = when (change) {
+        ShieldedTipRecipientChange.New, ShieldedTipRecipientChange.Unchanged -> false
+        is ShieldedTipRecipientChange.Changed, is ShieldedTipRecipientChange.MaybePaid -> true
     }
 
     /**
