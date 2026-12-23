@@ -43,6 +43,7 @@ mod identity_public_keys;
 mod identity_removal;
 mod identity_token_sync;
 mod identity_withdrawals;
+mod keywallet;
 mod manager_snapshots;
 mod masternode_vote;
 mod masternode_voting_key;
