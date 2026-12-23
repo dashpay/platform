@@ -11,7 +11,7 @@ use crate::crypto::sha256;
 use crate::{ConsensusError, Proposal, ProposerHeartbeat, VoteType};
 
 /// The most vote extensions Tenderdash verifies in one vote or commit.
-const MAX_VOTE_EXTENSIONS: usize = 32;
+pub const MAX_VOTE_EXTENSIONS: usize = 32;
 
 const VOTE_DOMAIN: &str = "dpbvote";
 const PROPOSAL_DOMAIN: &str = "dpproposal";

@@ -24,18 +24,20 @@ impl Machine {
         Ok(())
     }
 
-    fn set_proposal(&mut self, mut proposal: Proposal, received: Time) -> Act {
+    /// Checks a proposal. Gives it as this node understands it, and whether its signature could
+    /// be checked, or nothing when the round has no use for it.
+    pub(super) fn judge_proposal(&self, mut proposal: Proposal) -> Act<Option<(Proposal, bool)>> {
         let state = &self.state;
         if state.proposal.is_some()
             || proposal.height != state.height
             || proposal.round != state.round
         {
-            return Ok(());
+            return Ok(None);
         }
         if state.commit.as_ref().is_some_and(|commit| {
             state.collects(&commit.block_id) && proposal.block_id != commit.block_id
         }) {
-            return Ok(());
+            return Ok(None);
         }
         if proposal.pol_round < -1 || proposal.pol_round >= proposal.round {
             return Err(refused("the earlier round is not earlier"));
@@ -56,6 +58,13 @@ impl Machine {
             }
         }
         let is_signed = self.verify_proposal(&proposal)?;
+        Ok(Some((proposal, is_signed)))
+    }
+
+    fn set_proposal(&mut self, proposal: Proposal, received: Time) -> Act {
+        let Some((proposal, is_signed)) = self.judge_proposal(proposal)? else {
+            return Ok(());
+        };
         if self.state.proposal_parts.is_none() {
             let header = proposal.block_id.part_set_header.clone();
             self.state.proposal_parts = Some(Arc::new(PartSet::from_header(header)));

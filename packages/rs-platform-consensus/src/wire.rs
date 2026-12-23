@@ -7,7 +7,7 @@
 //! such field in a block would be enough to part this engine from the network, so odd bytes are
 //! first rewritten to what Go reads.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
 use prost::encoding::{encode_varint, encoded_len_varint};
@@ -255,7 +255,9 @@ fn is_ordinary(bytes: &[u8], schema: &Schema, unknown: i32) -> Option<bool> {
 /// A message in the form `prost` reads as Go reads the original.
 fn rewrite(bytes: &[u8], schema: &Schema, unknown: i32) -> Result<Vec<u8>, &'static str> {
     let mut reader = Reader { bytes, at: 0 };
-    let mut fields: Vec<(Option<Replaces>, Vec<u8>)> = Vec::new();
+    let mut fields: Vec<Vec<u8>> = Vec::new();
+    // Where the last field of each kind is that a later one takes the place of.
+    let mut replaced: HashMap<Replaces, usize> = HashMap::new();
     while !reader.is_done() {
         let tag = reader.varint()?;
         let (number, wire_type) = ((tag >> 3) as i32, tag & 7);
@@ -277,16 +279,17 @@ fn rewrite(bytes: &[u8], schema: &Schema, unknown: i32) -> Result<Vec<u8>, &'sta
             }
             _ => None,
         };
-        if replaces.is_some() {
-            fields.retain(|(earlier, _)| *earlier != replaces);
+        let earlier = replaces.and_then(|replaces| replaced.insert(replaces, fields.len()));
+        if let Some(earlier) = earlier.and_then(|earlier| fields.get_mut(earlier)) {
+            earlier.clear();
         }
-        fields.push((replaces, written));
+        fields.push(written);
     }
-    Ok(fields.into_iter().flat_map(|(_, field)| field).collect())
+    Ok(fields.concat())
 }
 
 /// What a later field takes the place of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Replaces {
     Oneof(i32),
     Field(i32),
@@ -390,6 +393,17 @@ mod tests {
         };
         let read: pb::Header = decode(&header.encode_to_vec()).unwrap();
         assert_eq!(read, header);
+    }
+
+    #[test]
+    fn should_read_many_repeated_fields_in_little_time() {
+        // Without the field at the end, nothing would have to be rewritten.
+        let mut message = [0x08, 2].repeat(500_000);
+        message.extend([0x08, 1, 0x7a, 0]);
+        let start = std::time::Instant::now();
+        let vote: Result<pb::Vote, _> = decode(&message);
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        assert_eq!(vote.map(|vote| vote.r#type), Ok(1));
     }
 
     #[test]

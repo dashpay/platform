@@ -158,6 +158,18 @@ impl Machine {
         )
     }
 
+    fn has_candidate(&self, parked: &Commit, commit: &Commit, peer: Option<&str>) -> bool {
+        is_same(parked, commit) || self.candidates.holds(self.state.height, peer, commit)
+    }
+
+    /// Whether a peer's commit is good, and this node does not have it yet.
+    pub(super) fn is_new_commit(&self, commit: &Commit, peer: &str) -> bool {
+        let parked = self.state.commit.as_ref();
+        commit.height == self.state.height
+            && !parked.is_some_and(|parked| self.has_candidate(parked, commit, Some(peer)))
+            && self.verify_commit(commit).is_ok()
+    }
+
     /// Keeps a second commit, in case the application rejects the first one's extensions.
     fn queue_candidate(
         &mut self,
@@ -167,7 +179,7 @@ impl Machine {
     ) -> Act {
         let height = self.state.height;
         let peer = from.map(|peer| peer.id.as_str());
-        if is_same(parked, commit) || self.candidates.holds(height, peer, commit) {
+        if self.has_candidate(parked, commit, peer) {
             return Ok(());
         }
         self.verify_commit(commit)?;

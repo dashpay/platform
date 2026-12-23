@@ -83,6 +83,9 @@ pub trait Env {
     /// next height, and a round skip certificate made of the votes that arrived.
     fn log(&mut self, input: &Input) -> Result<(), Halt>;
 
+    /// Hears that the input that is handled next changes nothing, and is not recorded.
+    fn skip_log(&mut self) {}
+
     /// Puts everything recorded so far on disk.
     fn flush(&mut self) -> Result<(), Halt>;
 

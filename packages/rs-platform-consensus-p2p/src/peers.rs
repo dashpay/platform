@@ -47,6 +47,8 @@ impl Default for PeerSettings {
     }
 }
 
+/// How many addresses of a peer to take from others.
+const MAX_ADDRESSES: usize = 8;
 const RETRY_STEP: i64 = 250;
 const RETRY_JITTER: i64 = 5_000;
 const MAX_RETRY: i64 = 30 * 60_000;
@@ -155,11 +157,11 @@ impl Peers {
             settings,
         };
         for address in peers.settings.bootstrap.clone() {
-            peers.add(address);
+            peers.trust(address);
         }
         for address in peers.settings.persistent.clone() {
             let id = address.id;
-            peers.add(address);
+            peers.trust(address);
             if let Some(known) = peers.known.get_mut(&id) {
                 known.is_persistent = true;
             }
@@ -176,8 +178,15 @@ impl Peers {
         self.known.len() as f64 / self.capacity().max(1) as f64
     }
 
-    /// Adds an address. Gives whether it is new.
+    /// Adds an address that a peer told. Gives whether it is new.
     pub(crate) fn add(&mut self, address: NodeAddress) -> bool {
+        let known = self.known.get(&address.id);
+        let is_full = known.is_some_and(|known| known.addresses.len() >= MAX_ADDRESSES);
+        !is_full && self.trust(address)
+    }
+
+    /// Adds an address from the settings or of a validator. Gives whether it is new.
+    fn trust(&mut self, address: NodeAddress) -> bool {
         if address.id == self.own {
             return false;
         }
@@ -213,7 +222,7 @@ impl Peers {
             known.is_protected = false;
         }
         for address in addresses {
-            self.add(address.clone());
+            self.trust(address.clone());
             if let Some(known) = self.known.get_mut(&address.id) {
                 known.is_protected = true;
                 known.brief = 0;
@@ -235,7 +244,7 @@ impl Peers {
             }
         }
         if let Some(address) = address {
-            self.add(address.clone());
+            self.trust(address.clone());
             if let Some(known) = self.known.get_mut(&address.id) {
                 known.is_on_demand = true;
                 known.brief = 0;
@@ -549,6 +558,19 @@ mod tests {
         assert_eq!(peers.next_dial(0), Dial::Now(address(9)));
         let leaves = peers.connected(address(9).id, Some(&address(9)), &[], 0);
         assert!(matches!(leaves, Ok(Some(_))), "{leaves:?}");
+    }
+
+    #[test]
+    fn should_take_few_addresses_of_a_peer_from_others() {
+        let mut peers = peers(PeerSettings::default());
+        let other = |port| NodeAddress { port, ..address(1) };
+        let taken = (1..=100).filter(|port| peers.add(other(*port)));
+        assert_eq!(taken.count(), MAX_ADDRESSES);
+        // The one of a validator still finds room.
+        peers.protect(&[other(200)]);
+        assert!(peers.known[&address(1).id]
+            .addresses
+            .contains_key(&other(200)));
     }
 
     #[test]

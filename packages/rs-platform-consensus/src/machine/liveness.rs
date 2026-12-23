@@ -570,6 +570,27 @@ impl Machine {
         Ok((true, certificate))
     }
 
+    /// Whether a certificate is for a later round of this height than the one held.
+    pub(super) fn wants_round_skip(&self, certificate: &RoundSkipCertificate) -> bool {
+        let state = &self.state;
+        let held = state.round_skip.as_ref();
+        self.round_skipping()
+            && certificate.height == state.height
+            && held.is_none_or(|held| certificate.round > held.round)
+            && state.step < Step::ApplyCommit
+    }
+
+    pub(super) fn verify_round_skip(
+        &self,
+        certificate: &RoundSkipCertificate,
+    ) -> Result<(), ConsensusError> {
+        certificate.verify(
+            self.bls.as_ref(),
+            &self.chain.chain_id,
+            &self.chain.validators,
+        )
+    }
+
     /// Moves past a round that a quorum gave up on.
     pub(super) fn add_round_skip(
         &mut self,
@@ -578,24 +599,11 @@ impl Machine {
         verified: bool,
     ) -> Act {
         let (height, round) = (certificate.height, certificate.round);
-        let is_newer = self
-            .state
-            .round_skip
-            .as_ref()
-            .is_none_or(|held| round > held.round);
-        if !self.round_skipping()
-            || height != self.state.height
-            || !is_newer
-            || self.state.step >= Step::ApplyCommit
-        {
+        if !self.wants_round_skip(&certificate) {
             return Ok(());
         }
         if !verified {
-            certificate.verify(
-                self.bls.as_ref(),
-                &self.chain.chain_id,
-                &self.chain.validators,
-            )?;
+            self.verify_round_skip(&certificate)?;
         }
         self.state.round_skip = Some(certificate.clone());
         self.outputs

@@ -122,6 +122,7 @@ pub(super) struct PeerState {
     pub(super) sent_votes: Budget,
     pub(super) sent_data: Budget,
     pub(super) vote_budget: Budget,
+    pub(super) extension_budget: Budget,
     pub(super) data_budget: Budget,
     pub(super) state_budget: Budget,
     pub(super) next_gossip: i64,
@@ -207,6 +208,8 @@ impl PeerState {
             sent_data: Budget::new(250.0, 400.0, now),
             // What Tenderdash allows its peers.
             vote_budget: Budget::new(600.0, 200.0, now),
+            // At once those of a whole quorum, as Tenderdash 2 sends them.
+            extension_budget: Budget::new(600.0, 3300.0, now),
             data_budget: Budget::new(500.0, 1000.0, now),
             state_budget: Budget::new(5000.0, 10_000.0, now),
             next_gossip: now,

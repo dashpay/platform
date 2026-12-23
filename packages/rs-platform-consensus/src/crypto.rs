@@ -19,11 +19,12 @@ pub trait SignatureScheme: Send + Sync {
     /// Whether a signature over a sign hash is the key's.
     fn verify(&self, public_key: &[u8], sign_hash: &[u8; 32], signature: &[u8]) -> bool;
 
-    /// Whether signatures over one sign hash, each after its key, are all their keys'.
-    fn verify_all(&self, sign_hash: &[u8; 32], signatures: &[(&[u8], &[u8])]) -> bool {
+    /// Whether each of some signatures over one sign hash is that of the key before it.
+    fn verify_each(&self, sign_hash: &[u8; 32], signatures: &[(&[u8], &[u8])]) -> Vec<bool> {
         signatures
             .iter()
-            .all(|(public_key, signature)| self.verify(public_key, sign_hash, signature))
+            .map(|(public_key, signature)| self.verify(public_key, sign_hash, signature))
+            .collect()
     }
 
     /// Recovers a quorum's signature from its members' shares.
@@ -48,11 +49,22 @@ impl SignatureScheme for Bls {
         verify_signature(public_key, sign_hash, signature)
     }
 
-    fn verify_all(&self, sign_hash: &[u8; 32], signatures: &[(&[u8], &[u8])]) -> bool {
+    /// Halves what does not verify together until the bad ones are found.
+    fn verify_each(&self, sign_hash: &[u8; 32], signatures: &[(&[u8], &[u8])]) -> Vec<bool> {
         match signatures {
-            [] => true,
-            [(public_key, signature)] => verify_signature(public_key, sign_hash, signature),
-            _ => verify_together(sign_hash, signatures).unwrap_or(false),
+            [] => Vec::new(),
+            [(public_key, signature)] => {
+                vec![verify_signature(public_key, sign_hash, signature)]
+            }
+            _ if verify_together(sign_hash, signatures) == Some(true) => {
+                vec![true; signatures.len()]
+            }
+            _ => {
+                let (first, second) = signatures.split_at(signatures.len() / 2);
+                let mut are_good = self.verify_each(sign_hash, first);
+                are_good.extend(self.verify_each(sign_hash, second));
+                are_good
+            }
         }
     }
 
@@ -71,15 +83,33 @@ impl SignatureScheme for Bls {
     }
 }
 
-/// How many good signatures to remember, at least.
+/// How many signatures to remember, at least, and how many of the bad ones.
 const REMEMBERED: usize = 1 << 14;
 
-/// A scheme that remembers the signatures it found good, so that none is verified twice. Threads
-/// can verify ahead of the one that needs the answers.
+/// A scheme that remembers what it found out about signatures, so that none is verified twice.
+/// Threads can verify ahead of the one that needs the answers.
 pub struct Remembering {
     scheme: Arc<dyn SignatureScheme>,
-    /// The digests of good signatures: the newest ones, and those before them.
-    good: Mutex<[HashSet<[u8; 32]>; 2]>,
+    /// What is known by the signatures' digests: the newest ones, and those before them. Good and
+    /// bad ones are apart, as anybody can make up any number of bad ones.
+    good: Mutex<Known>,
+    bad: Mutex<Known>,
+}
+
+type Known = [HashSet<[u8; 32]>; 2];
+
+fn knows(known: &Mutex<Known>, digest: &[u8; 32]) -> bool {
+    let known = known.lock().unwrap_or_else(PoisonError::into_inner);
+    known.iter().any(|known| known.contains(digest))
+}
+
+fn remember(known: &Mutex<Known>, digests: impl IntoIterator<Item = [u8; 32]>) {
+    let mut known = known.lock().unwrap_or_else(PoisonError::into_inner);
+    known[0].extend(digests);
+    if known[0].len() >= REMEMBERED {
+        known.swap(0, 1);
+        known[0].clear();
+    }
 }
 
 impl Remembering {
@@ -88,23 +118,15 @@ impl Remembering {
         Self {
             scheme,
             good: Mutex::default(),
+            bad: Mutex::default(),
         }
     }
-}
 
-impl Remembering {
-    /// Whether signatures that are known to be good include this one.
-    fn remembers(&self, digest: &[u8; 32]) -> bool {
-        let good = self.good.lock().unwrap_or_else(PoisonError::into_inner);
-        good.iter().any(|good| good.contains(digest))
-    }
-
-    fn remember(&self, digests: impl IntoIterator<Item = [u8; 32]>) {
-        let mut good = self.good.lock().unwrap_or_else(PoisonError::into_inner);
-        good[0].extend(digests);
-        if good[0].len() >= REMEMBERED {
-            good.swap(0, 1);
-            good[0].clear();
+    /// Whether a signature is good, when that is known.
+    fn recall(&self, digest: &[u8; 32]) -> Option<bool> {
+        match knows(&self.good, digest) {
+            true => Some(true),
+            false => knows(&self.bad, digest).then_some(false),
         }
     }
 }
@@ -122,40 +144,34 @@ fn signature_digest(public_key: &[u8], sign_hash: &[u8; 32], signature: &[u8]) -
 impl SignatureScheme for Remembering {
     fn verify(&self, public_key: &[u8], sign_hash: &[u8; 32], signature: &[u8]) -> bool {
         let digest = signature_digest(public_key, sign_hash, signature);
-        if self.remembers(&digest) {
-            return true;
+        if let Some(is_good) = self.recall(&digest) {
+            return is_good;
         }
         let is_good = self.scheme.verify(public_key, sign_hash, signature);
-        if is_good {
-            self.remember([digest]);
-        }
+        remember(if is_good { &self.good } else { &self.bad }, [digest]);
         is_good
     }
 
-    /// Finds out which ones are good when not all of them are.
-    fn verify_all(&self, sign_hash: &[u8; 32], signatures: &[(&[u8], &[u8])]) -> bool {
-        let (digests, unknown): (Vec<_>, Vec<_>) = signatures
+    fn verify_each(&self, sign_hash: &[u8; 32], signatures: &[(&[u8], &[u8])]) -> Vec<bool> {
+        let digests: Vec<_> = signatures
             .iter()
-            .map(|(key, signature)| {
-                (
-                    signature_digest(key, sign_hash, signature),
-                    (*key, *signature),
-                )
-            })
-            .filter(|(digest, _)| !self.remembers(digest))
-            .unzip();
-        if self.scheme.verify_all(sign_hash, &unknown) {
-            self.remember(digests);
-            return true;
+            .map(|(key, signature)| signature_digest(key, sign_hash, signature))
+            .collect();
+        let mut known: Vec<_> = digests.iter().map(|digest| self.recall(digest)).collect();
+        let unknown: Vec<_> = (0..signatures.len())
+            .filter(|index| known[*index].is_none())
+            .collect();
+        let asked: Vec<_> = unknown.iter().map(|index| signatures[*index]).collect();
+        let found = self.scheme.verify_each(sign_hash, &asked);
+        for (index, is_good) in unknown.iter().zip(&found) {
+            known[*index] = Some(*is_good);
         }
-        if let [_] = unknown[..] {
-            return false;
+        for (store, wanted) in [(&self.good, true), (&self.bad, false)] {
+            let found = unknown.iter().zip(&found);
+            let found = found.filter(|(_, is_good)| **is_good == wanted);
+            remember(store, found.map(|(index, _)| digests[*index]));
         }
-        let mut are_good = true;
-        for (public_key, signature) in unknown {
-            are_good &= self.verify(public_key, sign_hash, signature);
-        }
-        are_good
+        known.into_iter().map(|known| known == Some(true)).collect()
     }
 
     fn recover_signature(
@@ -376,9 +392,12 @@ mod tests {
     fn should_verify_signatures_together_as_it_does_one_by_one() {
         let good = quorum(12);
         for count in 0..=good.len() {
-            assert!(Bls.verify_all(&HASH, &slices(&good[..count])), "{count}");
+            assert_eq!(
+                Bls.verify_each(&HASH, &slices(&good[..count])),
+                vec![true; count]
+            );
         }
-        assert!(!Bls.verify_all(&[8; 32], &slices(&good)));
+        assert_eq!(Bls.verify_each(&[8; 32], &slices(&good)), vec![false; 12]);
 
         let infinity = |length| {
             let mut point = vec![0; length];
@@ -399,7 +418,8 @@ mod tests {
             for place in [0, 5, 11] {
                 let mut signatures = slices(&good);
                 signatures[place] = (key, signature);
-                assert!(!Bls.verify_all(&HASH, &signatures));
+                let expected: Vec<_> = (0..12).map(|index| index != place).collect();
+                assert_eq!(Bls.verify_each(&HASH, &signatures), expected);
             }
         }
     }
@@ -422,27 +442,27 @@ mod tests {
         };
         assert_eq!(sum_of(&bad), sum_of(&good));
 
-        assert!(!Bls.verify_all(&HASH, &slices(&bad)));
-
+        assert_eq!(verify_together(&HASH, &slices(&bad)), Some(false));
         let remembering = Remembering::new(Arc::new(Bls));
-        assert!(!remembering.verify_all(&HASH, &slices(&bad)));
+        for scheme in [&Bls as &dyn SignatureScheme, &remembering, &remembering] {
+            let found = scheme.verify_each(&HASH, &slices(&bad));
+            assert_eq!(found, [false, false, true]);
+        }
         let known = |(key, signature): (&[u8], &[u8])| {
-            remembering.remembers(&signature_digest(key, &HASH, signature))
+            remembering.recall(&signature_digest(key, &HASH, signature))
         };
-        assert_eq!(
-            slices(&bad).into_iter().map(known).collect::<Vec<_>>(),
-            [false, false, true]
-        );
+        let known: Vec<_> = slices(&bad).into_iter().map(known).collect();
+        assert_eq!(known, [Some(false), Some(false), Some(true)]);
     }
 
     #[test]
     fn should_remember_what_it_verified_together() {
         let good = quorum(5);
         let remembering = Remembering::new(Arc::new(Bls));
-        assert!(remembering.verify_all(&HASH, &slices(&good)));
+        assert_eq!(remembering.verify_each(&HASH, &slices(&good)), [true; 5]);
         for (key, signature) in &good {
-            assert!(remembering.remembers(&signature_digest(key, &HASH, signature)));
-            assert!(!remembering.remembers(&signature_digest(key, &[8; 32], signature)));
+            let known = |hash| remembering.recall(&signature_digest(key, hash, signature));
+            assert_eq!((known(&HASH), known(&[8; 32])), (Some(true), None));
         }
     }
 }

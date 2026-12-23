@@ -8,6 +8,7 @@ mod commits;
 mod env;
 mod execution;
 mod liveness;
+mod news;
 mod proposals;
 mod rounds;
 mod state;
@@ -27,7 +28,7 @@ pub use witnesses::Sidecar;
 use crate::crypto::SignatureScheme;
 use crate::{
     BitArray, BlockId, ChainState, Commit, ConsensusError, Electorate, HeightVoteSet, Message,
-    Part, PartSet, PartSetHeader, ProposerHeartbeat, Time, Vote, VoteType, MILLISECOND, SECOND,
+    PartSetHeader, ProposerHeartbeat, Time, Vote, VoteType, MILLISECOND, SECOND,
 };
 use commits::Candidates;
 use execution::Execution;
@@ -459,8 +460,9 @@ impl Machine {
 
     /// Handles one input and returns what is to be done.
     pub fn step(&mut self, input: Input, env: &mut dyn Env) -> Result<Vec<Output>, Halt> {
-        if !self.is_old_news(&input) {
-            env.log(&input)?;
+        match self.is_news(&input) {
+            true => env.log(&input)?,
+            false => env.skip_log(),
         }
         match input {
             Input::Start => {
@@ -511,44 +513,6 @@ impl Machine {
         }
         self.follow_liveness()?;
         Ok(std::mem::take(&mut self.outputs))
-    }
-
-    /// Whether a peer sends what this node has or has no use for, which changes nothing. Peers
-    /// must not fill the log with it.
-    fn is_old_news(&self, input: &Input) -> bool {
-        let Input::Message {
-            message,
-            from: Some(_),
-            ..
-        } = input
-        else {
-            return false;
-        };
-        let has = |parts: Option<&PartSet>, part: &Part| {
-            parts.is_none_or(|parts| {
-                parts
-                    .get(part.index() as usize)
-                    .is_some_and(|own| **own == *part)
-            })
-        };
-        let state = &self.state;
-        match message {
-            Message::Vote(vote) => {
-                let own = self.votes.get(vote.round, vote.vote_type);
-                let own = own.zip(usize::try_from(vote.index).ok());
-                let own = own.and_then(|(votes, index)| votes.get(index));
-                vote.height != state.height || own.is_some_and(|own| own == vote)
-            }
-            Message::BlockPart { height, part, .. } => {
-                *height != state.height || has(state.proposal_parts.as_deref(), part)
-            }
-            Message::WitnessPart { height, part, .. } => {
-                let witnesses = state.witnesses.as_ref();
-                let parts = witnesses.and_then(|witnesses| witnesses.parts.as_deref());
-                *height != state.height || has(parts, part)
-            }
-            _ => false,
-        }
     }
 
     /// Starts the timers over, for a machine that was brought to its state by replaying a log.

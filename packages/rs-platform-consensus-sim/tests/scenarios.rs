@@ -3188,6 +3188,83 @@ fn should_log_nothing_that_it_has_already() {
 }
 
 #[test]
+fn should_log_nothing_that_is_forged_or_of_no_use() {
+    let mut node = network(4).start(1);
+    let block = node.make_block(1, "block");
+    let proposal = node.make_proposal(1, -1, block.id(), block.block.time());
+    let vote = |node: &Node, vote_type, round| {
+        Vote::clone(&node.make_vote(OTHERS[0], vote_type, round, block.id(), &[]))
+    };
+    let part = block.parts.get(0).expect("a part").to_proto().clone();
+    let part_message = |part: pb::Part| Message::BlockPart {
+        height: 1,
+        round: 1,
+        part: Arc::new(Part::from_proto(part).expect("a part")),
+    };
+    let claim = |peer: &str, round| Input::PeerMajority {
+        peer: peer.to_string(),
+        height: 1,
+        round,
+        vote_type: VoteType::Prevote,
+        block_id: block.id().clone(),
+    };
+
+    let mut forged_proposal = proposal.clone();
+    forged_proposal.signature[0] ^= 1;
+    let mut later_proposal = proposal.clone();
+    later_proposal.round = 2;
+    let mut forged_vote = vote(&node, VoteType::Prevote, 1);
+    forged_vote.signature[0] ^= 1;
+    let mut misplaced_vote = vote(&node, VoteType::Prevote, 1);
+    misplaced_vote.index = 2;
+    let mut extended_vote = vote(&node, VoteType::Precommit, 1);
+    extended_vote.extensions = unsigned(&[threshold_extension("forged")]);
+    let mut damaged_part = part.clone();
+    damaged_part.bytes[0] ^= 1;
+    let mut forged_commit = node.make_commit(1, block.id(), &[]);
+    forged_commit.threshold_block_signature[0] ^= 1;
+    let next_commit = node.make_commit_at(2, 1, block.id(), &[]);
+    let useless = [
+        Message::Proposal(forged_proposal),
+        Message::Proposal(later_proposal),
+        Message::Vote(Arc::new(forged_vote)),
+        Message::Vote(Arc::new(misplaced_vote)),
+        Message::Vote(Arc::new(extended_vote)),
+        part_message(damaged_part),
+        Message::Commit(Arc::new(forged_commit)),
+        Message::Commit(Arc::new(next_commit)),
+    ];
+    let assert_useless = |node: &mut Node| {
+        let before = (node.outside.logged.len(), node.state().clone());
+        let votes = node.machine.votes().clone();
+        for message in &useless {
+            node.deliver(message.clone());
+        }
+        assert_eq!((node.outside.logged.len(), node.state().clone()), before);
+        assert_eq!(*node.machine.votes(), votes);
+    };
+    // No proposal says yet which block a part belongs to.
+    node.deliver(part_message(part.clone()));
+    assert_useless(&mut node);
+    let before = node.outside.logged.len();
+    node.deliver(Message::Proposal(proposal));
+    assert_eq!(node.outside.logged.len(), before + 1);
+    assert_useless(&mut node);
+
+    // A validator may be ahead by two rounds that nobody else is in, and a peer claims once.
+    let before = node.outside.logged.len();
+    for round in 5..8 {
+        let vote = vote(&node, VoteType::Prevote, round);
+        node.deliver(Message::Vote(Arc::new(vote)));
+    }
+    assert_eq!(node.outside.logged.len(), before + 2);
+    for (peer, round) in [("a", 1), ("a", 1), ("b", 1), ("b", 9), ("c", 1)] {
+        node.input(claim(peer, round));
+    }
+    assert_eq!(node.outside.logged.len(), before + 5);
+}
+
+#[test]
 fn should_take_marked_transactions_like_any_other_before_there_are_witnesses() {
     let (mut node, block, witnesses) = proposed_with_witness(2, &with_witness(b"small"));
     assert_eq!(block.block.witnesses, None);

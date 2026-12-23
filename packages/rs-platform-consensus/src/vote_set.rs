@@ -135,16 +135,7 @@ impl VoteSet {
             return Err(ConsensusError::Refused("vote", "unexpected step").into());
         }
         let validator = check_voter(validators, vote)?;
-        let index = vote.index as usize;
-        let known = [
-            self.votes[index]
-                .as_ref()
-                .filter(|known| known.block_id == vote.block_id),
-            self.by_block
-                .get(&vote.block_id)
-                .and_then(|votes| votes.votes[index].as_ref()),
-        ];
-        if let Some(known) = known.into_iter().flatten().next() {
+        if let Some(known) = self.same_vote(vote) {
             return if known.signature == vote.signature {
                 Ok(false)
             } else {
@@ -164,6 +155,21 @@ impl VoteSet {
             VoteType::Precommit => vote.extension_identity(electorate.chain_id, validators)?,
         };
         self.add_verified(electorate, vote, identity, validator.voting_power)
+    }
+
+    /// The validator's vote for the same block, when that is known.
+    fn same_vote(&self, vote: &Vote) -> Option<&Arc<Vote>> {
+        let index = usize::try_from(vote.index).ok()?;
+        let kept = self
+            .get(index)
+            .filter(|kept| kept.block_id == vote.block_id);
+        kept.or_else(|| {
+            self.by_block
+                .get(&vote.block_id)?
+                .votes
+                .get(index)?
+                .as_ref()
+        })
     }
 
     fn add_verified(
@@ -325,6 +331,11 @@ impl VoteSet {
         Ok(())
     }
 
+    /// Whether a claim of a peer would count: it made none yet, and there is room.
+    pub(crate) fn takes_claim(&self, peer: &str) -> bool {
+        self.claims.len() < MAX_PEER_MAJORITIES && !self.claims.contains_key(peer)
+    }
+
     /// The round of the votes.
     pub fn round(&self) -> i32 {
         self.round
@@ -457,6 +468,33 @@ impl HeightVoteSet {
         self.round
     }
 
+    /// Whether a vote is news: a validator signed it, and this set does not have it yet.
+    pub fn is_news(&self, electorate: Electorate<'_>, vote: &Vote) -> bool {
+        let Ok(voter) = check_voter(electorate.validators, vote) else {
+            return false;
+        };
+        let has_room = match self.get(vote.round, vote.vote_type) {
+            Some(votes) => votes.same_vote(vote).is_none(),
+            None => self.may_open_round(&vote.pro_tx_hash),
+        };
+        self.has_public_keys
+            && vote.height == self.height
+            && has_room
+            && vote
+                .verify(
+                    electorate.bls,
+                    electorate.chain_id,
+                    electorate.validators,
+                    voter.public_key.as_deref(),
+                )
+                .is_ok()
+    }
+
+    fn may_open_round(&self, voter: &[u8; 32]) -> bool {
+        let rounds = self.catchup_rounds.get(voter);
+        rounds.is_none_or(|rounds| *rounds < MAX_CATCHUP_ROUNDS)
+    }
+
     /// Adds a vote and says whether it is new, as [`VoteSet::add`].
     pub fn add(
         &mut self,
@@ -473,8 +511,7 @@ impl HeightVoteSet {
                 return Err(ConsensusError::Refused("vote", "unexpected step").into());
             }
             check_voter(electorate.validators, vote)?;
-            let rounds = self.catchup_rounds.get(&vote.pro_tx_hash);
-            if rounds.is_some_and(|rounds| *rounds >= MAX_CATCHUP_ROUNDS) {
+            if !self.may_open_round(&vote.pro_tx_hash) {
                 return Err(ConsensusError::Refused("vote", "too many rounds ahead").into());
             }
             self.open(vote.round, electorate.validators);

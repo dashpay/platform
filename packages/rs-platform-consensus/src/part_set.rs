@@ -84,8 +84,8 @@ impl PartSet {
         self.parts[index] = Some(part);
     }
 
-    /// Adds a part, and says whether it was missing.
-    pub fn add(&mut self, part: Arc<Part>) -> Result<bool, ConsensusError> {
+    /// Whether a part is one of the set that is still missing.
+    pub fn lacks(&self, part: &Part) -> Result<bool, ConsensusError> {
         let refused = |reason| ConsensusError::Refused("block part", reason);
         let Some(slot) = self.parts.get(part.0.index as usize) else {
             return Err(refused("an index beyond the last part"));
@@ -102,8 +102,16 @@ impl PartSet {
         if !merkle::verify_proof(proof, &self.header.hash, &part.0.bytes) {
             return Err(refused("the proof does not verify"));
         }
-        self.insert(part);
         Ok(true)
+    }
+
+    /// Adds a part, and says whether it was missing.
+    pub fn add(&mut self, part: Arc<Part>) -> Result<bool, ConsensusError> {
+        let is_missing = self.lacks(&part)?;
+        if is_missing {
+            self.insert(part);
+        }
+        Ok(is_missing)
     }
 
     /// What the parts are proven against.

@@ -14,7 +14,7 @@ use platform_consensus::proto::consensus as pb;
 use platform_consensus::proto::consensus::message::Sum;
 use platform_consensus::{
     BitArray, BlockId, ChainState, Commit, ConsensusError, HeightVoteSet, Message, PartSetHeader,
-    ProposerHeartbeat, Time, Vote, VoteSet, VoteType, BLOCK_PART_SIZE, SECOND,
+    ProposerHeartbeat, Time, Vote, VoteSet, VoteType, BLOCK_PART_SIZE, MAX_VOTE_EXTENSIONS, SECOND,
 };
 use rand::rngs::StdRng;
 use rand::seq::IteratorRandom;
@@ -160,6 +160,22 @@ fn sum_of(message: &Message) -> Option<Sum> {
     message.to_proto().sum
 }
 
+/// How many signatures of extensions a message comes with.
+fn extensions_of(message: &Sum) -> usize {
+    match message {
+        Sum::Vote(pb::Vote { vote: Some(vote) }) => vote.vote_extensions.len(),
+        Sum::Commit(pb::Commit {
+            commit: Some(commit),
+        }) => commit.threshold_vote_extensions.len(),
+        _ => 0,
+    }
+}
+
+/// What a vote costs of what a peer takes: the signatures it has to verify.
+fn cost_of(vote: &Vote) -> f64 {
+    (1 + vote.extensions.len()) as f64
+}
+
 fn no_negatives(height: i64, round: i32) -> Result<(), Fault> {
     if height < 0 || round < 0 {
         return Err(Fault::Invalid("a negative number".to_string()));
@@ -237,7 +253,13 @@ impl Gossip {
             return Ok(None);
         };
         let is_paid = match &message {
-            Sum::Vote(_) | Sum::Commit(_) => peer.vote_budget.spend(1.0, now),
+            Sum::Vote(_) | Sum::Commit(_) => {
+                let extensions = extensions_of(&message);
+                // Such a message is odd, but a later version may allow it.
+                extensions <= MAX_VOTE_EXTENSIONS
+                    && peer.extension_budget.spend(extensions as f64, now)
+                    && peer.vote_budget.spend(1.0, now)
+            }
             Sum::Proposal(_) => peer.data_budget.spend(PROPOSAL_COST, now),
             Sum::BlockPart(_) | Sum::WitnessPart(_) | Sum::ProposalPol(_) => {
                 peer.data_budget.spend(1.0, now)
@@ -791,7 +813,7 @@ impl Turn<'_> {
             let had = self.peer.votes(vote.height, vote.round, vote.vote_type);
             let is_missing = had.is_some_and(|had| !had.get(index));
             if is_missing
-                && self.peer.sent_votes.spend(1.0, self.now)
+                && self.peer.sent_votes.spend(cost_of(&vote), self.now)
                 && self.send_message(VOTE_CHANNEL, &Message::Vote(vote.clone()))
             {
                 self.peer.vote_sent(&vote, self.now);
@@ -813,7 +835,7 @@ impl Turn<'_> {
         if self.is_validator && peer_height == height {
             self.peer.offer_votes_again(now, interval);
             while let Some(vote) = self.missing_vote() {
-                if !self.peer.sent_votes.spend(1.0, now)
+                if !self.peer.sent_votes.spend(cost_of(&vote), now)
                     || !self.send_message(VOTE_CHANNEL, &Message::Vote(vote.clone()))
                 {
                     break;
