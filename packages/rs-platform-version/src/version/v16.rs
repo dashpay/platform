@@ -1144,7 +1144,23 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     charges the payer one balance read per distinct refund recipient. A refund
 ///     whose recipient has no balance entry stays in the storage pools. Check tx
 ///     and block admission reserve the reads in `validate_fees_of_event` 2.
-/// 45. **A cost in another contract's token is signed for like a transfer**. A
+/// 45. **Required properties on existing document types**. Document type update 4
+///     refuses a new required top-level property when moderators change fields,
+///     since their changes revalidate the whole document. It also refuses one
+///     when `immutable` lists the property or the top-level property holding a
+///     new `generatedFrom` param it needs, even with a condition. An optional
+///     generated property cannot be frozen either when a replace must set its
+///     input. These checks return 10276 on types with or without permissions.
+///
+/// 46. **Index coverage for document references**. On contract create and update,
+///     `data_contract_reference_validation` 1 requires a unique, unbucketed index
+///     covering every `findBy` key and no others. No key may be transient. A local
+///     mismatch gives `InvalidContractStructure` (10231), a foreign one
+///     `ReferencedDocumentLookupInvalidError` (40137). A contract registered
+///     earlier with such a reference keeps it. Its indexes and references
+///     are fixed, so an update of it is refused like a registration.
+///
+/// 47. **A cost in another contract's token is signed for like a transfer**. A
 ///     document action whose `tokenCost` names another contract's token moves that
 ///     token from the signer to the owner of the document's contract. The batch
 ///     `advanced_structure` 3 (`DRIVE_ABCI_VALIDATION_VERSIONS_V12`) asks of the
@@ -1161,14 +1177,6 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     - `verify_token_payment_signing_key` `Some(0)`
 ///       (`STATE_TRANSITION_METHOD_VERSIONS_V4`) makes a client ask the same before
 ///       it signs. This part is not consensus.
-///
-/// 46. **Index coverage for document references**. On contract create and update,
-///     `data_contract_reference_validation` 1 requires a unique, unbucketed index
-///     covering every `findBy` key and no others. No key may be transient. A local
-///     mismatch gives `InvalidContractStructure` (10231), a foreign one
-///     `ReferencedDocumentLookupInvalidError` (40137). A contract registered
-///     earlier with such a reference keeps it. Its indexes and references
-///     are fixed, so an update of it is refused like a registration.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5,
@@ -1179,7 +1187,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         // generations for unshield 1, identity_top_up_from_shielded_pool 1, shielded_withdrawal 2
         // and shield_from_asset_lock 3 include the byte charge. identity_create_from_shielded_pool.state
         // 2 includes it in the fallback penalty before the denomination cap.
-        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: withdrawal transform_into_action 2 charges for destination reads (note 42); identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_state_transition_identity_signed 3 charges an identity signature for hashing the bytes it is checked over (note 9); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12); data_contract_reference_validation 1 checks local and foreign findBy index coverage (note 46) and the leaves of shared roles, and the batch document_reference_validation 2 checks a reference reading the actor with the identity signing, and the batch transform_into_action 3, contract_moderation_gate Some(1), create and replace structure 3 and 1, and create, replace, delete, erase, transfer, update price and purchase state 4, 3, 2, Some(1), 1, 1 and 1 enforce document permissions, and permission_reservation Some(0) reserves their reads in check tx (note 28); the batch token_claim_to_pool_transition_structure_validation 1 bounds the signed amount of a claim to pool (note 29). Batch revision 1 checks the item count before reading contract nonces and matches Drive's merge rules and refusal reasons (note 34). Batch identity_minimum_balance_pre_check 2 applies the signer floor to multi-item batches (note 35); validate_identity_public_keys_limits Some(1) and the key limits update state and transformation 1 hold a temporary classical key to 14 days and 10 Dash (note 15); the batch advanced_structure 3 holds the key that pays a cost in another contract's token to what a transfer of it asks (note 45)
+        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: withdrawal transform_into_action 2 charges for destination reads (note 42); identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_state_transition_identity_signed 3 charges an identity signature for hashing the bytes it is checked over (note 9); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12); data_contract_reference_validation 1 checks local and foreign findBy index coverage (note 46) and the leaves of shared roles, and the batch document_reference_validation 2 checks a reference reading the actor with the identity signing, and the batch transform_into_action 3, contract_moderation_gate Some(1), create and replace structure 3 and 1, and create, replace, delete, erase, transfer, update price and purchase state 4, 3, 2, Some(1), 1, 1 and 1 enforce document permissions, and permission_reservation Some(0) reserves their reads in check tx (note 28); the batch token_claim_to_pool_transition_structure_validation 1 bounds the signed amount of a claim to pool (note 29). Batch revision 1 checks the item count before reading contract nonces and matches Drive's merge rules and refusal reasons (note 34). Batch identity_minimum_balance_pre_check 2 applies the signer floor to multi-item batches (note 35); validate_identity_public_keys_limits Some(1) and the key limits update state and transformation 1 hold a temporary classical key to 14 days and 10 Dash (note 15); the batch advanced_structure 3 holds the key that pays a cost in another contract's token to what a transfer of it asks (note 47)
         query: DRIVE_ABCI_QUERY_VERSIONS_V4, // changed: getIdentity and getIdentityByPublicKeyHash accept request V1 and getIdentityByNonUniquePublicKeyHash request V2, which say which keys of the identity they want, and getIdentityKeys accepts request V1, which pages all keys with a proof (note 21); getPrivateDocumentEntries accepts request V1, which names a bucket (note 27)
         ..PLATFORM_V15.drive_abci
     },
@@ -1187,8 +1195,8 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         contract_versions: CONTRACT_VERSIONS_V8, // changed: max_serialized_size is 100,000 bytes (note 9), try_from_definition Some(1) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18); parse_private_document 1 reads buckets from a schema (note 25); try_from_schema 5, parse_permission_condition, validate_permissions and compile_role Some(0), check_document_type_schema 3, apply_property_reference Some(2), validate_schema_compatibility 3, config up to V3 and compiled document type form 1 register document permissions, parse_property_constraints Some(2) reads the actor in a rule, and authorize_document_action Some(0) decides a document action under permissions (note 28)
         methods: DPP_METHOD_VERSIONS_V5, // changed: max_withdrawal_amount_with_core_fee Some(0) applies the largest withdrawal after the Core fee, and daily_withdrawal_limit 3 floors the daily limit at the most one withdrawal may reserve (note 19)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
-        validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3); document type update 4 and config update 3 freeze permissions and shared roles (note 28)
-        state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions, and a temporary one without a budget of at most 10 Dash (note 15); verify_p2sh_witness 1 takes exactly threshold signatures, each in its one form, so the witness of a script with distinct keys has one encoding (note 30); verify_token_payment_signing_key Some(0) checks the key a client signs a token payment with (note 45)
+        validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3); document type update 4 and config update 3 freeze permissions and shared roles (note 28). Document type update 4 checks new required properties against moderator abilities and immutable fields (note 45)
+        state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions, and a temporary one without a budget of at most 10 Dash (note 15); verify_p2sh_witness 1 takes exactly threshold signatures, each in its one form, so the witness of a script with distinct keys has one encoding (note 30); verify_token_payment_signing_key Some(0) checks the key a client signs a token payment with (note 47)
         // validate_withdrawal_structure 2 defers net bounds to the shielded fee gate.
         state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13). Batch validate_base_structure 1 checks multi-item content (note 34)
         state_transition_serialization_versions: STATE_TRANSITION_SERIALIZATION_VERSIONS_V5, // a private document create of version 1 names the stores it appends to, each a bucket of a private type (note 27), and the token claim to pool builder defaults to version 1 to sign the amount (note 29)
