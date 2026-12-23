@@ -33,7 +33,7 @@ use tower::ServiceExt;
 use tracing::{debug, warn};
 
 use crate::calls::{
-    write, AppVersion, Calls, Queries, Room, RpcError, Written, LOOK_UP_TIME, MAX_QUERY,
+    write, AppVersion, Calls, Queries, Recent, Room, RpcError, Written, LOOK_UP_TIME, MAX_QUERY,
 };
 use crate::event_log::{EventLog, EventLogSettings};
 use crate::events::{Announcer, Listeners, Notice};
@@ -171,6 +171,7 @@ pub fn serve(parts: RpcParts, listener: TcpListener) -> impl Future<Output = io:
             log,
             check_time: settings.check_time,
             room: Room::default(),
+            recent: Recent::default(),
         }),
         notices,
         listeners: Arc::new(Semaphore::new(settings.max_listeners)),

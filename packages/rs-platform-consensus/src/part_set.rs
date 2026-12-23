@@ -139,11 +139,9 @@ impl PartSet {
     /// The block's bytes, when every part is there.
     pub fn bytes(&self) -> Option<Vec<u8>> {
         self.is_complete().then(|| {
-            self.parts
-                .iter()
-                .flatten()
-                .flat_map(|part| part.0.bytes.iter().copied())
-                .collect()
+            let parts = self.parts.iter().flatten();
+            let parts: Vec<_> = parts.map(|part| part.0.bytes.as_slice()).collect();
+            parts.concat()
         })
     }
 }

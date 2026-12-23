@@ -12,6 +12,7 @@ rocksdb = ["dep:rocksdb"]
 
 [dependencies]
 base64 = "0.22.1"
+crc32fast = "1.5"
 hex = "0.4"
 platform-consensus = { path = "../rs-platform-consensus" }
 platform-consensus-p2p = { path = "../rs-platform-consensus-p2p" }

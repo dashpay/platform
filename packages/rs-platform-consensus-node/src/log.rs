@@ -302,7 +302,7 @@ impl Entry {
     /// The entry with its checksum and length.
     pub(crate) fn frame(&self) -> Vec<u8> {
         let content = self.encode();
-        let mut frame = crc32(&content).to_le_bytes().to_vec();
+        let mut frame = crc32fast::hash(&content).to_le_bytes().to_vec();
         frame.extend((content.len() as u32).to_le_bytes());
         frame.extend(content);
         frame
@@ -343,39 +343,11 @@ fn read_entry(bytes: &[u8], at: usize) -> Option<(Entry, usize)> {
     let start = at + 8;
     let end = start.checked_add(number(at + 4)? as usize)?;
     let content = bytes.get(start..end)?;
-    if crc32(content) != checksum {
+    if crc32fast::hash(content) != checksum {
         return None;
     }
     Some((Entry::decode(content)?, end))
 }
-
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = u32::MAX;
-    for byte in bytes {
-        crc = CRC_TABLE[((crc ^ u32::from(*byte)) & 0xff) as usize] ^ (crc >> 8);
-    }
-    !crc
-}
-
-const CRC_TABLE: [u32; 256] = {
-    let mut table = [0; 256];
-    let mut index = 0;
-    while index < 256 {
-        let mut value = index as u32;
-        let mut bit = 0;
-        while bit < 8 {
-            value = if value & 1 == 1 {
-                0xedb8_8320 ^ (value >> 1)
-            } else {
-                value >> 1
-            };
-            bit += 1;
-        }
-        table[index] = value;
-        index += 1;
-    }
-    table
-};
 
 #[derive(Debug, Default)]
 struct Files {
@@ -544,6 +516,6 @@ mod tests {
         bytes.extend(Entry::Input(Input::FirstRound).frame());
         bytes[first + 9] ^= 1;
         assert_eq!(read_entries(&bytes), [(Entry::Input(Input::Start), first)]);
-        assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
+        assert_eq!(crc32fast::hash(b"123456789"), 0xcbf4_3926);
     }
 }

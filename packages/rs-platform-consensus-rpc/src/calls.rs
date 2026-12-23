@@ -1,8 +1,9 @@
 //! What each method answers.
 
+use std::collections::VecDeque;
 use std::io;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use platform_consensus::machine::Witnessed;
@@ -168,6 +169,43 @@ pub(crate) struct Calls {
     /// How long to wait for the application to check a transaction, or for as long as it takes.
     pub(crate) check_time: Option<Duration>,
     pub(crate) room: Room,
+    pub(crate) recent: Recent,
+}
+
+/// The blocks that were looked up last. Clients ask for one transaction after the other, and to
+/// read a large block takes long.
+#[derive(Default)]
+pub(crate) struct Recent(Mutex<VecDeque<(i64, RecentBlock)>>);
+
+type RecentBlock = Arc<(Decided, Witnesses)>;
+
+/// The blocks to keep, and the bytes of their transactions once there is more than one.
+const MAX_RECENT: usize = 4;
+const MAX_RECENT_BYTES: usize = 48 << 20;
+
+impl Recent {
+    fn read(&self, store: &Store, height: i64) -> io::Result<Option<RecentBlock>> {
+        let blocks = || self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, known)) = blocks().iter().find(|(known, _)| *known == height) {
+            return Ok(Some(known.clone()));
+        }
+        let Some(decided) = Decided::read(store, height)? else {
+            return Ok(None);
+        };
+        let witnesses = store.witnesses(&decided.block)?;
+        let read = Arc::new((decided, witnesses));
+        let mut blocks = blocks();
+        blocks.push_front((height, read.clone()));
+        let mut bytes = 0;
+        let mut count = 0;
+        blocks.retain(|(_, recent)| {
+            let transactions = recent.0.block.transactions.iter();
+            bytes += transactions.map(Vec::len).sum::<usize>();
+            count += 1;
+            count == 1 || (count <= MAX_RECENT && bytes <= MAX_RECENT_BYTES)
+        });
+        Ok(Some(read))
+    }
 }
 
 /// How much is done at a time.
@@ -768,11 +806,12 @@ impl Calls {
         let place = self.index.find(&hash)?.ok_or_else(|| self.missing(&hash))?;
         let is_proven = params.flag("prove")?;
         let gone = || RpcError::internal(format!("the block at height {} is gone", place.0));
-        let decided = Decided::read(self.store(), place.0)?.ok_or_else(gone)?;
-        let witnesses = self.store().witnesses(&decided.block)?;
+        let recent = self.recent.read(self.store(), place.0)?;
+        let recent = recent.ok_or_else(gone)?;
+        let (decided, witnesses) = recent.as_ref();
         let proofs = decided.proofs(is_proven);
         decided
-            .answer(place.1, proofs.as_ref(), &witnesses)
+            .answer(place.1, proofs.as_ref(), witnesses)
             .ok_or_else(gone)
     }
 
@@ -836,14 +875,14 @@ impl Calls {
             limit.check()?;
             let height = places.first().map_or(0, |(height, _)| *height);
             // A block may be gone, unlike what the index has of it.
-            let Some(decided) = Decided::read(self.store(), height)? else {
+            let Some(recent) = self.recent.read(self.store(), height)? else {
                 continue;
             };
+            let (decided, witnesses) = recent.as_ref();
             let proofs = decided.proofs(is_proven);
-            let witnesses = self.store().witnesses(&decided.block)?;
             let answers = places
                 .iter()
-                .filter_map(|(_, index)| decided.answer(*index, proofs.as_ref(), &witnesses));
+                .filter_map(|(_, index)| decided.answer(*index, proofs.as_ref(), witnesses));
             found.extend(answers);
         }
         Ok(json!({"txs": found, "total_count": total.to_string()}))
