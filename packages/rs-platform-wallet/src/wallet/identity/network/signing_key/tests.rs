@@ -1199,12 +1199,14 @@ fn transfer_public_key(id: KeyID) -> [u8; 33] {
         .serialize()
 }
 
-async fn wallet_with_transfer_keys() -> Arc<PlatformWallet> {
-    let wallet = wallet_with_signing_keys_on(
-        sdk_answering_the_identity_nonce().await,
-        Arc::new(NoPlatformPersistence),
-    )
-    .await;
+/// A wallet whose identity holds the transfer keys 3 and 4, on a mock SDK whose network runs
+/// `network` (`None`: a network whose version the SDK cannot prove).
+pub(crate) async fn wallet_with_transfer_keys(network: Option<u32>) -> Arc<PlatformWallet> {
+    let sdk = sdk_answering_the_identity_nonce().await;
+    if let Some(network) = network {
+        sdk.mock_verified_protocol_version(network).unwrap();
+    }
+    let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
     {
         let identity_wallet = wallet.identity();
         let mut wm = identity_wallet.core.wallet_manager.write().await;
@@ -1257,7 +1259,7 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
     let owner = Identifier::default();
     let other = identifier(2);
 
-    let wallet = wallet_with_transfer_keys().await;
+    let wallet = wallet_with_transfer_keys(Some(PlatformVersion::latest().protocol_version)).await;
     let signer = MismatchedStoredKeys::new(&[3]);
     let error = wallet
         .identity()
@@ -1266,7 +1268,7 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
         .unwrap_err();
     assert_sent_once_with_the_next_key(&signer, &[3], 4, &("transfer", error));
 
-    let wallet = wallet_with_transfer_keys().await;
+    let wallet = wallet_with_transfer_keys(Some(PlatformVersion::latest().protocol_version)).await;
     let signer = MismatchedStoredKeys::new(&[3]);
     let error = wallet
         .identity()
@@ -1280,7 +1282,7 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
         .unwrap_err();
     assert_sent_once_with_the_next_key(&signer, &[3], 4, &("transfer to addresses", error));
 
-    let wallet = wallet_with_transfer_keys().await;
+    let wallet = wallet_with_transfer_keys(Some(PlatformVersion::latest().protocol_version)).await;
     let signer = MismatchedStoredKeys::new(&[3]);
     let error = wallet
         .withdraw_identity_credits(&owner, 1_000_000, &core_address(), &signer, None)

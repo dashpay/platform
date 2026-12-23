@@ -396,7 +396,7 @@ final class ErrorHandlingTests: XCTestCase {
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
         var known: Set<Int> = [29, 31, 83, 89, 90, 91, 92, 93, 94, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107]
-        known.formUnion(109...117)
+        known.formUnion(109...118)
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
@@ -1073,6 +1073,24 @@ final class ErrorHandlingTests: XCTestCase {
         }
         XCTAssertEqual(message, detail)
         XCTAssertEqual(error.resultCode, .errorNewIdentityKeysRefused)
+    }
+
+    /// A create of a document type its contract closes to new documents has
+    /// its own code and typed case, so a host can tell "contact requests of
+    /// this kind are closed on this network" from any other failed send.
+    func testShouldReportADocumentTypeClosedToNewDocumentsByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_DOCUMENT_TYPE_CLOSED_TO_NEW_DOCUMENTS
+        )
+        XCTAssertEqual(code, .errorDocumentTypeClosedToNewDocuments)
+        XCTAssertEqual(code.rawValue, 118)
+        let detail = "document type contactRequest takes no new documents"
+        let error = PlatformWalletError(code: code, message: detail)
+        guard case .documentTypeClosedToNewDocuments(let message, _) = error else {
+            return XCTFail("lost typed closed-document-type error")
+        }
+        XCTAssertEqual(message, detail)
+        XCTAssertEqual(error.resultCode, .errorDocumentTypeClosedToNewDocuments)
     }
 
     /// A public contact request whose outcome is unconfirmed holds the pair by
