@@ -208,7 +208,8 @@ pub struct ShieldedActivityEntry {
     /// dated weeks-old restored history "today" and differed between devices). Display-only and a
     /// sort tiebreak; never the primary sort key. Hosts must render `0` as an unknown date, never
     /// as the epoch. A scan-derived entry a pass found after a completed scan carries the time
-    /// that pass first saw it instead (see [`FirstSeen`]).
+    /// that pass first saw it instead (see [`FirstSeen`]); after a long time offline that is the time of
+    /// the next sync, not of the payment, and the SDK applies no age limit.
     pub created_at_ms: u64,
     /// Chain-order key for scan-derived (restored) entries whose date and height are unknowable:
     /// the smallest commitment-tree position among the entry's own received notes.
@@ -501,7 +502,10 @@ pub(crate) fn derive_activity_with_sightings(
             fee: None,
             counterparty: None,
             memo: None,
-            block_height: None,
+            // A row dated by a sighting takes its batch's height at once, so a host that orders
+            // by height does not sink it below older rows until the next pass. Undated history
+            // stays height-less.
+            block_height: seen_at_ms.map(|_| height),
             status: ShieldedActivityStatus::Confirmed,
             created_at_ms,
             min_note_position,

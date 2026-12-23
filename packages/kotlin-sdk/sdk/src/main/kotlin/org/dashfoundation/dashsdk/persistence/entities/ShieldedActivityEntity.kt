@@ -58,7 +58,10 @@ data class ShieldedActivityEntity(
     /** Meaningful only when [hasBlockHeight]; Swift `UInt64` → [Long]. */
     val blockHeight: Long,
     val hasBlockHeight: Boolean,
-    /** Record time in Unix millis; Swift `UInt64` → [Long]. */
+    /**
+     * Record time in Unix millis; Swift `UInt64` → [Long]. `0` = unknown (restored or first-scan
+     * history); a payment a later sync finds carries the time that sync first saw it.
+     */
     val createdAtMs: Long,
     /**
      * Identity id (32 bytes) when the kind carries one: the created

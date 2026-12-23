@@ -502,7 +502,12 @@ async fn should_reconcile_identity_debit_outputs_without_live_activity_in_merged
     }
     let mut changeset = ShieldedChangeSet::default();
     coordinator
-        .derive_activity_into_changeset(&subwallets, &BTreeMap::new(), &BTreeMap::new(), &mut changeset)
+        .derive_activity_into_changeset(
+            &subwallets,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &mut changeset,
+        )
         .await;
     {
         let mut store = coordinator.store().write().await;
@@ -520,7 +525,12 @@ async fn should_reconcile_identity_debit_outputs_without_live_activity_in_merged
     }
     for _ in 0..2 {
         coordinator
-            .derive_activity_into_changeset(&subwallets, &BTreeMap::new(), &BTreeMap::new(), &mut changeset)
+            .derive_activity_into_changeset(
+                &subwallets,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &mut changeset,
+            )
             .await;
         let store = coordinator.store().read().await;
         assert!(store.pending_redrives(id).unwrap().is_empty());
@@ -854,7 +864,12 @@ async fn should_hold_back_a_stored_row_holding_an_unretired_debits_output() {
     // neither confirmed nor sent to the host, and the subwallet waits.
     let mut changeset = ShieldedChangeSet::default();
     let saved = coordinator
-        .derive_activity_into_changeset(&subwallets, &BTreeMap::new(), &BTreeMap::new(), &mut changeset)
+        .derive_activity_into_changeset(
+            &subwallets,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &mut changeset,
+        )
         .await;
     assert!(!saved.contains(&id));
     assert_eq!(
@@ -869,7 +884,12 @@ async fn should_hold_back_a_stored_row_holding_an_unretired_debits_output() {
     // Once the guard is retired, the next pass confirms it.
     db.execute_batch("DROP TRIGGER reject_guard_clear").unwrap();
     coordinator
-        .derive_activity_into_changeset(&subwallets, &BTreeMap::new(), &BTreeMap::new(), &mut changeset)
+        .derive_activity_into_changeset(
+            &subwallets,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &mut changeset,
+        )
         .await;
     assert_eq!(
         row_status(&coordinator, id, &other.id).await,

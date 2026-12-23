@@ -86,10 +86,11 @@ public final class PersistentShieldedActivity {
     public var blockHeight: UInt64
     public var hasBlockHeight: Bool
     /// Record time in ms since the Unix epoch (display-only / sort
-    /// tiebreak). **`0` = unknown**: scan-derived (restored) entries
-    /// have no wall-clock provenance, so the SDK writes the sentinel
-    /// instead of the scan moment. Render `0` as an unknown date, never
-    /// as the epoch and never as "now".
+    /// tiebreak). **`0` = unknown**: scan-derived entries from a first
+    /// scan or a restore have no wall-clock provenance, so the SDK
+    /// writes the sentinel instead of the scan moment. A payment that a
+    /// later sync finds carries the time that sync first saw it. Render
+    /// `0` as an unknown date, never as the epoch and never as "now".
     public var createdAtMs: UInt64
 
     /// Chain-order key when `hasMinNotePosition == true`: the smallest
@@ -99,6 +100,7 @@ public final class PersistentShieldedActivity {
     /// unknown — `createdAtMs == 0`, no block height) in their true
     /// on-chain sequence, identically on every device. Absent on
     /// live-recorded entries (which order by their real `createdAtMs`).
+    /// A payment dated by the sync that first saw it keeps it too.
     /// Defaults cover rows persisted before this field existed.
     public var minNotePosition: UInt64 = 0
     public var hasMinNotePosition: Bool = false

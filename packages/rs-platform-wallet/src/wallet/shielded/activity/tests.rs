@@ -688,7 +688,7 @@ fn should_give_each_receive_seen_after_a_completed_scan_its_own_dated_row() {
         assert_eq!(entry.kind, ShieldedActivityKind::Received);
         assert_eq!(entry.amount, value);
         assert_eq!(entry.created_at_ms, SEEN_AT);
-        assert_eq!(entry.block_height, None);
+        assert_eq!(entry.block_height, Some(900));
         assert_eq!(entry.min_note_position, Some(position));
         assert_eq!(entry.note_cmxs, vec![[cmx; 32]]);
         assert_eq!(entry.id, compute_activity_id(&[[cmx; 32]]));

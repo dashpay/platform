@@ -2343,14 +2343,26 @@ impl NetworkShieldedCoordinator {
         for (id, views) in subwallets {
             let sightings = first_seen.get(id).cloned().unwrap_or_default();
             let mut outcome = self
-                .derive_subwallet_activity(id, views, sightings.clone(), received_memos.get(id), changeset)
+                .derive_subwallet_activity(
+                    id,
+                    views,
+                    sightings.clone(),
+                    received_memos.get(id),
+                    changeset,
+                )
                 .await;
             if matches!(outcome, Ok(SubwalletDerivation::Raced)) {
                 // A live recorder's row raced the write: derive once more,
                 // so the receipts it left unowned get their rows in this
                 // pass's changeset, together with its watermark.
                 outcome = self
-                    .derive_subwallet_activity(id, views, sightings, received_memos.get(id), changeset)
+                    .derive_subwallet_activity(
+                        id,
+                        views,
+                        sightings,
+                        received_memos.get(id),
+                        changeset,
+                    )
                     .await;
             }
             match outcome {
