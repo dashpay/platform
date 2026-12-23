@@ -5,8 +5,8 @@ use crate::version::dpp_versions::dpp_state_transition_versions::{
 use crate::version::dpp_versions::DPPVersion;
 use crate::version::drive_abci_versions::drive_abci_validation_versions::DriveAbciDocumentsStateTransitionValidationVersions;
 use crate::version::drive_abci_versions::drive_abci_validation_versions::{
-    DriveAbciStateTransitionCommonValidationVersions, DriveAbciStateTransitionValidationVersion,
-    DriveAbciStateTransitionValidationVersions, DriveAbciValidationVersions,
+    DriveAbciStateTransitionValidationVersion, DriveAbciStateTransitionValidationVersions,
+    DriveAbciValidationVersions,
 };
 use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::drive_state_transition_method_versions::{
@@ -28,8 +28,6 @@ pub const TEST_PROTOCOL_VERSION_7: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES
 ///   lock, without the witnesses of its address inputs, without the proofs of possession of
 ///   the keys it adds and without the witness of the shielded bundles it carries,
 ///   and asks the authorization step to verify each;
-/// - `validate_state_transition_identity_signed` 3: generation 2's fetch, key checks and
-///   charges, with the signature verified by the authorization step;
 /// - `transform_into_action` 1 of identity create, identity top up and address funding from
 ///   asset lock: generation 0, with the asset lock signature verified by the authorization step;
 /// - `validate_address_witnesses` 2: generation 1's limit, stored key read and witness count,
@@ -44,9 +42,8 @@ pub const TEST_PROTOCOL_VERSION_7: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES
 /// - `validate_shielded_proof` 3: generation 2's key checks, with the shielded bundles a
 ///   transition carries of its own, and the proofs of possession of the keys an identity create
 ///   from the shielded pool adds, verified by the authorization step;
-/// - `transform_into_action` 2 of shield from asset lock and 1 of shield from identity: the
-///   previous generation, with the asset lock signature of the former and the shielded bundle
-///   of both verified by the authorization step, a bundle that does not verify still paid for.
+/// - `transform_into_action` 1 of shield from identity verifies its bundle through authorization.
+///   Shield from asset lock already uses authorization in the production transform.
 pub const TEST_PLATFORM_V7: PlatformVersion = PlatformVersion {
     protocol_version: TEST_PROTOCOL_VERSION_7,
     dpp: DPPVersion {
@@ -109,14 +106,6 @@ pub const TEST_PLATFORM_V7: PlatformVersion = PlatformVersion {
                         .state_transitions
                         .batch_state_transition
                 },
-                common_validation_methods: DriveAbciStateTransitionCommonValidationVersions {
-                    validate_state_transition_identity_signed: 3,
-                    ..PLATFORM_V16
-                        .drive_abci
-                        .validation_and_processing
-                        .state_transitions
-                        .common_validation_methods
-                },
                 identity_create_state_transition: DriveAbciStateTransitionValidationVersion {
                     advanced_structure: Some(3),
                     transform_into_action: 1,
@@ -158,15 +147,6 @@ pub const TEST_PLATFORM_V7: PlatformVersion = PlatformVersion {
                             .validation_and_processing
                             .state_transitions
                             .identity_create_from_addresses_state_transition
-                    },
-                shield_from_asset_lock_state_transition:
-                    DriveAbciStateTransitionValidationVersion {
-                        transform_into_action: 2,
-                        ..PLATFORM_V16
-                            .drive_abci
-                            .validation_and_processing
-                            .state_transitions
-                            .shield_from_asset_lock_state_transition
                     },
                 shield_from_identity_state_transition: DriveAbciStateTransitionValidationVersion {
                     transform_into_action: 1,
@@ -242,12 +222,15 @@ mod tests {
         ] {
             assert_eq!(advanced_structure, Some(generation));
         }
+        // Protocol version 16 selects the generation of the identity-signed check that asks
+        // the authorization step itself: with generation 0 of the processing the transition
+        // is its own authorization.
         assert_eq!(
             v16_validation
                 .state_transitions
                 .common_validation_methods
                 .validate_state_transition_identity_signed,
-            2
+            3
         );
         for transform_into_action in [
             v16_validation
@@ -274,10 +257,6 @@ mod tests {
         validation.validate_shielded_proof = 3;
         validation
             .state_transitions
-            .shield_from_asset_lock_state_transition
-            .transform_into_action = 2;
-        validation
-            .state_transitions
             .shield_from_identity_state_transition
             .transform_into_action = 1;
         validation
@@ -292,10 +271,6 @@ mod tests {
             .state_transitions
             .identity_create_from_addresses_state_transition
             .advanced_structure = Some(2);
-        validation
-            .state_transitions
-            .common_validation_methods
-            .validate_state_transition_identity_signed = 3;
         validation
             .state_transitions
             .identity_create_state_transition

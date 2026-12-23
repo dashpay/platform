@@ -1,10 +1,18 @@
 //! Verifying a proof signed by a quorum the context provider has not cached.
 
-use super::{verifier_version, ProofResponseMetadata, Sdk};
+use super::{verifier_version, MetadataArrival, ProofResponseMetadata, Sdk};
 use crate::Error;
-use dapi_grpc::platform::v0::{Proof, ResponseMetadata};
+use dapi_grpc::platform::v0::{
+    BroadcastStateTransitionRequest, Proof, ResponseMetadata, WaitForStateTransitionResultResponse,
+};
 use dash_context_provider::{ContextProvider, ContextProviderError};
-use drive_proof_verifier::FromProof;
+use drive_proof_verifier::{
+    verify_state_transition_result_around_verified_inclusion, FromProof,
+    StateTransitionResultAroundBlock, VerifiedTransactionReceipt,
+};
+
+/// The method name a wait's answer is accepted under.
+const WAIT_METHOD: &str = "wait_for_state_transition_result";
 
 /// How verifying a response, with quorum keys fetched as needed, ended without a result.
 pub(crate) enum KeyFetchFailure {
@@ -191,11 +199,62 @@ impl Sdk {
             Err(KeyFetchFailure::Decided(error)) => Err(*error),
         }
     }
+
+    /// Verify a wait's answer for `request`, and the state before the answer's block when the
+    /// answer carries it ([`verify_state_transition_result_around_verified_inclusion`]),
+    /// fetching the key of a quorum the provider has not cached, as
+    /// [`Self::verify_fetching_quorum_key`] does.
+    ///
+    /// `response` is the answer as it arrived, and `inclusion` its receipt, verified already
+    /// over the exact bytes submitted, which for a split-form transaction are not `request`'s:
+    /// the state before the block is read only beside it.
+    ///
+    /// A state before the block that does not verify fails the answer as a whole, as a proof
+    /// of the answer's own block that does not verify does: the after side is never returned
+    /// alone. An answer without one, or with one this build has no reader for, verifies as the
+    /// answer's own proof does.
+    ///
+    /// `arrival` holds the SDK's anchors when the answer arrived, taken before anything the
+    /// wait awaited after it (the quorum key of its receipt): the answer is judged as fresh as
+    /// it was then, and one already stale then is still refused.
+    pub(crate) async fn verify_wait_fetching_quorum_keys(
+        &self,
+        request: BroadcastStateTransitionRequest,
+        response: WaitForStateTransitionResultResponse,
+        inclusion: Option<VerifiedTransactionReceipt>,
+        provider: &dyn ContextProvider,
+        arrival: MetadataArrival,
+    ) -> Result<StateTransitionResultAroundBlock, Error> {
+        let metadata = response.response_metadata()?.clone();
+        let version = verifier_version(self.version(), metadata.protocol_version);
+        let verify = move || {
+            verify_state_transition_result_around_verified_inclusion(
+                request.clone(),
+                response.clone(),
+                inclusion.clone(),
+                provider,
+                version,
+            )
+        };
+
+        // The block and the block before it can be signed by two quorums
+        match verify_fetching_quorum_keys(provider, 2, verify).await {
+            Ok(verified) => {
+                self.accept_verified_metadata(WAIT_METHOD, &verified.metadata, Some(arrival))?;
+                Ok(verified)
+            }
+            Err(KeyFetchFailure::Refused(error)) => Err(self
+                .classify_refused_answer(*error, WAIT_METHOD, Some(&metadata), arrival)
+                .await),
+            Err(KeyFetchFailure::Decided(error)) => Err(*error),
+        }
+    }
 }
 
 #[cfg(all(test, feature = "mocks"))]
 mod tests {
     use crate::error::StaleNodeError;
+    use crate::platform::transition::broadcast::default_wait_request;
     use crate::platform::transition::broadcast::BroadcastStateTransition;
     use crate::platform::transition::broadcast_request::{
         BroadcastRequestForStateTransition, TransitionSubmission,
@@ -208,8 +267,12 @@ mod tests {
         get_epochs_info_response_v0::Result as EpochsResult, Version as EpochsVersion,
     };
     use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
-        wait_for_state_transition_result_response_v0::Result as WaitResult, Version as WaitVersion,
-        WaitForStateTransitionResultResponseV0,
+        wait_for_state_transition_result_response_v0::Result as WaitResult,
+        wait_for_state_transition_result_response_v1::{
+            Result as WaitV1Result, TransactionReceipt,
+        },
+        Version as WaitVersion, WaitForStateTransitionResultResponseV0,
+        WaitForStateTransitionResultResponseV1,
     };
     use dapi_grpc::platform::v0::{
         GetEpochsInfoRequest, GetEpochsInfoResponse, Proof, ResponseMetadata,
@@ -222,6 +285,7 @@ mod tests {
     use dpp::dashcore::Network;
     use dpp::data_contract::TokenConfiguration;
     use dpp::prelude::{CoreBlockHeight, DataContract, Identifier};
+    use dpp::serialization::PlatformSerializable;
     use dpp::state_transition::identity_credit_withdrawal_transition::v0::IdentityCreditWithdrawalTransitionV0;
     use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
     use dpp::state_transition::proof_result::{
@@ -229,6 +293,7 @@ mod tests {
     };
     use dpp::state_transition::StateTransition;
     use dpp::version::PlatformVersion;
+    use drive_proof_verifier::block_proof::fixtures as block_fixtures;
     use rs_dapi_client::mock::MockDapiClient;
     use rs_dapi_client::{
         Address, AddressBanInfo, AddressList, CanRetry, DumpData, ExecutionResponse,
@@ -363,6 +428,7 @@ mod tests {
                 result: Some(WaitResult::Proof(proof)),
                 metadata: Some(metadata),
                 state_before_block: None,
+                transaction_receipt: None,
             })),
         };
         (
@@ -1917,5 +1983,171 @@ mod tests {
         assert!(matches!(error, Error::StaleNode(_)), "got {error:?}");
         assert_eq!(provider.fetches.load(Ordering::SeqCst), 1);
         service.join().expect("quorum service");
+    }
+
+    /// The test quorum that signs receipt blocks, which the provider holds only once fetched,
+    /// and the recorded state proof's quorum, which it holds from the start.
+    struct ReceiptQuorumSource {
+        state_key: [u8; 48],
+        receipt_key_cached: AtomicBool,
+    }
+
+    impl ContextProvider for ReceiptQuorumSource {
+        fn get_data_contract(
+            &self,
+            id: &Identifier,
+            version: &PlatformVersion,
+        ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
+            CannotFetch.get_data_contract(id, version)
+        }
+
+        fn get_token_configuration(
+            &self,
+            id: &Identifier,
+        ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
+            CannotFetch.get_token_configuration(id)
+        }
+
+        fn get_quorum_public_key(
+            &self,
+            _quorum_type: u32,
+            quorum_hash: [u8; 32],
+            _core_chain_locked_height: u32,
+        ) -> Result<[u8; 48], ContextProviderError> {
+            if quorum_hash != block_fixtures::QUORUM_HASH {
+                return Ok(self.state_key);
+            }
+            if self.receipt_key_cached.load(Ordering::SeqCst) {
+                Ok(block_fixtures::quorum_public_key(quorum_hash))
+            } else {
+                Err(ContextProviderError::InvalidQuorum(
+                    "not cached".to_string(),
+                ))
+            }
+        }
+
+        fn fetch_quorum_public_key(
+            &self,
+            _quorum_type: u32,
+            quorum_hash: [u8; 32],
+            _core_chain_locked_height: u32,
+        ) -> Option<QuorumKeyFuture> {
+            self.receipt_key_cached.store(true, Ordering::SeqCst);
+            let key = block_fixtures::quorum_public_key(quorum_hash);
+            Some(Box::pin(async move { Ok(Some(key)) }))
+        }
+
+        fn get_platform_activation_height(&self) -> Result<CoreBlockHeight, ContextProviderError> {
+            Ok(1)
+        }
+    }
+
+    /// From protocol version 16 a single transition's wait is version 1, and the wait may fetch
+    /// the quorum key of its receipt before it reads the state proof. Other requests can raise
+    /// the SDK's height mark meanwhile: the answer was fresh when it arrived and is judged as of
+    /// then. One that was already stale when it arrived is still refused.
+    #[test_case::test_case(false; "fresh_on_arrival")]
+    #[test_case::test_case(true; "stale_on_arrival")]
+    #[tokio::test]
+    async fn should_judge_a_wait_that_fetched_its_receipt_key_as_fresh_as_when_it_arrived(
+        stale_on_arrival: bool,
+    ) {
+        let (transition, recorded, state_key, expected_balance) = recorded_withdrawal_wait();
+        let Some(WaitVersion::V0(v0)) = recorded.version else {
+            panic!("v0 wait");
+        };
+        let metadata = v0.metadata.expect("signed wait metadata");
+        let Some(WaitResult::Proof(proof)) = v0.result else {
+            panic!("proved wait");
+        };
+        // The receipt of the withdrawal in the block before the recorded one, on the recorded
+        // chain, signed by the test quorum. A proof of a later block than the receipt's may be
+        // of any block; one of the receipt's own height would have to be signed under this
+        // fixture block's id, which the recorded proof is not.
+        let transaction = transition.serialize_to_bytes().expect("withdrawal bytes");
+        let transactions = [(transaction, 0, vec![], 123)];
+        let mut header = block_fixtures::header_of(metadata.height - 1, &transactions);
+        header.chain_id = metadata.chain_id.clone();
+        let mut block = block_fixtures::owner_answer_of(header, &transactions, &[0]);
+        let included = block.transactions.pop().expect("the withdrawal's paths");
+        let answer = WaitForStateTransitionResultResponse {
+            version: Some(WaitVersion::V1(WaitForStateTransitionResultResponseV1 {
+                result: Some(WaitV1Result::Proof(proof)),
+                metadata: Some(metadata.clone()),
+                state_before_block: None,
+                transaction_receipt: Some(TransactionReceipt {
+                    code: 0,
+                    result_data: included.result_data,
+                    gas_used: included.gas_used,
+                    block_proof: block.proof,
+                    transaction_proof: included.proof,
+                }),
+            })),
+        };
+        let sdk = SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .with_version(PlatformVersion::latest())
+            .with_time_tolerance(None)
+            .with_height_tolerance(Some(1))
+            .with_trusted_initial_height(metadata.height + if stale_on_arrival { 20 } else { 0 })
+            .build()
+            .expect("build mock wait SDK");
+        sdk.mock_dapi()
+            .lock()
+            .await
+            .expect(
+                &default_wait_request(
+                    transition.transaction_id().expect("withdrawal id"),
+                    PlatformVersion::latest(),
+                ),
+                &Ok(ExecutionResponse {
+                    inner: answer,
+                    address: "http://127.0.0.1:9000".parse().expect("mock address"),
+                    retries: 0,
+                }),
+            )
+            .expect("expect the wait");
+        let provider = Counting::new(ReceiptQuorumSource {
+            state_key,
+            receipt_key_cached: AtomicBool::new(false),
+        });
+        // Another request accepts a later block while the receipt's key is fetched
+        *provider.raise_on_fetch.lock().expect("raise lock") = Some((
+            Arc::clone(&sdk.metadata_last_seen_height),
+            metadata.height + 10,
+        ));
+        sdk.set_context_provider(provider.clone())
+            .expect("the test provider states no requirements");
+        let settings = PutSettings {
+            request_settings: RequestSettings {
+                retries: Some(0),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let result = transition
+            .wait_for_outcome(
+                &sdk,
+                StateTransitionProofGuarantee::AffectedState,
+                Some(settings),
+            )
+            .await;
+
+        assert_eq!(provider.fetches.load(Ordering::SeqCst), 1);
+        if stale_on_arrival {
+            let error = result.expect_err("the answer was stale when it arrived");
+            assert!(matches!(error, Error::StaleNode(_)), "got {error:?}");
+            return;
+        }
+        let wait = result.expect("the answer was fresh when it arrived");
+        assert_eq!(wait.metadata, metadata);
+        assert_eq!(wait.receipt.expect("the verified receipt").code, 0);
+        assert!(wait.is_execution_proved());
+        let StateTransitionProofResult::VerifiedPartialIdentity(identity) = wait.outcome.result()
+        else {
+            panic!("withdrawal balance snapshot");
+        };
+        assert_eq!(identity.balance, Some(expected_balance));
     }
 }

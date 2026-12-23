@@ -292,6 +292,6 @@ class KeystoreSignerAdditionalSigningKeysTest {
         const val BLS12_381 = 1
 
         /** The key types Rust signs from a stored private key. */
-        val SIGNING_TYPES = setOf(0, 2, 5, 8, 9, 12)
+        val SIGNING_TYPES = setOf(0, 2, 5, 8, 9, 10, 11, 12)
     }
 }

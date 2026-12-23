@@ -151,7 +151,8 @@ internal object DecisionProposalsNative {
         voterProTxHash: ByteArray,
         votingPrivateKey: ByteArray,
         networkOrd: Int,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * Vote on [proposalId] for a masternode with a host signer and wait for the response.
@@ -171,5 +172,6 @@ internal object DecisionProposalsNative {
         voterProTxHash: ByteArray,
         votingAddress: ByteArray,
         signerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 }

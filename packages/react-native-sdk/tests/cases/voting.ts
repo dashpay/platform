@@ -4,11 +4,13 @@
  */
 import { forward, I, M, W } from '../helpers/forwarding';
 import type { ForwardCase } from '../helpers/forwarding';
+import type { WaitEvidence } from '../../src/tokens';
 import type {
   CastContestedResourceVoteArgs,
   CastMasternodeContestedResourceVoteArgs,
   ContestedResourceVoteStateArgs,
   DecisionProposal,
+  LoadAndStoreMasternodeIdentityArgs,
   MasternodeVoter,
   MultipleChoiceProposal,
   YesNoVotePollState,
@@ -23,7 +25,44 @@ const PRO = 'ee'.repeat(32);
 /** A voting address. */
 const ADDRESS = 'ff'.repeat(20);
 
-const voter: MasternodeVoter = { identityId: I, proTxHash: PRO, votingKeyIdentifier: `mnvoting.${I}.${ADDRESS}` };
+const voter: MasternodeVoter = { identityId: I, proTxHash: PRO };
+
+/** Arguments of `loadAndStoreMasternodeIdentity`, every field given. */
+const storeIdentityArgs: LoadAndStoreMasternodeIdentityArgs = {
+  proTxHash: PRO,
+  identityType: 'evonode',
+  votingPrivateKey: 'aa'.repeat(32),
+  alias: 'node',
+};
+
+const atBlock = (height: string) => ({
+  height,
+  coreChainLockedHeight: 900,
+  epoch: 3,
+  timeMs: '1734567890123',
+  protocolVersion: 16,
+  chainId: 'dashmate_local',
+});
+
+/** What the native SDK verified of a vote's wait: the vote's keys at the block before. */
+const voteEvidence: WaitEvidence = {
+  guarantee: { type: 'affectedState' },
+  executionProved: true,
+  ownerBalance: null,
+  metadata: atBlock('42'),
+  receipt: { blockHeight: '42', code: 0, gasUsed: '0' },
+  stateBeforeBlock: {
+    type: 'verifiedEntries',
+    entries: [
+      {
+        key: { type: 'other', tag: 255, json: '{"type":"other","tag":255,"path":["aa"],"key":"bb"}' },
+        state: { type: 'absent' },
+      },
+    ],
+    ownerBalance: null,
+    metadata: atBlock('41'),
+  },
+};
 
 const block = { height: '120', coreHeight: 900, timeMs: '1734567890123', epoch: 3 };
 
@@ -147,6 +186,13 @@ export const cases: ForwardCase[] = [
     [M, P, 'abstain', voter],
     undefined,
   ),
+  forward(
+    'castDecisionProposalVoteWithWaitResult',
+    [M, P, 'abstain', voter],
+    'castDecisionProposalVoteWithWaitResult',
+    [M, P, 'abstain', voter],
+    voteEvidence,
+  ),
 
   // Multiple choice proposals
   forward('fetchMultipleChoiceProposal', [M, P], 'fetchMultipleChoiceProposal', [M, P], multipleChoice),
@@ -214,6 +260,13 @@ export const cases: ForwardCase[] = [
     [M, P, { kind: 'noneOfTheChoices' }, voter],
     undefined,
   ),
+  forward(
+    'castMultipleChoiceProposalVoteWithWaitResult',
+    [M, P, { kind: 'noneOfTheChoices' }, voter],
+    'castMultipleChoiceProposalVoteWithWaitResult',
+    [M, P, { kind: 'noneOfTheChoices' }, voter],
+    { ...voteEvidence, stateBeforeBlock: { type: 'notInResponse' } },
+  ),
 
   // Contested resources
   forward('normalizeDpnsLabel', [M, 'Alice'], 'normalizeDpnsLabel', [M, 'Alice'], 'a11ce'),
@@ -227,6 +280,13 @@ export const cases: ForwardCase[] = [
     winner: { kind: 'none' },
   }),
   forward('castContestedResourceVote', [M, castArgs], 'castContestedResourceVote', [M, castArgs], undefined),
+  forward(
+    'castContestedResourceVoteWithWaitResult',
+    [M, castArgs],
+    'castContestedResourceVoteWithWaitResult',
+    [M, castArgs],
+    { ...voteEvidence, receipt: null, executionProved: false, stateBeforeBlock: { type: 'notReadable' } },
+  ),
   forward(
     'castMasternodeContestedResourceVote',
     [M, W, walletVoteArgs],
@@ -258,6 +318,28 @@ export const cases: ForwardCase[] = [
     'checkMasternodeVotingKey',
     [M, PRO, ADDRESS],
     { kind: 'undetermined', message: 'fetch failed' },
+  ),
+  forward(
+    'loadAndStoreMasternodeIdentity',
+    [M, storeIdentityArgs],
+    'loadAndStoreMasternodeIdentity',
+    [M, storeIdentityArgs],
+    {
+      kind: 'saved',
+      role: 'owner',
+      identityId: I,
+      votingKeyCheck: { kind: 'valid' },
+      key: { kind: 'stored', identifier: `mnvoting.${I}.${ADDRESS}` },
+      checkRecorded: true,
+    },
+  ),
+  forward(
+    'loadAndStoreMasternodeIdentity',
+    [M, { proTxHash: PRO, identityType: 'masternode', votingPrivateKey: 'aa'.repeat(32) }],
+    'loadAndStoreMasternodeIdentity',
+    [M, { proTxHash: PRO, identityType: 'masternode', votingPrivateKey: 'aa'.repeat(32) }],
+    { kind: 'refused', message: 'not a masternode', votingKeyRefusedFor: null, checkRecorded: true },
+    'no alias, a refused load',
   ),
   forward('storedMasternodeVoters', [M], 'storedMasternodeVoters', [M], []),
   forward('storedMasternodeVotingAddress', [M, voter], 'storedMasternodeVotingAddress', [M, voter], ADDRESS),

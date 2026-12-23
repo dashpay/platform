@@ -348,9 +348,8 @@ impl IdentityWallet {
         // Platform already accepted the identity. Log local registration failures but return the
         // identity and address proofs so the caller can reconcile spent balances.
         {
-            let mut wm = self.core.wallet_manager.write().await;
-            match wm.get_wallet_info_mut(&self.core.wallet_id) {
-                Some(info) => info.identity_manager.record_new_identity(
+            match self.core.ledger().write().await {
+                Ok(mut info) => info.identity_manager.record_new_identity(
                     identity.clone(),
                     identity_index,
                     self.core.wallet_id,
@@ -358,7 +357,7 @@ impl IdentityWallet {
                     "register_from_addresses",
                     &self.persister,
                 ),
-                None => {
+                Err(_) => {
                     tracing::warn!(
                         identity_id = %identity.id(),
                         "register_from_addresses: identity registered on Platform but wallet \

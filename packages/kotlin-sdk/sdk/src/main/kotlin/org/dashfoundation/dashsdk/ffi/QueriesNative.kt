@@ -10,7 +10,7 @@ internal object QueriesNative {
     /** Identity as JSON, or null if it does not exist. */
     external fun identityFetch(sdk: Long, identityId: String): String?
 
-    /** Identity balance in credits as a decimal string. */
+    /** Identity balance in credits as a decimal string, or null if the identity doesn't exist. */
     external fun identityFetchBalance(sdk: Long, identityId: String): String?
 
     /** DPNS name record as JSON, or null if unregistered. */
@@ -28,7 +28,7 @@ internal object QueriesNative {
     /** JSON array of DPNS names matching a prefix. */
     external fun dpnsSearch(sdk: Long, prefix: String, limit: Int): String?
 
-    /** Data contract as JSON. */
+    /** Data contract as JSON, or null if it doesn't exist. */
     external fun dataContractFetchJson(sdk: Long, contractId: String): String?
 
     /** Opaque data-contract handle for document queries; release with [dataContractDestroy]. */
@@ -242,7 +242,7 @@ internal object QueriesNative {
 
     // ── Identity: keys, revision, by-pubkey-hash, batch balances ──────────
 
-    /** Identity public keys as a JSON array, or null. */
+    /** Identity public keys as a JSON object keyed by key id; `{}` for an absent identity. */
     external fun identityFetchPublicKeys(sdk: Long, identityId: String): String?
 
     /**

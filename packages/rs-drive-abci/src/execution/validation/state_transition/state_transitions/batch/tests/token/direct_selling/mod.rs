@@ -37,7 +37,9 @@ mod token_selling_tests {
             // PROTOCOL_VERSION_16: 97_280 credits more in fees: the key exchange contract joins
             // the genesis contracts tree, which reshapes it so the token contract's node is
             // billed more bytes to reach
-            699_866_759_200,
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+5_100 in fees).
+            699_866_754_100,
         )
         .await;
     }
@@ -306,7 +308,9 @@ mod token_selling_tests {
     async fn test_direct_purchase_single_price_not_paying_full_price() {
         run_direct_purchase_single_price_not_paying_full_price_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            999_986_622_860,
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+5_100 in fees).
+            999_986_617_760,
         )
         .await;
     }

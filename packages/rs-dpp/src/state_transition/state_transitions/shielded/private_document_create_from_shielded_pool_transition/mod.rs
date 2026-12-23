@@ -13,6 +13,13 @@ use crate::state_transition::private_document_create_from_shielded_pool_transiti
     PrivateDocumentCreateFromShieldedPoolTransitionV0SplitContent,
 };
 use crate::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentCreateFromShieldedPoolTransitionV1;
+#[cfg(all(
+    test,
+    feature = "json-conversion",
+    feature = "value-conversion",
+    feature = "serde-conversion"
+))]
+use crate::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentEntriesTarget;
 use crate::state_transition::private_document_create_from_shielded_pool_transition::v1::{
     PrivateDocumentCreateFromShieldedPoolTransitionV1Signable,
     PrivateDocumentCreateFromShieldedPoolTransitionV1SplitContent,
@@ -30,8 +37,10 @@ use crate::serialization::ValueConvertible;
 #[cfg(feature = "state-transitions")]
 use crate::shielded::{
     private_document_create_from_shielded_pool_extra_sighash_data,
-    private_document_create_in_bucket_extra_sighash_data,
+    private_document_create_targets_extra_sighash_data,
 };
+#[cfg(feature = "state-transitions")]
+use crate::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0;
 use crate::ProtocolError;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use derive_more::From;
@@ -86,7 +95,7 @@ pub enum PrivateDocumentCreateFromShieldedPoolTransition {
     #[cfg_attr(feature = "serde-conversion", serde(rename = "0"))]
     #[platform_split(fields)]
     V0(PrivateDocumentCreateFromShieldedPoolTransitionV0),
-    /// Names the bucket of the type its entries go to (protocol version 16).
+    /// Names the stores its entries go to, one or several (protocol version 16).
     #[cfg_attr(feature = "serde-conversion", serde(rename = "1"))]
     #[platform_split(fields)]
     V1(PrivateDocumentCreateFromShieldedPoolTransitionV1),
@@ -98,9 +107,10 @@ impl OptionallyAssetLockProved for PrivateDocumentCreateFromShieldedPoolTransiti
 impl PrivateDocumentCreateFromShieldedPoolTransition {
     /// What the bundle's binding signature commits to beside the bundle, by this transition's
     /// version: the contract, the type name and every entry for version 0
-    /// (`private_document_create_from_shielded_pool_extra_sighash_data`), and the bucket too for
-    /// version 1 (`private_document_create_in_bucket_extra_sighash_data`). A builder signs over
-    /// it and a node checks the proof against it.
+    /// (`private_document_create_from_shielded_pool_extra_sighash_data`), and every target, each
+    /// with its bucket too, for version 1
+    /// (`private_document_create_targets_extra_sighash_data`). A builder signs over it and a
+    /// node checks the proof against it: the one place that pairs a version with its data.
     pub fn extra_sighash_data(
         &self,
         platform_version: &PlatformVersion,
@@ -112,11 +122,8 @@ impl PrivateDocumentCreateFromShieldedPoolTransition {
                 &v0.entries,
                 platform_version,
             ),
-            Self::V1(v1) => private_document_create_in_bucket_extra_sighash_data(
-                &v1.data_contract_id.to_buffer(),
-                &v1.document_type_name,
-                v1.bucket,
-                &v1.entries,
+            Self::V1(_) => private_document_create_targets_extra_sighash_data(
+                &self.targets(),
                 platform_version,
             ),
         }
@@ -195,12 +202,22 @@ pub(crate) mod json_convertible_tests {
     pub(crate) fn fixture_in_bucket() -> PrivateDocumentCreateFromShieldedPoolTransition {
         PrivateDocumentCreateFromShieldedPoolTransition::V1(
             PrivateDocumentCreateFromShieldedPoolTransitionV1 {
-                data_contract_id: Identifier::new([0x10; 32]),
-                document_type_name: "privateContactRequest".to_string(),
-                bucket: 9,
-                entries: vec![
-                    BinaryData::new(vec![0xab; 24]),
-                    BinaryData::new(vec![0xcd; 24]),
+                targets: vec![
+                    PrivateDocumentEntriesTarget {
+                        data_contract_id: Identifier::new([0x10; 32]),
+                        document_type_name: "privateContactRequest".to_string(),
+                        bucket: 9,
+                        entries: vec![
+                            BinaryData::new(vec![0xab; 24]),
+                            BinaryData::new(vec![0xcd; 24]),
+                        ],
+                    },
+                    PrivateDocumentEntriesTarget {
+                        data_contract_id: Identifier::new([0x20; 32]),
+                        document_type_name: "keyExchange".to_string(),
+                        bucket: 0,
+                        entries: vec![BinaryData::new(vec![0xef; 48])],
+                    },
                 ],
                 actions: vec![fixture_action()],
                 value_balance: 131_000_007,
@@ -217,7 +234,14 @@ pub(crate) mod json_convertible_tests {
         let original = fixture_in_bucket();
         let json = original.to_json().expect("to_json");
         assert_eq!(json["$formatVersion"], "1");
-        assert_eq!(json["bucket"], 9);
+        assert_eq!(json["targets"][0]["bucket"], 9);
+        assert_eq!(
+            json["targets"][0]["documentTypeName"],
+            "privateContactRequest"
+        );
+        assert_eq!(json["targets"][1]["documentTypeName"], "keyExchange");
+        // Entries are base64 strings in JSON, in every target.
+        assert!(json["targets"][1]["entries"][0].is_string(), "{json}");
         let recovered =
             PrivateDocumentCreateFromShieldedPoolTransition::from_json(json).expect("from_json");
         assert_eq!(original, recovered);

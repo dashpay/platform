@@ -406,7 +406,6 @@ final class PlatformWalletStopShieldedSyncTests: XCTestCase {
         func blockingStop() throws { try manager.stopShieldedSync() }
         assertRefusedWhileStopping(try manager.startShieldedSync(), "startShieldedSync")
         assertRefusedWhileStopping(try blockingStop(), "blocking stopShieldedSync()")
-        assertRefusedWhileStopping(try manager.clearShielded(), "clearShielded")
         let resolver = MnemonicResolver()
         assertRefusedWhileStopping(
             try manager.bindShielded(walletId: Self.walletId, resolver: resolver), "bindShielded")

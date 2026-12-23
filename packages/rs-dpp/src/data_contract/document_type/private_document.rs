@@ -198,6 +198,32 @@ pub(crate) const PRIVATE_DOCUMENT_TYPE_KEYWORDS: [&str; 15] = [
     property_names::REQUIRES_IDENTITY_DECRYPTION_BOUNDED_KEY,
 ];
 
+/// The keywords a private document type may declare from generation 1 of the check
+/// (`parse_private_document` 1, protocol version 16): those of
+/// [`PRIVATE_DOCUMENT_TYPE_KEYWORDS`], and `creationRestrictionMode`, which says whether the
+/// type takes new entries at all. That is a promise about the appends, which the chain sees,
+/// not about what an entry holds: 2 (nobody creates) retires a private type whose stores stay
+/// readable. Only 0 and 2 are admitted; 1 names the contract owner, and nobody appends a
+/// private entry as an identity.
+pub(crate) const PRIVATE_DOCUMENT_TYPE_KEYWORDS_V1: [&str; 16] = [
+    "type",
+    "properties",
+    "required",
+    "additionalProperties",
+    "description",
+    "$comment",
+    property_names::MIN_PROPERTIES,
+    property_names::MAX_PROPERTIES,
+    property_names::DEPENDENT_REQUIRED,
+    property_names::PRIVATE,
+    property_names::DOCUMENTS_MUTABLE,
+    property_names::CAN_BE_DELETED,
+    property_names::DOCUMENTS_KEEP_HISTORY,
+    property_names::REQUIRES_IDENTITY_ENCRYPTION_BOUNDED_KEY,
+    property_names::REQUIRES_IDENTITY_DECRYPTION_BOUNDED_KEY,
+    property_names::CREATION_RESTRICTION_MODE,
+];
+
 /// The bytes the standard private document envelope (version 1) wraps the encrypted body in: the
 /// commitment (32), the ephemeral public key (33), the body's AEAD tag (16) and the sender-recovery
 /// ciphertext (81).

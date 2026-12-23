@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     changeset::{ContactChangeSet, SentContactRequestKey},
-    test_support::prelude::*,
+    test_support::{prelude::*, RecordingPersister},
     wallet::identity::types::dashpay::{ContactRequest, EstablishedContact},
 };
 use std::sync::{mpsc, OnceLock};
@@ -1654,4 +1654,59 @@ fn should_note_no_read_back_while_another_flush_has_not_returned() {
     assert!(persister.buffered_writes_lost());
     assert!(!persister.has_read_back_private_entries());
     assert!(!persister.read_back_awaiting_flush(&[1; 32]));
+}
+
+#[test]
+fn should_store_nothing_once_its_registration_is_retired() {
+    for backend in [
+        RecordingPersister::new(),
+        RecordingPersister::new().committing_inline(),
+        RecordingPersister::new().offering_store_and_commit(),
+    ] {
+        let backend = Arc::new(backend);
+        let registration = Arc::new(WalletGeneration::new());
+        let persister = WalletPersister::for_registration(
+            [7; 32],
+            Arc::clone(&backend) as Arc<dyn PlatformWalletPersistence>,
+            Arc::clone(&registration),
+        );
+        persister
+            .store(PlatformWalletChangeSet::default())
+            .expect("a live registration stores");
+        persister
+            .store_durably(PlatformWalletChangeSet::default())
+            .expect("a live registration stores durably");
+        let stored_while_registered = backend.stored().len();
+        assert_ne!(stored_while_registered, 0);
+
+        registration.retire();
+
+        assert!(persister
+            .store(PlatformWalletChangeSet::default())
+            .is_err_and(|error| !error.is_transient()));
+        std::assert_matches!(
+            persister.store_durably(PlatformWalletChangeSet::default()),
+            Err(NotDurable::Store(error)) if !error.is_transient()
+        );
+        std::assert_matches!(
+            persister.withdraw_durably(PlatformWalletChangeSet::default()),
+            Err(NotDurable::Store(error)) if !error.is_transient()
+        );
+        assert_eq!(backend.stored().len(), stored_while_registered);
+    }
+}
+
+#[test]
+fn should_never_refuse_a_handle_made_without_a_registration() {
+    let backend = Arc::new(RecordingPersister::new());
+    let persister = WalletPersister::new(
+        [7; 32],
+        Arc::clone(&backend) as Arc<dyn PlatformWalletPersistence>,
+    );
+
+    persister
+        .store(PlatformWalletChangeSet::default())
+        .expect("a handle a host makes stores");
+
+    assert_eq!(backend.stored().len(), 1);
 }

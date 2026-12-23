@@ -78,8 +78,8 @@ pub fn key_exchange_key(
 
 /// The key the identity at `identity_index` of the wallet whose BIP39 seed is `seed` signs the
 /// key exchanges it writes with, at key id `key_id`, with its private key and path: the SDK's
-/// `key_exchange_signing_public_key`, an `ML_DSA_65_ECDSA_P384` AUTHENTICATION key of HIGH
-/// level bound to the `keyExchange` type, derived at the slot of its key id. Bound so, it signs
+/// `key_exchange_signing_public_key`, an `ECDSA_P384` AUTHENTICATION key of MEDIUM level
+/// bound to the `keyExchange` type, derived at the slot of its key id in the Dash P-384 tree. Bound so, it signs
 /// no state transition (Platform refuses it on every one), only the exchanges, whose signature
 /// is inside the encrypted entry.
 ///
@@ -154,7 +154,8 @@ pub struct NewIdentityKey {
     pub key: IdentityPublicKey,
     /// Its private key, in the form dpp signs with (`KeyType::private_key_size`): the 32 byte
     /// scalar of a secp256k1 key, the 32 byte seed of an `ML_DSA_65` or `ML_DSA_44` key, the 80
-    /// byte seed and scalar of an `ML_DSA_65_ECDSA_P384` key.
+    /// byte seed and scalar of an `ML_DSA_65_ECDSA_P384` key, the 48 byte scalar of an
+    /// `ECDSA_P384` key.
     pub private_key: Zeroizing<Vec<u8>>,
     /// The path the wallet derives the key at, for its type ([`identity_key_derivation_path`]):
     /// DIP-9's ECDSA identity path for a secp256k1 key, the hardened or P-384 tree's path of its
@@ -654,10 +655,13 @@ impl IdentityWallet {
         let network_version = network_protocol_version_now(&self.core.sdk).await?;
         let has_key_exchanges = network_has_key_exchanges_at(network_version)?;
         let identity_index = {
-            let wm = self.core.wallet_manager.read().await;
-            self.current_wallet_info(&wm)
-                .map_err(PlatformWalletError::before_dispatch)?
-                .identity_manager
+            let info = self
+                .core
+                .ledger()
+                .read()
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?;
+            info.identity_manager
                 .managed_identity(identity_id)
                 .ok_or_else(|| {
                     PlatformWalletError::IdentityNotFound(*identity_id).before_dispatch()
@@ -760,10 +764,13 @@ impl IdentityWallet {
             .before_dispatch());
         }
         {
-            let wm = self.core.wallet_manager.read().await;
-            let held_index = self
-                .current_wallet_info(&wm)
-                .map_err(PlatformWalletError::before_dispatch)?
+            let info = self
+                .core
+                .ledger()
+                .read()
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?;
+            let held_index = info
                 .identity_manager
                 .managed_identity(&slot.identity_id)
                 .ok_or_else(|| {
@@ -906,8 +913,7 @@ impl IdentityWallet {
     /// its id, since the handle was taken. For a caller about to hand a new identity's keys to
     /// the host's store, which must not receive the keys of a wallet that is gone.
     pub async fn refuse_if_wallet_replaced(&self) -> WalletResult<()> {
-        let wm = self.core.wallet_manager.read().await;
-        self.current_wallet_info(&wm).map(|_| ()).map_err(|_| {
+        self.core.ledger().read().await.map(|_| ()).map_err(|_| {
             PlatformWalletError::WalletRemovedBeforeKeysStored(hex::encode(self.core.wallet_id))
         })
     }

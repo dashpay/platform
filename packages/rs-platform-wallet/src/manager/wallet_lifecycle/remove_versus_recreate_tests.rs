@@ -6,9 +6,13 @@ use std::sync::{
 
 use super::REMOVE_WALLET_MIDPOINT_HOOK;
 use crate::{
-    test_support::test_platform_wallet_manager,
+    changeset::PlatformWalletChangeSet,
+    test_support::{
+        test_platform_wallet_manager, test_platform_wallet_manager_with, RecordingPersister,
+    },
     wallet::{core::WalletGeneration, identity::state::managed_identity::ManagedIdentity},
 };
+use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
 
 const SHARED_IDENTITY_ID: [u8; 32] = [0x1D; 32];
 
@@ -150,5 +154,99 @@ async fn removal_leaves_a_generation_registered_during_it_intact() {
     reconciler.finish(
         &wallet_id,
         crate::manager::txo_reconcile::TxoReconcileFinish::NotRun,
+    );
+}
+
+#[tokio::test]
+async fn should_store_nothing_through_a_removed_wallets_handle() {
+    let recorder = Arc::new(RecordingPersister::new().committing_inline());
+    let (manager, wallet_id) = test_platform_wallet_manager_with(Arc::clone(&recorder)).await;
+    let removed = manager.registered_wallet(&wallet_id).await;
+    removed
+        .persister()
+        .store(PlatformWalletChangeSet::default())
+        .expect("a registered wallet stores");
+
+    manager.remove_wallet(&wallet_id).await.unwrap();
+    let stored_by_then = recorder.stored().len();
+
+    assert!(removed
+        .persister()
+        .store(PlatformWalletChangeSet::default())
+        .is_err_and(|error| !error.is_transient()));
+    removed.queue_persist(PlatformWalletChangeSet::default());
+    assert_eq!(recorder.stored().len(), stored_by_then);
+
+    let seed_bytes = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
+    let recreated = manager
+        .create_wallet_from_seed_bytes(
+            Network::Testnet,
+            &seed_bytes,
+            WalletAccountCreationOptions::Default,
+            Some(0),
+        )
+        .await
+        .unwrap();
+    assert_eq!(recreated.wallet_id(), wallet_id);
+    let stored_by_the_registration = recorder.stored().len();
+
+    recreated
+        .persister()
+        .store(PlatformWalletChangeSet::default())
+        .expect("the wallet registered again stores");
+    assert!(removed
+        .persister()
+        .store(PlatformWalletChangeSet::default())
+        .is_err());
+    assert_eq!(recorder.stored().len(), stored_by_the_registration + 1);
+}
+
+#[tokio::test]
+async fn should_not_move_a_replacement_wallets_addresses_through_an_old_handle() {
+    let recorder = Arc::new(RecordingPersister::new().committing_inline());
+    let (manager, wallet_id) = test_platform_wallet_manager_with(Arc::clone(&recorder)).await;
+    let replaced = manager.registered_wallet(&wallet_id).await;
+    let first = replaced
+        .core()
+        .next_receive_address_for_account(0)
+        .await
+        .unwrap();
+
+    manager.remove_wallet(&wallet_id).await.unwrap();
+    let seed_bytes = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
+    let replacement = manager
+        .create_wallet_from_seed_bytes(
+            Network::Testnet,
+            &seed_bytes,
+            WalletAccountCreationOptions::Default,
+            Some(0),
+        )
+        .await
+        .unwrap();
+    assert_eq!(replacement.wallet_id(), wallet_id);
+
+    assert_matches!(
+        replaced.core().next_receive_address_for_account(0).await,
+        Err(PlatformWalletError::WalletNotFound(_))
+    );
+    assert_matches!(
+        replaced.core().next_change_address_for_account(0).await,
+        Err(PlatformWalletError::WalletNotFound(_))
+    );
+    assert_matches!(
+        replaced
+            .core()
+            .set_gap_limit(AccountTypePreference::BIP44, 0, 1)
+            .await,
+        Err(PlatformWalletError::WalletNotFound(_))
+    );
+
+    assert_eq!(
+        replacement
+            .core()
+            .next_receive_address_for_account(0)
+            .await
+            .unwrap(),
+        first
     );
 }

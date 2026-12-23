@@ -7,6 +7,7 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { monospace, usePalette } from '../../theme';
+import { IdText } from '../../components/identified';
 
 export interface Row {
   title: string;
@@ -42,12 +43,12 @@ export function Rows({
             { borderColor: palette.border, opacity: pressed ? 0.7 : 1 },
           ]}
         >
-          <Text
+          <IdText
             testID={`${testID}-row-${index}-title`}
             style={{ color: palette.text }}
           >
             {row.title}
-          </Text>
+          </IdText>
           {row.detail === undefined ? null : (
             <Text style={[styles.detail, { color: palette.muted }]}>
               {row.detail}

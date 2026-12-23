@@ -13,6 +13,7 @@ import { DashPaySyncStatusScreen } from './DashPaySyncStatusScreen';
 import { MasternodeDetailScreen } from './MasternodeDetailScreen';
 import { MasternodesScreen } from './MasternodesScreen';
 import { PlatformSyncScreen } from './PlatformSyncScreen';
+import { ResyncScreen } from './ResyncScreen';
 import { ShieldedSyncStatusScreen } from './ShieldedSyncStatusScreen';
 
 export const screens: readonly ScreenEntry[] = [
@@ -45,10 +46,17 @@ export const screens: readonly ScreenEntry[] = [
     Component: ShieldedSyncStatusScreen,
   },
   {
+    tab: 'sync',
+    section: 'Sync status',
+    key: 'syncResync',
+    title: 'Resync wallet',
+    Component: ResyncScreen,
+  },
+  {
     tab: 'identities',
     section: 'Masternodes',
     key: 'masternodes',
-    title: 'Masternodes (iOS)',
+    title: 'Masternodes',
     Component: MasternodesScreen,
   },
   {

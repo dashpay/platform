@@ -112,6 +112,7 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::InvitationClaimedByThisWallet { .. }
             | PlatformWalletError::InvitationAlreadyClaimed { .. }
             | PlatformWalletError::InvitationKeysAlreadyRegistered { .. }
+            | PlatformWalletError::InvitationVoucherTooSmall { .. }
             | PlatformWalletError::InvitationNotReady(..)
             | PlatformWalletError::Persistence(..)
             | PlatformWalletError::ContactRequestNotFound(..)
@@ -177,6 +178,7 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::ChangeBelowMinimumOutput { .. }
             | PlatformWalletError::InputSumOverflow
             | PlatformWalletError::WithdrawalAmountOutOfRange { .. }
+            | PlatformWalletError::AddressFeeAboveLimit { .. }
             | PlatformWalletError::AddressNotFound(..)
             | PlatformWalletError::KeyDerivation(..)
             | PlatformWalletError::WalletLocked
@@ -201,12 +203,14 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::NetworkProtocolVersionUnsupported { .. }
             | PlatformWalletError::IdentityKeysNeedNewerSdkVersion { .. }
             | PlatformWalletError::NewIdentityClassicalDashPayKeys { .. }
+            | PlatformWalletError::NewIdentityKeysRefused(_)
             | PlatformWalletError::IdentityFundingBelowMinimum { .. }
             | PlatformWalletError::WalletRemovedBeforeKeysStored(..)
             | PlatformWalletError::P2pqkhAddressStorageUnsupported
             | PlatformWalletError::PendingOperationStore(..)
             | PlatformWalletError::PendingOperationInProgress { .. }
             | PlatformWalletError::EarlierOperationExecuted { .. }
+            | PlatformWalletError::PendingOperationNotAbandoned { .. }
             | PlatformWalletError::PlatformShieldCapacityExceeded { .. }
             | PlatformWalletError::ShieldedBuildError(..)
             | PlatformWalletError::ShieldedBroadcastFailed(..)
@@ -241,7 +245,6 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::TokenBurnFromPoolNotPermitted { .. }
             | PlatformWalletError::TokenShieldedInsufficientBalance { .. }
             | PlatformWalletError::TokenShieldedPoolSpendPending { .. }
-            | PlatformWalletError::ShieldedOperationInProgress
             | PlatformWalletError::MasternodeVotingKeyNotInWallet { .. }
             | PlatformWalletError::KeyExchangeNoShieldedFunds { .. }
             | PlatformWalletError::KeyExchangeSigningKeyMissing { .. }
@@ -256,6 +259,8 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::KeyExchangeSigningKeyNotHeld { .. }
             | PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { .. }
             | PlatformWalletError::KeyExchangeKeyNoLongerInForce { .. }
+            | PlatformWalletError::KeyExchangeSigningTurnedOff { .. }
+            | PlatformWalletError::KeyExchangeSigningCutOffStale { .. }
             | PlatformWalletError::KeyExchangeNotSealed(..)
             | PlatformWalletError::IdentityUpdateKeysAlreadyHeld { .. }
             | PlatformWalletError::KeyExchangeSecretNotReopened { .. }
@@ -282,8 +287,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         proof: Option<AssetLockProof>,
     ) {
         let in_memory_record = {
-            let mut wm = self.core.wallet_manager.blocking_write();
-            let Some(info) = self.core.registered_info_mut(&mut wm) else {
+            let Ok(info) = self.core.ledger().blocking_write() else {
                 return;
             };
             if info.tracked_asset_locks.contains_key(&out_point) {
@@ -315,8 +319,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         };
 
         let cs = {
-            let mut wm = self.core.wallet_manager.blocking_write();
-            let Some(info) = self.core.registered_info_mut(&mut wm) else {
+            let Ok(mut info) = self.core.ledger().blocking_write() else {
                 return;
             };
             if info.tracked_asset_locks.contains_key(&out_point) {
@@ -565,10 +568,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// when its status is one of the two that still need a send, `None` for
     /// a row that is settled, consumed or gone.
     async fn row_needing_a_send(&self, out_point: &OutPoint) -> Option<TrackedResumeMetadata> {
-        let wm = self.core.wallet_manager.read().await;
-        self.core
-            .registered_info(&wm)
-            .and_then(|info| info.tracked_asset_locks.get(out_point))
+        let info = self.core.read_info().await.ok()?;
+        info.tracked_asset_locks
+            .get(out_point)
             .map(TrackedResumeMetadata::of)
             .filter(|row| {
                 matches!(
@@ -693,8 +695,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             return None;
         }
 
-        let wm = self.core.wallet_manager.read().await;
-        let info = self.core.registered_info(&wm)?;
+        let info = self.core.read_info().await.ok()?;
         let lock = info.tracked_asset_locks.get(out_point)?;
         {
             use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
@@ -749,7 +750,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             );
             return None;
         }
-        let (input, spent_by, height) = first_confirmed_input_conflict(info, lock)?;
+        let (input, spent_by, height) = first_confirmed_input_conflict(&info, lock)?;
         tracing::warn!(
             outpoint = %out_point,
             %input,

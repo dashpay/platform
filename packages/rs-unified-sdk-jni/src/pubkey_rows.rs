@@ -978,12 +978,7 @@ mod tests {
                     PURPOSE_DECRYPTION,
                     SEC_MEDIUM
                 ),
-                (
-                    5,
-                    KeyType::ML_DSA_65_ECDSA_P384 as u8,
-                    PURPOSE_AUTH,
-                    SEC_HIGH
-                ),
+                (5, KeyType::ECDSA_P384 as u8, PURPOSE_AUTH, SEC_MEDIUM),
             ]
         );
         let key_exchange = SystemDataContract::KeyExchange.id().to_buffer();

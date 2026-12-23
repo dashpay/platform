@@ -154,13 +154,10 @@ impl DocumentPermissions {
             return Err(DocumentActionRefusal::NotPermitted);
         }
         let candidates: Vec<_> = granting
-            .filter(|(_, rule)| match fields {
-                None => true,
-                Some(fields) => rule.fields.as_ref().is_some_and(|covered| {
-                    fields
-                        .iter()
-                        .all(|field| covered.covers(field, moderator_fields))
-                }),
+            .filter(|(_, rule)| {
+                fields.is_none_or(|fields| {
+                    rule.covers(fields.iter().map(String::as_str), moderator_fields)
+                })
             })
             .collect();
         if candidates.is_empty() {

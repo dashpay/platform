@@ -714,6 +714,7 @@ impl_transport_request_grpc!(
         connect_timeout: None,
         // Merged multi-item batch proofs can exceed tonic's 4 MiB default up to DAPI's response budget.
         max_decoding_message_size: Some(MAX_DAPI_RESPONSE_BYTES),
+        outside_active_set: None,
     },
     wait_for_state_transition_result
 );
@@ -1238,6 +1239,7 @@ impl_transport_request_grpc!(
         connect_timeout: None,
         retries: None,
         max_decoding_message_size: None,
+        outside_active_set: None,
     },
     subscribe_to_transactions_with_proofs
 );

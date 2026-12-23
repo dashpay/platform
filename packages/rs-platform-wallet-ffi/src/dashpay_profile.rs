@@ -4,6 +4,7 @@ use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::ptr;
 
+use dpp::platform_value::string_encoding::Encoding;
 use platform_wallet::{
     fetch_dashpay_profile, panicked_payment_class, DashPayProfile, PaymentAddressUpdate,
     ProfileUpdate,
@@ -316,18 +317,31 @@ pub unsafe extern "C" fn platform_wallet_get_dashpay_profile(
 
     // Clone only the `Option<DashPayProfile>` field, not the whole
     // `ManagedIdentity` (which carries the full Identity plus the
-    // established/sent/incoming BTreeMaps and payment history). The two
-    // unwraps preserve the caller contract unchanged: a missing wallet or
-    // identity is a NotFound error, a present identity with no profile is a
-    // successful read with `has_profile == false`.
+    // established/sent/incoming BTreeMaps and payment history). A missing
+    // wallet or identity is a NotFound error whose message names what is
+    // missing; a present identity with no profile is a successful read with
+    // `has_profile == false`.
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
         let wm = wallet.wallet_manager().blocking_read();
-        let info = wm.get_wallet_info(&wallet.wallet_id())?;
-        let managed = info.identity_manager.managed_identity(&id)?;
-        Some(managed.dashpay().profile.clone())
+        wm.get_wallet_info(&wallet.wallet_id())
+            .and_then(|info| info.identity_manager.managed_identity(&id))
+            .map(|managed| managed.dashpay().profile.clone())
     });
-    let inner = unwrap_option_or_return!(option);
-    let profile = unwrap_option_or_return!(inner);
+    let Some(held) = option else {
+        return PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::NotFound,
+            "no platform wallet under this handle",
+        );
+    };
+    let Some(profile) = held else {
+        return PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::NotFound,
+            format!(
+                "identity {} is not held by this wallet",
+                id.to_string(Encoding::Base58)
+            ),
+        );
+    };
     match profile {
         Some(profile) => unsafe {
             *out_profile = DashPayProfileFFI::for_read(&profile);
@@ -470,6 +484,11 @@ pub unsafe extern "C" fn dashpay_profile_ffi_free(profile: *mut DashPayProfileFF
 
 /// Fetch DashPay profile documents for every managed identity on the
 /// wallet and refresh the local cache.
+///
+/// `out_synced_count` (may be null) receives how many of the wallet's
+/// identities have a profile on Platform, whether or not their cached profile
+/// changed. A failed fetch is an error result: every cached profile is left
+/// as it was and `out_synced_count` is not written.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_sync_dashpay_profiles(
     wallet_handle: Handle,
@@ -1237,5 +1256,88 @@ mod tests {
 
             dashpay_profile_ffi_free(&mut out);
         }
+    }
+
+    /// The own-profile read names what is missing in plain words: a handle
+    /// with no wallet, or an identity the wallet does not hold. A held
+    /// identity with no profile is a successful read without one.
+    #[test]
+    fn should_name_the_identity_a_wallet_does_not_hold_in_an_own_profile_read() {
+        use crate::runtime::runtime;
+        use crate::test_fixtures::mock_manager;
+        use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+
+        let read = |handle: Handle, id: Identifier| {
+            let mut out = DashPayProfileFFI::empty();
+            let mut has_profile = true;
+            let result = unsafe {
+                platform_wallet_get_dashpay_profile(
+                    handle,
+                    id.to_buffer().as_ptr(),
+                    &mut out,
+                    &mut has_profile,
+                )
+            };
+            let message = (!result.message.is_null()).then(|| {
+                unsafe { CStr::from_ptr(result.message) }
+                    .to_string_lossy()
+                    .into_owned()
+            });
+            unsafe { dashpay_profile_ffi_free(&mut out) };
+            (result.code, message, has_profile)
+        };
+
+        assert_eq!(
+            read(Handle::MAX, Identifier::from([7; 32])),
+            (
+                PlatformWalletFFIResultCode::NotFound,
+                Some("no platform wallet under this handle".to_string()),
+                false
+            )
+        );
+
+        let manager = mock_manager();
+        let wallet = runtime()
+            .block_on(manager.create_wallet_from_seed_bytes(
+                key_wallet::Network::Testnet,
+                &[9; 64],
+                WalletAccountCreationOptions::Default,
+                Some(0),
+            ))
+            .expect("a wallet");
+        // `make_test_identity` is identity [7; 32].
+        let held = Identifier::from([7u8; 32]);
+        runtime().block_on(async {
+            let mut wm = wallet.wallet_manager().write().await;
+            wm.get_wallet_info_mut(&wallet.wallet_id())
+                .expect("the wallet's info")
+                .identity_manager
+                .add_identity(
+                    make_test_identity(),
+                    0,
+                    wallet.wallet_id(),
+                    wallet.persister(),
+                )
+                .expect("the identity");
+        });
+        let handle = PLATFORM_WALLET_STORAGE.insert(wallet);
+
+        let not_held = Identifier::from([8; 32]);
+        assert_eq!(
+            read(handle, not_held),
+            (
+                PlatformWalletFFIResultCode::NotFound,
+                Some(format!(
+                    "identity {} is not held by this wallet",
+                    not_held.to_string(Encoding::Base58)
+                )),
+                false
+            )
+        );
+        assert_eq!(
+            read(handle, held),
+            (PlatformWalletFFIResultCode::Success, None, false)
+        );
+        PLATFORM_WALLET_STORAGE.remove(handle);
     }
 }

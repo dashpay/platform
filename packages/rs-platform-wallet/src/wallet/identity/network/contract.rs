@@ -7,6 +7,7 @@ use crate::WalletResult;
 
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::config::v2::DataContractConfigGettersV2;
+use dpp::data_contract::config::v3::DataContractConfigGettersV3;
 use dpp::data_contract::config::{property as config_property, DataContractConfig};
 use dpp::data_contract::document_type::permissions::{
     registers_document_permissions, PERMISSIONS as DOCUMENT_PERMISSIONS,
@@ -66,8 +67,7 @@ impl IdentityWallet {
         transition: &str,
     ) -> WalletResult<IdentityPublicKey> {
         let identity = {
-            let wm = self.core.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
+            let info = self.core.ledger().read().await.map_err(|_| {
                 PlatformWalletError::WalletNotFound(
                     "Wallet info not found in wallet manager".to_string(),
                 )
@@ -124,6 +124,9 @@ impl IdentityWallet {
     ///      on the platform-wallet runtime.
     ///   5. Returns the confirmed `DataContract` from Platform.
     ///
+    /// Every refusal before the contract is signed (a section that does not parse or build, a
+    /// protocol version that does not admit it) is refused before dispatch (`NotSent`).
+    ///
     /// # JSON shapes
     ///
     /// - `documents_schema_json`: object keyed by document type
@@ -165,142 +168,152 @@ impl IdentityWallet {
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
         let signer = &SigningAttempts::new(signer);
-        let first_key = self
-            .contract_signing_key_now(
-                owner_identity_id,
-                signer,
-                &CONTRACT_CREATE_SIGNING_LEVELS,
-                "create",
-            )
-            .await?;
+        // Everything up to the first signature refuses without sending anything.
+        let (first_key, data_contract) = async {
+            let first_key = self
+                .contract_signing_key_now(
+                    owner_identity_id,
+                    signer,
+                    &CONTRACT_CREATE_SIGNING_LEVELS,
+                    "create",
+                )
+                .await?;
 
-        // The SDK derives the real id when it fetches the nonce for broadcast.
-        let placeholder_id = Identifier::default();
+            // The SDK derives the real id when it fetches the nonce for broadcast.
+            let placeholder_id = Identifier::default();
 
-        let mut format_value = serde_json::Map::new();
-        format_value.insert(
-            "$formatVersion".to_string(),
-            serde_json::Value::String("1".to_string()),
-        );
-        format_value.insert(
-            "id".to_string(),
-            serde_json::Value::String(bs58::encode(placeholder_id.to_buffer()).into_string()),
-        );
-        format_value.insert(
-            "ownerId".to_string(),
-            serde_json::Value::String(bs58::encode(owner_identity_id.to_buffer()).into_string()),
-        );
-        format_value.insert(
-            "version".to_string(),
-            serde_json::Value::Number(serde_json::Number::from(INITIAL_DATA_CONTRACT_VERSION)),
-        );
-
-        let document_schemas = parse_required_json("documents_schema_json", documents_schema_json)?;
-        let declares_permissions = matches!(
-            &document_schemas,
-            serde_json::Value::Object(schemas) if schemas_declare_permissions(schemas)
-        );
-        format_value.insert("documentSchemas".to_string(), document_schemas);
-        if let Some(v) = parse_optional_json("tokens_schema_json", tokens_schema_json)? {
-            format_value.insert("tokens".to_string(), v);
-        }
-        if let Some(v) = parse_optional_json("groups_schema_json", groups_schema_json)? {
-            format_value.insert("groups".to_string(), v);
-        }
-        if let Some(v) = parse_optional_json("keywords_json", keywords_json)? {
-            format_value.insert("keywords".to_string(), v);
-        }
-        if let Some(s) = description.filter(|s| !s.is_empty()) {
+            let mut format_value = serde_json::Map::new();
             format_value.insert(
-                "description".to_string(),
-                serde_json::Value::String(s.to_string()),
+                "$formatVersion".to_string(),
+                serde_json::Value::String("1".to_string()),
             );
-        }
-        let config_obj = parse_config_object(config_json)?;
+            format_value.insert(
+                "id".to_string(),
+                serde_json::Value::String(bs58::encode(placeholder_id.to_buffer()).into_string()),
+            );
+            format_value.insert(
+                "ownerId".to_string(),
+                serde_json::Value::String(
+                    bs58::encode(owner_identity_id.to_buffer()).into_string(),
+                ),
+            );
+            format_value.insert(
+                "version".to_string(),
+                serde_json::Value::Number(serde_json::Number::from(INITIAL_DATA_CONTRACT_VERSION)),
+            );
 
-        let declares = DocumentPermissionsDeclared {
-            permissions: declares_permissions,
-            roles: config_declares_roles(&config_obj),
-        };
+            let document_schemas =
+                parse_required_json("documents_schema_json", documents_schema_json)?;
+            let declares_permissions = matches!(
+                &document_schemas,
+                serde_json::Value::Object(schemas) if schemas_declare_permissions(schemas)
+            );
+            format_value.insert("documentSchemas".to_string(), document_schemas);
+            if let Some(v) = parse_optional_json("tokens_schema_json", tokens_schema_json)? {
+                format_value.insert("tokens".to_string(), v);
+            }
+            if let Some(v) = parse_optional_json("groups_schema_json", groups_schema_json)? {
+                format_value.insert("groups".to_string(), v);
+            }
+            if let Some(v) = parse_optional_json("keywords_json", keywords_json)? {
+                format_value.insert("keywords".to_string(), v);
+            }
+            if let Some(s) = description.filter(|s| !s.is_empty()) {
+                format_value.insert(
+                    "description".to_string(),
+                    serde_json::Value::String(s.to_string()),
+                );
+            }
+            let config_obj = parse_config_object(config_json)?;
 
-        // Parse the caller's sections once. Only the config tag and validation depend
-        // on the protocol version. Check the proposed version locally before asking
-        // the network, so a malformed contract still reports its own error.
-        let mut platform_version = self.core.sdk.version();
-        let mut asked_the_network = false;
-        let data_contract = loop {
-            let built_at = if !asked_the_network && !declares.admitted_at(platform_version) {
-                first_version_after_that(platform_version, |later| declares.admitted_at(later))
-                    .unwrap_or(platform_version)
-            } else {
-                platform_version
+            let declares = DocumentPermissionsDeclared {
+                permissions: declares_permissions,
+                roles: config_declares_roles(&config_obj),
             };
 
-            let (format, serialized) =
-                assembled_format(&format_value, config_obj.clone(), built_at)?;
+            // Parse the caller's sections once. Only the config tag and validation depend
+            // on the protocol version. Check the proposed version locally before asking
+            // the network, so a malformed contract still reports its own error.
+            let mut platform_version = self.core.sdk.version();
+            let mut asked_the_network = false;
+            let data_contract = loop {
+                let built_at = if !asked_the_network && !declares.admitted_at(platform_version) {
+                    first_version_after_that(platform_version, |later| declares.admitted_at(later))
+                        .unwrap_or(platform_version)
+                } else {
+                    platform_version
+                };
 
-            let mut errors = vec![];
-            match DataContract::try_from_platform_versioned(format, true, &mut errors, built_at) {
-                Ok(data_contract)
-                    if built_at.protocol_version == platform_version.protocol_version =>
+                let (format, serialized) =
+                    assembled_format(&format_value, config_obj.clone(), built_at)?;
+
+                let mut errors = vec![];
+                match DataContract::try_from_platform_versioned(format, true, &mut errors, built_at)
                 {
-                    break data_contract
-                }
-                Ok(data_contract) => {
-                    asked_the_network = true;
-                    let feature = if declares.permissions {
-                        "a data contract declaring document permissions"
-                    } else {
-                        "a data contract config declaring roles"
-                    };
-                    platform_version = self.require_contract_version(built_at, feature).await?;
-                    if platform_version.protocol_version == built_at.protocol_version {
-                        break data_contract;
-                    }
-                }
-                Err(e) => {
-                    let failure = || {
-                        PlatformWalletError::InvalidIdentityData(format!(
-                            "Failed to build contract: {e}\n\nAssembled JSON:\n{serialized}"
-                        ))
-                    };
-                    if asked_the_network {
-                        return Err(failure());
-                    }
-                    let builds_at = first_version_after_that(built_at, |later| {
-                        builds_under_full_validation(&format_value, &config_obj, later)
-                    });
-                    let requirement = if matches!(e, ProtocolError::NotSupported(_))
-                        && !full_validation_is_built_in(built_at)
+                    Ok(data_contract)
+                        if built_at.protocol_version == platform_version.protocol_version =>
                     {
-                        // Even an invalid schema needs a validating version to report
-                        // its own error when legacy checks are absent from this build.
-                        let validates_at =
-                            first_version_after_that(built_at, full_validation_is_built_in);
-                        match (validates_at, builds_at) {
-                            (Some(first), Some(later))
-                                if later.protocol_version > first.protocol_version =>
-                            {
-                                Some((later, LATER_CONTRACT_VERSION))
-                            }
-                            (Some(first), _) => {
-                                Some((first, "a data contract validated before it is signed"))
-                            }
-                            (None, _) => None,
+                        break data_contract
+                    }
+                    Ok(data_contract) => {
+                        asked_the_network = true;
+                        let feature = if declares.permissions {
+                            "a data contract declaring document permissions"
+                        } else {
+                            "a data contract config declaring roles"
+                        };
+                        platform_version = self.require_contract_version(built_at, feature).await?;
+                        if platform_version.protocol_version == built_at.protocol_version {
+                            break data_contract;
                         }
-                    } else {
-                        Some((builds_at.ok_or_else(failure)?, LATER_CONTRACT_VERSION))
-                    };
-                    asked_the_network = true;
-                    platform_version = match requirement {
-                        Some((required, feature)) => {
-                            self.require_contract_version(required, feature).await?
+                    }
+                    Err(e) => {
+                        let failure = || {
+                            PlatformWalletError::InvalidIdentityData(format!(
+                                "Failed to build contract: {e}\n\nAssembled JSON:\n{serialized}"
+                            ))
+                        };
+                        if asked_the_network {
+                            return Err(failure());
                         }
-                        None => self.core.sdk.version(),
-                    };
+                        let builds_at = first_version_after_that(built_at, |later| {
+                            builds_under_full_validation(&format_value, &config_obj, later)
+                        });
+                        let requirement = if matches!(e, ProtocolError::NotSupported(_))
+                            && !full_validation_is_built_in(built_at)
+                        {
+                            // Even an invalid schema needs a validating version to report
+                            // its own error when legacy checks are absent from this build.
+                            let validates_at =
+                                first_version_after_that(built_at, full_validation_is_built_in);
+                            match (validates_at, builds_at) {
+                                (Some(first), Some(later))
+                                    if later.protocol_version > first.protocol_version =>
+                                {
+                                    Some((later, LATER_CONTRACT_VERSION))
+                                }
+                                (Some(first), _) => {
+                                    Some((first, "a data contract validated before it is signed"))
+                                }
+                                (None, _) => None,
+                            }
+                        } else {
+                            Some((builds_at.ok_or_else(failure)?, LATER_CONTRACT_VERSION))
+                        };
+                        asked_the_network = true;
+                        platform_version = match requirement {
+                            Some((required, feature)) => {
+                                self.require_contract_version(required, feature).await?
+                            }
+                            None => self.core.sdk.version(),
+                        };
+                    }
                 }
-            }
-        };
+            };
+            Ok::<_, PlatformWalletError>((first_key, data_contract))
+        }
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
 
         let data_contract = &data_contract;
         let confirmed = signer
@@ -380,16 +393,20 @@ impl IdentityWallet {
     /// another version, the update is refused before any nonce is read, and the caller should
     /// review again. `None` updates whatever version is live.
     ///
-    /// A broadcast that may have reached Platform but whose result could not be confirmed comes
-    /// back as the SDK's `StateTransitionResultUnconfirmed`: the update may have executed.
+    /// Every refusal before the transition is signed (a moved version, a section that does not
+    /// parse or build, the nonce read) is refused before dispatch (`NotSent`). A refusal Platform
+    /// made in a block that a proved receipt confirms comes back as the SDK's
+    /// `StateTransitionBroadcastError` with its consensus cause. A broadcast that may have reached
+    /// Platform but whose result could not be confirmed comes back as the SDK's
+    /// `StateTransitionResultUnconfirmed`: the update may have executed.
     ///
     /// # JSON shapes
     ///
-    /// Identical to `create_data_contract_with_signer`, but every section is *additive / overlay*:
-    /// an empty `documents_schema_json` (`"{}"`) or a `None` for an optional section preserves
-    /// whatever is already on-chain rather than clearing it. Because the payload is seeded from the
-    /// fetched V1 contract, the config keeps its on-chain `$formatVersion` automatically; a
-    /// caller-supplied `config_json` is only used to override it.
+    /// The sections take the same shapes as `create_data_contract_with_signer`. Document schemas,
+    /// tokens and groups are merged by key, and omitted sections keep their on-chain values.
+    /// A supplied `config_json` replaces the config. The stored `$formatVersion` carries over
+    /// when omitted, and the stored shared roles carry over when `roles` is omitted or `null`.
+    /// Explicit shared roles must match the stored declaration.
     #[allow(clippy::too_many_arguments)]
     pub async fn update_data_contract_with_signer<S>(
         &self,
@@ -408,36 +425,42 @@ impl IdentityWallet {
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
         let signer = &SigningAttempts::new(signer);
-        let first_key = self
-            .contract_signing_key_now(
-                owner_identity_id,
-                signer,
-                &CONTRACT_UPDATE_SIGNING_LEVELS,
-                "update",
-            )
-            .await?;
+        // Everything up to the first signature refuses without sending anything.
+        let (first_key, updated, new_identity_contract_nonce) = async {
+            let first_key = self
+                .contract_signing_key_now(
+                    owner_identity_id,
+                    signer,
+                    &CONTRACT_UPDATE_SIGNING_LEVELS,
+                    "update",
+                )
+                .await?;
 
-        let ContractUpdateDraft { updated, .. } = self
-            .draft_data_contract_update(
-                owner_identity_id,
-                contract_id,
-                documents_schema_json,
-                tokens_schema_json,
-                groups_schema_json,
-                keywords_json,
-                description,
-                config_json,
-                expected_current_version,
-            )
-            .await?;
+            let ContractUpdateDraft { updated, .. } = self
+                .draft_data_contract_update(
+                    owner_identity_id,
+                    contract_id,
+                    documents_schema_json,
+                    tokens_schema_json,
+                    groups_schema_json,
+                    keywords_json,
+                    description,
+                    config_json,
+                    expected_current_version,
+                )
+                .await?;
+
+            let new_identity_contract_nonce = self
+                .core
+                .sdk
+                .get_identity_contract_nonce(*owner_identity_id, *contract_id, true, None)
+                .await
+                .map_err(PlatformWalletError::Sdk)?;
+            Ok::<_, PlatformWalletError>((first_key, updated, new_identity_contract_nonce))
+        }
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
         let platform_version = self.core.sdk.version();
-
-        let new_identity_contract_nonce = self
-            .core
-            .sdk
-            .get_identity_contract_nonce(*owner_identity_id, *contract_id, true, None)
-            .await
-            .map_err(PlatformWalletError::Sdk)?;
 
         let updated = &updated;
         let transition = signer
@@ -482,6 +505,7 @@ impl IdentityWallet {
                             PlatformWalletError::InvalidIdentityData(format!(
                                 "Failed to build contract-update transition: {e}"
                             ))
+                            .before_dispatch()
                         }
                     })
                 },
@@ -599,26 +623,60 @@ impl IdentityWallet {
         let platform_version = self.core.sdk.version();
         let base_value = contract_format_json(&existing, "existing", platform_version)?;
 
+        let documents = parse_required_json("documents_schema_json", documents_schema_json)?;
+        let tokens = parse_optional_json("tokens_schema_json", tokens_schema_json)?;
+        let groups = parse_optional_json("groups_schema_json", groups_schema_json)?;
+        let keywords = parse_optional_json("keywords_json", keywords_json)?;
+        let mut config = parse_optional_json("config_json", config_json)?;
+        let stored_config = existing.config();
+        let inherited_roles = config
+            .as_mut()
+            .and_then(serde_json::Value::as_object_mut)
+            .filter(|config| !config_declares_roles(config))
+            .and_then(|config| {
+                config.shift_remove(config_property::ROLES);
+                stored_config.roles()
+            });
+
         let merged_value = merge_contract_update_payload(
             base_value,
             new_version,
-            parse_required_json("documents_schema_json", documents_schema_json)?,
-            parse_optional_json("tokens_schema_json", tokens_schema_json)?,
-            parse_optional_json("groups_schema_json", groups_schema_json)?,
-            parse_optional_json("keywords_json", keywords_json)?,
+            documents,
+            tokens,
+            groups,
+            keywords,
             description.filter(|s| !s.is_empty()),
-            parse_optional_json("config_json", config_json)?,
+            config,
         )?;
 
         let serialized = serde_json::to_string_pretty(&merged_value).map_err(
             PlatformWalletError::identity_failure("Failed to serialize updated contract format"),
         )?;
-        let format: DataContractInSerializationFormat =
+        let mut format: DataContractInSerializationFormat =
             serde_json::from_str(&serialized).map_err(|e| {
                 PlatformWalletError::InvalidIdentityData(format!(
                     "Failed to assemble updated contract format: {e}\n\nAssembled JSON:\n{serialized}"
                 ))
             })?;
+
+        // The JSON update uses the schema form (V1 for contracts with roles). Restore the typed
+        // declarations before DPP builds document types that can refer to them.
+        if let (Some(roles), DataContractInSerializationFormat::V1(format)) =
+            (inherited_roles, &mut format)
+        {
+            if let DataContractConfig::V3(config) = &mut format.config {
+                config.roles.clone_from(roles);
+            }
+        }
+
+        if stored_config.roles().is_some() || format.config().roles().is_some() {
+            let validation = stored_config
+                .validate_update(format.config(), existing.id(), platform_version)
+                .map_err(|error| PlatformWalletError::Sdk(error.into()))?;
+            if let Some(error) = validation.errors.into_iter().next() {
+                return Err(PlatformWalletError::Sdk(ProtocolError::from(error).into()));
+            }
+        }
 
         let mut errors = vec![];
         let updated =

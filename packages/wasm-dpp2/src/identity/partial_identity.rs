@@ -10,10 +10,12 @@ use crate::utils::{
 use crate::version::PlatformVersionLikeJs;
 use dpp::fee::Credits;
 use dpp::identity::{IdentityPublicKey, KeyID, PartialIdentity};
+use dpp::platform_value::Value;
 use dpp::prelude::Revision;
 use dpp::serialization::ValueConvertible;
 use dpp::version::PlatformVersion;
 use js_sys::{Array, Object, Reflect};
+use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -64,10 +66,40 @@ extern "C" {
     pub type PartialIdentityJSONJs;
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize)]
 #[serde(transparent)]
 #[wasm_bindgen(js_name = "PartialIdentity")]
 pub struct PartialIdentityWasm(PartialIdentity);
+
+impl<'de> Deserialize<'de> for PartialIdentityWasm {
+    /// As the dpp type reads it, except that on the object path (not human-readable) the ids
+    /// of `loadedPublicKeys` are read back from text. `toObject` writes them as text, as every
+    /// key of a JavaScript object is, and that path reads a key id only as an integer, so a
+    /// wrapper holding a partial identity with a loaded key could not be read back from its
+    /// own `toObject()`.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if deserializer.is_human_readable() {
+            return PartialIdentity::deserialize(deserializer).map(Self);
+        }
+        let mut value = Value::deserialize(deserializer)?;
+        if let Value::Map(fields) = &mut value {
+            for (name, field) in fields.iter_mut() {
+                let (Some("loadedPublicKeys"), Value::Map(keys)) = (name.as_text(), field) else {
+                    continue;
+                };
+                for (key, _) in keys.iter_mut() {
+                    if let Some(key_id) = key.as_text().and_then(|text| text.parse::<KeyID>().ok())
+                    {
+                        *key = Value::U32(key_id);
+                    }
+                }
+            }
+        }
+        dpp::platform_value::from_value(value)
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
+}
 
 impl From<PartialIdentity> for PartialIdentityWasm {
     fn from(value: PartialIdentity) -> Self {

@@ -11,12 +11,15 @@ import org.dashfoundation.dashsdk.batch.BatchItemKind
 import org.dashfoundation.dashsdk.batch.BatchItemResult
 import org.dashfoundation.dashsdk.batch.BatchResponseMetadata
 import org.dashfoundation.dashsdk.batch.BatchResult
+import org.dashfoundation.dashsdk.batch.BatchStateBeforeBlock
 import org.dashfoundation.dashsdk.batch.EmergencyAction
 import org.dashfoundation.dashsdk.batch.EntryState
 import org.dashfoundation.dashsdk.batch.GasFeesPaidBy
 import org.dashfoundation.dashsdk.batch.GroupActionInfo
 import org.dashfoundation.dashsdk.batch.GroupActionStatus
+import org.dashfoundation.dashsdk.batch.IdentityStateBeforeBlock
 import org.dashfoundation.dashsdk.batch.ProofGuarantee
+import org.dashfoundation.dashsdk.batch.StateBeforeBlockVerification
 import org.dashfoundation.dashsdk.batch.StateEntry
 import org.dashfoundation.dashsdk.batch.StateKey
 import org.dashfoundation.dashsdk.batch.StateValue
@@ -25,6 +28,7 @@ import org.dashfoundation.dashsdk.batch.TokenPaymentInfo
 import org.dashfoundation.dashsdk.batch.TokenPriceTier
 import org.dashfoundation.dashsdk.batch.TokenPricing
 import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
+import org.dashfoundation.dashsdk.batch.WaitEvidence
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -425,5 +429,160 @@ class BatchMarshalTest {
             map["metadata"],
         )
         assertEquals(BatchMarshal.intent(unresolved), map["intent"])
+        assertEquals(mapOf("type" to "notInResponse"), map["stateBeforeBlock"])
+    }
+
+    @Test
+    fun shouldPassTheStateBeforeTheBlockOnInTheShapeOfTheFinalState() {
+        val before = BatchStateBeforeBlock(
+            items = listOf(
+                BatchItemResult(
+                    0u,
+                    BatchItemKind.TokenMint,
+                    listOf(StateEntry(StateKey.TokenBalance(contract, identity), EntryState.Absent)),
+                ),
+            ),
+            batchEntries = listOf(
+                StateEntry(StateKey.IdentityCreditBalance(identity), EntryState.Value(StateValue.Credits(ULong.MAX_VALUE))),
+            ),
+            ownerBalance = ULong.MAX_VALUE,
+            metadata = BatchResponseMetadata(41uL, 7u, 3u, 1765999999000uL, 16u, "local"),
+        )
+        fun marshal(state: StateBeforeBlockVerification) = BatchMarshal.result(
+            BatchResult(
+                items = emptyList(),
+                batchEntries = emptyList(),
+                guarantee = ProofGuarantee.AffectedState,
+                ownerBalance = null,
+                metadata = BatchResponseMetadata(42uL, 7u, 3u, 1766000000000uL, 16u, "local"),
+                receipt = null,
+                intent = null,
+                stateBeforeBlock = state,
+            ),
+        )["stateBeforeBlock"]
+
+        assertEquals(
+            mapOf(
+                "type" to "verified",
+                "items" to listOf(
+                    mapOf(
+                        "itemIndex" to 0.0,
+                        "kind" to mapOf("type" to "tokenMint"),
+                        "entries" to listOf(
+                            mapOf(
+                                "key" to mapOf("type" to "tokenBalance", "tokenId" to contractHex, "identityId" to identityHex),
+                                "state" to mapOf("type" to "absent"),
+                            ),
+                        ),
+                    ),
+                ),
+                "batchEntries" to listOf(
+                    mapOf(
+                        "key" to mapOf("type" to "identityCreditBalance", "identityId" to identityHex),
+                        "state" to mapOf(
+                            "type" to "value",
+                            "value" to mapOf("type" to "credits", "credits" to "18446744073709551615"),
+                        ),
+                    ),
+                ),
+                "ownerBalance" to "18446744073709551615",
+                "metadata" to mapOf(
+                    "height" to "41", "coreChainLockedHeight" to 7.0, "epoch" to 3.0, "timeMs" to "1765999999000",
+                    "protocolVersion" to 16.0, "chainId" to "local",
+                ),
+            ),
+            marshal(StateBeforeBlockVerification.Verified(before)),
+        )
+        assertEquals(mapOf("type" to "notReadable"), marshal(StateBeforeBlockVerification.NotReadable))
+        val metadata = mapOf(
+            "height" to "41", "coreChainLockedHeight" to 7.0, "epoch" to 3.0, "timeMs" to "1765999999000",
+            "protocolVersion" to 16.0, "chainId" to "local",
+        )
+        assertEquals(
+            mapOf(
+                "type" to "verifiedBalanceTransfer",
+                "sender" to mapOf("identityId" to identityHex, "balance" to "18446744073709551615", "revision" to null),
+                "recipient" to mapOf("identityId" to contractHex, "balance" to null, "revision" to null),
+                "ownerBalance" to null,
+                "metadata" to metadata,
+            ),
+            marshal(
+                StateBeforeBlockVerification.VerifiedBalanceTransfer(
+                    IdentityStateBeforeBlock(identity, ULong.MAX_VALUE, null),
+                    IdentityStateBeforeBlock(contract, null, null),
+                    null,
+                    before.metadata,
+                ),
+            ),
+        )
+        assertEquals(
+            mapOf(
+                "type" to "verifiedIdentity",
+                "identity" to mapOf("identityId" to identityHex, "balance" to "5", "revision" to "3"),
+                "ownerBalance" to "7",
+                "metadata" to metadata,
+            ),
+            marshal(StateBeforeBlockVerification.VerifiedIdentity(IdentityStateBeforeBlock(identity, 5u, 3u), 7u, before.metadata)),
+        )
+        assertEquals(
+            mapOf(
+                "type" to "verifiedEntries",
+                "entries" to listOf(
+                    mapOf(
+                        "key" to mapOf("type" to "addressBalance", "address" to "00aa"),
+                        "state" to mapOf(
+                            "type" to "value",
+                            "value" to mapOf("type" to "addressFunds", "nonce" to 4.0, "balance" to "18446744073709551615"),
+                        ),
+                    ),
+                    mapOf(
+                        "key" to mapOf("type" to "identityRevision", "identityId" to identityHex),
+                        "state" to mapOf("type" to "value", "value" to mapOf("type" to "revision", "revision" to "2")),
+                    ),
+                    mapOf(
+                        "key" to mapOf("type" to "creditPoolNullifier", "nullifier" to "bb"),
+                        "state" to mapOf("type" to "absent"),
+                    ),
+                ),
+                "ownerBalance" to null,
+                "metadata" to metadata,
+            ),
+            marshal(
+                StateBeforeBlockVerification.VerifiedEntries(
+                    listOf(
+                        StateEntry(StateKey.AddressBalance("00aa"), EntryState.Value(StateValue.AddressFunds(4u, ULong.MAX_VALUE))),
+                        StateEntry(StateKey.IdentityRevision(identity), EntryState.Value(StateValue.Revision(2u))),
+                        StateEntry(StateKey.CreditPoolNullifier("bb"), EntryState.Absent),
+                    ),
+                    null,
+                    before.metadata,
+                ),
+            ),
+        )
+        assertEquals(
+            mapOf(
+                "guarantee" to mapOf("type" to "affectedState"),
+                "executionProved" to true,
+                "ownerBalance" to "9",
+                "metadata" to metadata,
+                "receipt" to mapOf("blockHeight" to "42", "code" to 0.0, "gasUsed" to "5"),
+                "stateBeforeBlock" to mapOf("type" to "notReadable"),
+            ),
+            BatchMarshal.waitEvidence(
+                WaitEvidence(
+                    ProofGuarantee.AffectedState,
+                    true,
+                    9u,
+                    before.metadata,
+                    VerifiedTransactionReceipt(42u, 0u, 5),
+                    StateBeforeBlockVerification.NotReadable,
+                ),
+            ),
+        )
+        val payload = Json.parseToJsonElement("""{"type":"other","tag":255,"debug":"x"}""").jsonObject
+        assertEquals(
+            mapOf("type" to "other", "tag" to 255, "json" to payload.toString()),
+            marshal(StateBeforeBlockVerification.Other(255, payload)),
+        )
     }
 }

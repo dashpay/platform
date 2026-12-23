@@ -421,7 +421,8 @@ public final class DashSdkImpl: NSObject, Sendable {
 
     /// The wallet's `PersistentShieldedActivity` rows, read from the
     /// manager's SwiftData container through the model's public members, in
-    /// the order the store gives them and unfiltered beyond the wallet.
+    /// the order the store gives them and unfiltered beyond the wallet. Each
+    /// memo's text is the static `PlatformWalletManager.shieldedMemoText(_:)`.
     @objc(shieldedActivity:walletId:resolve:reject:)
     public func shieldedActivity(
         _ managerId: Any?, walletId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
