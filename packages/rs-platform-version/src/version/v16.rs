@@ -917,7 +917,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     - `validate_permissions` `Some(0)` holds the rules and the roles, under full validation,
 ///       to `max_permission_rules_per_document_type` (16), `max_contract_roles` (16),
 ///       `max_role_delegation_depth` (4) and `max_role_classification_steps` (2,000,000), in
-///       `SYSTEM_LIMITS_V6`, and a role's leaves to the limits of a `refersTo` reference.
+///       `SYSTEM_LIMITS_V6`, and a role's leaves to the limits of a `refersTo` reference. It
+///       refuses a type with permissions declaring a property under a system name.
 ///     - Config V3 carries the roles (`config` at most 3). The default stays 2: a contract
 ///       carries a V3 config where it declares one, and one that does not, a system contract
 ///       included, carries a V2 config as at protocol version 15, so a chain born at this
@@ -930,7 +931,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     - The rules and the roles are frozen once registered: document type `validate_update` 4
 ///       and `validate_config_update` 3 (`DPP_VALIDATION_VERSIONS_V7`), and
 ///       `validate_schema_compatibility` 3. An update never sends a config of a lower version
-///       than the stored one.
+///       than the stored one. An update adds a required property, or a required member of an
+///       object, to a type with permissions only where its rules cover it (`validate_update` 4).
 ///     - A document type stored compiled, in a contract stored as JSON schemas (format version
 ///       2), is stored in form 1 (`contract_storage_document_type_version` 1), which holds its
 ///       parsed permissions.
@@ -959,21 +961,25 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     - `DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6` (`DRIVE_VERSION_V11`): the replace and the
 ///       price update conversions write in the name of the stored document's owner, its
 ///       storage flags naming whoever holds its storage, and bump the signer's nonce. A write
-///       by the owner is written as before. `document_from_replace_transition_action` 2 records
-///       as `$editorId` the identity writing a replace when it is not the document's owner.
+///       by the owner is written as before, its storage flags naming the owner, whoever held
+///       the storage. `document_from_replace_transition_action` 2 records as `$editorId` the
+///       identity writing a replace when it is not the document's owner.
 ///     - `$editorId`: on a document type with permissions a replace, a price update or a
 ///       transfer by an identity other than the stored owner records it as the revision's
 ///       editor, behind presence bit 2048 of document serialization format 3; one by the owner
 ///       and a purchase record none, and a moderator's change of fields keeps the stored one.
 ///       Neither indexable nor read by a rule. Only such a type sets the bit, so every document
-///       written before is serialized as before.
+///       written before is serialized as before. The estimates count its 32 bytes on such a type
+///       (`estimated_size` 1 and `max_size` 1, unchanged for every type without permissions).
 ///     - `verify_state_transition_was_executed_with_proof` 2 (`DRIVE_VERIFY_METHOD_VERSIONS_V5`)
 ///       checks a replace on a document type with permissions against the owner and the price
 ///       of the proved document, refuses a document older than the revision a transfer, a price
 ///       update or a purchase gave it, checks the document a replace, a price update, a transfer
 ///       and a purchase there leave at that revision, unlisted after a transfer or a purchase and
 ///       its `$editorId` included, and reports every write there but a create as the affected
-///       state: the proof does not say which identity signed it. Generations 0 and 1 apply the
+///       state: the proof does not say which identity signed it. A delete is reported as the
+///       affected state on every document type: its proof is the document's absence, which does
+///       not say what removed it. Generations 0 and 1 apply the
 ///       same rules to a proof whose producer writes in the owner's name. On every document
 ///       type generation 2 compares the document a create or a replace describes with the
 ///       proved one as the type stores each property, so an integer sent for a `number` is the
@@ -1128,12 +1134,22 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     identities over the limit and refuses them. A refusal after the read in a
 ///     block pays for processing and consumes the nonce when the fee is affordable.
 ///     Only a successful transformation charges for threshold signing.
+/// 43. **A document goes to an identity**. A transfer names its recipient by
+///     identifier, and earlier versions do not look it up. Document transfer state
+///     validation 1 (`DRIVE_ABCI_VALIDATION_VERSIONS_V12`) reads whether it is an
+///     identity, on a document type with permissions or without, bills the read and
+///     refuses the transfer with `RecipientIdentityDoesNotExistError` (40216) when it
+///     is not. Check tx, which does not make the read, reserves its fee.
+/// 44. **Storage refunds go only to registered identities**. `execute_event` 3
+///     charges the payer one balance read per distinct refund recipient. A refund
+///     whose recipient has no balance entry stays in the storage pools. Check tx
+///     and block admission reserve the reads in `validate_fees_of_event` 2.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5,
     drive: DRIVE_VERSION_V11, // changed: fetch_withdrawal_destination_key 1 orders TRANSFER keys by numeric id (note 42); epoch query bounds and keyed storage updates (note 33), create_initial_state_structure 5 creates the archive fee pool, generation 1 epoch readers skip root items and include archive shares in totals; create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20); document_replace_transition 1 and document_update_price_transition 2 write in the document owner's name, and document_from_replace_transition_action 2 records the editor (note 28); verify_token_pre_programmed_distributions 1 and fetch pre_programmed_distributions 1 leave a token's last claims out of its schedule (note 38)
     drive_abci: DriveAbciVersion {
-        methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: masternode identity updates preserve payout kinds (note 39). add_distribute_block_fees_into_pools_operations 2 collects archive fees, add_process_epoch_change_operations 1 spreads them with add_distribute_archive_fee_to_epochs_operations Some(0), add_epoch_pool_to_proposers_payout_operations 2 widens payout products and add_distribute_fees_from_oldest_unpaid_epoch_pool_to_proposers_operations 2 records archive totals in finalized epochs. validate_fees_of_event (2) and execute_event (3) check and collect the archive fee (note 32). decode_raw_state_transitions 2 selects the wire limit by type (note 9), evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19)
+        methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: execute_event 3 pays storage refunds only to registered identities and validate_fees_of_event 2 reserves the balance reads (note 44). masternode identity updates preserve payout kinds (note 39). add_distribute_block_fees_into_pools_operations 2 collects archive fees, add_process_epoch_change_operations 1 spreads them with add_distribute_archive_fee_to_epochs_operations Some(0), add_epoch_pool_to_proposers_payout_operations 2 widens payout products and add_distribute_fees_from_oldest_unpaid_epoch_pool_to_proposers_operations 2 records archive totals in finalized epochs. validate_fees_of_event (2) and execute_event (3) check and collect the archive fee (note 32). decode_raw_state_transitions 2 selects the wire limit by type (note 9), evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19)
         // With archive pricing, validate_minimum_shielded_fee 1 and the transform_into_action
         // generations for unshield 1, identity_top_up_from_shielded_pool 1, shielded_withdrawal 2
         // and shield_from_asset_lock 3 include the byte charge. identity_create_from_shielded_pool.state

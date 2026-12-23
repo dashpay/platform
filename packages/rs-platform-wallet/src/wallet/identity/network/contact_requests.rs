@@ -10,8 +10,11 @@ pub(super) use ingest::*;
 mod seed_provider;
 use crate::WalletResult;
 use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use dpp::data_contract::document_type::restricted_creation::CreationRestrictionMode;
 use dpp::data_contract::document_type::DocumentTypeRef;
+use dpp::data_contracts::SystemDataContract;
 use dpp::document::DocumentV0Getters;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -29,8 +32,12 @@ use super::contacts::{ExternalAccountRegistration, RegisterExternalError};
 use super::sdk_writer::SendContactRequestParams;
 use super::*;
 use crate::broadcaster::TransactionBroadcaster;
-use crate::changeset::{ContactChangeSet, SentContactRequestKey};
+use crate::changeset::{
+    upsert_pending_contact_crypto, ContactChangeSet, PendingContactCrypto, PendingContactCryptoOp,
+    PlatformWalletChangeSet, SentContactRequestKey,
+};
 use crate::error::PlatformWalletError;
+use crate::util::now_ms;
 pub(super) use crate::wallet::identity::state::managed_identity::predates;
 use crate::wallet::identity::state::managed_identity::{freshness, SentContactRequestOutcome};
 use crate::wallet::identity::types::dashpay::contact_request::ContactRequest;
@@ -55,7 +62,7 @@ use dash_sdk::platform::private_document_seal::seal_private_document;
 use dash_sdk::platform::private_document_seal::PrivateDocumentEntryRequest;
 use dash_sdk::platform::transition::outcome::{OutcomeEvidence, TransitionOutcome};
 use dash_sdk::platform::transition::waitable::Waitable;
-use dash_sdk::platform::{DocumentQuery, FetchMany};
+use dash_sdk::platform::{DataContract, DocumentQuery, Fetch, FetchMany};
 use dash_sdk::RequestSettings;
 use dpp::document::Document;
 use dpp::identity::KeyID;
@@ -329,6 +336,28 @@ pub(super) enum ReplyOutcome {
     AlreadyReplied,
 }
 
+/// The DashPay document type a public contact request is created as.
+const CONTACT_REQUEST_DOCUMENT_TYPE_NAME: &str = "contactRequest";
+
+/// Refuses to create a document of `document_type` when its data contract closes the type to
+/// new documents (`creationRestrictionMode` "no creation allowed"), as
+/// [`PlatformWalletError::DocumentTypeClosedToNewDocuments`]. The rule is the contract's; the
+/// wallet keeps no protocol version for it. A type only its contract's owner creates is left
+/// to the network, which knows the owner.
+fn refuse_document_type_closed_to_new_documents(
+    document_type: DocumentTypeRef<'_>,
+) -> WalletResult<()> {
+    match document_type.creation_restriction_mode() {
+        CreationRestrictionMode::NoCreationAllowed => {
+            Err(PlatformWalletError::DocumentTypeClosedToNewDocuments {
+                contract_id: document_type.data_contract_id(),
+                document_type_name: document_type.name().clone(),
+            })
+        }
+        CreationRestrictionMode::NoRestrictions | CreationRestrictionMode::OwnerOnly => Ok(()),
+    }
+}
+
 pub(super) fn sent_contact_request_query(
     sender: &Identifier,
     recipient: &Identifier,
@@ -426,6 +455,33 @@ impl AutoAcceptProofSource {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
+    /// Refuses a contact request of DashPay's `document_type_name` where the DashPay contract
+    /// the network holds closes that type to new documents: from protocol version 16,
+    /// `contactRequest` (a create the network charges for refusing) and
+    /// `privateContactRequest`.
+    ///
+    /// The contract is fetched and proved from the network on every call, never taken from
+    /// the SDK's context provider: a provider that keeps the contract it was first given goes
+    /// on serving the DashPay from before a protocol upgrade, which leaves both types open.
+    /// A contract that cannot be read refuses the send, as not sent; a network with no
+    /// DashPay, or a DashPay without the type, says nothing of it, and the send goes on to
+    /// the checks it had.
+    pub(super) async fn refuse_dashpay_type_closed_to_new_documents(
+        &self,
+        document_type_name: &str,
+    ) -> WalletResult<()> {
+        let contract = DataContract::fetch(&self.core.sdk, SystemDataContract::Dashpay.id())
+            .await
+            .map_err(|error| PlatformWalletError::Sdk(error).before_dispatch())?;
+        let Some(contract) = contract else {
+            return Ok(());
+        };
+        match contract.document_type_for_name(document_type_name) {
+            Ok(document_type) => refuse_document_type_closed_to_new_documents(document_type),
+            Err(_) => Ok(()),
+        }
+    }
+
     /// Send a public contact request or adopt an equivalent request already proved on Platform.
     /// `signer` signs the document transition. `crypto` provides the friendship xpub, ECDH secret
     /// and masked DIP-15 account reference without exporting a private scalar. The wallet resolves
@@ -695,6 +751,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .prepare_contact_request(shielded_address.as_ref().map(|derived| derived.address))
             .await
             .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?;
+        // Before a signing key is chosen: a request found on Platform above is still adopted
+        // where the type is closed.
+        self.refuse_dashpay_type_closed_to_new_documents(CONTACT_REQUEST_DOCUMENT_TYPE_NAME)
+            .await?;
         let attempts = SigningAttempts::new(signer);
         let select_signing_key = || async {
             let identity = self.sender_identity_now(sender_identity_id).await?;
@@ -2017,6 +2077,41 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
     }
 
+    /// Queue the account builds a restored wallet's contacts are missing, for the drain that
+    /// follows the load.
+    ///
+    /// The queue lives in memory, and no host hands it back. A host drains when it unlocks the
+    /// wallet it loaded, before the first sweep could fill the queue again, so without this a
+    /// contact whose accounts were never built stays without them on every launch: the Core sync
+    /// never watches the addresses the contact pays to (dashpay/platform#7338).
+    ///
+    /// Nothing is stored: the queue is derived from the contacts and accounts on file.
+    pub(crate) fn queue_missing_contact_accounts(info: &mut PlatformWalletInfo) -> usize {
+        let enqueued_at_ms = now_ms();
+        let mut queued = 0;
+        for owner in info.identity_manager.identity_ids() {
+            let is_ours = info
+                .identity_manager
+                .managed_identity(&owner)
+                .is_some_and(|managed| managed.identity_index.is_some());
+            if !is_ours {
+                continue;
+            }
+            let builds: Vec<_> = Self::collect_account_build_candidates(info, &owner)
+                .iter()
+                .flat_map(|candidate| candidate.account_builds(&owner, enqueued_at_ms))
+                .collect();
+            let Some(managed) = info.identity_manager.managed_identity_mut(&owner) else {
+                continue;
+            };
+            queued += builds.len();
+            for build in builds {
+                upsert_pending_contact_crypto(managed.dashpay_pending_contact_crypto_mut(), build);
+            }
+        }
+        queued
+    }
+
     pub(super) fn collect_account_build_candidates(
         info: &crate::wallet::platform_wallet::PlatformWalletInfo,
         identity_id: &Identifier,
@@ -2127,30 +2222,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         identity_id: &Identifier,
         candidate: &AccountBuildCandidate,
     ) {
-        use crate::changeset::{
-            upsert_pending_contact_crypto, PendingContactCrypto, PendingContactCryptoOp,
-            PlatformWalletChangeSet,
-        };
-        let enqueued_at_ms = crate::util::now_ms();
-
-        let mut entries = vec![PendingContactCrypto {
-            owner_identity_id: *identity_id,
-            contact_id: candidate.contact_id,
-            op: PendingContactCryptoOp::RegisterReceiving,
-            enqueued_at_ms,
-        }];
-        if let Some(external) = &candidate.external {
-            entries.push(PendingContactCrypto {
-                owner_identity_id: *identity_id,
-                contact_id: candidate.contact_id,
-                op: PendingContactCryptoOp::RegisterExternal {
-                    encrypted_public_key: external.encrypted_public_key.clone(),
-                    our_decryption_key_index: external.our_decryption_key_index,
-                    contact_encryption_key_index: external.contact_encryption_key_index,
-                },
-                enqueued_at_ms,
-            });
-        }
+        let entries = candidate.account_builds(identity_id, now_ms());
 
         let Ok(mut info) = self.core.ledger().write().await else {
             return;
@@ -3338,6 +3410,29 @@ fn contact_request_shielded_address(
 pub(super) struct AccountBuildCandidate {
     contact_id: Identifier,
     external: Option<ExternalAccountBuild>,
+}
+
+impl AccountBuildCandidate {
+    /// The queue entries that build this contact's missing accounts.
+    fn account_builds(&self, owner: &Identifier, enqueued_at_ms: u64) -> Vec<PendingContactCrypto> {
+        let external =
+            self.external
+                .as_ref()
+                .map(|external| PendingContactCryptoOp::RegisterExternal {
+                    encrypted_public_key: external.encrypted_public_key.clone(),
+                    our_decryption_key_index: external.our_decryption_key_index,
+                    contact_encryption_key_index: external.contact_encryption_key_index,
+                });
+        std::iter::once(PendingContactCryptoOp::RegisterReceiving)
+            .chain(external)
+            .map(|op| PendingContactCrypto {
+                owner_identity_id: *owner,
+                contact_id: self.contact_id,
+                op,
+                enqueued_at_ms,
+            })
+            .collect()
+    }
 }
 
 /// Public request material needed to build an external sending account.

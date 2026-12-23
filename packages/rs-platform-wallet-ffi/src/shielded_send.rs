@@ -1126,6 +1126,10 @@ fn spend_result_code(
         | Err(e @ PlatformWalletError::PrivateContactPaymentsNotRestored)
         | Err(e @ PlatformWalletError::PrivateContactRecoveryUnsupported)
         | Err(e @ PlatformWalletError::WalletRemovedBeforeSend(..))
+        // A private contact request whose document type the network's
+        // DashPay closes to new entries: refused before anything was
+        // signed, sealed or paid, with the code a public request gets.
+        | Err(e @ PlatformWalletError::DocumentTypeClosedToNewDocuments { .. })
         // A shielded tip refused before anything was selected, built or
         // sent, while another tip is being sent or an earlier payment to the
         // recipient may still execute: its own code, never the unconfirmed
@@ -1722,6 +1726,9 @@ fn map_identity_create_result(
         // DashPay pair on a network with key exchanges. It keeps its own code (105) and its
         // key ids and protocol version, as on every other identity create.
         Err(e @ PlatformWalletError::NewIdentityClassicalDashPayKeys { .. }) => e.into(),
+        // Keys Platform's own rules refuse at the network's version keep their code (117)
+        // too, as on every other identity create.
+        Err(e @ PlatformWalletError::NewIdentityKeysRefused(_)) => e.into(),
         // Everything else is a note spend's outcome like any other, so it
         // takes the spend contract's codes and messages.
         Err(e) => map_spend_result(Err(e), IDENTITY_CREATE_FROM_POOL_OPERATION),
@@ -6888,6 +6895,47 @@ mod tests {
             message_of(&refused),
             r#"{"keyIds":[4,5],"networkVersion":16}"#
         );
+    }
+
+    /// A private contact request to a document type its contract closes keeps its own code on
+    /// the spend path, as a public one does, and says nothing was sent.
+    #[test]
+    fn should_keep_the_closed_document_type_result_on_a_private_contact_request() {
+        let refused = map_spend_result(
+            Err(PlatformWalletError::DocumentTypeClosedToNewDocuments {
+                contract_id: Identifier::from([7; 32]),
+                document_type_name: "privateContactRequest".to_string(),
+            }),
+            "private contact request",
+        );
+        assert_eq!(
+            refused.code,
+            PlatformWalletFFIResultCode::ErrorDocumentTypeClosedToNewDocuments
+        );
+        assert_eq!(
+            refused.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert!(!refused.retryable);
+    }
+
+    /// A set of keys the network would refuse keeps its own code and message on an identity
+    /// create from the pool, as on the other creates, and says nothing was sent.
+    #[test]
+    fn should_keep_the_refused_keys_result_on_an_identity_create_from_the_pool() {
+        let (refused, written) = map_identity_create_result(Err(
+            PlatformWalletError::NewIdentityKeysRefused("key 3 is refused".to_string()),
+        ));
+        assert_eq!(
+            refused.code,
+            PlatformWalletFFIResultCode::ErrorNewIdentityKeysRefused
+        );
+        assert_eq!(
+            refused.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert_eq!(written, None);
+        assert_eq!(message_of(&refused), "key 3 is refused");
     }
 
     /// A key-unavailable signer completion preserved under `Sdk` by the wallet

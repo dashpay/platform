@@ -527,7 +527,7 @@ sealed class DashSdkError(
          * next shielded sync checkpoints the tree. For a token pool note, a sync
          * gets past it only when its scan reads the missing positions; a gap
          * before the point the scan resumes from returns this after every sync
-         * until a scan starts at or before it (a shielded Clear restarts the
+         * until a scan starts at or before it (a wallet resync restarts the
          * scan from position 0). The message is the wallet's diagnostic, which
          * says how to get past it, with no "try again shortly" prefix. Only
          * those cases: a store that cannot produce the path arrives as the
@@ -1176,23 +1176,6 @@ sealed class DashSdkError(
             PlatformWallet(message, cause)
 
         /**
-         * `ErrorShieldedOperationInProgress` (native code 84). A shielded
-         * Clear was refused because a shielded operation is in flight on the
-         * wallet manager: a bind, an account being added, a token pool
-         * transfer or unshield, a DashPay profile write, a tip address
-         * preparation, or another Clear. Rust does not make Clear wait for
-         * it. Clear returned at once and changed nothing (the sync loop keeps
-         * running, no registration, note or tree leaf was touched), so the
-         * host keeps its Room rows and offers Clear again once the operation
-         * has finished. The SDK's own lifecycle guard raises it too, before
-         * Rust is asked: that one carries no payment class ([delivery] `null`,
-         * not [isRetryable]), since the class and retry are Rust's to give.
-         * ← Swift `PlatformWalletError.shieldedOperationInProgress`.
-         */
-        class ShieldedOperationInProgress(message: String, cause: Throwable? = null) :
-            PlatformWallet(message, cause)
-
-        /**
          * `ErrorShieldedTipPending` (native code 85). A shielded tip was
          * refused before anything was built or sent: another tip from this
          * wallet is being sent, or an earlier shielded payment to the same
@@ -1222,10 +1205,9 @@ sealed class DashSdkError(
         /**
          * `ErrorShieldedBalanceBusy` (native code 87). A local shielded
          * balance read did not finish within its wait budget (the wallet's
-         * state or its shielded store was held, by a scan for instance), or
-         * a shielded Clear was running. Nothing failed and nothing changed:
-         * keep the last state shown and read again later.
-         * The only error of `shieldedIdentityBalance` that means retry.
+         * state or its shielded store was held, by a scan for instance).
+         * Nothing failed and nothing changed: keep the last state shown and
+         * read again later. The only error of `shieldedIdentityBalance` that means retry.
          * ← Swift `PlatformWalletError.shieldedBalanceBusy`.
          */
         class ShieldedBalanceBusy(message: String, cause: Throwable? = null) :
@@ -1762,7 +1744,6 @@ sealed class DashSdkError(
             80 -> PlatformWallet.IdentityLookupFailed(message, cause) // ErrorIdentityLookupFailed
             81 -> PlatformWallet.NetworkProtocolVersionUnsupported(message, cause) // ErrorNetworkProtocolVersionUnsupported
             83 -> PlatformWallet.BalanceHistoryInconsistentHeights(message, cause) // ErrorBalanceHistoryInconsistentHeights
-            84 -> PlatformWallet.ShieldedOperationInProgress(message, cause) // ErrorShieldedOperationInProgress
             85 -> PlatformWallet.ShieldedTipPending(message, cause) // ErrorShieldedTipPending
             86 -> PlatformWallet.ShieldedTipRecipientMismatch(message, cause) // ErrorShieldedTipRecipientMismatch
             87 -> PlatformWallet.ShieldedBalanceBusy(message, cause) // ErrorShieldedBalanceBusy

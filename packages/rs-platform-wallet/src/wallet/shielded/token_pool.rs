@@ -457,15 +457,15 @@ pub(super) fn purge_subwallet(conn: &mut Connection, id: SubwalletId) -> rusqlit
     tx.commit()
 }
 
-pub(super) fn purge_all(conn: &mut Connection) -> rusqlite::Result<()> {
+/// Scan every watched pool again from its first note. The notes, their reservations and the records
+/// of unresolved spends stay. A pool's leaves are never overwritten, so they are dropped with every
+/// account's position in it.
+pub(super) fn restart_scans(conn: &mut Connection) -> rusqlite::Result<()> {
     let tx = conn.transaction()?;
     for table in [
         "shielded_token_pool_scans",
         "shielded_token_pool_watermarks",
         "shielded_token_pool_leaves",
-        "shielded_token_pool_notes",
-        "shielded_token_pool_identity_spends",
-        "shielded_token_pool_sweep",
     ] {
         tx.execute(&format!("DELETE FROM {table}"), [])?;
     }
@@ -1181,7 +1181,7 @@ pub(crate) fn spend_paths(
                 PlatformWalletError::ShieldedMerkleWitnessUnavailable(format!(
                     "note {} of the shielded pool of token {token_id} is past the leaves kept; \
                      sync the shielded pools first (a gap before the point the token scan \
-                     resumes from needs a scan that starts at or before it; a shielded Clear \
+                     resumes from needs a scan that starts at or before it; a wallet resync \
                      restarts the scan from position 0)",
                     note.position
                 ))

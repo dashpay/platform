@@ -27,6 +27,8 @@ pub use dash_sdk::platform::transition::asset_lock_submission::{
     is_asset_lock_already_consumed, is_instant_lock_proof_invalid,
 };
 
+mod class;
+
 /// Errors that can occur in platform wallet operations
 #[derive(Debug, thiserror::Error)]
 pub enum PlatformWalletError {
@@ -1151,6 +1153,34 @@ pub enum PlatformWalletError {
         active_from: u32,
     },
 
+    /// Platform's rules for the keys of a new identity, at the protocol version the network
+    /// runs, refuse these keys: a key type the network does not admit yet, or a key structure
+    /// its check refuses. The message names the version and Platform's reason. A fresh create
+    /// is refused before anything is funded or sent, so nothing was charged. A create whose
+    /// asset lock was already funded (a resumed lock, or one whose wait for its proof crossed
+    /// a protocol upgrade) is refused by the check made again before submitting, and is
+    /// reported with that lock's class: `LockHeld` with the lock while it can still fund a
+    /// registration, which the host resumes with another set of keys, and `MaybeSent` with no
+    /// lock otherwise, where the host reconciles the payment it has. Neither is a reason to
+    /// fund a second lock. A retry of the same keys meets the same refusal.
+    #[error("{0}")]
+    NewIdentityKeysRefused(String),
+
+    /// The data contract the network holds closes this document type to new documents (its
+    /// `creationRestrictionMode` is "no creation allowed"), so the network would refuse the
+    /// create: DashPay's `contactRequest` and `privateContactRequest` from protocol version
+    /// 16, where a `contactRequest` create is a refusal the network charges for. The wallet
+    /// reads the rule from the contract and refuses before anything is signed, paid or sent.
+    /// A retry meets the same refusal for as long as the contract closes the type.
+    #[error(
+        "document type {document_type_name} of data contract {contract_id} takes no new \
+         documents; nothing was signed or sent"
+    )]
+    DocumentTypeClosedToNewDocuments {
+        contract_id: Identifier,
+        document_type_name: String,
+    },
+
     /// The keys of a new identity include the classical DashPay pair (`key_ids`): an
     /// `ECDSA_SECP256K1` ENCRYPTION or DECRYPTION key bound to DashPay's `contactRequest`
     /// documents, which a new identity no longer registers where the network has the key
@@ -1374,11 +1404,9 @@ pub enum PlatformWalletError {
     )]
     ShieldedTipPending,
 
-    /// A shielded balance could not be read now. Either a bounded read did not finish within its
-    /// wait (the wallet's state or its shielded store was held, by a scan for instance), or a
-    /// shielded Clear was admitted and had not finished, so the ledger read may be the one it
-    /// wipes. Which is not told. Nothing failed and nothing changed: the caller keeps the state it
-    /// last read and reads again later.
+    /// A bounded shielded balance read did not finish within its wait: the wallet's state or its
+    /// shielded store was held, by a scan for instance. Nothing failed and nothing changed: the
+    /// caller keeps the state it last read and reads again later.
     #[error(
         "The shielded balance could not be read now: the wallet was busy; nothing was read. \
          Read it again later"
@@ -1483,8 +1511,8 @@ pub enum PlatformWalletError {
     ShieldedSyncFailed(String),
 
     /// A background sync pass did not drain within its quiesce budget, so the operation that
-    /// required a "no more persister stores" barrier (manager shutdown, `clear_shielded`, a
-    /// sync-state reset) aborted fail-closed. The wedged pass may still fire persistence / event
+    /// required a "no more persister stores" barrier (manager shutdown, a sync-state
+    /// reset) aborted fail-closed. The wedged pass may still fire persistence / event
     /// callbacks; the host must keep its callback context alive and must not commit any wipe it was
     /// about to pair with this call. Also returned by SPV start, stop and storage clear while an
     /// SPV teardown is still running: stop SPV again. And by a platform address sync-state reset
@@ -1505,7 +1533,8 @@ pub enum PlatformWalletError {
 
     /// No checkpoint of the local commitment tree covers a note selected for a
     /// shielded spend yet: the note's position was appended after the latest
-    /// checkpoint (a sync pass that appended and stopped before checkpointing).
+    /// checkpoint (a sync pass that appended and stopped before checkpointing),
+    /// or a restarted scan has not reached it.
     #[error("Shielded Merkle witness unavailable: {0}")]
     ShieldedMerkleWitnessUnavailable(String),
 
@@ -1632,18 +1661,6 @@ pub enum PlatformWalletError {
          it once the spend settles"
     )]
     TokenShieldedPoolSpendPending { token_id: Identifier },
-
-    /// A shielded Clear was refused because a shielded operation is admitted on the coordinator: a
-    /// bind, an account being added, a payment from a shielded pool (a credit pool spend, a token
-    /// pool transfer, unshield or purchase, the payment for a private contact request or a private
-    /// document), a DashPay profile write or a tip address preparation, from its first step to its
-    /// result, or another Clear. Clear does not wait for it. It returned at once and changed
-    /// nothing: the sync loop keeps running, and no registration, note, watermark or tree leaf was
-    /// touched, so the host must not wipe its own rows. Retryable: Clear goes through once the
-    /// operation has finished. FFI mirror:
-    /// `PlatformWalletFFIResultCode::ErrorShieldedOperationInProgress`.
-    #[error("A shielded operation is in progress; clear the shielded state once it has finished")]
-    ShieldedOperationInProgress,
 
     /// A masternode vote was refused because none of this wallet's `ProviderVotingKeys` has the
     /// hash the masternode registered as its voting key. Raised before anything is signed or sent,
@@ -2103,215 +2120,10 @@ impl PlatformWalletError {
     ///
     /// Defined for every variant, so a payment never ends without a class. For an operation that
     /// moves no money the answer is still sound (such operations raise their errors before any
-    /// payment) but carries no meaning. The match has no wildcard arm: a new variant does not
-    /// compile until it is given a class.
+    /// payment) but carries no meaning. Read from the one classification of every variant, the
+    /// crate-private `class`: a new variant does not compile until it is given a class there.
     pub fn payment_delivery(&self) -> PaymentDelivery {
-        use PaymentDelivery::{LockHeld, MaybeSent, NotSent};
-
-        match self {
-            Self::PendingBatchResolution(_) => pending_batch_recovery_failure_payment_class().0,
-            Self::DocumentEraseBusy
-            | Self::WalletCreation(_)
-            | Self::AccountNotFound(_)
-            | Self::DashpayAccountBuild { .. }
-            | Self::WalletRemovedBeforeSend(_)
-            | Self::PreparedPaymentAddressTaken(_)
-            | Self::WalletAlreadyExists(_)
-            | Self::IdentityAlreadyExists(_)
-            | Self::IdentityNotFound(_)
-            | Self::IdentityBalanceUnavailable(_)
-            | Self::IdentityLookupFailed { .. }
-            | Self::NoPrimaryIdentity
-            | Self::NoUsableSigningKey { .. }
-            | Self::InvitationNetworkMismatch { .. }
-            | Self::ContactRequestNotFound(_)
-            | Self::IdentityIndexNotSet(_)
-            | Self::IdentityDiscoveryIncomplete { .. }
-            | Self::DashpayReceivingAccountAlreadyExists { .. }
-            | Self::DashpayExternalAccountAlreadyExists { .. }
-            | Self::MessageSigningAddressInvalid { .. }
-            | Self::MessageSigningMessageInvalid { .. }
-            | Self::MessageSigningKeyUnavailable { .. }
-            | Self::MessageSigningFailed { .. }
-            | Self::InvalidParameter(_)
-            | Self::MasternodeListUnavailable
-            | Self::MasternodeVotingKeyNotInWallet { .. }
-            | Self::AddressNotFound(_)
-            | Self::WalletLocked
-            | Self::SeedMismatch { .. }
-            | Self::SeedBindingUnanswered { .. }
-            | Self::ContactSyncUnreachable { .. }
-            | Self::SpvAlreadyRunning
-            | Self::NoWalletsConfigured
-            | Self::SpvProcessRestartRequired(_)
-            | Self::ShutdownIncomplete(_)
-            | Self::DpnsNameNotFound { .. }
-            | Self::DecisionProposalNotFound { .. }
-            | Self::ContestedNameNotTradable { .. } => NotSent,
-            Self::InvitationNotReady(_)
-            | Self::InvitationKeysAlreadyRegistered {
-                rejection: None, ..
-            } => NotSent,
-            Self::PersisterLoad(_)
-            | Self::PersisterStore(_)
-            | Self::PersisterFlush(_)
-            | Self::PersisterRestore(_) => NotSent,
-            Self::TransactionBuild(_)
-            | Self::StaleReservation
-            | Self::CoreInsufficientFunds { .. }
-            | Self::CorePooledInsufficientFunds { .. }
-            | Self::CoreFundsAwaitingFinality { .. }
-            | Self::NoSpendableInputs { .. }
-            | Self::OnlyOutputAddressesFunded { .. }
-            | Self::OnlyDustInputs { .. }
-            | Self::ChangeBelowMinimumOutput { .. }
-            | Self::InputSumOverflow
-            | Self::AssetLockNotTracked(_)
-            | Self::AssetLockFundingMismatch { .. }
-            | Self::AssetLockRegistrationSlotMismatch { .. }
-            | Self::IdentityKeysNotDerivedAtSlot { .. }
-            // An unbound top-up lock that records no recipient: no resume
-            // pays it until one is assigned, and nothing was submitted.
-            | Self::AssetLockRecipientUnknown(_)
-            // The assignment of a recipient to such a lock, refused without
-            // the caller's acknowledgement: an assignment sends nothing.
-            | Self::AssetLockConsumptionUnknown(_)
-            // A build whose row could not be made durable: removed, inputs
-            // released, never sent.
-            | Self::AssetLockAbandonedBeforeSend { .. }
-            | Self::AssetLockInsufficientFunds { .. }
-            | Self::AssetLockFeeAboveCeiling { .. }
-            | Self::AddressFeeAboveLimit { .. }
-            | Self::AssetLockFundsAwaitingFinality { .. }
-            | Self::ShieldedNoUnspentNotes
-            | Self::ShieldedInsufficientBalance { .. }
-            | Self::ShieldedPlanChanged { .. }
-            | Self::ShieldedSpendTooManyNotes { .. }
-            | Self::ShieldedWithdrawalAmountOutOfRange { .. }
-            | Self::WithdrawalAmountOutOfRange { .. }
-            | Self::NetworkProtocolVersionUnsupported { .. }
-            | Self::IdentityKeysNeedNewerSdkVersion { .. }
-            | Self::NewIdentityClassicalDashPayKeys { .. }
-            | Self::IdentityFundingBelowMinimum { .. }
-            | Self::WalletRemovedBeforeKeysStored(_)
-            | Self::P2pqkhAddressStorageUnsupported
-            | Self::PendingOperationStore(_)
-            | Self::PendingOperationInProgress { .. }
-            | Self::EarlierOperationExecuted { .. }
-            | Self::PendingOperationNotAbandoned { .. }
-            | Self::PlatformShieldCapacityExceeded { .. }
-            | Self::ShieldedMerkleWitnessUnavailable(_)
-            | Self::ShieldedNoRecordedAnchor(_)
-            | Self::ShieldedKeyDerivation(_)
-            | Self::ShieldedNotBound
-            | Self::PendingBatchStoreUnavailable
-            | Self::IdentityUpdateKeysAlreadyHeld { .. } => NotSent,
-            Self::ShieldedSyncFailed(_) | Self::ShieldedTreeUpdateFailed(_) => NotSent,
-            Self::PrivateContactRequestNeedsPrivateReply(_)
-            | Self::PrivateContactStoreNotRead(_)
-            | Self::PrivateContactPaymentsNotRestored
-            | Self::PrivateContactRecoveryUnsupported => NotSent,
-            Self::KeyExchangeNoShieldedFunds { .. }
-            | Self::KeyExchangeSigningKeyMissing { .. }
-            | Self::KeyExchangeRecipientKeyMissing { .. }
-            | Self::KeyExchangeRecipientNotFound { .. }
-            | Self::KeyExchangeRecipientKeysUnsettled { .. }
-            | Self::KeyExchangeProofStale { .. }
-            | Self::KeyExchangeSameIdentity
-            | Self::KeyExchangePending { .. }
-            | Self::KeyExchangeAlreadyEstablished { .. }
-            | Self::KeyExchangeScanBehind { .. }
-            | Self::KeyExchangeNotSealed(_)
-            | Self::KeyExchangeSigningKeyNotHeld { .. }
-            | Self::KeyExchangeShieldedBalanceNotKnown { .. }
-            | Self::KeyExchangeKeyNoLongerInForce { .. }
-            | Self::KeyExchangeSigningTurnedOff { .. }
-            | Self::KeyExchangeSigningCutOffStale { .. } => NotSent,
-            Self::KeyExchangeSecretNotReopened { .. }
-            | Self::KeyExchangeSecretNotYetReopened { .. }
-            | Self::KeyExchangeNotKept { .. } => NotSent,
-            Self::ContractNotFound { .. }
-            | Self::DocumentNotFound { .. }
-            | Self::BalanceHistoryInconsistentHeights { .. }
-            | Self::ShieldedBalanceBusy
-            | Self::PlatformAddressStateBusy => NotSent,
-            Self::ShieldedTipRecipientMismatch { .. }
-            | Self::ShieldedTooManyNotes { .. }
-            | Self::ShieldedProtocolVersionMismatch { .. }
-            | Self::TokenShieldedPoolDisabled { .. }
-            | Self::TokenConfigurationUnavailable { .. }
-            | Self::TokenMintToPoolNotPermitted { .. }
-            | Self::TokenBurnFromPoolNotPermitted { .. }
-            | Self::TokenShieldedInsufficientBalance { .. }
-            | Self::TokenShieldedPoolSpendPending { .. }
-            | Self::ShieldedOperationInProgress => NotSent,
-            Self::ShieldedTipPending => NotSent,
-            Self::ShieldedSpendNotExecuted { .. } => NotSent,
-            Self::TransactionBroadcast(_) | Self::ShieldedBroadcastFailed(_) => NotSent,
-            Self::AssetLockInputConflict { .. } => NotSent,
-            Self::TransactionBroadcastUnconfirmed(_)
-            | Self::ShieldedBroadcastMaybeDelivered(_)
-            | Self::ShieldedBroadcastUnconfirmed { .. }
-            | Self::ShieldedSpendUnconfirmed { .. }
-            | Self::MasternodeWithdrawalUnconfirmed { .. }
-            | Self::PublicContactRequestUnconfirmed(_) => MaybeSent,
-            Self::ShieldedIdentityCreateInputsConsumed { .. } => MaybeSent,
-            Self::InputMidBroadcast { .. }
-            | Self::PrivateContactRequestPending(_)
-            | Self::ShieldedIdentityDebitPending { .. }
-            | Self::ShieldedRecoveryCorrupted { .. }
-            | Self::ShieldedRecoveryKeysRequired { .. } => NotSent,
-            Self::FinalityTimeout(out_point)
-            | Self::AssetLockInputContested { out_point, .. }
-            | Self::AssetLockRecipientMismatch { out_point, .. }
-            | Self::AssetLockIdentityRecipientMismatch { out_point, .. }
-            // A bound top-up whose identity the wallet has not loaded yet:
-            // nothing was submitted, and the resume goes on once it is.
-            | Self::AssetLockIdentityNotLoaded { out_point, .. } => LockHeld(*out_point),
-            Self::AssetLockTooManyInputs { resumed: false, .. } => NotSent,
-            Self::AssetLockProofWait(_)
-            | Self::AssetLockAlreadyConsumed(_)
-            | Self::AssetLockTooManyInputs { resumed: true, .. }
-            | Self::AssetLockExpired(_) => MaybeSent,
-            Self::AssetLockNotChainLocked {
-                after_broadcast: false,
-                ..
-            } => NotSent,
-            Self::AssetLockNotChainLocked {
-                after_broadcast: true,
-                ..
-            } => MaybeSent,
-            Self::AddressNonceMismatch { .. }
-            | Self::DocumentNotForSale { .. }
-            | Self::DocumentPriceChanged { .. }
-            | Self::InsufficientIdentityCredits { .. }
-            | Self::InvitationVoucherTooSmall { .. }
-            | Self::InvitationKeysAlreadyRegistered {
-                rejection: Some(_), ..
-            } => MaybeSent,
-            Self::WalletNotFound(_)
-            | Self::InvitationClaimedByThisWallet { .. }
-            | Self::InvitationAlreadyClaimed { .. }
-            | Self::Persistence(_)
-            | Self::InvalidIdentityData(_)
-            | Self::AssetLockTransaction(_)
-            | Self::AddressSync(_)
-            | Self::AddressOperation(_)
-            | Self::KeyDerivation(_)
-            | Self::SpvError(_)
-            | Self::QuorumNotVerified { .. }
-            | Self::TokenError(_)
-            | Self::ShieldedBuildError(_)
-            | Self::ShieldedStoreError(_) => MaybeSent,
-            Self::Sdk(source) | Self::TokenOperationFailed { source, .. } => {
-                sdk_payment_delivery(source)
-            }
-            Self::PaymentAlreadyDispatched { held_lock, .. } => match held_lock {
-                Some(out_point) => LockHeld(*out_point),
-                None => MaybeSent,
-            },
-            Self::RefusedBeforeDispatch { .. } => NotSent,
-        }
+        self.class().delivery()
     }
 
     /// This error as a refusal proven before the payment's first dispatch: a variant classed as
@@ -2404,206 +2216,7 @@ impl PlatformWalletError {
     /// a request another payment blocks (`NotSent`, but running it again meets the same refusal):
     /// the host waits for the earlier payment to settle.
     pub fn is_retryable(&self) -> bool {
-        if matches!(self, Self::PendingBatchResolution(_)) {
-            return pending_batch_recovery_failure_payment_class().1;
-        }
-        match self.payment_delivery() {
-            PaymentDelivery::MaybeSent | PaymentDelivery::LockHeld(_) => false,
-            PaymentDelivery::NotSent => match self {
-                Self::ShieldedNoRecordedAnchor(_)
-                | Self::ShieldedMerkleWitnessUnavailable(_)
-                | Self::IdentityBalanceUnavailable(_)
-                | Self::IdentityLookupFailed { .. }
-                | Self::InvitationNotReady(_)
-                | Self::AssetLockNotChainLocked { .. }
-                | Self::ShieldedBroadcastFailed(_)
-                | Self::ShutdownIncomplete(_)
-                | Self::PrivateContactStoreNotRead(_) => true,
-                Self::BalanceHistoryInconsistentHeights { .. }
-                | Self::ShieldedBalanceBusy
-                | Self::PlatformAddressStateBusy
-                | Self::ShieldedOperationInProgress
-                | Self::TokenConfigurationUnavailable { .. } => true,
-                Self::KeyExchangeProofStale { .. }
-                | Self::KeyExchangeScanBehind { .. }
-                | Self::KeyExchangeShieldedBalanceNotKnown { .. }
-                | Self::KeyExchangeKeyNoLongerInForce { .. }
-                | Self::KeyExchangeSigningCutOffStale { .. } => true,
-                Self::KeyExchangeRecipientKeysUnsettled { more_keys, .. } => !more_keys,
-                Self::KeyExchangeSecretNotYetReopened { .. } | Self::KeyExchangeNotKept { .. } => {
-                    true
-                }
-                Self::ShieldedSpendNotExecuted { .. } => true,
-                // A lock removed with its inputs released, never sent: a new
-                // call builds another and cannot pay twice, but gets past the
-                // store's refusal only when that was transient.
-                Self::AssetLockAbandonedBeforeSend { retryable, .. } => *retryable,
-                Self::PersisterLoad(source) | Self::PersisterStore(source) => source.is_transient(),
-                Self::PersisterFlush(_) => false,
-                Self::RefusedBeforeDispatch { .. } => false,
-                Self::InputMidBroadcast { .. }
-                | Self::PrivateContactRequestPending(_)
-                | Self::ShieldedIdentityDebitPending { .. }
-                | Self::ShieldedRecoveryCorrupted { .. }
-                | Self::ShieldedRecoveryKeysRequired { .. }
-                | Self::ShieldedTipPending
-                | Self::KeyExchangePending { .. }
-                | Self::TokenShieldedPoolSpendPending { .. } => false,
-                Self::DocumentEraseBusy
-                | Self::WalletCreation(_)
-                | Self::PersisterRestore(_)
-                | Self::AccountNotFound(_)
-                | Self::DashpayAccountBuild { .. }
-                | Self::WalletRemovedBeforeSend(_)
-                | Self::PreparedPaymentAddressTaken(_)
-                | Self::WalletAlreadyExists(_)
-                | Self::IdentityAlreadyExists(_)
-                | Self::IdentityNotFound(_)
-                | Self::NoPrimaryIdentity
-                | Self::NoUsableSigningKey { .. }
-                | Self::InvitationNetworkMismatch { .. }
-                | Self::InvitationKeysAlreadyRegistered { .. }
-                | Self::InvitationVoucherTooSmall { .. }
-                | Self::ContactRequestNotFound(_)
-                | Self::IdentityIndexNotSet(_)
-                | Self::IdentityDiscoveryIncomplete { .. }
-                | Self::DashpayReceivingAccountAlreadyExists { .. }
-                | Self::DashpayExternalAccountAlreadyExists { .. }
-                | Self::MessageSigningAddressInvalid { .. }
-                | Self::MessageSigningMessageInvalid { .. }
-                | Self::MessageSigningKeyUnavailable { .. }
-                | Self::MessageSigningFailed { .. }
-                | Self::InvalidParameter(_)
-                | Self::MasternodeListUnavailable
-                | Self::MasternodeVotingKeyNotInWallet { .. }
-                | Self::AddressNotFound(_)
-                | Self::WalletLocked
-                | Self::SeedMismatch { .. }
-                | Self::SeedBindingUnanswered { .. }
-                | Self::ContactSyncUnreachable { .. }
-                | Self::SpvAlreadyRunning
-                | Self::NoWalletsConfigured
-                | Self::SpvProcessRestartRequired(_)
-                | Self::DpnsNameNotFound { .. }
-                | Self::DecisionProposalNotFound { .. }
-                | Self::ContestedNameNotTradable { .. }
-                | Self::ContractNotFound { .. }
-                | Self::DocumentNotFound { .. }
-                | Self::ShieldedTipRecipientMismatch { .. }
-                | Self::ShieldedTooManyNotes { .. }
-                | Self::ShieldedProtocolVersionMismatch { .. }
-                | Self::TokenShieldedPoolDisabled { .. }
-                | Self::TokenMintToPoolNotPermitted { .. }
-                | Self::TokenBurnFromPoolNotPermitted { .. }
-                | Self::TokenShieldedInsufficientBalance { .. }
-                | Self::TransactionBuild(_)
-                | Self::StaleReservation
-                | Self::CoreInsufficientFunds { .. }
-                | Self::CorePooledInsufficientFunds { .. }
-                | Self::CoreFundsAwaitingFinality { .. }
-                | Self::NoSpendableInputs { .. }
-                | Self::OnlyOutputAddressesFunded { .. }
-                | Self::OnlyDustInputs { .. }
-                | Self::ChangeBelowMinimumOutput { .. }
-                | Self::InputSumOverflow
-                | Self::AssetLockNotTracked(_)
-                | Self::AssetLockFundingMismatch { .. }
-                // The same slot or keys meet the same refusal.
-                | Self::AssetLockRegistrationSlotMismatch { .. }
-                | Self::IdentityKeysNotDerivedAtSlot { .. }
-                | Self::AssetLockRecipientUnknown(_)
-                // The same assignment meets the same refusal; the one made
-                // with the acknowledgement is another request.
-                | Self::AssetLockConsumptionUnknown(_)
-                | Self::AssetLockInsufficientFunds { .. }
-                | Self::AssetLockFeeAboveCeiling { .. }
-                | Self::AddressFeeAboveLimit { .. }
-                | Self::AssetLockFundsAwaitingFinality { .. }
-                | Self::AssetLockTooManyInputs { .. }
-                | Self::AssetLockInputConflict { .. }
-                | Self::ShieldedNoUnspentNotes
-                | Self::ShieldedInsufficientBalance { .. }
-                | Self::ShieldedPlanChanged { .. }
-                | Self::ShieldedSpendTooManyNotes { .. }
-                | Self::ShieldedWithdrawalAmountOutOfRange { .. }
-                | Self::WithdrawalAmountOutOfRange { .. }
-                | Self::NetworkProtocolVersionUnsupported { .. }
-                | Self::IdentityKeysNeedNewerSdkVersion { .. }
-                | Self::NewIdentityClassicalDashPayKeys { .. }
-                | Self::IdentityFundingBelowMinimum { .. }
-                | Self::WalletRemovedBeforeKeysStored(_)
-                // A storage backend to change.
-                | Self::P2pqkhAddressStorageUnsupported
-                | Self::PendingOperationStore(_)
-                // Another payment blocks it: running it again now meets the
-                // same refusal, or would pay twice.
-                | Self::PendingOperationInProgress { .. }
-                | Self::EarlierOperationExecuted { .. }
-                // Giving up on an operation is asked for once, by the user.
-                | Self::PendingOperationNotAbandoned { .. }
-                | Self::PlatformShieldCapacityExceeded { .. }
-                | Self::ShieldedKeyDerivation(_)
-                | Self::ShieldedNotBound
-                | Self::PendingBatchStoreUnavailable
-                | Self::PendingBatchResolution(_)
-                // An addition to plan again from the identity as it is now
-                | Self::IdentityUpdateKeysAlreadyHeld { .. }
-                | Self::ShieldedSyncFailed(_)
-                | Self::ShieldedTreeUpdateFailed(_)
-                | Self::PrivateContactRequestNeedsPrivateReply(_)
-                | Self::PrivateContactPaymentsNotRestored
-                | Self::PrivateContactRecoveryUnsupported
-                | Self::KeyExchangeNoShieldedFunds { .. }
-                // A key to add, an identity that does not exist, an exchange
-                // to use, a wallet fault.
-                | Self::KeyExchangeSigningKeyMissing { .. }
-                | Self::KeyExchangeRecipientKeyMissing { .. }
-                | Self::KeyExchangeRecipientNotFound { .. }
-                | Self::KeyExchangeSameIdentity
-                | Self::KeyExchangeAlreadyEstablished { .. }
-                | Self::KeyExchangeNotSealed(_)
-                | Self::KeyExchangeSigningKeyNotHeld { .. }
-                | Self::KeyExchangeSigningTurnedOff { .. }
-                | Self::KeyExchangeSecretNotReopened { .. }
-                | Self::TransactionBroadcast(_)
-                | Self::Sdk(_)
-                | Self::TokenOperationFailed { .. } => false,
-                Self::TransactionBroadcastUnconfirmed(_)
-                | Self::ShieldedBroadcastMaybeDelivered(_)
-                | Self::ShieldedBroadcastUnconfirmed { .. }
-                | Self::ShieldedIdentityCreateInputsConsumed { .. }
-                | Self::ShieldedSpendUnconfirmed { .. }
-                | Self::MasternodeWithdrawalUnconfirmed { .. }
-                | Self::PublicContactRequestUnconfirmed(_)
-                | Self::FinalityTimeout(_)
-                | Self::AssetLockInputContested { .. }
-                | Self::AssetLockRecipientMismatch { .. }
-                | Self::AssetLockIdentityRecipientMismatch { .. }
-                | Self::AssetLockIdentityNotLoaded { .. }
-                | Self::AssetLockProofWait(_)
-                | Self::AssetLockAlreadyConsumed(_)
-                | Self::AssetLockExpired(_)
-                | Self::AddressNonceMismatch { .. }
-                | Self::DocumentNotForSale { .. }
-                | Self::DocumentPriceChanged { .. }
-                | Self::InsufficientIdentityCredits { .. }
-                | Self::InvitationClaimedByThisWallet { .. }
-                | Self::InvitationAlreadyClaimed { .. }
-                | Self::WalletNotFound(_)
-                | Self::Persistence(_)
-                | Self::InvalidIdentityData(_)
-                | Self::AssetLockTransaction(_)
-                | Self::AddressSync(_)
-                | Self::AddressOperation(_)
-                | Self::KeyDerivation(_)
-                | Self::SpvError(_)
-                | Self::QuorumNotVerified { .. }
-                | Self::TokenError(_)
-                | Self::ShieldedBuildError(_)
-                | Self::ShieldedStoreError(_)
-                | Self::PaymentAlreadyDispatched { .. } => false,
-            },
-        }
+        self.class().is_retryable()
     }
 }
 
@@ -3493,4 +3106,4 @@ mod unconfirmed_submission_tests {
 }
 
 #[cfg(test)]
-mod payment_delivery_tests;
+pub(crate) mod payment_delivery_tests;

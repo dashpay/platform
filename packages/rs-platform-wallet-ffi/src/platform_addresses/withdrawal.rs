@@ -611,7 +611,8 @@ pub(super) fn classify_preflight_error(err: &PlatformWalletError) -> PreflightOu
 /// (`PlatformAddressWallet::preflight_withdrawal` →
 /// `plan_withdrawal`/`reserve_withdrawal_fee_on_largest_input`): it reads the
 /// account's authoritative on-chain balances (one `AddressInfo::fetch_many`
-/// proof query — the SAME balances the spend re-fetches and hard-checks), drops
+/// proof query — the same query the spend makes again, plans from, and signs
+/// with no further read), drops
 /// sub-`min_input_amount` dust, estimates the transition fee from the selected
 /// input count (NOT from any destination script — no Core address is needed or
 /// touched), reserves that fee on the largest-balance input, and verifies the

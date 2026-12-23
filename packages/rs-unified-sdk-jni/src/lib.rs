@@ -21,6 +21,7 @@ mod batch;
 mod contract_moderation;
 mod contract_moderation_wallet;
 mod contract_queries;
+mod contract_save;
 mod contract_update;
 mod credits;
 mod dashpay;
@@ -80,6 +81,7 @@ mod transition;
 mod tx_decode;
 #[cfg(feature = "test-hooks")]
 mod verdict_round_test_hook;
+mod wait_result;
 mod wallet_dpns_names;
 mod wallet_drain;
 mod wallet_manager;

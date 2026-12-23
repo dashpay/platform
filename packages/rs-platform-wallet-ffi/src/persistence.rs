@@ -1429,9 +1429,11 @@ pub struct PersistenceCallbacks {
             changeset: *const WalletChangeSetFFI,
         ) -> i32,
     >,
-    /// Called with updated sync state after each sync round.
+    /// Called with the wallet's updated sync state after each sync round.
     /// Allows the caller to persist the watermark so incremental
-    /// sync resumes from this point on next app launch.
+    /// sync resumes from this point on next app launch. The watermark is
+    /// the wallet's own: store it per wallet and as given, zeros
+    /// included, which make the next pass scan every address again.
     pub on_persist_sync_state_fn: Option<
         unsafe extern "C" fn(
             context: *mut c_void,
@@ -2901,10 +2903,11 @@ impl PlatformWalletPersistence for FFIPersister {
 
     // Fan-out coverage note: `pending_contact_crypto_added` /
     // `pending_contact_crypto_cleared` have no vtable slots yet, so the
-    // deferred contact-crypto queue is NOT durable on FFI hosts — the
-    // recurring sweep re-enqueues after a restart (see the field docs on
-    // `PlatformWalletChangeSet`). Wire host callbacks before relying on
-    // restart-immediate drains.
+    // deferred contact-crypto queue is NOT durable on FFI hosts. A load
+    // queues the account builds missing for the restored contacts again
+    // (`DashPayView::queue_missing_contact_accounts`); the recurring sweep
+    // re-enqueues the rest after a restart. Wire host callbacks before
+    // relying on a restart-immediate drain of any other op.
 
     fn persistence_capabilities(&self) -> PersistenceCapabilities {
         self.declared_capabilities
@@ -3825,9 +3828,8 @@ impl PlatformWalletPersistence for FFIPersister {
             // attest `CORE_SWEEP_REMOVAL` (the derivation below requires the
             // slot structurally), so the round is refused one layer up
             // instead. NOTE: that refusal is the watermark-strip gate in the
-            // core bridge, which lands with the producer — nothing in THIS
-            // crate consults `CORE_SWEEP_REMOVAL` yet, and until the
-            // producer exists no round can carry sweeps at all.
+            // core bridge, beside the producer that fills `sweeps` — nothing
+            // in THIS crate consults `CORE_SWEEP_REMOVAL`.
             if !core_cs.sweeps.is_empty() {
                 if let Some(cb) = self.wallet_changeset_sweeps_callback {
                     let (batches, _batch_storage) = build_sweep_batches_for_callback(core_cs);
@@ -4579,7 +4581,10 @@ impl PlatformWalletPersistence for FFIPersister {
                 let height = addr_cs.sync_height.unwrap_or(0);
                 let timestamp = addr_cs.sync_timestamp.unwrap_or(0);
                 let recent = addr_cs.last_known_recent_block.unwrap_or(0);
-                if height > 0 || timestamp > 0 || recent > 0 {
+                if addr_cs.sync_height.is_some()
+                    || addr_cs.sync_timestamp.is_some()
+                    || addr_cs.last_known_recent_block.is_some()
+                {
                     let result = unsafe {
                         cb(
                             self.callbacks.context,
@@ -6681,10 +6686,10 @@ fn build_address_pools_from_derived(
             // protocol-aware and live next to other key-derivation
             // logic in the non-FFI crate; the FFI shim's job is
             // only to marshal the resulting string into the C ABI.
-            // Falls back to an empty string for non-Standard
-            // variants whose account-level path doesn't render —
-            // the address string remains the authoritative join
-            // key on the persister side regardless.
+            // Falls back to an empty string only when the
+            // derivation index is not a valid `ChildIndex` — the
+            // address string remains the authoritative join key
+            // on the persister side regardless.
             let path_str =
                 platform_wallet::derivation_path_string_for_derived_address(d).unwrap_or_default();
             let path_c = CString::new(path_str)
@@ -11131,6 +11136,48 @@ mod tests {
 
         assert!(FFIPersister::new(callbacks).store_commits_inline());
         assert!(!FFIPersister::new(PersistenceCallbacks::default()).store_commits_inline());
+    }
+
+    /// A resync rewinds the position to zero. A host that never heard of it would hand the old
+    /// position back at the next launch.
+    #[test]
+    fn should_hand_the_host_a_position_rewound_to_zero() {
+        use platform_wallet::changeset::PlatformAddressChangeSet;
+
+        unsafe extern "C" fn record(
+            context: *mut c_void,
+            _wallet_id: *const u8,
+            height: u64,
+            timestamp: u64,
+            recent: u64,
+        ) -> i32 {
+            (*(context as *const std::sync::Mutex<Vec<(u64, u64, u64)>>))
+                .lock()
+                .unwrap()
+                .push((height, timestamp, recent));
+            0
+        }
+        let handed = std::sync::Mutex::new(Vec::<(u64, u64, u64)>::new());
+        let persister = FFIPersister::new(PersistenceCallbacks {
+            context: std::ptr::from_ref(&handed) as *mut c_void,
+            on_changeset_begin_fn: Some(noop_begin),
+            on_changeset_end_fn: Some(noop_end),
+            on_persist_sync_state_fn: Some(record),
+            ..Default::default()
+        });
+        let store = |addresses: PlatformAddressChangeSet| {
+            persister.store([7; 32], addresses.into()).unwrap();
+        };
+
+        store(PlatformAddressChangeSet::default());
+        assert!(handed.lock().unwrap().is_empty());
+        store(PlatformAddressChangeSet {
+            sync_height: Some(0),
+            sync_timestamp: Some(0),
+            last_known_recent_block: Some(0),
+            ..Default::default()
+        });
+        assert_eq!(*handed.lock().unwrap(), vec![(0, 0, 0)]);
     }
 
     /// Partial callback pairs attest only complete, independently testable

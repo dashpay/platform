@@ -395,14 +395,14 @@ final class ErrorHandlingTests: XCTestCase {
         // Swift mapping: one that starts folding into `errorUnknown` fails.
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
-        var known: Set<Int> = [29, 31, 89, 90, 91, 92, 93, 94, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107]
-        known.formUnion(109...116)
+        var known: Set<Int> = [29, 31, 83, 89, 90, 91, 92, 93, 94, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107]
+        known.formUnion(109...118)
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
         known.formUnion(63...66)
         known.formUnion(68...81)
-        known.formUnion(83...88)
+        known.formUnion(85...88)
         for raw in 1...127 {
             let code = PlatformWalletFFIResultCode(rawValue: numericCast(raw))
             let expectedCode: Int32 = known.contains(raw) ? Int32(raw) : 99
@@ -1058,6 +1058,41 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertEqual(message, detail)
     }
 
+    /// A new identity's keys that Platform's rules refuse have their own code
+    /// and typed case, apart from the catch-all (99) they came under before.
+    func testShouldReportRefusedNewIdentityKeysByTheirOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_NEW_IDENTITY_KEYS_REFUSED
+        )
+        XCTAssertEqual(code, .errorNewIdentityKeysRefused)
+        XCTAssertEqual(code.rawValue, 117)
+        let detail = "Platform at protocol version 16 would refuse these identity keys"
+        let error = PlatformWalletError(code: code, message: detail)
+        guard case .newIdentityKeysRefused(let message, _) = error else {
+            return XCTFail("lost typed refused-keys error")
+        }
+        XCTAssertEqual(message, detail)
+        XCTAssertEqual(error.resultCode, .errorNewIdentityKeysRefused)
+    }
+
+    /// A create of a document type its contract closes to new documents has
+    /// its own code and typed case, so a host can tell "contact requests of
+    /// this kind are closed on this network" from any other failed send.
+    func testShouldReportADocumentTypeClosedToNewDocumentsByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_DOCUMENT_TYPE_CLOSED_TO_NEW_DOCUMENTS
+        )
+        XCTAssertEqual(code, .errorDocumentTypeClosedToNewDocuments)
+        XCTAssertEqual(code.rawValue, 118)
+        let detail = "document type contactRequest takes no new documents"
+        let error = PlatformWalletError(code: code, message: detail)
+        guard case .documentTypeClosedToNewDocuments(let message, _) = error else {
+            return XCTFail("lost typed closed-document-type error")
+        }
+        XCTAssertEqual(message, detail)
+        XCTAssertEqual(error.resultCode, .errorDocumentTypeClosedToNewDocuments)
+    }
+
     /// A public contact request whose outcome is unconfirmed holds the pair by
     /// its own code and typed case, apart from a private request pending (71).
     func testShouldReportAnUnconfirmedPublicRequestByItsOwnCode() {
@@ -1527,23 +1562,6 @@ final class ErrorHandlingTests: XCTestCase {
         guard case .balanceHistoryInconsistentHeights(let message, _) =
             PlatformWalletError(code: code, message: detail) else {
             return XCTFail("lost typed balance history height error")
-        }
-        XCTAssertEqual(message, detail)
-    }
-
-    /// A shielded Clear refused while an operation is in flight keeps its own
-    /// code and typed case, so the host can keep its rows and offer a retry
-    /// instead of treating it as a failed reset.
-    func testShouldReportAClearRefusedDuringAShieldedOperationByItsOwnCode() {
-        let code = PlatformWalletResultCode(
-            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_OPERATION_IN_PROGRESS
-        )
-        XCTAssertEqual(code, .errorShieldedOperationInProgress)
-        XCTAssertEqual(code.rawValue, 84)
-        let detail = "A shielded operation is in progress; clear the shielded state once it has finished"
-        guard case .shieldedOperationInProgress(let message, _) =
-            PlatformWalletError(code: code, message: detail) else {
-            return XCTFail("lost typed shielded operation in progress error")
         }
         XCTAssertEqual(message, detail)
     }

@@ -11,6 +11,7 @@ import org.dashfoundation.dashsdk.ffi.AddressHistoryNative
 import org.dashfoundation.dashsdk.ffi.AddressPrivateKeyNative
 import org.dashfoundation.dashsdk.ffi.BatchNative
 import org.dashfoundation.dashsdk.ffi.ContractModerationNative
+import org.dashfoundation.dashsdk.ffi.ContractSaveNative
 import org.dashfoundation.dashsdk.ffi.ContractUpdateNative
 import org.dashfoundation.dashsdk.ffi.CreditsNative
 import org.dashfoundation.dashsdk.ffi.DashSDKException
@@ -124,7 +125,7 @@ class FfiSmokeTest {
         NativeLoader.ensureLoaded()
         val error = arrayOfNulls<String>(1)
         val sdk = assertThrows(DashSDKException::class.java) {
-            BatchNative.executeSdk(0L, ByteArray(32), "[]", 0L, 0L, 0, error)
+            BatchNative.executeSdk(0L, ByteArray(32), "[]", 0L, 0L, 0, true, error)
         }
         assertEquals(1, sdk.code)
         val short = assertThrows(DashSDKException::class.java) {
@@ -744,6 +745,26 @@ class FfiSmokeTest {
             )
         }
         assertEquals(1, badVersion.code)
+    }
+
+    /**
+     * The `ContractSaveNative` export binds and its arguments arrive in order: the plan
+     * compares the fetched version with the stored one, and refuses another network's row
+     * and an answer older than the version asked for.
+     */
+    @Test
+    fun contractSaveSymbolBindsAndPlansASave() {
+        NativeLoader.ensureLoaded()
+        val id = "1".repeat(32) // 32 zero bytes
+        fun plan(hasStored: Boolean, stored: Long, sameNetwork: Boolean, minimum: Long): String =
+            ContractSaveNative.planContractSave(
+                "{\"id\":\"$id\",\"version\":2}", ByteArray(32), hasStored, stored, sameNetwork, minimum,
+            )
+        assertTrue(plan(false, 0, false, 2).contains("\"change\":\"added\""))
+        assertTrue(plan(true, 1, true, 0).contains("\"change\":\"updated\""))
+        assertTrue(plan(true, 3, true, 0).contains("\"change\":\"keptNewer\""))
+        assertThrows(DashSDKException::class.java) { plan(true, 1, false, 0) }
+        assertThrows(DashSDKException::class.java) { plan(false, 0, true, 3) }
     }
 
     /**

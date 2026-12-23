@@ -1,7 +1,7 @@
 /**
  * Platform address (balance) sync, as the Platform section of the reference
  * apps' Sync tab shows it: its state, the last pass and each wallet's
- * result, Sync now, the recurring sync, and Clear (the reset).
+ * result, Sync now, the recurring sync, and the reset.
  *
  * The status card is fed by the `platformAddressSyncWalletResult` and
  * `platformAddressSyncCompleted` events and by the results of the reads
@@ -9,9 +9,11 @@
  * changes or is closed here). It lists the wallets of the last pass that
  * ended: a pass's wallet results are collected by its pass id while it runs
  * and replace the list when it completes, so a wallet missing from a later
- * pass (removed meanwhile) and its error are no longer shown. The Platform balance and
- * active address count the reference apps show here come from the Platform
- * address calls, which are not part of the sync area.
+ * pass (removed meanwhile) and its error are no longer shown.
+ *
+ * The Platform balance and the active address count, read by their own
+ * button, are added up as the reference apps add them: over the stored
+ * Platform addresses of every wallet loaded in the manager.
  */
 import React, { useEffect, useRef } from 'react';
 import {
@@ -19,6 +21,8 @@ import {
   isPlatformAddressSyncRunning,
   lastPlatformAddressSyncEvent,
   lastPlatformAddressSyncUnixSeconds,
+  listWalletIdsAtomic,
+  platformAddresses,
   resetPlatformAddressSyncState,
   startPlatformAddressSync,
   stopPlatformAddressSync,
@@ -26,12 +30,15 @@ import {
 } from '@dashevo/react-native-sdk';
 import type {
   DashSdkEvent,
+  PlatformAddressRow,
   PlatformAddressSyncEvent,
   PlatformAddressWalletSyncResult,
 } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { Section } from '../../components/fields';
 import { useSession } from '../../session';
+import { creditsAsDash } from '../names/Rows';
+import { Flow, rowsOf } from '../wallet/parts';
 import { PlatformAddressStreamingSection } from './PlatformAddressStreaming';
 import {
   ago,
@@ -83,6 +90,23 @@ export function platformSyncState(
   return lastSeconds === undefined ? '-' : 'Not synced yet';
 }
 
+/** What the stored Platform addresses hold: their credits, and how many hold any. */
+export interface PlatformHoldings {
+  credits: string;
+  activeAddresses: number;
+}
+
+export function platformHoldings(
+  rows: readonly PlatformAddressRow[],
+): PlatformHoldings {
+  return {
+    credits: rows
+      .reduce((sum, row) => sum + BigInt(row.balance), 0n)
+      .toString(),
+    activeAddresses: rows.filter(row => BigInt(row.balance) > 0n).length,
+  };
+}
+
 export function PlatformSyncScreen() {
   const { managerId } = useSession();
   const [syncing, setSyncing] = useManagerState<boolean | undefined>(undefined);
@@ -91,10 +115,13 @@ export function PlatformSyncScreen() {
     undefined,
   );
   const [passes, setPasses] = useManagerState<Passes>(NO_PASSES);
-  // Clear (the reset) stops the recurring sync, and every event of a pass that
+  const [holdings, setHoldings] = useManagerState<PlatformHoldings | null>(
+    null,
+  );
+  // The reset stops the recurring sync, and every event of a pass that
   // began before it describes the state before the reset. The events carry
   // their pass's id, which Rust numbers from 1 in the order the passes start
-  // and never reuses, and Sync now resolves its pass's id. So after Clear the
+  // and never reuses, and Sync now resolves its pass's id. So after a reset the
   // events are held until a Sync now asked for after it resolves its id N:
   // the held passes from N on are shown, the earlier ones dropped, as is
   // every later event below N. Starting the recurring sync instead ends the
@@ -189,7 +216,7 @@ export function PlatformSyncScreen() {
       <Section
         title="Platform sync status"
         testID="syncPlatform-status"
-        note="From the Platform address sync events of this manager and the reads below. Balances: the Platform address screens."
+        note="From the Platform address sync events of this manager and the reads below. The balance and the active addresses are those of every loaded wallet as last stored, without post-quantum addresses (Wallets > Platform addresses); read them again after a pass."
       >
         <StatusRow
           testID="syncPlatform-state"
@@ -206,6 +233,22 @@ export function PlatformSyncScreen() {
           label="Recurring sync"
           value={running === undefined ? '-' : running ? 'Running' : 'Stopped'}
         />
+        <StatusRow
+          testID="syncPlatform-balance"
+          label="Platform balance"
+          value={
+            holdings === null
+              ? '-'
+              : `${holdings.credits} credits (${creditsAsDash(
+                  holdings.credits,
+                )})`
+          }
+        />
+        <StatusRow
+          testID="syncPlatform-activeAddresses"
+          label="Active addresses"
+          value={holdings === null ? '-' : String(holdings.activeAddresses)}
+        />
         {walletResults.map(result => (
           <StatusRow
             key={result.walletId}
@@ -219,6 +262,23 @@ export function PlatformSyncScreen() {
             }
           />
         ))}
+        <Flow
+          name="syncPlatform-holdings"
+          title="Read the balance"
+          run={async () => {
+            const wallets = rowsOf<string>(
+              await listWalletIdsAtomic(managerId),
+            );
+            const rows = await Promise.all(
+              wallets.map(walletId => platformAddresses(managerId, walletId)),
+            );
+            const found = platformHoldings(
+              rows.flatMap(list => rowsOf<PlatformAddressRow>(list)),
+            );
+            setHoldings(found);
+            return found;
+          }}
+        />
       </Section>
 
       <Action
@@ -245,7 +305,7 @@ export function PlatformSyncScreen() {
 
       <Action
         call="resetPlatformAddressSyncState"
-        note="Uses managerId. The reference apps' Clear: stops the recurring sync and drops what it holds in memory, so the next pass starts over. Stored balance rows are not changed."
+        note="Uses managerId. Stops the recurring sync and drops what it holds in memory, so the next pass starts over. Stored balance rows are not changed."
         run={() => resetPlatformAddressSyncState(managerId)}
         onSuccess={() => {
           clears.current += 1;

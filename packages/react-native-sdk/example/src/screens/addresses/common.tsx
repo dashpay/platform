@@ -109,7 +109,7 @@ export const MAX_FEE_PER_BYTE = 10_000;
  */
 export const SPV_FIRST =
   'The asset lock is broadcast through the SPV client and spends the Core funds SPV has synced. '
-  + 'Start it first: Sync tab > Core (SPV) > startSpv, and let it sync.';
+  + 'Start it first, below or on Sync tab > Core (SPV) > startSpv, and let it sync.';
 
 /**
  * What a screen that shows the wallet's Platform balances says first: they

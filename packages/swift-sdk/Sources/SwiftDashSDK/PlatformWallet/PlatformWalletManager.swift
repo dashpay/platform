@@ -583,9 +583,8 @@ public class PlatformWalletManager: ObservableObject {
     /// read `ordinaryBalance` for what the wallet holds and
     /// `accountBalance(_:)` for what one account can spend. A wallet with
     /// no entry has had no update yet. An update replaces the held one
-    /// only when its revision is higher. Stopping shielded sync and Clear
-    /// leave the entries to Rust (Clear's outcome arrives as an update);
-    /// shutdown empties the dictionary, because no update can arrive for
+    /// only when its revision is higher. Stopping shielded sync leaves the
+    /// entries to Rust; shutdown empties the dictionary, because no update can arrive for
     /// the native manager it released.
     @Published public internal(set) var shieldedBalances: [Data: ShieldedBalanceUpdate] = [:]
 
@@ -624,14 +623,14 @@ public class PlatformWalletManager: ObservableObject {
     @Published public internal(set) var currentShieldedTreeCommitted: UInt64?
     @Published public internal(set) var currentShieldedTreeTotal: UInt64?
 
-    /// Monotonic generation for shielded sync passes. Each `stop`/`clear`
+    /// Monotonic generation for shielded sync passes. Each stop
     /// bumps it; the FFI completion callback snapshots the generation at
     /// enqueue time and `handleShieldedSyncCompleted` drops any event whose
     /// snapshot no longer matches the current generation.
     ///
-    /// The Rust quiesce barrier guarantees no persistence after stop/clear,
+    /// The Rust quiesce barrier guarantees no persistence after a stop,
     /// but the completion callback is re-dispatched onto this `@MainActor`,
-    /// so a final, already-dispatched event can land just after stop/clear
+    /// so a final, already-dispatched event can land just after the stop
     /// returns. A plain boolean gate is bypassable: a caller can stop (set
     /// the flag) and restart (clear the flag) in the same actor turn, which
     /// re-opens the gate before the stale, previously-enqueued completion
@@ -645,7 +644,7 @@ public class PlatformWalletManager: ObservableObject {
     /// it without hopping onto the main actor first.
     nonisolated let shieldedSyncGeneration = SyncGenerationCounter()
 
-    /// Clear and failed binds invalidate pending local reads without
+    /// Failed binds invalidate pending local reads without
     /// changing the existing sync callback generation semantics.
     nonisolated let shieldedLocalBalanceGeneration = SyncGenerationCounter()
 
@@ -1716,9 +1715,12 @@ public class PlatformWalletManager: ObservableObject {
 
     // MARK: - Wallet creation
 
+    /// Whether an async native operation is admitted and has not finished.
+    var hasAdmittedNativeOp: Bool { activeNativeOpCount > 0 }
+
     /// Admission gate for the SYNCHRONOUS native entrypoints (`createWallet`,
-    /// `createWalletFromSeed`, `loadFromPersistor`, `deleteWallet`,
-    /// `clearShielded`). Rejects:
+    /// `createWalletFromSeed`, `loadFromPersistor`, `deleteWallet`).
+    /// Rejects:
     ///
     /// - once shutdown has closed admission — including the drain window,
     ///   where the captured native handle remains live for an
@@ -1739,12 +1741,6 @@ public class PlatformWalletManager: ObservableObject {
     /// permit mutation before a completed read's MainActor delivery: deletion
     /// could otherwise remove the wallet while its old snapshot is still queued.
     /// Both operations remain counted through delivery to close that window.
-    /// Whether an async native operation is admitted and has not finished.
-    /// For a synchronous entrypoint that reports that refusal by a typed
-    /// error of its own instead of [`ensureSyncNativeOpAllowed`]'s
-    /// `invalidHandle`.
-    var hasAdmittedNativeOp: Bool { activeNativeOpCount > 0 }
-
     func ensureSyncNativeOpAllowed(_ name: String) throws {
         try ensureConfigured()
         guard !shutdownRequested else {
@@ -2190,10 +2186,10 @@ public class PlatformWalletManager: ObservableObject {
 
         for walletId in walletIds {
             guard walletId.count == 32 else { continue }
-            // A wallet Rust declined to register (corrupt/skipped row) is
-            // still listed by SwiftData; `get_wallet` returns NotFound for
-            // it, which the do/catch below logs to `lastError` and skips —
-            // one bad row never fails the whole restore.
+            // A wallet SwiftData lists but Rust does not hold gets NotFound
+            // from `get_wallet`, which the do/catch below logs to
+            // `lastError` and skips. That covers this loop only: a wallet
+            // row Rust cannot rebuild fails the bulk load above for all.
             var walletHandle: Handle = NULL_HANDLE
             do {
                 try walletId.withUnsafeBytes { idPtr in

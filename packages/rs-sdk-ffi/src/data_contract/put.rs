@@ -1,9 +1,12 @@
 use crate::sdk::SDKWrapper;
+use crate::wait_result::{with_wait_result, WaitEvidence};
 use crate::{
     DashSDKError, DashSDKErrorCode, DashSDKResult, DashSDKResultDataType, DataContractHandle,
     FFIError, SDKHandle, SignerHandle, VTableSigner,
 };
+use dash_sdk::platform::transition::put_contract::PutContractWithWaitResult;
 use dash_sdk::platform::{DataContract, IdentityPublicKey};
+use std::os::raw::c_char;
 
 /// Put data contract to platform (broadcast state transition)
 ///
@@ -74,6 +77,48 @@ pub unsafe extern "C" fn dash_sdk_data_contract_put_to_platform_and_wait(
     identity_public_key_handle: *const crate::types::IdentityPublicKeyHandle,
     signer_handle: *const SignerHandle,
 ) -> DashSDKResult {
+    data_contract_put_to_platform_and_wait(
+        sdk_handle,
+        data_contract_handle,
+        identity_public_key_handle,
+        signer_handle,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// The same as [`dash_sdk_data_contract_put_to_platform_and_wait`], and on success it also writes the evidence of the wait
+/// (`crate::wait_result`) to `wait_result_json_out`, to be freed with
+/// `dash_sdk_string_free`. On failure `wait_result_json_out` is left null.
+///
+/// # Safety
+/// - As for [`dash_sdk_data_contract_put_to_platform_and_wait`].
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_data_contract_put_to_platform_and_wait_with_wait_result(
+    sdk_handle: *mut SDKHandle,
+    data_contract_handle: *const DataContractHandle,
+    identity_public_key_handle: *const crate::types::IdentityPublicKeyHandle,
+    signer_handle: *const SignerHandle,
+    wait_result_json_out: *mut *mut c_char,
+) -> DashSDKResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        data_contract_put_to_platform_and_wait(
+            sdk_handle,
+            data_contract_handle,
+            identity_public_key_handle,
+            signer_handle,
+            evidence,
+        )
+    })
+}
+
+unsafe fn data_contract_put_to_platform_and_wait(
+    sdk_handle: *mut SDKHandle,
+    data_contract_handle: *const DataContractHandle,
+    identity_public_key_handle: *const crate::types::IdentityPublicKeyHandle,
+    signer_handle: *const SignerHandle,
+    evidence: &mut WaitEvidence,
+) -> DashSDKResult {
     // Validate parameters
     if sdk_handle.is_null()
         || data_contract_handle.is_null()
@@ -93,10 +138,9 @@ pub unsafe extern "C" fn dash_sdk_data_contract_put_to_platform_and_wait(
 
     let result: Result<DataContract, FFIError> = wrapper.runtime.block_on(async {
         // Put data contract to platform and wait for response
-        use dash_sdk::platform::transition::put_contract::PutContract;
 
         let confirmed_contract = data_contract
-            .put_to_platform_and_wait_for_response(
+            .put_to_platform_and_wait_for_response_with_wait_result(
                 &wrapper.sdk,
                 identity_public_key.clone(),
                 signer,
@@ -106,6 +150,7 @@ pub unsafe extern "C" fn dash_sdk_data_contract_put_to_platform_and_wait(
             .map_err(|e| {
                 FFIError::sdk_call_failed("Failed to put data contract to platform and wait", e)
             })?;
+        let confirmed_contract = evidence.keep(confirmed_contract);
 
         Ok(confirmed_contract)
     });
