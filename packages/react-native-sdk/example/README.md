@@ -300,8 +300,7 @@ The package's pod compiles the Swift SDK sources and links
 `DashSDKFFI.xcframework`. Neither is in git: they go in
 `packages/react-native-sdk/ios/vendor/`, from this checkout.
 
-1. Build the xcframework (`packages/swift-sdk/BUILD_GUIDE_FOR_AI.md` has the
-   details):
+1. Build the xcframework (`packages/swift-sdk/README.md` has the details):
 
    ```bash
    cd packages/swift-sdk
@@ -364,7 +363,7 @@ repository (`mavenLocal()`, for the `org.dashj` group only, in
 `android/gradle.properties`, `5.2.0-local`.
 
 1. Build the Kotlin SDK's native library and publish the SDK under that
-   version (`packages/kotlin-sdk/BUILD_GUIDE_FOR_AI.md` has the details):
+   version (`packages/kotlin-sdk/README.md` has the details):
 
    ```bash
    cd packages/kotlin-sdk

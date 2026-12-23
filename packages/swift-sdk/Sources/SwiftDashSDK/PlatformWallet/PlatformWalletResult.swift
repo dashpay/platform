@@ -65,7 +65,6 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// running or masternode sync incomplete), so a list-backed query such
     /// as `locateMasternode` has nothing to search. Transient: retry once
     /// `spvProgress.masternodes` reports the list synced.
-    /// (46 — 43/44/45 are held by the shielded-invite error trio, #4313.)
     case errorMasternodeListUnavailable = 46
     /// Address-nonce race: Platform rejected an address-funds transition (a
     /// transfer or withdrawal from Platform addresses, or an identity
@@ -133,18 +132,6 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// wallet does not own — or owns only watch-only, a DashPay *external*
     /// account holding a contact's addresses.
     case errorSigningKeyUnavailable = 31
-    // Codes 27-33 are claimed outside this PR — except 29, mirrored above —
-    // and must not be reused here: 27 errorShutdownIncomplete
-    // (dashpay/platform#4268, merged), 29 errorAssetLockInsufficientFunds
-    // (claimed by #4184, which was closed unmerged along with its successor
-    // #4316; this PR salvages the code at its reserved number, so the mirror
-    // above matches the Rust discriminant rather than trailing it), 31
-    // errorSigningKeyUnavailable (#4183/#4259), 32 errorTransactionBuild
-    // (#4247/#4256), 33 errorTransactionSigning (#4256); 28 and 30 are free.
-    // The deferred-token trio therefore occupies the contiguous block 34-36.
-    // These raw values MUST match `PlatformWalletFFIResultCode` in
-    // packages/rs-platform-wallet-ffi/src/error.rs — there is no compile-time
-    // check across the ABI. See ERROR_CODE_REGISTRY.md (#4261).
     /// A deferred (BIP70/BIP270) reservation token has outlived its funding
     /// reservation's lifetime: key-wallet's TTL may already have swept and
     /// re-selected the inputs, so acting on it could touch a newer, unrelated

@@ -105,6 +105,20 @@ macro_rules! unwrap_option_or_return {
     }};
 }
 
+/// The result codes of this crate's exports.
+///
+/// The integers are public ABI: hosts compare against them, and a host built
+/// against one numbering keeps it. Never renumber or reuse a released code.
+///
+/// A new code takes the highest value here plus one. Never fill a gap: its
+/// number is retired or held by an open branch. A new code is mirrored in the
+/// same change, and nothing checks the mirrors across the ABI:
+///
+/// - Swift, `PlatformWalletResult.swift`: the `PlatformWalletResultCode` case,
+///   its `init(ffi:)` arm (that switch has a `default`, so a missing arm
+///   compiles and reports `errorUnknown`) and the `PlatformWalletError` case.
+/// - Kotlin, `DashSdkError.kt`: the `fromPlatformWalletNative` arm (a missing
+///   one falls back to `PlatformWallet.Generic`, which keeps the integer).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlatformWalletFFIResultCode {
@@ -336,45 +350,6 @@ pub enum PlatformWalletFFIResultCode {
     /// opaque wallet-operation failure.
     ErrorSigningKeyUnavailable = 31,
 
-    // Codes 27-33 are claimed outside this PR and MUST NOT be reused here.
-    // The deferred-token trio below therefore occupies the contiguous block
-    // 34-36. Current owners (see ERROR_CODE_REGISTRY.md, dashpay/platform#4261):
-    //
-    //   27  ErrorShutdownIncomplete         MERGED on v4.2-dev (dashpay/platform#4268)
-    //   28  (free — vacated by this PR)
-    //   29  ErrorAssetLockInsufficientFunds ALLOCATED above. Claimed by
-    //       dashpay/platform#4184, which was closed unmerged along with its
-    //       successor #4316; this PR salvages the code at its reserved number
-    //       so the ABI matches what every host mirror already documents.
-    //   30  (free — vacated by this PR)
-    //   31  ErrorSigningKeyUnavailable      dashpay/platform#4183, #4259
-    //   32  ErrorTransactionBuild           dashpay/platform#4247, #4256
-    //   33  ErrorTransactionSigning         dashpay/platform#4256
-    //
-    // This trio previously sat at 26-28, then 27/28/30. It moved to 34-36 after
-    // #4268 merged `ErrorShutdownIncomplete = 27` into the v4.2-dev ABI; the
-    // contiguous block above every current claim ends the renumbering churn.
-    //
-    // Claimed after the trio, same rule (fresh block above every claim):
-    //
-    //   37  ErrorDocumentNotForSale         DPNS username marketplace
-    //   38  ErrorDocumentPriceChanged       DPNS username marketplace
-    //   39  ErrorInsufficientIdentityCredits DPNS username marketplace,
-    //                                       identity withdrawal / transfer to addresses
-    //   40  ErrorContestedNameNotTradable   DPNS username marketplace
-    //   41  ErrorShieldedInsufficientBalance Platform→Shielded capacity preflight
-    //   42  ErrorMasternodeWithdrawalUnconfirmed masternode withdrawal status
-    //   43-45 RESERVED by open dashpay/platform#4313 (shielded-invite claim)
-    //   46  ErrorMasternodeListUnavailable  masternode list source
-    //   47  ErrorAssetLockInputConflict     asset-lock double-spend detection
-    //                                       (terminal; RESERVED, no emitter yet)
-    //   48  ErrorAssetLockInputContested    asset-lock double-spend detection (provisional)
-    //   49-54 the persister operation x kind block below
-    //
-    // 38/39/40 carry a STABLE JSON detail object in the result `message`
-    // instead of the typed `Display` rendering — see each variant's doc for
-    // the exact object. `PlatformWalletFFIResult` has no per-error value
-    // fields, so structured values ride the message or not at all.
     /// Maps `SignedPaymentError::StaleReservationToken` from the deferred
     /// build → broadcast/release core-send lifecycle (`core_wallet_signed_payment_*`):
     /// the token has outlived the registry's `RESERVATION_MAX_AGE_BLOCKS` bound
@@ -431,14 +406,10 @@ pub enum PlatformWalletFFIResultCode {
     ///
     ErrorReservationWalletMismatch = 36,
 
-    // -----------------------------------------------------------------
-    // DPNS username-marketplace trade rejections (37-40).
-    //
-    // A fresh contiguous block ABOVE every current claim, for the same
-    // reason the 34-36 trio moved there: 28 and 30 are nominally free but
-    // reusing a vacated slot re-opens the renumbering churn the registry
-    // note above exists to end.
-    // -----------------------------------------------------------------
+    // DPNS username-marketplace trade rejections (37-40). 38, 39 and 40 carry
+    // a stable JSON detail object in the result `message` instead of the typed
+    // `Display`, because `PlatformWalletFFIResult` has no per-error value
+    // fields.
     /// Maps `PlatformWalletError::DocumentNotForSale`. The document
     /// carries no `$price`, so it cannot be purchased (and a DPNS delist
     /// has nothing to clear). Raised by the wallet's pre-flight read and
@@ -518,11 +489,6 @@ pub enum PlatformWalletFFIResultCode {
     /// `platform_wallet_manager_locate_masternode` — has nothing to search.
     /// Transient: retry once `platform_wallet_manager_sync_progress` reports
     /// the masternode list synced.
-    ///
-    /// Allocated 46 — 43/44/45 are held by the shielded-invite trio on the
-    /// in-flight #4313 (`ErrorShieldedInviteAlreadyClaimed` /
-    /// `ErrorShieldedScanBudgetExhausted` / `ErrorShieldedLifecycleBusy`),
-    /// per the error-code registry (#4318).
     ErrorMasternodeListUnavailable = 46,
 
     /// Maps `PlatformWalletError::AssetLockInputConflict`. **RESERVED —
@@ -769,8 +735,7 @@ pub enum PlatformWalletFFIResultCode {
     /// as the in-kind accept can raise it. Send it with
     /// `platform_wallet_manager_send_private_contact_request`, or accept it
     /// with `platform_wallet_manager_accept_contact_request_replying_in_kind`
-    /// or `platform_wallet_manager_accept_private_contact_request`. 62 to 67
-    /// are claimed by open branches, so this takes 68.
+    /// or `platform_wallet_manager_accept_private_contact_request`.
     ErrorPrivateContactRequestNeedsPrivateReply = 68,
 
     /// The operation needs the shielded pool, and this library was built
@@ -946,8 +911,7 @@ pub enum PlatformWalletFFIResultCode {
     /// one. Nothing was changed; the read can be made again later. Only
     /// replies the SDK fetched and proof-verified count: an SDK error (its
     /// own stale-node rejection, a transport or proof failure) keeps its
-    /// existing mapping. 83: open
-    /// branches hold 77 to 82 (see `ERROR_CODE_REGISTRY.md`).
+    /// existing mapping.
     ErrorBalanceHistoryInconsistentHeights = 83,
 
     /// Maps `PlatformWalletError::ShieldedTipPending`: a shielded tip was
@@ -1107,9 +1071,6 @@ pub enum PlatformWalletFFIResultCode {
     /// Message: a STABLE JSON detail object,
     /// `{"fundingDuffs":<u64>,"minimumDuffs":<u64>}` (the lock's amount, the
     /// minimum, both in duffs).
-    ///
-    /// Numbered 100, after the 98 and 99 sentinels, because 27 to 97 are
-    /// held by merged or proposed codes (`ERROR_CODE_REGISTRY.md`).
     ErrorIdentityFundingBelowMinimum = 100,
 
     /// Maps `PlatformWalletError::PendingOperationInProgress`: an earlier
@@ -1177,9 +1138,6 @@ pub enum PlatformWalletFFIResultCode {
     /// Message: a STABLE JSON detail object,
     /// `{"keyIds":[<u32>,...],"networkVersion":<u32>}` (the key ids of the
     /// pair's keys it found, the network's protocol version).
-    ///
-    /// Numbered 105: 101 to 104 are held by open branches
-    /// (`ERROR_CODE_REGISTRY.md`).
     ErrorNewIdentityClassicalDashPayKeys = 105,
 
     /// Maps `PlatformWalletError::IdentityUpdateKeysAlreadyHeld`: an identity
@@ -1203,9 +1161,6 @@ pub enum PlatformWalletFFIResultCode {
     /// and `platform_address_wallet_derive_p2pqkh_addresses`, refused before
     /// the mnemonic resolver is asked for a seed; nothing was sent. Not
     /// retryable: only a manager created with such storage lifts it.
-    ///
-    /// Numbered 107 because 101 to 106 are held by proposed codes
-    /// (`ERROR_CODE_REGISTRY.md`).
     ErrorP2pqkhAddressStorageUnsupported = 107,
 
     /// Maps `PlatformWalletError::InvitationVoucherTooSmall`: Platform refused
@@ -1219,9 +1174,6 @@ pub enum PlatformWalletFFIResultCode {
     /// Message: a STABLE JSON detail object —
     /// `{"amountDuffs":<u64>,"requiredDuffs":<u64>}`, Platform's figures.
     /// Swift mirror: `PlatformWalletError.invitationVoucherTooSmall`.
-    ///
-    /// Numbered 109 because 108 is held by a proposed code
-    /// (`ERROR_CODE_REGISTRY.md`).
     ErrorInvitationVoucherTooSmall = 109,
 
     /// The wallet has no durable pending-batch store.
@@ -1251,9 +1203,6 @@ pub enum PlatformWalletFFIResultCode {
     /// `{"outPoint":"<txid>:<vout>","recordedIdentityIndex":<u32>,"requestedIdentityIndex":<u32>}`
     /// (the lock's outpoint as `OutPoint`'s `Display` writes it, the txid in
     /// display order; the slot the lock was built for; the slot asked for).
-    ///
-    /// Numbered 114 because 110 to 113 are proposed by #7173
-    /// (`ERROR_CODE_REGISTRY.md`).
     ErrorAssetLockRegistrationSlotMismatch = 114,
 
     /// Maps `PlatformWalletError::IdentityKeysNotDerivedAtSlot`: an identity
@@ -2210,10 +2159,8 @@ impl PlatformWalletFFIResult {
             // `TransactionBuild` / `AssetLockTransaction`, neither of which is
             // matched here, so both fell to `ErrorUnknown`.
             //
-            // Minting a dedicated code is a separate, coordinated change — the
-            // numeric space is a cross-PR registry (see the claim table on
-            // `ErrorStaleReservationToken` above) and every new value has to be
-            // mirrored into the Swift and Kotlin result enums. This arm exists
+            // Minting a dedicated code is a separate change, as every new value
+            // has to be mirrored into the Swift and Kotlin result enums. This arm exists
             // so the mapping is an explicit, reviewable decision in one place
             // rather than an accident of the catch-all, and so it is a one-line
             // change when a code is claimed (`dashpay/platform#4309`).
@@ -2562,9 +2509,8 @@ impl PlatformWalletFFIResult {
             }
             // The variants with no code of their own yet. They are listed
             // instead of left to a wildcard so that a new variant does not
-            // compile until its code is chosen here. Giving one of these a
-            // typed code means claiming it in `ERROR_CODE_REGISTRY.md` and
-            // mirroring it into the Swift and Kotlin result enums.
+            // compile until its code is chosen here. See
+            // `PlatformWalletFFIResultCode` for how to add a code.
             //
             // Wallet, persistence and key state.
             PlatformWalletError::WalletCreation(..)
@@ -3900,8 +3846,7 @@ mod tests {
         assert_eq!(
             PlatformWalletFFIResultCode::ErrorAssetLockInsufficientFunds as i32,
             29,
-            "code 29 is reserved for the asset-lock shortfall in the FFI \
-             error-code registry; hosts mirror the number, not the name"
+            "code 29 is the asset-lock shortfall; hosts mirror the number, not the name"
         );
     }
 
