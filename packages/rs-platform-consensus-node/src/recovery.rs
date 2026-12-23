@@ -198,6 +198,9 @@ fn run_again(
     let stored = load(store, bls, &genesis.chain.chain_id, &validators, height)?;
     let initial_height = genesis.chain.initial_height;
     let response = process(app, &stored, initial_height, &validators)?;
+    if !accepts_extensions(app, &stored)? {
+        return Err(halt(REFUSED_EXTENSIONS));
+    }
     if response.app_hash != stored.block.header.app_hash {
         return Err(halt(
             "the application reaches another state than the chain did",
@@ -225,7 +228,13 @@ pub(crate) fn finish(
                 .filter(|response| response.app_hash == app_hash)
                 .ok_or_else(|| halt("the application committed something else"))?
         }
-        None => process(app, stored, state.initial_height, &state.validators)?,
+        None => {
+            let response = process(app, stored, state.initial_height, &state.validators)?;
+            if !accepts_extensions(app, stored)? {
+                return Err(halt(REFUSED_EXTENSIONS));
+            }
+            response
+        }
     };
     let outcome = check_outcome(bls, state, stored, &response)?;
     let mut retain_height = 0;
@@ -236,7 +245,15 @@ pub(crate) fn finish(
     advance(store, state, stored, outcome, retain_height)
 }
 
-/// Has the application run and commit the next block, which is stored on the way.
+const REFUSED_EXTENSIONS: &str = "the application rejects the extensions of a commit";
+
+/// The answer to the block that the application ran last, with the block's hash and its round.
+pub(crate) type LastAnswer = Option<(Vec<u8>, i32, ResponseProcessProposal)>;
+
+/// Has the application run and commit the next block, which is stored on the way. Gives nothing
+/// when the commit is not good, as no signature says which extensions belong to it. The block is
+/// not run again when it comes with another commit then.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run(
     app: &mut dyn Application,
     store: &Store,
@@ -245,8 +262,17 @@ pub(crate) fn run(
     stored: &Stored,
     parts: &PartSet,
     witness_parts: Option<&PartSet>,
-) -> Result<ChainState, Halt> {
-    let response = process(app, stored, state.initial_height, &state.validators)?;
+    last_answer: &mut LastAnswer,
+) -> Result<Option<ChainState>, Halt> {
+    let (hash, round) = (&stored.block.id.hash, stored.commit.round);
+    let response = match last_answer.take() {
+        Some((block, at, response)) if block == *hash && at == round => response,
+        _ => process(app, stored, state.initial_height, &state.validators)?,
+    };
+    if !accepts_extensions(app, stored)? {
+        *last_answer = Some((hash.clone(), round, response));
+        return Ok(None);
+    }
     let outcome = check_outcome(bls, state, stored, &response)?;
     store
         .save_answered_block(
@@ -258,7 +284,7 @@ pub(crate) fn run(
         )
         .map_err(halt)?;
     let retain_height = commit(app, stored)?;
-    advance(store, state, stored, outcome, retain_height)
+    advance(store, state, stored, outcome, retain_height).map(Some)
 }
 
 fn check_outcome(
@@ -313,6 +339,12 @@ fn process(
     if response.status != i32::from(ProposalStatus::Accept) {
         return Err(halt("the application refuses a decided block"));
     }
+    Ok(response)
+}
+
+/// Whether the application finds the extensions of a commit to be those of the block it ran last.
+fn accepts_extensions(app: &mut dyn Application, stored: &Stored) -> Result<bool, Halt> {
+    let Stored { block, commit, .. } = stored;
     let extensions = commit
         .threshold_vote_extensions
         .iter()
@@ -334,10 +366,7 @@ fn process(
             vote_extensions: extensions,
         })
         .map_err(app_failed)?;
-    if verdict.status != i32::from(VerifyStatus::Accept) {
-        return Err(halt("the application rejects the extensions of a commit"));
-    }
-    Ok(response)
+    Ok(verdict.status == i32::from(VerifyStatus::Accept))
 }
 
 /// Has the application commit a block. Gives the height below which it needs none.

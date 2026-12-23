@@ -4,7 +4,7 @@
 //! goes through a [`SyncWire`]. Whoever applies the blocks takes them with
 //! [`BlockSync::next_block`] and reports back.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 
 use platform_consensus::proto::blocksync::{
@@ -26,9 +26,15 @@ const AHEAD: i64 = 64;
 const MAX_HELD: usize = 256 << 20;
 /// How many requests one peer answers at a time. Tenderdash drops more than that.
 const MAX_REQUESTS: usize = 20;
+/// How many of them are kept for a block that another peer does not give in time.
+const RESERVE: usize = 1;
 const MAX_FAILURES: u32 = 5;
+/// More than the commit of the largest quorum takes with all the extensions it may have.
+const MAX_COMMIT: usize = 1 << 20;
 /// How many of a peer's requests wait for room in its queue.
 const MAX_WAITING: usize = 100;
+/// How many blocks that a peer lacks to remember, the last ones.
+const MAX_LACKS: usize = 1000;
 const HIGHEST: i64 = 1 << 60;
 
 // Times are in milliseconds.
@@ -36,6 +42,10 @@ const ANSWER_TIME: i64 = 10_000;
 const STATUS_INTERVAL: i64 = 10_000;
 /// How long to wait for someone to have the next block.
 const PATIENCE: i64 = 60_000;
+/// How long to wait for the next block before another peer is asked for it too.
+const IMPATIENCE: i64 = 2_000;
+/// How long to look for peers that have more, before the first ones that have not are believed.
+const SETTLING: i64 = 10_000;
 /// How long to wait for a block that somebody has, when there are few more after it.
 const LONG_PATIENCE: i64 = 600_000;
 const FEW_BLOCKS: i64 = 10;
@@ -65,8 +75,10 @@ struct SyncPeer {
     range: Option<(i64, i64)>,
     requests: usize,
     failures: u32,
-    /// The blocks it said it does not have after all.
-    lacks: Vec<i64>,
+    /// When it was asked for something last, as the number of that request.
+    asked: u64,
+    /// The blocks it said it does not have after all. What it claims later does not count.
+    lacks: BTreeSet<i64>,
     /// The first height from which on it says it has all witnesses, or 0.
     witness_base: i64,
     /// What it asked for, by the IDs of the requests.
@@ -99,7 +111,7 @@ enum Wanted {
 struct Request {
     peer: u64,
     wanted: Wanted,
-    until: i64,
+    since: i64,
 }
 
 /// A decided block from a peer. Nothing in it is checked.
@@ -134,7 +146,8 @@ struct Held {
 
 impl Held {
     fn size(&self) -> usize {
-        self.block.block.len() + self.block.witnesses.as_ref().map_or(0, Vec::len)
+        let witnesses = self.block.witnesses.as_ref().map_or(0, Vec::len);
+        self.block.block.len() + self.block.commit.len() + witnesses
     }
 
     fn lacks_witnesses(&self) -> bool {
@@ -189,6 +202,8 @@ pub struct BlockSync {
     refused: Vec<(u64, String)>,
     count: u64,
     next_status: i64,
+    /// When fetching began.
+    began: i64,
     /// When the last block was applied, or fetching began.
     advanced: i64,
     /// The time of the last block, and how far clocks may be apart.
@@ -214,6 +229,7 @@ impl BlockSync {
             refused: Vec::new(),
             count: 0,
             next_status: now,
+            began: now,
             advanced: now,
             last_block: (Time(0), 0),
             at_tip: (now, 0),
@@ -287,14 +303,17 @@ impl BlockSync {
                 if let Some(state) = self.peers.get_mut(&peer).filter(|_| is_fit) {
                     state.range = Some((base, height));
                     state.witness_base = witness_base;
-                    state.lacks.clear();
                 }
             }
             Sum::BlockResponse(response) => self.take_block(peer, response_id, response, wire),
             Sum::NoBlockResponse(_) => {
                 if let Some(Wanted::Block(height)) = self.close(peer, response_id) {
                     if let Some(state) = self.peers.get_mut(&peer) {
-                        state.lacks.push(height);
+                        state.failures += 1;
+                        state.lacks.insert(height);
+                        while state.lacks.len() > MAX_LACKS {
+                            state.lacks.pop_first();
+                        }
                     }
                 }
             }
@@ -332,10 +351,18 @@ impl BlockSync {
             let Some((id, wanted)) = state.and_then(|state| state.waiting.pop_front()) else {
                 break;
             };
-            let answer = match wanted {
-                Wanted::Block(height) => self.block_response(height)?,
-                Wanted::Witnesses(height) => self.witness_response(height)?,
+            // A block that cannot be read is no reason to stop for whoever wants it.
+            let (height, read) = match wanted {
+                Wanted::Block(height) => (height, self.block_response(height)),
+                Wanted::Witnesses(height) => (height, self.witness_response(height)),
             };
+            let answer = read.unwrap_or_else(|error| {
+                warn!(height, %error, "cannot read what a peer asks for");
+                match wanted {
+                    Wanted::Block(_) => Sum::NoBlockResponse(NoBlockResponse { height }),
+                    Wanted::Witnesses(_) => Sum::NoWitnessResponse(NoWitnessResponse { height }),
+                }
+            });
             wire.answer(peer, &id, answer);
         }
         Ok(())
@@ -440,6 +467,10 @@ impl BlockSync {
             wire.condemn(peer, "a block without its commit");
             return;
         };
+        if commit.encoded_len() > MAX_COMMIT {
+            wire.condemn(peer, "a commit that is far too large");
+            return;
+        }
         if let Some(state) = self.peers.get_mut(&peer) {
             state.failures = 0;
         }
@@ -495,7 +526,7 @@ impl BlockSync {
         let late: Vec<_> = self
             .requests
             .iter()
-            .filter(|(_, request)| request.until <= now)
+            .filter(|(_, request)| request.since + ANSWER_TIME <= now)
             .map(|(id, request)| (id.clone(), request.peer))
             .collect();
         for (id, peer) in late {
@@ -520,16 +551,27 @@ impl BlockSync {
                 .as_ref()
                 .is_some_and(|held| held.block.height == height);
             let wanted = Wanted::Block(height);
-            if is_applying || self.fetched.contains_key(&height) || self.is_requested(wanted) {
+            let is_late = height == next && self.is_late(wanted, now);
+            let is_requested = self.is_requested(wanted) && !is_late;
+            if is_applying || self.fetched.contains_key(&height) || is_requested {
                 continue;
             }
-            if !self.request(wanted, now, wire) {
+            let most = MAX_REQUESTS - if is_late { 0 } else { RESERVE };
+            if !self.request(wanted, most, now, wire) && !is_late {
                 break;
             }
             held += self.largest;
         }
         self.ask_for_witnesses(next, held, now, wire);
         Ok(())
+    }
+
+    /// Whether whoever was asked for something takes long to answer.
+    fn is_late(&self, wanted: Wanted, now: i64) -> bool {
+        let requests = self.requests.values();
+        let times = requests.filter(|request| request.wanted == wanted);
+        let last = times.map(|request| request.since).max();
+        last.is_some_and(|since| since + IMPATIENCE <= now)
     }
 
     fn is_requested(&self, wanted: Wanted) -> bool {
@@ -561,7 +603,7 @@ impl BlockSync {
             if height > next && held + size > MAX_HELD {
                 break;
             }
-            if self.request(wanted, now, wire) {
+            if self.request(wanted, MAX_REQUESTS - RESERVE, now, wire) {
                 held += size;
             } else if is_checked && now >= self.next_warning {
                 self.next_warning = now + STATUS_INTERVAL;
@@ -581,13 +623,19 @@ impl BlockSync {
         is_stuck.then_some(next)
     }
 
-    /// Asks the least busy peer that has something. Gives `false` when there is none.
-    fn request(&mut self, wanted: Wanted, now: i64, wire: &mut dyn SyncWire) -> bool {
+    /// Asks the least busy peer that has something, and among equals the one that was not asked
+    /// for longest. Gives `false` when there is none that is not asked already, or all of them
+    /// have as many requests as they may.
+    fn request(&mut self, wanted: Wanted, most: usize, now: i64, wire: &mut dyn SyncWire) -> bool {
         let peer = self
             .peers
             .iter()
-            .filter(|(_, state)| state.has(wanted) && state.requests < MAX_REQUESTS)
-            .min_by_key(|(_, state)| (state.failures, state.requests))
+            .filter(|(_, state)| state.has(wanted) && state.requests < most)
+            .filter(|(peer, _)| {
+                let mut requests = self.requests.values();
+                !requests.any(|request| request.peer == **peer && request.wanted == wanted)
+            })
+            .min_by_key(|(_, state)| (state.failures, state.requests, state.asked))
             .map(|(peer, _)| *peer);
         let Some(peer) = peer else { return false };
         let id = next_id(&mut self.count);
@@ -600,14 +648,14 @@ impl BlockSync {
         }
         if let Some(state) = self.peers.get_mut(&peer) {
             state.requests += 1;
+            state.asked = self.count;
         }
-        let until = now + ANSWER_TIME;
         self.requests.insert(
             id,
             Request {
                 peer,
                 wanted,
-                until,
+                since: now,
             },
         );
         true
@@ -643,6 +691,8 @@ impl BlockSync {
         self.follow_params(params);
         self.last_block = (time, params.clock_precision());
         if let Some(held) = self.applying.take() {
+            // One large block must not hold up fetching for good.
+            self.largest = (self.largest - self.largest / 16).max(held.block.block.len());
             self.next = Some(held.block.height + 1);
             self.advanced = now;
         }
@@ -718,7 +768,7 @@ impl BlockSync {
         // Peers that take part can have the witnesses that those here lack.
         if self.highest().is_some_and(|highest| match is_waiting {
             true => highest <= next && is_recent,
-            false => highest < next,
+            false => highest < next && (is_recent || now - self.began >= SETTLING),
         }) {
             return SyncState::CaughtUp;
         }
@@ -748,8 +798,10 @@ impl BlockSync {
         self.follow_params(params);
         self.last_block = (time, params.clock_precision());
         self.next = Some(next);
+        self.began = now;
         self.advanced = now;
         self.next_status = now;
+        self.at_tip = (now, 0);
     }
 
     /// Stops fetching. Peers still get the blocks they ask for.

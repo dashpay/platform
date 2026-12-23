@@ -131,9 +131,19 @@ fn has_too_many_extensions(evidence: &DuplicateVoteEvidence) -> bool {
         .any(|vote| vote.vote_extensions.len() > MAX_EXTENSIONS)
 }
 
-/// Whether evidence from a peer may be worth a check of its signatures: it is not known, and is
-/// about a block that this node has.
+/// Whether evidence from a peer may be worth a check of its signatures: it accuses one validator
+/// of voting twice, is not known, and is about a block that this node has.
 pub(crate) fn may_be_news(store: &Store, evidence: &DuplicateVoteEvidence) -> io::Result<bool> {
+    let vote_b = evidence.vote_b.as_ref();
+    let accuses_one = accusation(evidence).is_some_and(|(height, round, vote_type, voter)| {
+        vote_b.is_some_and(|vote| {
+            (vote.height, vote.round, vote.r#type) == (height, round, vote_type)
+                && vote.validator_pro_tx_hash == voter
+        })
+    });
+    if !accuses_one || duplicate_vote(evidence).is_err() {
+        return Ok(false);
+    }
     let has_block = store
         .range()?
         .is_some_and(|(first, last)| (first..=last).contains(&height_of(evidence)));
@@ -298,8 +308,9 @@ impl EvidencePool {
         Ok(Verdict::New)
     }
 
+    /// Peers can ask for these at any time, so they must cost little.
     fn validators(&self, height: i64) -> io::Result<Option<ValidatorSet>> {
-        self.store.validators(self.bls.as_ref(), height)
+        self.store.own_validators(height)
     }
 
     /// Whether what evidence says is proven already, in these words or in others.
@@ -356,6 +367,14 @@ impl EvidencePool {
         }
     }
 
+    /// Uses up the evidence in the last block. A crash after its decision can have lost that.
+    pub(crate) fn follow_last_block(&mut self) -> io::Result<()> {
+        match self.store.block(self.chain.last_height)? {
+            Some((block, _)) => self.follow(self.chain.clone(), &block.evidence),
+            None => Ok(()),
+        }
+    }
+
     /// Follows a decision: the evidence in the block is used up, and old evidence expires.
     pub fn follow(
         &mut self,
@@ -390,10 +409,9 @@ impl EvidencePool {
     fn take_conflicting(&mut self) -> io::Result<()> {
         for (first, second) in std::mem::take(&mut self.conflicting) {
             let height = first.height;
-            let (Some(time), Some(validators)) = (
-                self.block_time(height)?,
-                self.store.validators(self.bls.as_ref(), height)?,
-            ) else {
+            let (Some(time), Some(validators)) =
+                (self.block_time(height)?, self.store.own_validators(height)?)
+            else {
                 continue;
             };
             let Some(piece) = duplicate_vote_evidence(&first, &second, time, &validators) else {

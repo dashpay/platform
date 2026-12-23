@@ -94,16 +94,9 @@ impl Node {
             chain.clone(),
         );
         host.tell_guard()?;
-        // A crash after the last decision can have lost what became of its evidence.
-        let last_block = host
-            .store
-            .block(chain.last_height)
+        host.evidence
+            .follow_last_block()
             .map_err(|error| Halt(error.to_string()))?;
-        if let Some((block, _)) = last_block {
-            host.evidence
-                .follow(chain.clone(), &block.evidence)
-                .map_err(|error| Halt(error.to_string()))?;
-        }
         let beginning = match host.open_log()? {
             Some(beginning) => beginning,
             None => {

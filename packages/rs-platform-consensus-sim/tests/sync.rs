@@ -3,7 +3,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use platform_consensus::proto::blocksync::{BlockRequest, BlockResponse, StatusResponse};
+use platform_consensus::proto::blocksync::{
+    BlockRequest, BlockResponse, NoBlockResponse, StatusResponse,
+};
 use platform_consensus::proto::p2p::envelope::Sum;
 use platform_consensus::{Block, Commit, PartSet, Time, SECOND};
 use platform_consensus_node::{BlockSync, MemoryDatabase, Store, SyncState, SyncWire};
@@ -149,6 +151,107 @@ fn should_ask_others_when_a_peer_is_silent_or_lies() {
     assert!(condemned.iter().all(|peer| *peer == 1), "{condemned:?}");
     assert!(!condemned.is_empty());
     assert_eq!(state, SyncState::CaughtUp);
+}
+
+/// Three days behind the chain, with these many peers that claim many blocks.
+fn far_behind(peers: u64) -> (BlockSync, Sent) {
+    let mut sync = BlockSync::new(stored(0), None, 0);
+    sync.begin(10, &genesis_params(1), Time(0), 0);
+    let mut wire = Sent::default();
+    for peer in 0..peers {
+        sync.peer_up(peer, &mut wire).expect("no damage");
+        claim(&mut sync, peer, 100_000);
+    }
+    wire.messages.clear();
+    (sync, wire)
+}
+
+fn claim(sync: &mut BlockSync, peer: u64, height: i64) {
+    let status = Sum::StatusResponse(StatusResponse {
+        base: 1,
+        height,
+        witness_base: 0,
+    });
+    sync.receive(peer, None, None, status, &mut Sent::default())
+        .expect("no damage");
+}
+
+#[test]
+fn should_not_wait_for_a_peer_that_lacks_what_it_claims_again_and_again() {
+    let (mut sync, mut wire) = far_behind(3);
+    let mut applied = 0;
+    for now in (20..=2_000).step_by(20) {
+        sync.tick(now, &mut wire).expect("no damage");
+        for (peer, id, _, message) in std::mem::take(&mut wire.messages) {
+            let Sum::BlockRequest(BlockRequest { height }) = message else {
+                continue;
+            };
+            let answer = match peer {
+                0 => Sum::NoBlockResponse(NoBlockResponse { height }),
+                _ => Sum::BlockResponse(BlockResponse {
+                    block: vec![1; 100],
+                    commit: Some(Default::default()),
+                }),
+            };
+            sync.receive(peer, None, Some(&id), answer, &mut wire)
+                .expect("no damage");
+            if peer == 0 {
+                claim(&mut sync, 0, 100_000);
+            }
+        }
+        while sync.next_block().is_some() {
+            sync.applied(&genesis_params(1), Time(0), now);
+            applied += 1;
+        }
+    }
+    // As many as the two others can have in work at a time.
+    assert!(applied > 3_700, "{applied}");
+}
+
+#[test]
+fn should_ask_another_peer_for_the_next_block_when_it_is_late() {
+    let (mut sync, mut wire) = far_behind(3);
+    let mut asked = Vec::new();
+    for now in (0..6_000).step_by(100) {
+        sync.tick(now, &mut wire).expect("no damage");
+        for (peer, _, _, message) in std::mem::take(&mut wire.messages) {
+            if matches!(message, Sum::BlockRequest(BlockRequest { height: 10 })) {
+                asked.push((now, peer));
+            }
+        }
+    }
+    assert_eq!(asked, [(0, 0), (2_000, 1), (4_000, 2)]);
+}
+
+#[test]
+fn should_not_believe_the_first_peer_that_there_are_no_more_blocks() {
+    let (mut sync, _) = far_behind(0);
+    let mut wire = Sent::default();
+    sync.peer_up(0, &mut wire).expect("no damage");
+    claim(&mut sync, 0, 1);
+    assert_eq!(sync.state(100, LATER), SyncState::Behind);
+    assert_eq!(sync.state(10_000, LATER), SyncState::CaughtUp);
+    sync.peer_up(1, &mut wire).expect("no damage");
+    claim(&mut sync, 1, 1_000);
+    assert_eq!(sync.state(10_000, LATER), SyncState::Behind);
+}
+
+#[test]
+fn should_refuse_a_commit_that_is_far_too_large() {
+    let (mut sync, mut wire) = far_behind(1);
+    sync.tick(1, &mut wire).expect("no damage");
+    let (peer, id, ..) = wire.messages.pop().expect("a request");
+    let answer = Sum::BlockResponse(BlockResponse {
+        block: vec![1],
+        commit: Some(platform_consensus::proto::types::Commit {
+            quorum_hash: vec![0; 2 << 20],
+            ..Default::default()
+        }),
+    });
+    sync.receive(peer, None, Some(&id), answer, &mut wire)
+        .expect("no damage");
+    assert_eq!(wire.condemned, [peer]);
+    assert_eq!(sync.commits_after(0).1.len(), 0);
 }
 
 #[test]

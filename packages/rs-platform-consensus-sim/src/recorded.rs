@@ -1,7 +1,7 @@
 //! A recorded chain, and an application that answers what the recorded one did.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use platform_consensus::proto::abci::{
@@ -70,6 +70,9 @@ impl RecordedChain {
 pub struct RecordedApp {
     chain: Arc<RecordedChain>,
     height: Arc<AtomicUsize>,
+    /// How many blocks it ran.
+    runs: Arc<AtomicUsize>,
+    refuses_extensions: Arc<AtomicBool>,
 }
 
 impl RecordedApp {
@@ -78,7 +81,19 @@ impl RecordedApp {
         Self {
             chain,
             height: Arc::new(AtomicUsize::new(height)),
+            runs: Arc::default(),
+            refuses_extensions: Arc::default(),
         }
+    }
+
+    /// Whether to find that the extensions of commits are not those of the blocks.
+    pub fn refuse_extensions(&self, refuses: bool) {
+        self.refuses_extensions.store(refuses, Ordering::SeqCst);
+    }
+
+    /// How many blocks it ran.
+    pub fn runs(&self) -> usize {
+        self.runs.load(Ordering::SeqCst)
     }
 
     /// The last height it committed.
@@ -129,6 +144,7 @@ impl Application for RecordedApp {
         request: RequestProcessProposal,
     ) -> Result<ResponseProcessProposal, String> {
         let next = self.check_next(request.height)?;
+        self.runs.fetch_add(1, Ordering::SeqCst);
         self.chain.response(next)
     }
 
@@ -141,7 +157,11 @@ impl Application for RecordedApp {
         _: RequestVerifyVoteExtension,
     ) -> Result<ResponseVerifyVoteExtension, String> {
         Ok(ResponseVerifyVoteExtension {
-            status: VerifyStatus::Accept.into(),
+            status: match self.refuses_extensions.load(Ordering::SeqCst) {
+                true => VerifyStatus::Reject,
+                false => VerifyStatus::Accept,
+            }
+            .into(),
         })
     }
 

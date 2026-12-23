@@ -526,6 +526,16 @@ impl Store {
             .transpose()
     }
 
+    /// The same without a check of the members' keys against the quorum's, which takes long for
+    /// large quorums. They were checked before they were stored.
+    pub(crate) fn own_validators(&self, height: i64) -> io::Result<Option<ValidatorSet>> {
+        self.stored_validators(height)?
+            .map(|set| {
+                ValidatorSet::from_checked(&set).map_err(|error| damaged("validator set", error))
+            })
+            .transpose()
+    }
+
     /// The parameters that hold for a height.
     pub fn params(&self, height: i64) -> io::Result<Option<ConsensusParams>> {
         self.shared_at::<pb::ConsensusParams>(PARAMS, height, "consensus parameters")?

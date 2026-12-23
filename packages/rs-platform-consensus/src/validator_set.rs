@@ -66,7 +66,14 @@ impl ValidatorSet {
         bls: &dyn SignatureScheme,
         set: &pb::ValidatorSet,
     ) -> Result<Self, ConsensusError> {
-        let read = Self {
+        let read = Self::from_checked(set)?;
+        read.validate(bls)?;
+        Ok(read)
+    }
+
+    /// Reads a set that was checked before.
+    pub fn from_checked(set: &pb::ValidatorSet) -> Result<Self, ConsensusError> {
+        Ok(Self {
             validators: set
                 .validators
                 .iter()
@@ -92,9 +99,7 @@ impl ValidatorSet {
                 .map_err(|_| malformed("unsupported quorum type"))?,
             voting_power_threshold: set.voting_power_threshold,
             has_public_keys: set.has_public_keys,
-        };
-        read.validate(bls)?;
-        Ok(read)
+        })
     }
 
     /// The set as Tenderdash stores and sends it.

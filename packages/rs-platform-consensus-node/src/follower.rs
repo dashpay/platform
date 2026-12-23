@@ -8,7 +8,7 @@ use platform_consensus::{
 use crate::app::{Application, Genesis};
 use crate::evidence::{height_of, EvidencePool};
 use crate::node::{halt, NodeError};
-use crate::recovery::{run, synchronize, Stored};
+use crate::recovery::{run, synchronize, LastAnswer, Stored};
 use crate::store::Store;
 
 /// Why a block was not applied.
@@ -57,6 +57,7 @@ pub struct Follower {
     chain: Arc<ChainState>,
     evidence: EvidencePool,
     anchor: Option<TrustAnchor>,
+    last_answer: LastAnswer,
 }
 
 impl Follower {
@@ -68,13 +69,16 @@ impl Follower {
         genesis: &Genesis,
     ) -> Result<Self, NodeError> {
         let chain = synchronize(app.as_mut(), &store, bls.as_ref(), genesis)?;
+        let mut evidence = EvidencePool::new(store.clone(), bls.clone(), chain.clone());
+        evidence.follow_last_block().map_err(halt)?;
         Ok(Self {
-            evidence: EvidencePool::new(store.clone(), bls.clone(), chain.clone()),
+            evidence,
             app,
             store,
             bls,
             chain,
             anchor: None,
+            last_answer: None,
         })
     }
 
@@ -177,8 +181,13 @@ impl Follower {
             &stored,
             &parts,
             witness_parts.as_ref(),
+            &mut self.last_answer,
         )
         .map_err(NodeError)?;
+        let next = next.ok_or(ConsensusError::Refused(
+            "commit",
+            "its extensions are not those of the block",
+        ))?;
         self.chain = Arc::new(next);
         self.evidence
             .follow(self.chain.clone(), &stored.block.evidence)

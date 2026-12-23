@@ -222,9 +222,15 @@ fn should_follow_the_chain_by_its_blocks() {
                 assert!(matches!(result, Err(ApplyError::Refused(_))), "{result:?}");
             }
         }
+        // A peer can change the extensions of a good commit. Another one gives the right ones.
+        app.refuse_extensions(true);
+        let result = follower.apply(&record.block, &record.commit, None);
+        assert!(matches!(result, Err(ApplyError::Refused(_))), "{result:?}");
+        app.refuse_extensions(false);
         follower
             .apply(&record.block, &record.commit, None)
             .expect("the block fits");
+        assert_eq!(app.runs(), index + 1);
         assert_eq!(**follower.chain(), history.states[index + 1]);
     }
     let blocks = history.chain.records.len();

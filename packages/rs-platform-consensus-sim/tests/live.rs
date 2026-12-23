@@ -204,8 +204,13 @@ async fn should_go_on_while_nodes_crash_and_come_back() {
             .submit((index + 1) % 5, transaction.as_bytes())
             .await
             .expect("it is good");
-        let height = network.height((index + 1) % 5) + 2;
+        let mut height = network.height((index + 1) % 5) + 2;
         network.reach(height, PATIENCE).await.expect("blocks");
+        // The node that has the transaction is the next one to go.
+        while network.transactions((index + 1) % 5).len() <= index {
+            height += 1;
+            network.reach(height, PATIENCE).await.expect("blocks");
+        }
         network.start(index).await.expect("the node starts");
         network.reach(height, PATIENCE).await.expect("blocks");
     }

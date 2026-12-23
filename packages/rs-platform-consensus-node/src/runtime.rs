@@ -407,7 +407,7 @@ pub fn start(
 /// Where a node goes on.
 enum Origin {
     /// After the blocks it has, or before the first one.
-    Blocks(Follower),
+    Blocks(Box<Follower>),
     /// In the middle of the chain, whose state it has to find.
     Middle {
         app: Box<dyn Application>,
@@ -427,7 +427,7 @@ impl Origin {
     ) -> Result<Self, NodeError> {
         let Some(settings) = settings else {
             let follower = Follower::open(app, store, bls, genesis)?;
-            return Ok(Self::Blocks(follower));
+            return Ok(Self::Blocks(Box::new(follower)));
         };
         // An earlier start may have ended when the application had the snapshot.
         let state = store.state(bls.as_ref()).map_err(halt)?;
@@ -446,7 +446,7 @@ impl Origin {
         let follower = Follower::open(app, store.clone(), bls, genesis)?;
         let chain = follower.chain();
         if chain.last_height > 0 || store.range().map_err(halt)?.is_some() {
-            return Ok(Self::Blocks(follower));
+            return Ok(Self::Blocks(Box::new(follower)));
         }
         Ok(Self::Middle {
             threshold: chain.params.voting_power_threshold,
@@ -555,7 +555,10 @@ impl Engine {
         }
         self.height.send_replace(height);
         match self.catch_up(follower, &older)? {
-            Some(app) => self.take_part(app),
+            Some(app) => {
+                let claimed = lock(&self.blocks).highest();
+                self.take_part(app, claimed)
+            }
             None => Ok(()),
         }
     }
@@ -568,7 +571,7 @@ impl Engine {
         events: &mut mpsc::UnboundedReceiver<Event>,
     ) -> Result<Option<(Follower, SyncPeers)>, NodeError> {
         let (mut app, settings, threshold) = match origin {
-            Origin::Blocks(follower) => return Ok(Some((follower, SyncPeers::new()))),
+            Origin::Blocks(follower) => return Ok(Some((*follower, SyncPeers::new()))),
             Origin::Middle {
                 app,
                 settings,
@@ -770,10 +773,11 @@ impl Engine {
         Ok(())
     }
 
-    /// Decides blocks with the others until the node is to stop.
-    fn take_part(self, app: Box<dyn Application>) -> Result<(), NodeError> {
+    /// Decides blocks with the others until the node is to stop. `claimed` is the last height that
+    /// a peer says is decided.
+    fn take_part(self, app: Box<dyn Application>, claimed: Option<i64>) -> Result<(), NodeError> {
         let (validator, signer) = self.validator.unzip();
-        let (node, outputs) = Node::open(Parts {
+        let (mut node, mut outputs) = Node::open(Parts {
             config: self.config,
             genesis: self.genesis,
             app,
@@ -784,7 +788,12 @@ impl Engine {
             bls: self.bls.clone(),
             clock: Box::new(clock),
         })?;
-        info!(height = node.machine().state().height, "taking part");
+        let state = node.machine().state();
+        info!(height = state.height, "taking part");
+        // A proposal for a height that is decided already is of no use to anybody.
+        if let Some(height) = claimed.filter(|claimed| *claimed >= state.height) {
+            outputs.extend(node.handle(Input::CatchUp { height })?);
+        }
         self.news.tell(News::BlockSync {
             is_complete: true,
             height: node.machine().chain().last_height,
