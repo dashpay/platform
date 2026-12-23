@@ -203,6 +203,41 @@ async fn should_refuse_a_required_property_when_moderators_change_fields() {
 }
 
 #[tokio::test]
+async fn should_refuse_freezing_a_required_property_or_its_generated_output() {
+    for frozen in ["category", "normalized"] {
+        let contract = items(json!({
+            "ownerEdits": { "roles": "$owner", "actions": ["replace"], "fields": ["*"] }
+        }));
+        let mut setup = Setup::with_contract(contract.clone()).await;
+        let item = setup.author_item().await;
+        let result = setup
+            .update(updated(contract, |item| {
+                requiring_a_category(item);
+                if frozen == "normalized" {
+                    item["properties"]["normalized"] = json!({
+                        "type": "string", "maxLength": 20, "position": 4,
+                        "generatedFrom": {
+                            "function": "sys.stringTransformations.lowercase", "params": ["category"]
+                        }
+                    });
+                }
+                item["immutable"] = json!([frozen]);
+            }))
+            .await;
+        assert_refused_with(
+            &result,
+            10276,
+            frozen,
+            "a replace must set the frozen field",
+        );
+        let result = setup
+            .edit(Who::Author, &item, &[("title", "Gold ring".into())])
+            .await;
+        assert_successful(&result, "the item still uses the previous contract");
+    }
+}
+
+#[tokio::test]
 async fn should_refuse_a_required_property_generated_from_an_immutable_object() {
     let mut contract = items(json!({
         "ownerEdits": { "roles": "$owner", "actions": ["replace"], "fields": ["*"] }

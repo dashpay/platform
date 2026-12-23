@@ -43,9 +43,9 @@
 //! * any other member added to an object a document holds moves no other member, only whether the object
 //!   counts as present, which `{}` does not. So what moves is a test of presence in the object.
 //!
-//! A rule that could permit nothing before the update is not judged, since the update takes
-//! nothing from its holders, and neither is an action no rule grants: a locked type
-//! (`permissions: {}`), or a type no rule replaces.
+//! Permission coverage skips a rule that could permit nothing before the update and any
+//! action no rule grants. The checks for moderator field changes and immutable properties
+//! still apply to every type, including a locked type (`permissions: {}`).
 //!
 //! Who holds a rule is not judged.
 

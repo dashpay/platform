@@ -1144,8 +1144,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     refuses a new required top-level property when moderators change fields,
 ///     since their changes revalidate the whole document. It also refuses one
 ///     when `immutable` lists the property or the top-level property holding a
-///     new `generatedFrom` param it needs, even with a condition. Both checks
-///     return 10276 on types with or without permissions.
+///     new `generatedFrom` param it needs, even with a condition. An optional
+///     generated property cannot be frozen either when a replace must set its
+///     input. These checks return 10276 on types with or without permissions.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5,
