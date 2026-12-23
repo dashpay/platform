@@ -8,7 +8,7 @@ import tempfile
 import time
 import unittest
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 HOOK = ROOT / 'packages/dashmate/deb/apt-hook'
 CONFIG = ROOT / 'packages/dashmate/deb/90dashmate-verify'
 VERIFIER = '/usr/bin/dashmate'
