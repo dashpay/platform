@@ -14,6 +14,7 @@
 import React, { useState } from 'react';
 import {
   castContestedResourceVote,
+  castContestedResourceVoteWithWaitResult,
   castMasternodeContestedResourceVote,
   contestedIndexValueText,
   fetchContestVoteState,
@@ -187,6 +188,18 @@ export function ContestDetailScreen({ params }: ScreenProps) {
         note="Uses managerId, the poll, the choice and the voter above, signed with its stored voting key."
         run={() =>
           castContestedResourceVote(managerId, {
+            ...poll,
+            choice: choice(),
+            voter: voterArg(voter),
+          })
+        }
+      />
+
+      <Action
+        call="castContestedResourceVoteWithWaitResult"
+        note="The same vote with the poll, the choice and the voter above, returning what the SDK verified of its wait: the receipt, the proof's guarantee and the state before the block. It is a vote of its own: press one of the two."
+        run={() =>
+          castContestedResourceVoteWithWaitResult(managerId, {
             ...poll,
             choice: choice(),
             voter: voterArg(voter),

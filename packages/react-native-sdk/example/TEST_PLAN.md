@@ -292,6 +292,9 @@ Masternode votes sign only with a stored voting key (this app takes no typed key
 | RNVOTE-04 | **Check a masternode voting key against Platform** | Platform | Thorough | ✅ | ✅ | masternode, read-only | Kotlin plan `VOTE-21` checks a key when it is picked to vote; this app checks it on demand. On `masternodeLoad`: fill `masternodeLoad-proTxHash-input` and `masternodeLoad-votingKey-input`, press `masternodeVotingAddress` (fills `loadMasternodeForVoting-votingAddress-input`), then `checkMasternodeVotingKey`. Needs a registered masternode and its voting key; for the refused case a key that is not its voting key or was rotated away. Pass: `valid` for its voting key, `invalid` with Rust's message for another key, and `undetermined` (not an error) when the voter identity could not be fetched. Nothing is stored. |
 | RNVOTE-05 | **List stored masternode voters and read a stored key's voting address** | Platform | Thorough | ✅ | ✅ | masternode, read-only | Identities > Voting > Masternode voters (`masternodeVoters`): press `storedMasternodeVoters` (rows `storedMasternodeVoters-row-<n>`); tap a voter (`storedMasternodeVotingAddress-voter-row-<n>` lists the masternodes loaded or stored this run) or type the `storedMasternodeVotingAddress-voterIdentityId-input` and `storedMasternodeVotingAddress-voterProTxHash-input` fields; press `storedMasternodeVotingAddress`, then `masternodeVoters-check-button` (pushes `masternodeLoad` with the pro_tx_hash and address) and `checkMasternodeVotingKey`. Needs `RNVOTE-02` first. Pass: the list has the identity `loadAndStoreMasternodeIdentity` stored, with its identity type, role and key check; the address equals `masternodeVotingAddress` of the key, the check is `valid`. iOS reads the stored key; Android reads the address from the key identifier the identity's row names. An identity never stored rejects on both. |
 | RNVOTE-06 | **Vote on a contested name as a wallet-owned masternode (wallet-signed)** | Platform | Thorough | ✅ | ✅ | contested, masternode | Swift plan `VOTE-12`. Identities > Voting > Contested name (`contestDetail`): the index value and the choice as in `VOTE-01`; the wallet's masternode in `castMasternodeContestedResourceVote-proTxHash-input` (wire order), optional `castMasternodeContestedResourceVote-votingKeyIndexHint-input`; press `castMasternodeContestedResourceVote`. Needs a contested-name scenario and a session wallet that holds a masternode's voting key (a masternode registered with a voting address from this wallet's provider voting keys, listed by Platform). Pass: the result is the `ProviderVotingKeys` index that signed, and `contestedResourceVoteState` shows the tally changed. No voting key is typed or stored: Rust derives it from the wallet. A masternode whose voting key is another wallet's is refused. A `maybeSent` rejection may have been recorded: read the tallies before voting again. |
+| RNVOTE-07 | **Vote on a contested name and read the evidence of its wait** | Platform | Thorough | ✅ | ✅ | contested, masternode | On `contestDetail`, the fields of `VOTE-01` (index value, choice, voter); press `castContestedResourceVoteWithWaitResult` instead of `castContestedResourceVote`: each press of either is a vote. Same needs as `VOTE-01`. Pass: the result is the evidence of the vote's wait: `guarantee` (`affectedState` or `executionProved`), `metadata` with the block's `height`, `receipt` with `code` 0 (then `executionProved` is `true`) or `null` when the node sent none, and `stateBeforeBlock` (`notInResponse` before protocol version 16); `contestedResourceVoteState` shows the chosen tally changed. |
+| RNVOTE-08 | **Vote on a decision proposal and read the evidence of its wait** | Platform | Thorough | ✅ | ✅ | proposal, masternode | On `decisionProposal`, the choice and voter fields of `VOTE-12`; press `castDecisionProposalVoteWithWaitResult` instead of `castDecisionProposalVote`: each press of either is one of the masternode's 5 votes, and never repeats its last answer. Same needs as `VOTE-12`. Pass: the result is the evidence of the vote's wait: `guarantee` (`affectedState` or `executionProved`), `metadata` with the block's `height`, `receipt` with `code` 0 (then `executionProved` is `true`) or `null` when the node sent none, and `stateBeforeBlock` (`notInResponse` before protocol version 16); `decisionProposalMasternodeVote` (`VOTE-13`) returns the answer given. |
+| RNVOTE-09 | **Vote among a multiple choice proposal's choices and read the evidence of its wait** | Platform | Thorough | ✅ | ✅ | proposal, masternode | On `multipleChoiceProposal`, the answer and voter fields of `VOTE-19`; press `castMultipleChoiceProposalVoteWithWaitResult` instead of `castMultipleChoiceProposalVote`: each press of either is a vote. Same needs as `VOTE-19`. Pass: the result is the evidence of the vote's wait: `guarantee` (`affectedState` or `executionProved`), `metadata` with the block's `height`, `receipt` with `code` 0 (then `executionProved` is `true`) or `null` when the node sent none, and `stateBeforeBlock` (`notInResponse` before protocol version 16); `multipleChoiceProposalMasternodeVote` (`VOTE-20`) returns the answer given. |
 
 ### 4.6 Data Contracts (`Domain=Contract`)
 
@@ -522,13 +525,13 @@ Every row needs an open manager (`openManager`) whose id is in `session-managerI
 
 ## 5. Summary matrix
 
-The catalog has 308 rows. Counts below are of rows a platform can run (status `✅` or `⚠️` there); `🚫` rows are rejection checks and are counted apart. `Tier=Manual` rows are not automatable and are left out of the by-layer counts.
+The catalog has 311 rows. Counts below are of rows a platform can run (status `✅` or `⚠️` there); `🚫` rows are rejection checks and are counted apart. `Tier=Manual` rows are not automatable and are left out of the by-layer counts.
 
 **By platform:**
 
 | Status | iOS | Android |
 |---|---|---|
-| ✅ runs in full | 296 | 301 |
+| ✅ runs in full | 299 | 304 |
 | ⚠️ runs in part | 9 | 5 |
 | 🚫 rejection check only | 3 | 2 |
 
@@ -540,7 +543,7 @@ Rows whose status differs between the platforms (9): `ID-17`, `RNID-03`, `ADDR-0
 |---|---|---|---|
 | Essential | 27 | 27 | yes |
 | Common | 65 | 65 | yes |
-| Thorough | 99 | 98 | yes |
+| Thorough | 102 | 101 | yes |
 | Uncommon | 112 | 114 | yes |
 | Manual | 2 | 2 | no, physical device (`ID-17`, `DP-10`) |
 
@@ -549,7 +552,7 @@ Rows whose status differs between the platforms (9): `ID-17`, `RNID-03`, `ADDR-0
 | Layer | iOS | Android |
 |---|---|---|
 | Core | 31 | 31 |
-| Platform | 198 | 199 |
+| Platform | 201 | 202 |
 | Cross | 28 | 28 |
 | Shielded | 46 | 46 |
 
@@ -563,7 +566,7 @@ The rows of each category, by section.
 - **Identity**: `ID-01..12`, `ID-14`, `ID-16..21`, `RNID-01..08`, `MNP2SH-11`, `MNP2SH-14`
 - **Address**: `ADDR-01..04`, `ADDR-06..12`, `RNADDR-01..06`
 - **DPNS**: `DPNS-01..13`, `RNDPNS-01..08`
-- **Voting**: `VOTE-01..06`, `VOTE-08..20`, `VOTE-22..23`, `RNVOTE-01..06`
+- **Voting**: `VOTE-01..06`, `VOTE-08..20`, `VOTE-22..23`, `RNVOTE-01..09`
 - **Contract**: `DC-01..10`, `RNDC-01..08`, `ACL-18`, `ACL-20`
 - **Document**: `DOC-01..07`, `DOC-10..17`, `DOC-19`, `RNDOC-01..06`, `ACL-19`
 - **Token**: `TOK-01..19`, `RNTOK-01..14`
@@ -577,9 +580,9 @@ Tags are cross-cutting. A row may appear under several.
 
 - **read-only**: `RNCORE-12`, `ID-03`, `ID-19`, `RNID-04..05`, `ADDR-10..12`, `RNADDR-01`, `RNADDR-05`, `DPNS-02..04`, `DPNS-07`, `RNDPNS-01`, `RNDPNS-03`, `RNDPNS-05`, `VOTE-02..06`, `VOTE-08`, `VOTE-10`, `VOTE-13..14`, `VOTE-16`, `VOTE-20`, `VOTE-23`, `RNVOTE-01`, `RNVOTE-04..05`, `DC-05..10`, `RNDC-01..03`, `DOC-17`, `RNDOC-02..03`, `TOK-18..19`, `RNTOK-02`, `RNTOK-11`, `RNSH-01`, `RNSH-03`, `RNSH-05`, `SH-02`, `SH-13`, `SH-25`, `DP-05`, `DP-21`, `SYS-02`, `SYS-05..06`, `SYS-10..13`, `RNSYS-01..02`, `RNSYS-04..05`, `RNSYS-07..09`, `RNSYS-12..15`
 - **multiwallet**: `CORE-14..20`, `CORE-22..23`, `ID-14`, `DPNS-08`, `DOC-15`, `TOK-17`, `SH-14..17`, `DP-11`, `DP-14`, `DP-19`, `DP-32`, `DP-40`, `SYS-08`
-- **masternode**: `RNCORE-08`, `RNID-04..06`, `MNP2SH-11`, `MNP2SH-14`, `VOTE-01`, `VOTE-12..13`, `VOTE-19..20`, `VOTE-22`, `RNVOTE-02..06`
-- **contested**: `DPNS-05`, `DPNS-08`, `DPNS-11`, `RNDPNS-01`, `RNDPNS-03`, `VOTE-01..06`, `RNVOTE-01`, `RNVOTE-06`
-- **proposal**: `VOTE-08..20`
+- **masternode**: `RNCORE-08`, `RNID-04..06`, `MNP2SH-11`, `MNP2SH-14`, `VOTE-01`, `VOTE-12..13`, `VOTE-19..20`, `VOTE-22`, `RNVOTE-02..09`
+- **contested**: `DPNS-05`, `DPNS-08`, `DPNS-11`, `RNDPNS-01`, `RNDPNS-03`, `VOTE-01..06`, `RNVOTE-01`, `RNVOTE-06..07`
+- **proposal**: `VOTE-08..20`, `RNVOTE-08..09`
 - **restart**: `RNCORE-02`, `RNTOK-13`, `RNSH-02`, `SH-19..20`, `SH-23`, `SH-28`, `DP-20`, `DP-31`, `DP-35`, `DP-40`
 - **withdrawal**: `ID-10`, `ID-19..20`, `RNID-06`, `MNP2SH-11`, `MNP2SH-14`, `ADDR-04`, `RNADDR-02`, `SH-08`, `SH-16`
 - **group**: `TOK-15..16`, `TOK-18..19`
