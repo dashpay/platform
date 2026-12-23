@@ -4,9 +4,9 @@
 pub mod changeset;
 pub mod client_start_state;
 pub mod client_wallet_start_state;
+pub(crate) mod commit_queue;
 pub mod core_bridge;
 pub mod dashpay_backfill;
-pub(crate) mod flush_ledger;
 pub mod identity_manager_start_state;
 pub mod identity_scan_state;
 pub mod key_exchange;
@@ -44,14 +44,14 @@ pub use changeset::{
 };
 pub use client_start_state::ClientStartState;
 pub use client_wallet_start_state::ClientWalletStartState;
+pub(crate) use commit_queue::CommitQueue;
+pub(crate) use core_bridge::spawn_wallet_event_adapter_with_durable_cursors;
 pub use core_bridge::{
-    spawn_wallet_event_adapter, spawn_wallet_event_adapter_with_durable_cursors, DurableCursor,
-    DurableCursorState, DurableCursors, RetiredBarrier,
+    spawn_wallet_event_adapter, DurableCursor, DurableCursorState, DurableCursors, RetiredBarrier,
 };
 pub use dashpay_backfill::{
     persists_backfill_coverage, DashPayBackfillCoveredContact, DashPayBackfillRecord,
 };
-pub(crate) use flush_ledger::FlushLedger;
 pub use identity_manager_start_state::IdentityManagerStartState;
 pub use identity_scan_state::IdentityScanStateEntry;
 pub use key_exchange::{
@@ -73,8 +73,8 @@ pub use shielded_changeset_disabled::ShieldedChangeSet;
 #[cfg(feature = "shielded")]
 pub use shielded_sync_start_state::{ShieldedSubwalletStartState, ShieldedSyncStartState};
 pub use traits::{
-    persists_outbound_account_markers, FailedAfterBufferCommitted, ListedCoreTxid,
-    PersistenceError, PersistenceErrorKind, PlatformWalletPersistence, StoreAndCommitError,
+    persists_outbound_account_markers, ListedCoreTxid, PersistenceError, PersistenceErrorKind,
+    PlatformWalletPersistence,
 };
 pub use wallet_accounting::{
     funding_txids, history_accounting, is_owned, record_accounting, wallet_accounting,

@@ -743,20 +743,17 @@ async fn should_refetch_a_contact_once_per_window_and_store_only_a_change() {
     assert_eq!(due.stores(), before + 1, "nothing changed, nothing owed");
 }
 
-/// A refused store, and a store whose flush fails, leave the change in
-/// memory and owed: the next sweep stores a fresh snapshot again though
-/// nothing is refetched or changed, until one is confirmed durable.
+/// A refused store leaves the change in memory and owed: the next sweep
+/// stores a fresh snapshot again though nothing is refetched or changed,
+/// until one is stored.
 #[tokio::test]
-async fn should_store_contact_profiles_again_until_a_store_is_durable() {
+async fn should_store_contact_profiles_again_until_a_store_succeeds() {
     use crate::changeset::PersistenceErrorKind;
 
-    for fail in [
-        crate::test_support::RecordingPersister::fail_next_store,
-        crate::test_support::RecordingPersister::fail_next_write,
-    ] {
+    for kind in [PersistenceErrorKind::Transient, PersistenceErrorKind::Fatal] {
         let sweep = ContactSweep::new(stale("Bob"), None, 0).await;
         let before = sweep.stores();
-        fail(&sweep.recording, PersistenceErrorKind::Transient);
+        sweep.recording.fail_next_store(kind);
         assert_eq!(sweep.sweep().await, 1);
         assert_eq!(sweep.cached().await, (Some(named("Bobby")), true), "owed");
         assert_eq!(sweep.stores(), before + 1);
@@ -1091,7 +1088,7 @@ async fn wallet_holding(owner: Identifier, sdk: dash_sdk::Sdk) -> PlatformWallet
         wm,
         generation,
         Arc::new(Notify::new()),
-        persister,
+        Arc::new(crate::changeset::CommitQueue::new(persister)),
         Arc::new(SpvBroadcaster::new(spv)),
         Arc::new(AtomicBool::new(false)),
         DurableCursors::default(),

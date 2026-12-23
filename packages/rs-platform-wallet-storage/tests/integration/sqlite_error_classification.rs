@@ -1,8 +1,6 @@
 #![allow(clippy::field_reassign_with_default)]
 
-//! `WalletStorageError::is_transient` + `error_kind_str` exhaustiveness,
-//! plus the boundary mapping of `FlushRetryable` into
-//! `PersistenceError::Backend`.
+//! `WalletStorageError::is_transient` + `error_kind_str` exhaustiveness.
 //!
 //! The check is a wildcard-free `match` with one arm per variant (no
 //! `_`), so a new `WalletStorageError` variant fails to compile here
@@ -11,7 +9,6 @@
 
 use std::path::PathBuf;
 
-use platform_wallet::changeset::PersistenceError;
 use platform_wallet_storage::sqlite::error::AutoBackupOperation;
 use platform_wallet_storage::sqlite::util::safe_cast::SafeCastTarget;
 use platform_wallet_storage::WalletStorageError;
@@ -136,9 +133,8 @@ fn core_transaction_mismatch_display_uses_domain_height_labels() {
 /// One representative sample per `WalletStorageError` variant.
 ///
 /// The samples are passed through a wildcard-free `match` below; the
-/// compiler enforces every variant is named. `Sqlite(_)` and the
-/// `FlushRetryable` retry path are split into their classified
-/// sub-cases (busy / locked / non-retryable) inside the body.
+/// compiler enforces every variant is named. `Sqlite(_)` is split
+/// into its classified sub-cases (busy / locked / non-retryable) inside the body.
 fn samples() -> Vec<WalletStorageError> {
     vec![
         WalletStorageError::Io(std::io::Error::other("boom")),
@@ -322,16 +318,6 @@ fn samples() -> Vec<WalletStorageError> {
             expected: key_wallet::managed_account::address_pool::AddressPoolType::External,
             found: key_wallet::managed_account::address_pool::AddressPoolType::Internal,
         },
-        WalletStorageError::FlushRetryable {
-            wallet_id: [0xAB; 32],
-            source: SqlErr::SqliteFailure(
-                rusqlite::ffi::Error {
-                    code: ErrorCode::DatabaseBusy,
-                    extended_code: rusqlite::ffi::SQLITE_BUSY,
-                },
-                Some("busy".into()),
-            ),
-        },
         WalletStorageError::ReadOnlyRecoveryMode { operation: "store" },
         WalletStorageError::RehydrationEnsureDerivedFailed { index: 45 },
         WalletStorageError::RehydrationGapLimitRefillTooLarge {
@@ -398,7 +384,6 @@ fn tc_p2_005_is_transient_table() {
                 _ => (false, "sqlite_other"),
             },
             WalletStorageError::Sqlite(_) => (false, "sqlite_other"),
-            WalletStorageError::FlushRetryable { .. } => (true, "flush_retryable"),
             WalletStorageError::Io(_) => (false, "io"),
             WalletStorageError::Migration(_) => (false, "migration"),
             WalletStorageError::IntegrityCheckFailed { .. } => (false, "integrity_check_failed"),
@@ -540,56 +525,4 @@ fn tc_p2_005_is_transient_table() {
             err.error_kind_str()
         );
     }
-}
-
-/// `FlushRetryable` flowing through the `From` impl into
-/// `PersistenceError::Backend { kind, source }`: the outer
-/// `Display` carries the variant markers ops grep for, and the typed
-/// source chain still reaches the inner rusqlite payload (consumers
-/// downcast or `Error::source`-walk to get there).
-#[test]
-fn tc_p2_010_boundary_error_mapping() {
-    let err = WalletStorageError::FlushRetryable {
-        wallet_id: [0xAB; 32],
-        source: rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error {
-                code: ErrorCode::DatabaseBusy,
-                extended_code: rusqlite::ffi::SQLITE_BUSY,
-            },
-            Some("database is locked".into()),
-        ),
-    };
-    let pe: PersistenceError = err.into();
-    let source = match pe {
-        PersistenceError::Backend { source, .. } => source,
-        other => panic!("expected Backend {{ .. }}, got {other:?}"),
-    };
-    let outer = source.to_string();
-    assert!(
-        outer.contains("FlushRetryable"),
-        "missing FlushRetryable variant marker: {outer}"
-    );
-    assert!(
-        outer.contains("flush failed transiently"),
-        "missing FlushRetryable display body: {outer}"
-    );
-    assert!(
-        outer.contains("abab"),
-        "missing wallet_id hex prefix: {outer}"
-    );
-
-    // Walk the typed source chain to the inner rusqlite payload: the
-    // source is `Box<dyn Error + Send + Sync>`, so the chain is preserved
-    // structurally, not just stringified.
-    let mut chain = String::new();
-    let mut cur: Option<&(dyn std::error::Error + 'static)> = source.source();
-    while let Some(e) = cur {
-        chain.push_str(&e.to_string());
-        chain.push('\n');
-        cur = e.source();
-    }
-    assert!(
-        chain.contains("database is locked"),
-        "inner source text missing from chain walk: {chain}"
-    );
 }

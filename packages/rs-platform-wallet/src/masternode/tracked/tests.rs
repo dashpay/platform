@@ -105,7 +105,7 @@ struct RegistryPersister {
 }
 
 impl PlatformWalletPersistence for RegistryPersister {
-    noop_persistence!(store, flush, load);
+    noop_persistence!(store, load);
 
     fn persist_tracked_masternodes(
         &self,

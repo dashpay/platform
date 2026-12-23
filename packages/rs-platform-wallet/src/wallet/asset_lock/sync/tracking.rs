@@ -13,7 +13,6 @@ use crate::changeset::PersistenceCapabilities;
 use crate::changeset::PlatformAddressRecipients;
 use crate::error::PlatformWalletError;
 use crate::wallet::core::WalletGeneration;
-use crate::wallet::persister::NotDurable;
 use dpp::prelude::{AssetLockProof, Identifier};
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
@@ -369,7 +368,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             changes.asset_locks.insert(*out_point, (&*entry).into());
         }
         self.release_resume_dispatch_claims(out_point);
-        let stored = self.persister.store_durably(PlatformWalletChangeSet {
+        let stored = self.persister.store_or_owe(PlatformWalletChangeSet {
             asset_locks: Some(changes),
             ..Default::default()
         });
@@ -444,31 +443,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             (previous, candidate, cs)
         };
 
-        let refusal_stages_nothing = self.persister.offers_store_and_commit();
-        let persist_failure = match self.persister.store_durably(PlatformWalletChangeSet {
+        if let Err(error) = self.persister.store(PlatformWalletChangeSet {
             asset_locks: Some(cs.clone()),
             ..Default::default()
         }) {
-            Err(not_durable) => {
-                let may_rollback = match &not_durable {
-                    NotDurable::Store(error) => refusal_stages_nothing || !error.is_transient(),
-                    NotDurable::Flush(error) => !error.is_transient(),
-                    NotDurable::Lost => true,
-                    NotDurable::OtherFlushUnsettled => false,
-                };
-                Some((not_durable.to_string(), may_rollback))
-            }
-            Ok(()) if self.persister.store_commits_inline() => self
-                .persister
-                .flush()
-                .err()
-                .map(|error| (error.to_string(), false)),
-            Ok(()) => None,
-        };
-        if let Some((error, may_rollback)) = persist_failure {
-            if !may_rollback {
-                return Err(PlatformWalletError::Persistence(error));
-            }
             let mut state = self.core.write_info().await;
             if let Some(current) = state
                 .as_mut()
@@ -481,7 +459,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     *current = previous;
                 }
             }
-            return Err(PlatformWalletError::Persistence(error));
+            return Err(PlatformWalletError::Persistence(error.to_string()));
         }
 
         Ok(cs)

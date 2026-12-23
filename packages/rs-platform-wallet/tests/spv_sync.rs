@@ -78,13 +78,6 @@ impl PlatformWalletPersistence for RecordingPersister {
         Ok(())
     }
 
-    fn flush(
-        &self,
-        _wallet_id: WalletId,
-    ) -> Result<(), platform_wallet::changeset::PersistenceError> {
-        Ok(())
-    }
-
     fn load(&self) -> Result<ClientStartState, platform_wallet::changeset::PersistenceError> {
         Ok(ClientStartState::default())
     }

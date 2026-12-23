@@ -2115,7 +2115,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             pending_contact_crypto_added: entries,
             ..Default::default()
         };
-        if let Err(e) = self.persister.store(changeset) {
+        if let Err(e) = self.persister.store_or_owe(changeset) {
             tracing::warn!(
                 owner = %identity_id, error = %e,
                 "failed to persist auto-accept enqueue; will re-enqueue next sweep"
@@ -2295,7 +2295,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             pending_contact_crypto_added: entries,
             ..Default::default()
         };
-        if let Err(e) = self.persister.store(changeset) {
+        if let Err(e) = self.persister.store_or_owe(changeset) {
             tracing::warn!(
                 identity = %identity_id, contact = %candidate.contact_id, error = %e,
                 "failed to persist deferred contact-crypto enqueue; will re-enqueue next sweep"
@@ -2869,7 +2869,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             pending_contact_crypto_cleared: removed,
             ..Default::default()
         };
-        if let Err(e) = self.persister.store(changeset) {
+        if let Err(e) = self.persister.store_or_owe(changeset) {
             tracing::warn!(
                 error = %e,
                 "drain: failed to persist cleared queue entries (in-memory already updated)"
@@ -3088,7 +3088,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             pending_contact_crypto_cleared: cleared.to_vec(),
             ..Default::default()
         };
-        if let Err(e) = self.persister.store(changeset) {
+        if let Err(e) = self.persister.store_or_owe(changeset) {
             tracing::warn!(error = %e,
                 "auto-accept: failed to persist cleared entries (in-memory already updated)");
         }
@@ -3171,7 +3171,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             },
             snapshot,
         );
-        if let Err(e) = self.persister.store(cs.into()) {
+        if let Err(e) = self.persister.store_or_owe(cs.into()) {
             tracing::error!("Failed to persist broken-channel changeset: {}", e);
         }
     }
@@ -3288,7 +3288,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             },
             snapshot,
         );
-        if let Err(e) = self.persister.store(cs.into()) {
+        if let Err(e) = self.persister.store_or_owe(cs.into()) {
             tracing::error!("Failed to persist account-label changeset: {}", e);
         }
     }
@@ -3885,12 +3885,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .managed_identity_mut(identity_id)
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
 
-        let cs = managed.ignore_sender(contact_identity_id);
+        let mut ignoring = managed.clone();
+        let cs = ignoring.ignore_sender(contact_identity_id);
         self.persister
             .store(cs.into())
             .map_err(PlatformWalletError::persistence_failure(
                 "ignore not persisted",
             ))?;
+        *managed = ignoring;
 
         tracing::info!(
             identity = %identity_id,
@@ -3925,7 +3927,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .managed_identity_mut(identity_id)
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
 
-        let mut cs = managed.unignore_sender(contact_identity_id);
+        // Applied only once it is stored: a retry of a refused un-ignore would otherwise find
+        // nothing left to do.
+        let mut unignored = managed.clone();
+        let mut cs = unignored.unignore_sender(contact_identity_id);
         if <crate::changeset::ContactChangeSet as crate::changeset::Merge>::is_empty(&cs) {
             return Ok(());
         }
@@ -3935,7 +3940,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 with_journaled_marker(
                     &self.persister,
                     *identity_id,
-                    managed.private_contact_requests_position_record(),
+                    unignored.private_contact_requests_position_record(),
                 ),
             );
         }
@@ -3944,6 +3949,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .map_err(PlatformWalletError::persistence_failure(
                 "un-ignore not persisted",
             ))?;
+        *managed = unignored;
 
         tracing::info!(
             identity = %identity_id,

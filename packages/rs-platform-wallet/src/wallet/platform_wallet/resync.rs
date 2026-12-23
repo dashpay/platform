@@ -21,7 +21,7 @@ impl PlatformWallet {
         }
         info.note_in_memory_rewind(before);
         self.persister()
-            .store_durably(PlatformWalletChangeSet {
+            .store(PlatformWalletChangeSet {
                 core: Some(CoreChangeSet {
                     synced_height: Some(info.core_wallet.synced_height()),
                     synced_height_is_rewind: true,
@@ -29,7 +29,7 @@ impl PlatformWallet {
                 }),
                 ..PlatformWalletChangeSet::default()
             })
-            .map_err(|not_durable| self.persister().classify_not_durable(not_durable))?;
+            .map_err(PlatformWalletError::from_store_failure)?;
         durable_cursors.insert(
             self.wallet_id(),
             DurableCursor::at(info.core_wallet.synced_height()),
@@ -55,10 +55,10 @@ impl PlatformWallet {
             return Ok(());
         }
         self.persister()
-            .store_durably(PlatformWalletChangeSet {
+            .store(PlatformWalletChangeSet {
                 shielded: Some(shielded),
                 ..PlatformWalletChangeSet::default()
             })
-            .map_err(|not_durable| self.persister().classify_not_durable(not_durable))
+            .map_err(PlatformWalletError::from_store_failure)
     }
 }

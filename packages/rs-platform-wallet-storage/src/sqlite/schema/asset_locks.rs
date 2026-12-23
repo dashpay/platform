@@ -255,8 +255,7 @@ pub fn apply(
                     // A consumed row is terminal: nothing can pay from it
                     // again, so a snapshot naming another identity is stale,
                     // not a redirect. Drop it for this row, as the in-memory
-                    // apply drops it, rather than failing the whole changeset
-                    // (and, on a fatal error, the wallet's buffered changes).
+                    // apply drops it, rather than failing the whole changeset.
                     if existing
                         .as_ref()
                         .is_some_and(|row| row.status == StoredStatus::Consumed)
@@ -295,7 +294,7 @@ pub fn apply(
             // A stored `consumed` row keeps its terminal status, proof and
             // lifecycle (the upsert's WHERE, and the check below, skip a
             // stale snapshot), but takes the recovery metadata it lacks, as
-            // `AssetLockChangeSet::merge` fills it: flushing a late snapshot
+            // `AssetLockChangeSet::merge` fills it: storing a late snapshot
             // after the consumed one leaves the row a folded write leaves.
             if existing
                 .as_ref()

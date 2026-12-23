@@ -25,7 +25,6 @@ use crate::error::PlatformWalletError;
 use crate::wallet::core::funds_awaiting_finality;
 use crate::wallet::identity::types::dashpay::contact_request::ContactRequest;
 use crate::wallet::ledger::{WalletLedger, WalletWrite};
-use crate::wallet::persister::NotDurable;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use crate::wallet::reservations::release_reservation_after_rejected_broadcast;
 
@@ -1189,20 +1188,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             )?
         };
         // Host persistence may re-enter wallet APIs, so never invoke it under
-        // the manager guard. Failure must not expose an unpersisted address,
-        // and a flush that succeeded is no proof by itself: another flush of
-        // the wallet's records may have taken the reservation and failed for
-        // good, dropping it, or have written an older state of the contact's
-        // addresses after it (`WalletPersister::store_durably`). The address
-        // then stays used in memory and is not handed out.
+        // the manager guard. Failure must not expose an unpersisted address:
+        // it then stays used in memory and is not handed out.
         self.persister
-            .store_durably(changeset)
-            .map_err(|not_durable| match not_durable {
-                NotDurable::Store(e) => self.persister.classify_store_failure(e),
-                not_flushed => PlatformWalletError::Persistence(format!(
-                    "failed to flush payment-address reservation: {not_flushed}"
-                )),
-            })?;
+            .store(changeset)
+            .map_err(PlatformWalletError::from_store_failure)?;
         Ok(address)
     }
 
@@ -1306,7 +1296,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             record_contact_addresses_paid_on_chain(&mut state, from_identity_id, to_contact_id)?
         };
         if let Some(changeset) = found_paid {
-            self.store_durably(changeset)?;
+            self.store_contact_pool(changeset)?;
         }
 
         let (payment_address, reservation_changeset, tx, fee, funding_accounts, in_broadcast_pin) = {
@@ -1410,15 +1400,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         };
 
         // Persist the address reservation now that the wallet-manager write
-        // guard is released, but BEFORE the broadcast below, and flushed on a
-        // buffering backend. Durability must precede broadcast: once the
-        // transaction is on the network the address is publicly spent-to,
-        // and a relaunch that rehydrated the pool from a stale snapshot would
-        // re-hand the SAME address to the next payment — breaking DIP-15
-        // per-payment rotation and linking the payments on-chain. The FFI
-        // host reloads a stored reservation as used; SQLite does not yet
-        // rehydrate a contact's pool at all (dashpay/platform#5548).
-        if let Err(e) = self.store_durably(reservation_changeset) {
+        // guard is released, but BEFORE the broadcast below. Durability must precede broadcast:
+        // once the transaction is on the network the address is publicly spent-to, and a relaunch
+        // that rehydrated the pool from a stale snapshot would re-hand the SAME address to the next
+        // payment — breaking DIP-15 per-payment rotation and linking the payments on-chain. The FFI
+        // host reloads a stored reservation as used; SQLite does not yet rehydrate a contact's pool
+        // at all (dashpay/platform#5548).
+        if let Err(e) = self.store_contact_pool(reservation_changeset) {
             let mut in_broadcast_pin = in_broadcast_pin;
             in_broadcast_pin.settle_released_on_drop();
             self.settle_payment_address_gated(
@@ -1516,7 +1504,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .and_then(|info| info.identity_manager.managed_identity_mut(from_identity_id))
             {
                 Some(managed) => managed
-                    .record_dashpay_payment(txid.to_string(), entry.clone(), &self.persister)
+                    .record_sent_dashpay_payment(txid.to_string(), entry.clone(), &self.persister)
                     .map_err(|e| e.to_string()),
                 None => Err(
                     "sender identity not found, or the wallet was removed or re-created"

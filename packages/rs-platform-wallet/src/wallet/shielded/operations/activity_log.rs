@@ -16,7 +16,7 @@ pub(in crate::wallet::shielded) fn queue_shielded_changeset(
         shielded: Some(cs),
         ..Default::default()
     };
-    if let Err(e) = persister.store(full) {
+    if let Err(e) = persister.store_or_owe(full) {
         tracing::warn!(
             wallet_id = %hex::encode(wallet_id),
             error = %e,
@@ -27,9 +27,9 @@ pub(in crate::wallet::shielded) fn queue_shielded_changeset(
     true
 }
 
-/// Hand a row's new status to the host's persister and have it on disk. False when it is not known
-/// to be: refused, or taken by a backend that only buffered it and whose flush did not settle.
-fn store_activity_status_durably(
+/// Hand a row's new status to the host's persister. False when it refused it, also when it is
+/// stored later ([`WalletPersister::store_or_owe`]).
+fn store_activity_status(
     persister: Option<&WalletPersister>,
     wallet_id: WalletId,
     id: SubwalletId,
@@ -43,12 +43,12 @@ fn store_activity_status_durably(
         shielded: Some(changeset_for_entry(id, entry)),
         ..Default::default()
     };
-    if let Err(e) = persister.store_durably(full) {
+    if let Err(e) = persister.store_or_owe(full) {
         warn!(
             wallet_id = %hex::encode(wallet_id),
             entry_id = %hex::encode(entry_id),
             error = %e,
-            "the host does not durably hold a shielded activity status"
+            "the host does not hold a shielded activity status yet"
         );
         return false;
     }
@@ -158,7 +158,7 @@ pub(super) fn queue_pending_row(
         shielded: Some(changeset_for_entry(id, entry.clone())),
         ..Default::default()
     };
-    if let Err(e) = persister.store(full) {
+    if let Err(e) = persister.store_or_owe(full) {
         warn!(
             entry_id = %hex::encode(entry.id),
             error = %e,
@@ -205,12 +205,12 @@ impl ExecutionAmounts {
 /// Where a status write left a row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ActivityWrite {
-    /// The store and the host hold it, the host durably, or there was nothing to write.
+    /// The store and the host hold it, or there was nothing to write.
     Recorded,
     /// The row was already proved failed, and was left so.
     ProvedFailed,
-    /// The store's row was not read, or the host refused it or may have it in memory only: after a
-    /// restart the host can hand the row back with the status it had before.
+    /// The store's row was not read, or the host refused it: after a restart the host can hand the
+    /// row back with the status it had before.
     NotRecorded,
 }
 
@@ -320,9 +320,9 @@ pub(super) async fn write_activity_status<S: ShieldedStore>(
         }
         next
     };
-    // Durably, since a Confirmed row lets its caller drop the spend's saved record: a buffered row
-    // lost at a stop would leave the host with a Pending row nothing else can resolve.
-    if store_activity_status_durably(persister, wallet_id, id, next) {
+    // A Confirmed row lets its caller drop the spend's saved record, so a refused one must not
+    // count: a stop would leave the host with a Pending row nothing else can resolve.
+    if store_activity_status(persister, wallet_id, id, next) {
         ActivityWrite::Recorded
     } else {
         ActivityWrite::NotRecorded

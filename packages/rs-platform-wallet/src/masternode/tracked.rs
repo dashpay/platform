@@ -24,7 +24,7 @@ use super::record::{
     MasternodeStatus,
 };
 use super::update_service::{display_hex, require_requested_transaction};
-use crate::changeset::{PersistenceCapabilities, PlatformWalletPersistence};
+use crate::changeset::{CommitQueue, PersistenceCapabilities, PlatformWalletPersistence};
 use crate::error::PlatformWalletError;
 use crate::manager::PlatformWalletManager;
 use crate::wallet::masternode_withdrawal::{
@@ -489,7 +489,7 @@ pub struct TrackedMasternodes {
     registry: std::sync::Arc<TrackedMasternodeRegistry>,
     spv: std::sync::Arc<crate::spv::SpvRuntime>,
     sdk: std::sync::Arc<dash_sdk::Sdk>,
-    persister: std::sync::Arc<dyn PlatformWalletPersistence>,
+    commits: std::sync::Arc<CommitQueue>,
     network: Network,
     wallet_manager: std::sync::Arc<tokio::sync::RwLock<WalletManager<PlatformWalletInfo>>>,
 }
@@ -596,7 +596,8 @@ impl TrackedMasternodes {
     /// Whether the configured persister keeps tracked masternodes across
     /// restarts.
     pub fn durable(&self) -> bool {
-        self.persister
+        self.commits
+            .backend()
             .persistence_capabilities()
             .contains(PersistenceCapabilities::TRACKED_MASTERNODES)
     }
@@ -607,14 +608,18 @@ impl TrackedMasternodes {
     ) -> WalletResult<T> {
         mutate_registry_and_persist(
             self.registry.as_ref(),
-            self.persister.as_ref(),
+            self.commits.backend(),
             self.network,
             mutation,
         )
     }
 
     pub(crate) fn load_from_persistence(&self) {
-        match self.persister.load_tracked_masternodes(self.network) {
+        match self
+            .commits
+            .backend()
+            .load_tracked_masternodes(self.network)
+        {
             Ok(rows) => {
                 let mut guard = self
                     .registry
@@ -776,7 +781,7 @@ impl TrackedMasternodes {
     pub async fn refresh(&self, pro_tx_hash: &[u8; 32]) -> WalletResult<MasternodeRecord> {
         let (tracked, outcome) = refresh_row_and_persist(
             self.registry.as_ref(),
-            self.persister.as_ref(),
+            self.commits.backend(),
             self.network,
             pro_tx_hash,
             |snapshot| self.learn(pro_tx_hash, snapshot),
@@ -790,7 +795,7 @@ impl TrackedMasternodes {
                 &BTreeSet::from([collateral]),
             )
             .await;
-            persist_outpoint_locks(self.persister.as_ref(), locked);
+            persist_outpoint_locks(&self.commits, locked);
         }
 
         let entry = outcome
@@ -1022,7 +1027,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             registry: std::sync::Arc::clone(&self.tracked_masternodes),
             spv: self.spv_arc(),
             sdk: self.sdk_arc(),
-            persister: std::sync::Arc::clone(&self.persister) as _,
+            commits: std::sync::Arc::clone(&self.commits),
             network: self.sdk().network,
             wallet_manager: std::sync::Arc::clone(&self.wallet_manager),
         }

@@ -519,9 +519,8 @@ pub enum WalletStorageError {
 
     /// A second [`SqlitePersister`](crate::SqlitePersister) `open()` on a
     /// path already open in THIS process. Each handle has its own
-    /// `Mutex<Connection>` and write buffer, so buffered writes on one are
-    /// invisible to the other — silent state divergence. Refused until the
-    /// first persister drops.
+    /// `Mutex<Connection>`, so nothing would order the writes of one with
+    /// those of the other. Refused until the first persister drops.
     #[error("a SqlitePersister is already open on {} in this process", path.display())]
     AlreadyOpen { path: PathBuf },
 
@@ -532,21 +531,6 @@ pub enum WalletStorageError {
         field: &'static str,
         value: u64,
         target: SafeCastTarget,
-    },
-
-    /// Flush failed transiently (e.g. `SQLITE_BUSY` / `SQLITE_LOCKED`) for
-    /// `wallet_id`. The buffered changeset is restored, so the next
-    /// `flush(wallet_id)` retries it merged with anything stored in
-    /// between. Use **exponential backoff** — tight-looping turns lock
-    /// contention into a CPU spin that starves the lock holder.
-    #[error(
-        "FlushRetryable: flush failed transiently for wallet {}; buffer preserved for retry",
-        hex::encode(wallet_id)
-    )]
-    FlushRetryable {
-        wallet_id: [u8; 32],
-        #[source]
-        source: rusqlite::Error,
     },
 
     /// Rehydration's discovery probes don't mirror the real account's
@@ -750,7 +734,6 @@ impl WalletStorageError {
                     | ErrorCode::SystemIoFailure
                     | ErrorCode::OutOfMemory
             ),
-            Self::FlushRetryable { .. } => true,
             // Every other rusqlite variant — non-`SqliteFailure` (e.g.
             // `ToSqlConversionFailure`, `InvalidColumnIndex`) — is a
             // logic bug, not a contention failure.
@@ -871,7 +854,6 @@ impl WalletStorageError {
             // still have to be named for exhaustiveness. The list is long; that
             // is the cost of the guarantee.
             Self::Sqlite(_)
-            | Self::FlushRetryable { .. }
             | Self::Io(_)
             | Self::Migration(_)
             | Self::IntegrityCheckFailed { .. }
@@ -952,7 +934,6 @@ impl WalletStorageError {
                 _ => "sqlite_other",
             },
             Self::Sqlite(_) => "sqlite_other",
-            Self::FlushRetryable { .. } => "flush_retryable",
             Self::Io(_) => "io",
             Self::Migration(_) => "migration",
             Self::IntegrityCheckFailed { .. } => "integrity_check_failed",

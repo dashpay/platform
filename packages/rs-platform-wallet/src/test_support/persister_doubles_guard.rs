@@ -5,7 +5,7 @@
 //! is read back, [`RecordingPersister`] to read what was stored or to make a
 //! store, a write or a load fail, [`GatedPersister`] to hold a write. A copy
 //! written beside the test has to be changed with every change to the trait,
-//! and chooses for itself what a backend attests and when a store is durable.
+//! and chooses for itself what a backend attests.
 //!
 //! The test below counts the implementations of the persistence trait in each
 //! source file outside `test_support` and compares the counts with
@@ -31,14 +31,9 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "probes what the bridge asks of a backend that attests capabilities",
     ),
     (
-        "src/changeset/flush_ledger/tests.rs",
-        6,
-        "flushes that fail, panic or observe the ledger from inside the flush",
-    ),
-    (
         "src/changeset/traits.rs",
-        3,
-        "minimal implementations that test the trait's own defaults",
+        1,
+        "a minimal implementation that tests the trait's own defaults",
     ),
     (
         "src/manager/load/idempotent_load_tests.rs",
@@ -67,8 +62,8 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ),
     (
         "src/manager/tests.rs",
-        4,
-        "flushes that fail or are overtaken, and a watermark read after release",
+        1,
+        "a watermark read after release",
     ),
     (
         "src/manager/wallet_lifecycle/persister_error_tests.rs",
@@ -108,17 +103,12 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     (
         "src/wallet/identity/network/balance/tests.rs",
         1,
-        "a backend with every durability mode, for the balance write",
+        "records only the identity rows of a changeset",
     ),
     (
         "src/wallet/identity/network/dpns_marketplace/tests.rs",
         1,
         "answers the DPNS name state lookup from what it stored",
-    ),
-    (
-        "src/wallet/identity/network/invitation/tests.rs",
-        2,
-        "a buffer drained by another flush",
     ),
     (
         "src/wallet/identity/network/lagging_fetch_tests.rs",
@@ -137,7 +127,7 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ),
     (
         "src/wallet/identity/network/private_contact_requests/tests.rs",
-        5,
+        4,
         "backends that attest the private contact scan state and reload it",
     ),
     (
@@ -162,8 +152,8 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ),
     (
         "src/wallet/persister/tests.rs",
-        23,
-        "the flush races of the wallet persister's own tests, and recipient assignments a backend refuses before or after committing its buffer",
+        1,
+        "a bare implementation that tests the trait's own defaults",
     ),
     (
         "src/wallet/platform_addresses/lock_order_tests.rs",
@@ -193,7 +183,7 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     (
         "src/wallet/shielded/fund_from_asset_lock/tests.rs",
         1,
-        "a recorder that attests capabilities and commits inline",
+        "a recorder that attests capabilities",
     ),
     (
         "src/wallet/shielded/viewing_key_bind_tests.rs",

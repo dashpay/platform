@@ -11,9 +11,8 @@ use key_wallet::{
 
 use super::*;
 use crate::test_support::{
-    coin_worth, funded_wallet_manager_with_outputs, masternode_registration,
-    DurabilityTestPersister, FlushAnswer, NoopTestEventHandler, WalletSigner,
-    MASTERNODE_COLLATERAL_DUFFS,
+    coin_worth, funded_wallet_manager_with_outputs, masternode_registration, NoopTestEventHandler,
+    RecordingPersister, WalletSigner, MASTERNODE_COLLATERAL_DUFFS,
 };
 
 const DASH: u64 = 100_000_000;
@@ -35,10 +34,6 @@ impl PlatformWalletPersistence for LockRecordingPersister {
                 self.stored.lock().unwrap().push(core.outpoint_locks);
             }
         }
-        Ok(())
-    }
-
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
         Ok(())
     }
 
@@ -69,9 +64,9 @@ fn should_name_the_registrations_own_output_for_a_null_collateral_txid() {
 }
 
 async fn wallet_on(
-    persister: Arc<DurabilityTestPersister>,
+    persister: Arc<RecordingPersister>,
 ) -> (
-    Arc<PlatformWalletManager<DurabilityTestPersister>>,
+    Arc<PlatformWalletManager<RecordingPersister>>,
     Arc<PlatformWallet>,
 ) {
     let sdk = fixtures::mock_sdk();
@@ -88,11 +83,9 @@ fn some_outpoint() -> OutPoint {
     OutPoint::new(Txid::from_byte_array([0x5E; 32]), 0)
 }
 
-fn stores_of(persister: &DurabilityTestPersister, outpoint: &OutPoint) -> usize {
+fn stores_of(persister: &RecordingPersister, outpoint: &OutPoint) -> usize {
     persister
-        .stored
-        .lock()
-        .unwrap()
+        .stored_changesets()
         .iter()
         .filter(|changeset| {
             changeset
@@ -104,63 +97,28 @@ fn stores_of(persister: &DurabilityTestPersister, outpoint: &OutPoint) -> usize 
 }
 
 #[tokio::test]
-async fn should_report_a_lock_another_flush_dropped() {
-    let persister = Arc::new(DurabilityTestPersister::buffered(
-        PersistenceCapabilities::NONE,
-    ));
-    let (_manager, wallet) = wallet_on(Arc::clone(&persister)).await;
-    persister.answer_flushes_with(FlushAnswer::FindsTheBufferDropped);
+async fn should_report_a_refused_lock_with_the_backends_kind() {
+    for kind in [PersistenceErrorKind::Transient, PersistenceErrorKind::Fatal] {
+        let persister = Arc::new(RecordingPersister::new());
+        let (_manager, wallet) = wallet_on(Arc::clone(&persister)).await;
+        persister.fail_next_store(kind);
 
-    let dropped = wallet.lock_outpoint(some_outpoint()).await;
+        let refused = wallet.lock_outpoint(some_outpoint()).await;
 
-    assert_matches!(
-        dropped,
-        Err(PlatformWalletError::PersisterFlush(error))
-            if error.kind() == Some(PersistenceErrorKind::Fatal));
+        assert_matches!(
+            refused,
+            Err(PlatformWalletError::PersisterStore(error)) if error.kind() == Some(kind));
+    }
 }
 
 #[tokio::test]
-async fn should_report_a_failed_flush_with_the_backends_kind() {
-    let persister = Arc::new(DurabilityTestPersister::buffered(
-        PersistenceCapabilities::NONE,
-    ));
-    let (_manager, wallet) = wallet_on(Arc::clone(&persister)).await;
-    persister.answer_flushes_with(FlushAnswer::Fails(PersistenceErrorKind::Transient));
-
-    let failed = wallet.lock_outpoint(some_outpoint()).await;
-
-    assert_matches!(
-        failed,
-        Err(PlatformWalletError::PersisterFlush(error)) if error.is_transient());
-}
-
-#[tokio::test]
-async fn should_not_flush_a_lock_stored_inline() {
-    let persister = Arc::new(DurabilityTestPersister::inline(
-        PersistenceCapabilities::NONE,
-    ));
+async fn should_store_the_lock_again_after_a_refused_store() {
+    let persister = Arc::new(RecordingPersister::new());
     let (_manager, wallet) = wallet_on(Arc::clone(&persister)).await;
     let outpoint = some_outpoint();
-    let flushes_before = persister.flush_count();
-    persister.answer_flushes_with(FlushAnswer::Fails(PersistenceErrorKind::Fatal));
-
-    assert!(wallet.lock_outpoint(outpoint).await.unwrap());
-
-    assert_eq!(persister.flush_count(), flushes_before);
-    assert_eq!(stores_of(&persister, &outpoint), 1);
-}
-
-#[tokio::test]
-async fn should_store_the_lock_again_after_a_failed_flush() {
-    let persister = Arc::new(DurabilityTestPersister::buffered(
-        PersistenceCapabilities::NONE,
-    ));
-    let (_manager, wallet) = wallet_on(Arc::clone(&persister)).await;
-    let outpoint = some_outpoint();
-    persister.answer_flushes_with(FlushAnswer::Fails(PersistenceErrorKind::Fatal));
+    persister.fail_next_store(PersistenceErrorKind::Fatal);
     assert!(wallet.lock_outpoint(outpoint).await.is_err());
 
-    persister.answer_flushes_with(FlushAnswer::Commits);
     let again = wallet.lock_outpoint(outpoint).await.unwrap();
 
     assert!(!again);

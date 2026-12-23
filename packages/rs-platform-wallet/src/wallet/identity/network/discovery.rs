@@ -498,7 +498,7 @@ impl IdentityWallet {
             identity_scan_state: Some(recorded),
             ..Default::default()
         };
-        if let Err(e) = self.persister.store(changeset) {
+        if let Err(e) = self.persister.store_or_owe(changeset) {
             tracing::warn!(
                 wallet_id = %hex::encode(wallet_id),
                 transient = e.is_transient(),

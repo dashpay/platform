@@ -95,7 +95,7 @@ impl IdentityManager {
             ..Default::default()
         };
 
-        if let Err(e) = persister.store(cs) {
+        if let Err(e) = persister.store_or_owe(cs) {
             tracing::error!("Failed to persist changeset: {}", e);
         }
 
@@ -234,7 +234,7 @@ impl IdentityManager {
         let mut id_cs = IdentityChangeSet::default();
         id_cs.identities.insert(identity_id, entry);
 
-        if let Err(e) = persister.store(id_cs.into()) {
+        if let Err(e) = persister.store_or_owe(id_cs.into()) {
             tracing::error!("Failed to persist changeset: {}", e);
         }
 
@@ -329,7 +329,7 @@ impl IdentityManager {
     fn persist_removal(&self, identity_id: Identifier, persister: &WalletPersister) {
         let mut cs = IdentityChangeSet::default();
         cs.removed.insert(identity_id);
-        if let Err(e) = persister.store(cs.into()) {
+        if let Err(e) = persister.store_or_owe(cs.into()) {
             tracing::error!("Failed to persist changeset: {}", e);
         }
     }

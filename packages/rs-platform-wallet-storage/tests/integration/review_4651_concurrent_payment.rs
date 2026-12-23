@@ -47,10 +47,6 @@ impl PlatformWalletPersistence for PausedSweepStore {
         self.inner.store(wallet, cs)
     }
 
-    fn flush(&self, wallet: [u8; 32]) -> Result<(), PersistenceError> {
-        self.inner.flush(wallet)
-    }
-
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         self.inner.load()
     }
@@ -171,7 +167,6 @@ async fn should_preserve_a_payment_persisted_while_a_sweep_snapshot_is_in_flight
             .await
             .unwrap()
             .unwrap();
-        sqlite.flush(wallet_id).unwrap();
     }
     let reopened = SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap();
     let loaded = reopened.load().unwrap();

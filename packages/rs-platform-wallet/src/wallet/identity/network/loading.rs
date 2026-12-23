@@ -435,12 +435,19 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
         let mut refreshed = managed.clone();
         refreshed.status = IdentityStatus::Active;
-        if let Err(e) = refreshed.store_fetched_identity(identity, block_time, &self.persister) {
+        // A fold that is returned as failed is discarded, so it must not be stored later.
+        let stored = refreshed.store_fetched_identity_by(identity, block_time, |changeset| {
+            match on_store_failure {
+                FoldStoreFailure::Log => self.persister.store_or_owe(changeset),
+                FoldStoreFailure::Return => self.persister.store(changeset),
+            }
+        });
+        if let Err(e) = stored {
             match on_store_failure {
                 FoldStoreFailure::Log => {
                     tracing::error!("Failed to persist changeset: {}", e)
                 }
-                FoldStoreFailure::Return => return Err(self.persister.classify_store_failure(e)),
+                FoldStoreFailure::Return => return Err(PlatformWalletError::from_store_failure(e)),
             }
         }
         *managed = refreshed;

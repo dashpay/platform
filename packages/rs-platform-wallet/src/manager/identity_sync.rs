@@ -25,7 +25,7 @@ use dash_sdk::platform::FetchMany;
 
 use dash_async::ThreadRegistry;
 
-use crate::changeset::{PlatformWalletPersistence, TokenBalanceChangeSet};
+use crate::changeset::{CommitQueue, TokenBalanceChangeSet};
 use crate::manager::sync_loop::{
     start_sync_loop, sync_controls, Admission, StreamTrigger, SyncCoordinator, SyncLoop,
 };
@@ -158,10 +158,7 @@ pub(crate) trait TokenReadsOnDemand: Send + Sync {
     fn mark_tokens_due(&self, identity_id: Identifier, changed_at: u64);
 }
 
-impl<P> TokenReadsOnDemand for IdentitySyncManager<P>
-where
-    P: PlatformWalletPersistence + 'static,
-{
+impl TokenReadsOnDemand for IdentitySyncManager {
     fn trigger(&self) -> &StreamTrigger {
         self.sync.trigger()
     }
@@ -172,12 +169,9 @@ where
 }
 
 /// Periodic per-identity token state sync coordinator.
-pub struct IdentitySyncManager<P>
-where
-    P: PlatformWalletPersistence + 'static,
-{
+pub struct IdentitySyncManager {
     sdk: Arc<dash_sdk::Sdk>,
-    persister: Arc<P>,
+    commits: Arc<CommitQueue>,
     sync: SyncLoop,
     state: RwLock<BTreeMap<Identifier, IdentityTokenSyncState>>,
     /// The identities whose token balances a state transition match said may have changed, and
@@ -186,21 +180,18 @@ where
     tokens_due: std::sync::Mutex<BTreeMap<Identifier, u64>>,
 }
 
-impl<P> IdentitySyncManager<P>
-where
-    P: PlatformWalletPersistence + 'static,
-{
-    /// Construct a new manager. Pass an SDK handle (for token-balance fetches) and a persister
-    /// handle (for `TokenBalanceChangeSet` writes). The registry starts empty — call
+impl IdentitySyncManager {
+    /// Construct a new manager. Pass an SDK handle (for token-balance fetches) and the queue
+    /// its writes go through (for `TokenBalanceChangeSet` writes). The registry starts empty — call
     /// [`register_identity`](Self::register_identity) before [`start`](Self::start).
-    pub fn new(
+    pub(crate) fn new(
         sdk: Arc<dash_sdk::Sdk>,
-        persister: Arc<P>,
+        commits: Arc<CommitQueue>,
         registry: Arc<ThreadRegistry<WalletWorker>>,
     ) -> Self {
         Self {
             sdk,
-            persister,
+            commits,
             sync: SyncLoop::new(
                 WalletWorker::IdentitySync,
                 registry,
@@ -616,7 +607,7 @@ where
         }
 
         let sentinel: WalletId = WalletId::default();
-        if let Err(e) = self.persister.store(sentinel, cs.into()) {
+        if let Err(e) = self.commits.commit_or_owe(sentinel, cs.into()) {
             tracing::error!(
                 identity_id = %identity_id,
                 error = %e,
@@ -657,10 +648,7 @@ where
     }
 }
 
-impl<P> SyncCoordinator for IdentitySyncManager<P>
-where
-    P: PlatformWalletPersistence + 'static,
-{
+impl SyncCoordinator for IdentitySyncManager {
     fn sync_loop(&self) -> &SyncLoop {
         &self.sync
     }
@@ -698,10 +686,7 @@ where
         .collect()
 }
 
-impl<P> std::fmt::Debug for IdentitySyncManager<P>
-where
-    P: PlatformWalletPersistence + 'static,
-{
+impl std::fmt::Debug for IdentitySyncManager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("IdentitySyncManager")
             .field("is_running", &self.is_running())

@@ -121,7 +121,6 @@ impl PlatformWalletError {
             // past by running again.
             Self::DocumentEraseBusy
             | Self::WalletCreation(_)
-            | Self::PersisterFlush(_)
             | Self::PersisterRestore(_)
             | Self::AccountNotFound(_)
             | Self::WalletRemovedBeforeSend(_)

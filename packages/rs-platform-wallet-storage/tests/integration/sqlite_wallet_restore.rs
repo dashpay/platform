@@ -301,7 +301,6 @@ async fn should_restore_a_drain_minimum_after_reopening_sqlite() {
                 },
             )
             .unwrap();
-        persister.flush(wallet_id).unwrap();
     }
     drop(persister);
     let restored = manager(SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap()).await;
@@ -1921,8 +1920,8 @@ fn reopen_rotated_contact(policy: platform_wallet_storage::LoadPolicy) {
         }
     });
     let (db, _dir, path) = common::fresh_persister();
-    db.store_and_commit(current.wallet_id, snapshot).unwrap();
-    db.store_and_commit(current.wallet_id, registration(&current, &info))
+    db.store(current.wallet_id, snapshot).unwrap();
+    db.store(current.wallet_id, registration(&current, &info))
         .unwrap();
     let tail_row = |db: &SqlitePersister| {
         db.lock_conn_for_test()
@@ -2055,14 +2054,14 @@ fn restore_reciprocal_receivers_coin(receiver_covers_shared: bool) {
         ..Default::default()
     });
     let (db, _dir, path) = common::fresh_persister();
-    db.store_and_commit(wallet.wallet_id, snapshot).unwrap();
+    db.store(wallet.wallet_id, snapshot).unwrap();
     let rotated = contact_wallet(2, WalletAccountCreationOptions::None);
     let mut rotation = registration(&rotated, &ManagedWalletInfo::from_wallet(&rotated, 1));
     rotation.core = Some(CoreChangeSet {
         spent_utxos: vec![spent],
         ..Default::default()
     });
-    db.store_and_commit(wallet.wallet_id, rotation).unwrap();
+    db.store(wallet.wallet_id, rotation).unwrap();
     drop(db);
 
     for policy in [LoadPolicy::Strict, LoadPolicy::Recovery] {
@@ -2131,7 +2130,7 @@ fn should_classify_sparse_contact_rows_beyond_the_derivation_budget() {
         ..Default::default()
     });
     let (db, _dir, path) = common::fresh_persister();
-    db.store_and_commit(current.wallet_id, snapshot).unwrap();
+    db.store(current.wallet_id, snapshot).unwrap();
     drop(db);
 
     let db = SqlitePersister::open(SqlitePersisterConfig::new(path)).unwrap();

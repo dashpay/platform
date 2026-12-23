@@ -346,16 +346,14 @@ fn should_not_extend_a_restored_funding_pool_whose_every_address_is_used() {
 
 /// Releasing an unsent funding address clears its stored used mark, so after a
 /// restart the account's next lock takes that index again rather than one
-/// further along, past the addresses a restore from the seed scans. Under
-/// `FlushMode::Manual` the used mark still buffered is written first, so it
-/// does not land after the release. A release naming another address at the
-/// same index, and the other used addresses, are left as they are.
+/// further along, past the addresses a restore from the seed scans. A release naming another
+/// address at the same index, and the other used addresses, are left as they are.
 #[test]
 fn should_clear_the_stored_used_mark_of_a_released_unsent_funding_address() {
     use key_wallet::account::AccountType;
     use platform_wallet::changeset::AccountAddressPoolEntry;
 
-    let (persister, _tmp, path) = common::fresh_persister_with_mode(common::FlushMode::Manual);
+    let (persister, _tmp, path) = common::fresh_persister();
     let w = wid(0xE0);
     let wallet = Wallet::from_seed_bytes(
         [0x45; 64],

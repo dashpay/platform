@@ -4435,9 +4435,9 @@
           "host": "shared",
           "kind": "unit",
           "file": "packages/rs-platform-wallet/src/wallet/shielded/wallet_drain_tests.rs",
-          "id": "should_refuse_drain_on_a_buffered_persistence_backend",
-          "command": "cargo test -p platform-wallet --features shielded --lib should_refuse_drain_on_a_buffered_persistence_backend",
-          "covers_restart": false
+          "id": "should_keep_drain_pending_when_completion_persistence_fails",
+          "command": "cargo test -p platform-wallet --features shielded --lib should_keep_drain_pending_when_completion_persistence_fails",
+          "covers_restart": true
         },
         {
           "host": "kotlin",

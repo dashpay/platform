@@ -45,10 +45,6 @@ impl PlatformWalletPersistence for TrackedCollateralPersister {
         Ok(())
     }
 
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         let mut wallets = BTreeMap::new();
         wallets.insert(

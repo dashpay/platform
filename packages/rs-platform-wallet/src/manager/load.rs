@@ -486,7 +486,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             return Err(err);
         }
 
-        persist_outpoint_locks(&*self.persister, load_locks_by_wallet);
+        persist_outpoint_locks(&self.commits, load_locks_by_wallet);
 
         // The wallets are published: look for the outcome of the operations an earlier process
         // sent and did not see the result of.

@@ -478,7 +478,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
         }
 
-        if let Err(e) = self.persister.store(wallet_id, registration_changeset) {
+        if let Err(e) = self.commits.commit(wallet_id, registration_changeset) {
             tracing::error!(
                 wallet_id = %hex::encode(wallet_id),
                 transient = e.is_transient(),
@@ -493,7 +493,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     "rollback: remove_wallet failed while unwinding a failed wallet registration"
                 );
             }
-            return Err(PlatformWalletError::from_store_failure(&*self.persister, e));
+            return Err(PlatformWalletError::from_store_failure(e));
         }
 
         let platform_wallet = self.wallet_session(wallet_id, generation);

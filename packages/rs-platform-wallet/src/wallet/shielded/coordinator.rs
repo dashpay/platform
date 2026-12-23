@@ -1341,11 +1341,11 @@ impl NetworkShieldedCoordinator {
         for (wallet_id, shielded) in changeset.split_by_wallet_id() {
             if let Some(persister) = self.persisters.read().await.get(&wallet_id) {
                 persister
-                    .store_durably(PlatformWalletChangeSet {
+                    .store(PlatformWalletChangeSet {
                         shielded: Some(shielded),
                         ..PlatformWalletChangeSet::default()
                     })
-                    .map_err(|not_durable| persister.classify_not_durable(not_durable))?;
+                    .map_err(PlatformWalletError::from_store_failure)?;
             }
         }
         let reset = {
@@ -1753,11 +1753,11 @@ impl NetworkShieldedCoordinator {
                 shielded: Some(cs),
                 ..Default::default()
             };
-            if let Err(e) = persister.store(full) {
+            if let Err(e) = persister.store_or_owe(full) {
                 tracing::warn!(
                     wallet_id = %hex::encode(wallet_id),
                     error = %e,
-                    "Failed to queue shielded changeset from coordinator"
+                    "Failed to store shielded changeset from coordinator"
                 );
             }
         }

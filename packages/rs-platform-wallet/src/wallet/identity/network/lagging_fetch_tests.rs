@@ -697,10 +697,6 @@ impl PlatformWalletPersistence for RefreshStore {
         self.stored.store(wallet_id, changeset)
     }
 
-    fn flush(&self, _: WalletId) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         Ok(Default::default())
     }

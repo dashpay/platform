@@ -14,9 +14,7 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use common::{
-    ensure_wallet_meta, fresh_persister, fresh_persister_with_mode, store_and_flush, wid,
-};
+use common::{ensure_wallet_meta, fresh_persister, store_ok, wid};
 use dpp::prelude::Identifier;
 use key_wallet::account::AccountType;
 use key_wallet::bip32::{ChildIndex, ExtendedPubKey};
@@ -29,11 +27,9 @@ use platform_wallet::wallet::identity::{ContactRequest, IdentityStatus};
 use platform_wallet::wallet::platform_wallet::WalletId;
 use platform_wallet_storage::sqlite::migrations as mig;
 use platform_wallet_storage::sqlite::schema::{contacts, dashpay_backfill};
-use platform_wallet_storage::{
-    FlushMode, LoadCtx, SqlitePersister, SqlitePersisterConfig, WalletStorageError,
-};
+use platform_wallet_storage::{LoadCtx, SqlitePersister, SqlitePersisterConfig};
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
-use rusqlite::{params, Connection, ErrorCode, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 
 fn covered(owner: u8, contact: u8, account_index: u32, from: u32) -> DashPayBackfillCoveredContact {
     DashPayBackfillCoveredContact {
@@ -109,10 +105,6 @@ fn cursor_cs(height: u32, rewind: bool) -> PlatformWalletChangeSet {
     }
 }
 
-fn stage(persister: &SqlitePersister, wallet_id: WalletId, cs: PlatformWalletChangeSet) {
-    persister.store(wallet_id, cs).expect("store");
-}
-
 fn stored_cursor(persister: &SqlitePersister, wallet_id: &WalletId) -> Option<u32> {
     persister
         .lock_conn_for_test()
@@ -169,17 +161,6 @@ fn reload_wallet(path: &Path, wallet_id: &WalletId) -> ClientWalletStartState {
         .expect("the seeded wallet must come back from load()")
 }
 
-/// A transient SQLite failure, so a failed flush restores its buffer for retry.
-fn busy_error() -> WalletStorageError {
-    WalletStorageError::Sqlite(rusqlite::Error::SqliteFailure(
-        rusqlite::ffi::Error {
-            code: ErrorCode::DatabaseBusy,
-            extended_code: rusqlite::ffi::SQLITE_BUSY,
-        },
-        Some("database is busy".into()),
-    ))
-}
-
 fn identity_entry(id: Identifier, wallet_id: WalletId, index: u32) -> IdentityEntry {
     IdentityEntry {
         id,
@@ -200,23 +181,9 @@ fn identity_entry(id: Identifier, wallet_id: WalletId, index: u32) -> IdentityEn
 }
 
 #[test]
-fn should_hold_backfill_coverage_durably_only_when_store_commits_inline() {
-    let (immediate, _tmp, _path) = fresh_persister();
-    assert!(immediate.stores_dashpay_backfill());
-    assert!(
-        persists_backfill_coverage(&immediate),
-        "an Immediate-mode store is the commit, so coverage may be durable"
-    );
-
-    let (manual, _tmp, _path) = fresh_persister_with_mode(FlushMode::Manual);
-    assert!(
-        manual.stores_dashpay_backfill(),
-        "a Manual-mode store can still write (and so invalidate) a record"
-    );
-    assert!(
-        !persists_backfill_coverage(&manual),
-        "a buffered round can still be dropped at flush, so coverage stays session-only"
-    );
+fn should_hold_backfill_coverage_durably() {
+    let (persister, _tmp, _path) = fresh_persister();
+    assert!(persists_backfill_coverage(&persister));
 }
 
 /// The regression #4302 names: a backfill recorded in one process must still
@@ -231,7 +198,7 @@ fn should_restore_the_backfill_record_across_a_reopen() {
         5_000,
         vec![covered(0x01, 0x02, 0, 1_200), covered(0x01, 0x03, 1, 1_000)],
     );
-    store_and_flush(&persister, w, record_cs(written.clone()));
+    store_ok(&persister, w, record_cs(written.clone()));
     drop(persister);
 
     let restored = reload_wallet(&path, &w).dashpay_backfill;
@@ -303,7 +270,7 @@ fn should_drop_coverage_for_a_receiving_account_with_no_row() {
     ensure_wallet_meta(&persister, &w);
     let registered = covered(0x01, 0x02, 0, 1_200);
     let unregistered = covered(0x01, 0x09, 0, 1_000);
-    store_and_flush(
+    store_ok(
         &persister,
         w,
         PlatformWalletChangeSet {
@@ -317,7 +284,7 @@ fn should_drop_coverage_for_a_receiving_account_with_no_row() {
         (Some((1_000, 5_000)), 1)
     );
 
-    store_and_flush(
+    store_ok(
         &persister,
         w,
         PlatformWalletChangeSet {
@@ -342,8 +309,8 @@ fn should_keep_coverage_when_its_receiving_account_is_re_registered() {
     ensure_wallet_meta(&persister, &w);
     let entry = covered(0x01, 0x02, 0, 1_200);
     let written = record(1_000, 5_000, vec![entry]);
-    store_and_flush(&persister, w, record_cs(written.clone()));
-    store_and_flush(
+    store_ok(&persister, w, record_cs(written.clone()));
+    store_ok(
         &persister,
         w,
         PlatformWalletChangeSet {
@@ -363,7 +330,7 @@ fn should_replace_the_stored_record_wholesale() {
     let (persister, _tmp, path) = fresh_persister();
     let w = wid(0x53);
     ensure_wallet_meta(&persister, &w);
-    store_and_flush(
+    store_ok(
         &persister,
         w,
         record_cs(record(
@@ -373,7 +340,7 @@ fn should_replace_the_stored_record_wholesale() {
         )),
     );
     let replacement = record(900, 6_000, vec![covered(0x01, 0x02, 0, 900)]);
-    store_and_flush(&persister, w, record_cs(replacement.clone()));
+    store_ok(&persister, w, record_cs(replacement.clone()));
     drop(persister);
 
     assert_eq!(reload_wallet(&path, &w).dashpay_backfill, replacement);
@@ -386,12 +353,12 @@ fn should_clear_the_stored_record_when_an_empty_one_is_written() {
     let (persister, _tmp, path) = fresh_persister();
     let w = wid(0x54);
     ensure_wallet_meta(&persister, &w);
-    store_and_flush(
+    store_ok(
         &persister,
         w,
         record_cs(record(1_000, 5_000, vec![covered(0x01, 0x02, 0, 1_000)])),
     );
-    store_and_flush(&persister, w, record_cs(DashPayBackfillRecord::default()));
+    store_ok(&persister, w, record_cs(DashPayBackfillRecord::default()));
     assert_eq!(stored_record_parts(&persister, &w), (None, 0));
     drop(persister);
 
@@ -406,22 +373,22 @@ fn should_lower_the_stored_cursor_only_on_a_rewind() {
     let w = wid(0x55);
     ensure_wallet_meta(&persister, &w);
 
-    store_and_flush(&persister, w, cursor_cs(5_000, false));
-    store_and_flush(&persister, w, cursor_cs(4_000, false));
+    store_ok(&persister, w, cursor_cs(5_000, false));
+    store_ok(&persister, w, cursor_cs(4_000, false));
     assert_eq!(
         stored_cursor(&persister, &w),
         Some(5_000),
         "an advance keeps the monotonic max"
     );
 
-    store_and_flush(&persister, w, cursor_cs(1_000, true));
+    store_ok(&persister, w, cursor_cs(1_000, true));
     assert_eq!(
         stored_cursor(&persister, &w),
         Some(1_000),
         "a rewind overwrites the stored cursor"
     );
 
-    store_and_flush(&persister, w, cursor_cs(1_500, false));
+    store_ok(&persister, w, cursor_cs(1_500, false));
     assert_eq!(
         stored_cursor(&persister, &w),
         Some(1_500),
@@ -436,9 +403,9 @@ fn should_restore_the_rewound_cursor_beside_its_record() {
     let (persister, _tmp, path) = fresh_persister();
     let w = wid(0x56);
     ensure_wallet_meta(&persister, &w);
-    store_and_flush(&persister, w, cursor_cs(5_000, false));
+    store_ok(&persister, w, cursor_cs(5_000, false));
     let written = record(1_000, 5_000, vec![covered(0x01, 0x02, 0, 1_000)]);
-    store_and_flush(
+    store_ok(
         &persister,
         w,
         PlatformWalletChangeSet {
@@ -514,7 +481,7 @@ fn should_load_the_cursor_and_its_coverage_from_one_snapshot() {
     let w = wid(0x5D);
     ensure_wallet_meta(&persister, &w);
     let entry = covered(0x01, 0x02, 0, 1_000);
-    store_and_flush(
+    store_ok(
         &persister,
         w,
         PlatformWalletChangeSet {
@@ -558,20 +525,18 @@ fn should_load_the_cursor_and_its_coverage_from_one_snapshot() {
     );
 }
 
-/// A buffered record is last-write-wins like every other record write, so an
-/// invalidation staged after a record leaves nothing on disk at flush.
+/// The last record written wins, so an invalidation leaves nothing on disk.
 #[test]
-fn should_flush_only_the_last_buffered_record_in_manual_mode() {
-    let (persister, _tmp, path) = fresh_persister_with_mode(FlushMode::Manual);
+fn should_keep_only_the_last_record_stored() {
+    let (persister, _tmp, path) = fresh_persister();
     let w = wid(0x57);
     ensure_wallet_meta(&persister, &w);
-    stage(
+    store_ok(
         &persister,
         w,
         record_cs(record(1_000, 5_000, vec![covered(0x01, 0x02, 0, 1_000)])),
     );
-    stage(&persister, w, record_cs(DashPayBackfillRecord::default()));
-    persister.flush(w).expect("flush");
+    store_ok(&persister, w, record_cs(DashPayBackfillRecord::default()));
     drop(persister);
 
     assert!(reload_wallet(&path, &w).dashpay_backfill.is_empty());
@@ -583,7 +548,7 @@ fn should_drop_the_backfill_record_when_its_wallet_is_deleted() {
     let (persister, _tmp, _path) = fresh_persister();
     let w = wid(0x58);
     ensure_wallet_meta(&persister, &w);
-    store_and_flush(
+    store_ok(
         &persister,
         w,
         record_cs(record(1_000, 5_000, vec![covered(0x01, 0x02, 0, 1_000)])),
@@ -594,60 +559,25 @@ fn should_drop_the_backfill_record_when_its_wallet_is_deleted() {
     assert_eq!(stored_record_parts(&persister, &w), (None, 0));
 }
 
-/// A buffered rewind has to survive the advances merged around it: the
-/// advance before it is replaced, the climb after it starts from it.
+/// A rewind has to survive the advances around it: the advance before it is
+/// replaced, the climb after it starts from it.
 #[test]
-fn should_flush_a_buffered_rewind_merged_between_advances() {
-    let (persister, _tmp, _path) = fresh_persister_with_mode(FlushMode::Manual);
+fn should_follow_a_rewind_between_advances() {
+    let (persister, _tmp, _path) = fresh_persister();
     let w = wid(0x59);
     ensure_wallet_meta(&persister, &w);
-    stage(&persister, w, cursor_cs(5_000, false));
-    persister.flush(w).expect("seed flush");
-
-    stage(&persister, w, cursor_cs(6_000, false));
-    stage(&persister, w, cursor_cs(1_000, true));
-    stage(&persister, w, cursor_cs(1_500, false));
-    persister.flush(w).expect("flush");
-
+    store_ok(&persister, w, cursor_cs(5_000, false));
+    store_ok(&persister, w, cursor_cs(6_000, false));
+    store_ok(&persister, w, cursor_cs(1_000, true));
+    store_ok(&persister, w, cursor_cs(1_500, false));
     assert_eq!(stored_cursor(&persister, &w), Some(1_500));
 }
 
-/// A failed flush puts its changeset back in front of whatever arrived
-/// meanwhile, so the rewind keeps its place on both sides of the restore.
+/// A rewind stored with an identity's removal lands before the advance stored
+/// with its re-add.
 #[test]
-fn should_keep_a_rewind_in_order_across_a_failed_flush() {
-    for (restored, arrived, expected) in [
-        // The restored round is the rewind; the climb lands after it.
-        ((1_000, true), (1_200, false), 1_200),
-        // The restored round is an advance; the rewind replaces it.
-        ((6_000, false), (1_000, true), 1_000),
-    ] {
-        let (persister, _tmp, _path) = fresh_persister_with_mode(FlushMode::Manual);
-        let w = wid(0x5A);
-        ensure_wallet_meta(&persister, &w);
-        stage(&persister, w, cursor_cs(5_000, false));
-        persister.flush(w).expect("seed flush");
-
-        stage(&persister, w, cursor_cs(restored.0, restored.1));
-        persister.force_next_flush_to_fail(busy_error());
-        persister.flush(w).expect_err("injected transient failure");
-        stage(&persister, w, cursor_cs(arrived.0, arrived.1));
-        persister.flush(w).expect("retry");
-
-        assert_eq!(
-            stored_cursor(&persister, &w),
-            Some(expected),
-            "restored {restored:?}, then {arrived:?}"
-        );
-    }
-}
-
-/// An identity removed and re-added inside one buffer splits it into
-/// segments that apply in order: a rewind staged in the earlier segment must
-/// land before the advance staged in the later one.
-#[test]
-fn should_apply_a_rewind_and_its_climb_in_segment_order() {
-    let (persister, _tmp, _path) = fresh_persister_with_mode(FlushMode::Manual);
+fn should_apply_a_rewind_and_its_climb_in_store_order() {
+    let (persister, _tmp, _path) = fresh_persister();
     let w = wid(0x5B);
     ensure_wallet_meta(&persister, &w);
     let owner = Identifier::from([0x61; 32]);
@@ -656,7 +586,7 @@ fn should_apply_a_rewind_and_its_climb_in_segment_order() {
     let mut removal = IdentityChangeSet::default();
     removal.removed.insert(owner);
 
-    stage(
+    store_ok(
         &persister,
         w,
         PlatformWalletChangeSet {
@@ -664,9 +594,7 @@ fn should_apply_a_rewind_and_its_climb_in_segment_order() {
             ..cursor_cs(5_000, false)
         },
     );
-    persister.flush(w).expect("seed flush");
-
-    stage(
+    store_ok(
         &persister,
         w,
         PlatformWalletChangeSet {
@@ -674,7 +602,7 @@ fn should_apply_a_rewind_and_its_climb_in_segment_order() {
             ..cursor_cs(1_000, true)
         },
     );
-    stage(
+    store_ok(
         &persister,
         w,
         PlatformWalletChangeSet {
@@ -682,8 +610,6 @@ fn should_apply_a_rewind_and_its_climb_in_segment_order() {
             ..cursor_cs(1_200, false)
         },
     );
-    persister.flush(w).expect("flush");
-
     assert_eq!(stored_cursor(&persister, &w), Some(1_200));
 }
 
@@ -791,8 +717,8 @@ fn should_restore_a_rewound_cursor_below_the_wallet_birth() {
             params![w.as_slice()],
         )
         .expect("insert wallet born at 501");
-    store_and_flush(&persister, w, cursor_cs(1_000, false));
-    store_and_flush(
+    store_ok(&persister, w, cursor_cs(1_000, false));
+    store_ok(
         &persister,
         w,
         PlatformWalletChangeSet {

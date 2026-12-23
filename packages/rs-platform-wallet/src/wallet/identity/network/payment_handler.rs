@@ -12,7 +12,7 @@ use tokio::sync::{Mutex as AsyncMutex, RwLock};
 use tokio::task::JoinHandle;
 use tokio::time::{timeout, timeout_at, Instant};
 
-use crate::changeset::traits::PlatformWalletPersistence;
+use crate::changeset::CommitQueue;
 use crate::events::PlatformEventHandler;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 
@@ -20,7 +20,7 @@ use crate::wallet::platform_wallet::PlatformWalletInfo;
 /// belong to the wallet-event adapter — see the module docs.
 pub(crate) struct DashPayPaymentHandler {
     wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
-    persister: Arc<dyn PlatformWalletPersistence>,
+    commits: Arc<CommitQueue>,
     tasks: PaymentTaskTracker,
 }
 
@@ -101,11 +101,11 @@ impl PaymentTaskTracker {
 impl DashPayPaymentHandler {
     pub(crate) fn new(
         wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
-        persister: Arc<dyn PlatformWalletPersistence>,
+        commits: Arc<CommitQueue>,
     ) -> Self {
         Self {
             wallet_manager,
-            persister,
+            commits,
             tasks: PaymentTaskTracker::new(),
         }
     }
@@ -124,12 +124,12 @@ impl EventHandler for DashPayPaymentHandler {
             return;
         }
         let wallet_manager = Arc::clone(&self.wallet_manager);
-        let persister = Arc::clone(&self.persister);
+        let commits = Arc::clone(&self.commits);
         let event = event.clone();
         self.tasks.spawn(async move {
             let wallet_id = event.wallet_id();
             let wallet_persister =
-                crate::wallet::persister::WalletPersister::new(wallet_id, persister);
+                crate::wallet::persister::WalletPersister::on_queue(wallet_id, commits);
             run_dashpay_payment_hooks(&wallet_manager, &wallet_id, &wallet_persister, &event).await;
         });
     }

@@ -167,7 +167,6 @@ struct ProbePersister {
     block_until: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     blocked: Arc<AtomicBool>,
     capabilities: PersistenceCapabilities,
-    buffered: AtomicBool,
 }
 
 impl ProbePersister {
@@ -179,7 +178,6 @@ impl ProbePersister {
             block_until: Mutex::new(None),
             blocked: Arc::new(AtomicBool::new(false)),
             capabilities: PersistenceCapabilities::NONE,
-            buffered: AtomicBool::new(false),
         }
     }
     fn with_capabilities(
@@ -205,10 +203,6 @@ impl ProbePersister {
 }
 
 impl PlatformWalletPersistence for ProbePersister {
-    fn store_commits_inline(&self) -> bool {
-        !self.buffered.load(Ordering::SeqCst)
-    }
-
     fn persistence_capabilities(&self) -> PersistenceCapabilities {
         self.capabilities
     }
@@ -260,7 +254,7 @@ impl PlatformWalletPersistence for ProbePersister {
         }
     }
 
-    noop_persistence!(flush, load);
+    noop_persistence!(load);
 }
 
 fn test_manager() -> Arc<RwLock<WalletManager<PlatformWalletInfo>>> {
@@ -616,43 +610,48 @@ fn a_panicking_commit_records_accepted_cursors_and_faults_before_the_lock_is_rel
     assert!(sync_fault.load(Ordering::Relaxed));
 }
 
+/// The host's height is what a restart scans from. A refused round is stored later, so its height
+/// must stay out: it could land after a rewind, and the rewound range would never be scanned.
 #[test]
-fn a_buffering_backends_accepted_advance_is_not_recorded_as_durable() {
-    let (obs_tx, _obs_rx) = tokio::sync::mpsc::unbounded_channel();
-    let persister = ProbePersister::new(obs_tx);
-    persister.buffered.store(true, Ordering::SeqCst);
-    let a: WalletId = [1u8; 32];
-    let mut batch = BTreeMap::new();
-    batch.insert(
-        a,
-        super::WalletBatch {
-            core: CoreChangeSet {
-                synced_height: Some(1_000),
-                ..CoreChangeSet::default()
-            },
-            advance_epoch: Some(3),
-            ..Default::default()
+fn should_store_a_refused_round_later_without_its_height() {
+    let backend = Arc::new(crate::test_support::RecordingPersister::new());
+    let queue = super::CommitQueue::new(Arc::clone(&backend) as Arc<dyn PlatformWalletPersistence>);
+    let wallet_id: WalletId = [1u8; 32];
+    let round = super::WalletBatch {
+        core: CoreChangeSet {
+            synced_height: Some(100),
+            last_processed_height: Some(100),
+            ..CoreChangeSet::default()
         },
-    );
+        ..Default::default()
+    };
     let mut fault = super::AdapterFaultState::default();
     let sync_fault = AtomicBool::new(false);
-    let freeze_logged = AtomicBool::new(false);
-    let mut settled = Vec::new();
-    let mut cursors: BTreeMap<WalletId, super::DurableCursor> =
-        BTreeMap::from([(a, super::DurableCursor::at(100))]);
-    let diag = super::commit_batch_under_writer_lock(
-        &persister,
-        batch,
+    let mut cursors = BTreeMap::from([(wallet_id, super::DurableCursor::at(40))]);
+    backend.fail_next_store(PersistenceErrorKind::Transient);
+    super::commit_batch_under_writer_lock(
+        &queue,
+        BTreeMap::from([(wallet_id, round)]),
         1,
-        &[a],
+        &[wallet_id],
         &mut fault,
         &sync_fault,
-        &freeze_logged,
-        &mut settled,
+        &AtomicBool::new(false),
+        &mut Vec::new(),
         &mut cursors,
     );
-    assert_eq!(diag.persisted_by_wallet.get(&a).copied(), Some(1_000));
-    assert_eq!(cursors.get(&a), Some(&super::DurableCursor::at(100)));
+    assert!(sync_fault.load(Ordering::Relaxed));
+    assert_eq!(cursors[&wallet_id], super::DurableCursor::at(40));
+
+    queue.settle(wallet_id).unwrap();
+
+    let stored: Vec<_> = backend
+        .committed(&wallet_id)
+        .into_iter()
+        .filter_map(|changeset| changeset.core)
+        .map(|core| (core.synced_height, core.last_processed_height))
+        .collect();
+    assert_eq!(stored, [(None, Some(100))]);
 }
 
 #[tokio::test]

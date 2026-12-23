@@ -151,7 +151,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .next_contact_payment_address(core.ledger(), from_identity_id, to_contact_id)
                 .await?;
             if let Some(changeset) = found_paid {
-                self.store_durably(changeset)?;
+                self.store_contact_pool(changeset)?;
             }
             payment_address
         };
@@ -232,7 +232,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             Err(refusal) => {
                 let stored = refusal
                     .found_paid
-                    .map_or(Ok(()), |found_paid| self.store_durably(*found_paid));
+                    .map_or(Ok(()), |found_paid| self.store_contact_pool(*found_paid));
                 core.abandon_transaction(&signed).await;
                 return Err(match stored {
                     Ok(()) => refusal.error,
@@ -247,7 +247,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 });
             }
         };
-        if let Err(e) = self.store_durably(reserved) {
+        if let Err(e) = self.store_contact_pool(reserved) {
             self.settle_payment_address_gated(
                 ledger,
                 &from_identity_id,
@@ -299,7 +299,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     .managed_identity_mut(&from_identity_id)
             }) {
                 Some(managed) => managed
-                    .record_dashpay_payment(txid.to_string(), entry.clone(), &self.persister)
+                    .record_sent_dashpay_payment(txid.to_string(), entry.clone(), &self.persister)
                     .map_err(|e| e.to_string()),
                 None => Err(
                     "sender identity not found, or the wallet was removed or re-created"
@@ -516,14 +516,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             }
             pool_changeset(from_identity_id, to_contact_id, external_account)
         };
-        let stored = match outcome {
-            AddressOutcome::NotSent => self.store_durably(settled),
-            AddressOutcome::Sent => self
-                .persister
-                .store(settled)
-                .map_err(|e| self.persister.classify_store_failure(e)),
-        };
-        if let Err(e) = stored {
+        if let Err(e) = self.persister.store_or_owe(settled) {
             tracing::warn!(
                 error = %e,
                 ?outcome,
@@ -532,10 +525,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
     }
 
-    pub(super) fn store_durably(&self, changeset: PlatformWalletChangeSet) -> WalletResult<()> {
+    pub(super) fn store_contact_pool(
+        &self,
+        changeset: PlatformWalletChangeSet,
+    ) -> WalletResult<()> {
         self.persister
-            .store_durably(changeset)
-            .map_err(|not_durable| self.persister.classify_not_durable(not_durable))
+            .store(changeset)
+            .map_err(PlatformWalletError::from_store_failure)
     }
 }
 
