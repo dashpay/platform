@@ -6,8 +6,14 @@
 //! [`OperationKind`], and each of its two functions is a `match` with no
 //! wildcard arm, so a new kind does not compile until it has both.
 
+use std::collections::BTreeMap;
+
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dpp::address_funds::PlatformAddress;
+use dpp::fee::Credits;
+use dpp::prelude::{AddressNonce, Identifier};
 use dpp::state_transition::proof_result::StateTransitionProofResult;
+use tokio::sync::RwLockReadGuard;
 
 use super::record::{OperationState, PendingOperation};
 use crate::changeset::PlatformWalletChangeSet;
@@ -17,11 +23,12 @@ use crate::wallet::PlatformWallet;
 
 /// The kind of a pending operation, with what its handler needs to recognise
 /// its outcome.
-///
-/// No operation sends through the engine yet, so the only kind is the one
-/// the tests of the engine and of its stores use.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OperationKind {
+    /// A top-up of an identity from Platform addresses.
+    IdentityTopUpFromAddresses(AddressTopUp),
+    /// A withdrawal of an identity's credits to a Core address.
+    IdentityCreditWithdrawal(IdentityWithdrawal),
     /// A scripted kind for the tests of the engine and of its stores.
     #[cfg(any(test, feature = "test-utils"))]
     Probe(Probe),
@@ -41,6 +48,94 @@ pub struct Probe {
 /// kinds start at 1.
 #[cfg(any(test, feature = "test-utils"))]
 const KIND_PROBE: u16 = 0;
+const KIND_IDENTITY_TOP_UP_FROM_ADDRESSES: u16 = 1;
+const KIND_IDENTITY_CREDIT_WITHDRAWAL: u16 = 2;
+
+/// What a top-up of an identity from Platform addresses was signed over:
+/// what tells its own outcome from another transition's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddressTopUp {
+    /// The identity topped up.
+    pub identity_id: Identifier,
+    /// Platform's balance of the identity, read before signing.
+    pub balance_before: Credits,
+    /// Each input address with the nonce it was signed with.
+    pub submitted: BTreeMap<PlatformAddress, AddressNonce>,
+}
+
+impl AddressTopUp {
+    /// The stored payload: version 1, the identity, the balance, then each
+    /// address (length-prefixed) with its nonce.
+    fn payload(&self) -> Vec<u8> {
+        let mut payload = vec![1];
+        payload.extend_from_slice(self.identity_id.as_slice());
+        payload.extend_from_slice(&self.balance_before.to_le_bytes());
+        for (address, nonce) in &self.submitted {
+            let address = address.to_bytes();
+            // A Platform address is a type byte and a hash: far under 255.
+            payload.push(address.len() as u8);
+            payload.extend_from_slice(&address);
+            payload.extend_from_slice(&nonce.to_le_bytes());
+        }
+        payload
+    }
+
+    fn decode(payload: &[u8]) -> Option<Self> {
+        let (&1, rest) = payload.split_first()? else {
+            return None;
+        };
+        let (identity_id, rest) = rest.split_first_chunk::<32>()?;
+        let (balance_before, mut rest) = rest.split_first_chunk::<8>()?;
+        let mut submitted = BTreeMap::new();
+        while let Some((&length, entry)) = rest.split_first() {
+            let (address, entry) = entry.split_at_checked(usize::from(length))?;
+            let (nonce, entry) = entry.split_first_chunk::<4>()?;
+            let address = PlatformAddress::from_bytes_exact(address).ok()?;
+            if submitted
+                .insert(address, AddressNonce::from_le_bytes(*nonce))
+                .is_some()
+            {
+                return None;
+            }
+            rest = entry;
+        }
+        Some(Self {
+            identity_id: Identifier::from(*identity_id),
+            balance_before: Credits::from_le_bytes(*balance_before),
+            submitted,
+        })
+    }
+}
+
+/// A withdrawal of an identity's credits to a Core address.
+///
+/// Only the identity is kept here. What tells the withdrawal's own outcome
+/// from another transition's (the nonce, the output script, the amount and
+/// the Core fee rate) is read from the signed bytes the record stores, so the
+/// record cannot disagree with what was signed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IdentityWithdrawal {
+    /// The identity the credits are withdrawn from.
+    pub identity_id: Identifier,
+}
+
+impl IdentityWithdrawal {
+    /// The stored payload: version 1, then the identity.
+    fn payload(&self) -> Vec<u8> {
+        let mut payload = vec![1];
+        payload.extend_from_slice(self.identity_id.as_slice());
+        payload
+    }
+
+    fn decode(payload: &[u8]) -> Option<Self> {
+        let (&1, identity_id) = payload.split_first()? else {
+            return None;
+        };
+        Some(Self {
+            identity_id: Identifier::from(<[u8; 32]>::try_from(identity_id).ok()?),
+        })
+    }
+}
 
 /// What the engine found, which a kind is asked to read.
 #[derive(Debug, Clone, Copy)]
@@ -91,6 +186,13 @@ pub(crate) struct DurablyApplied(());
 
 impl DurablyApplied {
     /// Store `changeset` durably through `persister`.
+    #[cfg_attr(
+        not(any(test, feature = "test-utils")),
+        expect(
+            dead_code,
+            reason = "the one kind writes through seams that store durably"
+        )
+    )]
     pub(crate) fn from_store(
         persister: &WalletPersister,
         changeset: PlatformWalletChangeSet,
@@ -113,11 +215,19 @@ impl DurablyApplied {
 pub(crate) enum ApplyError {
     /// The outcome is not known to be on disk.
     #[error("the outcome is not durably stored: {0}")]
+    #[cfg_attr(
+        not(any(test, feature = "test-utils")),
+        expect(dead_code, reason = "made by `DurablyApplied::from_store`")
+    )]
     NotDurable(NotDurable),
     /// The wallet was removed, or re-created under its id, since the handle
     /// was taken.
     #[error("the wallet was removed before the outcome was applied")]
     WalletRemoved,
+    /// A write of the outcome was refused or failed, and left its own
+    /// obligation to be written later.
+    #[error("the outcome was not stored")]
+    NotStored,
     /// The kind could not build what it writes.
     #[error(transparent)]
     Handler(Box<PlatformWalletError>),
@@ -134,7 +244,9 @@ pub(crate) struct HandlerContext<'a> {
 impl OperationKind {
     /// The stored tag of the kind.
     pub fn tag(&self) -> u16 {
-        match *self {
+        match self {
+            OperationKind::IdentityTopUpFromAddresses(_) => KIND_IDENTITY_TOP_UP_FROM_ADDRESSES,
+            OperationKind::IdentityCreditWithdrawal(_) => KIND_IDENTITY_CREDIT_WITHDRAWAL,
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(_) => KIND_PROBE,
         }
@@ -142,7 +254,9 @@ impl OperationKind {
 
     /// The stored payload of the kind: one version byte, then its fields.
     pub fn payload(&self) -> Vec<u8> {
-        match *self {
+        match self {
+            OperationKind::IdentityTopUpFromAddresses(top_up) => top_up.payload(),
+            OperationKind::IdentityCreditWithdrawal(withdrawal) => withdrawal.payload(),
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(probe) => {
                 let (attribution, height) = match probe.attribution {
@@ -161,6 +275,12 @@ impl OperationKind {
     /// does not know the tag or cannot read the payload.
     pub fn decode(tag: u16, payload: &[u8]) -> Option<Self> {
         match tag {
+            KIND_IDENTITY_TOP_UP_FROM_ADDRESSES => {
+                AddressTopUp::decode(payload).map(OperationKind::IdentityTopUpFromAddresses)
+            }
+            KIND_IDENTITY_CREDIT_WITHDRAWAL => {
+                IdentityWithdrawal::decode(payload).map(OperationKind::IdentityCreditWithdrawal)
+            }
             #[cfg(any(test, feature = "test-utils"))]
             KIND_PROBE => {
                 let &[1, attribution, stores, ref height @ ..] = payload else {
@@ -184,11 +304,23 @@ impl OperationKind {
     /// Whether `evidence` shows the operation's own outcome.
     pub(crate) async fn attribute(
         &self,
-        _context: HandlerContext<'_>,
-        _record: &PendingOperation,
-        _evidence: Evidence<'_>,
+        context: HandlerContext<'_>,
+        record: &PendingOperation,
+        evidence: Evidence<'_>,
     ) -> Result<Attribution, PlatformWalletError> {
-        match *self {
+        match self {
+            OperationKind::IdentityTopUpFromAddresses(top_up) => {
+                context
+                    .wallet
+                    .attribute_address_top_up(top_up, evidence)
+                    .await
+            }
+            OperationKind::IdentityCreditWithdrawal(withdrawal) => {
+                context
+                    .wallet
+                    .attribute_identity_withdrawal(withdrawal, record, evidence)
+                    .await
+            }
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(probe) => Ok(probe.attribution),
         }
@@ -197,22 +329,38 @@ impl OperationKind {
     /// Write `outcome` to the wallet's state. It may run more than once for
     /// one record: after a store that did not answer durable, and after a
     /// crash between the store and the record's close.
+    ///
+    /// `lifecycle` is the held lifecycle gate of the wallet's generation,
+    /// which the caller found current under it.
     pub(crate) async fn apply(
         &self,
-        _context: HandlerContext<'_>,
+        context: HandlerContext<'_>,
         _record: &PendingOperation,
-        _outcome: &OperationState,
+        outcome: &OperationState,
+        lifecycle: &RwLockReadGuard<'_, ()>,
     ) -> Result<DurablyApplied, ApplyError> {
-        match *self {
+        match self {
+            OperationKind::IdentityTopUpFromAddresses(top_up) => {
+                context
+                    .wallet
+                    .apply_address_top_up_outcome(top_up, outcome, lifecycle)
+                    .await
+            }
+            OperationKind::IdentityCreditWithdrawal(withdrawal) => {
+                context
+                    .wallet
+                    .apply_identity_withdrawal_outcome(withdrawal, outcome, lifecycle)
+                    .await
+            }
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(probe) => {
                 assert_eq!(
-                    &_record.state, _outcome,
+                    &_record.state, outcome,
                     "the record a handler applies shows the outcome"
                 );
                 if probe.stores {
                     DurablyApplied::from_store(
-                        _context.wallet.persister(),
+                        context.wallet.persister(),
                         PlatformWalletChangeSet::default(),
                     )
                 } else {

@@ -18,6 +18,7 @@ use super::{
         prove, register, seed_of, stored_state, ACCOUNT, MNEMONIC,
     },
     provider::PlatformPaymentAddressProvider,
+    wallet::NotRegistered,
     PlatformAddressTag,
 };
 
@@ -305,6 +306,23 @@ async fn should_hold_a_removal_and_later_readers_only_while_a_store_runs_and_not
 }
 
 #[tokio::test]
+async fn should_store_only_under_a_guard_of_its_own_registration() {
+    let (manager, _store) = manager();
+    let old = register(&manager).await;
+    manager.remove_wallet(&old.wallet_id()).await.unwrap();
+    let current = register(&manager).await;
+    let guard = current.platform().ledger.read().await.unwrap();
+
+    let mut wrote = false;
+    assert_eq!(
+        old.platform().store_registered(&guard, |_| wrote = true),
+        Err(NotRegistered)
+    );
+    assert!(!wrote);
+    assert_eq!(current.platform().store_registered(&guard, |_| ()), Ok(()));
+}
+
+#[tokio::test]
 async fn should_reset_nothing_for_a_wallet_registered_again() {
     let (manager, _store) = manager();
     let old = register(&manager).await;
@@ -452,7 +470,7 @@ fn should_reach_the_store_only_through_the_registration_check() {
         BTreeMap::from([
             ("p2pqkh/wallet.rs".to_string(), 1),
             ("sync.rs".to_string(), 1),
-            ("wallet.rs".to_string(), 2),
+            ("wallet.rs".to_string(), 3),
         ])
     );
 }

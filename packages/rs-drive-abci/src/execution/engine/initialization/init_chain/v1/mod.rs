@@ -33,13 +33,13 @@ where
         let genesis = request.consensus_params.as_ref().ok_or_else(|| {
             AbciError::BadRequest("consensus params are required in init chain".into())
         })?;
-        // A version-three genesis defines its own complete parameters. Only a
-        // legacy genesis needs the compiled activation set for this network.
-        let starts_at_three = genesis
+        // Only a legacy genesis needs the compiled activation set for this network.
+        // A full genesis must supply the exact version required by the platform.
+        let has_full_genesis = genesis
             .version
-            .is_some_and(|v| v.consensus_version == ConsensusVersion::ConsensusVersion3 as i32);
-        let params = if starts_at_three {
-            validate_activation_params(genesis).map_err(AbciError::BadRequest)?;
+            .is_some_and(|v| v.consensus_version >= ConsensusVersion::ConsensusVersion3 as i32);
+        let params = if has_full_genesis {
+            validate_activation_params(genesis, platform_version).map_err(AbciError::BadRequest)?;
             genesis.clone()
         } else {
             activation_consensus_params(self.config.network, platform_version)?
@@ -132,7 +132,7 @@ where
             .map_err(error::Error::from)?;
 
         let response = ResponseInitChain {
-            consensus_params: (!starts_at_three).then_some(params),
+            consensus_params: (!has_full_genesis).then_some(params),
             app_hash: app_hash.to_vec(),
             validator_set_update: Some(validator_set),
             next_core_chain_lock_update: None,

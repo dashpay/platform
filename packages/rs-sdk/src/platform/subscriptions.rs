@@ -247,6 +247,11 @@ pub struct StateTransitionEvent {
     pub state_transition_hash: [u8; 32],
     /// The transition.
     pub state_transition: StateTransition,
+    /// The serialized transition as the block holds it: the bytes `state_transition_hash` is
+    /// the hash of, which `state_transition` was decoded from. Encoding the decoded transition
+    /// again need not give them back, as the decoding of some protocol versions ignores bytes
+    /// left over after a transition.
+    pub state_transition_bytes: Vec<u8>,
     /// Indexes, in the subscription's filters, of the filters the node matched: its word,
     /// which no proof covers.
     pub matched_filters: Vec<u32>,
@@ -1401,6 +1406,7 @@ fn take_transition(
             protocol_version: matched.protocol_version,
             state_transition_hash,
             state_transition,
+            state_transition_bytes: matched.state_transition.into(),
             matched_filters: matched.matched_filters,
             matched_batch_positions: matched.matched_batch_positions,
         },

@@ -5,19 +5,12 @@ package org.dashfoundation.dashsdk.ffi
  * `rs-unified-sdk-jni/src/keywallet.rs`, one export per `platform-wallet-ffi`
  * function.
  *
- * Internal: the public API is [org.dashfoundation.dashsdk.keywallet.Mnemonic],
- * [org.dashfoundation.dashsdk.keywallet.Address] and
- * [org.dashfoundation.dashsdk.keywallet.KeyDerivation]. Networks are
+ * Internal: the public API is [org.dashfoundation.dashsdk.keywallet.Mnemonic]
+ * and [org.dashfoundation.dashsdk.keywallet.KeyDerivation]. Phrase and address
+ * validation go through [WalletUtilitiesNative]. Networks are
  * `Network.ffiValue`; a string holding U+0000 is refused rather than cut short.
  */
 internal object KeyWalletNative {
-
-    /**
-     * Whether [phrase] is a BIP-39 mnemonic in any supported language
-     * (`platform_wallet_mnemonic_validate`). False for a string holding
-     * U+0000 or an unpaired surrogate. Never throws.
-     */
-    external fun mnemonicValidate(phrase: String): Boolean
 
     /**
      * The 32-byte wallet id of [mnemonic] and [passphrase] on [network]
@@ -33,12 +26,6 @@ internal object KeyWalletNative {
      * @throws DashSDKException with the platform-wallet error.
      */
     external fun firstReceiveAddressFromMnemonic(mnemonic: String, network: Int): String
-
-    /**
-     * Whether [address] is a valid Core address on [network]
-     * (`platform_wallet_address_validate`). Never throws.
-     */
-    external fun addressValidate(address: String, network: Int): Boolean
 
     /**
      * The DIP-13 ECDSA identity authentication path

@@ -135,6 +135,7 @@ wasm-sdk = { path = ".", features = ["mocks"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 # The verified context's tests verify fixture proofs and build checkpoints.
 dash-core-proof = { path = "../rs-core-proof" }
+platform-version = { path = "../rs-platform-version", features = ["mock-versions"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tempfile = "3.3.0"

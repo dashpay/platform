@@ -1,5 +1,6 @@
 //! Identity creation from addresses operations
 
+use crate::wait_result::{with_wait_result, WaitEvidence};
 use dash_sdk::dpp::address_funds::PlatformAddress;
 use dash_sdk::dpp::dashcore::{Network, PrivateKey};
 use dash_sdk::dpp::fee::Credits;
@@ -7,6 +8,7 @@ use dash_sdk::dpp::identity::Identity;
 use dash_sdk::dpp::prelude::AddressNonce;
 use dash_sdk::platform::transition::checked_identity_create::CheckedIdentityCreate;
 use std::collections::BTreeMap;
+use std::os::raw::c_char;
 use std::panic::{self, AssertUnwindSafe};
 
 use crate::address::transitions::AddressSigner;
@@ -61,6 +63,64 @@ pub unsafe extern "C" fn dash_sdk_identity_create_from_addresses(
     identity_signer_handle: *const crate::types::SignerHandle,
     put_settings: *const DashSDKPutSettings,
 ) -> DashSDKResult {
+    identity_create_from_addresses(
+        sdk_handle,
+        identity_handle,
+        inputs,
+        inputs_count,
+        output,
+        identity_signer_handle,
+        put_settings,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// The same as [`dash_sdk_identity_create_from_addresses`], and on success it also writes the evidence of the wait
+/// (`crate::wait_result`) to `wait_result_json_out`, to be freed with
+/// `dash_sdk_string_free`. On failure `wait_result_json_out` is left null.
+///
+/// For a create, the evidence's `state_before_block` shows the keys the create names as
+/// absent before its block (`verified_entries`), not a whole identity.
+///
+/// # Safety
+/// - As for [`dash_sdk_identity_create_from_addresses`].
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_identity_create_from_addresses_with_wait_result(
+    sdk_handle: *const SDKHandle,
+    identity_handle: *const IdentityHandle,
+    inputs: *const DashSDKAddressTransferInput,
+    inputs_count: usize,
+    output: *const DashSDKAddressTransferOutput,
+    identity_signer_handle: *const crate::types::SignerHandle,
+    put_settings: *const DashSDKPutSettings,
+    wait_result_json_out: *mut *mut c_char,
+) -> DashSDKResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        identity_create_from_addresses(
+            sdk_handle,
+            identity_handle,
+            inputs,
+            inputs_count,
+            output,
+            identity_signer_handle,
+            put_settings,
+            evidence,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn identity_create_from_addresses(
+    sdk_handle: *const SDKHandle,
+    identity_handle: *const IdentityHandle,
+    inputs: *const DashSDKAddressTransferInput,
+    inputs_count: usize,
+    output: *const DashSDKAddressTransferOutput,
+    identity_signer_handle: *const crate::types::SignerHandle,
+    put_settings: *const DashSDKPutSettings,
+    evidence: &mut WaitEvidence,
+) -> DashSDKResult {
     // SAFETY: catch_unwind is kept intentionally despite `panic = "abort"` in the release profile.
     // With panic=abort, catch_unwind is optimized away (zero cost). But keeping it:
     // 1. Acts as a safety net if the panic strategy is ever changed (e.g., for debugging)
@@ -75,6 +135,7 @@ pub unsafe extern "C" fn dash_sdk_identity_create_from_addresses(
             output,
             identity_signer_handle,
             put_settings,
+            evidence,
         )
     }));
 
@@ -99,6 +160,7 @@ pub unsafe extern "C" fn dash_sdk_identity_create_from_addresses(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn dash_sdk_identity_create_from_addresses_inner(
     sdk_handle: *const SDKHandle,
     identity_handle: *const IdentityHandle,
@@ -107,6 +169,7 @@ unsafe fn dash_sdk_identity_create_from_addresses_inner(
     output: *const DashSDKAddressTransferOutput,
     identity_signer_handle: *const crate::types::SignerHandle,
     put_settings: *const DashSDKPutSettings,
+    evidence: &mut WaitEvidence,
 ) -> DashSDKResult {
     // Validate parameters
     if sdk_handle.is_null() {
@@ -244,8 +307,8 @@ unsafe fn dash_sdk_identity_create_from_addresses_inner(
             let checked = CheckedIdentityCreate::check_now(&wrapper.sdk, identity)
                 .await
                 .map_err(FFIError::IdentityCreateKeysRefused)?;
-            let (created_identity, address_infos, _proof_height) = checked
-                .put_with_address_funding(
+            let waited = checked
+                .put_with_address_funding_with_wait_result(
                     input_map,
                     output_option,
                     identity_signer,
@@ -254,6 +317,9 @@ unsafe fn dash_sdk_identity_create_from_addresses_inner(
                 )
                 .await
                 .map_err(FFIError::from)?;
+
+            // The proof height is the evidence's `metadata.height`.
+            let (created_identity, address_infos) = evidence.keep(waited);
 
             // Convert address infos to FFI type
             let entries: Vec<DashSDKAddressInfoEntry> = address_infos

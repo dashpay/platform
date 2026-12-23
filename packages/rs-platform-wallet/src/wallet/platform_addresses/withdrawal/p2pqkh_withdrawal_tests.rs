@@ -416,6 +416,70 @@ async fn should_refuse_an_automatic_withdrawal_whose_signer_stores_a_public_key(
     );
 }
 
+/// A withdrawal whose plan would keep more for the fee than the limit is refused before
+/// anything is signed, with the fee it would keep. At the limit it goes on to its signer.
+#[tokio::test]
+async fn should_refuse_a_withdrawal_above_its_fee_limit_before_signing() {
+    let (platform, addresses) = wallet_on(|addresses| {
+        let mut sdk = cold_mock_sdk_on_network_at(16);
+        answer_funding_the_first(&mut sdk, addresses);
+        answer_funding_the_first(&mut sdk, &addresses[..1]);
+        sdk
+    })
+    .await;
+    let fee = platform
+        .plan_withdrawal(0, Some(DASH), CORE_FEE_PER_BYTE, &SignsP2pqkhOnly, None)
+        .await
+        .unwrap()
+        .estimated_fee;
+    let withdraw = |inputs: InputSelection, limit: Option<Credits>| {
+        platform.withdraw_within_fee_limit(
+            0,
+            inputs,
+            CoreScript::new_p2pkh([7; 20]),
+            CORE_FEE_PER_BYTE,
+            vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+            limit,
+            None,
+            &SignsP2pqkhOnly,
+        )
+    };
+
+    let refusal = withdraw(InputSelection::AutoForAmount(DASH), Some(fee - 1))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            refusal,
+            PlatformWalletError::AddressFeeAboveLimit { fee_credits, max_fee_credits }
+                if fee_credits == fee && max_fee_credits == fee - 1
+        ),
+        "{refusal}"
+    );
+    assert_eq!(refusal.payment_delivery(), crate::PaymentDelivery::NotSent);
+
+    // At the limit the withdrawal is built, and fails where this signer signs nothing.
+    let passed = withdraw(InputSelection::AutoForAmount(DASH), Some(fee))
+        .await
+        .unwrap_err();
+    assert!(
+        passed.to_string().contains("selection signs nothing"),
+        "{passed}"
+    );
+
+    // The wallet plans no fee for inputs the caller named, so it holds no limit for them.
+    let named = withdraw(
+        InputSelection::Explicit(BTreeMap::from([(addresses[0], DASH)])),
+        Some(fee),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(named, PlatformWalletError::InvalidParameter(_)),
+        "{named}"
+    );
+}
+
 #[tokio::test]
 async fn should_plan_no_p2pqkh_input_where_the_type_does_not_exist() {
     let older =

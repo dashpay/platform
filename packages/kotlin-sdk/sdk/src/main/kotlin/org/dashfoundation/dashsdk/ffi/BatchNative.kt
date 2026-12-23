@@ -9,6 +9,7 @@ internal object BatchNative {
         keyHandle: Long,
         signerHandle: Long,
         userFeeIncrease: Int,
+        proveStateBeforeBlock: Boolean,
         errorJson: Array<String?>,
     ): String
 
@@ -18,6 +19,22 @@ internal object BatchNative {
         itemsJson: String,
         userFeeIncrease: Int,
         signerHandle: Long,
+        errorJson: Array<String?>,
+    ): String
+
+    external fun listPendingBatches(walletHandle: Long, identityId: ByteArray): String
+
+    external fun retryPendingBatch(
+        walletHandle: Long,
+        identityId: ByteArray,
+        intentId: ByteArray,
+        errorJson: Array<String?>,
+    ): String
+
+    external fun resolvePendingBatch(
+        walletHandle: Long,
+        identityId: ByteArray,
+        intentId: ByteArray,
         errorJson: Array<String?>,
     ): String
 }

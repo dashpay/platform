@@ -38,7 +38,7 @@ class ManagedPlatformWallet internal constructor(
     // signer/resolver handles run on the CALLER's scope, so manager
     // teardown must await them through this gate before freeing the boxes.
     // Null only for bare test construction (no fence, old behavior).
-    private val gate: TeardownGate? = null,
+    internal val gate: TeardownGate? = null,
 ) : AutoCloseable {
 
     private val handleRef = AtomicLong(handle)
@@ -122,6 +122,9 @@ class ManagedPlatformWallet internal constructor(
         BIP44(0),
         BIP32(1),
 
+        /** The CoinJoin account (Swift `CoreTransactionBuilder.AccountType.coinJoin`). */
+        COIN_JOIN(2),
+
         /**
          * Pool every spendable transparent source — BIP44 + BIP32 + all
          * DashPay contact-receiving accounts — with change returning to
@@ -174,6 +177,7 @@ class ManagedPlatformWallet internal constructor(
         val builderAccountType = when (accountType) {
             AccountType.BIP44 -> CoreTransactionBuilder.AccountType.BIP44
             AccountType.BIP32 -> CoreTransactionBuilder.AccountType.BIP32
+            AccountType.COIN_JOIN -> CoreTransactionBuilder.AccountType.COIN_JOIN
             AccountType.ALL_SPENDABLE -> CoreTransactionBuilder.AccountType.ALL_SPENDABLE
         }
         mapNativeErrors {
@@ -405,10 +409,8 @@ class ManagedPlatformWallet internal constructor(
      *   everything the wallet can sign for, which before the pooled selector
      *   required sweeping accounts together on-chain first.
      *
-     *   Name [AccountType.BIP44] or [AccountType.BIP32] to confine the drain
-     *   to one family. Those are the only single-family scopes this method
-     *   can express: its [AccountType] has no CoinJoin variant, so a CoinJoin
-     *   account cannot be drained through this API.
+     *   Name [AccountType.BIP44], [AccountType.BIP32] or
+     *   [AccountType.COIN_JOIN] to confine the drain to one family.
      */
     suspend fun buildSignedPayment(
         recipients: List<Pair<String, Long>>,
@@ -446,6 +448,7 @@ class ManagedPlatformWallet internal constructor(
         val builderAccountType = when (accountType) {
             AccountType.BIP44 -> CoreTransactionBuilder.AccountType.BIP44
             AccountType.BIP32 -> CoreTransactionBuilder.AccountType.BIP32
+            AccountType.COIN_JOIN -> CoreTransactionBuilder.AccountType.COIN_JOIN
             AccountType.ALL_SPENDABLE -> CoreTransactionBuilder.AccountType.ALL_SPENDABLE
         }
         mapNativeErrors {
@@ -798,6 +801,12 @@ class ManagedPlatformWallet internal constructor(
      * @param coreSignerHandle the manager's `MnemonicResolverHandle`
      *   (`PlatformWalletManager.mnemonicResolverHandle`) for the asset-lock's
      *   outer state-transition signature.
+     * @param maxFeeDuffs the highest Core miner fee the asset lock may pay
+     *   (the fee the user approved), or null for no ceiling. A selection that
+     *   would pay more is refused before anything is tracked or broadcast,
+     *   with [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockFeeAboveCeiling]
+     *   carrying the fee it would pay. Port of Swift's `maxFeeDuffs:`; a
+     *   negative value is refused.
      */
     suspend fun fundFromAssetLock(
         amountDuffs: Long,
@@ -806,6 +815,7 @@ class ManagedPlatformWallet internal constructor(
         recipients: List<FundRecipient>,
         signerHandle: Long,
         coreSignerHandle: Long,
+        maxFeeDuffs: Long? = null,
     ): List<UpdatedBalance> = gate.op {
         require(amountDuffs > 0) { "amountDuffs must be positive, got $amountDuffs" }
         require(fundingAccountIndex >= 0) {
@@ -818,6 +828,8 @@ class ManagedPlatformWallet internal constructor(
             WalletManagerNative.walletFundFromAssetLock(
                 walletHandle = handle,
                 amountDuffs = amountDuffs,
+                hasMaxFeeDuffs = maxFeeDuffs != null,
+                maxFeeDuffs = maxFeeDuffs ?: 0L,
                 accountIndex = fundingAccountIndex,
                 platformAccountIndex = platformAccountIndex,
                 recipientsBlob = encodeRecipients(recipients),
@@ -938,6 +950,7 @@ class ManagedPlatformWallet internal constructor(
         recipients: List<FundRecipient>,
         signerHandle: Long,
         coreSignerHandle: Long,
+        maxFeeDuffs: Long? = null,
         onAssetLockBuilt: (AssetLockBuiltOutPoint) -> Unit,
     ): List<UpdatedBalance> = gate.op {
         require(amountDuffs > 0) { "amountDuffs must be positive, got $amountDuffs" }
@@ -952,6 +965,8 @@ class ManagedPlatformWallet internal constructor(
             WalletManagerNative.walletFundFromAssetLockExternal(
                 walletHandle = handle,
                 amountDuffs = amountDuffs,
+                hasMaxFeeDuffs = maxFeeDuffs != null,
+                maxFeeDuffs = maxFeeDuffs ?: 0L,
                 accountIndex = fundingAccountIndex,
                 platformAccountIndex = platformAccountIndex,
                 recipientsBlob = encodeRecipients(recipients),
@@ -1054,6 +1069,7 @@ class ManagedPlatformWallet internal constructor(
         destinations: List<PlatformAddressDestinationFunding>,
         signerHandle: Long,
         coreSignerHandle: Long,
+        maxFeeDuffs: Long? = null,
     ): List<UpdatedBalance> = gate.opReturningCompletedResult {
         require(amountDuffs > 0) { "amountDuffs must be positive, got $amountDuffs" }
         require(fundingAccountIndex >= 0) {
@@ -1066,6 +1082,8 @@ class ManagedPlatformWallet internal constructor(
             WalletManagerNative.walletFundFromAssetLockTyped(
                 walletHandle = handle,
                 amountDuffs = amountDuffs,
+                hasMaxFeeDuffs = maxFeeDuffs != null,
+                maxFeeDuffs = maxFeeDuffs ?: 0L,
                 accountIndex = fundingAccountIndex,
                 platformAccountIndex = platformAccountIndex,
                 recipientsBlob = encodeDestinationFundings(destinations),
@@ -1132,6 +1150,7 @@ class ManagedPlatformWallet internal constructor(
         destinations: List<PlatformAddressDestinationFunding>,
         signerHandle: Long,
         coreSignerHandle: Long,
+        maxFeeDuffs: Long? = null,
         onAssetLockBuilt: (AssetLockBuiltOutPoint) -> Unit,
     ): List<UpdatedBalance> = gate.opReturningCompletedResult {
         require(amountDuffs > 0) { "amountDuffs must be positive, got $amountDuffs" }
@@ -1146,6 +1165,8 @@ class ManagedPlatformWallet internal constructor(
             WalletManagerNative.walletFundFromAssetLockExternalTyped(
                 walletHandle = handle,
                 amountDuffs = amountDuffs,
+                hasMaxFeeDuffs = maxFeeDuffs != null,
+                maxFeeDuffs = maxFeeDuffs ?: 0L,
                 accountIndex = fundingAccountIndex,
                 platformAccountIndex = platformAccountIndex,
                 recipientsBlob = encodeDestinationFundings(destinations),

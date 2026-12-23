@@ -41,7 +41,6 @@ use dpp::state_transition::identity_topup_from_addresses_transition::{
 };
 use dpp::state_transition::split_form::{sign::AddressInput, AddressSlot};
 use dpp::tests::utils::{high_s_twin, uncompressed_header_twin};
-use dpp::util::witness_signature::{verify_secp256k1, Secp256k1Signer};
 use dpp::version::DefaultForPlatformVersion;
 use dpp::withdrawal::Pooling;
 use dpp::ProtocolError;
@@ -205,11 +204,15 @@ async fn should_charge_the_transaction_length_for_split_address_hashing_even_aft
 pub(super) async fn sign_inputs(st: StateTransition, addresses: &Addresses) -> StateTransition {
     let bytes = split_signed_part(&st, VERSION).unwrap();
     let mut witnesses = vec![];
-    for address in st.inputs().unwrap().keys() {
+    let offset = usize::from(matches!(
+        st,
+        StateTransition::AddressFundingFromAssetLock(_)
+    ));
+    for (index, address) in st.inputs().unwrap().keys().enumerate() {
         witnesses.push(
             addresses
                 .signer
-                .sign_create_witness(address, &bytes)
+                .sign_create_witness(address, &slot_message(&bytes, offset + index).unwrap())
                 .await
                 .unwrap(),
         );
@@ -664,50 +667,23 @@ async fn should_refuse_noncanonical_split_compact_signatures_unpaid() {
 }
 
 #[tokio::test]
-async fn should_refuse_distinct_valid_signatures_for_a_repeated_script_key() {
+async fn should_refuse_even_identical_signatures_for_a_repeated_script_key() {
     let mut platforms = [platform(), platform()];
     let [mut addresses, _] = platforms.each_mut().map(Addresses::funded);
     let address = addresses.signer.add_p2sh_multisig(2, &[[92; 32]; 2]);
     for p in &mut platforms {
         setup_address_with_balance_and_system_credits(p, address, 0, dash_to_credits!(1.0));
     }
-    let PlatformAddress::P2sh(hash) = address else {
-        panic!()
-    };
-    let key = &addresses.signer.get_p2sh_entry(&hash).unwrap().secret_keys[0];
     let st = sign_inputs(
         address_transfer(&addresses.signer, address, 1).await,
         &addresses,
     )
     .await;
-    let digest = hash_double(split_signed_part(&st, VERSION).unwrap());
-    let mut witnesses = st.address_witnesses().to_vec();
-    let AddressWitness::P2sh { signatures, .. } = &mut witnesses[0] else {
-        panic!()
-    };
-    assert_eq!(signatures[0], signatures[1]);
-    // Low-R grinding produces a second low-S signature on this fixture.
-    let compact = key.sign(&digest).to_bytes();
-    let alternate = (31..=34)
-        .map(|header| [&[header][..], &compact].concat())
-        .find(|sig| {
-            verify_secp256k1(
-                &digest,
-                sig,
-                Secp256k1Signer::PublicKey(&key.public_key().to_compressed()),
-            )
-            .is_ok()
-        })
-        .unwrap();
-    assert_ne!(signatures[0].as_slice(), alternate);
-    signatures[1] = alternate.into();
-    let bad = with_witnesses(st.clone(), witnesses);
-    let split = decode(&RawStateTransition::split(&bad, None, VERSION).unwrap());
+    let split = decode(&RawStateTransition::split(&st, None, VERSION).unwrap());
     assert_matches!(
         assert_unpaid(&platforms[0], &split),
         ConsensusError::SignatureError(_)
     );
-    commit_address(&platforms, &st);
 }
 
 #[tokio::test]

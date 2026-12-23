@@ -6,15 +6,36 @@ import DashSDKFFI
 /// Obtained via `ManagedPlatformWallet.platformAddressWallet()`.
 /// Background BLAST syncing is owned by `PlatformWalletManager`.
 ///
+/// Shutdown: the async calls (the transfers, the withdrawals and their
+/// preflights, the balance history and every P2PQKH call) hold the
+/// native-operation admission of the manager the wallet came from, from
+/// before their native call until their result is converted, as the
+/// manager's own async calls do. That manager's `shutdown()` waits for
+/// them, its synchronous native entry points (`deleteWallet`, ...) refuse
+/// meanwhile, and once its shutdown has begun they throw
+/// `PlatformWalletError.invalidHandle` without reaching native code.
+/// Cancelling the calling task does not end the admission early. The
+/// asset-lock fundings, fresh or resumed, are not admitted (see
+/// `fundFromAssetLock`), nor are the synchronous reads, which read memory
+/// and write nothing. A wallet whose manager was released, or that no
+/// manager made, runs every call unadmitted.
+///
 /// `@unchecked Sendable`: the underlying Rust handle is guarded by
 /// `platform-wallet-ffi`'s internal `HandleStorage` (parking_lot RwLock),
 /// so dispatching method calls across threads is safe. The Swift side
-/// only borrows the opaque pointer.
+/// only borrows the opaque pointer. `manager` is written once at `init`
+/// (weak loads are atomic).
 public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     let handle: Handle
 
-    init(handle: Handle) {
+    /// The manager whose native-operation admission the async calls hold;
+    /// `nil` for a wallet no manager made. Weak, so an address wallet does
+    /// not keep its manager alive.
+    weak var manager: PlatformWalletManager?
+
+    init(handle: Handle, manager: PlatformWalletManager? = nil) {
         self.handle = handle
+        self.manager = manager
     }
 
     deinit {
@@ -206,18 +227,21 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// (`PlatformAddressWallet::p2pkh_balance_history`). Each page is
     /// proof-verified, so the call goes through the network.
     public func balanceHistory(includeCompacted: Bool, minProvedHeight: UInt64) async throws -> BalanceHistory {
-        try await withCheckedThrowingContinuation { continuation in
-            Self.historyQueue.async { [self] in
-                do {
-                    // `self` is captured strongly: `deinit` destroys the
-                    // handle, so the wallet must outlive the FFI call.
-                    let history = try withExtendedLifetime(self) {
-                        try Self.readBalanceHistory(
-                            handle: handle, includeCompacted: includeCompacted, minProvedHeight: minProvedHeight)
+        try await withManagerAdmission("platformAddressBalanceHistory") {
+            try await withCheckedThrowingContinuation { continuation in
+                Self.historyQueue.async { [self] in
+                    do {
+                        // `self` is captured strongly: `deinit` destroys the
+                        // handle, so the wallet must outlive the FFI call.
+                        let history = try withExtendedLifetime(self) {
+                            try Self.readBalanceHistory(
+                                handle: handle, includeCompacted: includeCompacted,
+                                minProvedHeight: minProvedHeight)
+                        }
+                        continuation.resume(returning: history)
+                    } catch {
+                        continuation.resume(throwing: error)
                     }
-                    continuation.resume(returning: history)
-                } catch {
-                    continuation.resume(throwing: error)
                 }
             }
         }
@@ -452,7 +476,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         let signerHandle = signer.handle
         let outRows = ffiOutputs
 
-        return try await Task.detached(priority: .userInitiated) { () -> [UpdatedBalance] in
+        return try await runAdmittedDetached("platformAddressTransfer") { () -> [UpdatedBalance] in
             var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
             // `withExtendedLifetime(signer)` pins the resolver-backed signer for
             // the entire FFI call. `KeychainSigner` registers its vtable ctx via
@@ -488,7 +512,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
 
             defer { platform_address_wallet_free_changeset(&changeset) }
             return Self.decodeChangeset(&changeset)
-        }.value
+        }
     }
 
     /// Transfer credits between platform addresses, paying destinations of
@@ -519,7 +543,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         let signerHandle = signer.handle
         let rows = destinations
 
-        return try await Task.detached(priority: .userInitiated) { () -> [UpdatedBalance] in
+        return try await runAdmittedDetached("platformAddressTransfer") { () -> [UpdatedBalance] in
             var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
             // `withExtendedLifetime((self, signer))` pins the wallet, whose handle the call
             // uses, and the resolver-backed signer for the entire FFI call.
@@ -546,7 +570,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
 
             defer { platform_address_wallet_free_changeset(&changeset) }
             return Self.decodeChangeset(&changeset)
-        }.value
+        }
     }
 
     /// Copy a 20-byte `Data` into the fixed-size tuple shape the FFI expects.
@@ -571,6 +595,43 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// Result of `preflightWithdrawal(accountIndex:coreFeePerByte:)`: whether an
     /// AUTO withdrawal of the account can succeed, and — when it can — the net
     /// credits paid out and the reserved transition fee.
+    /// What `preflightTransferWithP2pqkh` reports: the fee a transfer whose
+    /// inputs Rust chooses would keep, and the most it could send. Every
+    /// figure is Rust's.
+    public struct TransferPreflight: Sendable, Equatable {
+        /// `true` when the account can fund the destinations as given. The
+        /// plan's figures are `0` when `false`.
+        public let canTransfer: Bool
+        /// The most the transfer can be charged, the archive fee included:
+        /// what the row that pays the fee keeps for it. Show it as the fee,
+        /// and pass it as `maxFeeCredits` to the transfer.
+        public let feeReserve: UInt64
+        /// How many addresses the transfer draws from.
+        public let inputCount: UInt32
+        /// How many of them are P2PQKH addresses.
+        public let p2pqkhInputCount: UInt32
+        /// The largest amount the first destination in address order can
+        /// carry with the others as given: with one destination, the most
+        /// that can be sent to it. `nil` when Rust could not work it out
+        /// (the account can fund no transfer to these destinations, or the
+        /// balances could not be read): an unknown limit is not a limit of
+        /// zero.
+        public let maxSendable: UInt64?
+        /// Rust's explanation of why `canTransfer == false`, taken as it is
+        /// from the result message; `nil` when `canTransfer == true`.
+        public let reason: String?
+
+        init(_ row: TransferPreflightFFI, message: String?) {
+            canTransfer = row.can_transfer
+            feeReserve = row.fee_reserve
+            inputCount = row.input_count
+            p2pqkhInputCount = row.p2pqkh_input_count
+            // Rust writes 0 for a figure it could not work out.
+            maxSendable = row.max_sendable > 0 ? row.max_sendable : nil
+            reason = row.can_transfer ? nil : message
+        }
+    }
+
     public struct WithdrawalPreflight: Sendable {
         /// `true` when the account can fund an AUTO withdrawal at the current
         /// platform version; `false` for any "can't fund" case (dust-only,
@@ -657,9 +718,10 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// destination script, so this needs no Core address and touches no receive
     /// pool. It does, however, issue **one DAPI proof query**
     /// (`AddressInfo::fetch_many`) to read the account's authoritative on-chain
-    /// balances — the SAME balances the spend path re-fetches and hard-checks —
-    /// so the gate can never approve what the spend then rejects, even when the
-    /// wallet's cached balance is stale or doubled. Because it makes a network
+    /// balances — the same query the spend path makes again, plans from, and
+    /// signs with no further read — so the gate can never approve what the
+    /// spend then rejects, even when the wallet's cached balance is stale or
+    /// doubled. Because it makes a network
     /// round trip and verifies a GroveDB proof, it **must not run on the main
     /// actor**; this method is `async` and dispatches the FFI call onto a
     /// detached task. Callers driving it from input changes (account/fee
@@ -692,7 +754,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         // (`Handle` is a raw pointer/int); the caller guarantees this
         // `ManagedPlatformAddressWallet` outlives the awaited call.
         let handle = self.handle
-        return try await Task.detached(priority: .userInitiated) {
+        return try await runAdmittedDetached("platformAddressPreflightWithdrawal") {
             () -> WithdrawalPreflight in
             var out = WithdrawalPreflightFFI(
                 can_withdraw: false,
@@ -718,7 +780,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
             try result.throwIfError()
             // Read the message while the wrapper is still alive.
             return WithdrawalPreflight(out, message: result.message)
-        }.value
+        }
     }
 
     /// Preflight a withdrawal of exactly `amountCredits` from a
@@ -748,7 +810,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         coreFeePerByte: UInt32
     ) async throws -> WithdrawalPreflight {
         let handle = self.handle
-        return try await Task.detached(priority: .userInitiated) {
+        return try await runAdmittedDetached("platformAddressPreflightWithdrawal") {
             () -> WithdrawalPreflight in
             var out = WithdrawalAmountPreflightFFI(
                 can_withdraw: false,
@@ -771,7 +833,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
             )
             try result.throwIfError()
             return WithdrawalPreflight(out, message: result.message)
-        }.value
+        }
     }
 
     /// `coreAddress` as the withdrawal exports take it: trimmed, and refused
@@ -854,7 +916,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         let address = trimmed
         let feePerByte = coreFeePerByte
 
-        return try await Task.detached(priority: .userInitiated) {
+        return try await runAdmittedDetached("platformAddressWithdraw") {
             () -> [UpdatedBalance] in
             // The AUTO path owns its own fee strategy (largest-balance
             // input as the fee source) and ignores the caller's, so we
@@ -889,7 +951,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
 
             defer { platform_address_wallet_free_changeset(&changeset) }
             return Self.decodeChangeset(&changeset)
-        }.value
+        }
     }
 
     /// Withdraw exactly `amountCredits` from this platform-payment account
@@ -919,7 +981,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         let handle = self.handle
         let signerHandle = signer.handle
 
-        return try await Task.detached(priority: .userInitiated) {
+        return try await runAdmittedDetached("platformAddressWithdraw") {
             () -> [UpdatedBalance] in
             var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
             // `withExtendedLifetime` keeps the signer alive across the FFI
@@ -941,7 +1003,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
 
             defer { platform_address_wallet_free_changeset(&changeset) }
             return Self.decodeChangeset(&changeset)
-        }.value
+        }
     }
 
     /// Explicit withdrawal input for the partial-amount `withdraw` overload:
@@ -1017,7 +1079,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         let feePerByte = coreFeePerByte
         let inputRows = inputs
 
-        return try await Task.detached(priority: .userInitiated) {
+        return try await runAdmittedDetached("platformAddressWithdraw") {
             () -> [UpdatedBalance] in
             let ffiInputs = inputRows.map { input -> ExplicitInputFFI in
                 ExplicitInputFFI(
@@ -1057,7 +1119,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
 
             defer { platform_address_wallet_free_changeset(&changeset) }
             return Self.decodeChangeset(&changeset)
-        }.value
+        }
     }
 
     // MARK: - Fund from Core asset lock
@@ -1141,6 +1203,14 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     ///
     /// Returns the list of `UpdatedBalance`s for each recipient, with
     /// the new proof-attested credit balance.
+    ///
+    /// Deliberately not admitted as a native operation of the manager, like
+    /// `PlatformWalletManager.shieldedFundFromAssetLock`: the new lock can
+    /// wait for a ChainLock with no deadline and `shutdown()` cannot cancel a
+    /// native call, so this keeps shutdown from waiting on the funding
+    /// itself (#6003). A shutdown that starts meanwhile can therefore finish
+    /// before this call does. Its resume, `resumeFundFromAssetLock(...)`, is
+    /// not admitted either.
     @discardableResult
     public func fundFromAssetLock(
         amountDuffs: UInt64,
@@ -1210,6 +1280,13 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// attempt left the lock in storage but the address-funding ST
     /// never landed, and the user picks the lock from a "Resumable
     /// Funding" surface.
+    ///
+    /// Not admitted as a native operation of the manager, like
+    /// [`fundFromAssetLock`]: a lock that still needs its ChainLock waits for
+    /// it with no deadline and `shutdown()` cannot cancel a native call, so
+    /// this keeps shutdown from waiting on the resume itself (#6003). A
+    /// shutdown that starts meanwhile can therefore finish before this call
+    /// does.
     ///
     /// - Parameters:
     ///   - outPointTxid: 32-byte raw txid (little-endian wire order,
@@ -1313,6 +1390,10 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// third party's output is proven and credited on Platform but has
     /// no local row, so it does not appear here; query its balance to
     /// observe it.
+    ///
+    /// Not admitted as a native operation of the manager, for the same
+    /// reason as [`fundFromAssetLock`] (#6003); nor is its resume,
+    /// [`resumeFundFromAssetLockExternal`].
     @discardableResult
     public func fundFromAssetLockExternal(
         amountDuffs: UInt64,
@@ -1384,6 +1465,9 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// `.recipientIsExternal` record. Resuming with a different
     /// recipient set pays the new set; the asset lock is a bearer input,
     /// not a commitment to a destination.
+    ///
+    /// Not admitted as a native operation of the manager, for the same
+    /// reason as [`resumeFundFromAssetLock`] (#6003).
     ///
     /// - Parameters:
     ///   - outPointTxid: 32-byte raw txid (little-endian wire order) —
@@ -1463,7 +1547,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// protocol version 15 fund a P2PKH address, from 16 a P2PQKH one, such
     /// as `p2pqkhReceiveAddress(accountIndex:keyType:)` offers.
     ///
-    /// `maxFeeDuffs` is as for the fixed-size overload.
+    /// `maxFeeDuffs` is as for the fixed-size overload. Like it, this is not
+    /// admitted as a native operation of the manager (#6003).
     @discardableResult
     public func fundFromAssetLock(
         amountDuffs: UInt64,
@@ -1518,6 +1603,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// bridges `platform_address_wallet_resume_fund_from_asset_lock_signer_typed`.
     /// Recipients are marshalled as in
     /// `fundFromAssetLock(amountDuffs:fundingAccountIndex:platformAccountIndex:destinations:signer:onAssetLockBuilt:maxFeeDuffs:)`.
+    /// Like the fixed-size overload, this is not admitted as a native
+    /// operation of the manager (#6003).
     ///
     /// - Parameters:
     ///   - outPointTxid: 32-byte raw txid (little-endian wire order).
@@ -1581,7 +1668,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// except that the recipients are marshalled as in
     /// `fundFromAssetLock(amountDuffs:fundingAccountIndex:platformAccountIndex:destinations:signer:onAssetLockBuilt:maxFeeDuffs:)`
     /// with no Swift pre-flight: `platform-wallet` owns the recipient rules.
-    /// `maxFeeDuffs` is as for the fixed-size overload.
+    /// `maxFeeDuffs` is as for the fixed-size overload. Like it, this is not
+    /// admitted as a native operation of the manager (#6003).
     @discardableResult
     public func fundFromAssetLockExternal(
         amountDuffs: UInt64,
@@ -1633,7 +1721,9 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// `resumeFundFromAssetLockExternal(outPointTxid:outPointVout:platformAccountIndex:recipients:signer:)`;
     /// bridges
     /// `platform_address_wallet_resume_fund_from_asset_lock_external_signer_typed`.
-    /// Pass exactly the list persisted before the original call.
+    /// Pass exactly the list persisted before the original call. Like the
+    /// fixed-size overload, this is not admitted as a native operation of the
+    /// manager (#6003).
     ///
     /// - Parameters:
     ///   - outPointTxid: 32-byte raw txid (little-endian wire order).

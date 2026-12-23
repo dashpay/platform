@@ -5,7 +5,7 @@ use crate::wallet::asset_lock::orchestration::{
     ResolvedFunding,
 };
 use crate::wallet::asset_lock::AssetLockBuiltObserver;
-use crate::wallet::PlatformAddressWallet;
+use crate::wallet::{PlatformAddressWallet, PlatformWallet};
 use crate::WalletResult;
 use crate::{PlatformAddressChangeSet, PlatformWalletError};
 use dash_sdk::platform::transition::put_settings::PutSettings;
@@ -13,12 +13,18 @@ use dash_sdk::platform::transition::top_up_address::TopUpAddress;
 use dash_sdk::query_types::AddressInfos;
 use dashcore::OutPoint;
 use dpp::address_funds::fee_strategy::AddressFundsFeeStrategyStep;
-use dpp::address_funds::{AddressFundsFeeStrategy, PlatformAddress};
+use dpp::address_funds::{AddressFundsFeeStrategy, AddressWitness, PlatformAddress};
 use dpp::balances::credits::CREDITS_PER_DUFF;
+use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
 use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
+use dpp::identity::KeyType;
+use dpp::prelude::{AddressNonce, AssetLockProof, UserFeeIncrease};
+use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::address_funding_from_asset_lock_transition::calculate_address_funding_from_asset_lock_min_required_fee;
-use dpp::state_transition::StateTransitionType;
+use dpp::state_transition::address_funding_from_asset_lock_transition::v0::AddressFundingFromAssetLockTransitionV0;
+use dpp::state_transition::{StateTransition, StateTransitionType};
+use dpp::util::witness_signature::SignatureScheme;
 use dpp::version::PlatformVersion;
 use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
@@ -241,7 +247,7 @@ impl PlatformAddressWallet {
 
         let funding = enforce_asset_lock_amount_covers_address_funding_floor(
             funding,
-            addresses.len(),
+            &addresses,
             self.sdk.version(),
         )?;
 
@@ -286,6 +292,16 @@ impl PlatformAddressWallet {
         let (address_infos, proof_height) = self
             .asset_locks
             .with_funded_lock(tracked_out_point, async {
+                // A large InstantSend proof can eat into the explicit outputs.
+                // Switch before submission so a paid refusal cannot consume funds.
+                let proof = if needs_compact_funding_proof(&proof, &addresses, self.sdk.version())?
+                {
+                    self.asset_locks
+                        .upgrade_to_persisted_chain_lock_proof(&proof_out_point, None)
+                        .await?
+                } else {
+                    proof
+                };
                 let (submit_result, effective_proof) = self
                     .asset_locks
                     .submit_with_chain_lock_fallback(
@@ -402,13 +418,54 @@ fn remainder_fee_strategy(
     Ok(vec![AddressFundsFeeStrategyStep::ReduceOutput(index)])
 }
 
+fn needs_compact_funding_proof(
+    proof: &AssetLockProof,
+    outputs: &BTreeMap<PlatformAddress, Option<Credits>>,
+    platform_version: &PlatformVersion,
+) -> WalletResult<bool> {
+    let AssetLockProof::Instant(instant) = proof else {
+        return Ok(false);
+    };
+    if platform_version.dpp.methods.archive_fee.is_none() {
+        return Ok(false);
+    }
+    let available = instant
+        .output()
+        .ok_or_else(|| {
+            PlatformWalletError::AddressOperation("missing asset lock credit output".into())
+        })?
+        .value;
+    let fee = address_funding_fee(proof, outputs, 0, platform_version)?;
+    if available >= required_lock_duffs(outputs, fee)? {
+        return Ok(false);
+    }
+    // Waiting only helps if the compact proof brings the lock within budget.
+    let compact = address_funding_fee(
+        &PlatformWallet::fallback_proof(),
+        outputs,
+        0,
+        platform_version,
+    )?;
+    Ok(available >= required_lock_duffs(outputs, compact)?)
+}
+
+fn required_lock_duffs(
+    outputs: &BTreeMap<PlatformAddress, Option<Credits>>,
+    fee: Credits,
+) -> WalletResult<u64> {
+    super::checked_sum_credits(outputs.values().flatten().copied().chain([fee]))
+        .map(ceil_credits_to_duffs)
+}
+
 fn enforce_asset_lock_amount_covers_address_funding_floor(
     funding: AssetLockFunding,
-    output_count: usize,
+    outputs: &BTreeMap<PlatformAddress, Option<Credits>>,
     platform_version: &PlatformVersion,
 ) -> WalletResult<AssetLockFunding> {
-    let required = minimum_address_funding_asset_lock_duffs(output_count, platform_version);
-
+    let fee = address_funding_fee_reserve(0, outputs.len(), platform_version)
+        .map_err(|error| funding.refused_before_funding(error))?;
+    let required =
+        required_lock_duffs(outputs, fee).map_err(|error| funding.refused_before_funding(error))?;
     match funding {
         AssetLockFunding::FromWalletBalance {
             amount_duffs,
@@ -445,15 +502,100 @@ fn enforce_asset_lock_amount_covers_address_funding_floor(
     }
 }
 
+/// Reserve for a lock before the Core transaction exists. A ChainLock can
+/// prove even a large transaction without carrying it. Use the widest output
+/// amounts and key-hash addresses, and full SLH witnesses for optional inputs.
+pub fn address_funding_fee_reserve(
+    input_count: usize,
+    output_count: usize,
+    platform_version: &PlatformVersion,
+) -> WalletResult<Credits> {
+    if platform_version.dpp.methods.archive_fee.is_none() {
+        return Ok(calculate_address_funding_from_asset_lock_min_required_fee(
+            input_count,
+            output_count,
+            platform_version,
+        ));
+    }
+    let limits = &platform_version.dpp.state_transitions;
+    if input_count > usize::from(limits.max_address_inputs)
+        || output_count > usize::from(limits.max_address_outputs)
+    {
+        return Err(PlatformWalletError::InvalidParameter(
+            "address funding count exceeds the protocol limit".into(),
+        ));
+    }
+    let outputs = (0..output_count.max(1))
+        .map(|i| {
+            (
+                PlatformAddress::P2pqkh([i as u8; 32]),
+                (i != 0).then_some(Credits::MAX),
+            )
+        })
+        .collect();
+    address_funding_fee(
+        &PlatformWallet::fallback_proof(),
+        &outputs,
+        input_count,
+        platform_version,
+    )
+}
+
+fn address_funding_fee(
+    proof: &AssetLockProof,
+    outputs: &BTreeMap<PlatformAddress, Option<Credits>>,
+    input_count: usize,
+    platform_version: &PlatformVersion,
+) -> WalletResult<Credits> {
+    let floor = calculate_address_funding_from_asset_lock_min_required_fee(
+        input_count,
+        outputs.len(),
+        platform_version,
+    );
+    if platform_version.dpp.methods.archive_fee.is_none() {
+        return Ok(floor);
+    }
+    let mut transition = AddressFundingFromAssetLockTransitionV0 {
+        asset_lock_proof: proof.clone(),
+        outputs: outputs.clone(),
+        fee_strategy: remainder_fee_strategy(outputs)?,
+        // Leave room for fee bumps between submission attempts.
+        user_fee_increase: UserFeeIncrease::MAX,
+        signature: vec![0; SignatureScheme::Secp256k1.signature_len()].into(),
+        ..Default::default()
+    };
+    for i in 0..input_count {
+        let address = PlatformAddress::P2pqkh([i as u8; 32]);
+        transition
+            .inputs
+            .insert(address, (AddressNonce::MAX, Credits::MAX));
+        transition.input_witnesses.push(
+            AddressWitness::unsigned_placeholder(&address, Some(KeyType::SLH_DSA_SHA2_128S))
+                .ok_or_else(|| {
+                    PlatformWalletError::AddressOperation("unknown funding witness size".into())
+                })?,
+        );
+    }
+    let bytes = StateTransition::from(transition)
+        .serialize_to_bytes()
+        .map_err(|e| PlatformWalletError::AddressOperation(e.to_string()))?;
+    let archive = archive_fee(ArchiveBytes::legacy(bytes.len() as u64), platform_version)
+        .map_err(dash_sdk::Error::Protocol)?;
+    floor
+        .checked_add(archive)
+        .ok_or(PlatformWalletError::InputSumOverflow)
+}
+
 pub(crate) fn minimum_address_funding_asset_lock_duffs(
     output_count: usize,
     platform_version: &PlatformVersion,
-) -> u64 {
-    ceil_credits_to_duffs(calculate_address_funding_from_asset_lock_min_required_fee(
+) -> WalletResult<u64> {
+    address_funding_fee_reserve(
         ADDRESS_FUNDING_FROM_ASSET_LOCK_INPUT_COUNT,
         output_count,
         platform_version,
-    ))
+    )
+    .map(ceil_credits_to_duffs)
 }
 
 fn ceil_credits_to_duffs(credits: Credits) -> u64 {
@@ -468,8 +610,7 @@ async fn validate_recipient_addresses(
 ) -> WalletResult<()> {
     validate_recipient_shape(addresses)?;
 
-    let wm = wallet.wallet_manager.read().await;
-    let info = wm.get_wallet_info(&wallet.wallet_id).ok_or_else(|| {
+    let info = wallet.ledger.read().await.map_err(|_| {
         PlatformWalletError::WalletNotFound(format!(
             "Wallet {:?} not found in wallet manager",
             hex::encode(wallet.wallet_id)

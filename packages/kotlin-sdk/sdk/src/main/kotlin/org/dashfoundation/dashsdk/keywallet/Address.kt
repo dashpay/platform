@@ -2,17 +2,18 @@ package org.dashfoundation.dashsdk.keywallet
 
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.Sdk
-import org.dashfoundation.dashsdk.ffi.KeyWalletNative
+import org.dashfoundation.dashsdk.ffi.WalletUtilitiesNative
 
-/** Core address checks — port of `SwiftDashSDK/KeyWallet/Address.swift`. */
+/** Core address utilities: port of `SwiftDashSDK/KeyWallet/Address.swift`. */
 object Address {
 
     /**
-     * Whether [address] is a valid Core address on [network]. False when it
-     * does not parse, belongs to another network, or holds U+0000.
+     * Whether [address] is a Core address of [network], as Rust's
+     * `platform_wallet_address_validate` decides: it parses the address and
+     * requires its network. Text holding a NUL character is not valid.
      */
-    fun validate(address: String, network: Network): Boolean {
+    fun validate(address: String, network: Network = Network.MAINNET): Boolean {
         Sdk.initialize()
-        return KeyWalletNative.addressValidate(address, network.ffiValue)
+        return WalletUtilitiesNative.addressValidate(address, network.ffiValue)
     }
 }

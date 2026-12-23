@@ -31,8 +31,16 @@ pub use address_paths::{
 pub use dash_sdk::platform::private_document_seal::PrivateDocumentSenderAuth;
 pub(crate) type WalletResult<T> = Result<T, PlatformWalletError>;
 
+pub use manager::pending_operations::PendingOperationsManager;
+pub use outbox::conformance::check_operation_row_store;
+pub use outbox::row::{host_outbox_store, OperationRow, OperationRowStore, RowInsert};
+pub use outbox::view::{
+    PendingOperationInfo, PendingOperationKind, PendingOperationStatus, PendingOperationStoreStatus,
+};
+
 pub use error::{
-    handback_failure_payment_class, panicked_payment_class, PaymentDelivery, PlatformWalletError,
+    handback_failure_payment_class, panicked_payment_class,
+    pending_batch_recovery_failure_payment_class, PaymentDelivery, PlatformWalletError,
     ShieldedFreshSelection,
 };
 pub use events::{PlatformEventHandler, PlatformEventManager};
@@ -70,7 +78,6 @@ pub use wallet::core::{
     ASSET_LOCK_FUNDING_SOURCES, CORE_FEE_RATE_DUFFS_PER_KB, SEND_FUNDING_SOURCES,
 };
 pub use wallet::core_address_key::{CoreAddressKeyError, CoreAddressPrivateKey};
-pub use wallet::identity::network::IdentityFundingInputs;
 pub use wallet::identity::network::TokenConfigUpdateOutcome;
 pub use wallet::identity::network::{
     check_signing_key, contract_fee_claim_eligibility, contract_moderation_offer,
@@ -87,11 +94,12 @@ pub use wallet::identity::network::{
     MASTER_KEY_INDEX, PLATFORM_SIGNING_KEY_TYPES, WALLET_SIGNING_KEY_TYPES,
 };
 pub use wallet::identity::network::{
-    classical_new_identity_keys, invitation_minimum_duffs, key_exchange_key,
-    key_exchange_signing_key, new_identity_funding_minimum, new_identity_funding_minimum_now,
-    new_identity_keys, new_identity_keys_now, new_identity_takes_classical_dashpay_keys,
-    IdentityKeySeedResolver, KeyExchangeKeySlot, NewIdentityKey, NewIdentityKeys,
-    PersistedNewIdentityKey, CLASSICAL_NEW_IDENTITY_KEY_COUNT,
+    classical_new_identity_keys, invitation_amount_check, invitation_minimum_duffs,
+    key_exchange_key, key_exchange_signing_key, new_identity_funding_minimum,
+    new_identity_funding_minimum_now, new_identity_keys, new_identity_keys_now,
+    new_identity_takes_classical_dashpay_keys, IdentityKeySeedResolver, InvitationAmountCheck,
+    KeyExchangeKeySlot, NewIdentityKey, NewIdentityKeys, PersistedNewIdentityKey,
+    CLASSICAL_NEW_IDENTITY_KEY_COUNT,
 };
 pub use wallet::identity::network::{
     private_document_create_fee, private_document_create_fee_for,
@@ -99,6 +107,7 @@ pub use wallet::identity::network::{
     PrivateDocumentRecipientKey, SealedPrivateDocumentEntry,
     PRIVATE_DOCUMENT_CREATE_FEE_PREVIEW_ACTIONS,
 };
+pub use wallet::identity::network::{IdentityFundingInputs, PendingBatchRecoveryError};
 pub use wallet::identity::network::{
     KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeSent, KeyExchangeSyncReport,
     KeyExchangeWrappingKey, PrivateContactRequestV2SyncReport,

@@ -1,21 +1,21 @@
 //! JNI exports for the stateless KeyWallet helpers of `platform-wallet-ffi`:
-//! phrase checks, ids and addresses computed from a phrase without a wallet,
-//! address checks, identity key paths and the BIP-39 word lists. Each export
+//! ids and addresses computed from a phrase without a wallet, identity key
+//! paths, the BIP-39 word lists and phrase clean-up. Each export
 //! marshals ONE C function and decides nothing:
 //!
-//! * `mnemonicValidate` -> `platform_wallet_mnemonic_validate`
 //! * `walletIdFromMnemonic` -> `platform_wallet_wallet_id_from_mnemonic_with_passphrase`
 //!   (a null passphrase gives the id `platform_wallet_wallet_id_from_mnemonic` gives)
 //! * `firstReceiveAddressFromMnemonic` -> `platform_wallet_first_receive_address_from_mnemonic`
-//! * `addressValidate` -> `platform_wallet_address_validate`
 //! * `identityAuthenticationPath` -> `platform_wallet_identity_authentication_path`
 //! * `identityKeyDerivationPath` -> `platform_wallet_identity_key_derivation_path`
 //! * `mnemonicWordList` -> `platform_wallet_mnemonic_word_list`
 //! * `mnemonicNormalizePhrase` -> `platform_wallet_mnemonic_normalize_phrase`
 //! * `mnemonicCleanupPhrase` -> `platform_wallet_mnemonic_cleanup_phrase`
 //!
-//! Swift counterparts: `SwiftDashSDK/KeyWallet/{Mnemonic,Address,KeyDerivation}.swift`.
+//! Swift counterparts: `SwiftDashSDK/KeyWallet/{Mnemonic,KeyDerivation}.swift`.
 //! Kotlin counterpart: `org.dashfoundation.dashsdk.ffi.KeyWalletNative`.
+//! Phrase and address validation are `wallet_utilities.rs`
+//! (`WalletUtilitiesNative`).
 //!
 //! A phrase is read into a zeroizing NUL-terminated buffer
 //! ([`read_jcstring_zeroizing`]), and a phrase the FFI hands back is copied
@@ -30,26 +30,22 @@
 //! the two cannot drift apart.
 
 use crate::support::{
-    guard, net_from_ord, read_jcstring, read_jcstring_zeroizing, take_pwffi_error,
-    throw_sdk_exception, JCStringError, JStringError,
+    guard, net_from_ord, read_jcstring_zeroizing, take_pwffi_error, throw_sdk_exception,
+    JCStringError, JStringError,
 };
 use jni::objects::{JClass, JString};
-use jni::sys::{jboolean, jbyteArray, jint, jsize, jstring, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jbyteArray, jint, jsize, jstring};
 use jni::JNIEnv;
 use platform_wallet_ffi::derivation::{
     platform_wallet_first_receive_address_from_mnemonic,
     platform_wallet_identity_authentication_path, platform_wallet_identity_key_derivation_path,
     platform_wallet_wallet_id_from_mnemonic_with_passphrase,
 };
-use platform_wallet_ffi::error::{
-    platform_wallet_ffi_result_free, PlatformWalletFFIResult, PlatformWalletFFIResultCode,
-};
+use platform_wallet_ffi::error::{PlatformWalletFFIResult, PlatformWalletFFIResultCode};
 use platform_wallet_ffi::mnemonic_words::{
     platform_wallet_mnemonic_cleanup_phrase, platform_wallet_mnemonic_free,
-    platform_wallet_mnemonic_normalize_phrase, platform_wallet_mnemonic_validate,
-    platform_wallet_mnemonic_word_list,
+    platform_wallet_mnemonic_normalize_phrase, platform_wallet_mnemonic_word_list,
 };
-use platform_wallet_ffi::utils::platform_wallet_address_validate;
 use platform_wallet_ffi::xpub_render::platform_wallet_free_string;
 use rs_sdk_ffi::FFINetwork;
 use std::ffi::CStr;
@@ -198,38 +194,6 @@ fn wallet_id(
     Ok(wallet_id)
 }
 
-/// Whether `call`, a check returning only a result, succeeded. Frees the
-/// result's message either way.
-fn passes(call: impl FnOnce() -> PlatformWalletFFIResult) -> bool {
-    let mut result = call();
-    let ok = result.code == PlatformWalletFFIResultCode::Success;
-    unsafe { platform_wallet_ffi_result_free(&mut result) };
-    ok
-}
-
-/// `true` when `phrase` is a BIP-39 mnemonic in any supported language: the
-/// phrases the wallet manager accepts when it creates a wallet. A null,
-/// unreadable or NUL-holding string is `false`, as in Swift's
-/// `Mnemonic.validate`. Never throws.
-#[no_mangle]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyWalletNative_mnemonicValidate(
-    mut env: JNIEnv,
-    _class: JClass,
-    phrase: JString,
-) -> jboolean {
-    guard(&mut env, JNI_FALSE, |env| {
-        let Ok(c_phrase) = read_jcstring_zeroizing(env, &phrase) else {
-            let _ = env.exception_clear();
-            return JNI_FALSE;
-        };
-        if passes(|| unsafe { platform_wallet_mnemonic_validate(c_phrase.as_ptr().cast()) }) {
-            JNI_TRUE
-        } else {
-            JNI_FALSE
-        }
-    })
-}
-
 /// The 32-byte id the wallet manager gives the wallet of `mnemonic` and
 /// `passphrase` on `networkOrd` (`Network.ffiValue`), without creating a
 /// wallet. A null or empty `passphrase` gives the id of the phrase alone.
@@ -306,31 +270,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyWalletNative_first
                     )
                 },
             )
-        }
-    })
-}
-
-/// `true` when `address` is a valid Core address for `networkOrd`. A null,
-/// unreadable or NUL-holding string is `false`, as in Swift's
-/// `Address.validate`. Never throws.
-#[no_mangle]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyWalletNative_addressValidate(
-    mut env: JNIEnv,
-    _class: JClass,
-    address: JString,
-    network_ord: jint,
-) -> jboolean {
-    guard(&mut env, JNI_FALSE, |env| {
-        let Ok(c_address) = read_jcstring(env, &address) else {
-            let _ = env.exception_clear();
-            return JNI_FALSE;
-        };
-        if passes(|| unsafe {
-            platform_wallet_address_validate(c_address.as_ptr(), net_from_ord(network_ord))
-        }) {
-            JNI_TRUE
-        } else {
-            JNI_FALSE
         }
     })
 }
@@ -500,7 +439,19 @@ mod tests {
     //! Kotlin instrumented `KeyWalletHelpersTest` pins the same values
     //! through JNI.
     use super::*;
+    use platform_wallet_ffi::error::platform_wallet_ffi_result_free;
+    use platform_wallet_ffi::mnemonic_words::platform_wallet_mnemonic_validate;
+    use platform_wallet_ffi::utils::platform_wallet_address_validate;
     use std::ffi::CString;
+
+    /// Whether `call`, a check returning only a result, succeeded. Frees the
+    /// result's message either way.
+    fn passes(call: impl FnOnce() -> PlatformWalletFFIResult) -> bool {
+        let mut result = call();
+        let ok = result.code == PlatformWalletFFIResultCode::Success;
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
+        ok
+    }
 
     const ENGLISH: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
                            abandon abandon abandon about";

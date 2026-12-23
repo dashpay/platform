@@ -137,9 +137,12 @@ pub(in crate::execution::validation::state_transition::check_tx_verification) fn
                 .try_fold(0u64, |sum, amount| sum.checked_add(*amount))
                 .ok_or(ProtocolError::Overflow("asset lock funding outputs"))?;
             let Some(remainder) = total.checked_sub(explicit) else {
-                return Ok(SimpleConsensusValidationResult::new_with_error(
-                    AddressesNotEnoughFundsError::new(funding.inputs().clone(), explicit).into(),
-                ));
+                // A principal shortfall creates no outputs. The partial-use action
+                // caps the archive charge at the lock balance even with funded inputs.
+                if available < archive_fee {
+                    return Ok(insufficient(archive_fee));
+                }
+                return Ok(SimpleConsensusValidationResult::new());
             };
             // Keep zero remainders so ReduceOutput indexes the same map as resolved_outputs().
             let outputs = funding

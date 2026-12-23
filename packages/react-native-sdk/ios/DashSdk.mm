@@ -2,14 +2,14 @@
 
 #import <React/RCTUtils.h>
 
+#import "DashSdkEmitGate.h"
+
 // The Swift half of the module, compiled in the same pod (module SwiftDashSDK).
 #if __has_include(<SwiftDashSDK/SwiftDashSDK-Swift.h>)
 #import <SwiftDashSDK/SwiftDashSDK-Swift.h>
 #else
 #import "SwiftDashSDK-Swift.h"
 #endif
-
-#include <mutex>
 
 // React Native does not check an argument's type against the spec: a
 // parameter typed `NSString *`, `NSNumber *`, `NSArray *` or `NSDictionary *`
@@ -19,10 +19,9 @@
 
 @implementation DashSdk {
   DashSdkImpl *_impl;
-  /// Guards `_invalidated` and every use of the emitter callback, so no event
-  /// reaches the callback once `invalidate` has returned.
-  std::mutex _emitMutex;
-  bool _invalidated;
+  /// Every use of the emitter callback goes through it, so no event reaches
+  /// the callback before it is set or once `invalidate` has returned.
+  DashSdkEmitGate *_events;
 }
 
 RCT_EXPORT_MODULE(DashSdk)
@@ -35,6 +34,7 @@ RCT_EXPORT_MODULE(DashSdk)
 - (instancetype)init
 {
   if (self = [super init]) {
+    _events = [DashSdkEmitGate new];
     __weak DashSdk *weakSelf = self;
     _impl = [[DashSdkImpl alloc] initWithEmit:^(NSDictionary *event) {
       [weakSelf emitEvent:event];
@@ -45,21 +45,20 @@ RCT_EXPORT_MODULE(DashSdk)
 
 - (void)setEventEmitterCallback:(EventEmitterCallbackWrapper *)eventEmitterCallbackWrapper
 {
-  std::lock_guard<std::mutex> lock(_emitMutex);
-  [super setEventEmitterCallback:eventEmitterCallbackWrapper];
+  [_events setCallback:^{
+    [super setEventEmitterCallback:eventEmitterCallbackWrapper];
+  }];
 }
 
 /// Emits one `NativeEvent`, once React Native has set the emitter callback
 /// (calling it before that would throw) and never after `invalidate`: the
 /// generated callback refers to the module's C++ object, which React Native
-/// destroys after invalidating the module.
+/// destroys after invalidating the module (`DashSdkEmitGate`).
 - (void)emitEvent:(NSDictionary *)event
 {
-  std::lock_guard<std::mutex> lock(_emitMutex);
-  if (_invalidated || !_eventEmitterCallback) {
-    return;
-  }
-  [self emitOnEvent:event];
+  [_events emit:^{
+    [self emitOnEvent:event];
+  }];
 }
 
 - (std::shared_ptr<facebook::react::TurboModule>)getTurboModule:
@@ -70,10 +69,7 @@ RCT_EXPORT_MODULE(DashSdk)
 
 - (void)invalidate
 {
-  {
-    std::lock_guard<std::mutex> lock(_emitMutex);
-    _invalidated = true;
-  }
+  [_events close];
   [_impl invalidate];
 }
 
@@ -116,6 +112,23 @@ RCT_EXPORT_MODULE(DashSdk)
               reject:(RCTPromiseRejectBlock)reject
 {
   [_impl deleteWallet:managerId walletId:walletId resolve:resolve reject:reject];
+}
+
+- (void)unlockWalletWithMnemonic:(NSString *)managerId
+                        walletId:(NSString *)walletId
+                        mnemonic:(NSString *)mnemonic
+                         resolve:(RCTPromiseResolveBlock)resolve
+                          reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl unlockWalletWithMnemonic:managerId walletId:walletId mnemonic:mnemonic resolve:resolve reject:reject];
+}
+
+- (void)lockWallet:(NSString *)managerId
+          walletId:(NSString *)walletId
+           resolve:(RCTPromiseResolveBlock)resolve
+            reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl lockWallet:managerId walletId:walletId resolve:resolve reject:reject];
 }
 
 - (void)walletIdentityIds:(NSString *)managerId

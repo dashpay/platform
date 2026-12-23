@@ -10,18 +10,16 @@ use key_wallet::managed_account::address_pool::KeySource;
 use key_wallet::PlatformP2PKHAddress;
 
 use async_trait::async_trait;
-use key_wallet_manager::WalletManager;
 
 use crate::error::PlatformWalletError;
-use crate::wallet::core::WalletGeneration;
-use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
+use crate::wallet::ledger::{Refusal, WalletLedger};
+use crate::wallet::platform_wallet::WalletId;
 use crate::PlatformAddressBalanceEntry;
 use dash_sdk::platform::address_sync::{
     AddressFunds, AddressIndex, AddressProvider, AddressSyncResult,
 };
 use dash_sdk::query_types::AddressInfos;
 use dpp::address_funds::PlatformAddress;
-use tokio::sync::RwLock;
 
 /// DIP-17 address coordinates used as both the pending-bimap key and the SDK sync engine's `Tag`.
 /// Having the SDK carry these three identifiers through its callback means `on_address_found` /
@@ -129,20 +127,17 @@ pub(crate) type PerWalletInSyncPlatformAddressState =
 /// Address provider covering every platform payment account of the wallets it is built for. A
 /// registered wallet builds one for itself alone.
 pub(crate) struct PlatformPaymentAddressProvider {
-    wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    /// The registration of the wallet this provider was built for. A sync pass's callbacks reach
+    /// the managed account through it; when the wallet was removed while the pass waited on the
+    /// network and registered again under its id, the callbacks must not write into the
+    /// registration that replaced it.
+    ledger: Arc<WalletLedger>,
     per_wallet: BTreeMap<WalletId, PerWalletPlatformAddressState>,
     per_wallet_in_sync: BTreeMap<WalletId, PerWalletInSyncPlatformAddressState>,
     pending: BiBTreeMap<PlatformAddressTag, PlatformP2PKHAddress>,
     sync_height: u64,
     sync_timestamp: u64,
     last_known_recent_block: u64,
-    /// The registration of the wallet this provider was built for ([`Self::bind_to`]). A sync
-    /// pass's callbacks find the managed account by wallet id in the shared wallet manager; when
-    /// the wallet was removed while the pass waited on the network and registered again, that id
-    /// names another registration, and the callbacks must not write into it. `None` only for a
-    /// provider built without a registered wallet, as unit tests build them: there is nothing to
-    /// compare with.
-    registration: Option<Arc<WalletGeneration>>,
 }
 
 impl PlatformPaymentAddressProvider {
@@ -153,23 +148,20 @@ impl PlatformPaymentAddressProvider {
         self.per_wallet.get(wallet_id)
     }
 
-    pub(crate) async fn from_wallets(
-        wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
-        wallet_ids: impl IntoIterator<Item = WalletId>,
-    ) -> WalletResult<Self> {
+    pub(crate) async fn from_wallets(ledger: Arc<WalletLedger>) -> WalletResult<Self> {
         let mut per_wallet: BTreeMap<WalletId, PerWalletPlatformAddressState> = BTreeMap::new();
         let mut pending: BiBTreeMap<PlatformAddressTag, PlatformP2PKHAddress> = BiBTreeMap::new();
 
-        {
-            let wm = wallet_manager.read().await;
-            for wallet_id in wallet_ids {
-                let Some((wallet, info)) = wm.get_wallet_and_info(&wallet_id) else {
-                    tracing::warn!(
-                        "from_wallets: wallet {:?} not found, skipping",
-                        hex::encode(wallet_id)
-                    );
-                    continue;
-                };
+        let wallet_id = ledger.wallet_id();
+        match ledger.read().await {
+            Err(_) => {
+                tracing::warn!(
+                    "from_wallets: wallet {:?} not found, skipping",
+                    hex::encode(wallet_id)
+                );
+            }
+            Ok(registered) => {
+                let (wallet, info) = registered.wallet_and_info();
 
                 let mut state = PerWalletPlatformAddressState::new();
 
@@ -209,10 +201,9 @@ impl PlatformPaymentAddressProvider {
         }
 
         Ok(Self {
-            wallet_manager,
+            ledger,
             per_wallet,
             per_wallet_in_sync: BTreeMap::new(),
-            registration: None,
             pending,
             sync_height: 0,
             sync_timestamp: 0,
@@ -226,8 +217,8 @@ impl PlatformPaymentAddressProvider {
     /// persisted address map and merges in any newer addresses currently present in the live
     /// managed-account pools.
     pub async fn from_persisted(
-        wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
-        per_wallet: BTreeMap<WalletId, PerWalletPlatformAddressState>,
+        ledger: Arc<WalletLedger>,
+        wallet_state: PerWalletPlatformAddressState,
         sync_height: u64,
         sync_timestamp: u64,
         last_known_recent_block: u64,
@@ -235,55 +226,51 @@ impl PlatformPaymentAddressProvider {
         let mut new_per_wallet: BTreeMap<WalletId, PerWalletPlatformAddressState> = BTreeMap::new();
         let mut pending: BiBTreeMap<PlatformAddressTag, PlatformP2PKHAddress> = BiBTreeMap::new();
 
+        let wallet_id = ledger.wallet_id();
         {
-            let wm = wallet_manager.read().await;
-            for (wallet_id, wallet_state) in per_wallet {
-                let info = wm.get_wallet_info(&wallet_id).ok_or_else(|| {
-                    PlatformWalletError::WalletNotFound(format!(
-                        "from_persisted: wallet {} not found in wallet manager",
-                        hex::encode(wallet_id)
-                    ))
-                })?;
+            let info = ledger.read().await.map_err(|_| {
+                PlatformWalletError::WalletNotFound(format!(
+                    "from_persisted: wallet {} not found in wallet manager",
+                    hex::encode(wallet_id)
+                ))
+            })?;
 
-                let mut new_wallet_state = PerWalletPlatformAddressState::new();
-                for (account_index, mut account_state) in wallet_state {
-                    let managed = ChildIndex::new(account_index)
-                        .ok()
-                        .and_then(|index| {
-                            info.core_wallet
-                                .platform_payment_managed_account_at_index(index)
-                        })
-                        .ok_or_else(|| {
-                            PlatformWalletError::AddressSync(format!(
-                                "from_persisted: wallet {} has no platform payment account {}",
-                                hex::encode(wallet_id),
-                                account_index
-                            ))
-                        })?;
+            let mut new_wallet_state = PerWalletPlatformAddressState::new();
+            for (account_index, mut account_state) in wallet_state {
+                let managed = ChildIndex::new(account_index)
+                    .ok()
+                    .and_then(|index| {
+                        info.core_wallet
+                            .platform_payment_managed_account_at_index(index)
+                    })
+                    .ok_or_else(|| {
+                        PlatformWalletError::AddressSync(format!(
+                            "from_persisted: wallet {} has no platform payment account {}",
+                            hex::encode(wallet_id),
+                            account_index
+                        ))
+                    })?;
 
-                    for (&index, &p2pkh) in account_state.addresses.iter() {
-                        pending.insert((wallet_id, account_index, index), p2pkh);
-                    }
-                    for (&index, addr_info) in managed.addresses.addresses() {
-                        let Ok(p2pkh) = PlatformP2PKHAddress::from_address(&addr_info.address)
-                        else {
-                            continue;
-                        };
-                        pending.insert((wallet_id, account_index, index), p2pkh);
-                        account_state.addresses.insert(index, p2pkh);
-                    }
-
-                    new_wallet_state.insert(account_index, account_state);
+                for (&index, &p2pkh) in account_state.addresses.iter() {
+                    pending.insert((wallet_id, account_index, index), p2pkh);
                 }
-                new_per_wallet.insert(wallet_id, new_wallet_state);
+                for (&index, addr_info) in managed.addresses.addresses() {
+                    let Ok(p2pkh) = PlatformP2PKHAddress::from_address(&addr_info.address) else {
+                        continue;
+                    };
+                    pending.insert((wallet_id, account_index, index), p2pkh);
+                    account_state.addresses.insert(index, p2pkh);
+                }
+
+                new_wallet_state.insert(account_index, account_state);
             }
+            new_per_wallet.insert(wallet_id, new_wallet_state);
         }
 
         Ok(Self {
-            wallet_manager,
+            ledger,
             per_wallet: new_per_wallet,
             per_wallet_in_sync: BTreeMap::new(),
-            registration: None,
             pending,
             sync_height,
             sync_timestamp,
@@ -313,10 +300,10 @@ impl PlatformPaymentAddressProvider {
         let wallet_ids: Vec<WalletId> = self.per_wallet.keys().copied().collect();
 
         let fresh_pending: BiBTreeMap<PlatformAddressTag, PlatformP2PKHAddress> = {
-            let wm = self.wallet_manager.read().await;
+            let registered = self.ledger.read().await;
             let mut out: BiBTreeMap<PlatformAddressTag, PlatformP2PKHAddress> = BiBTreeMap::new();
             for wallet_id in wallet_ids {
-                let Some(info) = wm.get_wallet_info(&wallet_id) else {
+                let Ok(info) = registered.as_ref() else {
                     continue;
                 };
                 let Some(state) = self.per_wallet.get_mut(&wallet_id) else {
@@ -379,16 +366,6 @@ impl PlatformPaymentAddressProvider {
         self.sync_height = height;
         self.sync_timestamp = timestamp;
         self.last_known_recent_block = last_known_recent_block;
-    }
-
-    pub(crate) fn bind_to(&mut self, registration: Option<Arc<WalletGeneration>>) {
-        self.registration = registration;
-    }
-
-    fn is_bound_to(&self, info: &PlatformWalletInfo) -> bool {
-        self.registration
-            .as_ref()
-            .is_none_or(|registration| Arc::ptr_eq(&info.generation, registration))
     }
 
     pub(crate) fn reset_sync_state(&mut self) {
@@ -499,17 +476,17 @@ impl AddressProvider for PlatformPaymentAddressProvider {
             .insert(p2pkh, funds);
 
         let new_addresses: Vec<(AddressIndex, PlatformP2PKHAddress)> = {
-            let mut wm = self.wallet_manager.write().await;
-            let Some(info) = wm.get_wallet_info_mut(&wallet_id) else {
-                tracing::warn!(
-                    "on_address_found: wallet {} not in wallet manager",
-                    hex::encode(wallet_id)
-                );
-                return;
+            let mut info = match self.ledger.write_or_refusal().await {
+                Ok(info) => info,
+                Err(Refusal::Removed) => {
+                    tracing::warn!(
+                        "on_address_found: wallet {} not in wallet manager",
+                        hex::encode(wallet_id)
+                    );
+                    return;
+                }
+                Err(Refusal::Replaced) => return,
             };
-            if !self.is_bound_to(info) {
-                return;
-            }
             let Some(account) = ChildIndex::new(account_index).ok().and_then(|index| {
                 info.core_wallet
                     .platform_payment_managed_account_at_index_mut(index)
@@ -587,17 +564,17 @@ impl AddressProvider for PlatformPaymentAddressProvider {
             .absent
             .insert(p2pkh);
 
-        let mut wm = self.wallet_manager.write().await;
-        let Some(info) = wm.get_wallet_info_mut(&wallet_id) else {
-            tracing::warn!(
-                "on_address_absent: wallet {} not in wallet manager",
-                hex::encode(wallet_id)
-            );
-            return;
+        let mut info = match self.ledger.write_or_refusal().await {
+            Ok(info) => info,
+            Err(Refusal::Removed) => {
+                tracing::warn!(
+                    "on_address_absent: wallet {} not in wallet manager",
+                    hex::encode(wallet_id)
+                );
+                return;
+            }
+            Err(Refusal::Replaced) => return,
         };
-        if !self.is_bound_to(info) {
-            return;
-        }
         let Some(account) = ChildIndex::new(account_index).ok().and_then(|index| {
             info.core_wallet
                 .platform_payment_managed_account_at_index_mut(index)
@@ -717,6 +694,44 @@ pub(crate) struct ReconciliationOutcome {
 }
 
 impl PlatformPaymentAddressProvider {
+    /// The rows of the wallet's addresses that `address_infos` names, as the provider holds them
+    /// now. An address it holds nothing for has a row, zeroed at `as_of_height`, only when the
+    /// proof shows it drained too.
+    pub(crate) fn rows_held(
+        &self,
+        wallet_id: &WalletId,
+        address_infos: &AddressInfos,
+        as_of_height: u64,
+    ) -> Vec<PlatformAddressBalanceEntry> {
+        let Some(wallet_state) = self.per_wallet.get(wallet_id) else {
+            return Vec::new();
+        };
+        build_address_balance_entries(
+            *wallet_id,
+            |p2pkh| {
+                wallet_state.iter().find_map(|(&account_index, state)| {
+                    let &address_index = state.addresses.get_by_right(p2pkh)?;
+                    Some((account_index, address_index))
+                })
+            },
+            address_infos,
+            as_of_height,
+        )
+        .into_iter()
+        .filter_map(|mut row| {
+            let held = wallet_state
+                .get(&row.account_index)
+                .and_then(|state| state.found.get(&row.address));
+            match held {
+                Some(funds) => row.funds = *funds,
+                None if row.funds.balance == 0 && row.funds.nonce == 0 => {}
+                None => return None,
+            }
+            Some(row)
+        })
+        .collect()
+    }
+
     pub(crate) fn commit_reconciliation(
         &mut self,
         wallet_id: &WalletId,

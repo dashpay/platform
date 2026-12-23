@@ -1,0 +1,13 @@
+# Ends typing in a single-line field and hides the keyboard, so the next tap
+# cannot land on a key. Return submits the field, which ends its editing on
+# both platforms. Maestro's hideKeyboard is used on iOS only, where it does
+# nothing once the keyboard is gone: on Android it presses Back, which can
+# leave the app when no keyboard is up.
+appId: org.dashfoundation.dashsdk.example
+---
+- pressKey: Enter
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - hideKeyboard

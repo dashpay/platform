@@ -4,13 +4,14 @@
 //! verifies; the wallet chooses the signing key, keeps every signed attempt until proofs
 //! resolve it ([`PendingBatch`]) and applies the proved signer balance to its own state.
 
+use dash_sdk::dapi_client::TenderdashErrorCode;
 use dash_sdk::platform::transition::batch::{
     BatchBuilder, BatchBundleSigner, BatchError, BatchIntent, BatchItem, DocumentAction,
     PersistedBatchNonceResolution, SplitBatchTransport, VerifiedTransactionReceipt,
 };
 use dash_sdk::platform::transition::broadcast::StateTransitionWaitResult;
+use dash_sdk::platform::transition::broadcast_request::decode_submission;
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dash_sdk::platform::transition::status_by_hash::TransitionStatusByHash;
 use dash_sdk::platform::Fetch;
 use dash_sdk::query_types::IdentityBalance;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
@@ -20,6 +21,7 @@ use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
 use dpp::state_transition::StateTransition;
+use dpp::version::PlatformVersion;
 use tracing::warn;
 
 use super::super::key_selection::{batch_signing_key, SigningScope, WALLET_SIGNING_KEY_TYPES};
@@ -54,7 +56,7 @@ pub struct BatchSubmitOptions<'r> {
     /// The holder of the Orchard signing material, required by a batch with a shielded
     /// bundle.
     pub bundle_signer: Option<&'r dyn BatchBundleSigner>,
-    /// A split-form relay. Without one the batch is sent in the legacy form.
+    /// Optional relay override. By default the SDK uses the active network version and DAPI.
     pub split: Option<SplitBatchRelay<'r>>,
 }
 
@@ -356,6 +358,94 @@ impl IdentityWallet {
         Ok(batches)
     }
 
+    /// Resend the latest durable attempt after restart without a signer.
+    /// Only records without a construction version need SDK version discovery.
+    /// A committed hint triggers proof reconciliation and never settles a record
+    /// by itself. Other acknowledgements leave it pending for resolution.
+    ///
+    /// This path has no signer. If the only stored attempt is split and the
+    /// node definitely refuses witnesses, the error is returned without
+    /// replacing it. The nonce range stays pinned until a proof establishes
+    /// inclusion or consumption of the first nonce. Retry the same bytes once
+    /// witnesses are accepted. Only a live [`WalletBatch`] with its signer
+    /// can create and persist a legacy fallback.
+    ///
+    /// Even a local recovery failure leaves delivery of the earlier signed
+    /// attempt uncertain. Reconcile it before initiating another payment.
+    pub async fn retry_pending_batch(
+        &self,
+        identity_id: &Identifier,
+        intent_id: [u8; 32],
+        store: &dyn PendingBatchStore,
+    ) -> Result<PendingBatch, PlatformWalletError> {
+        self.retry_stored_attempt(identity_id, intent_id, store)
+            .await
+            .map_err(|error| PlatformWalletError::PendingBatchResolution(Box::new(error)))
+    }
+
+    async fn retry_stored_attempt(
+        &self,
+        identity_id: &Identifier,
+        intent_id: [u8; 32],
+        store: &dyn PendingBatchStore,
+    ) -> Result<PendingBatch, PlatformWalletError> {
+        let batch = self
+            .restore_pending_batch_nonces(identity_id, store)
+            .await?
+            .into_iter()
+            .find(|batch| batch.intent_id == intent_id && !batch.is_resolved())
+            .ok_or_else(|| {
+                PlatformWalletError::InvalidParameter("no unresolved batch for this intent".into())
+            })?;
+        let attempt = batch
+            .attempts
+            .last()
+            .ok_or_else(|| PlatformWalletError::InvalidParameter("missing batch attempt".into()))?;
+        let raw = attempt.raw();
+        let sdk = &self.core.sdk;
+        let version = match batch.protocol_version {
+            Some(number) => PlatformVersion::get(number).map_err(|_| {
+                PlatformWalletError::InvalidParameter(format!(
+                    "unknown stored batch protocol version {number}"
+                ))
+            })?,
+            None => sdk.retained_submission_version(&raw, None).await?,
+        };
+        let transition = decode_submission(&raw, version)?;
+        if raw.id() != attempt.id
+            || batch.attempts.first().map(|first| first.id) != Some(intent_id)
+            || !matches!(transition, StateTransition::Batch(_))
+            || transition.owner_id() != Some(*identity_id)
+        {
+            return Err(PlatformWalletError::InvalidParameter(
+                "invalid stored batch attempt".into(),
+            ));
+        }
+        let lifecycle = self.core.generation_payment_guard().await;
+        if !self.core.is_current_generation().await {
+            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                self.wallet_id(),
+            )));
+        }
+        let admitted = self
+            .operations
+            .attached_batch_store
+            .admit(store, &batch)
+            .await?;
+        let result = sdk.broadcast_raw_in_version(&raw, None, version).await;
+        drop(admitted);
+        drop(lifecycle);
+        match result {
+            Ok(()) => Ok(batch),
+            Err(error)
+                if error.tenderdash_code() == Some(TenderdashErrorCode::TxAlreadyCommitted) =>
+            {
+                self.settle_pending_batch(batch, store).await
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// Settle `batch`, a record read back from `store`, by proof, and keep what was found.
     ///
     /// Either attempt proved in a block resolves it (`Included`, with the code and gas the
@@ -375,6 +465,16 @@ impl IdentityWallet {
     /// back over this one.
     pub async fn resolve_pending_batch(
         &self,
+        batch: PendingBatch,
+        store: &dyn PendingBatchStore,
+    ) -> Result<PendingBatch, PlatformWalletError> {
+        self.settle_pending_batch(batch, store)
+            .await
+            .map_err(|error| PlatformWalletError::PendingBatchResolution(Box::new(error)))
+    }
+
+    async fn settle_pending_batch(
+        &self,
         mut batch: PendingBatch,
         store: &dyn PendingBatchStore,
     ) -> Result<PendingBatch, PlatformWalletError> {
@@ -386,29 +486,20 @@ impl IdentityWallet {
             .sdk
             .pin_persisted_batch_nonces(batch.intent_id, batch.identity_id, &ranges);
         let mut lookup_failure = None;
-        for attempt in batch.attempts.clone() {
-            match self
-                .core
-                .sdk
-                .state_transition_status_by_hash(attempt.id, None)
-                .await
-            {
-                Ok(TransitionStatusByHash::InBlock {
-                    block_height,
-                    transaction,
-                    ..
-                }) => {
-                    batch.record_inclusion(
-                        attempt.id,
-                        VerifiedTransactionReceipt {
-                            block_height,
-                            code: transaction.code,
-                            gas_used: transaction.gas_used,
-                        },
-                    );
+        for attempt in &batch.attempts {
+            let raw = attempt.raw();
+            if raw.id() != attempt.id {
+                lookup_failure.get_or_insert_with(|| {
+                    dash_sdk::Error::InvalidRequest("invalid stored batch id".into())
+                });
+                continue;
+            }
+            match self.core.sdk.verified_transition_receipt(&raw, None).await {
+                Ok(Some(receipt)) => {
+                    batch.record_inclusion(attempt.id, receipt);
                     break;
                 }
-                Ok(_) => {}
+                Ok(None) => {}
                 Err(error) => {
                     warn!(error = %error, "a batch attempt could not be looked up by its id");
                     lookup_failure.get_or_insert(error);
@@ -481,9 +572,8 @@ impl IdentityWallet {
         S: Signer<IdentityPublicKey>,
     {
         let identity = {
-            let wm = self.core.wallet_manager.read().await;
-            self.current_wallet_info(&wm)?
-                .identity_manager
+            let info = self.core.ledger().read().await?;
+            info.identity_manager
                 .wallet_identity(self.wallet_id(), identity_id)
                 .map(|managed| managed.identity.clone())
                 .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?

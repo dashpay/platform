@@ -127,7 +127,7 @@ sealed interface ShieldedIdentityBalance {
 
     /**
      * The account is proved, but its ledger is not established (not
-     * restored or scanned yet, as after a shielded Clear). Its balance is
+     * restored or scanned yet). Its balance is
      * not known, which is not the same as zero.
      *
      * @param account the identity's shielded account.

@@ -144,6 +144,8 @@ struct PrivateShieldedAddressStorageDetailView: View {
 
 struct IdentityStorageDetailView: View {
     let record: PersistentIdentity
+    /// Read for the network `IdentityDetailView` scopes its names to.
+    @EnvironmentObject private var appState: AppState
 
     var body: some View {
         Form {
@@ -153,7 +155,7 @@ struct IdentityStorageDetailView: View {
                 // metadata-only; the live view (balance, top-up,
                 // documents, etc.) lives in IdentityDetailView.
                 NavigationLink {
-                    IdentityDetailView(identityId: record.identityId)
+                    IdentityDetailView(identityId: record.identityId, network: appState.currentNetwork)
                 } label: {
                     HStack {
                         Text("View Identity")
@@ -1566,12 +1568,7 @@ struct PlatformAddressesSyncStateStorageDetailView: View {
     var body: some View {
         Form {
             Section("Scope") {
-                // `walletId` is the 32-byte unique scope key for this
-                // sync-state row. The current persistence layer writes a
-                // network-scoped key (one row per network) rather than a
-                // concrete wallet id, but the column name is preserved
-                // for schema compatibility — see model header doc.
-                FieldRow(label: "Scope Key (Hex)", value: hexString(record.walletId))
+                FieldRow(label: "Wallet ID", value: hexString(record.walletId))
             }
             Section("Sync Watermark") {
                 FieldRow(label: "Network", value: record.network.displayName)
@@ -1686,6 +1683,10 @@ struct WalletStorageDetailView: View {
                 FieldRow(label: "Birth Height", value: "\(record.birthHeight)")
                 FieldRow(label: "Synced Height", value: "\(record.syncedHeight)")
                 FieldRow(label: "Imported", value: record.isImported ? "Yes" : "No")
+                FieldRow(
+                    label: "Accounting Backfilled",
+                    value: record.transactionAccountingBackfilled ? "Yes" : "No"
+                )
             }
             Section("Relationships") {
                 FieldRow(label: "Accounts", value: "\(record.accounts.count)")
@@ -2123,11 +2124,14 @@ struct TransactionStorageDetailView: View {
         Form {
             Section("Core") {
                 FieldRow(label: "TXID", value: record.txidHex)
-                FieldRow(label: "Direction", value: record.displayDirection)
                 FieldRow(label: "Type", value: record.transactionType)
-                FieldRow(label: "Net Amount", value: record.formattedAmount)
-                if let fee = record.fee {
-                    FieldRow(label: "Fee", value: "\(fee) duffs")
+            }
+            ForEach(record.walletAccounting) { entry in
+                Section("Wallet accounting") {
+                    FieldRow(label: "Wallet", value: entry.walletId.map { String(format: "%02x", $0) }.joined())
+                    FieldRow(label: "Net Amount", value: WalletTransaction.format(duffs: entry.netAmount))
+                    FieldRow(label: "Direction", value: "\(entry.direction)")
+                    FieldRow(label: "Fee", value: entry.fee.map { "\($0) duffs" } ?? "None")
                 }
             }
             Section("Block") {
@@ -2338,6 +2342,40 @@ struct TxoStorageDetailView: View {
             }
         }
         .navigationTitle("TXO")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - PersistentTransactionAccounting
+
+struct TransactionAccountingStorageDetailView: View {
+    let record: PersistentTransactionAccounting
+
+    var body: some View {
+        Form {
+            Section("Accounting") {
+                FieldRow(label: "Net Amount", value: WalletTransaction.format(duffs: record.netAmount))
+                FieldRow(label: "Direction", value: "\(record.direction)")
+                FieldRow(label: "Fee", value: record.fee.map { "\($0) duffs" } ?? "—")
+            }
+            Section("Keys") {
+                FieldRow(label: "Wallet ID", value: hexString(record.walletId))
+                FieldRow(label: "TXID", value: record.txid.reversed().map { String(format: "%02x", $0) }.joined())
+            }
+            Section("Relationships") {
+                if let transaction = record.transaction {
+                    NavigationLink(destination: TransactionStorageDetailView(record: transaction)) {
+                        FieldRow(label: "Transaction", value: transaction.txidHex)
+                    }
+                } else {
+                    FieldRow(label: "Transaction", value: "— (unlinked)")
+                }
+            }
+            Section("Timestamps") {
+                FieldRow(label: "Last Updated", value: dateString(record.lastUpdated))
+            }
+        }
+        .navigationTitle("Transaction Accounting")
         .navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -2796,6 +2834,70 @@ struct LockedOutpointStorageDetailView: View {
             }
         }
         .navigationTitle("Locked Outpoint")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - PersistentPendingOperation
+
+/// The stored columns of one pending operation. What the operation is and
+/// where it stands is in `body`, which only Rust reads
+/// (`PendingOperationsView` shows it).
+struct PendingOperationStorageDetailView: View {
+    let record: PersistentPendingOperation
+
+    var body: some View {
+        Form {
+            Section("Wallet") {
+                FieldRow(label: "Network", value: Network(rawValue: record.networkRaw)?.displayName ?? "raw \(record.networkRaw)")
+                FieldRow(label: "Wallet ID", value: hexString(record.walletId))
+            }
+            Section {
+                FieldRow(label: "Operation ID", value: hexString(record.operationId))
+                FieldRow(label: "Intent Key", value: record.intentKey)
+                FieldRow(label: "Open", value: record.isOpen ? "Yes" : "No")
+                FieldRow(label: "Created At", value: "\(record.createdAt)")
+                FieldRow(label: "Closed At", value: record.closedAt.map { "\($0)" } ?? "—")
+                FieldRow(label: "Body", value: "\(record.body.count) bytes")
+            } header: {
+                Text("Pending Operation")
+            } footer: {
+                Text("Times are seconds since the Unix epoch, as Rust stored them. The body is "
+                    + "Rust's encoding of the whole record.")
+            }
+            Section("Held (\(record.gates.count))") {
+                ForEach(record.gates) { gate in
+                    Text(hexString(gate.key))
+                        .font(.system(.caption, design: .monospaced))
+                        .lineLimit(1).truncationMode(.middle)
+                }
+            }
+        }
+        .navigationTitle("Pending Operation")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - PersistentPendingOperationGate
+
+struct PendingOperationGateStorageDetailView: View {
+    let record: PersistentPendingOperationGate
+
+    var body: some View {
+        Form {
+            Section {
+                FieldRow(label: "Key", value: hexString(record.key))
+                FieldRow(
+                    label: "Operation ID",
+                    value: record.operation.map { hexString($0.operationId) } ?? "—")
+            } header: {
+                Text("Held Resource")
+            } footer: {
+                Text("While its operation is open, no other operation of the wallet may hold "
+                    + "the same key.")
+            }
+        }
+        .navigationTitle("Pending Operation Gate")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

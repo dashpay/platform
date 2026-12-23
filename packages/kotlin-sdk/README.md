@@ -49,10 +49,13 @@ An app can fund the reserve once at registration or by transferring credits.
 `BatchError.InsufficientBalance` reports the required and available amounts.
 The SDK never splits the batch.
 
-Read `outcome.items` in signing order and `outcome.batchCells` as the final
+Read `outcome.items` in signing order and `outcome.batchEntries` as the final
 snapshot at `outcome.metadata.height`. Only the separate receipt proves
 execution (code zero) or a paid refusal (nonzero). A missing receipt leaves
 execution unproved. The refusal's index and explanation are unverified node hints.
+`outcome.stateBeforeBlock` is what the same keys held at the block before
+(`StateBeforeBlockVerification.Verified`, from protocol version 16), or
+`NotInResponse` when the node did not prove it, which is an ordinary result.
 
 **Do not re-sign the batch or any of its items while its outcome is unknown.**
 For a `BatchException`, inspect `error.intent?.state` even after a timeout or
@@ -60,6 +63,70 @@ refusal. A `FailedAfterSigning` error can carry an already included attempt.
 If `underlying.delivery == PaymentDelivery.MAYBE_SENT`, or if any failure
 other than `BatchException` occurs during or after submission, the batch may
 already have been signed and sent. This also applies when the intent is null.
+
+After loading the wallet and attaching its durable store, call
+`manager.listPendingBatches(walletId, identityId)` to inspect unresolved
+records, oldest first. The example app lists them on **Batch Transactions**.
+Once submission has returned, **Resolve** checks the selected record by proof
+without signing or sending anything.
+
+```kotlin
+val updated = manager.resolvePendingBatch(walletId, identityId, selected.intentId)
+```
+
+Pass the hex `intentId` from the list. `Included` carries a verified receipt.
+`FirstNonceConsumed` means no attempt can still land, but does not establish
+which transition consumed the nonce. `Unresolved` keeps the reservation.
+On failure inspect `BatchException.mayStillExecute` and `underlying`. An
+unreadable report or missing recovery record cannot rule out execution.
+
+## Event subscriptions
+
+`Sdk.subscribeToEvents(filters, fromBlockHeight, config)` subscribes to
+committed state transitions that match any of up to 16 filters (protocol
+version 16). The Rust SDK decides the filter rules, the sources, reconnects,
+proofs and checkpoints; the Kotlin SDK carries them across. The example app
+opens **Live Events** from the Platform Queries list.
+
+```kotlin
+val subscription = sdk.subscribeToEvents(
+    filters = listOf(SubscriptionFilter.Documents(contractId, documentTypeName = "note")),
+    fromBlockHeight = savedResumeHeight, // null for a live start
+)
+subscription.events.collect { event ->
+    when (event) {
+        is SubscriptionEvent.StateTransition -> handle(event.parse())
+        is SubscriptionEvent.Checkpoint -> save(subscription.resumeHeight.value)
+        SubscriptionEvent.Interrupted -> pollInstead()
+        SubscriptionEvent.Resumed -> stopPolling()
+    }
+}
+```
+
+- `events` is cold and collected once. It pulls one event from Rust per
+  emission, so a slow collector slows the read. Opening and each read block a
+  thread of the subscription's own, never a shared dispatcher's.
+- `subscription.cancel()` (or `close()`) makes a blocked read return and the
+  flow complete normally. Cancelling the collecting coroutine cancels the read
+  too. The native handle is destroyed as the collection ends.
+- An SDK error ends the flow with that `DashSdkError`, its code kept in
+  `nativeResultCode`; the network refusing the request before protocol version
+  16 is one. Errors are terminal: subscribe again from the resume height.
+- `resumeHeight` is the height to subscribe from next time (the highest
+  checkpoint + 1). It is read after every event and once more as the
+  collection ends, after a cancel or an error too. Save it to continue after a
+  restart.
+- Delivery is at least once, a failed transition is never delivered, and
+  `matchedFilters` is the node's word, not proved.
+
+The wallet manager's own subscription, the state transition watch, wakes the
+platform address and DashPay sync loops on a match.
+`manager.setStreamPlatformAddresses(true)` adds the wallets' platform
+addresses to it (off on every new manager). That tells the nodes streamed from
+which addresses belong together, so the example app keeps it as an opt-in
+preference on the Sync tab and applies it to each manager it builds.
+`isStateTransitionWatchRunning()` and `isStateTransitionWatchStreaming()`
+report the watch.
 
 ## Prerequisites
 
@@ -147,8 +214,7 @@ proves the identity's account in this session, `Unavailable(account)` while the
 account's ledger is not established (not known, which is not zero), and
 `Available(account, credits)`. The read is local and is given 100 ms as a
 whole. `ShieldedBalanceBusy` means it did not finish in that time (the wallet's
-state or its shielded store was held), or a shielded Clear was running: it is
-the only error that means keep the last state and read again later. Any other
+state or its shielded store was held): it is the only error that means keep the last state and read again later. Any other
 error is a failure to show.
 
 ## Identity-funded shield recovery

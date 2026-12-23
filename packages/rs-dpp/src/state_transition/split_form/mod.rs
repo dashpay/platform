@@ -18,7 +18,10 @@ pub use batch_bundle::{split_batch_bundle, SplitBatchBundle};
 pub(crate) use bundle::fill_proof_lengths;
 #[cfg(feature = "shielded-client")]
 pub(crate) use codec::require_split_form;
-pub use codec::{split_signed_part, split_transaction_len};
+pub use codec::{
+    decode_for_metering, slot_message, split_signed_part, split_transaction_len,
+    validate_broadcast_size, SlotMessageBuffer,
+};
 pub use sighash::split_bundle_sighashes;
 pub use slots::SlotDeclaration;
 pub use types::{

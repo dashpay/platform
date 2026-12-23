@@ -26,7 +26,7 @@ pub use dash_sdk::platform::dashpay::{
     InvitationClaimStatus, MAX_INVITATION_DUFFS, MAX_INVITATION_TTL_SECS, MIN_INVITATION_DUFFS,
 };
 
-use crate::error::PlatformWalletError;
+use crate::error::{invitation_claim_sdk_error, PlatformWalletError};
 use crate::wallet::asset_lock::HeldLifecycleGate;
 use crate::wallet::identity::crypto::{encode_invitation_uri, InviterInfo, ParsedInvitation};
 use crate::wallet::identity::network::contact_requests::ContactCryptoProvider;
@@ -63,6 +63,13 @@ impl std::fmt::Debug for Invitation {
     }
 }
 
+/// The invitation a link names, read before a claim looks anything up or sends anything: a
+/// malformed link is refused before dispatch (`NotSent`), with the parser's reason.
+pub fn parse_invitation_link_for_claim(uri: &str) -> WalletResult<ParsedInvitation> {
+    crate::wallet::identity::crypto::parse_invitation_uri(uri)
+        .map_err(|error| PlatformWalletError::from(error).before_dispatch())
+}
+
 fn funding_index_from_path(path: &DerivationPath) -> Option<u32> {
     match path.as_ref().last().copied() {
         Some(ChildNumber::Hardened(index)) | Some(ChildNumber::Normal(index)) => Some(index.get()),
@@ -86,17 +93,48 @@ pub fn invitation_minimum_duffs(
     network: key_wallet::Network,
     network_version: u32,
 ) -> WalletResult<u64> {
-    let claim_duffs = |version| {
-        new_identity_funding_minimum(network, true, version)
-            .map(|credits| credits.div_ceil(CREDITS_PER_DUFF))
-    };
     let latest_version = PlatformVersion::latest().protocol_version;
-    let mut minimum = MIN_INVITATION_DUFFS.max(claim_duffs(network_version)?);
+    let mut minimum = MIN_INVITATION_DUFFS.max(claim_estimate_duffs(network, network_version)?);
     // Each estimate derives a full key set, so one version is priced once.
     if network_version != latest_version {
-        minimum = minimum.max(claim_duffs(latest_version)?);
+        minimum = minimum.max(claim_estimate_duffs(network, latest_version)?);
     }
     Ok(minimum)
+}
+
+/// The wallet's estimate, in duffs, of what a claim takes from its voucher at `version`.
+fn claim_estimate_duffs(network: key_wallet::Network, version: u32) -> WalletResult<u64> {
+    Ok(new_identity_funding_minimum(network, true, version)?.div_ceil(CREDITS_PER_DUFF))
+}
+
+/// Whether an invitation's voucher looks large enough to claim now. Advice for a screen to show
+/// before a claim, never a reason to refuse one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvitationAmountCheck {
+    /// The wallet's estimate, in duffs, of what a claim takes from the voucher at the network's
+    /// protocol version.
+    pub estimated_duffs: u64,
+    /// The voucher is below the estimate. The estimate errs high, so a claim of it may still
+    /// succeed; Platform alone decides, and its refusal costs the voucher nothing
+    /// ([`PlatformWalletError::InvitationVoucherTooSmall`]).
+    pub may_be_too_small: bool,
+}
+
+/// [`InvitationAmountCheck`] for a voucher of `amount_duffs` when the network runs protocol
+/// version `network_version`.
+///
+/// Unlike [`invitation_minimum_duffs`] it looks at that version only: the voucher exists and is
+/// claimed now. Errors as [`new_identity_funding_minimum`] does.
+pub fn invitation_amount_check(
+    network: key_wallet::Network,
+    amount_duffs: u64,
+    network_version: u32,
+) -> WalletResult<InvitationAmountCheck> {
+    let estimated_duffs = claim_estimate_duffs(network, network_version)?;
+    Ok(InvitationAmountCheck {
+        estimated_duffs,
+        may_be_too_small: amount_duffs < estimated_duffs,
+    })
 }
 
 impl IdentityWallet {
@@ -130,6 +168,17 @@ impl IdentityWallet {
     pub async fn invitation_minimum_duffs_now(&self) -> WalletResult<u64> {
         let network_version = network_protocol_version_now(&self.core.sdk).await?;
         invitation_minimum_duffs(self.core.sdk.network, network_version)
+    }
+
+    /// [`invitation_amount_check`] at the protocol version the network proves now (one query), for
+    /// the amount [`Self::invitation_claim_status`] gives. Fails as
+    /// [`Self::invitation_minimum_duffs_now`] does; a claim does not depend on it.
+    pub async fn invitation_amount_check_now(
+        &self,
+        amount_duffs: u64,
+    ) -> WalletResult<InvitationAmountCheck> {
+        let network_version = network_protocol_version_now(&self.core.sdk).await?;
+        invitation_amount_check(self.core.sdk.network, amount_duffs, network_version)
     }
 
     /// Create a DashPay invitation: fund a one-time asset-lock voucher at the
@@ -365,6 +414,7 @@ impl IdentityWallet {
             {
                 PlatformWalletError::InvitationClaimedByThisWallet { identity_id }
             }
+            InvitationError::Sdk(error) => invitation_claim_sdk_error(error),
             error => error.into(),
         };
         let refusal = match refusal {
@@ -383,13 +433,11 @@ impl IdentityWallet {
     }
 
     async fn is_current_generation(&self) -> bool {
-        let wm = self.core.wallet_manager.read().await;
-        self.current_wallet_and_info(&wm).is_some()
+        self.core.ledger().is_current().await
     }
 
     async fn holds_identity(&self, identity_id: &Identifier) -> bool {
-        let wm = self.core.wallet_manager.read().await;
-        self.current_wallet_and_info(&wm).is_some_and(|(_, info)| {
+        self.core.ledger().read().await.is_ok_and(|info| {
             let manager = &info.identity_manager;
             manager.identity_index(identity_id).is_some()
                 && manager
@@ -404,6 +452,10 @@ impl IdentityWallet {
     /// Keys that include the classical DashPay pair are refused before
     /// anything is looked up or broadcast where the network has the key
     /// exchange contract ([`PlatformWalletError::NewIdentityClassicalDashPayKeys`]).
+    ///
+    /// A voucher that does not pay for the identity is Platform's to refuse, as
+    /// [`PlatformWalletError::InvitationVoucherTooSmall`]; the claim does not check its amount
+    /// first.
     pub async fn claim_invitation<S>(
         &self,
         invitation: ParsedInvitation,
@@ -440,9 +492,8 @@ impl IdentityWallet {
         {
             // Only into the wallet this handle was taken for: one removed, or
             // re-created under its id, while the claim ran must not receive it.
-            let mut wm = self.core.wallet_manager.write().await;
-            match self.current_wallet_info_mut(&mut wm) {
-                Ok(info) => info.identity_manager.record_new_identity(
+            match self.core.ledger().write().await {
+                Ok(mut info) => info.identity_manager.record_new_identity(
                     identity.clone(),
                     identity_index,
                     self.core.wallet_id,

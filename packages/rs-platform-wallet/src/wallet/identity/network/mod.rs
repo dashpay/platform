@@ -12,14 +12,16 @@ pub(crate) const DPNS_USERNAMES_MAX_PAGES: usize = 10;
 
 mod balance;
 mod batch;
+#[cfg(test)]
+mod test_versions;
 #[cfg(feature = "shielded")]
 pub(crate) use batch::is_pool_deposit;
 pub(crate) use batch::{AttachedBatchStore, StoreBatchNonces};
 pub use batch::{
     BatchSubmitOptions, InMemoryPendingBatchStore, PendingBatch, PendingBatchAttempt,
-    PendingBatchState, PendingBatchStore, ReservedNonces, SplitBatchRelay, WalletBatch,
-    WalletBatchError, WalletBatchOutcome, BATCH_SIGNING_PURPOSES, MAX_BATCH_ATTEMPTS,
-    MIN_BATCH_ITEMS,
+    PendingBatchRecoveryError, PendingBatchState, PendingBatchStore, ReservedNonces,
+    SplitBatchRelay, WalletBatch, WalletBatchError, WalletBatchOutcome, BATCH_SIGNING_PURPOSES,
+    MAX_BATCH_ATTEMPTS, MIN_BATCH_ITEMS,
 };
 mod contract;
 pub use contract::{ContractSectionChanges, DataContractUpdatePreview};
@@ -76,7 +78,8 @@ mod state_transition_summary;
 mod top_up;
 mod top_up_from_addresses;
 pub(crate) use top_up_from_addresses::{
-    top_up_fee_for_selection, top_up_size_for_inputs, TopUpScope,
+    bind_to_submitted_nonces, proved_top_up, top_up_fee_for_selection, top_up_intent_key,
+    top_up_size_for_inputs, ConfirmedTopUp, TopUpScope,
 };
 mod transfer;
 mod transfer_to_addresses;
@@ -95,6 +98,8 @@ pub(crate) use key_selection::{
 mod withdrawal;
 pub(crate) use withdrawal::{
     check_withdrawal_destination, select_owner_withdrawal_key, select_transfer_withdrawal_key,
+    unconfirmed as unconfirmed_withdrawal, withdrawal_failure, withdrawal_intent_key,
+    SentWithdrawal,
 };
 
 mod contact_claim;
@@ -105,8 +110,9 @@ mod contacts;
 mod dashpay_view;
 mod invitation;
 pub use invitation::{
-    invitation_minimum_duffs, Invitation, InvitationClaimStatus, MAX_INVITATION_DUFFS,
-    MAX_INVITATION_TTL_SECS, MIN_INVITATION_DUFFS,
+    invitation_amount_check, invitation_minimum_duffs, parse_invitation_link_for_claim, Invitation,
+    InvitationAmountCheck, InvitationClaimStatus, MAX_INVITATION_DUFFS, MAX_INVITATION_TTL_SECS,
+    MIN_INVITATION_DUFFS,
 };
 // Private key exchanges: found in the key exchange contract's buckets, kept, and opened in
 // the signer.

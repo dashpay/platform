@@ -5775,6 +5775,7 @@ $root.org = (function() {
                          * @memberof org.dash.platform.dapi.v0
                          * @interface IBroadcastStateTransitionRequest
                          * @property {Uint8Array|null} [stateTransition] BroadcastStateTransitionRequest stateTransition
+                         * @property {Uint8Array|null} [witness] BroadcastStateTransitionRequest witness
                          */
 
                         /**
@@ -5799,6 +5800,14 @@ $root.org = (function() {
                          * @instance
                          */
                         BroadcastStateTransitionRequest.prototype.stateTransition = $util.newBuffer([]);
+
+                        /**
+                         * BroadcastStateTransitionRequest witness.
+                         * @member {Uint8Array} witness
+                         * @memberof org.dash.platform.dapi.v0.BroadcastStateTransitionRequest
+                         * @instance
+                         */
+                        BroadcastStateTransitionRequest.prototype.witness = $util.newBuffer([]);
 
                         /**
                          * Creates a new BroadcastStateTransitionRequest instance using the specified properties.
@@ -5826,6 +5835,8 @@ $root.org = (function() {
                                 writer = $Writer.create();
                             if (message.stateTransition != null && Object.hasOwnProperty.call(message, "stateTransition"))
                                 writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.stateTransition);
+                            if (message.witness != null && Object.hasOwnProperty.call(message, "witness"))
+                                writer.uint32(/* id 2, wireType 2 =*/18).bytes(message.witness);
                             return writer;
                         };
 
@@ -5862,6 +5873,9 @@ $root.org = (function() {
                                 switch (tag >>> 3) {
                                 case 1:
                                     message.stateTransition = reader.bytes();
+                                    break;
+                                case 2:
+                                    message.witness = reader.bytes();
                                     break;
                                 default:
                                     reader.skipType(tag & 7);
@@ -5901,6 +5915,9 @@ $root.org = (function() {
                             if (message.stateTransition != null && message.hasOwnProperty("stateTransition"))
                                 if (!(message.stateTransition && typeof message.stateTransition.length === "number" || $util.isString(message.stateTransition)))
                                     return "stateTransition: buffer expected";
+                            if (message.witness != null && message.hasOwnProperty("witness"))
+                                if (!(message.witness && typeof message.witness.length === "number" || $util.isString(message.witness)))
+                                    return "witness: buffer expected";
                             return null;
                         };
 
@@ -5921,6 +5938,11 @@ $root.org = (function() {
                                     $util.base64.decode(object.stateTransition, message.stateTransition = $util.newBuffer($util.base64.length(object.stateTransition)), 0);
                                 else if (object.stateTransition.length >= 0)
                                     message.stateTransition = object.stateTransition;
+                            if (object.witness != null)
+                                if (typeof object.witness === "string")
+                                    $util.base64.decode(object.witness, message.witness = $util.newBuffer($util.base64.length(object.witness)), 0);
+                                else if (object.witness.length >= 0)
+                                    message.witness = object.witness;
                             return message;
                         };
 
@@ -5937,7 +5959,7 @@ $root.org = (function() {
                             if (!options)
                                 options = {};
                             var object = {};
-                            if (options.defaults)
+                            if (options.defaults) {
                                 if (options.bytes === String)
                                     object.stateTransition = "";
                                 else {
@@ -5945,8 +5967,18 @@ $root.org = (function() {
                                     if (options.bytes !== Array)
                                         object.stateTransition = $util.newBuffer(object.stateTransition);
                                 }
+                                if (options.bytes === String)
+                                    object.witness = "";
+                                else {
+                                    object.witness = [];
+                                    if (options.bytes !== Array)
+                                        object.witness = $util.newBuffer(object.witness);
+                                }
+                            }
                             if (message.stateTransition != null && message.hasOwnProperty("stateTransition"))
                                 object.stateTransition = options.bytes === String ? $util.base64.encode(message.stateTransition, 0, message.stateTransition.length) : options.bytes === Array ? Array.prototype.slice.call(message.stateTransition) : message.stateTransition;
+                            if (message.witness != null && message.hasOwnProperty("witness"))
+                                object.witness = options.bytes === String ? $util.base64.encode(message.witness, 0, message.witness.length) : options.bytes === Array ? Array.prototype.slice.call(message.witness) : message.witness;
                             return object;
                         };
 
@@ -66324,6 +66356,7 @@ $root.org = (function() {
                              * @property {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.ISuccessWithOwnerBalance|null} [successWithOwnerBalance] WaitForStateTransitionResultResponseV0 successWithOwnerBalance
                              * @property {org.dash.platform.dapi.v0.IResponseMetadata|null} [metadata] WaitForStateTransitionResultResponseV0 metadata
                              * @property {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.IStateBeforeBlock|null} [stateBeforeBlock] WaitForStateTransitionResultResponseV0 stateBeforeBlock
+                             * @property {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.ITransactionReceipt|null} [transactionReceipt] WaitForStateTransitionResultResponseV0 transactionReceipt
                              */
 
                             /**
@@ -66381,6 +66414,14 @@ $root.org = (function() {
                              */
                             WaitForStateTransitionResultResponseV0.prototype.stateBeforeBlock = null;
 
+                            /**
+                             * WaitForStateTransitionResultResponseV0 transactionReceipt.
+                             * @member {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.ITransactionReceipt|null|undefined} transactionReceipt
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV0
+                             * @instance
+                             */
+                            WaitForStateTransitionResultResponseV0.prototype.transactionReceipt = null;
+
                             // OneOf field names bound to virtual getters and setters
                             var $oneOfFields;
 
@@ -66429,6 +66470,8 @@ $root.org = (function() {
                                     $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.SuccessWithOwnerBalance.encode(message.successWithOwnerBalance, writer.uint32(/* id 4, wireType 2 =*/34).fork()).ldelim();
                                 if (message.stateBeforeBlock != null && Object.hasOwnProperty.call(message, "stateBeforeBlock"))
                                     $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.encode(message.stateBeforeBlock, writer.uint32(/* id 5, wireType 2 =*/42).fork()).ldelim();
+                                if (message.transactionReceipt != null && Object.hasOwnProperty.call(message, "transactionReceipt"))
+                                    $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.encode(message.transactionReceipt, writer.uint32(/* id 6, wireType 2 =*/50).fork()).ldelim();
                                 return writer;
                             };
 
@@ -66477,6 +66520,9 @@ $root.org = (function() {
                                         break;
                                     case 5:
                                         message.stateBeforeBlock = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.decode(reader, reader.uint32());
+                                        break;
+                                    case 6:
+                                        message.transactionReceipt = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.decode(reader, reader.uint32());
                                         break;
                                     default:
                                         reader.skipType(tag & 7);
@@ -66552,6 +66598,11 @@ $root.org = (function() {
                                     if (error)
                                         return "stateBeforeBlock." + error;
                                 }
+                                if (message.transactionReceipt != null && message.hasOwnProperty("transactionReceipt")) {
+                                    var error = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.verify(message.transactionReceipt);
+                                    if (error)
+                                        return "transactionReceipt." + error;
+                                }
                                 return null;
                             };
 
@@ -66592,6 +66643,11 @@ $root.org = (function() {
                                         throw TypeError(".org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV0.stateBeforeBlock: object expected");
                                     message.stateBeforeBlock = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.fromObject(object.stateBeforeBlock);
                                 }
+                                if (object.transactionReceipt != null) {
+                                    if (typeof object.transactionReceipt !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV0.transactionReceipt: object expected");
+                                    message.transactionReceipt = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.fromObject(object.transactionReceipt);
+                                }
                                 return message;
                             };
 
@@ -66611,6 +66667,7 @@ $root.org = (function() {
                                 if (options.defaults) {
                                     object.metadata = null;
                                     object.stateBeforeBlock = null;
+                                    object.transactionReceipt = null;
                                 }
                                 if (message.error != null && message.hasOwnProperty("error")) {
                                     object.error = $root.org.dash.platform.dapi.v0.StateTransitionBroadcastError.toObject(message.error, options);
@@ -66631,6 +66688,8 @@ $root.org = (function() {
                                 }
                                 if (message.stateBeforeBlock != null && message.hasOwnProperty("stateBeforeBlock"))
                                     object.stateBeforeBlock = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.toObject(message.stateBeforeBlock, options);
+                                if (message.transactionReceipt != null && message.hasOwnProperty("transactionReceipt"))
+                                    object.transactionReceipt = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.toObject(message.transactionReceipt, options);
                                 return object;
                             };
 

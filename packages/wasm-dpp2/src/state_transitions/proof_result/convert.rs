@@ -3,10 +3,10 @@
 //! typed WASM wrapper.
 
 use super::address_funds::{
-    VerifiedAddressInfosWasm, VerifiedIdentityFullWithAddressInfosWasm,
-    VerifiedIdentityWithAddressInfosWasm,
+    VerifiedAddressInfosWasm, VerifiedCreatedIdentityWithAddressInfosWasm,
+    VerifiedIdentityFullWithAddressInfosWasm, VerifiedIdentityWithAddressInfosWasm,
 };
-use super::batch::VerifiedBatchFinalStateWasm;
+use super::batch::{VerifiedBatchFinalStateWasm, VerifiedStateEntriesWasm};
 use super::data_contract::{
     VerifiedContractDocumentRemovalWasm, VerifiedContractFeeClaimWasm,
     VerifiedContractModerationListStatusesWasm, VerifiedContractTeamActionSignatureWasm,
@@ -17,11 +17,13 @@ use super::helpers::{
     action_status_to_string, build_address_infos_map, build_nullifier_map, doc_to_wasm,
 };
 use super::identity::{
-    VerifiedBalanceTransferWasm, VerifiedIdentityWasm, VerifiedPartialIdentityWasm,
+    VerifiedBalanceTransferWasm, VerifiedCreatedIdentityWasm, VerifiedIdentityWasm,
+    VerifiedPartialIdentityWasm,
 };
 use super::shielded::{
     VerifiedAssetLockConsumedWasm, VerifiedAssetLockConsumedWithAddressInfosWasm,
-    VerifiedIdentityWithShieldedNullifiersWasm, VerifiedShieldedNullifiersWasm,
+    VerifiedCreatedIdentityWithShieldedNullifiersWasm, VerifiedIdentityWithShieldedNullifiersWasm,
+    VerifiedPartialIdentityWithShieldedNullifiersWasm, VerifiedShieldedNullifiersWasm,
     VerifiedShieldedNullifiersWithAddressInfosWasm,
     VerifiedShieldedNullifiersWithWithdrawalDocumentWasm,
     VerifiedTokenGroupActionWithShieldedNullifiersWasm,
@@ -86,7 +88,12 @@ export type StateTransitionProofResultType =
   | VerifiedContractDocumentRemoval
   | VerifiedTokenGroupActionWithShieldedPoolBalance
   | VerifiedTokenGroupActionWithShieldedNullifiers
-  | VerifiedContractTeamActionSignature;
+  | VerifiedContractTeamActionSignature
+  | VerifiedStateEntries
+  | VerifiedPartialIdentityWithShieldedNullifiers
+  | VerifiedCreatedIdentity
+  | VerifiedCreatedIdentityWithAddressInfos
+  | VerifiedCreatedIdentityWithShieldedNullifiers;
 "#;
 
 #[wasm_bindgen]
@@ -475,6 +482,39 @@ pub fn convert_proof_result(
         StateTransitionProofResult::VerifiedBatchFinalState(state) => {
             VerifiedBatchFinalStateWasm::from(state).into()
         }
+        StateTransitionProofResult::VerifiedStateEntries(entries) => {
+            VerifiedStateEntriesWasm::from(entries).into()
+        }
+        StateTransitionProofResult::VerifiedPartialIdentityWithShieldedNullifiers(
+            partial_identity,
+            nullifiers,
+        ) => VerifiedPartialIdentityWithShieldedNullifiersWasm::new(
+            partial_identity.into(),
+            build_nullifier_map(nullifiers),
+        )
+        .into(),
+        StateTransitionProofResult::VerifiedCreatedIdentity(created_identity) => {
+            VerifiedCreatedIdentityWasm {
+                partial_identity: created_identity.into(),
+            }
+            .into()
+        }
+        StateTransitionProofResult::VerifiedCreatedIdentityWithAddressInfos(
+            created_identity,
+            infos,
+        ) => VerifiedCreatedIdentityWithAddressInfosWasm {
+            partial_identity: created_identity.into(),
+            address_infos: build_address_infos_map(infos),
+        }
+        .into(),
+        StateTransitionProofResult::VerifiedCreatedIdentityWithShieldedNullifiers(
+            created_identity,
+            nullifiers,
+        ) => VerifiedCreatedIdentityWithShieldedNullifiersWasm::new(
+            created_identity.into(),
+            build_nullifier_map(nullifiers),
+        )
+        .into(),
     };
 
     Ok(js_value.into())

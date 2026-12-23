@@ -9,6 +9,17 @@ use crate::{
         },
     },
 };
+use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::wait_for_state_transition_result_response_v1::{
+    Result as WaitResult, TransactionReceipt,
+};
+use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::WaitForStateTransitionResultResponseV1;
+use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dash_sdk::platform::transition::broadcast::default_wait_request;
+use dpp::identity::KeyID;
+use dpp::state_transition::proof_result::StateTransitionProofOutcome;
+use drive_proof_verifier::block_proof::fixtures::{
+    owner_answer, state_proofs_around, TestQuorum, CHAIN_ID,
+};
 use dash_sdk::{
     dapi_client::DapiClientError,
     platform::transition::broadcast_request::BroadcastRequestForStateTransition,
@@ -19,6 +30,7 @@ use dash_sdk::{
     platform::ContextProvider,
     sdk::AddressList,
 };
+use dpp::identity::PartialIdentity;
 use dpp::{
     consensus::{
         state::{
@@ -28,12 +40,13 @@ use dpp::{
         ConsensusError,
     },
     data_contract::{DataContract, TokenConfiguration},
+    data_contracts::SystemDataContract,
     serialization::PlatformSerializable,
     shielded::SerializedAction,
     state_transition::{
         private_document_create_from_shielded_pool_transition::{
             methods::PrivateDocumentCreateFromShieldedPoolTransitionMethodsV0,
-            PrivateDocumentCreateFromShieldedPoolTransition,
+            v1::PrivateDocumentEntriesTarget, PrivateDocumentCreateFromShieldedPoolTransition,
         },
         shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0,
         shield_transition::v0::ShieldTransitionV0,
@@ -808,7 +821,7 @@ async fn should_save_a_private_payment_durably_before_its_broadcast() {
                 .unwrap();
         }
         let transition = PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
-            identifier(0x44),
+            SystemDataContract::Dashpay.id(),
             "privateContactRequest".to_string(),
             vec![BinaryData::new(vec![9; 589])],
             vec![action.clone(), action.clone()],
@@ -911,7 +924,7 @@ async fn should_release_the_notes_of_a_payment_dropped_while_its_save_waits() {
             .await
             .unwrap();
     let transition = PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
-        identifier(0x44),
+        SystemDataContract::Dashpay.id(),
         "privateContactRequest".to_string(),
         vec![BinaryData::new(vec![9; 589])],
         vec![action.clone(), action],
@@ -1066,7 +1079,7 @@ async fn should_keep_a_private_payment_s_journal_record_unless_it_never_left() {
     let entry = BinaryData::new(vec![9; 589]);
     let commitment = [9u8; 32];
     let transition = PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
-        identifier(0x44),
+        SystemDataContract::Dashpay.id(),
         "privateContactRequest".to_string(),
         vec![entry],
         vec![action.clone(), action],
@@ -1471,6 +1484,82 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_anchor_fetch() {
             .collect::<Vec<_>>(),
         vec![note.nullifier]
     );
+}
+
+/// A private contact request payment may append to other stores too. Its journal records are
+/// kept for the entries DashPay's store gets, and for no other: a record of another entry is
+/// never read back, so it would never be discharged.
+#[test]
+fn should_journal_only_the_entries_a_payment_appends_to_dashpay() {
+    let action = SerializedAction {
+        nullifier: [1; 32],
+        rk: [2; 32],
+        cmx: [3; 32],
+        encrypted_note: vec![4; 216],
+        cv_net: [5; 32],
+        spend_auth_sig: [6; 64],
+    };
+    let target = |data_contract_id, document_type_name: &str, entry| PrivateDocumentEntriesTarget {
+        data_contract_id,
+        document_type_name: document_type_name.to_string(),
+        bucket: 0,
+        entries: vec![entry],
+    };
+    let appending_to = |targets| {
+        PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle_with_targets(
+            targets,
+            vec![action.clone(), action.clone()],
+            0,
+            [7; 32],
+            vec![8; 64],
+            [9; 64],
+            PlatformVersion::latest(),
+        )
+        .unwrap()
+    };
+    let request = BinaryData::new(vec![9; 589]);
+    let others = [
+        target(
+            SystemDataContract::KeyExchange.id(),
+            "keyExchange",
+            BinaryData::new(vec![1; 1_371]),
+        ),
+        target(
+            identifier(0x44),
+            "privateContactRequest",
+            BinaryData::new(vec![2; 589]),
+        ),
+        target(
+            SystemDataContract::Dashpay.id(),
+            "privateNote",
+            BinaryData::new(vec![3; 589]),
+        ),
+    ];
+    let mut mixed = others.to_vec();
+    mixed.insert(
+        1,
+        target(
+            SystemDataContract::Dashpay.id(),
+            "privateContactRequest",
+            request.clone(),
+        ),
+    );
+
+    let payment = appending_to(mixed);
+    assert_eq!(private_document_commitments(&payment), Some(vec![[9; 32]]));
+    let journaled: Vec<([u8; 32], [u8; 32])> = private_document_entries(&payment)
+        .expect("the request's entry reads")
+        .into_iter()
+        .map(|entry| (entry.commitment, entry.entry_hash))
+        .collect();
+    assert_eq!(
+        journaled,
+        vec![([9; 32], Sha256::digest(request.as_slice()).into())]
+    );
+
+    let no_request = appending_to(others.to_vec());
+    assert_eq!(private_document_commitments(&no_request), None);
+    assert!(private_document_entries(&no_request).is_none());
 }
 
 #[tokio::test]
@@ -2710,6 +2799,7 @@ async fn should_report_a_shield_unconfirmed_when_its_node_refuses_the_connection
         &entry,
         &transition,
         |e: &dash_sdk::Error| e.to_string(),
+        PlatformVersion::latest(),
     )
     .await;
     assert_matches!(
@@ -2734,6 +2824,7 @@ async fn should_report_a_shield_unconfirmed_when_its_node_refuses_the_connection
         &entry,
         &transition,
         |e: &dash_sdk::Error| e.to_string(),
+        PlatformVersion::latest(),
     )
     .await;
     assert_matches!(
@@ -2934,9 +3025,8 @@ async fn should_report_inputs_consumed_only_from_reads_at_the_node_holding_the_c
         let reads = sdk.mock().request_count(&outcome_read).await;
         if !known {
             assert_eq!(reads, 0);
-            let result_wait = transition
-                .wait_for_state_transition_result_request()
-                .unwrap();
+            let result_wait =
+                default_wait_request(transition.transaction_id().unwrap(), sdk.version());
             assert_eq!(sdk.mock().request_count(&result_wait).await, 0);
             let identity_read: dash_sdk::platform::types::identity::IdentityRequest =
                 dash_sdk::platform::Query::query(
@@ -3376,4 +3466,181 @@ async fn should_not_redrive_after_a_restart_a_spend_refused_right_after_its_reco
     assert_eq!(restarted_sdk.mock().request_count(&request).await, 0);
     let left = restarted.read().await.pending_redrives(id).unwrap();
     assert_eq!((left.len(), left[0].attempts), (1, 0));
+}
+
+#[tokio::test]
+async fn should_stop_an_address_shield_pinned_below_the_verified_version() {
+    let wallet_id = [0x79; 32];
+    let id = SubwalletId::new(wallet_id, 0);
+    let activity_id = [0x82; 32];
+    let (store, entry) = recorded_shield(id, activity_id).await;
+    let sdk = Arc::new(
+        dash_sdk::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::get(15).unwrap())
+            .build()
+            .unwrap(),
+    );
+    sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+        .unwrap();
+    let result = broadcast_shield(
+        &sdk,
+        &store,
+        None,
+        wallet_id,
+        id,
+        &entry,
+        &shield_transition(),
+        |e| e.to_string(),
+        sdk.version(),
+    )
+    .await;
+    assert_matches!(result, Err(PlatformWalletError::ShieldedBuildError(_)));
+    assert_eq!(
+        shield_status(&store, id, &activity_id).await,
+        ShieldedActivityStatus::Failed
+    );
+}
+
+/// The keys [`await_identity_create_at_revision`] has the create name.
+fn named_keys() -> BTreeMap<KeyID, IdentityPublicKey> {
+    Identity::random_identity(2, Some(41), PlatformVersion::latest())
+        .unwrap()
+        .public_keys()
+        .clone()
+}
+
+/// Wait for a shielded identity create at protocol version 16 whose proof shows its named keys
+/// at `revision`, with a receipt proving it executed when `receipt` says so, and whose identity a
+/// whole read finds as `read` (absent when `None`).
+async fn await_identity_create_at_revision(
+    revision: u64,
+    receipt: bool,
+    read: Option<Identity>,
+) -> Result<(Identifier, Identity), SpendFailure> {
+    let transition = identity_create_spending(&[spend_note()]);
+    let node: dash_sdk::sdk::Address = ENDPOINT.parse().unwrap();
+    let mut sdk = fixtures::latest_sdk();
+    sdk.set_context_provider(TestQuorum::new()).unwrap();
+    sdk.mock()
+        .expect_fetch(Identifier::from(CREATED_IDENTITY), read)
+        .await
+        .unwrap();
+    let created = PartialIdentity {
+        id: Identifier::from(CREATED_IDENTITY),
+        loaded_public_keys: named_keys(),
+        balance: Some(990_000),
+        revision: Some(revision),
+        not_found_public_keys: Default::default(),
+    };
+    let transaction = transition
+        .broadcast_request_for_state_transition()
+        .unwrap()
+        .state_transition;
+    // The receipt of the create's inclusion with code 0 at height 42. A proof of that height
+    // is signed under the receipt's block id, as a node's is.
+    let receipt = receipt.then(|| {
+        let mut block = owner_answer(42, &[(transaction, 0, vec![], 123)], &[0]);
+        let tx = block.transactions.pop().unwrap();
+        TransactionReceipt {
+            code: 0,
+            result_data: tx.result_data,
+            gas_used: tx.gas_used,
+            block_proof: block.proof,
+            transaction_proof: tx.proof,
+        }
+    });
+    let proof = receipt
+        .as_ref()
+        .and_then(|receipt| receipt.block_proof.as_ref())
+        .map(|block| state_proofs_around(block).1)
+        .unwrap_or_default();
+    let answer = WaitForStateTransitionResultResponseV1 {
+        result: Some(WaitResult::Proof(proof)),
+        metadata: Some(ResponseMetadata {
+            height: 42,
+            chain_id: CHAIN_ID.into(),
+            protocol_version: PlatformVersion::latest().protocol_version,
+            ..Default::default()
+        }),
+        transaction_receipt: receipt,
+        ..Default::default()
+    };
+    sdk.mock()
+        .expect_batch_wait(
+            &transition,
+            answer.into(),
+            Some(StateTransitionProofOutcome::affected_state(
+                StateTransitionProofResult::VerifiedCreatedIdentityWithShieldedNullifiers(
+                    created,
+                    vec![(DUMMY_NULLIFIER.to_vec(), true)],
+                ),
+            )),
+        )
+        .await
+        .unwrap();
+
+    await_identity_create(
+        &Arc::new(sdk.clone()),
+        Some(&node),
+        &transition,
+        Identifier::from(CREATED_IDENTITY),
+        BTreeMap::new(),
+    )
+    .await
+}
+
+/// The failure a create whose identity could not be read whole is reported with: unconfirmed,
+/// from the read, not from a wait that failed.
+fn assert_unread(result: Result<(Identifier, Identity), SpendFailure>) {
+    let Err(failure) = result else {
+        panic!("the identity could not be read whole");
+    };
+    assert_matches!(
+        &failure.error,
+        PlatformWalletError::ShieldedBroadcastUnconfirmed { identity_id, reason }
+            if *identity_id == Identifier::from(CREATED_IDENTITY)
+                && reason.contains("proved created but is proved absent now"),
+        "{:?}",
+        failure.error
+    );
+}
+
+/// From protocol version 16 the proof of a shielded identity create holds the keys it names,
+/// not the identity's whole key set. When the wait's receipt proves this create executed, at
+/// revision 0, where no update has added a key, those keys are all it holds and the identity is
+/// built from them without a read (a read here would answer that it is absent). At a later
+/// revision it is read whole, and a read that fails reports the create unconfirmed.
+#[tokio::test(start_paused = true)]
+async fn should_build_a_created_identity_from_its_keys_only_when_its_create_is_proved_executed() {
+    let Ok((identity_id, identity)) = await_identity_create_at_revision(0, true, None).await else {
+        panic!("the proved keys of a proved create are all it holds at revision 0");
+    };
+    assert_eq!(identity_id, Identifier::from(CREATED_IDENTITY));
+    assert_eq!(identity.public_keys(), &named_keys());
+    assert_eq!(identity.balance(), 990_000);
+    assert_eq!(identity.revision(), 0);
+
+    assert_unread(await_identity_create_at_revision(1, true, None).await);
+}
+
+/// The identity takes its id from the notes the create spends, not from its keys, so another
+/// holder of those notes (another device, a restored wallet) may have created it with more
+/// keys. Without a receipt proving this create executed, the identity is read whole even at
+/// revision 0, keeping the key the other create added, and a read that fails reports the create
+/// unconfirmed rather than saving the shorter key set.
+#[tokio::test(start_paused = true)]
+async fn should_read_a_created_identity_whole_without_proof_that_its_create_executed() {
+    let mut other_device =
+        Identity::random_identity(3, Some(43), PlatformVersion::latest()).unwrap();
+    other_device.set_id(Identifier::from(CREATED_IDENTITY));
+    assert!(other_device.public_keys().len() > named_keys().len());
+
+    let Ok((_, identity)) =
+        await_identity_create_at_revision(0, false, Some(other_device.clone())).await
+    else {
+        panic!("the identity is read whole");
+    };
+    assert_eq!(identity, other_device);
+
+    assert_unread(await_identity_create_at_revision(0, false, None).await);
 }

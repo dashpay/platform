@@ -14420,7 +14420,8 @@ proto.org.dash.platform.dapi.v0.BroadcastStateTransitionRequest.prototype.toObje
  */
 proto.org.dash.platform.dapi.v0.BroadcastStateTransitionRequest.toObject = function(includeInstance, msg) {
   var f, obj = {
-    stateTransition: msg.getStateTransition_asB64()
+    stateTransition: msg.getStateTransition_asB64(),
+    witness: msg.getWitness_asB64()
   };
 
   if (includeInstance) {
@@ -14461,6 +14462,10 @@ proto.org.dash.platform.dapi.v0.BroadcastStateTransitionRequest.deserializeBinar
       var value = /** @type {!Uint8Array} */ (reader.readBytes());
       msg.setStateTransition(value);
       break;
+    case 2:
+      var value = /** @type {!Uint8Array} */ (reader.readBytes());
+      msg.setWitness(value);
+      break;
     default:
       reader.skipField();
       break;
@@ -14494,6 +14499,13 @@ proto.org.dash.platform.dapi.v0.BroadcastStateTransitionRequest.serializeBinaryT
   if (f.length > 0) {
     writer.writeBytes(
       1,
+      f
+    );
+  }
+  f = message.getWitness_asU8();
+  if (f.length > 0) {
+    writer.writeBytes(
+      2,
       f
     );
   }
@@ -14539,6 +14551,48 @@ proto.org.dash.platform.dapi.v0.BroadcastStateTransitionRequest.prototype.getSta
  */
 proto.org.dash.platform.dapi.v0.BroadcastStateTransitionRequest.prototype.setStateTransition = function(value) {
   return jspb.Message.setProto3BytesField(this, 1, value);
+};
+
+
+/**
+ * optional bytes witness = 2;
+ * @return {string}
+ */
+proto.org.dash.platform.dapi.v0.BroadcastStateTransitionRequest.prototype.getWitness = function() {
+  return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 2, ""));
+};
+
+
+/**
+ * optional bytes witness = 2;
+ * This is a type-conversion wrapper around `getWitness()`
+ * @return {string}
+ */
+proto.org.dash.platform.dapi.v0.BroadcastStateTransitionRequest.prototype.getWitness_asB64 = function() {
+  return /** @type {string} */ (jspb.Message.bytesAsB64(
+      this.getWitness()));
+};
+
+
+/**
+ * optional bytes witness = 2;
+ * Note that Uint8Array is not supported on all browsers.
+ * @see http://caniuse.com/Uint8Array
+ * This is a type-conversion wrapper around `getWitness()`
+ * @return {!Uint8Array}
+ */
+proto.org.dash.platform.dapi.v0.BroadcastStateTransitionRequest.prototype.getWitness_asU8 = function() {
+  return /** @type {!Uint8Array} */ (jspb.Message.bytesAsU8(
+      this.getWitness()));
+};
+
+
+/**
+ * @param {!(string|Uint8Array)} value
+ * @return {!proto.org.dash.platform.dapi.v0.BroadcastStateTransitionRequest} returns this
+ */
+proto.org.dash.platform.dapi.v0.BroadcastStateTransitionRequest.prototype.setWitness = function(value) {
+  return jspb.Message.setProto3BytesField(this, 2, value);
 };
 
 
@@ -70402,7 +70456,8 @@ proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStat
     proof: (f = msg.getProof()) && proto.org.dash.platform.dapi.v0.Proof.toObject(includeInstance, f),
     successWithOwnerBalance: (f = msg.getSuccessWithOwnerBalance()) && proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.SuccessWithOwnerBalance.toObject(includeInstance, f),
     metadata: (f = msg.getMetadata()) && proto.org.dash.platform.dapi.v0.ResponseMetadata.toObject(includeInstance, f),
-    stateBeforeBlock: (f = msg.getStateBeforeBlock()) && proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.toObject(includeInstance, f)
+    stateBeforeBlock: (f = msg.getStateBeforeBlock()) && proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.toObject(includeInstance, f),
+    transactionReceipt: (f = msg.getTransactionReceipt()) && proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.toObject(includeInstance, f)
   };
 
   if (includeInstance) {
@@ -70463,6 +70518,11 @@ proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStat
       var value = new proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock;
       reader.readMessage(value,proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.deserializeBinaryFromReader);
       msg.setStateBeforeBlock(value);
+      break;
+    case 6:
+      var value = new proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.deserializeBinaryFromReader);
+      msg.setTransactionReceipt(value);
       break;
     default:
       reader.skipField();
@@ -70531,6 +70591,14 @@ proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStat
       5,
       f,
       proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.serializeBinaryToWriter
+    );
+  }
+  f = message.getTransactionReceipt();
+  if (f != null) {
+    writer.writeMessage(
+      6,
+      f,
+      proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.serializeBinaryToWriter
     );
   }
 };
@@ -70718,6 +70786,43 @@ proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStat
  */
 proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV0.prototype.hasStateBeforeBlock = function() {
   return jspb.Message.getField(this, 5) != null;
+};
+
+
+/**
+ * optional WaitForStateTransitionResultResponseV1.TransactionReceipt transaction_receipt = 6;
+ * @return {?proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt}
+ */
+proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV0.prototype.getTransactionReceipt = function() {
+  return /** @type{?proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt} */ (
+    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt, 6));
+};
+
+
+/**
+ * @param {?proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt|undefined} value
+ * @return {!proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV0} returns this
+*/
+proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV0.prototype.setTransactionReceipt = function(value) {
+  return jspb.Message.setWrapperField(this, 6, value);
+};
+
+
+/**
+ * Clears the message field making it undefined.
+ * @return {!proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV0} returns this
+ */
+proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV0.prototype.clearTransactionReceipt = function() {
+  return this.setTransactionReceipt(undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV0.prototype.hasTransactionReceipt = function() {
+  return jspb.Message.getField(this, 6) != null;
 };
 
 

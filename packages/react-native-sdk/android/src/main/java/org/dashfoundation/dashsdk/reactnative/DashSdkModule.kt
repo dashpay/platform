@@ -1,16 +1,9 @@
 package org.dashfoundation.dashsdk.reactnative
 
-import android.util.Log
-import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.ReadableMap
-import kotlinx.coroutines.CoroutineExceptionHandler
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressKind
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddresses
@@ -37,26 +30,19 @@ import org.dashfoundation.dashsdk.wallet.ShieldedTipSource
  * such parameter is nullable here and checked inside the call
  * ([Marshal.present]), where a `null` becomes a `bridge` error naming the
  * argument. Object arguments are read field by field with [Args].
+ *
+ * The plumbing (the coroutine scope, settling promises, looking up managers
+ * and wallets) is [ModuleCalls], which every module of the package shares.
  */
 class DashSdkModule(reactContext: ReactApplicationContext) :
     NativeDashSdkSpec(reactContext),
     ManagerOwner {
 
-    private val registry = KotlinSdkBackend.registry(reactContext)
+    private val calls = ModuleCalls(reactContext)
 
-    private val events = EventGate(
-        convert = { event: Map<String, Any?> -> Arguments.makeNativeMap(event) },
-        deliver = { map -> emitOnEvent(map) },
-        report = ::logFailure,
-    )
+    private val events = calls.eventGate { map -> emitOnEvent(map) }
 
     override val isTornDown: Boolean get() = events.isClosed
-
-    private val scope = CoroutineScope(
-        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, error ->
-            logFailure("Unexpected failure in a module call", error)
-        },
-    )
 
     override fun emit(event: Map<String, Any?>) = events.emit(event)
 
@@ -68,22 +54,26 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
      */
     override fun invalidate() {
         events.close()
-        registry.closeAllOwnedBy(this)
-        scope.cancel()
+        calls.registry.closeAllOwnedBy(this)
+        calls.close()
         super.invalidate()
     }
 
     // ── Setup ──────────────────────────────────────────────────────────
 
-    /** `Sdk.create(config[, contextProvider])`, `DashDatabase.create`, the process's `WalletStorage`, `PlatformWalletManager(...)`. */
+    /**
+     * `Sdk.create(config[, contextProvider])`, `DashDatabase.create`, the process's `WalletStorage`,
+     * `PlatformWalletManager(...[, storesP2pqkhAddresses])`.
+     */
     override fun openManager(options: ReadableMap?, promise: Promise) = call(promise) {
         val args = Args.of(options, "options")
         val open = OpenOptions.of(
             network = args.string("network"),
             contextProvider = args.optString("contextProvider"),
             androidKeySecurityPolicy = args.optString("androidKeySecurityPolicy"),
+            storesPostQuantumAddresses = args.optBoolean("storesPostQuantumAddresses"),
         )
-        registry.open(open, this)
+        registry.open(open, this@DashSdkModule)
     }
 
     /** `PlatformWalletManager.closeSuspending()`, then `Sdk.closeSuspending()`. */
@@ -103,19 +93,50 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
         array(manager(managerId).loadPersistedWallets().map { Marshal.hex(it.walletId) })
     }
 
-    /** `PlatformWalletManager.createWallet(mnemonic, name, birthHeight = ...)`, which stores the mnemonic. */
+    /**
+     * `PlatformWalletManager.createWallet(mnemonic, name, birthHeight = ..., mnemonicStorage = ...)`,
+     * which stores the mnemonic or, for `hostHeld`, holds it in memory.
+     */
     override fun createWallet(managerId: String?, options: ReadableMap?, promise: Promise) = call(promise) {
         val manager = manager(managerId)
         val args = Args.of(options, "options")
         val mnemonic = args.string("mnemonic")
         val name = args.optString("name")
         val birthHeight = args.optNumber("birthHeight")?.let { Marshal.uint(it, "options.birthHeight") }
-        Marshal.hex(manager.createWallet(mnemonic, name = name, birthHeight = birthHeight).walletId)
+        val mnemonicStorage = Marshal.mnemonicStorage(args.optString("mnemonicStorage"), "options.mnemonicStorage")
+        Marshal.hex(
+            manager.createWallet(
+                mnemonic,
+                name = name,
+                birthHeight = birthHeight,
+                mnemonicStorage = mnemonicStorage,
+            ).walletId,
+        )
     }
 
     /** `PlatformWalletManager.removeWallet(walletId)`. */
     override fun deleteWallet(managerId: String?, walletId: String?, promise: Promise) = call(promise) {
         manager(managerId).removeWallet(walletIdBytes(walletId))
+        null
+    }
+
+    /** `PlatformWalletManager.unlockWalletWithMnemonic(wallet, mnemonic)`. */
+    override fun unlockWalletWithMnemonic(
+        managerId: String?,
+        walletId: String?,
+        mnemonic: String?,
+        promise: Promise,
+    ) = call(promise) {
+        val entry = entry(managerId)
+        val wallet = entry.wallet(walletIdBytes(walletId))
+        entry.manager.unlockWalletWithMnemonic(wallet, Marshal.present(mnemonic, "mnemonic"))
+        null
+    }
+
+    /** `PlatformWalletManager.lockWallet(walletId)`, for a wallet loaded in this manager. */
+    override fun lockWallet(managerId: String?, walletId: String?, promise: Promise) = call(promise) {
+        val entry = entry(managerId)
+        entry.manager.lockWallet(entry.wallet(walletIdBytes(walletId)).walletId)
         null
     }
 
@@ -260,10 +281,14 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
         manager(managerId).shieldedBalances.value[key]?.let { map(Results.shieldedBalanceUpdate(it)) }
     }
 
-    /** The wallet's rows of `DashDatabase.shieldedDao().observeActivityByWallet(walletId)`, their current value, in the DAO's order. */
+    /**
+     * The wallet's rows of `DashDatabase.shieldedDao().observeActivityByWallet(walletId)`, their current value, in the
+     * DAO's order, each with its memo's text from `PlatformWalletManager.shieldedMemoText(memo)`.
+     */
     override fun shieldedActivity(managerId: String?, walletId: String?, promise: Promise) = call(promise) {
-        val rows = entry(managerId).database.shieldedDao().observeActivityByWallet(walletIdBytes(walletId)).first()
-        array(rows.map(Results::shieldedActivity))
+        val entry = entry(managerId)
+        val rows = entry.database.shieldedDao().observeActivityByWallet(walletIdBytes(walletId)).first()
+        array(rows.map { row -> Results.shieldedActivity(row, entry.manager.shieldedMemoText(row.memo)) })
     }
 
     /** `PlatformWalletManager.shieldedDefaultAddress(walletId, account)`. */
@@ -547,48 +572,10 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
 
     // ── Plumbing ───────────────────────────────────────────────────────
 
-    /**
-     * Runs [block] on the module's scope and settles [promise] with what it
-     * returns (already a React Native value: a string, a number, a boolean,
-     * a `WritableMap`, a `WritableArray` or `null`) or with the [ErrorInfo]
-     * of what it throws. Nothing escapes: a host app never crashes on the
-     * glue.
-     */
-    private fun call(promise: Promise, block: suspend () -> Any?) =
-        scope.launchSettlingOnce(PromiseOf(promise), ::logFailure, block)
-
-    /** React Native's promise as a [PromiseTarget]: a rejection carries `DASH_SDK_ERROR` and the [ErrorInfo]. */
-    private class PromiseOf(private val promise: Promise) : PromiseTarget {
-        override fun resolve(value: Any?) = promise.resolve(value)
-
-        override fun reject(error: Throwable) {
-            val info = ErrorInfo.of(error)
-            promise.reject(ErrorInfo.NATIVE_ERROR_CODE, info.message, Arguments.makeNativeMap(info.toMap()))
-        }
-    }
-
-    private fun logFailure(message: String, error: Throwable) {
-        Log.w(TAG, message, error)
-    }
-
-    private fun entry(managerId: String?): ManagerEntry = registry.get(Marshal.present(managerId, "managerId"))
-
-    private fun manager(managerId: String?) = entry(managerId).manager
-
-    private fun wallet(managerId: String?, walletId: String?) = entry(managerId).wallet(walletIdBytes(walletId))
-
-    private fun map(value: Map<String, Any?>) = Arguments.makeNativeMap(value)
-
-    private fun array(value: List<Any?>) = Arguments.makeNativeArray(value)
-
-    private fun walletIdBytes(hex: String?) =
-        Marshal.bytes(Marshal.present(hex, "walletId"), "walletId", ByteLength.WALLET_ID)
-
-    private fun identityIdBytes(hex: String?, field: String) =
-        Marshal.bytes(Marshal.present(hex, field), field, ByteLength.IDENTITY_ID)
+    /** [ModuleCalls.run]: inside [block], `entry`, `manager`, `wallet`, `map` and the id readers are [calls]'. */
+    private fun call(promise: Promise, block: suspend ModuleCalls.() -> Any?) = calls.run(promise, block)
 
     companion object {
         const val NAME = NativeDashSdkSpec.NAME
-        private const val TAG = "DashSdkReactNative"
     }
 }

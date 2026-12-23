@@ -1005,10 +1005,12 @@ typedef struct StateTransitionBroadcastError__storage_ {
 @implementation BroadcastStateTransitionRequest
 
 @dynamic stateTransition;
+@dynamic witness;
 
 typedef struct BroadcastStateTransitionRequest__storage_ {
   uint32_t _has_storage_[1];
   NSData *stateTransition;
+  NSData *witness;
 } BroadcastStateTransitionRequest__storage_;
 
 // This method is threadsafe because it is initially called
@@ -1023,6 +1025,15 @@ typedef struct BroadcastStateTransitionRequest__storage_ {
         .number = BroadcastStateTransitionRequest_FieldNumber_StateTransition,
         .hasIndex = 0,
         .offset = (uint32_t)offsetof(BroadcastStateTransitionRequest__storage_, stateTransition),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "witness",
+        .dataTypeSpecific.clazz = Nil,
+        .number = BroadcastStateTransitionRequest_FieldNumber_Witness,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(BroadcastStateTransitionRequest__storage_, witness),
         .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
         .dataType = GPBDataTypeBytes,
       },
@@ -17714,6 +17725,7 @@ typedef struct WaitForStateTransitionResultResponse_SuccessWithOwnerBalance__sto
 @dynamic successWithOwnerBalance;
 @dynamic hasMetadata, metadata;
 @dynamic hasStateBeforeBlock, stateBeforeBlock;
+@dynamic hasTransactionReceipt, transactionReceipt;
 
 typedef struct WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0__storage_ {
   uint32_t _has_storage_[2];
@@ -17722,6 +17734,7 @@ typedef struct WaitForStateTransitionResultResponse_WaitForStateTransitionResult
   ResponseMetadata *metadata;
   WaitForStateTransitionResultResponse_SuccessWithOwnerBalance *successWithOwnerBalance;
   WaitForStateTransitionResultResponse_StateBeforeBlock *stateBeforeBlock;
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt *transactionReceipt;
 } WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0__storage_;
 
 // This method is threadsafe because it is initially called
@@ -17772,6 +17785,15 @@ typedef struct WaitForStateTransitionResultResponse_WaitForStateTransitionResult
         .number = WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0_FieldNumber_StateBeforeBlock,
         .hasIndex = 1,
         .offset = (uint32_t)offsetof(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0__storage_, stateBeforeBlock),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "transactionReceipt",
+        .dataTypeSpecific.clazz = GPBObjCClass(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt),
+        .number = WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0_FieldNumber_TransactionReceipt,
+        .hasIndex = 2,
+        .offset = (uint32_t)offsetof(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0__storage_, transactionReceipt),
         .flags = GPBFieldOptional,
         .dataType = GPBDataTypeMessage,
       },

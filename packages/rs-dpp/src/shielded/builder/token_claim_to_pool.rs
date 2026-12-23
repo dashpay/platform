@@ -154,8 +154,8 @@ pub async fn build_token_claim_to_pool_transition<
 /// states the amount its bundle creates; version 0 has no split form, and a protocol version
 /// whose claims are built at version 0 is refused. The bundle signs the split sighash of its
 /// slot, which binds through the signed part the token, the claimant, the nonce, the
-/// distribution, the moment claimed up to and the amount; the identity key signs the signed
-/// part. The split form must be available at `platform_version`; that is checked before
+/// distribution, the moment claimed up to and the amount; the identity key signs its slot
+/// message. The split form must be available at `platform_version`; that is checked before
 /// proving.
 #[allow(clippy::too_many_arguments)]
 pub async fn build_split_token_claim_to_pool_transition<

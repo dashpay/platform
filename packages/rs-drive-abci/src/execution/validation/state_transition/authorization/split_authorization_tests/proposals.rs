@@ -15,7 +15,10 @@ use dpp::bls::SecretKey;
 use dpp::core_types::validator_set::{v0::ValidatorSetV0, ValidatorSet};
 use dpp::dashcore::hashes::Hash;
 use dpp::dashcore::{BlockHash, ChainLock};
+use dpp::identity::accessors::IdentitySettersV0;
 use dpp::serialization::PlatformSerializable;
+use dpp::state_transition::identity_update_transition::methods::IdentityUpdateTransitionMethodsV0;
+use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
 use dpp::shielded::builder::build_split_shield_from_identity_transition;
 use dpp::state_transition::split_form::sign::AddressInput;
 use dpp::util::hash::hash_single;
@@ -38,7 +41,10 @@ use tenderdash_abci::proto::types::{
 use tenderdash_abci::proto::version::Consensus;
 use tenderdash_abci::Application;
 
-fn ready(p: &mut Platform, version: &PlatformVersion) {
+pub(in crate::execution::validation::state_transition) fn ready(
+    p: &mut Platform,
+    version: &PlatformVersion,
+) {
     p.config.testing_configs.block_commit_signature_verification = false;
     p.core_rpc.expect_get_best_chain_lock().returning(|| {
         Ok(ChainLock {
@@ -68,6 +74,13 @@ fn ready(p: &mut Platform, version: &PlatformVersion) {
 }
 
 fn process(pairs: &[RawStateTransition]) -> RequestProcessProposal {
+    process_at(pairs, VERSION)
+}
+
+pub(in crate::execution::validation::state_transition) fn process_at(
+    pairs: &[RawStateTransition],
+    version: &PlatformVersion,
+) -> RequestProcessProposal {
     let sidecar = pairs
         .iter()
         .any(|raw| raw.witness.as_ref().is_some_and(|w| !w.is_empty()));
@@ -99,16 +112,19 @@ fn process(pairs: &[RawStateTransition]) -> RequestProcessProposal {
         core_chain_locked_height: 1,
         proposer_pro_tx_hash: vec![0; 32],
         quorum_hash: vec![0; 32],
-        proposed_app_version: VERSION.protocol_version.into(),
+        proposed_app_version: version.protocol_version.into(),
         version: Some(Consensus {
             block: 0,
-            app: VERSION.protocol_version.into(),
+            app: version.protocol_version.into(),
         }),
         ..Default::default()
     }
 }
 
-fn prepare(r: &RequestProcessProposal, max_witness_bytes: i64) -> RequestPrepareProposal {
+pub(in crate::execution::validation::state_transition) fn prepare(
+    r: &RequestProcessProposal,
+    max_witness_bytes: i64,
+) -> RequestPrepareProposal {
     RequestPrepareProposal {
         txs: r.txs.clone(),
         witnesses: r.witnesses.clone(),
@@ -131,7 +147,11 @@ fn omitted(mut r: RequestProcessProposal) -> RequestProcessProposal {
     r
 }
 
-fn finalize(p: &Platform, r: &RequestProcessProposal, app_hash: Vec<u8>) -> RequestFinalizeBlock {
+pub(in crate::execution::validation::state_transition) fn finalize(
+    p: &Platform,
+    r: &RequestProcessProposal,
+    app_hash: Vec<u8>,
+) -> RequestFinalizeBlock {
     RequestFinalizeBlock {
         height: r.height,
         hash: r.hash.clone(),
@@ -679,4 +699,78 @@ async fn should_keep_prepare_proposal_process_proposal_and_finalize_block_legacy
         VERSION.protocol_version
     );
     assert!(p.state.load().split_form_active_at_height(4).unwrap());
+}
+
+#[tokio::test]
+async fn should_exclude_a_split_transfer_signed_by_a_key_disabled_earlier_in_the_block() {
+    for disable_signer in [false, true] {
+        let mut p = platform();
+        let mut owner = sender(&mut p, 45, dash_to_credits!(5.0));
+        let recipient = sender(&mut p, 60, dash_to_credits!(1.0));
+        let other = setup_add_key_to_identity(
+            &mut p,
+            &mut owner.identity,
+            &mut owner.signer,
+            47,
+            3,
+            Purpose::TRANSFER,
+            SecurityLevel::CRITICAL,
+            KeyType::ECDSA_SECP256K1,
+            None,
+        );
+        let key = &owner.transfer_key;
+        owner.identity.set_revision(1);
+        let update = IdentityUpdateTransition::try_from_identity_with_signer(
+            &owner.identity,
+            &0,
+            vec![],
+            vec![if disable_signer { key.id() } else { other.id() }],
+            1,
+            0,
+            &owner.signer,
+            VERSION,
+            None,
+        )
+        .await
+        .unwrap();
+        let payment = transfer(
+            owner.identity.id(),
+            recipient.identity.id(),
+            1_000_000,
+            2,
+            key.id(),
+            &owner.signer,
+            key,
+        )
+        .await;
+        let pairs = [
+            RawStateTransition {
+                transaction: update.serialize_to_bytes().unwrap(),
+                witness: None,
+            },
+            RawStateTransition::split(
+                &sign(payment, &owner.signer, key).await,
+                Some(key.key_type()),
+                VERSION,
+            )
+            .unwrap(),
+        ];
+        ready(&mut p, VERSION);
+        let app = FullAbciApplication::new(&p.platform);
+        let request = process(&pairs);
+        let result = app.prepare_proposal(prepare(&request, i64::MAX)).unwrap();
+        assert_eq!(result.tx_records[0].action(), TxAction::Unmodified);
+        assert_eq!(result.tx_results[0].code, 0);
+        let status = app.process_proposal(request).unwrap().status();
+        if disable_signer {
+            assert_eq!(result.tx_records[1].action(), TxAction::Removed);
+            assert!(result.tx_records[1].witness.is_empty());
+            assert_eq!(result.tx_results.len(), 1);
+            assert_eq!(status, ProposalStatus::Reject);
+        } else {
+            assert_eq!(result.tx_records[1].action(), TxAction::Unmodified);
+            assert_eq!(result.tx_results[1].code, 0);
+            assert_eq!(status, ProposalStatus::Accept);
+        }
+    }
 }

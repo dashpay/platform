@@ -130,6 +130,11 @@ export class BroadcastStateTransitionRequest extends jspb.Message {
   getStateTransition_asB64(): string;
   setStateTransition(value: Uint8Array | string): void;
 
+  getWitness(): Uint8Array | string;
+  getWitness_asU8(): Uint8Array;
+  getWitness_asB64(): string;
+  setWitness(value: Uint8Array | string): void;
+
   serializeBinary(): Uint8Array;
   toObject(includeInstance?: boolean): BroadcastStateTransitionRequest.AsObject;
   static toObject(includeInstance: boolean, msg: BroadcastStateTransitionRequest): BroadcastStateTransitionRequest.AsObject;
@@ -143,6 +148,7 @@ export class BroadcastStateTransitionRequest extends jspb.Message {
 export namespace BroadcastStateTransitionRequest {
   export type AsObject = {
     stateTransition: Uint8Array | string,
+    witness: Uint8Array | string,
   }
 }
 
@@ -8237,6 +8243,11 @@ export namespace WaitForStateTransitionResultResponse {
     getStateBeforeBlock(): WaitForStateTransitionResultResponse.StateBeforeBlock | undefined;
     setStateBeforeBlock(value?: WaitForStateTransitionResultResponse.StateBeforeBlock): void;
 
+    hasTransactionReceipt(): boolean;
+    clearTransactionReceipt(): void;
+    getTransactionReceipt(): WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt | undefined;
+    setTransactionReceipt(value?: WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt): void;
+
     getResultCase(): WaitForStateTransitionResultResponseV0.ResultCase;
     serializeBinary(): Uint8Array;
     toObject(includeInstance?: boolean): WaitForStateTransitionResultResponseV0.AsObject;
@@ -8255,6 +8266,7 @@ export namespace WaitForStateTransitionResultResponse {
       successWithOwnerBalance?: WaitForStateTransitionResultResponse.SuccessWithOwnerBalance.AsObject,
       metadata?: ResponseMetadata.AsObject,
       stateBeforeBlock?: WaitForStateTransitionResultResponse.StateBeforeBlock.AsObject,
+      transactionReceipt?: WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.AsObject,
     }
 
     export enum ResultCase {

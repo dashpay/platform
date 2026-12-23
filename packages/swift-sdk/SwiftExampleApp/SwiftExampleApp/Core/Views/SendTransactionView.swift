@@ -63,14 +63,11 @@ struct SendTransactionView: View {
         self.network = network
         _viewModel = StateObject(wrappedValue: SendViewModel(network: network))
         let walletId = wallet.walletId
-        let walletNetworkRaw = network.rawValue
         _addressBalances = Query(
             filter: #Predicate<PersistentPlatformAddress> { $0.walletId == walletId }
         )
         _syncStates = Query(
-            filter: #Predicate<PersistentPlatformAddressesSyncState> {
-                $0.networkRaw == walletNetworkRaw
-            }
+            filter: #Predicate<PersistentPlatformAddressesSyncState> { $0.walletId == walletId }
         )
     }
 
@@ -717,9 +714,7 @@ struct SendTransactionView: View {
     /// Display only: the Platform send source uses `platformAddressBalance`.
     private var platformBalance: UInt64 {
         let blastBalance = platformAddressBalance
-        let hasSynced = syncStates.first.map { $0.syncHeight > 0 || $0.syncTimestamp > 0 }
-            ?? false
-        if blastBalance > 0 || hasSynced {
+        if blastBalance > 0 || !syncStates.isEmpty {
             return blastBalance
         }
         return wallet.identities.reduce(UInt64(0)) { $0 + UInt64(bitPattern: $1.balance) }
